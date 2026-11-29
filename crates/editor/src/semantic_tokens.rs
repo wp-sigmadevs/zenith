@@ -1214,10 +1214,8 @@ mod tests {
             build_editor(MultiBuffer::build_simple("one", cx), window, cx)
         });
         let (excerpts, _) = cx.add_window_view(|window, cx| {
-            let multi = MultiBuffer::build_multi(
-                [("two", vec![Point::new(0, 0)..Point::new(0, 3)])],
-                cx,
-            );
+            let multi =
+                MultiBuffer::build_multi([("two", vec![Point::new(0, 0)..Point::new(0, 3)])], cx);
             build_editor(multi, window, cx)
         });
         singleton.read_with(cx, |editor, cx| {
