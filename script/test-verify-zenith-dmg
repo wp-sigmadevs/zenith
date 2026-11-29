@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Fixture test for the upstream-identity scan in script/verify-zenith-dmg (no DMG or macOS tools needed).
+set -euo pipefail
+v=$(dirname "$0")/verify-zenith-dmg
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+n=0
+expect() { # expect <pass|fail> <app>
+    local rc=0
+    "$v" --leak-check "$2" >/dev/null 2>&1 || rc=$?
+    if { [[ $1 = pass ]] && [[ $rc -ne 0 ]]; } || { [[ $1 = fail ]] && [[ $rc -eq 0 ]]; }; then
+        echo "FAIL: expected $1, rc=$rc ($2)"; exit 1
+    fi
+    n=$((n + 1))
+}
+mk() { mkdir -p "$1/Contents/Resources"; echo 'Zenith' > "$1/Contents/Resources/a.txt"; }
+
+mk "$t/clean.app";                       expect pass "$t/clean.app"
+
+mk "$t/names.app"                        # >4 KB of matching file names
+for i in $(seq 1 300); do : > "$t/names.app/Contents/Resources/dev.zed.Zed-padding-padding-padding-$i"; done
+expect fail "$t/names.app"
+
+mk "$t/text.app"                         # many text files that mention the upstream id
+for i in $(seq 1 300); do echo "id: dev.zed.Zed" > "$t/text.app/Contents/Resources/file-padding-padding-padding-$i.txt"; done
+expect fail "$t/text.app"
+
+mk "$t/profile.app"; : > "$t/profile.app/Contents/embedded.provisionprofile"; expect fail "$t/profile.app"
+echo "test-verify-zenith-dmg: OK ($n cases)"

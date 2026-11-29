@@ -1,10 +1,27 @@
 #!/usr/bin/env bash
 # Verify a Zenith DMG: image integrity, bundle identity, ad-hoc signature, arm64, no upstream bundle id.
-# Usage: script/verify-zenith-dmg path/to/Zenith.dmg
+# Usage: script/verify-zenith-dmg path/to/Zenith.dmg [expected-version]
+#        script/verify-zenith-dmg --leak-check path/to/Some.app   (upstream-identity scan only; used by the test)
 set -euo pipefail
 
-dmg=${1:?usage: verify-zenith-dmg <dmg>}
 fail() { echo "verify-zenith-dmg: FAIL: $*" >&2; exit 1; }
+
+# No pipes into grep -q: under pipefail a SIGPIPE on many matches would read as "no match".
+leak_check() {
+    local app=$1
+    [[ -z "$(find "$app" -iname '*dev.zed*' -print -quit)" ]] || fail "file named after upstream bundle id"
+    if grep -rIq -e 'dev\.zed\.' "$app"; then fail "text file mentions upstream bundle id (dev.zed.*)"; fi
+    [[ ! -e "$app/Contents/embedded.provisionprofile" ]] || fail "upstream provisioning profile embedded"
+}
+
+if [[ "${1:-}" = "--leak-check" ]]; then
+    leak_check "${2:?usage: --leak-check <app>}"
+    echo "verify-zenith-dmg: leak check OK"
+    exit 0
+fi
+
+dmg=${1:?usage: verify-zenith-dmg <dmg> [expected-version]}
+expected_ver=${2:-}
 
 hdiutil verify "$dmg"
 
@@ -34,12 +51,14 @@ echo "bundle id=$bundle_id version=$short_ver name=$bundle_name exe=$exe_name"
 
 # Upstream's identity must not leak: bundle id, file names, text resources (binaries are skipped by -I).
 case "$bundle_id" in *dev.zed.*|*industries.zed*) fail "bundle id looks like upstream: $bundle_id";; esac
-if find "$app" -iname '*dev.zed*' | grep -q .; then fail "file named after upstream bundle id"; fi
-if grep -rIl -e 'dev\.zed\.' "$app" | grep -q .; then fail "text file mentions upstream bundle id (dev.zed.*)"; fi
-if [[ -e "$app/Contents/embedded.provisionprofile" ]]; then fail "upstream provisioning profile embedded"; fi
+leak_check "$app"
+if [[ -n "$expected_ver" && "$short_ver" != "$expected_ver" ]]; then
+    echo "verify-zenith-dmg: WARNING: app version $short_ver differs from release version $expected_ver" >&2
+fi
 
 codesign --verify --deep --strict --verbose=2 "$app"
-codesign -dv "$app" 2>&1 | grep -q 'Signature=adhoc' || fail "expected an ad-hoc signature"
+sig=$(codesign -dv "$app" 2>&1 || true)
+[[ "$sig" == *Signature=adhoc* ]] || fail "expected an ad-hoc signature"
 
 archs=$(lipo -archs "$app/Contents/MacOS/$exe_name")
 [[ "$archs" = "arm64" ]] || fail "executable archs '$archs', expected arm64"
