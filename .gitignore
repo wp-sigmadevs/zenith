@@ -62,3 +62,14 @@ crates/docs_preprocessor/actions.json
 
 .local*
 .cache
+
+# Zenith docs and agent tooling
+*.swp
+.idea/
+*.backup-*
+.claude/supercharger-memory.md
+.claude/settings.local.json
+.claude/worktrees/
+.supercharger.json
+.claude/supercharger/
+.worktrees/
