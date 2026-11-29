@@ -772,6 +772,29 @@ fn first_root(project: &Entity<Project>, cx: &App) -> Option<PathBuf> {
         .find(|root| !zenith_external_libraries::is_library_worktree(root, cx))
 }
 
+/// The first non-library folder with `composer.json` or a `.php` file at its root (the rule of
+/// the project panel's "Configure PHP Include Paths" gate, read from the scanned tree), else
+/// `first_root`: where the PHP settings of a project that mixes PHP and other folders go.
+fn first_php_root(project: &Entity<Project>, cx: &App) -> Option<PathBuf> {
+    project
+        .read(cx)
+        .visible_worktrees(cx)
+        .filter(|worktree| {
+            let worktree = worktree.read(cx);
+            !zenith_external_libraries::is_library_worktree(&worktree.abs_path(), cx)
+                && worktree
+                    .child_entries(util::rel_path::RelPath::empty())
+                    .any(|entry| {
+                        entry.is_file()
+                            && (entry.path.as_unix_str() == "composer.json"
+                                || entry.path.extension() == Some("php"))
+                    })
+        })
+        .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+        .next()
+        .or_else(|| first_root(project, cx))
+}
+
 /// Opens the status as a modal; used when the status bar item is not drawn.
 fn show_status_modal(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let Some(root) = first_root(workspace.project(), cx) else {

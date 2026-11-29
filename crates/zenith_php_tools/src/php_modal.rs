@@ -70,8 +70,8 @@ enum Row {
 pub struct PhpModal {
     focus_handle: FocusHandle,
     project: Entity<Project>,
-    /// The folder whose `.phpantom.toml` holds the language level: the first visible worktree of
-    /// a local project.
+    /// The folder whose `.phpantom.toml` holds the language level: the first PHP worktree of
+    /// a local project (the first one that is not a library when none is PHP).
     root: Option<PathBuf>,
     /// `None` while the interpreters are being probed.
     interpreters: Option<Vec<PhpInterpreter>>,
@@ -117,7 +117,7 @@ impl PhpModal {
         let root = project
             .read(cx)
             .is_local()
-            .then(|| crate::first_root(&project, cx))
+            .then(|| crate::first_php_root(&project, cx))
             .flatten();
         let fs = project.read(cx).fs().clone();
         let base = Staged {
@@ -1053,6 +1053,33 @@ mod tests {
             SettingsStore::update_global(cx, |store, cx| {
                 store.set_user_settings(settings, cx).result().unwrap();
             })
+        });
+    }
+
+    #[gpui::test]
+    async fn test_modal_targets_the_first_php_folder(cx: &mut TestAppContext) {
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            workspace::init(app_state.clone(), cx);
+            php_config::init(cx);
+            init(cx);
+            app_state
+        });
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree("/web", json!({ "package.json": "{}" })).await;
+        fs.insert_tree("/site", json!({ "composer.json": "{}" })).await;
+        let project =
+            Project::test(app_state.fs.clone(), [Path::new("/web"), Path::new("/site")], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        cx.run_until_parked();
+        let fixture = Fixture { workspace, fs };
+
+        let modal = open(&fixture, Vec::new(), cx);
+        modal.read_with(cx, |modal, _| {
+            assert_eq!(modal.root, Some(PathBuf::from("/site")));
         });
     }
 
