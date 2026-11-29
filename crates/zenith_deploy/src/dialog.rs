@@ -11,8 +11,8 @@ use gpui::{
     Toggled, UniformListScrollHandle, WeakEntity, Window, actions, uniform_list,
 };
 use ui::{
-    Callout, Checkbox, ContextMenu, DropdownMenu, DropdownStyle, IconButton, ListItem, Tooltip,
-    prelude::*,
+    Callout, Checkbox, ContextMenu, DropdownMenu, DropdownStyle, IconButton, ListItem,
+    PopoverMenuHandle, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::{ModalView, Toast, Workspace, notifications::NotificationId};
@@ -222,6 +222,15 @@ enum TestStatus {
     Failed(SharedString),
 }
 
+/// The selected tab's label is bolder: a cue that is not a colour.
+fn tab_label_weight(selected: bool) -> gpui::FontWeight {
+    if selected {
+        gpui::FontWeight::SEMIBOLD
+    } else {
+        gpui::FontWeight::NORMAL
+    }
+}
+
 pub struct DeploymentDialog {
     store: Entity<ServerStore>,
     /// The working copy; the store changes only on OK.
@@ -244,6 +253,8 @@ pub struct DeploymentDialog {
     add_mapping_focus: FocusHandle,
     /// The Add Server button: where Tab starts when there is no server to edit.
     add_server_focus: FocusHandle,
+    /// The Type dropdown: Enter on it opens it instead of reaching the dialog's save.
+    type_menu_handle: PopoverMenuHandle<ContextMenu>,
     /// Counts removed mappings: a Browse answer for a row that has since moved is dropped.
     mapping_removals: u64,
     /// The selected server's mappings, rebuilt when the selection or the row count changes.
@@ -421,6 +432,7 @@ impl DeploymentDialog {
             // Tracked by a button, so the handle itself must be a tab stop.
             add_mapping_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             add_server_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            type_menu_handle: PopoverMenuHandle::default(),
             mapping_removals: 0,
             mapping_rows: Vec::new(),
             excluded,
@@ -1936,8 +1948,8 @@ impl DeploymentDialog {
             .gap_1()
             .children(DialogTab::ALL.into_iter().enumerate().map(|(index, tab)| {
                 let selected = self.tab == tab;
-                // The selected tab has a bar under it as well as a background, so the choice
-                // does not rest on colour alone.
+                // The selected tab has a bolder label as well as a background and border, so
+                // the choice does not rest on colour alone.
                 h_flex()
                     .id(tab.id())
                     .debug_selector(|| tab.id().to_string())
@@ -1960,11 +1972,15 @@ impl DeploymentDialog {
                     .when(selected, |this| this.bg(colors.element_selected))
                     .hover(|style| style.bg(colors.element_hover))
                     .focus_visible(|style| style.border_color(colors.border_focused))
-                    .child(Label::new(tab.label()).color(if selected {
-                        Color::Default
-                    } else {
-                        Color::Muted
-                    }))
+                    .child(
+                        Label::new(tab.label())
+                            .weight(tab_label_weight(selected))
+                            .color(if selected {
+                                Color::Default
+                            } else {
+                                Color::Muted
+                            }),
+                    )
                     // Enter selects the tab (the base keymap's Enter would save the dialog).
                     .on_action(
                         cx.listener(move |this, _: &menu::Confirm, _, cx| this.set_tab(tab, cx)),
@@ -2164,7 +2180,18 @@ impl DeploymentDialog {
                     .child(Label::new("Type").color(Color::Muted)),
             )
             .child(
-                div().w(rems(12.)).child(
+                div()
+                    .w(rems(12.))
+                    .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                        let handle = this.type_menu_handle.clone();
+                        if handle.is_deployed() {
+                            handle.hide(cx);
+                        } else {
+                            handle.show(window, cx);
+                        }
+                        cx.stop_propagation();
+                    }))
+                    .child(
                     DropdownMenu::new(
                         "zenith-deploy-type",
                         selected_type_label,
@@ -2188,7 +2215,9 @@ impl DeploymentDialog {
                     )
                     .style(DropdownStyle::Outlined)
                     .full_width(true)
-                    .tab_index(0isize),
+                    .handle(self.type_menu_handle.clone())
+                    .tab_index(0isize)
+                    .aria_label("Server type"),
                 ),
             );
         let is_ftp = server.server_type != ServerType::Sftp;
@@ -4257,6 +4286,37 @@ mod tests {
         cx.simulate_keystrokes("tab enter");
         dialog.read_with(cx, |dialog, _| {
             assert_eq!(dialog.tab, DialogTab::ExcludedPaths);
+        });
+        let saved = cx.update(|_, cx| ServerStore::global(cx).read(cx).servers().clone());
+        assert_eq!(saved.servers[0].name, "Live", "nothing was saved");
+        assert!(
+            cx.debug_bounds("zenith-deploy-dialog").is_some(),
+            "the dialog is still open"
+        );
+    }
+
+    #[test]
+    fn the_selected_tab_label_is_bolder_than_the_others() {
+        assert_eq!(tab_label_weight(true), gpui::FontWeight::SEMIBOLD);
+        assert_eq!(tab_label_weight(false), gpui::FontWeight::NORMAL);
+    }
+
+    #[gpui::test]
+    async fn enter_on_the_type_dropdown_opens_it_and_does_not_save(cx: &mut TestAppContext) {
+        let (dialog, cx) = open_with_one_server(cx).await;
+        let name = dialog.read_with(cx, |dialog, _| dialog.fields.name.clone());
+        // A save would write this name to the store and close the dialog.
+        set_text(&name, "Edited", cx);
+        let name_focus = dialog.read_with(cx, |dialog, cx| dialog.fields.name.focus_handle(cx));
+        focus(&name_focus, cx);
+        // The Type dropdown follows the Name field.
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        dialog.read_with(cx, |dialog, _| {
+            assert!(dialog.type_menu_handle.is_deployed(), "Enter opened the menu");
+            assert!(!dialog.saving, "Enter did not start a save");
         });
         let saved = cx.update(|_, cx| ServerStore::global(cx).read(cx).servers().clone());
         assert_eq!(saved.servers[0].name, "Live", "nothing was saved");
