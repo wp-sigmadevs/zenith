@@ -177,6 +177,8 @@ impl LspStore {
             self.fetch_semantic_tokens_for_buffer(&buffer, for_server, cx)
         };
 
+        // A guest's empty answer (nothing to serve) is not a failure: it keeps the old behaviour.
+        let is_local = self.upstream_client().is_none();
         let task_buffer = buffer.clone();
         let task_version_queried_for = version_queried_for.clone();
         let task = cx
@@ -184,7 +186,7 @@ impl LspStore {
                 let buffer = task_buffer;
                 let version_queried_for = task_version_queried_for;
                 let res = if let Some(new_tokens) = new_tokens.await {
-                    let all_requests_failed = new_tokens.is_empty();
+                    let all_requests_failed = is_local && new_tokens.is_empty();
                     let (raw_tokens, buffer_snapshot) = lsp_store
                         .update(cx, |lsp_store, cx| {
                             let lsp_data = lsp_store.latest_lsp_data(&buffer, cx);
