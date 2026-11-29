@@ -1,10 +1,12 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use gpui::{FontStyle, FontWeight, HighlightStyle, Hsla};
 use serde::{Deserialize, Serialize};
+use util::ResultExt as _;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct CachedHighlightStyle {
@@ -98,11 +100,72 @@ pub(super) fn load_cached_tokens(
 }
 
 pub(super) fn save_cached_tokens(abs_path: &Path, cached: &CachedBufferSemanticTokens) {
-    let path = cache_path_for(abs_path);
+    write_cache_file(&cache_path_for(abs_path), cached).log_err();
+}
+
+/// Writes through a temp file and renames it, so a crash never leaves a half-written cache.
+fn write_cache_file(path: &Path, cached: &CachedBufferSemanticTokens) -> anyhow::Result<()> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent)?;
     }
-    if let Ok(bytes) = serde_json::to_vec(cached) {
-        let _ = fs::write(path, bytes);
+    let bytes = serde_json::to_vec(cached)?;
+    let temp = path.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(&temp, bytes)?;
+    fs::rename(&temp, path).inspect_err(|_| {
+        fs::remove_file(&temp).log_err();
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn payload() -> CachedBufferSemanticTokens {
+        CachedBufferSemanticTokens {
+            content_hash: 7,
+            theme_name: "One Dark".into(),
+            styles: Vec::new(),
+            tokens: vec![CachedSemanticToken {
+                start: 3,
+                end: 7,
+                style_idx: 0,
+                precedence: 1,
+            }],
+        }
+    }
+
+    #[test]
+    fn writes_atomically_and_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!("zenith-sem-cache-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("abc.json");
+        fs::write(&path, b"stale").unwrap();
+
+        write_cache_file(&path, &payload()).unwrap();
+
+        let cached: CachedBufferSemanticTokens =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(cached.content_hash, 7);
+        assert_eq!(cached.tokens.len(), 1);
+        let leftovers = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(leftovers, 1, "only abc.json remains");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reports_a_failed_write_instead_of_dropping_it() {
+        let dir = std::env::temp_dir().join(format!("zenith-sem-cache-err-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let blocker = dir.join("file");
+        fs::write(&blocker, b"x").unwrap();
+        // The parent "directory" is a regular file, so create_dir_all must fail loudly.
+        assert!(write_cache_file(&blocker.join("abc.json"), &payload()).is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
