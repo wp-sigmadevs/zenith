@@ -2,6 +2,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, SystemTime},
 };
 
 use gpui::{FontStyle, FontWeight, HighlightStyle, Hsla};
@@ -108,6 +109,8 @@ fn write_cache_file(path: &Path, cached: &CachedBufferSemanticTokens) -> anyhow:
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
+        static SWEPT: std::sync::Once = std::sync::Once::new();
+        SWEPT.call_once(|| remove_stale_temp_files(parent, Duration::from_secs(24 * 60 * 60)));
     }
     let bytes = serde_json::to_vec(cached)?;
     let temp = path.with_extension(format!(
@@ -115,11 +118,33 @@ fn write_cache_file(path: &Path, cached: &CachedBufferSemanticTokens) -> anyhow:
         std::process::id(),
         NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::write(&temp, bytes)?;
+    fs::write(&temp, bytes).inspect_err(|_| {
+        fs::remove_file(&temp).log_err();
+    })?;
     fs::rename(&temp, path).inspect_err(|_| {
         fs::remove_file(&temp).log_err();
     })?;
     Ok(())
+}
+
+/// Temp files a crash left behind: once per run, drops the `*.tmp` older than `max_age`.
+fn remove_stale_temp_files(dir: &Path, max_age: Duration) {
+    let Some(entries) = fs::read_dir(dir).log_err() else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let stale = path.extension().is_some_and(|ext| ext == "tmp")
+            && entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+                .is_some_and(|age| age > max_age);
+        if stale {
+            fs::remove_file(&path).log_err();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -166,6 +191,39 @@ mod tests {
         fs::write(&blocker, b"x").unwrap();
         // The parent "directory" is a regular file, so create_dir_all must fail loudly.
         assert!(write_cache_file(&blocker.join("abc.json"), &payload()).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn removes_only_stale_temp_files() {
+        let dir = std::env::temp_dir().join(format!("zenith-sem-cache-tmp-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("old.1.0.tmp"), b"x").unwrap();
+        fs::write(dir.join("keep.json"), b"x").unwrap();
+        // A zero max age makes every temp file stale; a day keeps the fresh one.
+        remove_stale_temp_files(&dir, Duration::from_secs(24 * 60 * 60));
+        assert!(dir.join("old.1.0.tmp").exists(), "a fresh temp file stays");
+        std::thread::sleep(Duration::from_millis(20));
+        remove_stale_temp_files(&dir, Duration::ZERO);
+        assert!(!dir.join("old.1.0.tmp").exists(), "a stale temp file goes");
+        assert!(dir.join("keep.json").exists(), "only *.tmp files are removed");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_temp_write_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!("zenith-sem-cache-w-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // The target is a directory, so the rename fails after the temp file was written.
+        let target = dir.join("abc.json");
+        fs::create_dir_all(target.join("inner")).unwrap();
+        assert!(write_cache_file(&target, &payload()).is_err());
+        let temps = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "tmp"))
+            .count();
+        assert_eq!(temps, 0);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
