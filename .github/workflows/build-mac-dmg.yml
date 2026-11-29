@@ -1,7 +1,7 @@
 # Build the Zenith macOS DMG (Apple Silicon) and publish it on tags `zenith-v*`.
 #
 # Safety properties (checked by script/check-release-workflow):
-#  - triggers: tags `zenith-v*` and manual runs only; never pull_request*, never upstream `v*` tags
+#  - triggers: tags `zenith-v*` and manual runs only; no PR-triggered runs, never upstream `v*` tags
 #  - top-level `permissions: contents: read`; only the `release` job can write
 #  - every third-party action is pinned to a full commit SHA
 #  - no secrets and no PAT: the release uses the job's GITHUB_TOKEN in this same repository
