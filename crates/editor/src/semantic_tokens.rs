@@ -346,7 +346,7 @@ impl Editor {
 
         let is_initial_fetch = self.semantic_token_state.fetched_for_buffers.is_empty();
         self.semantic_token_state.update_task = cx.spawn(async move |editor, cx| {
-            if !is_initial_fetch {
+            if cfg!(test) || !is_initial_fetch {
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
                     .await;
