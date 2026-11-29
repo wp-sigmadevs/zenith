@@ -407,3 +407,12 @@ Weak spots: only `zenith_splash` (1 test), `zenith_agent_review` (12 tests for 2
 - Removing `grammar = "bash"` from the Env language silently disables `.env` redaction (`redactions.scm` needs the grammar); to stop bash colouring delete `highlights.scm` instead.
 - The 0 ms first-fetch debounce for semantic tokens breaks Go autoindent tests (`test_paste_after_closing_documentation_comment`) unless guarded by `cfg!(test)`, as code lens already is.
 
+## Session 2026-11-29 (repo move, release workflow)
+
+- GitHub registers a workflow only after a push that touches it reaches the DEFAULT branch: `gh workflow run` said "workflow not found on the default branch" until a comment-only commit was pushed after switching the default. The branch rename of the default branch needs admin; a pushed `main` to a repo whose default is `docs-archive` prints "branch main was renamed to docs-archive" (cosmetic).
+- Cold `macos-15` build of the whole app: build step 112 min, job 115 min (first run 46251323997, started 10:14 UTC). A failed job saves no rust-cache (`cache-on-failure` false by default): set it true; timeout is now 240 min.
+- `script/bundle-mac` without `-i` on a runner works; with `-i` the `.app` is moved to `/Applications` and the later DMG `mv` finds nothing (the "known" local DMG failure). It embeds Zed's Terms of Service into the DMG via `dmg-license` (skip with `ZENITH_SKIP_DMG_LICENSE=1`).
+- macOS 15 removed Control-click Open for unnotarised apps: the release notes use Privacy & Security > Open Anyway, with the `xattr -dr com.apple.quarantine` fallback; authenticity is `gh attestation verify` (needs a public repo), the `.sha256` only detects corruption.
+- Security audit lesson: `grep -q` in a pipeline under `set -o pipefail` fails open when the left side writes more than the pipe buffer (SIGPIPE, rc 141): use `[[ -z "$(find ... -print -quit)" ]]` or `grep -rIq`.
+- Pinned third-party actions: verify each SHA with `gh api repos/<o>/<r>/commits/<sha>` and tag lookup; `dtolnay/rust-toolchain` pins are commits on its `stable` branch (no tag), `Swatinem/rust-cache` d1527c8f is an older master commit.
+
