@@ -659,8 +659,30 @@ pub fn insert_zed_terminal_env(
 
 #[cfg(target_os = "macos")]
 fn install_zenith_zdotdir() -> Option<PathBuf> {
-    let dir = std::env::temp_dir().join("zenith-zdotdir");
-    std::fs::create_dir_all(&dir).ok()?;
+    install_zenith_zdotdir_in(&paths::data_dir().join("zdotdir"))
+}
+
+/// Writes the built-in zsh prompt files into `dir` (private to the user).
+/// Returns `None` when `dir` is a symlink or not ours, so no one else can
+/// plant startup files that the shell would source.
+#[cfg(target_os = "macos")]
+fn install_zenith_zdotdir_in(dir: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .ok()?;
+    let meta = std::fs::symlink_metadata(dir).ok()?;
+    // SAFETY: geteuid has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != euid {
+        return None;
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).ok()?;
+    }
+    let dir = dir.to_path_buf();
     let files: [(&str, &str); 4] = [
         (
             ".zshenv",
@@ -674,16 +696,29 @@ fn install_zenith_zdotdir() -> Option<PathBuf> {
             ".zlogin",
             "[ -f \"$HOME/.zlogin\" ] && . \"$HOME/.zlogin\"\n",
         ),
-        (
-            ".zshrc",
-            r#"ZDOTDIR="$HOME"
+        (".zshrc", ZENITH_ZSHRC),
+    ];
+    for (name, content) in files {
+        let path = dir.join(name);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(content) {
+            std::fs::write(&path, content).ok()?;
+        }
+    }
+    Some(dir)
+}
+
+// Every git call below is hardened: a crafted .git/config (core.fsmonitor) or hook in an
+// untrusted project must not run code just because a terminal opened.
+#[cfg(target_os = "macos")]
+const ZENITH_ZSHRC: &str = r#"_zenith_dir="${ZDOTDIR:-$HOME}"
+ZDOTDIR="$HOME"
 [ -f "$HOME/.zshrc" ] && . "$HOME/.zshrc"
 if [ ! -d "$HOME/.oh-my-zsh" ]; then
   setopt PROMPT_SUBST AUTO_CD HIST_IGNORE_DUPS SHARE_HISTORY
   HISTFILE="${HISTFILE:-$HOME/.zsh_history}"
   HISTSIZE=10000
   SAVEHIST=10000
-  autoload -Uz compinit && compinit -C -d "${TMPDIR:-/tmp}/.zcompdump-${USER:-zenith}" 2>/dev/null
+  autoload -Uz compinit && compinit -C -d "${_zenith_dir}/.zcompdump" 2>/dev/null
   zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}'
   zstyle ':completion:*' menu select
   bindkey '^[[A' history-search-backward 2>/dev/null
@@ -693,9 +728,9 @@ if [ ! -d "$HOME/.oh-my-zsh" ]; then
   alias gs='git status'
   _zenith_precmd() {
     local branch dirty=""
-    branch=$(command git symbolic-ref --short HEAD 2>/dev/null || command git rev-parse --short HEAD 2>/dev/null)
+    branch=$(command git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null symbolic-ref --short HEAD 2>/dev/null || command git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null rev-parse --short HEAD 2>/dev/null)
     if [ -n "$branch" ]; then
-      if [ -n "$(command git status --porcelain --ignore-submodules=dirty 2>/dev/null | head -n1)" ]; then
+      if [ -n "$(command git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null status --porcelain --ignore-submodules=all 2>/dev/null | head -n1)" ]; then
         dirty=" %F{yellow}✗%f"
       fi
       _zenith_git_prompt="%F{blue}git:(%F{red}${branch}%F{blue})%f${dirty} "
@@ -707,17 +742,7 @@ if [ ! -d "$HOME/.oh-my-zsh" ]; then
   add-zsh-hook precmd _zenith_precmd
   PROMPT="%(?:%F{green}➜:%F{red}➜)  %F{cyan}%c%f \${_zenith_git_prompt}"
 fi
-"#,
-        ),
-    ];
-    for (name, content) in files {
-        let path = dir.join(name);
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(content) {
-            std::fs::write(&path, content).ok()?;
-        }
-    }
-    Some(dir)
-}
+"#;
 
 ///Upward flowing events, for changing the title and such
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -6526,5 +6551,43 @@ mod tests {
 
         assert!(terminal.cwd_history.is_empty());
         assert_eq!(terminal.pending_cwd_boundary, None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn zenith_zshrc_hardens_every_git_call() {
+        let hardening =
+            "command git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null ";
+        assert_eq!(ZENITH_ZSHRC.matches("command git").count(), 3);
+        assert_eq!(ZENITH_ZSHRC.matches(hardening).count(), 3);
+        assert!(ZENITH_ZSHRC.contains("status --porcelain --ignore-submodules=all"));
+        assert!(!ZENITH_ZSHRC.contains("/tmp"));
+        assert!(!ZENITH_ZSHRC.contains("TMPDIR"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn zenith_zdotdir_is_private_and_refuses_symlinks() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("zenith-zdotdir-test-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+
+        let dir = base.join("zdotdir");
+        assert_eq!(install_zenith_zdotdir_in(&dir), Some(dir.clone()));
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".zshrc")).unwrap(),
+            ZENITH_ZSHRC
+        );
+
+        let target = base.join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(install_zenith_zdotdir_in(&link), None);
+        assert!(!target.join(".zshrc").exists());
+
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
