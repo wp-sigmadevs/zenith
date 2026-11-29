@@ -58,6 +58,11 @@ pub trait ModalView: ManagedView {
     fn fade_out_background(&self) -> bool {
         false
     }
+
+    /// Centres the modal vertically instead of the default position near the top.
+    fn vertically_centered(&self) -> bool {
+        false
+    }
 }
 
 trait ModalViewHandle {
@@ -66,6 +71,7 @@ trait ModalViewHandle {
     fn focus_handle(&self, cx: &App) -> FocusHandle;
     fn subscribe_dismiss(&self, window: &mut Window, cx: &mut Context<ModalLayer>) -> Subscription;
     fn fade_out_background(&self, cx: &mut App) -> bool;
+    fn vertically_centered(&self, cx: &mut App) -> bool;
 }
 
 impl<V: ModalView> ModalViewHandle for Entity<V> {
@@ -89,6 +95,10 @@ impl<V: ModalView> ModalViewHandle for Entity<V> {
 
     fn fade_out_background(&self, cx: &mut App) -> bool {
         self.read(cx).fade_out_background()
+    }
+
+    fn vertically_centered(&self, cx: &mut App) -> bool {
+        self.read(cx).vertically_centered()
     }
 }
 
@@ -300,9 +310,13 @@ impl Render for ModalLayer {
             )
             .child(
                 v_flex()
-                    .size_full()
-                    .justify_center()
                     .items_center()
+                    .when(active_modal.modal.vertically_centered(cx), |this| {
+                        this.size_full().justify_center()
+                    })
+                    .when(!active_modal.modal.vertically_centered(cx), |this| {
+                        this.h(px(0.0)).top_20()
+                    })
                     .track_focus(&active_modal.focus_handle)
                     .child(
                         h_flex()
@@ -314,5 +328,34 @@ impl Render for ModalLayer {
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod zenith_tests {
+    use super::*;
+    use gpui::{Focusable, TestAppContext};
+
+    struct Plain(FocusHandle);
+
+    impl Focusable for Plain {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.0.clone()
+        }
+    }
+    impl EventEmitter<DismissEvent> for Plain {}
+    impl Render for Plain {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+    impl ModalView for Plain {}
+
+    #[gpui::test]
+    fn only_modals_that_ask_are_vertically_centered(cx: &mut TestAppContext) {
+        let plain = cx.new(|cx| Plain(cx.focus_handle()));
+        plain.read_with(cx, |plain, _| {
+            assert!(!plain.vertically_centered(), "palette-style modals keep the upstream spot");
+        });
     }
 }

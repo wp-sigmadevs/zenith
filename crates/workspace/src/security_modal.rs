@@ -20,8 +20,8 @@ use remote::RemoteConnectionIdentity;
 use smallvec::SmallVec;
 use theme::ActiveTheme;
 use ui::{
-    AlertModal, Checkbox, FluentBuilder, KeyBinding, TintColor, ToggleState, WithScrollbar,
-    prelude::*,
+    AlertModal, Checkbox, FluentBuilder, KeyBinding, ListBulletItem, TintColor, ToggleState,
+    WithScrollbar, prelude::*,
 };
 use ui_input::InputField;
 
@@ -62,6 +62,10 @@ impl EventEmitter<DismissEvent> for SecurityModal {}
 
 impl ModalView for SecurityModal {
     fn fade_out_background(&self) -> bool {
+        true
+    }
+
+    fn vertically_centered(&self) -> bool {
         true
     }
 
@@ -212,9 +216,9 @@ impl Render for SecurityModal {
                                 v_flex()
                                     .pl_2()
                                     .gap_0p5()
-                                    .child(Label::new("•  Project settings from being applied"))
-                                    .child(Label::new("•  Language servers from running"))
-                                    .child(Label::new("•  MCP Server integrations from installing")),
+                                    .child(ListBulletItem::new("Project settings from being applied"))
+                                    .child(ListBulletItem::new("Language servers from running"))
+                                    .child(ListBulletItem::new("MCP Server integrations from installing")),
                             ),
                     )
                     .map(|this| {
