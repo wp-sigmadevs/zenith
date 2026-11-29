@@ -184,6 +184,7 @@ impl LspStore {
                 let buffer = task_buffer;
                 let version_queried_for = task_version_queried_for;
                 let res = if let Some(new_tokens) = new_tokens.await {
+                    let all_requests_failed = new_tokens.is_empty();
                     let (raw_tokens, buffer_snapshot) = lsp_store
                         .update(cx, |lsp_store, cx| {
                             let lsp_data = lsp_store.latest_lsp_data(&buffer, cx);
@@ -232,6 +233,13 @@ impl LspStore {
                             (semantic_tokens_data.raw_tokens.clone(), buffer_snapshot)
                         })
                         .map_err(Arc::new)?;
+                    // The cached raw tokens are positioned for an older text: the editor keeps
+                    // the highlights it already moved with its edits instead of repainting them.
+                    if all_requests_failed {
+                        return Err(Arc::new(anyhow::anyhow!(
+                            "every semantic tokens request failed"
+                        )));
+                    }
                     Some(
                         cx.background_spawn(raw_to_buffer_semantic_tokens(
                             raw_tokens,
@@ -415,7 +423,7 @@ impl LspStore {
                         }
                     })
                     .collect();
-                // All requests failed: an empty answer keeps the cached tokens, `None` evicts them.
+                // All requests failed: an empty answer; the caller reports it as an error.
                 Some(tokens)
             })
         }

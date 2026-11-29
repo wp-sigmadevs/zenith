@@ -1178,14 +1178,15 @@ mod tests {
         );
 
         failing.store(true, atomic::Ordering::Release);
-        cx.set_state("ˇfn main() { a }");
+        // A newline at line 0 moves the text; the refresh that follows fails.
+        cx.update_editor(|editor, window, cx| editor.insert("\n", window, cx));
         assert!(full_request.next().await.is_some());
         cx.run_until_parked();
 
         assert_eq!(
             extract_semantic_highlights(&cx.editor, &cx),
-            vec![MultiBufferOffset(3)..MultiBufferOffset(7)],
-            "a failed refresh must not wipe the highlights that were already there"
+            vec![MultiBufferOffset(4)..MultiBufferOffset(8)],
+            "a failed refresh keeps the highlights, moved with the edit, not repainted at the old offsets"
         );
     }
 
