@@ -396,3 +396,14 @@ Fork `zenith` @ `dc688c8b70`: 28 `zenith*` crates, 366 tests in `zenith_deploy` 
 | Unclear | 28 bookmarks: grep finds only upstream references; check upstream before planning |
 
 Weak spots: only `zenith_splash` (1 test), `zenith_agent_review` (12 tests for 2347 loc) and `zenith_todo` (15 for 2002) are thin. `zenith_title_bar` and `zenith_local_settings_trust` are not in the umbrella's feature list but are wired directly (`crates/title_bar/Cargo.toml:66`, `crates/project/Cargo.toml:110`), so they always build.
+
+## Session 2026-11-29 (round 2 review, upstream sync)
+
+- Dev builds (`util::dev_repo_root`) read grammar/config/query files from the MAIN checkout, not the worktree: `cargo nextest` in a worktree never sees edits under `crates/grammars/src/**` or other assets. Prove such a change with a test binary copied into the worktree, or work in the main checkout.
+- `-p` sets that include a crate depending on `title_bar` (`zenith`, `zenith_welcome`, `zenith_title_bar`, `zenith_agent_review`) together with crates that enable `test-support` make `recent_projects` fail to compile (`RemoteConnectionOptions::Mock` not covered). Run those crates in a separate invocation; `zenith_agent_review` tests do not compile even alone (not baselined).
+- Upstream sync (2026-11-29): upstream deletes unused icons (#67229). Fork code that uses an upstream-only icon breaks at the next sync: own icons are `Zenith*` variants (`ZenithBookCopy` added) with their own `zenith_*.svg`.
+- Toolchain bumped to 1.100.0 by upstream: new clippy lints can fail fork crates (`redundant_clone` in `zenith_inspections`).
+- `git status` in a shell prompt runs repo-defined filter drivers (`filter.<x>.clean` in `.git/config` + `.gitattributes`): hardening flags (`fsmonitor`, `hooksPath`, `--no-optional-locks`) do not stop it. Terminal prompts must not run `git status` in untrusted folders.
+- Removing `grammar = "bash"` from the Env language silently disables `.env` redaction (`redactions.scm` needs the grammar); to stop bash colouring delete `highlights.scm` instead.
+- The 0 ms first-fetch debounce for semantic tokens breaks Go autoindent tests (`test_paste_after_closing_documentation_comment`) unless guarded by `cfg!(test)`, as code lens already is.
+
