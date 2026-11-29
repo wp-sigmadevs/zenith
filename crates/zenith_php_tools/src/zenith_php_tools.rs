@@ -190,6 +190,14 @@ impl Profile {
         }
     }
 
+    pub fn expected_tools(self) -> &'static [Tool] {
+        match self {
+            Profile::WordPress => &[Tool::Phpcs, Tool::Phpcbf, Tool::Phpstan],
+            Profile::Laravel => &[Tool::Pint, Tool::Phpstan],
+            Profile::Php => &[Tool::Phpstan, Tool::PhpCsFixer],
+        }
+    }
+
     fn dir_name(self) -> &'static str {
         match self {
             Profile::WordPress => "wordpress",
@@ -511,9 +519,9 @@ pub fn save_consent(home: &Path, profile: Profile, consent: Consent) -> std::io:
 }
 
 /// Whether to show the install banner: a trusted, local PHP project that has not
-/// answered, with none of the profile's tools in sight.
-pub fn should_offer(consent: Consent, trusted: bool, local: bool, has_any_tool: bool) -> bool {
-    consent == Consent::Ask && trusted && local && !has_any_tool
+/// answered, with at least one of the profile's tools missing.
+pub fn should_offer(consent: Consent, trusted: bool, local: bool, has_all_tools: bool) -> bool {
+    consent == Consent::Ask && trusted && local && !has_all_tools
 }
 
 /// One external command, for a runner to execute.
@@ -1097,15 +1105,10 @@ fn maybe_offer(
     let profile = Profile::for_project(info.kind);
     let (_, path_dirs) = environment();
     let managed = managed_bin(&home, profile);
-    let has_any_tool = [
-        Tool::Phpcs,
-        Tool::Phpcbf,
-        Tool::Phpstan,
-        Tool::Pint,
-        Tool::PhpCsFixer,
-    ]
-    .into_iter()
-    .any(|tool| resolve(root, tool, Some(&managed), &path_dirs).is_some());
+    let has_all_tools = profile
+        .expected_tools()
+        .iter()
+        .all(|&tool| resolve(root, tool, Some(&managed), &path_dirs).is_some());
     let project = workspace.project().clone();
     let local = project.read(cx).is_local();
     let worktree_id = project
@@ -1118,7 +1121,7 @@ fn maybe_offer(
         return;
     };
     let composer = find_composer(&home, &path_dirs);
-    if !should_offer(load_consent(&home, profile), trusted, local, has_any_tool) {
+    if !should_offer(load_consent(&home, profile), trusted, local, has_all_tools) {
         return;
     }
     let weak = cx.entity().downgrade();
@@ -2139,7 +2142,11 @@ mod tests {
         let ids = multi.read_with(cx, |multi, cx| {
             multi.workspace().read(cx).notification_ids()
         });
-        assert!(ids.is_empty(), "the status is no toast: {ids:?}");
+        assert!(
+            !ids.iter()
+                .any(|id| id != &BannerId::unique::<InstallBanner>()),
+            "the status is no toast: {ids:?}"
+        );
     }
 
     #[cfg(unix)]

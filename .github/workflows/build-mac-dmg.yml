@@ -98,6 +98,17 @@ jobs:
           v=$(cargo -q bundle --help 2>&1 | head -n 1 || true)
           [[ "$v" = "cargo-bundle v0.6.1-zed" ]] || { echo "unexpected cargo-bundle: '$v'" >&2; exit 1; }
 
+      - name: Build bundled phpantom_lsp
+        run: |
+          set -euo pipefail
+          cargo install phpantom_lsp \
+            --git https://github.com/PHPantom-dev/phpantom_lsp.git \
+            --rev b759b41da6 \
+            --target aarch64-apple-darwin \
+            --root /tmp/phpantom-install \
+            --locked
+          echo "ZENITH_PHPANTOM_BIN=/tmp/phpantom-install/bin/phpantom_lsp" >> "$GITHUB_ENV"
+
       - name: Build Zenith DMG
         env:
           TERM: xterm

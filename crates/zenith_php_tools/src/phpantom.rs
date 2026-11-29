@@ -40,6 +40,22 @@ fn binary_path(home: &Path) -> PathBuf {
     home.join(".local/share/zenith/tools/phpantom/current/phpantom_lsp")
 }
 
+/// Binary bundled inside `Zenith.app/Contents/MacOS/phpantom_lsp` (next to the app executable).
+fn bundled_binary_path(exe_dir: Option<&Path>) -> Option<PathBuf> {
+    exe_dir.map(|dir| dir.join("phpantom_lsp"))
+}
+
+/// Resolves the `phpantom_lsp` binary: prefers the user-installed binary under
+/// `~/.local/share/zenith/tools/phpantom/current/phpantom_lsp`, falling back to the
+/// binary bundled next to the Zenith executable.
+fn resolve_binary_path(home: &Path, exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let user_installed = binary_path(home);
+    if user_installed.is_file() {
+        return Some(user_installed);
+    }
+    bundled_binary_path(exe_dir).filter(|path| path.is_file())
+}
+
 /// `XDG_CONFIG_HOME` Zenith gives its own PHPantom, so stock Zed's PHPantom (which reads
 /// `~/.config/phpantom_lsp`) never sees Zenith's library list, and the other way round.
 fn own_config_home(home: &Path) -> PathBuf {
@@ -348,9 +364,10 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
         .0
         .get("phpantom")
         .and_then(|lsp| lsp.binary.as_ref());
-    let binary_unset = user_binary
+    let existing_path = user_binary
         .and_then(|binary| binary.path.as_ref())
-        .is_none();
+        .cloned();
+    let binary_unset = existing_path.is_none();
     let env_unset = user_binary
         .and_then(|binary| binary.env.as_ref())
         .is_none_or(|env| !env.contains_key("XDG_CONFIG_HOME"));
@@ -360,10 +377,16 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
     let applied_include = include.clone();
     let fs = project.read(cx).fs().clone();
     let home = crate::home_dir();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let project = project.clone();
     cx.spawn(async move |cx| {
-        let binary = binary_path(&home);
+        let default_user_bin = binary_path(&home).display().to_string();
+        let resolved_binary = resolve_binary_path(&home, exe_dir.as_deref());
+        let stale_default = existing_path.as_deref() == Some(default_user_bin.as_str())
+            && !binary_path(&home).is_file();
         let (write, set_binary) = cx
             .background_spawn(async move {
                 // Take back what older Zenith versions added to the global (shared) file.
@@ -373,8 +396,17 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
                 let write = write_own_config(&home, &applied_include, ticket)
                     .map_err(|error| log::warn!("phpantom config: {error}"));
                 let own = own_config_home(&home).display().to_string();
-                let set_binary = ((binary_unset || env_unset) && binary.is_file())
-                    .then(|| (binary.display().to_string(), own));
+                let set_binary = ((binary_unset || stale_default || env_unset)
+                    && resolved_binary.is_some())
+                .then(|| {
+                    (
+                        resolved_binary
+                            .expect("checked is_some")
+                            .display()
+                            .to_string(),
+                        own,
+                    )
+                });
                 (write, set_binary)
             })
             .await;
@@ -388,7 +420,9 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
                 settings::update_settings_file(fs, cx, move |content, _| {
                     let lsp = content.project.lsp.0.entry("phpantom".into()).or_default();
                     let binary = lsp.binary.get_or_insert_default();
-                    if binary.path.is_none() {
+                    let replace_stale = binary.path.as_deref() == Some(default_user_bin.as_str())
+                        && !Path::new(&default_user_bin).is_file();
+                    if binary.path.is_none() || replace_stale {
                         binary.path = Some(path);
                     }
                     binary
@@ -569,5 +603,31 @@ mod tests {
         std::fs::write(&real, "not = [toml").unwrap();
         assert!(sync_config(home, None, &["/lib".into()]).is_err());
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "not = [toml");
+    }
+
+    #[test]
+    fn test_resolve_binary_path_prefers_user_then_bundled() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let exe_dir = dir.path().join("MacOS");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&exe_dir).unwrap();
+
+        assert_eq!(super::resolve_binary_path(&home, Some(&exe_dir)), None);
+
+        let bundled = exe_dir.join("phpantom_lsp");
+        std::fs::write(&bundled, "").unwrap();
+        assert_eq!(
+            super::resolve_binary_path(&home, Some(&exe_dir)),
+            Some(bundled)
+        );
+
+        let user_bin = super::binary_path(&home);
+        std::fs::create_dir_all(user_bin.parent().unwrap()).unwrap();
+        std::fs::write(&user_bin, "").unwrap();
+        assert_eq!(
+            super::resolve_binary_path(&home, Some(&exe_dir)),
+            Some(user_bin)
+        );
     }
 }
