@@ -45,7 +45,12 @@ pub(super) struct SemanticTokenState {
     /// The loading skeleton is a first-open cue: it arms once per editor, not on every
     /// failed or empty response.
     skeleton_shown: bool,
+    /// When a buffer's tokens request last failed on every server: it is not asked again
+    /// within `FAILED_REFETCH_BACKOFF`.
+    last_failed: HashMap<BufferId, Instant>,
 }
+
+const FAILED_REFETCH_BACKOFF: Duration = Duration::from_secs(5);
 
 impl SemanticTokenState {
     pub(super) fn has_fetched_for_buffer(&self, buffer_id: &BufferId) -> bool {
@@ -64,7 +69,14 @@ impl SemanticTokenState {
             skeleton_until: None,
             skeleton_timer_task: Task::ready(()),
             skeleton_shown: false,
+            last_failed: HashMap::default(),
         }
+    }
+
+    fn in_failure_backoff(&self, buffer_id: &BufferId, now: Instant) -> bool {
+        self.last_failed
+            .get(buffer_id)
+            .is_some_and(|failed| now.duration_since(*failed) < FAILED_REFETCH_BACKOFF)
     }
 
     /// Starts the skeleton window unless it already ran (or is running) for this editor.
@@ -351,7 +363,10 @@ impl Editor {
                             let query_version = buffer.read(cx).version();
                             if known_version.is_some_and(|known_version| {
                                 !query_version.changed_since(known_version)
-                            }) {
+                            }) || editor
+                                .semantic_token_state
+                                .in_failure_backoff(&buffer_id, Instant::now())
+                            {
                                 None
                             } else {
                                 sema.semantic_tokens(buffer, cx).map(|task| async move {
@@ -387,6 +402,17 @@ impl Editor {
                     let theme_name = cx.theme().name.to_string();
 
                     for (buffer_id, query_version, tokens) in all_semantic_tokens {
+                        match &tokens {
+                            Ok(_) => {
+                                editor.semantic_token_state.last_failed.remove(&buffer_id);
+                            }
+                            Err(_) => {
+                                editor
+                                    .semantic_token_state
+                                    .last_failed
+                                    .insert(buffer_id, Instant::now());
+                            }
+                        }
                         let tokens = match tokens {
                             Ok(BufferSemanticTokens {
                                 tokens: Some(tokens),
@@ -398,7 +424,7 @@ impl Editor {
                                 continue;
                             }
                             Err(e) => {
-                                log::error!(
+                                log::debug!(
                                     "Failed to fetch semantic tokens for buffer \
                                     {buffer_id:?}: {e:#}"
                                 );
@@ -1190,6 +1216,80 @@ mod tests {
             vec![MultiBufferOffset(4)..MultiBufferOffset(8)],
             "a failed refresh keeps the highlights, moved with the edit, not repainted at the old offsets"
         );
+    }
+
+    #[gpui::test]
+    async fn lsp_semantic_tokens_failing_server_is_not_asked_again_within_the_backoff(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx, |_| {});
+        update_test_language_settings(cx, &|language_settings| {
+            language_settings.languages.0.insert(
+                "Rust".into(),
+                LanguageSettingsContent {
+                    semantic_tokens: Some(SemanticTokens::Full),
+                    ..LanguageSettingsContent::default()
+                },
+            );
+        });
+        let mut cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                semantic_tokens_provider: Some(
+                    lsp::SemanticTokensServerCapabilities::SemanticTokensOptions(
+                        lsp::SemanticTokensOptions {
+                            legend: lsp::SemanticTokensLegend {
+                                token_types: vec!["function".into()],
+                                token_modifiers: Vec::new(),
+                            },
+                            full: Some(lsp::SemanticTokensFullOptions::Bool(true)),
+                            ..lsp::SemanticTokensOptions::default()
+                        },
+                    ),
+                ),
+                ..lsp::ServerCapabilities::default()
+            },
+            cx,
+        )
+        .await;
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let requests_clone = requests.clone();
+        let mut full_request = cx
+            .set_request_handler::<lsp::request::SemanticTokensFullRequest, _, _>(
+                move |_, _, _| {
+                    requests_clone.fetch_add(1, atomic::Ordering::AcqRel);
+                    async move { anyhow::bail!("the server always fails") }
+                },
+            );
+
+        cx.set_state("ˇfn main() {}");
+        assert!(full_request.next().await.is_some());
+        cx.run_until_parked();
+        assert_eq!(requests.load(atomic::Ordering::Acquire), 1);
+
+        // Three more refreshes inside the 5 second window: none reaches the server.
+        for _ in 0..3 {
+            cx.update_editor(|editor, window, cx| editor.insert("a", window, cx));
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            requests.load(atomic::Ordering::Acquire),
+            1,
+            "a server that always fails is asked once per window"
+        );
+    }
+
+    #[gpui::test]
+    fn failure_backoff_lasts_five_seconds(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let mut state = cx.update(|cx| SemanticTokenState::new(cx, true));
+        let id = BufferId::new(1).unwrap();
+        let now = Instant::now();
+        assert!(!state.in_failure_backoff(&id, now));
+        state.last_failed.insert(id, now);
+        assert!(state.in_failure_backoff(&id, now + Duration::from_secs(4)));
+        assert!(!state.in_failure_backoff(&id, now + Duration::from_secs(5)));
     }
 
     #[gpui::test]
