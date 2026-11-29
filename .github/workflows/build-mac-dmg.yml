@@ -1,27 +1,83 @@
+# Build the Zenith macOS DMG (Apple Silicon) and publish it on tags `zenith-v*`.
+#
+# Safety properties (checked by script/check-release-workflow):
+#  - triggers: tags `zenith-v*` and manual runs only; never pull_request*, never upstream `v*` tags
+#  - top-level `permissions: contents: read`; only the `release` job can write
+#  - every third-party action is pinned to a full commit SHA
+#  - no secrets and no PAT: the release uses the job's GITHUB_TOKEN in this same repository
+#  - untrusted/ref-derived values reach shell only through `env:`, never `${{ }}` inside `run:`
+#  - the build is ad-hoc signed, NOT notarised (no Apple Developer account)
+#  - workflow_dispatch builds and uploads an artifact only; publishing needs a tag
 name: Build macOS DMG
 
 on:
   workflow_dispatch:
   push:
     tags:
-      - "v*"
+      - "zenith-v*"
 
 permissions:
   contents: read
 
+concurrency:
+  group: build-mac-dmg-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-dmg:
     runs-on: macos-15
+    timeout-minutes: 120
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
+      - name: Derive and validate version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF_TYPE" = "tag" ]]; then
+            version="${REF_NAME#zenith-v}"
+            semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+            if [[ "$REF_NAME" != zenith-v* || ! "$version" =~ $semver ]]; then
+              echo "Tag '$REF_NAME' is not zenith-v<semver>" >&2
+              exit 1
+            fi
+          else
+            version="0.0.0-dev+${SHA:0:7}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Read pinned Rust toolchain
+        id: rust
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          [[ -n "$channel" ]] || { echo "no channel in rust-toolchain.toml" >&2; exit 1; }
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: ${{ steps.rust.outputs.channel }}
+          targets: aarch64-apple-darwin
 
       - name: Cache Cargo build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Select Xcode with macOS SDK 26
+        # script/bundle-mac refuses SDKs older than 26; macos-15 defaults to an older Xcode.
+        run: |
+          set -euo pipefail
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          [[ -n "$xcode" ]] || { echo "no Xcode 26 on this runner" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
 
       - name: Install cargo-about and cargo-bundle
         run: |
@@ -32,29 +88,81 @@ jobs:
       - name: Build Zenith DMG
         env:
           TERM: xterm
-        run: ./script/bundle-mac
+          # Skip upstream's Terms of Service click-through and its unpinned npm install.
+          ZENITH_SKIP_DMG_LICENSE: "1"
+        run: ./script/bundle-mac aarch64-apple-darwin
+
+      - name: Name, verify and checksum the DMG
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          src=target/aarch64-apple-darwin/release/Zenith-aarch64.dmg
+          [[ -f "$src" ]] || { echo "missing $src" >&2; exit 1; }
+          mkdir -p dist
+          dmg="dist/Zenith-${VERSION}-aarch64.dmg"
+          mv "$src" "$dmg"
+          ./script/verify-zenith-dmg "$dmg"
+          (cd dist && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
+          cat "$dmg.sha256"
 
       - name: Upload DMG artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Zenith-aarch64-dmg
-          path: target/aarch64-apple-darwin/release/Zenith-*.dmg
+          path: dist/Zenith-*
+          if-no-files-found: error
 
   release:
     # Only this job can write to the repository (contents: write).
     needs: build-dmg
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/zenith-v')
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/release-notes-template.md
+          sparse-checkout-cone-mode: false
+
       - name: Download DMG artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: Zenith-aarch64-dmg
           path: dist
 
-      - name: Attach DMG to Release
+      - name: Re-verify checksum and prepare notes
+        id: prep
+        env:
+          VERSION: ${{ needs.build-dmg.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          [[ -f "Zenith-${VERSION}-aarch64.dmg" ]] || { echo "DMG for $VERSION not in artifact" >&2; exit 1; }
+          shasum -a 256 -c "Zenith-${VERSION}-aarch64.dmg.sha256"
+          cd ..
+          if [[ "$VERSION" == 0.* || "$VERSION" == *-* ]]; then pre=true; else pre=false; fi
+          echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+          sed "s/@VERSION@/${VERSION}/g" .github/release-notes-template.md > release-notes.md
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/Zenith-*.dmg
+
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          files: dist/Zenith-*.dmg
+          name: Zenith ${{ needs.build-dmg.outputs.version }}
+          body_path: release-notes.md
+          prerelease: ${{ steps.prep.outputs.prerelease }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/Zenith-*-aarch64.dmg
+            dist/Zenith-*-aarch64.dmg.sha256

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Verify a Zenith DMG: image integrity, bundle identity, ad-hoc signature, arm64, no upstream bundle id.
+# Usage: script/verify-zenith-dmg path/to/Zenith.dmg
+set -euo pipefail
+
+dmg=${1:?usage: verify-zenith-dmg <dmg>}
+fail() { echo "verify-zenith-dmg: FAIL: $*" >&2; exit 1; }
+
+hdiutil verify "$dmg"
+
+mnt=$(mktemp -d)
+cleanup() {
+    hdiutil detach "$mnt" -force >/dev/null 2>&1 || true
+    rmdir "$mnt" 2>/dev/null || true
+}
+trap cleanup EXIT
+hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null
+
+app="$mnt/Zenith.app"
+plist="$app/Contents/Info.plist"
+[[ -d "$app" ]] || fail "Zenith.app not found in DMG"
+[[ -f "$plist" ]] || fail "Info.plist missing"
+
+pb() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist" 2>/dev/null || true; }
+bundle_id=$(pb CFBundleIdentifier)
+short_ver=$(pb CFBundleShortVersionString)
+bundle_name=$(pb CFBundleName)
+exe_name=$(pb CFBundleExecutable)
+[[ -n "$bundle_id" ]] || fail "CFBundleIdentifier empty"
+[[ -n "$short_ver" ]] || fail "CFBundleShortVersionString empty"
+[[ "$bundle_name" = "Zenith" ]] || fail "CFBundleName is '$bundle_name', expected Zenith"
+[[ -n "$exe_name" && -f "$app/Contents/MacOS/$exe_name" ]] || fail "main executable '$exe_name' missing"
+echo "bundle id=$bundle_id version=$short_ver name=$bundle_name exe=$exe_name"
+
+# Upstream's identity must not leak: bundle id, file names, text resources (binaries are skipped by -I).
+case "$bundle_id" in *dev.zed.*|*industries.zed*) fail "bundle id looks like upstream: $bundle_id";; esac
+if find "$app" -iname '*dev.zed*' | grep -q .; then fail "file named after upstream bundle id"; fi
+if grep -rIl -e 'dev\.zed\.' "$app" | grep -q .; then fail "text file mentions upstream bundle id (dev.zed.*)"; fi
+if [[ -e "$app/Contents/embedded.provisionprofile" ]]; then fail "upstream provisioning profile embedded"; fi
+
+codesign --verify --deep --strict --verbose=2 "$app"
+codesign -dv "$app" 2>&1 | grep -q 'Signature=adhoc' || fail "expected an ad-hoc signature"
+
+archs=$(lipo -archs "$app/Contents/MacOS/$exe_name")
+[[ "$archs" = "arm64" ]] || fail "executable archs '$archs', expected arm64"
+echo "verify-zenith-dmg: OK"

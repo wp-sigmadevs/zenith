@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Static safety check for the release workflow. Exits non-zero on any violation.
+set -euo pipefail
+wf=${1:-.github/workflows/build-mac-dmg.yml}
+rc=0
+bad() { echo "FAIL: $*"; rc=1; }
+
+# 1. every `uses:` pinned to a 40-hex SHA
+while IFS= read -r l; do
+  [[ "$l" =~ uses:[[:space:]]*[^@[:space:]]+@[0-9a-f]{40}([[:space:]]|$) ]] || bad "unpinned: $l"
+done < <(grep -E '^[[:space:]-]*uses:' "$wf")
+
+# 2. no bare v* tag trigger (only zenith-v*), no pull_request_target
+grep -E '^[[:space:]]*-[[:space:]]*"?v\*' "$wf" && bad "upstream v* tag trigger" || true
+grep -Eq 'pull_request' "$wf" && bad "pull_request* trigger present" || true
+
+# 3. top-level permissions
+grep -Eq '^permissions:' "$wf" || bad "no top-level permissions:"
+
+# 4. no `${{ github.` inside run: blocks
+awk '
+  /^[[:space:]]*run:[[:space:]]*[|>]/ { match($0,/^ */); ind=RLENGTH; inrun=1; next }
+  /^[[:space:]]*run:/ { if ($0 ~ /\$\{\{[[:space:]]*github\./) { print "FAIL: line " NR ": " $0; bad=1 } next }
+  inrun { match($0,/^ */); if ($0 !~ /^[[:space:]]*$/ && RLENGTH<=ind) inrun=0 }
+  inrun && /\$\{\{[[:space:]]*github\./ { print "FAIL: line " NR ": " $0; bad=1 }
+  END { exit bad }
+' "$wf" || rc=1
+
+[[ $rc -eq 0 ]] && echo "check-release-workflow: OK ($wf)"
+exit $rc
