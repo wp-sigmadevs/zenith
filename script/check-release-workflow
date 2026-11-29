@@ -19,8 +19,8 @@ grep -Eq '^permissions:' "$wf" || bad "no top-level permissions:"
 
 # 4. no `${{ github.` inside run: blocks
 awk '
-  /^[[:space:]]*run:[[:space:]]*[|>]/ { match($0,/^ */); ind=RLENGTH; inrun=1; next }
-  /^[[:space:]]*run:/ { if ($0 ~ /\$\{\{[[:space:]]*github\./) { print "FAIL: line " NR ": " $0; bad=1 } next }
+  /^[[:space:]-]*run:[[:space:]]*[|>]/ { match($0,/^ *(- )?/); ind=RLENGTH; inrun=1; next }
+  /^[[:space:]-]*run:/ { if ($0 ~ /\$\{\{[[:space:]]*github\./) { print "FAIL: line " NR ": " $0; bad=1 } next }
   inrun { match($0,/^ */); if ($0 !~ /^[[:space:]]*$/ && RLENGTH<=ind) inrun=0 }
   inrun && /\$\{\{[[:space:]]*github\./ { print "FAIL: line " NR ": " $0; bad=1 }
   END { exit bad }
