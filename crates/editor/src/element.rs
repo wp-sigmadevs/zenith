@@ -10199,13 +10199,14 @@ impl Element for EditorElement {
                         });
 
                     window.with_content_mask(below_sticky_headers_mask, |window| {
-                        if self.editor.read(cx).should_show_semantic_skeleton(cx) {
-                            self.paint_semantic_skeleton(layout, window, cx);
-                        }
-
                         self.paint_background(layout, window, cx);
 
                         self.paint_indent_guides(layout, window, cx);
+
+                        // After the background (which would cover it), before the text.
+                        if self.editor.read(cx).should_show_semantic_skeleton(cx) {
+                            self.paint_semantic_skeleton(layout, window, cx);
+                        }
 
                         if layout.gutter_hitbox.size.width > Pixels::ZERO {
                             self.paint_blamed_display_rows(layout, window, cx);
