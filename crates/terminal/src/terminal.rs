@@ -6562,6 +6562,14 @@ mod tests {
             !ZENITH_ZSHRC.contains("/dev/null status"),
             "no prompt call may run git status: it runs filter drivers"
         );
+        assert!(ZENITH_ZSHRC.contains("symbolic-ref --short HEAD"));
+        assert!(ZENITH_ZSHRC.contains("${_zenith_git_prompt}"));
+        for line in ZENITH_ZSHRC.lines().filter(|line| line.contains(" status")) {
+            assert!(
+                line.trim_start().starts_with("alias gs="),
+                "only the gs alias may mention git status: {line}"
+            );
+        }
         assert!(!ZENITH_ZSHRC.contains("/tmp"));
         assert!(!ZENITH_ZSHRC.contains("TMPDIR"));
     }
