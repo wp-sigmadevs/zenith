@@ -4,30 +4,32 @@ Zenith = fork of Zed aiming at full PhpStorm/WebStorm parity (classic + agentic 
 
 ## Read first
 
-- State, next steps, machine setup: `HANDOFF.md` (§2 state, §4 next steps) + the one `.claude/handoff-*.md` brief.
-- Roadmap: `plan/README.md`. Fork gotchas: `docs/guides/fork-findings.md`.
+- State, next steps, machine setup: `project-docs/HANDOFF.md` (§2 state, §4 next steps) + the one `.claude/handoff-*.md` brief.
+- Roadmap: `project-docs/plan/README.md`. Fork gotchas: `project-docs/docs/guides/fork-findings.md`.
 - Code disagrees with a doc ⇒ code wins; fix the doc. Zed internal APIs in plan docs are from memory and marked *verify* — check against current Zed source before implementing.
 
 ## Repo & accounts
 
-- Repo: `wp-sigmadevs/zenith` (public). Local: `~/GithubRepos/zenith` (work) / `~/GithubProjects/zenith` (home; fork at `~/GithubProjects/zed`). Default branch `main`.
-- Accounts, admin tasks, repo security settings, licences, issue tracking: `docs/guides/repo-admin.md`.
+- ONE repo: `wp-sigmadevs/zenith` (public), default branch `main` = the Zenith code (a Zed fork). Upstream remote: `zed-industries/zed`. Old docs-only history: branch `docs-archive`, tag `docs-final`. Sync procedure: `project-docs/plan/13-maintenance.md`.
+- Accounts, admin tasks, repo security settings, licences, issue tracking: `project-docs/docs/guides/repo-admin.md`.
 - Never use Zed name/logo for Zenith (trademark).
 
 ## Layout
 
-- `plan/` 44 plan docs (start at `plan/README.md`) · `zed-kit/` plan 03 config layer for stock Zed (`zed-kit/README.md`) · `docs/` router + guides · `.github/` issue and PR templates.
+- Code at the root: `crates/`, `assets/`, `script/` (upstream layout; root `docs/` is upstream's docs book, not ours).
+- Zenith docs under `project-docs/`: `plan/` 44 plan docs (start at `project-docs/plan/README.md`) · `zed-kit/` plan 03 config layer for stock Zed · `docs/` router + guides · `mockups/` · `brand/` · `project-docs/HANDOFF.md`.
+- `.github/`: release workflow `build-mac-dmg.yml`, issue and PR templates.
 
 ## Conventions
 
 - Commits: conventional (`docs:`, `feat(zed-kit):`, `fix:`, `chore:`) — a hook rejects others.
 - Fork naming: crates `zenith_*`, umbrella `zenith`, settings key `"zenith"`, branch `zenith`, data dir `paths::data_dir()` (macOS `~/Library/Application Support/Zenith`), bundle `Zenith.app`. New `zenith_*` crates: GPL-3.0-or-later.
-- All fork code in new crates; upstream files get one-line hooks only (plan/02). Extension/LS-first where possible (plan/16). Shared infra in `zenith_core` (plan/15).
+- All fork code in new crates; upstream files get one-line hooks only (project-docs/plan/02). Extension/LS-first where possible (project-docs/plan/16). Shared infra in `zenith_core` (project-docs/plan/15).
 - Supercharger hook blocks writes under `~/.config/` — give the user the exact edit instead; never work around it.
 
 ## Fork reflexes
 
-Details and evidence: `docs/guides/fork-findings.md`.
+Details and evidence: `project-docs/docs/guides/fork-findings.md`.
 
 - Fork's own `CLAUDE.md` hard rule: any source edit ⇒ prepend `> [!IMPORTANT]` + review line to README.md; only the human removes it.
 - Nothing user-visible says "Zed" (owner rule, 2026-11-16), EXCEPT: upstream credit (About window, README) and "Zed Agent" (their feature/service name; owner 2026-11-20, avoid trademark trouble). Keep upstream LICENSE files; new crates GPL-3.0-or-later.
@@ -43,6 +45,6 @@ Details and evidence: `docs/guides/fork-findings.md`.
 
 ## Project map
 
-- Start at `docs/map/DOCS.md`: open the row for the task, then only the files it links.
+- Start at `project-docs/docs/map/DOCS.md`: open the row for the task, then only the files it links.
 - A change that adds, moves or removes a file a router names updates that router in the same change.
-- Status goes to `HANDOFF.md` §2, new findings to `docs/guides/fork-findings.md`, other reference to `docs/` — not here. Keep this file under ~8 KB.
+- Status goes to `project-docs/HANDOFF.md` §2, new findings to `project-docs/docs/guides/fork-findings.md`, other reference to `project-docs/docs/` — not here. Keep this file under ~8 KB.

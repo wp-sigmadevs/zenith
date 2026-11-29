@@ -149,4 +149,4 @@ Guard rails (enforced by `.claude/hooks/`):
 - Zenith fork code: follows Zed's licences (GPL-3.0 editor, AGPL-3.0 server parts, Apache-2.0 GPUI); new `zenith_*` crates are GPL-3.0-or-later.
 - Standalone language servers (`wp-hooks-ls`, `laravel-ls`, …): MIT, in their own repositories.
 
-Security issues: see [SECURITY.md](SECURITY.md).
+Security issues: see [SECURITY.md](../SECURITY.md).

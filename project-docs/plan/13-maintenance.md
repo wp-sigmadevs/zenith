@@ -3,16 +3,16 @@
 ## Upstream sync
 
 - Cadence: weekly (Zed ships weekly). Small merges beat big ones.
-- Procedure:
+- Single-repo flow (2026-11-29): `main` is the Zenith branch; there is no separate `zenith` branch. Remote `upstream` = `zed-industries/zed`. Procedure:
   ```sh
+  git remote add upstream https://github.com/zed-industries/zed.git   # once per clone
   git fetch upstream
-  git checkout main && git merge --ff-only upstream/main && git push
-  git checkout zenith && git merge main
+  git checkout main && git merge upstream/main
   cargo build && cargo test -p zenith -p zenith_*   # all zenith crates
   ```
-- Merge, don't rebase `zenith` (shared history, fewer repeated conflict resolutions).
+- Merge, don't rebase `main` (shared history, fewer repeated conflict resolutions). Never force-push `main`.
 - Every clone that merges upstream runs once: `git config rerere.enabled true && git config rerere.autoupdate true` (local setting, not pushed; enabled in the main clone 2026-11-17). Resolutions live in `.git/rr-cache`, so a fresh clone starts with none.
-- Track time per merge in a log (`plan/sync-log.md`) → kill criteria in README.
+- Track time per merge in a log (`project-docs/plan/sync-log.md`) → kill criteria in README.
 - Each upstream release: scan changelog for features overlapping ours → drop ours if equivalent.
 
 ## Release (personal use)
@@ -24,8 +24,8 @@
 
 ## CI (optional, GitHub Actions on fork)
 
-- On push to `zenith`: `cargo check`, `cargo test -p zenith_*`, clippy on zenith crates.
-- Weekly scheduled job: test-merge `upstream/main` into `zenith`, open an issue on conflict.
+- On push to `main`: `cargo check`, `cargo test -p zenith_*`, clippy on zenith crates.
+- Weekly scheduled job: test-merge `upstream/main` into `main`, open an issue on conflict.
 - macOS runners are expensive — run the full build locally; CI only checks zenith crates.
 
 ## QA checklist (per release)
