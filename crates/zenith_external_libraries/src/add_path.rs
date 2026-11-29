@@ -117,10 +117,29 @@ pub fn remove_library_path(fs: Arc<dyn Fs>, abs: PathBuf, project: &Entity<Proje
     remove_libraries(std::slice::from_ref(&abs), project, cx);
 }
 
-/// Two settings entries name the same folder when their normalised components match, so a
-/// trailing slash or a `./` does not keep a removed library in the list.
+/// Two settings entries name the same folder when their lexically normalised components match:
+/// a trailing slash, `.` and `..` do not matter, and on macOS neither does ASCII case.
+/// `~` and symlinks are not expanded.
 fn same_path(a: &str, b: &str) -> bool {
-    std::path::Path::new(a).components().eq(std::path::Path::new(b).components())
+    normalised(a) == normalised(b)
+}
+
+fn normalised(path: &str) -> Vec<std::ffi::OsString> {
+    use std::path::Component;
+    let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    for component in std::path::Path::new(path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(parts.last(), Some(last) if last != ".." && last != "/") => {
+                parts.pop();
+            }
+            Component::Normal(name) if cfg!(target_os = "macos") => {
+                parts.push(name.to_ascii_lowercase());
+            }
+            other => parts.push(other.as_os_str().to_os_string()),
+        }
+    }
+    parts
 }
 
 #[cfg(test)]
@@ -133,5 +152,11 @@ mod tests {
         assert!(same_path("/libs/./pkg", "/libs/pkg"));
         assert!(!same_path("/libs/pkg", "/libs/pkg2"));
         assert!(!same_path("/libs/pkg", "/libs"));
+        assert!(same_path("./libs/pkg", "libs/pkg"));
+        assert!(same_path("/libs/other/../pkg", "/libs/pkg"));
+        assert!(!same_path("/libs/../pkg", "/libs/pkg"));
+        assert!(!same_path("/../libs", "/libs/x"));
+        assert_eq!(same_path("/Libs/Pkg", "/libs/pkg"), cfg!(target_os = "macos"));
+        assert!(!same_path("~/libs/pkg", "/Users/me/libs/pkg"), "~ is not expanded");
     }
 }
