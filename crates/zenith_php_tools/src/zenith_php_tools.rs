@@ -797,7 +797,7 @@ fn first_php_root(project: &Entity<Project>, cx: &App) -> Option<PathBuf> {
 
 /// Opens the status as a modal; used when the status bar item is not drawn.
 fn show_status_modal(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let Some(root) = first_root(workspace.project(), cx) else {
+    let Some(root) = first_php_root(workspace.project(), cx) else {
         return;
     };
     workspace.toggle_modal(window, cx, |window, cx| {
@@ -860,7 +860,7 @@ impl PhpStatus {
     /// Looks PHP up again. `offer`: also offer the tool install; a click on the status item
     /// must not, or a closed banner would come back on every click.
     fn refresh_info(&mut self, offer: bool, cx: &mut Context<Self>) {
-        let Some(root) = first_root(&self.project, cx) else {
+        let Some(root) = first_php_root(&self.project, cx) else {
             self.info = None;
             self._refresh = Task::ready(());
             self.pending_offer = false;
@@ -953,7 +953,7 @@ impl Render for PhpStatus {
                             .ok();
                     }))
                     .menu(move |window, cx| {
-                        let root = first_root(&project, cx)?;
+                        let root = first_php_root(&project, cx)?;
                         Some(cx.new(|cx| status_view::PhpStatusView::new(root, window, cx)))
                     })
                     .trigger_with_tooltip(
@@ -1408,7 +1408,7 @@ fn manage(
 
 /// Opens the first folder's profile `install.log` in a read-only editor.
 fn show_install_log(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let Some(root) = first_root(workspace.project(), cx) else {
+    let Some(root) = first_php_root(workspace.project(), cx) else {
         return;
     };
     cx.spawn_in(window, async move |workspace, cx| {
@@ -1927,6 +1927,49 @@ mod tests {
             1,
             "the offer survives the click"
         );
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_status_looks_php_up_in_the_first_php_folder(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tools = tempfile::tempdir().unwrap();
+        let ran = tools.path().join("ran");
+        let php = tools.path().join("php");
+        fs::write(
+            &php,
+            format!("#!/bin/sh\ntouch '{}'\necho 'PHP 8.5.0 (cli)'\n", ran.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&php, fs::Permissions::from_mode(0o755)).unwrap();
+        TEST_CANDIDATES.with(|slot| *slot.borrow_mut() = Some(vec![php]));
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            workspace::init(app_state.clone(), cx);
+            init(cx);
+            app_state
+        });
+        // A JavaScript folder first, a PHP folder second (a real directory: the lookup reads it).
+        let site = tempfile::tempdir().unwrap();
+        fs::write(site.path().join("composer.json"), "{}").unwrap();
+        let site_root = site.path().to_str().unwrap().to_string();
+        let fake = app_state.fs.as_fake();
+        fake.insert_tree("/web", serde_json::json!({ "package.json": "{}" }))
+            .await;
+        fake.insert_tree(&site_root, serde_json::json!({ "composer.json": "{}" }))
+            .await;
+        let project = Project::test(
+            app_state.fs.clone(),
+            [Path::new("/web"), Path::new(&site_root)],
+            cx,
+        )
+        .await;
+        let (_multi, cx) = cx
+            .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        cx.executor().allow_parking();
+        wait_for(cx, || ran.exists());
+        assert!(ran.exists(), "php was looked up for the PHP folder, not /web");
     }
 
     #[cfg(unix)]
