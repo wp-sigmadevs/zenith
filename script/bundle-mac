@@ -234,7 +234,10 @@ function sign_app_binaries() {
     download_git "${target_triple}" "${app_path}/Contents/MacOS/git"
 
     # Note: The app identifier for our development builds is the same as the app identifier for nightly.
-    cp crates/zed/contents/$channel/embedded.provisionprofile "${app_path}/Contents/"
+    # Zenith: the profile belongs to upstream's Apple team; only embed it when really signing.
+    if [[ $can_code_sign = true ]]; then
+        cp crates/zed/contents/$channel/embedded.provisionprofile "${app_path}/Contents/"
+    fi
 
     if [[ $can_code_sign = true ]]; then
         echo "Code signing binaries"
@@ -302,9 +305,14 @@ function sign_app_binaries() {
         echo "Removing symlink to /Applications from ${dmg_source_directory}"
         rm ${dmg_source_directory}/Applications
 
-        echo "Adding license agreement to DMG"
-        npm install --global dmg-license minimist
-        dmg-license script/terms/terms.json "${dmg_file_path}"
+        # Zenith: terms.rtf is upstream's Terms of Service; release CI skips it (also avoids unpinned npm code).
+        if [[ "${ZENITH_SKIP_DMG_LICENSE:-}" = "1" ]]; then
+            echo "ZENITH_SKIP_DMG_LICENSE=1: not adding a license agreement to the DMG"
+        else
+            echo "Adding license agreement to DMG"
+            npm install --global dmg-license minimist
+            dmg-license script/terms/terms.json "${dmg_file_path}"
+        fi
 
         if [[ $can_code_sign = true ]]; then
             echo "Notarizing DMG with Apple"
