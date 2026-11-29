@@ -111,10 +111,16 @@ pub fn remove_library_path(fs: Arc<dyn Fs>, abs: PathBuf, project: &Entity<Proje
             .and_then(|zenith| zenith.external_libraries.as_mut())
             .and_then(|libraries| libraries.paths.as_mut())
         {
-            list.retain(|path| !same_path(path, &target));
+            remove_entry(list, &target);
         }
     });
     remove_libraries(std::slice::from_ref(&abs), project, cx);
+}
+
+/// Removes exactly the entry the user picked: `/x/Lib` and `/x/lib` may both be listed, and only
+/// the duplicate check on Add compares normalised.
+fn remove_entry(list: &mut Vec<String>, target: &str) {
+    list.retain(|path| path != target);
 }
 
 /// Two settings entries name the same folder when their lexically normalised components match:
@@ -145,7 +151,14 @@ fn normalised(path: &str) -> Vec<std::ffi::OsString> {
 
 #[cfg(test)]
 mod tests {
-    use super::same_path;
+    use super::{remove_entry, same_path};
+
+    #[test]
+    fn remove_takes_only_the_exact_entry() {
+        let mut list = vec!["/x/Lib".to_string(), "/x/lib".to_string()];
+        remove_entry(&mut list, "/x/Lib");
+        assert_eq!(list, ["/x/lib"]);
+    }
 
     #[test]
     fn paths_compare_normalised_not_as_strings() {
