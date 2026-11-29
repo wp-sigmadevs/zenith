@@ -4713,6 +4713,11 @@ impl Render for Pane {
                                             |(ix, (label, shortcut, action))| {
                                                 h_flex()
                                                     .id(("empty-pane-hint", ix))
+                                                    .role(gpui::Role::Button)
+                                                    .aria_label(format!(
+                                                        "{label}, {}",
+                                                        spoken_shortcut(&shortcut)
+                                                    ))
                                                     .w_full()
                                                     .justify_between()
                                                     .px_2p5()
@@ -5213,6 +5218,13 @@ impl Render for DraggedTab {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spoken_shortcut_spells_out_modifier_symbols() {
+        assert_eq!(super::spoken_shortcut("Double ⇧"), "Double Shift");
+        assert_eq!(super::spoken_shortcut("⇧⌘O"), "Shift Command O");
+        assert_eq!(super::spoken_shortcut("Ctrl+E"), "Ctrl+E");
+    }
+
     use std::{cell::Cell, iter::zip, num::NonZero, rc::Rc};
 
     use super::*;
@@ -10071,6 +10083,29 @@ mod tests {
 }
 
 /// Zenith: accent line under the active tab, as on the Main board and in PhpStorm.
+/// A shortcut as a screen reader should say it: modifier symbols spelled out.
+fn spoken_shortcut(shortcut: &str) -> String {
+    let mut spoken = String::new();
+    for ch in shortcut.chars() {
+        let word = match ch {
+            '⇧' => "Shift",
+            '⌘' => "Command",
+            '⌥' => "Option",
+            '⌃' => "Control",
+            _ => {
+                spoken.push(ch);
+                continue;
+            }
+        };
+        if !spoken.is_empty() && !spoken.ends_with(' ') {
+            spoken.push(' ');
+        }
+        spoken.push_str(word);
+        spoken.push(' ');
+    }
+    spoken.trim_end().to_string()
+}
+
 fn zenith_active_tab_line(cx: &App) -> gpui::Div {
     div()
         .debug_selector(|| "zenith-active-tab-line".into())
