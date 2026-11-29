@@ -708,7 +708,8 @@ fn install_zenith_zdotdir_in(dir: &Path) -> Option<PathBuf> {
 }
 
 // Every git call below is hardened: a crafted .git/config (core.fsmonitor) or hook in an
-// untrusted project must not run code just because a terminal opened.
+// untrusted project must not run code just because a terminal opened. There is no dirty-state
+// `git status`: it runs filter drivers (filter.<drv>.clean), which a repo can point at any command.
 #[cfg(target_os = "macos")]
 const ZENITH_ZSHRC: &str = r#"_zenith_dir="${ZDOTDIR:-$HOME}"
 ZDOTDIR="$HOME"
@@ -727,13 +728,10 @@ if [ ! -d "$HOME/.oh-my-zsh" ]; then
   alias la='ls -lAh'
   alias gs='git status'
   _zenith_precmd() {
-    local branch dirty=""
+    local branch
     branch=$(command git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null symbolic-ref --short HEAD 2>/dev/null || command git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null rev-parse --short HEAD 2>/dev/null)
     if [ -n "$branch" ]; then
-      if [ -n "$(command git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null status --porcelain --ignore-submodules=all 2>/dev/null | head -n1)" ]; then
-        dirty=" %F{yellow}✗%f"
-      fi
-      _zenith_git_prompt="%F{blue}git:(%F{red}${branch}%F{blue})%f${dirty} "
+      _zenith_git_prompt="%F{blue}git:(%F{red}${branch}%F{blue})%f "
     else
       _zenith_git_prompt=""
     fi
@@ -6558,9 +6556,12 @@ mod tests {
     fn zenith_zshrc_hardens_every_git_call() {
         let hardening =
             "command git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null ";
-        assert_eq!(ZENITH_ZSHRC.matches("command git").count(), 3);
-        assert_eq!(ZENITH_ZSHRC.matches(hardening).count(), 3);
-        assert!(ZENITH_ZSHRC.contains("status --porcelain --ignore-submodules=all"));
+        assert_eq!(ZENITH_ZSHRC.matches("command git").count(), 2);
+        assert_eq!(ZENITH_ZSHRC.matches(hardening).count(), 2);
+        assert!(
+            !ZENITH_ZSHRC.contains("/dev/null status"),
+            "no prompt call may run git status: it runs filter drivers"
+        );
         assert!(!ZENITH_ZSHRC.contains("/tmp"));
         assert!(!ZENITH_ZSHRC.contains("TMPDIR"));
     }
