@@ -116,13 +116,21 @@ fn write_cache_file(path: &Path, cached: &CachedBufferSemanticTokens) -> anyhow:
         std::process::id(),
         NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::write(&temp, bytes).inspect_err(|_| {
-        fs::remove_file(&temp).log_err();
-    })?;
-    fs::rename(&temp, path).inspect_err(|_| {
-        fs::remove_file(&temp).log_err();
-    })?;
+    fs::write(&temp, bytes).inspect_err(|_| remove_temp(&temp))?;
+    fs::rename(&temp, path).inspect_err(|_| remove_temp(&temp))?;
     Ok(())
+}
+
+/// A temp file that is already gone is not an error.
+fn remove_temp(temp: &Path) {
+    remove_file_if_present(temp).log_err();
+}
+
+fn remove_file_if_present(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
 }
 
 /// Temp files a crash left behind: once per run, drops the `*.tmp` older than `max_age`.
@@ -190,6 +198,12 @@ mod tests {
         // The parent "directory" is a regular file, so create_dir_all must fail loudly.
         assert!(write_cache_file(&blocker.join("abc.json"), &payload()).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_temp_file_is_not_an_error() {
+        let missing = std::env::temp_dir().join(format!("zenith-no-such-{}", std::process::id()));
+        assert!(remove_file_if_present(&missing).is_ok());
     }
 
     #[test]
