@@ -152,6 +152,19 @@ pub fn store_dir(cx: &App) -> PathBuf {
 /// Marks an editor showing a scratch file, so `ctrl-r` (context `zenith_scratch`) runs it.
 struct ScratchEditor;
 
+/// Checked when the save fires, not when the editor opened: a Save As into a project
+/// (or a file deleted on disk) must never be written behind the user's back.
+fn should_autosave(buffer: &Entity<language::Buffer>, cx: &App) -> bool {
+    let buffer = buffer.read(cx);
+    buffer.is_dirty()
+        && buffer.file().is_some_and(|file| {
+            !file.disk_state().is_deleted()
+                && file
+                    .as_local()
+                    .is_some_and(|file| is_scratch(&file.abs_path(cx), cx))
+        })
+}
+
 fn autosave_scratch_editor(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(project) = editor.project().cloned() else {
         return;
@@ -169,7 +182,7 @@ fn autosave_scratch_editor(editor: &mut Editor, cx: &mut Context<Editor>) {
                     .timer(Duration::from_millis(500))
                     .await;
                 let task = cx.update(|cx| {
-                    if buffer.read(cx).is_dirty() {
+                    if should_autosave(&buffer, cx) {
                         Some(project.update(cx, |project, cx| project.save_buffer(buffer, cx)))
                     } else {
                         None
@@ -183,7 +196,7 @@ fn autosave_scratch_editor(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
         EditorEvent::Blurred => {
             drop(std::mem::replace(&mut pending_save, Task::ready(())));
-            if buffer.read(cx).is_dirty() {
+            if should_autosave(&buffer, cx) {
                 project
                     .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
                     .detach_and_log_err(cx);
@@ -1553,6 +1566,97 @@ mod tests {
                 .await
         );
         assert_eq!(names(&fixture, cx).len(), 2);
+    }
+
+    fn active_editor(fixture: &Fixture, cx: &mut VisualTestContext) -> Entity<Editor> {
+        fixture.workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("a scratch editor is active")
+        })
+    }
+
+    /// Types into `editor` and lets the 500 ms autosave timer elapse.
+    fn edit_and_wait(editor: &Entity<Editor>, text: &str, cx: &mut VisualTestContext) {
+        editor.update_in(cx, |editor, window, cx| editor.set_text(text, window, cx));
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn autosave_writes_a_dirty_scratch(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        new_scratch(cx, 0);
+        let path = default_store_dir().join("scratch.php");
+        let editor = active_editor(&fixture, cx);
+        edit_and_wait(&editor, "<?php echo 1;", cx);
+        assert_eq!(
+            fixture.fs.load(&path).await.unwrap(),
+            "<?php echo 1;",
+            "a scratch is saved after the pause"
+        );
+    }
+
+    #[gpui::test]
+    async fn autosave_skips_a_scratch_saved_as_into_a_project(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture_with(cx, &["/proj"], None).await;
+        new_scratch(cx, 0);
+        let editor = active_editor(&fixture, cx);
+        let buffer = editor.read_with(cx, |editor, cx| editor.buffer().read(cx).as_singleton());
+        let buffer = buffer.unwrap();
+        let (project, worktree_id) = fixture.workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project().clone();
+            let worktree_id = project
+                .read(cx)
+                .visible_worktrees(cx)
+                .next()
+                .unwrap()
+                .read(cx)
+                .id();
+            (project, worktree_id)
+        });
+        let saved_as = project.update(cx, |project, cx| {
+            project.save_buffer_as(
+                buffer,
+                project::ProjectPath {
+                    worktree_id,
+                    path: util::rel_path::rel_path("copy.php").into(),
+                },
+                cx,
+            )
+        });
+        saved_as.await.unwrap();
+        cx.run_until_parked();
+
+        edit_and_wait(&editor, "<?php echo 2;", cx);
+        assert_eq!(
+            fixture.fs.load(Path::new("/proj/copy.php")).await.unwrap(),
+            "",
+            "a file the user moved into a project is never autosaved"
+        );
+    }
+
+    #[gpui::test]
+    async fn autosave_skips_a_scratch_deleted_on_disk(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture_with(cx, &["/proj"], None).await;
+        new_scratch(cx, 0);
+        let path = default_store_dir().join("scratch.php");
+        let editor = active_editor(&fixture, cx);
+        fixture
+            .fs
+            .remove_file(&path, Default::default())
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        fixture.fs.flush_events(usize::MAX);
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+
+        edit_and_wait(&editor, "<?php echo 3;", cx);
+        assert!(
+            !fixture.fs.is_file(&path).await,
+            "a deleted scratch is not recreated by autosave"
+        );
     }
 
     #[gpui::test]
