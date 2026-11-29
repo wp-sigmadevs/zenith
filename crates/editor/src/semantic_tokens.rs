@@ -1209,16 +1209,13 @@ mod tests {
     #[gpui::test]
     fn semantic_cache_offsets_apply_only_to_a_singleton_buffer(cx: &mut TestAppContext) {
         init_test(cx, |_| {});
-        // Both editors show 3 bytes of text: equal lengths must not pass for "the same buffer".
+        // Both editors show 3 bytes of one buffer: equal lengths must not pass for a singleton.
         let (singleton, _) = cx.add_window_view(|window, cx| {
             build_editor(MultiBuffer::build_simple("one", cx), window, cx)
         });
         let (excerpts, _) = cx.add_window_view(|window, cx| {
             let multi = MultiBuffer::build_multi(
-                [
-                    ("a", vec![Point::new(0, 0)..Point::new(0, 1)]),
-                    ("bc", vec![Point::new(0, 0)..Point::new(0, 2)]),
-                ],
+                [("two", vec![Point::new(0, 0)..Point::new(0, 3)])],
                 cx,
             );
             build_editor(multi, window, cx)
