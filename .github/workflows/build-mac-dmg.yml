@@ -101,8 +101,8 @@ jobs:
           [[ -f "$src" ]] || { echo "missing $src" >&2; exit 1; }
           mkdir -p dist
           dmg="dist/Zenith-${VERSION}-aarch64.dmg"
-          mv "$src" "$dmg"
-          ./script/verify-zenith-dmg "$dmg"
+          mv "$src" "$dmg" "$VERSION"
+          ./script/verify-zenith-dmg "$dmg" "$VERSION"
           (cd dist && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
           cat "$dmg.sha256"
 
@@ -140,6 +140,7 @@ jobs:
         id: prep
         env:
           VERSION: ${{ needs.build-dmg.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cd dist
@@ -148,7 +149,9 @@ jobs:
           cd ..
           if [[ "$VERSION" == 0.* || "$VERSION" == *-* ]]; then pre=true; else pre=false; fi
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
-          sed "s/@VERSION@/${VERSION}/g" .github/release-notes-template.md > release-notes.md
+          # VERSION is validated semver (no sed metacharacters); REPO is escaped for sed anyway.
+          repo_esc=$(printf '%s' "$REPO" | sed 's/[\/&|]/\\&/g')
+          sed -e "s|@VERSION@|${VERSION}|g" -e "s|@REPO@|${repo_esc}|g" .github/release-notes-template.md > release-notes.md
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

@@ -10,6 +10,14 @@ This build is ad-hoc signed and **not notarised by Apple**, so macOS Gatekeeper 
 
 ### Verify the download
 
+Check where the file came from (needs the [GitHub CLI](https://cli.github.com)). This proves the DMG was built by this repository's release workflow:
+
+```sh
+gh attestation verify Zenith-@VERSION@-aarch64.dmg --repo @REPO@ --signer-workflow @REPO@/.github/workflows/build-mac-dmg.yml
+```
+
+Then check the file is intact. The SHA-256 only proves the download is not corrupted; it does not prove who built it.
+
 ```sh
 shasum -a 256 -c Zenith-@VERSION@-aarch64.dmg.sha256
 ```
@@ -20,7 +28,9 @@ It should print `Zenith-@VERSION@-aarch64.dmg: OK`.
 
 1. Open `Zenith-@VERSION@-aarch64.dmg`.
 2. Drag **Zenith** into **Applications**.
-3. First launch: right-click (or Control-click) **Zenith** in Applications, choose **Open**, then **Open** again. If macOS still refuses, run:
+3. Open **Zenith** once. macOS will block it. Then open **System Settings > Privacy & Security**, scroll down to the message that Zenith was blocked, click **Open Anyway** and confirm.
+
+If that does not work, remove the quarantine flag and open Zenith again:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Zenith.app
