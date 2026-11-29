@@ -10,3 +10,4 @@
 - [deploy M4b core facts](deploy-m4b-core-facts.md) — on_save/upload_mapped design, panel exhaustive-match limit, sabotage.py recipe
 - [deploy C2 facts](deploy-c2-facts.md) — sabotage trap needs absolute path, upload_target binding, test-sabotage isolation
 - [deploy C6 facts](deploy-c6-facts.md) — confirmation_matches/RECONFIRM design, edit_servers vs by_hand, connect_gate, nextest filter trap
+- [round 2 semantic token facts](round2-semantic-token-facts.md) — all-fail Err, debounce cfg!(test), cache, .env redaction grammar, zsh prompt hardening, bundle-mac/verify traps, -p unification

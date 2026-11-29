@@ -24,3 +24,4 @@
 - [Deploy C5 facts](gpui-deploy-c5-facts.md) — connect_selected gate, validate_root, task-cancel tests, Enter-on-button keystroke traps (zenith_deploy C5)
 - [Deploy C6 facts](gpui-deploy-c6-facts.md) — UserSavedItem vs autosave/SaveAll test recipes, mapped panel fixture, say() status line, closed-tab sim (zenith_deploy C6 stage 2)
 - [Deploy C7 facts](gpui-deploy-c7-facts.md) — toolbar tab_index/Enter/Tab traps, ListItem overflow, session-mutex list ordering, locate tests (zenith_deploy C7)
+- [Round 2 fixes facts](gpui-round2-fixes-facts.md) — editor paint order (skeleton), modal centring hook, DropdownMenu Enter, Label not in a11y tree, pinned-tab helper, label-matched menu icons
