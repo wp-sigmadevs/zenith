@@ -10201,7 +10201,6 @@ impl Element for EditorElement {
                     window.with_content_mask(below_sticky_headers_mask, |window| {
                         if self.editor.read(cx).should_show_semantic_skeleton(cx) {
                             self.paint_semantic_skeleton(layout, window, cx);
-                            return;
                         }
 
                         self.paint_background(layout, window, cx);

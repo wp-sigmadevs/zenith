@@ -42,6 +42,9 @@ pub(super) struct SemanticTokenState {
     fetched_for_buffers: HashMap<BufferId, clock::Global>,
     skeleton_until: Option<Instant>,
     skeleton_timer_task: Task<()>,
+    /// The loading skeleton is a first-open cue: it arms once per editor, not on every
+    /// failed or empty response.
+    skeleton_shown: bool,
 }
 
 impl SemanticTokenState {
@@ -60,7 +63,18 @@ impl SemanticTokenState {
             fetched_for_buffers: HashMap::default(),
             skeleton_until: None,
             skeleton_timer_task: Task::ready(()),
+            skeleton_shown: false,
         }
+    }
+
+    /// Starts the skeleton window unless it already ran (or is running) for this editor.
+    fn try_arm_skeleton(&mut self, now: Instant) -> bool {
+        if self.skeleton_shown || self.skeleton_until.is_some() {
+            return false;
+        }
+        self.skeleton_shown = true;
+        self.skeleton_until = Some(now + Duration::from_millis(1200));
+        true
     }
 
     pub(super) fn enabled(&self) -> bool {
@@ -104,6 +118,14 @@ impl Editor {
         });
 
         supports
+    }
+
+    /// True when this editor shows exactly `buffer_id` (cached offsets are buffer offsets).
+    fn is_singleton_buffer(&self, buffer_id: BufferId, cx: &App) -> bool {
+        self.buffer
+            .read(cx)
+            .as_singleton()
+            .is_some_and(|buffer| buffer.read(cx).remote_id() == buffer_id)
     }
 
     pub(super) fn should_show_semantic_skeleton(&self, cx: &App) -> bool {
@@ -256,7 +278,7 @@ impl Editor {
                 .map(|s| interner.intern(HighlightStyle::from(s)))
                 .collect();
             let mb_len = multi_buffer_snapshot.len().0;
-            if mb_len != buffer_snapshot.len() {
+            if !self.is_singleton_buffer(bid, cx) {
                 continue;
             }
             let highlights: Vec<SemanticTokenHighlight> = cached
@@ -296,10 +318,9 @@ impl Editor {
                 .read(cx)
                 .semantic_token_highlights
                 .is_empty()
-            && self.semantic_token_state.skeleton_until.is_none()
+            && self.buffer.read(cx).as_singleton().is_some()
+            && self.semantic_token_state.try_arm_skeleton(Instant::now())
         {
-            self.semantic_token_state.skeleton_until =
-                Some(Instant::now() + Duration::from_millis(1200));
             self.semantic_token_state.skeleton_timer_task = cx.spawn(async move |editor, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(1200))
@@ -458,7 +479,7 @@ impl Editor {
                                 if cfg!(not(test)) && !token_highlights.is_empty() {
                                     if let Some(buf) = editor.buffer().read(cx).buffer(buffer_id) {
                                         let buf_snapshot = buf.read(cx).snapshot();
-                                        if multi_buffer_snapshot.len().0 == buf_snapshot.len() {
+                                        if editor.is_singleton_buffer(buffer_id, cx) {
                                             if let Some(abs_path) = buf
                                                 .read(cx)
                                                 .file()
@@ -736,7 +757,7 @@ mod tests {
     use crate::{
         Capability,
         editor_tests::{init_test, update_test_language_settings},
-        test::{build_editor_with_project, editor_lsp_test_context::EditorLspTestContext},
+        test::{build_editor, build_editor_with_project, editor_lsp_test_context::EditorLspTestContext},
     };
 
     use super::*;
@@ -1090,6 +1111,125 @@ mod tests {
 
         assert_eq!(full_counter.load(atomic::Ordering::Acquire), 1);
         assert_eq!(delta_counter.load(atomic::Ordering::Acquire), 1);
+    }
+
+    #[gpui::test]
+    async fn lsp_semantic_tokens_all_requests_failing_keeps_previous_highlights(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx, |_| {});
+
+        update_test_language_settings(cx, &|language_settings| {
+            language_settings.languages.0.insert(
+                "Rust".into(),
+                LanguageSettingsContent {
+                    semantic_tokens: Some(SemanticTokens::Full),
+                    ..LanguageSettingsContent::default()
+                },
+            );
+        });
+
+        let mut cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                semantic_tokens_provider: Some(
+                    lsp::SemanticTokensServerCapabilities::SemanticTokensOptions(
+                        lsp::SemanticTokensOptions {
+                            legend: lsp::SemanticTokensLegend {
+                                token_types: vec!["function".into()],
+                                token_modifiers: Vec::new(),
+                            },
+                            full: Some(lsp::SemanticTokensFullOptions::Bool(true)),
+                            ..lsp::SemanticTokensOptions::default()
+                        },
+                    ),
+                ),
+                ..lsp::ServerCapabilities::default()
+            },
+            cx,
+        )
+        .await;
+
+        let failing = Arc::new(atomic::AtomicBool::new(false));
+        let failing_clone = failing.clone();
+        let mut full_request = cx
+            .set_request_handler::<lsp::request::SemanticTokensFullRequest, _, _>(
+                move |_, _, _| {
+                    let failing = failing_clone.load(atomic::Ordering::Acquire);
+                    async move {
+                        if failing {
+                            anyhow::bail!("the server is not ready");
+                        }
+                        Ok(Some(lsp::SemanticTokensResult::Tokens(
+                            lsp::SemanticTokens {
+                                data: vec![0, 3, 4, 0, 0],
+                                result_id: None,
+                            },
+                        )))
+                    }
+                },
+            );
+
+        cx.set_state("ˇfn main() {}");
+        assert!(full_request.next().await.is_some());
+        cx.run_until_parked();
+        assert_eq!(
+            extract_semantic_highlights(&cx.editor, &cx),
+            vec![MultiBufferOffset(3)..MultiBufferOffset(7)]
+        );
+
+        failing.store(true, atomic::Ordering::Release);
+        cx.set_state("ˇfn main() { a }");
+        assert!(full_request.next().await.is_some());
+        cx.run_until_parked();
+
+        assert_eq!(
+            extract_semantic_highlights(&cx.editor, &cx),
+            vec![MultiBufferOffset(3)..MultiBufferOffset(7)],
+            "a failed refresh must not wipe the highlights that were already there"
+        );
+    }
+
+    #[gpui::test]
+    fn skeleton_arms_once_per_editor(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let mut state = cx.update(|cx| SemanticTokenState::new(cx, true));
+        let now = Instant::now();
+
+        assert!(state.try_arm_skeleton(now));
+        assert!(state.skeleton_until.is_some());
+        // The response arrived empty (or failed): the window is closed, but it must not re-arm.
+        state.skeleton_until = None;
+        assert!(!state.try_arm_skeleton(now));
+        assert!(state.skeleton_until.is_none());
+    }
+
+    #[gpui::test]
+    fn semantic_cache_offsets_apply_only_to_a_singleton_buffer(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        // Both editors show 3 bytes of text: equal lengths must not pass for "the same buffer".
+        let (singleton, _) = cx.add_window_view(|window, cx| {
+            build_editor(MultiBuffer::build_simple("one", cx), window, cx)
+        });
+        let (excerpts, _) = cx.add_window_view(|window, cx| {
+            let multi = MultiBuffer::build_multi(
+                [
+                    ("a", vec![Point::new(0, 0)..Point::new(0, 1)]),
+                    ("bc", vec![Point::new(0, 0)..Point::new(0, 2)]),
+                ],
+                cx,
+            );
+            build_editor(multi, window, cx)
+        });
+        singleton.read_with(cx, |editor, cx| {
+            let id = editor.buffer().read(cx).all_buffers().iter().next().unwrap().read(cx).remote_id();
+            assert!(editor.is_singleton_buffer(id, cx));
+        });
+        excerpts.read_with(cx, |editor, cx| {
+            for buffer in editor.buffer().read(cx).all_buffers() {
+                let id = buffer.read(cx).remote_id();
+                assert!(!editor.is_singleton_buffer(id, cx));
+            }
+        });
     }
 
     #[gpui::test]

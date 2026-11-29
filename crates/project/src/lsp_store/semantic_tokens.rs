@@ -193,6 +193,16 @@ impl LspStore {
                             if version_queried_for == lsp_data.buffer_version
                                 && semantic_tokens_data.generation == query_generation
                             {
+                                if new_tokens.is_empty() {
+                                    // Every request failed: keep the cached tokens, but forget
+                                    // that the servers were queried so the next query retries.
+                                    match for_server {
+                                        Some(server_id) => {
+                                            semantic_tokens_data.fetched_servers.remove(&server_id);
+                                        }
+                                        None => semantic_tokens_data.fetched_servers.clear(),
+                                    }
+                                }
                                 for (server_id, new_tokens_response) in new_tokens {
                                     match new_tokens_response {
                                         SemanticTokensResponse::Full { data, result_id } => {
@@ -392,15 +402,11 @@ impl LspStore {
             }
 
             cx.background_spawn(async move {
-                let mut any_ok = false;
                 let tokens: HashMap<_, _> = join_all(token_tasks)
                     .await
                     .into_iter()
                     .filter_map(|(server_id, response)| match response {
-                        Ok(tokens) => {
-                            any_ok = true;
-                            Some((server_id, tokens))
-                        }
+                        Ok(tokens) => Some((server_id, tokens)),
                         Err(e) => {
                             log::error!(
                                 "Failed to query remote semantic tokens for server {server_id:?}: {e:#}"
@@ -409,7 +415,8 @@ impl LspStore {
                         }
                     })
                     .collect();
-                any_ok.then_some(tokens)
+                // All requests failed: an empty answer keeps the cached tokens, `None` evicts them.
+                Some(tokens)
             })
         }
     }
