@@ -52,7 +52,7 @@ pub(crate) fn add_library_path(
                         .paths
                         .get_or_insert_default();
                     for path in strings {
-                        if !list.contains(&path) {
+                        if !list.iter().any(|existing| same_path(existing, &path)) {
                             list.push(path);
                         }
                     }
@@ -111,8 +111,27 @@ pub fn remove_library_path(fs: Arc<dyn Fs>, abs: PathBuf, project: &Entity<Proje
             .and_then(|zenith| zenith.external_libraries.as_mut())
             .and_then(|libraries| libraries.paths.as_mut())
         {
-            list.retain(|path| path != &target);
+            list.retain(|path| !same_path(path, &target));
         }
     });
     remove_libraries(std::slice::from_ref(&abs), project, cx);
+}
+
+/// Two settings entries name the same folder when their normalised components match, so a
+/// trailing slash or a `./` does not keep a removed library in the list.
+fn same_path(a: &str, b: &str) -> bool {
+    std::path::Path::new(a).components().eq(std::path::Path::new(b).components())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_path;
+
+    #[test]
+    fn paths_compare_normalised_not_as_strings() {
+        assert!(same_path("/libs/pkg/", "/libs/pkg"));
+        assert!(same_path("/libs/./pkg", "/libs/pkg"));
+        assert!(!same_path("/libs/pkg", "/libs/pkg2"));
+        assert!(!same_path("/libs/pkg", "/libs"));
+    }
 }
