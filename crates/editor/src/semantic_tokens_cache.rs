@@ -35,9 +35,7 @@ impl From<HighlightStyle> for CachedHighlightStyle {
 impl From<&CachedHighlightStyle> for HighlightStyle {
     fn from(cached: &CachedHighlightStyle) -> Self {
         let mut style = HighlightStyle::default();
-        style.color = cached
-            .color
-            .map(|(h, s, l, a)| Hsla { h, s, l, a });
+        style.color = cached.color.map(|(h, s, l, a)| Hsla { h, s, l, a });
         style.background_color = cached
             .background_color
             .map(|(h, s, l, a)| Hsla { h, s, l, a });
@@ -206,7 +204,10 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         remove_stale_temp_files(&dir, Duration::ZERO);
         assert!(!dir.join("old.1.0.tmp").exists(), "a stale temp file goes");
-        assert!(dir.join("keep.json").exists(), "only *.tmp files are removed");
+        assert!(
+            dir.join("keep.json").exists(),
+            "only *.tmp files are removed"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

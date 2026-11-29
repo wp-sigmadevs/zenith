@@ -355,7 +355,10 @@ mod zenith_tests {
     fn only_modals_that_ask_are_vertically_centered(cx: &mut TestAppContext) {
         let plain = cx.new(|cx| Plain(cx.focus_handle()));
         plain.read_with(cx, |plain, _| {
-            assert!(!plain.vertically_centered(), "palette-style modals keep the upstream spot");
+            assert!(
+                !plain.vertically_centered(),
+                "palette-style modals keep the upstream spot"
+            );
         });
     }
 }

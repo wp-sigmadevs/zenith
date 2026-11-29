@@ -2192,33 +2192,33 @@ impl DeploymentDialog {
                         cx.stop_propagation();
                     }))
                     .child(
-                    DropdownMenu::new(
-                        "zenith-deploy-type",
-                        selected_type_label,
-                        ContextMenu::build(window, cx, move |mut menu, _window, _cx| {
-                            for (server_type, label) in [
-                                (ServerType::Ftps, "FTPS"),
-                                (ServerType::Ftp, "FTP"),
-                                (ServerType::Sftp, "SFTP"),
-                            ] {
-                                let dialog_weak = dialog_weak.clone();
-                                menu = menu.entry(label, None, move |window, cx| {
-                                    dialog_weak
-                                        .update(cx, |this, cx| {
-                                            this.set_type(server_type, window, cx)
-                                        })
-                                        .ok();
-                                });
-                            }
-                            menu
-                        }),
-                    )
-                    .style(DropdownStyle::Outlined)
-                    .full_width(true)
-                    .handle(self.type_menu_handle.clone())
-                    .tab_index(0isize)
-                    .aria_label("Server type"),
-                ),
+                        DropdownMenu::new(
+                            "zenith-deploy-type",
+                            selected_type_label,
+                            ContextMenu::build(window, cx, move |mut menu, _window, _cx| {
+                                for (server_type, label) in [
+                                    (ServerType::Ftps, "FTPS"),
+                                    (ServerType::Ftp, "FTP"),
+                                    (ServerType::Sftp, "SFTP"),
+                                ] {
+                                    let dialog_weak = dialog_weak.clone();
+                                    menu = menu.entry(label, None, move |window, cx| {
+                                        dialog_weak
+                                            .update(cx, |this, cx| {
+                                                this.set_type(server_type, window, cx)
+                                            })
+                                            .ok();
+                                    });
+                                }
+                                menu
+                            }),
+                        )
+                        .style(DropdownStyle::Outlined)
+                        .full_width(true)
+                        .handle(self.type_menu_handle.clone())
+                        .tab_index(0isize)
+                        .aria_label("Server type"),
+                    ),
             );
         let is_ftp = server.server_type != ServerType::Sftp;
         let project_only = server.project.is_some();
@@ -2620,30 +2620,28 @@ impl DeploymentDialog {
                 )
             })
             .child(
-                h_flex()
-                    .justify_end()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .child(Self::pressed(
-                                |this, window, cx| this.cancel(&menu::Cancel, window, cx),
-                                |on_click| {
-                                    Button::new("zenith-deploy-cancel", "Cancel")
-                                        .style(ButtonStyle::Outlined)
-                                        .tab_index(0isize)
-                                        .on_click(on_click)
-                                },
-                                cx,
-                            ))
-                            // Enter on OK is the dialog's own confirm: it saves.
-                            .child(
-                                Button::new("zenith-deploy-ok", "OK")
-                                    .style(ButtonStyle::Tinted(ui::TintColor::Accent))
+                h_flex().justify_end().child(
+                    h_flex()
+                        .gap_1p5()
+                        .child(Self::pressed(
+                            |this, window, cx| this.cancel(&menu::Cancel, window, cx),
+                            |on_click| {
+                                Button::new("zenith-deploy-cancel", "Cancel")
+                                    .style(ButtonStyle::Outlined)
                                     .tab_index(0isize)
-                                    .disabled(!can_save)
-                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                            ),
-                    ),
+                                    .on_click(on_click)
+                            },
+                            cx,
+                        ))
+                        // Enter on OK is the dialog's own confirm: it saves.
+                        .child(
+                            Button::new("zenith-deploy-ok", "OK")
+                                .style(ButtonStyle::Tinted(ui::TintColor::Accent))
+                                .tab_index(0isize)
+                                .disabled(!can_save)
+                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        ),
+                ),
             )
     }
 }
@@ -4315,7 +4313,10 @@ mod tests {
         cx.run_until_parked();
 
         dialog.read_with(cx, |dialog, _| {
-            assert!(dialog.type_menu_handle.is_deployed(), "Enter opened the menu");
+            assert!(
+                dialog.type_menu_handle.is_deployed(),
+                "Enter opened the menu"
+            );
             assert!(!dialog.saving, "Enter did not start a save");
         });
         let saved = cx.update(|_, cx| ServerStore::global(cx).read(cx).servers().clone());

@@ -130,7 +130,8 @@ fn normalised(path: &str) -> Vec<std::ffi::OsString> {
     for component in std::path::Path::new(path).components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir if matches!(parts.last(), Some(last) if last != ".." && last != "/") => {
+            Component::ParentDir if matches!(parts.last(), Some(last) if last != ".." && last != "/") =>
+            {
                 parts.pop();
             }
             Component::Normal(name) if cfg!(target_os = "macos") => {
@@ -156,7 +157,13 @@ mod tests {
         assert!(same_path("/libs/other/../pkg", "/libs/pkg"));
         assert!(!same_path("/libs/../pkg", "/libs/pkg"));
         assert!(!same_path("/../libs", "/libs/x"));
-        assert_eq!(same_path("/Libs/Pkg", "/libs/pkg"), cfg!(target_os = "macos"));
-        assert!(!same_path("~/libs/pkg", "/Users/me/libs/pkg"), "~ is not expanded");
+        assert_eq!(
+            same_path("/Libs/Pkg", "/libs/pkg"),
+            cfg!(target_os = "macos")
+        );
+        assert!(
+            !same_path("~/libs/pkg", "/Users/me/libs/pkg"),
+            "~ is not expanded"
+        );
     }
 }

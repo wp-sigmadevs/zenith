@@ -5926,14 +5926,16 @@ impl EditorElement {
             let y = text_bounds.origin.y + line_height * row as f32 + y_offset;
             if gutter_bounds.size.width > px(24.) {
                 let gutter_x = gutter_bounds.origin.x + px(14.);
-                window.paint_quad(gpui::fill(
-                    gpui::Bounds::new(
-                        gpui::point(gutter_x, y),
-                        gpui::size(px(14.), pill_height),
-                    ),
-                    pill_color,
-                )
-                .corner_radii(px(3.)));
+                window.paint_quad(
+                    gpui::fill(
+                        gpui::Bounds::new(
+                            gpui::point(gutter_x, y),
+                            gpui::size(px(14.), pill_height),
+                        ),
+                        pill_color,
+                    )
+                    .corner_radii(px(3.)),
+                );
             }
             let (indent, widths) = pattern[row % pattern.len()];
             let mut x = text_bounds.origin.x + px(12. + indent);

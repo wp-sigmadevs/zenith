@@ -1938,7 +1938,10 @@ mod tests {
         let php = tools.path().join("php");
         fs::write(
             &php,
-            format!("#!/bin/sh\ntouch '{}'\necho 'PHP 8.5.0 (cli)'\n", ran.display()),
+            format!(
+                "#!/bin/sh\ntouch '{}'\necho 'PHP 8.5.0 (cli)'\n",
+                ran.display()
+            ),
         )
         .unwrap();
         fs::set_permissions(&php, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1969,7 +1972,10 @@ mod tests {
             .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
         cx.executor().allow_parking();
         wait_for(cx, || ran.exists());
-        assert!(ran.exists(), "php was looked up for the PHP folder, not /web");
+        assert!(
+            ran.exists(),
+            "php was looked up for the PHP folder, not /web"
+        );
     }
 
     #[cfg(unix)]

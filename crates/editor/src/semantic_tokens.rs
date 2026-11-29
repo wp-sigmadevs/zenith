@@ -480,10 +480,10 @@ impl Editor {
                                     if let Some(buf) = editor.buffer().read(cx).buffer(buffer_id) {
                                         let buf_snapshot = buf.read(cx).snapshot();
                                         if editor.is_singleton_buffer(buffer_id, cx) {
-                                            if let Some(abs_path) = buf
-                                                .read(cx)
-                                                .file()
-                                                .and_then(|f| f.as_local().map(|local| local.abs_path(cx)))
+                                            if let Some(abs_path) =
+                                                buf.read(cx).file().and_then(|f| {
+                                                    f.as_local().map(|local| local.abs_path(cx))
+                                                })
                                             {
                                                 let content_hash = fnv1a_64(
                                                     buf_snapshot
@@ -757,7 +757,9 @@ mod tests {
     use crate::{
         Capability,
         editor_tests::{init_test, update_test_language_settings},
-        test::{build_editor, build_editor_with_project, editor_lsp_test_context::EditorLspTestContext},
+        test::{
+            build_editor, build_editor_with_project, editor_lsp_test_context::EditorLspTestContext,
+        },
     };
 
     use super::*;
@@ -1222,7 +1224,15 @@ mod tests {
             build_editor(multi, window, cx)
         });
         singleton.read_with(cx, |editor, cx| {
-            let id = editor.buffer().read(cx).all_buffers().iter().next().unwrap().read(cx).remote_id();
+            let id = editor
+                .buffer()
+                .read(cx)
+                .all_buffers()
+                .iter()
+                .next()
+                .unwrap()
+                .read(cx)
+                .remote_id();
             assert!(editor.is_singleton_buffer(id, cx));
         });
         excerpts.read_with(cx, |editor, cx| {

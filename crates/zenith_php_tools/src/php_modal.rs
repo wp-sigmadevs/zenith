@@ -1067,10 +1067,16 @@ mod tests {
             app_state
         });
         let fs = app_state.fs.as_fake();
-        fs.insert_tree("/web", json!({ "package.json": "{}" })).await;
-        fs.insert_tree("/site", json!({ "composer.json": "{}" })).await;
-        let project =
-            Project::test(app_state.fs.clone(), [Path::new("/web"), Path::new("/site")], cx).await;
+        fs.insert_tree("/web", json!({ "package.json": "{}" }))
+            .await;
+        fs.insert_tree("/site", json!({ "composer.json": "{}" }))
+            .await;
+        let project = Project::test(
+            app_state.fs.clone(),
+            [Path::new("/web"), Path::new("/site")],
+            cx,
+        )
+        .await;
         let (multi_workspace, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
         let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
