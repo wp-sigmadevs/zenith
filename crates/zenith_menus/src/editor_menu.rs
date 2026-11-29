@@ -375,7 +375,7 @@ fn item_icon(label: &str) -> Option<(IconName, Color)> {
         "Show Context Actions" => Some((IconName::ZenithLightbulb, Color::Muted)),
         "Cut" => Some((IconName::Scissors, Color::Muted)),
         "Copy" => Some((IconName::Copy, Color::Muted)),
-        "Paste" | "Compare with Clipboard" => Some((IconName::ToolCopy, Color::Warning)),
+        "Paste" | "Compare with Clipboard" => Some((IconName::Copy, Color::Warning)),
         "String Manipulation" => Some((IconName::Pencil, Color::Success)),
         "Git" => Some((IconName::ZenithGitBranch, Color::Muted)),
         _ => None,

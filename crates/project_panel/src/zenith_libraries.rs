@@ -265,7 +265,7 @@ impl ProjectPanel {
             return if entry.path.is_empty() {
                 (
                     format!("{filename} (read-only)"),
-                    Some(SharedString::from(IconName::BookCopy.path())),
+                    Some(SharedString::from(IconName::ZenithBookCopy.path())),
                     depth + 1,
                 )
             } else {

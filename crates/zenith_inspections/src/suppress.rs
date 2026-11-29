@@ -131,7 +131,7 @@ impl SuppressProvider {
                     };
                     actions.push(CodeAction {
                         server_id: analyzer.server_id(),
-                        range: entry.range.clone(),
+                        range: entry.range,
                         lsp_action: LspAction::Action(Box::new(lsp::CodeAction {
                             title,
                             kind: Some(lsp::CodeActionKind::QUICKFIX),

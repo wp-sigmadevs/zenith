@@ -466,7 +466,7 @@ impl Panel for WpHooksPanel {
     }
 
     fn icon(&self, _window: &Window, _cx: &App) -> Option<IconName> {
-        Some(IconName::BookCopy)
+        Some(IconName::ZenithBookCopy)
     }
 
     fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
@@ -538,7 +538,7 @@ impl Render for WpHooksPanel {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(Icon::new(IconName::BookCopy).color(Color::Accent))
+                            .child(Icon::new(IconName::ZenithBookCopy).color(Color::Accent))
                             .child(
                                 Label::new("WordPress Hooks").weight(gpui::FontWeight::SEMIBOLD),
                             ),

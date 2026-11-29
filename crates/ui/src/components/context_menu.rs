@@ -1528,7 +1528,7 @@ impl ContextMenu {
             "Copy" | "Copy Path" | "Copy Relative Path" | "Copy / Paste Special" => {
                 Some((IconName::Copy, Color::Muted))
             }
-            "Paste" | "Compare with Clipboard" => Some((IconName::ToolCopy, Color::Warning)),
+            "Paste" | "Compare with Clipboard" => Some((IconName::Copy, Color::Warning)),
             "String Manipulation" | "Rename" | "Rename..." | "Rename…" => {
                 Some((IconName::Pencil, Color::Success))
             }

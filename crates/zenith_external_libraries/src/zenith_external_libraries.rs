@@ -116,13 +116,13 @@ const LIBRARY_TABLE: &[(&str, &[&str], &str, IconName)] = &[
         "wp-includes",
         &["wp-load.php", "wp-config.php", "wp-settings.php"],
         "WordPress Core (wp-includes)",
-        IconName::BookCopy,
+        IconName::ZenithBookCopy,
     ),
     (
         "wp-admin",
         &["wp-load.php", "wp-config.php", "wp-settings.php"],
         "WordPress Core (wp-admin)",
-        IconName::BookCopy,
+        IconName::ZenithBookCopy,
     ),
 ];
 
@@ -242,7 +242,7 @@ pub fn decorate_row(kind: RowKind, project: Option<&str>, row: RowDecoration) ->
     match kind {
         RowKind::Section => RowDecoration {
             filename: "External Libraries".to_string(),
-            icon: Some(SharedString::from(IconName::BookCopy.path())),
+            icon: Some(SharedString::from(IconName::ZenithBookCopy.path())),
             depth: 0,
         },
         RowKind::Library { label, icon } => RowDecoration {
