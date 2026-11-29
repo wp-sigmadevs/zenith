@@ -16,13 +16,16 @@ grep -Eq 'pull_request' "$wf" && bad "pull_request* trigger present" || true
 
 # 3. top-level permissions
 grep -Eq '^permissions:' "$wf" || bad "no top-level permissions:"
+# the top-level block must be exactly `contents: read`
+top=$(awk '/^permissions:/{f=1;next} f&&/^[^ #]/{exit} f&&NF&&$0!~/^[[:space:]]*#/{print}' "$wf" | tr -d ' ')
+[[ "$top" = "contents:read" ]] || bad "top-level permissions is not exactly 'contents: read' (got: $top)"
 
-# 4. no `${{ github.` inside run: blocks
+# 4. no `${{` expression of any kind inside run: blocks
 awk '
   /^[[:space:]-]*run:[[:space:]]*[|>]/ { match($0,/^ *(- )?/); ind=RLENGTH; inrun=1; next }
-  /^[[:space:]-]*run:/ { if ($0 ~ /\$\{\{[[:space:]]*github\./) { print "FAIL: line " NR ": " $0; bad=1 } next }
+  /^[[:space:]-]*run:/ { if ($0 ~ /\$\{\{/) { print "FAIL: line " NR ": " $0; bad=1 } next }
   inrun { match($0,/^ */); if ($0 !~ /^[[:space:]]*$/ && RLENGTH<=ind) inrun=0 }
-  inrun && /\$\{\{[[:space:]]*github\./ { print "FAIL: line " NR ": " $0; bad=1 }
+  inrun && /\$\{\{/ { print "FAIL: line " NR ": " $0; bad=1 }
   END { exit bad }
 ' "$wf" || rc=1
 

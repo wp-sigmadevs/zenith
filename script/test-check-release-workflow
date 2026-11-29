@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Negative tests: each mutated copy of the workflow must make check-release-workflow fail.
+set -euo pipefail
+d=$(dirname "$0")
+wf=${1:-.github/workflows/build-mac-dmg.yml}
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+"$d/check-release-workflow" "$wf" >/dev/null || { echo "baseline must pass"; exit 1; }
+n=0
+neg() { # neg <name> <python expr transforming s>
+    python3 -c "import sys;s=open(sys.argv[1]).read();s=$2;open(sys.argv[3],'w').write(s)" "$wf" x "$t/$1.yml"
+    if "$d/check-release-workflow" "$t/$1.yml" >/dev/null 2>&1; then echo "FAIL: '$1' was not rejected"; exit 1; fi
+    n=$((n + 1))
+}
+neg unpinned     "s.replace('4d101475d8b20a2381f78447822ac1eab6504dd8','v4')"
+neg vtag         "s.replace('\"zenith-v*\"','\"v*\"')"
+neg prt          "s+'\n# pull_request_target\n'"
+neg noperms      "s.replace('permissions:\n  contents: read\n','',1)"
+neg writeperms   "s.replace('permissions:\n  contents: read\n','permissions:\n  contents: write\n',1)"
+neg extraperms   "s.replace('permissions:\n  contents: read\n','permissions:\n  contents: read\n  issues: write\n',1)"
+neg runctx       "s+'      - run: |\n          echo \"\${{ github.ref }}\"\n'"
+neg runenv       "s+'      - run: |\n          echo \"\${{ env.X }}\"\n'"
+neg runinline    "s+'      - run: echo \${{ secrets.X }}\n'"
+echo "test-check-release-workflow: OK ($n negative cases rejected)"
