@@ -4,6 +4,17 @@
 
 Zenith is a fork of [Zed](https://github.com/zed-industries/zed), licensed GPL-3.0-or-later (some crates Apache-2.0; see `LICENSE-GPL`, `LICENSE-APACHE` and each crate's licence file). Zenith is not affiliated with or endorsed by Zed Industries; "Zed" is their trademark. Source for every Zenith build is in this repository at the release tag. Upstream README follows.
 
+## Download
+
+Latest build: <https://github.com/wp-sigmadevs/zenith/releases/latest>
+
+- Apple Silicon macOS only. Pre-release: expect rough edges.
+- Builds are ad-hoc signed and not notarised, so macOS blocks the first launch. The release notes give the "Open Anyway" and `xattr` steps.
+- Verify a download with `gh attestation verify <file> --repo wp-sigmadevs/zenith`.
+- Zenith's plans, specs and project notes are in [`project-docs/README.md`](project-docs/README.md).
+- Zenith is built on [Zed](https://github.com/zed-industries/zed) by Zed Industries; the upstream README follows.
+
+
 ---
 
 # Zed
