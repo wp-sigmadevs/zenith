@@ -12,7 +12,7 @@ Assumptions: "Edit anyway" action; shortcuts other than ⌘↓ are placeholders;
 
 ## 24-new-php-class (plan 20)
 Surface: dialog with template list (built-in/user/project), form, live preview. States: Class (in window), Interface, Enum, Trait, project template with prompts, folder not PSR-4 mapped (warn), invalid name, file exists, focus ring.
-Assumptions: enum backing type field, namespace read-only, Observer/Acme Service sample templates.
+Assumptions: enum backing type field, namespace read-only, Observer/Larkspur Service sample templates.
 
 ## 25-live-templates-and-postfix (plan 26)
 Surface: completion popup with live template items + doc pane, postfix popups (PHP, TS), expanded tab stops 1/2/last, expanded postfix, surround-with menu, "not offered in string".

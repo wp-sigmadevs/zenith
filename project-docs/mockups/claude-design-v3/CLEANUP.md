@@ -96,3 +96,11 @@ Not raised: SVG `font-size="7"` / `6.6` attributes inside the 16px file-type ico
 Boards visually changed >1.5% (all 14 opened and checked): 22, 23, 24, 25, 26, 30, 42, 45, 52, 53, 54, 47, 49 plus 38 (opened). Others <1.4% (text/colour shifts only).
 Breakage fixed: 47/48/49/50/51 ".php" file badge (16px box, text raised from 8px): now width 24px, single-letter "U" badges keep 16px; 47 tree spacer got flex:none so the selected row stays aligned. 54: tab-order panel 330 -> 372px and shortcut last column nowrap (two labels had wrapped). 38: subtitle max-width 1300 -> 1560px (it was wrapping to two lines and pushing the bottom row off the board; stale PNG had it on one line).
 Noted, not new: 24 sidebar labels (Eloquent Observer, PROJECT TEMPLATES) already wrapped before this pass.
+
+## Taste pass
+- Placeholder "Acme" -> "Larkspur" (acme -> larkspur, ACME -> LARKSPUR): 164 uses in 26 board HTML files plus NOTES.md (g3, g5) and BOARD-GUIDE.md. b*.py generators left stale on purpose.
+- Visible em/en dashes: 5 em (boards 26, 28 empty-cell placeholders) and 2 en (40 "Lines 29-30", 44 icon label) replaced with hyphens. None left in NOTES.md.
+- Raw hex outside <svg>: 17 colour literals replaced with tokens (other hex was already tokenised). #383b42 -> --border (20), #ffb14d -> --warn-text (53); 3 avatar fills (13, 15), #c678dd (47, 48), 2 brand dots (51) became new tokens.
+- Tokens added (tokens.css, "taste pass" block): --av-1, --av-2, --av-3, --syn-kw-2, --brand-a, --brand-b.
+- Left as is: #482 (issue number, not a colour, 41); "--accent #538af9" in board 54 is documentation text showing the token value.
+- Re-rendered 29 boards at unchanged heights; only 30 differed >1.5% (3.25%, font sub-pixel shifts, opened and compared with before: no breakage). Before copies in _before3/.

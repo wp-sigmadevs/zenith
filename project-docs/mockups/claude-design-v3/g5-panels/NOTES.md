@@ -4,7 +4,7 @@ Generator: `lib.py` (shared chrome) + `b32.py`..`b36.py`; rerun `python3 bNN.py`
 
 ## 32 Problems and inspections (plan 21)
 Bottom-dock Problems, scope "Since branch", baseline banner, grouped by file then severity, quick-fix and suppress menu on a fixable row. States: scope and analyzer menus, running with per-analyzer progress, empty, PHPStan failure, untrusted-project fallback.
-Assumptions: Group by default is File; text filter field, "Preview changes" item and the retry-with-memory-limit action are inferred from the plan's quick-fix preview (plan 09) and PHPStan flags. No keybinding for the toggle (plan says none). Project is acme-shop (WordPress plugin).
+Assumptions: Group by default is File; text filter field, "Preview changes" item and the retry-with-memory-limit action are inferred from the plan's quick-fix preview (plan 09) and PHPStan flags. No keybinding for the toggle (plan says none). Project is larkspur-shop (WordPress plugin).
 
 ## 33 TODO (plan 27)
 Bottom-dock TODO grouped by file, pattern switches with counts, Author and Age filters (git blame), commit warning banner, editor highlight per pattern. States: filter menus, empty by filters, first-scan progress, Commit panel warning.

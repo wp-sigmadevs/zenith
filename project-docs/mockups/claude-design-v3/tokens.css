@@ -54,6 +54,10 @@
   --err-soft:#ff8a8a;  --err-soft-2:#ff8f8f;   /* error badge/pill text: g1+g6 (12-16, 37-41) / g2+g7 (17,19,42-46) */
   --ok-soft:#8fd0a4;   --warn-soft:#ffb25e; --warn-soft-2:#ffb866;    /* ok / warn badge text (27-31 / 37-41; #ffb866 in 12-16) */
   --ok-bg-2:rgba(109,176,131,.16); --err-bg-2:rgba(244,71,71,.16); --err-bg-3:rgba(244,71,71,.12);  /* 37-41, 37-41, 37/39/40 */
+  /* taste pass (hex cleanup) */
+  --av-1:#8a4a7c; --av-2:#4a7c6a; --av-3:#7c6a4a;   /* 13, 15: recent-project avatar fills */
+  --syn-kw-2:#c678dd;                               /* 47, 48: keyword purple in stack-trace/coverage snippets */
+  --brand-a:#e8326a; --brand-b:#2a7de1;             /* 51: provider brand dots (WS / mark) */
   /* ---- radii ---- */
   --r-window:12px; --r-modal:12px; --r-island:10px; --r-popover:10px; --r-card:8px;
   --r-rail:7px; --r-search:7px; --r-ctl:6px; --r-badge:5px; --r-key:4px; --r-pill:999px;
