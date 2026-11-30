@@ -83,7 +83,7 @@ pub fn chevron(cx: &App) -> Option<Icon> {
     })
 }
 
-/// 20 px badge, radius 5, 9.5 px bold white letters on `color`.
+/// 20 px badge, radius 5, 11 px bold white letters on `color`.
 fn badge(initials: &str, color: Hsla) -> impl IntoElement + use<> {
     div()
         .flex_none()
@@ -94,7 +94,7 @@ fn badge(initials: &str, color: Hsla) -> impl IntoElement + use<> {
         .rounded(px(5.))
         .bg(color)
         .text_color(gpui::white())
-        .text_size(rems_from_px(9.5_f32))
+        .text_size(rems_from_px(11_f32))
         .font_weight(FontWeight::BOLD)
         .child(SharedString::from(initials.to_string()))
 }
