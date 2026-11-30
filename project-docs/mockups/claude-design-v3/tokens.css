@@ -1,0 +1,122 @@
+/* Zenith design tokens. Source: project-docs/mockups/claude-design/Components.dc.html and Main.dc.html.
+   Every v3 board links this file. Do not hard-code a colour, radius or size that has a token here.
+   If a board needs a value not listed, add it HERE under the matching section with a comment saying which board needs it.
+   One definition per name. Dropped duplicates are recorded in "resolved conflicts" at the bottom. */
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap");
+:root{
+  /* ---- surfaces ---- */
+  --bg-canvas:#131416;      /* page behind the window */
+  --bg-ring:#1e1f22;        /* 1px ring around islands, deepest chrome */
+  --bg-window:#2b2d30;      /* window and panels */
+  --bg-editor:#282c34;      /* editor island */
+  --bg-field:#31343a;       /* search box, inputs */
+  --bg-hint:#363c44;        /* hint pill */
+  --border:#393b40;
+  /* ---- interaction ---- */
+  --sel:#2a4371;            /* selected row / rail button */
+  --tab-active:#233558;
+  --accent:#538af9;         /* tab underline, focus ring, links base */
+  --accent-text:#71a1fe;
+  --accent-hover:#a9c4ff;
+  --primary:#3574f0;        /* primary button */
+  --primary-hover:#4a82f4;  /* g1 */
+  --on-primary:#ffffff;     /* text on --primary buttons, 4.6:1 */
+  --agent:#ff7a3d;          /* agent chip, pending-agent dot */
+  --agent-bg:rgba(255,122,61,.14);
+  --hover:rgba(255,255,255,.08);
+  --hl-line:rgba(255,255,255,.06);   /* jumped-to / current line in the editor (27-36) */
+  --match-bg:rgba(83,138,249,.30);   /* search match highlight (17-21) */
+  --track-off:#4a4d54;               /* toggle off track (g1) */
+  --badge-bg:#4a5b8c;                /* count / key badge fill, 33 boards */
+  --icon-dim:#7d8bb0;                /* dim row icon fill (17,18,20,21 + others) */
+  --line-on-primary:rgba(255,255,255,.4); --line-on-primary-dim:rgba(255,255,255,.3);  /* key-cap border on primary buttons */
+  --kbd-on-primary-bg:rgba(0,0,0,.22);    --kbd-on-primary-line:rgba(255,255,255,.25); /* key-cap on selected row (37-41) */
+  --row-tint:rgba(255,255,255,.04);       /* subtle row/header tint (17-21, 40) */
+  --focus-halo:rgba(83,138,249,.35);      /* 2px halo outside an accent focus ring (17-21) */
+  /* ---- text ---- */
+  --text:#dfe1e5;
+  --text-2:#b4b7be;
+  --text-3:#9a9da4;         /* was #8c8f96 (4.2:1 on --bg-window); owner decision, now >= 4.5:1 */
+  --text-dis:#6b6e75;       /* disabled menu text, chevrons (17-21) */
+  --linenum:#495162;
+  --indent-guide:#3b4048;
+  /* ---- status ---- */
+  --ok:#6db083;
+  --err:#f44747;            /* icons / large marks only (3.8:1) */
+  --warn:#ff8c00;
+  --err-text:#ff7b72;       /* error TEXT on --bg-window, 5.4:1 */
+  --warn-text:#ffb257;      /* warning text on tinted rows, 7.8:1 on --bg-window */
+  --warn-bg:#44321d;
+  --err-bg:rgba(244,71,71,.14);
+  --ok-bg:rgba(109,176,131,.14);
+  --info-bg:rgba(83,138,249,.14);
+  /* stray values used by >= 3 boards (added in cleanup): soft status text, stronger tints */
+  --err-soft:#ff8a8a;  --err-soft-2:#ff8f8f;   /* error badge/pill text: g1+g6 (12-16, 37-41) / g2+g7 (17,19,42-46) */
+  --ok-soft:#8fd0a4;   --warn-soft:#ffb25e; --warn-soft-2:#ffb866;    /* ok / warn badge text (27-31 / 37-41; #ffb866 in 12-16) */
+  --ok-bg-2:rgba(109,176,131,.16); --err-bg-2:rgba(244,71,71,.16); --err-bg-3:rgba(244,71,71,.12);  /* 37-41, 37-41, 37/39/40 */
+  /* ---- radii ---- */
+  --r-window:12px; --r-modal:12px; --r-island:10px; --r-popover:10px; --r-card:8px;
+  --r-rail:7px; --r-search:7px; --r-ctl:6px; --r-badge:5px; --r-key:4px; --r-pill:999px;
+  /* ---- sizes (px) ---- */
+  --h-titlebar:42px; --w-rail:40px; --rail-btn:30px; --gap-island:5px;
+  --h-tab:36px; --h-crumb:28px; --h-status:26px; --h-row:24px; --h-panel-head:36px;
+  --w-panel:300px; --h-btn:26px; --h-pill:20px;
+  --h-input:26px; --w-modal:640px;   /* g9 */
+  /* ---- type ---- */
+  --font:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+  --fs-base:13px; --fs-head:12.5px; --fs-small:12px; --fs-pill:11px; --fs-caps:10.5px;
+  --fs-code:13.5px; --lh-code:24px;
+  /* ---- overlays / shadows ---- */
+  --scrim:rgba(19,20,22,.62);                  /* dim layer behind a dialog or popup */
+  --shadow-pop:0 12px 36px rgba(0,0,0,.5);
+  --shadow-float:0 18px 48px rgba(0,0,0,.6);   /* 55 */
+  --shadow-dialog:0 24px 64px rgba(0,0,0,.6);  /* floating dialog, 15 uses */
+  --shadow-dialog-lg:0 24px 70px rgba(0,0,0,.6);  /* 42-46 dialogs */
+  --shadow-menu:0 12px 32px rgba(0,0,0,.5);    /* context menu / small popover, 15 uses */
+  --shadow-window:0 30px 80px rgba(0,0,0,.55); /* window drop shadow, as Main (47-51) */
+  /* ---- code syntax (on --bg-editor; values from Main.dc.html) ---- */
+  --syn-text:#abb2bf; --syn-kw:#c88da2; --syn-str:#98c379; --syn-num:#d19a66; --syn-fn:#61afef;
+  --syn-var:#e06c75; --syn-cls:#649fc4; --syn-ns:#63b7c0; --syn-key:#e5c07b; --syn-meth:#4fb3be; --syn-com:#8b919c;
+  --syn-brace:#d8b860; --syn-paren:#6cb463; --syn-const:#d4886a;  /* genuinely different colours, used only by g3 chrome.css (brackets, constants) */
+  --alt-kw:#cf8e6d; --alt-str:#6aab73; --alt-fn:#56a8f5; --alt-var:#c77dbb; --alt-com:#7a7e85;  /* g1 (12-16) mini code previews, JetBrains-like palette, deliberately different from --syn-* */
+  /* ---- diff / conflict tints (low-alpha status colours over --bg-editor) ---- */
+  --diff-add-bg:rgba(109,176,131,.17); --diff-add-word:rgba(109,176,131,.38);
+  --diff-del-bg:rgba(244,71,71,.15);   --diff-del-word:rgba(244,71,71,.36);
+  --diff-mod-bg:rgba(83,138,249,.17);  --diff-mod-word:rgba(83,138,249,.38);
+  --conflict-bg:rgba(255,140,0,.17);   --conflict-word:rgba(255,140,0,.34);
+  /* ---- special (group-specific, genuinely unique) ---- */
+  --stop-bg:rgba(83,138,249,.30);      /* 25: active snippet tab stop */
+  --stop-line:rgba(83,138,249,.75);    /* 25: pending tab stop outline */
+  --client-bg:rgba(83,138,249,.18);    /* 27-31: client component badge fill */
+  --logo-deep:#1b1446; --logo-mid:#2a1d6b; --logo-spark:#fff4d6;   /* Zenith mark gradient + spark, inline SVG in 28 boards */
+  --term-bg:#1e1f22;                   /* 28, 30, 36: terminal surface (same hex as --bg-ring, kept for meaning) */
+  --lang-php:#7e57c2; --lang-js:#d8b860; --lang-sh:#6db083; --lang-http:#4fb3be; --lang-ts:#50a8ff;  /* scratch language marks */
+  --tl-red:#ff5f57; --tl-yellow:#febc2e; --tl-green:#28c840;                                          /* window traffic lights */
+  --flame-core:#2e4f94; --flame-plugin:#8a4a22; --flame-vendor:#4a4d55; --flame-internal:#2f6a46;     /* 48: flame graph categories, light text >= 5:1 */
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg-canvas);color:var(--text);font:400 var(--fs-base)/1.4 var(--font)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.mono{font-family:var(--mono)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* ---- resolved conflicts (value kept above; dropped values below, with who used them) ----
+   name            | kept                      | dropped (group: value)
+   --scrim         | rgba(19,20,22,.62)        | g6 rgba(0,0,0,.5); g1 rgba(12,13,15,.58); g8 rgba(0,0,0,.55)  [kept = g2+g7+g9, 14 boards]
+   --shadow-pop    | 0 12px 36px rgba(0,0,0,.5)| g1 0 18px 50px rgba(0,0,0,.55); g2 0 18px 56px rgba(0,0,0,.55),0 0 0 1px #1e1f22  [g6+g9]
+   --ok-bg         | rgba(109,176,131,.14)     | g1 rgba(109,176,131,.16)
+   --err-bg        | rgba(244,71,71,.14)       | none (g1,g7,g8,g9 agreed)
+   --err-text      | #ff7b72                   | g9 #ff8a8a  [g8 5 boards vs g9 4]
+   --warn-text     | #ffb257                   | g8 #ffa94d  [was --g4-warn-text, 8 boards vs 5]
+   --syn-kw        | #c88da2                   | g2,g7 #c678dd  (10 vs 10 incl. --g4-syn-kw; tie broken by Main.dc.html)
+   --syn-var       | #e06c75                   | g6 #ffb98b; g4 #d4886a  (g2+g7 = 10 boards)
+   --syn-cls       | #649fc4                   | g6 #4fb3be; g2 #e5c07b  (g3+g4 = 10 boards; #4fb3be survives as --syn-meth, #e5c07b as --syn-key)
+   --syn-com       | #8b919c                   | g2 --syn-cm #7f848e; g5 --g5-syn-comment #7f8794
+   --diff-add-bg   | rgba(109,176,131,.17)     | g7 --diff-add rgba(109,176,131,.18)  (board 43)
+   --diff-del-bg   | rgba(244,71,71,.15)       | g7 --diff-del rgba(244,71,71,.18)    (board 43)
+   --accent-text   | #71a1fe                   | g2 --info (identical value, name dropped)
+   --ok            | #6db083                   | g3 --g3-lib-green (identical, name dropped)
+   --on-primary    | #ffffff                   | g5 --g5-on-primary (identical, name dropped)
+   Agreeing duplicates merged unchanged: --syn-text/str/num/fn, --syn-ns, --g4-syn-cls (=--syn-cls), --g4-syn-cmt (=--syn-com).
+   Prefixes dropped: --g3-* --g4-* --g5-* (stop-*, client-bg, hl-line, lang-*, tl-*, term-bg).
+*/

@@ -1,0 +1,89 @@
+# Cleanup pass
+
+Backups: tokens.before.css, _before/<group>/*.png (pre-cleanup renders).
+
+## What was merged
+- tokens.css: 9 appended blocks merged into one :root with sections (surfaces, interaction, text, status, radii, sizes, type, overlays/shadows, code syntax, diff/conflict tints, special). Base tokens kept exactly except --text-3 #8c8f96 -> #9a9da4 (>= 4.5:1).
+- Prefixes --g3-/--g4-/--g5- dropped; --g4-syn-*, --g3-syn-*, --g5-syn-comment now --syn-*. Kept as distinct colours: --syn-brace, --syn-paren, --syn-const (g3 chrome.css only), --syn-meth, --syn-key.
+- Renamed to unified names: --syn-cm->--syn-com, --info->--accent-text, --g3-lib-green->--ok, --diff-add/--diff-del->--diff-add-bg/--diff-del-bg.
+- Tokens added because the same stray value appeared in >= 3 boards: --err-soft, --err-soft-2, --ok-soft, --warn-soft, --warn-soft-2, --ok-bg-2, --err-bg-2, --err-bg-3, --badge-bg, --icon-dim, --line-on-primary(-dim), --kbd-on-primary-bg/-line, --row-tint, --focus-halo, --shadow-dialog, --shadow-dialog-lg, --shadow-menu, --logo-deep/-mid/-spark, --alt-kw/str/fn/var/com (g1 mini code palette).
+- HTML/CSS: var renames; exact hex/rgba matches in <style>, style="" and fill/stroke/stop-color attributes replaced by var(--token) (var() verified to work in SVG presentation attributes). Group css (g3 chrome.css, g9 g9.css) processed too. Generator scripts (b*.py, _src) were NOT updated; regenerating would undo this pass.
+- Text: .zed/ -> .zenith/ (14, 16, 51); ~/.config/zed/ -> ~/.config/zenith/ (16, 51); board 25 note changed; board 50 "separate from zed.dev" -> "separate from any other editor account". Whole-word Zed / dev.zed grep: 0 hits.
+
+## Resolved conflicts (from tokens.css)
+``` (value kept above; dropped values below, with who used them) ----
+   name            | kept                      | dropped (group: value)
+   --scrim         | rgba(19,20,22,.62)        | g6 rgba(0,0,0,.5); g1 rgba(12,13,15,.58); g8 rgba(0,0,0,.55)  [kept = g2+g7+g9, 14 boards]
+   --shadow-pop    | 0 12px 36px rgba(0,0,0,.5)| g1 0 18px 50px rgba(0,0,0,.55); g2 0 18px 56px rgba(0,0,0,.55),0 0 0 1px #1e1f22  [g6+g9]
+   --ok-bg         | rgba(109,176,131,.14)     | g1 rgba(109,176,131,.16)
+   --err-bg        | rgba(244,71,71,.14)       | none (g1,g7,g8,g9 agreed)
+   --err-text      | #ff7b72                   | g9 #ff8a8a  [g8 5 boards vs g9 4]
+   --warn-text     | #ffb257                   | g8 #ffa94d  [was --g4-warn-text, 8 boards vs 5]
+   --syn-kw        | #c88da2                   | g2,g7 #c678dd  (10 vs 10 incl. --g4-syn-kw; tie broken by Main.dc.html)
+   --syn-var       | #e06c75                   | g6 #ffb98b; g4 #d4886a  (g2+g7 = 10 boards)
+   --syn-cls       | #649fc4                   | g6 #4fb3be; g2 #e5c07b  (g3+g4 = 10 boards; #4fb3be survives as --syn-meth, #e5c07b as --syn-key)
+   --syn-com       | #8b919c                   | g2 --syn-cm #7f848e; g5 --g5-syn-comment #7f8794
+   --diff-add-bg   | rgba(109,176,131,.17)     | g7 --diff-add rgba(109,176,131,.18)  (board 43)
+   --diff-del-bg   | rgba(244,71,71,.15)       | g7 --diff-del rgba(244,71,71,.18)    (board 43)
+   --accent-text   | #71a1fe                   | g2 --info (identical value, name dropped)
+   --ok            | #6db083                   | g3 --g3-lib-green (identical, name dropped)
+   --on-primary    | #ffffff                   | g5 --g5-on-primary (identical, name dropped)
+   Agreeing duplicates merged unchanged: --syn-text/str/num/fn, --syn-ns, --g4-syn-cls (=--syn-cls), --g4-syn-cmt (=--syn-com).
+   Prefixes dropped: --g3-* --g4-* --g5-* (stop-*, client-bg, hl-line, lang-*, tl-*, term-bg).
+```
+
+## Boards whose look changed (> 3% pixels, fuzz 2%) and why
+Mostly the unified --scrim (rgba(19,20,22,.62)) and --shadow-pop dimming/shading, plus --text-3 lighter text, --err-text/--syn-var/--syn-cls/--diff-* value picks. Each was checked (>40-level change < 2% everywhere; 42 viewed before/after, 14 and 53 viewed).
+- 14-trust-and-restricted.png 36.15%
+- 15-project-switcher-and-open.png 7.00%
+- 17-find-in-files.png 20.71%
+- 18-recent-files.png 27.08%
+- 23-external-libraries-and-include-paths.png 18.73%
+- 24-new-php-class.png 14.48%
+- 26-refactoring.png 14.18%
+- 39-interactive-rebase.png 23.10%
+- 42-deployment-dialog.png 22.98%
+- 46-interpreters.png 20.78%
+- 49-agent-worktrees.png 3.76%
+- 51-migration.png 20.50%
+- 53-feedback-and-overlays.png 40.23%
+- 55-narrow-new-surfaces.png 19.68%
+
+Also changed slightly (<3%): 16, 19-22, 25, 37, 38, 40, 41 (text-3, syntax or status colours).
+
+## Remaining stray colours (no token; decorative one-offs or values used by < 3 boards)
+- 13-welcome.html (8): #8a4a7c x4, #4a7c6a x2, #7c6a4a x2
+- g9.css (7): rgba(255,255,255,.14) x2, #40474f x2, rgba(244,71,71,.26) x1, #ffb14d x1, rgba(83,138,249,.3) x1
+- 39-interactive-rebase.html (6): rgba(83,138,249,.5) x1, rgba(255,140,0,.5) x1, rgba(109,176,131,.5) x1, rgba(244,71,71,.5) x1, rgba(0,0,0,.5) x1, rgba(244,71,71,.1) x1
+- 48-profiler-coverage.html (5): #c678dd x5
+- 15-project-switcher-and-open.html (4): #8a4a7c x2, #4a7c6a x1, #7c6a4a x1
+- 51-migration.html (4): #e8326a x3, #2a7de1 x1
+- 45-database.html (3): rgba(255,255,255,.035) x1, rgba(83,138,249,.22) x1, rgba(83,138,249,.2) x1
+- 53-feedback-and-overlays.html (3): rgba(255,255,255,.5) x2, #ffb14d x1
+- 16-settings.html (2): rgba(83,138,249,.10) x1, rgba(255,140,0,.35) x1
+- 25-live-templates-and-postfix.html (2): rgba(83,138,249,.10) x1, rgba(83,138,249,.20) x1
+- 47-test-runner.html (2): #c678dd x2
+- 19-bookmarks.html (1): rgba(255,255,255,.16) x1
+- 20-notifications.html (1): #383b42 x1
+- 21-context-menus.html (1): rgba(83,138,249,.3) x1
+- 38-merge-conflicts.html (1): rgba(255,255,255,.045) x1
+- 44-http-client.html (1): rgba(255,255,255,.035) x1
+- 54-focus-and-keyboard.html (1): #538af9 x1
+
+Notes: old #8c8f96 hard-codes were left alone (not exact match of the new --text-3). Env var ZED_MAIN_GIT_WORKTREE in board 49 is not a whole-word Zed hit but is user-visible; rename if wanted.
+
+## Boards > 60 KB
+- g2-find/21-context-menus.html 60.4 KB
+- g2-find/17-find-in-files.html 61.9 KB
+- g4-frameworks/30-composer-npm.html 60.7 KB
+- g4-frameworks/27-wordpress.html 66.9 KB
+- g4-frameworks/28-laravel.html 70.0 KB
+- g5-panels/36-terminal.html 63.2 KB
+- g5-panels/35-local-history.html 72.3 KB
+- g6-vcs/37-git-panel-and-commit.html 66.9 KB
+- g6-vcs/39-interactive-rebase.html 63.5 KB
+- g6-vcs/40-diff-and-compare.html 63.1 KB
+- g7-deploy-data/43-remote-host.html 61.1 KB
+- g7-deploy-data/45-database.html 81.7 KB
+- g8-run-agents/51-migration.html 64.5 KB
+- g8-run-agents/48-profiler-coverage.html 67.4 KB
