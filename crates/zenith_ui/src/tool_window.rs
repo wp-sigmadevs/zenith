@@ -2,10 +2,10 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, ClickEvent, ElementId, FontWeight, SharedString};
+use gpui::{AnyElement, ClickEvent, ElementId, FontWeight, Role, SharedString};
 use ui::{IconButton, IconName, IconSize, Tooltip, prelude::*};
 
-use crate::tokens as T;
+use crate::{FocusRingExt as _, tokens as T};
 
 pub(crate) type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -69,6 +69,138 @@ impl RenderOnce for ToolWindowHeader {
                 h_flex()
                     .gap(px(2.))
                     .children(self.buttons)
+                    .children(self.menu)
+                    .when_some(self.on_hide, |this, on_hide| {
+                        this.child(
+                            div().debug_selector(|| "tool-window-hide".into()).child(
+                                IconButton::new("tool-window-hide", IconName::Close)
+                                    .icon_size(IconSize::Small)
+                                    .icon_color(Color::Muted)
+                                    .tab_index(0isize)
+                                    .aria_label("Hide")
+                                    .tooltip(Tooltip::text("Hide"))
+                                    .on_click(move |e, w, cx| on_hide(e, w, cx)),
+                            ),
+                        )
+                    }),
+            )
+    }
+}
+
+pub struct ToolWindowTab {
+    pub label: SharedString,
+    pub icon: IconName,
+    pub count: Option<SharedString>,
+    pub selected: bool,
+    pub on_click: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+}
+
+/// Board `.dtabs`: 34 px row of 26 px tabs, then the ⋮ menu and ×.
+#[derive(IntoElement)]
+pub struct ToolWindowTabs {
+    id: ElementId,
+    tabs: Vec<ToolWindowTab>,
+    menu: Option<AnyElement>,
+    on_hide: Option<OnClick>,
+}
+
+impl ToolWindowTabs {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            tabs: Vec::new(),
+            menu: None,
+            on_hide: None,
+        }
+    }
+
+    pub fn tab(mut self, tab: ToolWindowTab) -> Self {
+        self.tabs.push(tab);
+        self
+    }
+
+    pub fn menu(mut self, menu: impl IntoElement) -> Self {
+        self.menu = Some(menu.into_any_element());
+        self
+    }
+
+    pub fn on_hide(
+        mut self,
+        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_hide = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for ToolWindowTabs {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = cx.theme().colors();
+        let selected_bg = c.element_selected;
+        let hover_bg = c.element_hover;
+
+        let tab_list = h_flex()
+            .id((self.id.clone(), "list"))
+            .gap(px(2.))
+            .role(Role::TabList)
+            .aria_label("Bottom tool windows")
+            .children(self.tabs.into_iter().enumerate().map(|(ix, tab)| {
+                let text_color = if tab.selected {
+                    Color::Default
+                } else {
+                    Color::Muted
+                };
+                let on_click = tab.on_click.clone();
+                let on_confirm = tab.on_click;
+                h_flex()
+                    .id(("tool-window-tab", ix))
+                    .debug_selector(move || format!("zenith-bottom-tab-{ix}"))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .gap(px(6.))
+                    .rounded(T::R_CTL)
+                    .role(Role::Tab)
+                    .aria_label(tab.label.clone())
+                    .aria_selected(tab.selected)
+                    .tab_index(0isize)
+                    .focus_ring_inset(cx)
+                    .cursor_pointer()
+                    .when(tab.selected, |t| t.bg(selected_bg))
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(move |e, w, cx| on_click(e, w, cx))
+                    .on_action(move |_: &menu::Confirm, w, cx| {
+                        on_confirm(&ClickEvent::default(), w, cx)
+                    })
+                    .child(
+                        Icon::new(tab.icon)
+                            .size(IconSize::Small)
+                            .color(text_color),
+                    )
+                    .child(
+                        Label::new(tab.label)
+                            .size(LabelSize::Custom(T::FS_BASE))
+                            .color(text_color),
+                    )
+                    .when_some(tab.count, |t, count| {
+                        t.child(
+                            Label::new(count)
+                                .size(LabelSize::Custom(T::FS_BASE))
+                                .color(Color::Muted),
+                        )
+                    })
+            }));
+
+        h_flex()
+            .id(self.id.clone())
+            .flex_none()
+            .h(px(34.))
+            .pl(px(8.))
+            .pr(px(6.))
+            .justify_between()
+            .child(tab_list)
+            .child(
+                h_flex()
+                    .gap(px(2.))
                     .children(self.menu)
                     .when_some(self.on_hide, |this, on_hide| {
                         this.child(

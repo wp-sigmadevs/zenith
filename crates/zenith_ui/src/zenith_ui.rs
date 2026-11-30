@@ -29,7 +29,7 @@ pub use keycaps::{KeyCap, KeyCaps};
 pub use logo::LogoMark;
 pub use progress::{Progress, Skeleton, Spinner};
 pub use surface::{DialogFrame, EmptyState, ToastCard, ZBanner};
-pub use tool_window::ToolWindowHeader;
+pub use tool_window::{ToolWindowHeader, ToolWindowTab, ToolWindowTabs};
 
 /// Called from `zenith::init`. `zed.rs` unwraps `zenith.json`, which binds this
 /// crate's actions; these global fallbacks keep the crate linked so the actions exist.
