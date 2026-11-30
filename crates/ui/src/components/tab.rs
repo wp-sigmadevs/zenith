@@ -76,12 +76,13 @@ impl Tab {
         self
     }
 
+    // Zenith: 36 px tab bar (design board --h-tab).
     pub fn content_height(cx: &App) -> Pixels {
-        DynamicSpacing::Base32.px(cx) - px(1.)
+        DynamicSpacing::Base32.px(cx) + px(3.)
     }
 
     pub fn container_height(cx: &App) -> Pixels {
-        DynamicSpacing::Base32.px(cx)
+        DynamicSpacing::Base32.px(cx) + px(4.)
     }
 }
 

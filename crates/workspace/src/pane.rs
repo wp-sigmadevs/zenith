@@ -10114,7 +10114,7 @@ fn zenith_active_tab_line(cx: &App) -> gpui::Div {
         .right_0()
         .bottom_0()
         .h(px(2.))
-        .bg(cx.theme().colors().text_accent)
+        .bg(cx.theme().colors().border_focused)
 }
 
 /// What a replacement tab menu needs to know about the tab that was right-clicked.
@@ -10249,6 +10249,17 @@ mod zenith_tests {
     use gpui::{AppContext as _, TestAppContext};
     use project::{FakeFs, Project};
     use settings::SettingsStore;
+
+    #[gpui::test]
+    fn test_tab_bar_is_36_px(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut store = SettingsStore::test(cx);
+            store.update_user_settings(cx, |s| s.theme.ui_font_size = Some(16.0.into()));
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            assert_eq!(ui::Tab::container_height(cx), gpui::px(36.));
+        });
+    }
 
     async fn active_tab_line(cx: &mut TestAppContext, islands: bool) -> bool {
         cx.update(|cx| {
