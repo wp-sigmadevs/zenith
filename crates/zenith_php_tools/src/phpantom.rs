@@ -56,15 +56,12 @@ fn resolve_binary_path(home: &Path, exe_dir: Option<&Path>) -> Option<PathBuf> {
     bundled_binary_path(exe_dir).filter(|path| path.is_file())
 }
 
-/// Whether `existing` (the user's `lsp.phpantom.binary.path`) is a path Zenith wrote that has
-/// gone stale: the old `default_user_bin` that no longer exists, or a bundled
-/// `.../MacOS/phpantom_lsp` that is gone or is not the binary resolved now (app moved, renamed
-/// or updated). A path the user set elsewhere is never stale.
-fn is_stale_zenith_path(existing: &str, resolved: Option<&Path>, default_user_bin: &Path) -> bool {
+/// Whether `existing` (the user's `lsp.phpantom.binary.path`) is a path Zenith wrote that no
+/// longer exists: the old `default_user_bin`, or a bundled `.../MacOS/phpantom_lsp` (app moved
+/// or renamed). A path that still exists is kept, even a bundled one the user chose on purpose,
+/// and a path the user set elsewhere is never stale.
+fn is_stale_zenith_path(existing: &str, default_user_bin: &Path) -> bool {
     let existing = Path::new(existing);
-    if existing == default_user_bin {
-        return !existing.is_file();
-    }
     let is_bundle_path = existing
         .file_name()
         .is_some_and(|name| name == "phpantom_lsp")
@@ -72,7 +69,29 @@ fn is_stale_zenith_path(existing: &str, resolved: Option<&Path>, default_user_bi
             .parent()
             .and_then(Path::file_name)
             .is_some_and(|dir| dir == "MacOS");
-    is_bundle_path && (!existing.is_file() || resolved != Some(existing))
+    (existing == default_user_bin || is_bundle_path) && !existing.is_file()
+}
+
+/// Applies the binary path and `XDG_CONFIG_HOME` to the user's `lsp.phpantom.binary`: the path
+/// only when unset or stale (see [`is_stale_zenith_path`]), the env only when not set.
+fn apply_binary_settings(
+    binary: &mut settings::BinarySettings,
+    path: String,
+    own: String,
+    default_user_bin: &Path,
+) {
+    let replace_stale = binary
+        .path
+        .as_deref()
+        .is_some_and(|existing| is_stale_zenith_path(existing, default_user_bin));
+    if binary.path.is_none() || replace_stale {
+        binary.path = Some(path);
+    }
+    binary
+        .env
+        .get_or_insert_default()
+        .entry("XDG_CONFIG_HOME".into())
+        .or_insert(own);
 }
 
 /// `XDG_CONFIG_HOME` Zenith gives its own PHPantom, so stock Zed's PHPantom (which reads
@@ -401,23 +420,27 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
     let project = project.clone();
     cx.spawn(async move |cx| {
         let default_user_bin = binary_path(&home);
-        let resolved_binary = resolve_binary_path(&home, exe_dir.as_deref());
-        let stale_default = existing_path.as_deref().is_some_and(|existing| {
-            is_stale_zenith_path(existing, resolved_binary.as_deref(), &default_user_bin)
-        });
         let (write, set_binary) = cx
-            .background_spawn(async move {
-                // Take back what older Zenith versions added to the global (shared) file.
-                if let Err(error) = sync_config(&home, xdg, &[]) {
-                    log::warn!("phpantom config: {error}");
+            .background_spawn({
+                let default_user_bin = default_user_bin.clone();
+                async move {
+                    // Reads the disk, so off the foreground executor.
+                    let resolved_binary = resolve_binary_path(&home, exe_dir.as_deref());
+                    let stale_default = existing_path
+                        .as_deref()
+                        .is_some_and(|existing| is_stale_zenith_path(existing, &default_user_bin));
+                    // Take back what older Zenith versions added to the global (shared) file.
+                    if let Err(error) = sync_config(&home, xdg, &[]) {
+                        log::warn!("phpantom config: {error}");
+                    }
+                    let write = write_own_config(&home, &applied_include, ticket)
+                        .map_err(|error| log::warn!("phpantom config: {error}"));
+                    let own = own_config_home(&home).display().to_string();
+                    let set_binary = resolved_binary
+                        .filter(|_| binary_unset || stale_default || env_unset)
+                        .map(|binary| (binary.display().to_string(), own));
+                    (write, set_binary)
                 }
-                let write = write_own_config(&home, &applied_include, ticket)
-                    .map_err(|error| log::warn!("phpantom config: {error}"));
-                let own = own_config_home(&home).display().to_string();
-                let set_binary = resolved_binary
-                    .filter(|_| binary_unset || stale_default || env_unset)
-                    .map(|binary| (binary.display().to_string(), own));
-                (write, set_binary)
             })
             .await;
         // The library list changed since this project last saw it (the PHP modal or a settings
@@ -430,17 +453,7 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
                 settings::update_settings_file(fs, cx, move |content, _| {
                     let lsp = content.project.lsp.0.entry("phpantom".into()).or_default();
                     let binary = lsp.binary.get_or_insert_default();
-                    let replace_stale = binary.path.as_deref().is_some_and(|existing| {
-                        is_stale_zenith_path(existing, Some(Path::new(&path)), &default_user_bin)
-                    });
-                    if binary.path.is_none() || replace_stale {
-                        binary.path = Some(path);
-                    }
-                    binary
-                        .env
-                        .get_or_insert_default()
-                        .entry("XDG_CONFIG_HOME".into())
-                        .or_insert(own);
+                    apply_binary_settings(binary, path, own, &default_user_bin);
                 });
             });
         }
@@ -465,33 +478,89 @@ mod tests {
         };
         let default_bin = root.join("home/.local/share/zenith/tools/phpantom/current/phpantom_lsp");
         let bundle = root.join("Zenith.app/Contents/MacOS/phpantom_lsp");
-        let other_bundle = root.join("Moved.app/Contents/MacOS/phpantom_lsp");
         let user_path = root.join("opt/bin/phpantom_lsp");
-        let stale = |existing: &std::path::Path, resolved: Option<&std::path::Path>| {
-            is_stale_zenith_path(existing.to_str().unwrap(), resolved, &default_bin)
+        let stale = |existing: &std::path::Path| {
+            is_stale_zenith_path(existing.to_str().unwrap(), &default_bin)
         };
 
         // The user's own path, missing or not, is never replaced.
-        assert!(!stale(&user_path, Some(&bundle)), "custom missing");
+        assert!(!stale(&user_path), "custom missing");
         touch(&user_path);
-        assert!(!stale(&user_path, Some(&bundle)), "custom present");
+        assert!(!stale(&user_path), "custom present");
 
-        assert!(stale(&default_bin, Some(&bundle)), "old default missing");
+        assert!(stale(&default_bin), "old default missing");
         touch(&default_bin);
-        assert!(!stale(&default_bin, Some(&bundle)), "old default present");
+        assert!(!stale(&default_bin), "old default present");
 
-        assert!(stale(&bundle, Some(&bundle)), "bundle path missing");
+        assert!(stale(&bundle), "bundle path missing");
         touch(&bundle);
+        // The user chose the bundled path while their own install exists: kept.
         assert!(
-            !stale(&bundle, Some(&bundle)),
-            "bundle present and resolved"
+            !stale(&bundle),
+            "bundle path present while a user install exists"
         );
-        touch(&other_bundle);
-        assert!(
-            stale(&other_bundle, Some(&bundle)),
-            "bundle differs from resolved"
+    }
+
+    fn settings_with(path: Option<&str>) -> settings::BinarySettings {
+        settings::BinarySettings {
+            path: path.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_apply_binary_settings_sets_unset_replaces_stale_keeps_custom() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let default_bin = root.join("current/phpantom_lsp");
+        let stale_bundle = root.join("Old.app/Contents/MacOS/phpantom_lsp");
+        let custom = root.join("custom/phpantom_lsp");
+        std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
+        std::fs::write(&custom, "").unwrap();
+        let new = "/Applications/Zenith.app/Contents/MacOS/phpantom_lsp";
+        let run = |path: Option<&str>| {
+            let mut binary = settings_with(path);
+            super::apply_binary_settings(&mut binary, new.into(), "/own".into(), &default_bin);
+            binary
+        };
+
+        let binary = run(None);
+        assert_eq!(binary.path.as_deref(), Some(new), "unset");
+        assert_eq!(
+            binary
+                .env
+                .unwrap()
+                .get("XDG_CONFIG_HOME")
+                .map(String::as_str),
+            Some("/own")
         );
-        assert!(stale(&other_bundle, None), "nothing resolved now");
+        assert_eq!(
+            run(stale_bundle.to_str()).path.as_deref(),
+            Some(new),
+            "stale bundle path"
+        );
+        assert_eq!(
+            run(default_bin.to_str()).path.as_deref(),
+            Some(new),
+            "missing old default"
+        );
+        assert_eq!(
+            run(custom.to_str()).path.as_deref(),
+            custom.to_str(),
+            "custom path kept"
+        );
+        let mut with_env = settings_with(custom.to_str());
+        with_env.env = Some([("XDG_CONFIG_HOME".to_string(), "/mine".to_string())].into());
+        super::apply_binary_settings(&mut with_env, new.into(), "/own".into(), &default_bin);
+        assert_eq!(
+            with_env
+                .env
+                .unwrap()
+                .get("XDG_CONFIG_HOME")
+                .map(String::as_str),
+            Some("/mine"),
+            "the user's env kept"
+        );
     }
 
     #[test]

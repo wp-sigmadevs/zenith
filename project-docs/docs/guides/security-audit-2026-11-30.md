@@ -2,7 +2,7 @@
 
 Scope: All `crates/zenith*` crates (28 crates), `.github/workflows/`, and `script/` evaluated against F1 (Injection & Code Execution), F2 (Client-Side Security), F3 (Auth & Permissions), F4 (Files & Cloud Infra), and F5 (Supply Chain & Actions).
 
-**Summary:** No **Critical** or **High** vulnerabilities found. **1 Medium** and **3 Low** findings identified in build/packaging scripts and CI workflow; all `crates/zenith*` Rust crates passed verification.
+**Summary:** No **Critical** or **High** vulnerabilities found. **1 Medium** and **2 Low** findings open, and **1 Low** fixed, in build/packaging scripts and CI workflow; all `crates/zenith*` Rust crates passed verification.
 
 ---
 
@@ -26,10 +26,10 @@ Scope: All `crates/zenith*` crates (28 crates), `.github/workflows/`, and `scrip
 - **Details:** Inherited upstream helper scripts download and execute `squawk` and `sccache` via `curl` without SHA-256 checksum verification.
 - **Recommendation:** Verify SHA-256 checksums before extracting/executing downloaded binaries.
 
-### [Low — F5 Supply Chain] Abbreviated 10-char `--rev` for `phpantom_lsp` in `build-mac-dmg.yml`
+### [Low — F5 Supply Chain] Abbreviated 10-char `--rev` for `phpantom_lsp` in `build-mac-dmg.yml` — FIXED
 - **Location:** `.github/workflows/build-mac-dmg.yml:104-109`
 - **Details:** `cargo install phpantom_lsp` uses `--locked` and all `uses:` actions are pinned to 40-hex SHAs, but `--rev b759b41da6` uses a 10-character short SHA rather than a full 40-hex commit SHA.
-- **Recommendation:** Replace `b759b41da6` with the full 40-hex commit SHA.
+- **Status:** Fixed: pinned to `--rev b759b41da61efc31c66e823245cc0118ef5f87bb` with `--locked`. `script/check-release-workflow` (rule 5) now rejects any `cargo install --git` without a 40-hex `--rev` and `--locked`.
 
 ---
 

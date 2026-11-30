@@ -21,4 +21,8 @@ neg extraperms   "s.replace('permissions:\n  contents: read\n','permissions:\n  
 neg runctx       "s+'      - run: |\n          echo \"\${{ github.ref }}\"\n'"
 neg runenv       "s+'      - run: |\n          echo \"\${{ env.X }}\"\n'"
 neg runinline    "s+'      - run: echo \${{ secrets.X }}\n'"
+neg gitnorev     "s.replace(' --rev b759b41da61efc31c66e823245cc0118ef5f87bb','',1)"
+neg gitshortrev  "s.replace('--rev b759b41da61efc31c66e823245cc0118ef5f87bb','--rev b759b41da6',1)"
+neg gitnolocked  "s.replace('--rev b759b41da61efc31c66e823245cc0118ef5f87bb \\\\\n            --target aarch64-apple-darwin \\\\\n            --root /tmp/phpantom-install \\\\\n            --locked','--rev b759b41da61efc31c66e823245cc0118ef5f87bb \\\\\n            --target aarch64-apple-darwin \\\\\n            --root /tmp/phpantom-install',1)"
+neg bundlenolock "s.replace('2be2669972dff3ddd4daf89a2cb29d2d06cad7c7 --locked','2be2669972dff3ddd4daf89a2cb29d2d06cad7c7',1)"
 echo "test-check-release-workflow: OK ($n negative cases rejected)"

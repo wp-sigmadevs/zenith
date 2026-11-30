@@ -107,6 +107,7 @@ jobs:
             --target aarch64-apple-darwin \
             --root /tmp/phpantom-install \
             --locked
+          [[ -x /tmp/phpantom-install/bin/phpantom_lsp ]] || { echo "phpantom_lsp not built" >&2; exit 1; }
           echo "ZENITH_PHPANTOM_BIN=/tmp/phpantom-install/bin/phpantom_lsp" >> "$GITHUB_ENV"
 
       - name: Build Zenith DMG

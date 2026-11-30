@@ -399,7 +399,8 @@ fi
 
 cp target/${target_triple}/${target_dir}/zed "${app_path}/Contents/MacOS/zed"
 cp target/${target_triple}/${target_dir}/cli "${app_path}/Contents/MacOS/cli"
-if [[ -n "${ZENITH_PHPANTOM_BIN:-}" && -f "${ZENITH_PHPANTOM_BIN}" ]]; then
+if [[ -n "${ZENITH_PHPANTOM_BIN:-}" ]]; then
+    [[ -f "${ZENITH_PHPANTOM_BIN}" ]] || { echo "ZENITH_PHPANTOM_BIN is not a file: ${ZENITH_PHPANTOM_BIN}" >&2; exit 1; }
     cp "${ZENITH_PHPANTOM_BIN}" "${app_path}/Contents/MacOS/phpantom_lsp"
     chmod 755 "${app_path}/Contents/MacOS/phpantom_lsp"
 fi

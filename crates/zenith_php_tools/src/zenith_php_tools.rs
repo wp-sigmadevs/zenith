@@ -524,6 +524,11 @@ pub fn should_offer(consent: Consent, trusted: bool, local: bool, has_all_tools:
     consent == Consent::Ask && trusted && local && !has_all_tools
 }
 
+/// Whether every tool the profile expects resolves; `found` says if one does.
+pub fn has_all_expected_tools(profile: Profile, found: impl Fn(Tool) -> bool) -> bool {
+    profile.expected_tools().iter().all(|&tool| found(tool))
+}
+
 /// One external command, for a runner to execute.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invocation {
@@ -1105,10 +1110,9 @@ fn maybe_offer(
     let profile = Profile::for_project(info.kind);
     let (_, path_dirs) = environment();
     let managed = managed_bin(&home, profile);
-    let has_all_tools = profile
-        .expected_tools()
-        .iter()
-        .all(|&tool| resolve(root, tool, Some(&managed), &path_dirs).is_some());
+    let has_all_tools = has_all_expected_tools(profile, |tool| {
+        resolve(root, tool, Some(&managed), &path_dirs).is_some()
+    });
     let project = workspace.project().clone();
     let local = project.read(cx).is_local();
     let worktree_id = project
@@ -2454,25 +2458,25 @@ mod tests {
 
     #[test]
     fn test_offer_when_a_laravel_tool_is_missing_but_not_when_all_are_present() {
-        let root = tempfile::tempdir().unwrap();
-        write(root.path(), "vendor/bin/pint", "");
-        let has_all = |root: &Path| {
-            Profile::Laravel
-                .expected_tools()
-                .iter()
-                .all(|&tool| resolve(root, tool, None, &[]).is_some())
-        };
+        let only_pint = |tool: Tool| tool == Tool::Pint;
+        let both = |tool: Tool| matches!(tool, Tool::Pint | Tool::Phpstan);
         // Pint alone is not enough: PHPStan is missing, so the banner shows.
-        assert!(!has_all(root.path()));
-        assert!(should_offer(Consent::Ask, true, true, has_all(root.path())));
-        write(root.path(), "vendor/bin/phpstan", "");
-        assert!(has_all(root.path()));
+        assert!(!has_all_expected_tools(Profile::Laravel, only_pint));
+        assert!(should_offer(
+            Consent::Ask,
+            true,
+            true,
+            has_all_expected_tools(Profile::Laravel, only_pint)
+        ));
+        assert!(has_all_expected_tools(Profile::Laravel, both));
         assert!(!should_offer(
             Consent::Ask,
             true,
             true,
-            has_all(root.path())
+            has_all_expected_tools(Profile::Laravel, both)
         ));
+        // Tools of another profile do not count.
+        assert!(!has_all_expected_tools(Profile::WordPress, both));
     }
 
     #[test]

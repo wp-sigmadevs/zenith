@@ -29,5 +29,13 @@ awk '
   END { exit bad }
 ' "$wf" || rc=1
 
+# 5. every `cargo install ... --git` (backslash continuations joined) needs a full 40-hex `--rev` and `--locked`
+awk '
+  { line = $0; sub(/^[[:space:]]+/, "", line); cmd = cmd (cmd == "" ? "" : " ") line }
+  /\\[[:space:]]*$/ { sub(/[[:space:]]*\\[[:space:]]*$/, "", cmd); next }
+  { if (cmd ~ /cargo install/ && cmd ~ /--git/ && (cmd !~ /--rev [0-9a-f]{40}([[:space:]]|$)/ || cmd !~ /--locked/)) { print "FAIL: cargo install --git without a 40-hex --rev and --locked: " cmd; bad=1 } cmd = "" }
+  END { exit bad }
+' "$wf" || rc=1
+
 [[ $rc -eq 0 ]] && echo "check-release-workflow: OK ($wf)"
 exit $rc
