@@ -6,6 +6,7 @@ pub mod choice;
 pub mod field;
 pub mod focus;
 pub mod keycaps;
+pub mod logo;
 pub mod motion;
 pub mod progress;
 pub mod surface;
@@ -24,6 +25,7 @@ pub use focus::{
     DIALOG_CONTEXT, FocusNextControl, FocusPreviousControl, FocusRingExt, move_focus,
 };
 pub use keycaps::{KeyCap, KeyCaps};
+pub use logo::LogoMark;
 pub use progress::{Progress, Skeleton, Spinner};
 pub use surface::{DialogFrame, EmptyState, ToastCard, ZBanner};
 

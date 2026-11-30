@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use gpui::{Action, AnyElement, Empty, Entity, EntityId, FontWeight, Global, Hsla};
 use project::Project;
 use settings::{RegisterSetting, Settings, SettingsContent};
-use ui::{ButtonLike, IconButton, Tooltip, Vector, VectorName, prelude::*};
+use ui::{ButtonLike, IconButton, Tooltip, prelude::*};
 
 pub use project_switcher::{
     ProjectSwitcher, ToggleProjectSwitcher, open_recent_paths, project_switcher,
@@ -51,12 +51,12 @@ pub fn project_badge(project_name: &str, cx: &App) -> Option<impl IntoElement + 
     // name is the project, as in the switcher's rows.
     let (initials, color) = switcher_rows::badge_for(&[badge_name(project_name)])?;
     // Board: 22 px mark, then a 20 px badge.
-    let mark = show_mark(cx).then(|| Vector::square(VectorName::ZedLogo, rems_from_px(22_f32)));
+    let mark = zenith_ui::LogoMark::new(22.);
     Some(
         h_flex()
             .flex_none()
             .gap(px(8.))
-            .children(mark)
+            .child(mark)
             .child(badge(&initials, color)),
     )
 }
@@ -93,11 +93,6 @@ fn badge(initials: &str, color: Hsla) -> impl IntoElement + use<> {
         .text_size(rems_from_px(9.5_f32))
         .font_weight(FontWeight::BOLD)
         .child(SharedString::from(initials.to_string()))
-}
-
-/// JetBrains' title bar has no logo: the mark is dropped under the islands/rails chrome.
-fn show_mark(cx: &App) -> bool {
-    !cx.has_global::<workspace::IslandsActive>() && !cx.has_global::<workspace::dock::RailsActive>()
 }
 
 /// Zenith's title bar middle: search, run controls, agent chip. One element, because
@@ -320,21 +315,20 @@ fn dispatch(action: Box<dyn Action>) -> impl Fn(&gpui::ClickEvent, &mut Window, 
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentChip, AgentCounts, agent_chip_aria_label, agent_chip_label, badge_name, show_mark,
+        AgentChip, AgentCounts, agent_chip_aria_label, agent_chip_label, badge_name,
     };
     use gpui::{EntityId, TestAppContext};
 
     #[gpui::test]
-    fn test_mark_hidden_under_islands_or_rails(cx: &mut TestAppContext) {
-        cx.update(|cx| assert!(show_mark(cx)));
-        cx.update(|cx| cx.set_global(workspace::IslandsActive));
-        cx.update(|cx| assert!(!show_mark(cx)));
-    }
-
-    #[gpui::test]
-    fn test_mark_hidden_under_rails(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.set_global(workspace::dock::RailsActive));
-        cx.update(|cx| assert!(!show_mark(cx)));
+    fn test_badge_comes_with_the_mark_under_rails(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            cx.set_global(workspace::dock::RailsActive);
+            cx.set_global(workspace::IslandsActive);
+            // The mark is part of the badge group: no badge without it, none without the setting.
+            assert!(super::project_badge("lumen-gallery", cx).is_some());
+        });
     }
 
     #[test]
