@@ -519,22 +519,26 @@ pub(crate) fn run_controls(project: &Entity<Project>, cx: &App) -> impl IntoElem
     h_flex()
         .gap_0p5()
         .child(
-            PopoverMenu::new("zenith-run-configuration-menu")
-                .menu(move |window, cx| {
-                    model
-                        .clone()
-                        .map(|model| configuration_menu(model, window, cx))
-                })
-                .trigger_with_tooltip(
-                    Button::new("zenith-run-configuration", label)
-                        .label_size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
+            div()
+                .debug_selector(|| "zenith-run-configuration".into())
+                .child(
+                    PopoverMenu::new("zenith-run-configuration-menu")
+                        .menu(move |window, cx| {
+                            model
+                                .clone()
+                                .map(|model| configuration_menu(model, window, cx))
+                        })
+                        .trigger_with_tooltip(
+                            Button::new("zenith-run-configuration", label)
+                                .label_size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .end_icon(
+                                    Icon::new(IconName::ChevronDown)
+                                        .size(IconSize::XSmall)
+                                        .color(Color::Muted),
+                                ),
+                            Tooltip::text("Run Configurations"),
                         ),
-                    Tooltip::text("Run Configurations"),
                 ),
         )
         .child(

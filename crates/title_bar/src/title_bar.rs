@@ -374,7 +374,7 @@ impl Render for TitleBar {
         );
 
         children.push(self.render_collaborator_list(window, cx).into_any_element());
-        children.push(zenith_title_bar::middle(&self.project, cx).into_any_element());
+        children.push(zenith_title_bar::middle(&self.project, window, cx).into_any_element());
 
         if title_bar_settings.show_onboarding_banner {
             if let Some(banner) = &self.banner {

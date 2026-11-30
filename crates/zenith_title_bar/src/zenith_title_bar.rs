@@ -6,10 +6,14 @@ mod switcher_rows;
 
 use std::collections::HashMap;
 
-use gpui::{Action, AnyElement, Empty, Entity, EntityId, FontWeight, Global, Hsla};
+use gpui::{
+    Action, AnyElement, Empty, Entity, EntityId, FontWeight, Global, Hsla, MouseButton, anchored,
+    point,
+};
 use project::Project;
 use settings::{RegisterSetting, Settings, SettingsContent};
-use ui::{ButtonLike, IconButton, Tooltip, prelude::*};
+use ui::{ButtonLike, IconButton, Tooltip, prelude::*, utils::platform_title_bar_height};
+use zenith_ui::{KeyCap, tokens as T};
 
 pub use project_switcher::{
     ProjectSwitcher, ToggleProjectSwitcher, open_recent_paths, project_switcher,
@@ -95,21 +99,41 @@ fn badge(initials: &str, color: Hsla) -> impl IntoElement + use<> {
         .child(SharedString::from(initials.to_string()))
 }
 
+/// Board: 340 × 28 search box (`--r-search` 7).
+const SEARCH_WIDTH: Pixels = px(340.);
+const SEARCH_HEIGHT: Pixels = px(28.);
+/// shortcut: fixed breakpoint, not the measured left group; below it the box is drawn in the row.
+pub const CENTRED_SEARCH_MIN_WIDTH: Pixels = px(1100.);
+
 /// Zenith's title bar middle: search, run controls, agent chip. One element, because
 /// the upstream title bar holds its sections in a fixed-size `ArrayVec`.
-pub fn middle(project: &Entity<Project>, cx: &App) -> AnyElement {
+pub fn middle(project: &Entity<Project>, window: &Window, cx: &App) -> AnyElement {
     if !ZenithTitleBarSettings::get_global(cx).enabled {
         return Empty.into_any_element();
     }
-    // Board gaps: run controls 2 px apart, 8 px before the chip, 4 px before settings.
+    let search = cx
+        .build_action("zenith_search::Toggle", None)
+        .ok()
+        .map(|action| search_box(action, cx));
+    let viewport = window.viewport_size().width;
+    let centred = viewport >= CENTRED_SEARCH_MIN_WIDTH;
     h_flex()
         .gap(px(2.))
-        .children(
-            cx.build_action("zenith_search::Toggle", None)
-                .ok()
-                .map(|action| search_box(action, cx)),
-        )
-        .child(div().w(px(10.)))
+        // Like upstream's left group: a click here must not start a window drag.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .when_some(search, |this, search| {
+            if centred {
+                let top = (platform_title_bar_height(window) - SEARCH_HEIGHT) * 0.5;
+                // Offset by ButtonLike's 4 px (`px_1`) horizontal padding so the 340 px box itself sits centred.
+                this.child(
+                    anchored()
+                        .position(point((viewport - SEARCH_WIDTH) * 0.5 - px(4.), top))
+                        .child(search),
+                )
+            } else {
+                this.child(search).child(div().w(px(10.)))
+            }
+        })
         .child(run::run_controls(project, cx))
         .child(div().w(px(8.)))
         .child(agent_chip(project, cx))
@@ -117,6 +141,7 @@ pub fn middle(project: &Entity<Project>, cx: &App) -> AnyElement {
         .child(
             IconButton::new("zenith-settings", IconName::Settings)
                 .icon_size(IconSize::Small)
+                .tab_index(0isize)
                 .tooltip(action_tooltip(
                     "Settings",
                     Box::new(zed_actions::OpenSettings),
@@ -128,21 +153,21 @@ pub fn middle(project: &Entity<Project>, cx: &App) -> AnyElement {
 
 /// "Search Everywhere" box for the middle of the title bar; dispatches `action`.
 fn search_box(action: Box<dyn gpui::Action>, cx: &App) -> impl IntoElement + use<> {
-    // Board: 340×28, radius 7, 12.5 px placeholder, ⇧⇧ key cap; theme colours so light
-    // themes work.
     let colors = cx.theme().colors();
     ButtonLike::new("zenith-search-everywhere")
         .style(ButtonStyle::Transparent)
+        .tab_index(0isize)
         .child(
             h_flex()
-                .w(px(340.))
-                .h(px(28.))
+                .debug_selector(|| "zenith-search-everywhere-box".into())
+                .w(SEARCH_WIDTH)
+                .h(SEARCH_HEIGHT)
                 .min_w_0()
                 .pl(px(10.))
                 .pr(px(8.))
                 .gap(px(8.))
-                .rounded(px(7.))
-                .bg(colors.element_background)
+                .rounded(T::R_SEARCH)
+                .bg(T::rgb(T::BG_FIELD))
                 .child(
                     Icon::new(IconName::MagnifyingGlass)
                         .size(IconSize::Small)
@@ -152,24 +177,11 @@ fn search_box(action: Box<dyn gpui::Action>, cx: &App) -> impl IntoElement + use
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.5))
-                        .text_color(colors.text_placeholder)
+                        .text_size(rems(13. / 16.))
+                        .text_color(colors.text_muted)
                         .child("Search everywhere"),
                 )
-                .child(
-                    div()
-                        .h(px(18.))
-                        .px(px(5.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(colors.border_variant)
-                        .bg(colors.editor_background)
-                        .text_size(px(11.))
-                        .text_color(colors.text_placeholder)
-                        .child("⇧⇧"),
-                ),
+                .child(KeyCap::new("⇧⇧")),
         )
         .tooltip({
             let action = action.boxed_clone();
@@ -410,5 +422,66 @@ mod tests {
             AgentChip::set(first, AgentCounts::default(), cx);
             assert_eq!(AgentChip::counts(first, cx), AgentCounts::default());
         });
+    }
+
+    struct MiddleProbe(gpui::Entity<project::Project>);
+
+    impl gpui::Render for MiddleProbe {
+        fn render(
+            &mut self,
+            window: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            super::middle(&self.0, window, cx)
+        }
+    }
+
+    async fn setup_probe(
+        root: &str,
+        cx: &mut TestAppContext,
+    ) -> gpui::VisualTestContext {
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            workspace::init(app_state.clone(), cx);
+            crate::init(cx);
+            app_state
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(root, serde_json::json!({ "index.php": "" }))
+            .await;
+        let project = project::Project::test(app_state.fs.clone(), [std::path::Path::new(root)], cx).await;
+        let window = cx.add_window(|_, _| MiddleProbe(project.clone()));
+        let cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        cx
+    }
+
+    #[gpui::test]
+    async fn test_search_box_is_window_centred(cx: &mut TestAppContext) {
+        let mut cx = setup_probe("/search-centred", cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds("zenith-search-everywhere-box")
+            .expect("search box rendered");
+        assert_eq!(bounds.origin.x, gpui::px(630.));
+        assert_eq!(bounds.size.width, gpui::px(340.));
+    }
+
+    #[gpui::test]
+    async fn test_search_box_in_the_row_below_breakpoint(cx: &mut TestAppContext) {
+        let mut cx = setup_probe("/search-narrow", cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+        cx.run_until_parked();
+        let search = cx
+            .debug_bounds("zenith-search-everywhere-box")
+            .expect("search box rendered");
+        let run = cx
+            .debug_bounds("zenith-run-configuration")
+            .expect("run config rendered");
+        assert_ne!(search.origin.x, gpui::px(330.));
+        assert!(search.right() <= run.left());
     }
 }
