@@ -156,3 +156,10 @@ cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
 - Upstream: `develop` 16 commits behind (base 2026-11-29); next weekly sync about 2026-12-06.
 - Next: C10 (menu "Zed" strings via zenith_menus), then C0 (tokens.css into the Zenith theme and UI defaults), C1-C5 chrome; each Opus plan, Sonnet build, gates, Opus review, owner screenshot vs board.
 - Open: sc-de-ai pass on docs/READMEs (needs a session rooted in `~/GithubRepos/zed`); `docs-final` tag deletion (owner undecided); default branch to `develop` (owner, GitHub settings); tag ruleset and Actions read-only before 0.1.0; stale branches `fix/phpantom-bundle-review`, `origin/feat/bundle-phpantom-and-tools-prompt`, merged local branches.
+
+## 2026-11-30 evening status (work machine)
+- `develop` @ `7f1e2fa3c6` pushed. Alpha `zenith-v0.1.0-alpha.1` published as Latest (not pre-release); DMG checksum and attestation verified.
+- UI build plans in `project-docs/plan/ui/` (UI-00 to UI-54, start at its README). UI-00/01 reviewed; UI-02..54 need a `lead-engineer` review before building. Builders: agy / opencode, one chunk at a time.
+- De-AI pass done on project docs and README.
+- Next: build UI-00 chunk 0.1, then UI-01, then UI-02..07.
+- Open: telemetry switch sends to Zed servers (plan 18 A8); `0.*` releases marked pre-release by CI; `docs-final` tag; `zenith_core::ui` → `zenith_ui` in gpui-ui-engineer.md and plan 15.
