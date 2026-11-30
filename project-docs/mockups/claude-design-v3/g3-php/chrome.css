@@ -18,7 +18,7 @@ svg.i.s{width:14px;height:14px} svg.i.l{width:20px;height:20px}
 .logo{width:22px;height:22px;border-radius:5px;background:linear-gradient(180deg,var(--bg-ring),var(--agent));display:flex;align-items:center;justify-content:center;color:var(--text);margin-right:2px}
 .tbtn{height:28px;border:0;background:transparent;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:7px;padding:0 6px;color:var(--text-2);font:inherit;font-size:13px}
 .tbtn.sq{width:28px;justify-content:center;padding:0}
-.badge{width:20px;height:20px;border-radius:var(--r-badge);background:var(--sel);color:var(--text);font-size:9.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.badge{width:20px;height:20px;border-radius:var(--r-badge);background:var(--sel);color:var(--text);font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
 .srch{width:340px;height:28px;border-radius:var(--r-search);background:var(--bg-field);display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;color:var(--text-3);font-size:12.5px}
 .srch span{flex:1}
 .kbd{display:inline-flex;align-items:center;height:18px;padding:0 5px;border-radius:var(--r-key);border:1px solid var(--border);background:var(--bg-window);color:var(--text-3);font-size:11px;font-family:var(--font)}

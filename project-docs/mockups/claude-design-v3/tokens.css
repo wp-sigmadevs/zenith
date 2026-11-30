@@ -18,8 +18,8 @@
   --accent:#538af9;         /* tab underline, focus ring, links base */
   --accent-text:#71a1fe;
   --accent-hover:#a9c4ff;
-  --primary:#3574f0;        /* primary button */
-  --primary-hover:#4a82f4;  /* g1 */
+  --primary:#2f6be0;        /* primary button */
+  --primary-hover:#2a62d4;  /* darker on hover, white text 5.5:1 */
   --on-primary:#ffffff;     /* text on --primary buttons, 4.6:1 */
   --agent:#ff7a3d;          /* agent chip, pending-agent dot */
   --agent-bg:rgba(255,122,61,.14);
@@ -64,7 +64,7 @@
   --h-input:26px; --w-modal:640px;   /* g9 */
   /* ---- type ---- */
   --font:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
-  --fs-base:13px; --fs-head:12.5px; --fs-small:12px; --fs-pill:11px; --fs-caps:10.5px;
+  --fs-base:13px; --fs-head:12.5px; --fs-small:12px; --fs-pill:11px; --fs-caps:11px;
   --fs-code:13.5px; --lh-code:24px;
   /* ---- overlays / shadows ---- */
   --scrim:rgba(19,20,22,.62);                  /* dim layer behind a dialog or popup */
@@ -76,7 +76,7 @@
   --shadow-window:0 30px 80px rgba(0,0,0,.55); /* window drop shadow, as Main (47-51) */
   /* ---- code syntax (on --bg-editor; values from Main.dc.html) ---- */
   --syn-text:#abb2bf; --syn-kw:#c88da2; --syn-str:#98c379; --syn-num:#d19a66; --syn-fn:#61afef;
-  --syn-var:#e06c75; --syn-cls:#649fc4; --syn-ns:#63b7c0; --syn-key:#e5c07b; --syn-meth:#4fb3be; --syn-com:#8b919c;
+  --syn-var:#e8767f; --syn-cls:#649fc4; --syn-ns:#63b7c0; --syn-key:#e5c07b; --syn-meth:#4fb3be; --syn-com:#939aa6;
   --syn-brace:#d8b860; --syn-paren:#6cb463; --syn-const:#d4886a;  /* genuinely different colours, used only by g3 chrome.css (brackets, constants) */
   --alt-kw:#cf8e6d; --alt-str:#6aab73; --alt-fn:#56a8f5; --alt-var:#c77dbb; --alt-com:#7a7e85;  /* g1 (12-16) mini code previews, JetBrains-like palette, deliberately different from --syn-* */
   /* ---- diff / conflict tints (low-alpha status colours over --bg-editor) ---- */

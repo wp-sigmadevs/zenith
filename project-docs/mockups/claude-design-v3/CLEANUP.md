@@ -87,3 +87,12 @@ Notes: old #8c8f96 hard-codes were left alone (not exact match of the new --text
 - g7-deploy-data/45-database.html 81.7 KB
 - g8-run-agents/51-migration.html 64.5 KB
 - g8-run-agents/48-profiler-coverage.html 67.4 KB
+
+## A11y fix pass
+Tokens (tokens.css): --primary #3574f0 -> #2f6be0 (white 4.88:1); --primary-hover #4a82f4 -> #2a62d4 (darker, white 5.53:1); --syn-com #8b919c -> #939aa6 (4.94:1 on --bg-editor); --syn-var #e06c75 -> #e8767f (4.89:1); --fs-caps 10.5px -> 11px.
+Literal #3574f0 / #4a82f4 / #8b919c / #e06c75 (and rgba of the primary): none were left in g*/ html/css (already tokenised in the cleanup), so no replacements were needed. No --g4-syn-cmt / --g5-syn-comment copies remain. Not changed: --alt-com #7a7e85 (g1 mini code previews, 3.43:1 on --bg-editor) is a deliberately different palette; owner call.
+Font sizes: 132 declarations below 11px (8, 9, 9.5, 10, 10.5; inline, <style>, font: shorthand, g3 chrome.css, g9.css) set to 11px. grep check: 0 left below 11px.
+Not raised: SVG `font-size="7"` / `6.6` attributes inside the 16px file-type icon symbols (g2 boards 17-21: "{}", "php", dot glyphs). They are icon art scaled with the symbol, not running text.
+Boards visually changed >1.5% (all 14 opened and checked): 22, 23, 24, 25, 26, 30, 42, 45, 52, 53, 54, 47, 49 plus 38 (opened). Others <1.4% (text/colour shifts only).
+Breakage fixed: 47/48/49/50/51 ".php" file badge (16px box, text raised from 8px): now width 24px, single-letter "U" badges keep 16px; 47 tree spacer got flex:none so the selected row stays aligned. 54: tab-order panel 330 -> 372px and shortcut last column nowrap (two labels had wrapped). 38: subtitle max-width 1300 -> 1560px (it was wrapping to two lines and pushing the bottom row off the board; stale PNG had it on one line).
+Noted, not new: 24 sidebar labels (Eloquent Observer, PROJECT TEMPLATES) already wrapped before this pass.

@@ -96,7 +96,7 @@ svg{flex:none;display:block}
 .bdg .ic{width:11px;height:11px}
 .bdg.ok{background:var(--ok-bg);color:var(--ok)}.bdg.er{background:var(--err-bg);color:var(--err-text)}
 .bdg.wn{background:var(--warn-bg);color:#ffb14d}.bdg.in{background:var(--info-bg);color:var(--accent-text)}.bdg.ag{background:var(--agent-bg);color:var(--agent)}
-.cnt{min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--err);color:var(--bg-ring);font-size:10.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.cnt{min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--err);color:var(--bg-ring);font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
 .cnt.acc{background:var(--primary);color:var(--on-primary)}
 .tip{background:var(--bg-ring);border:1px solid var(--border);border-radius:var(--r-ctl);padding:5px 8px;font-size:12px;display:inline-flex;align-items:center;gap:8px;box-shadow:var(--shadow-pop)}
 /* progress / slider */
