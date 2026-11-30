@@ -1,5 +1,6 @@
 mod brand;
 mod env_highlight;
+mod status_order;
 pub use brand::rebrand_text;
 
 use gpui::App;
@@ -27,6 +28,7 @@ pub fn show_splash(cx: &mut App) {
 /// take precedence over upstream ones.
 pub fn init(cx: &mut App) {
     env_highlight::init(cx);
+    status_order::init(cx);
     zenith_title_bar::init(cx);
     zenith_ui::init(cx);
     #[cfg(feature = "welcome")]

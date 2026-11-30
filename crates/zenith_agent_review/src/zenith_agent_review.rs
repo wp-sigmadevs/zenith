@@ -15,6 +15,7 @@ use settings::{RegisterSetting, Settings, SettingsContent};
 use workspace::Workspace;
 
 pub use panel::AgentReviewPanel;
+pub use status::AgentStatus;
 pub use queue::{
     AgentReview, AgentReviewEvent, RevertOutcome, ReviewStatus, Summary, ThreadReview, Turn,
     TurnFile, keep_all, keep_all_in_project, keep_file, open_diff, reject_all, reject_file,
