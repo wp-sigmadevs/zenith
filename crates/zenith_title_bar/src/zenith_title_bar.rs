@@ -267,6 +267,7 @@ fn agent_chip(project: &Entity<Project>, cx: &App) -> impl IntoElement + use<> {
     // right padding is 6 px and the badge is a 16 px orange pill, 10.5 px / 700 dark text.
     ButtonLike::new("zenith-agent-chip")
         .style(ButtonStyle::Transparent)
+        .tab_index(0isize)
         .aria_label(agent_chip_aria_label(counts))
         .child(
             h_flex()
