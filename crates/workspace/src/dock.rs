@@ -1565,7 +1565,7 @@ impl Render for PanelButtons {
                                 .toggle_state(is_active_button)
                                 .tab_index(0isize)
                                 .when(vertical, |this| {
-                                    this.size(ButtonSize::Medium).width(px(28.))
+                                    this.size(ButtonSize::Medium).width(px(30.))
                                 })
                                 .aria_label(icon_tooltip)
                                 .on_click({

@@ -103,8 +103,8 @@ impl Render for Rail {
             .h_full()
             .w(workspace::RAIL_WIDTH)
             .flex_none()
-            // Board: rails sit on the window background, no border; 4 px top, 6 px bottom.
-            .pt(px(4.))
+            // Board: rails sit on the window background, no border; 2 px top, 6 px bottom.
+            .pt(px(2.))
             .pb(px(6.))
             .items_center()
             .justify_between()
@@ -200,6 +200,7 @@ mod tests {
             .debug_bounds("zenith-right-rail")
             .expect("right rail is drawn");
         assert_eq!(left.size.width, workspace::RAIL_WIDTH);
+        assert_eq!(left.size.width, px(40.));
         assert_eq!(right.size.width, workspace::RAIL_WIDTH);
         assert!(left.right() <= right.left());
         assert!(cx.debug_bounds("zenith-center-island").is_some());
