@@ -2,6 +2,7 @@
 //! Colours with a theme key come from `cx.theme()`; this crate holds the rest.
 pub mod badge;
 pub mod button;
+pub mod choice;
 pub mod focus;
 pub mod keycaps;
 pub mod motion;
@@ -15,6 +16,7 @@ mod theme_tests;
 
 pub use badge::{Badge, Count, Pill, StatusDot, Tone};
 pub use button::{ZButton, ZButtonVariant};
+pub use choice::{Segmented, ZCheckbox, ZRadio, ZTab};
 pub use focus::{
     DIALOG_CONTEXT, FocusNextControl, FocusPreviousControl, FocusRingExt, move_focus,
 };
