@@ -1528,15 +1528,15 @@ impl ContextMenu {
             "Copy" | "Copy Path" | "Copy Relative Path" | "Copy / Paste Special" => {
                 Some((IconName::Copy, Color::Muted))
             }
-            "Paste" | "Compare with Clipboard" => Some((IconName::Copy, Color::Warning)),
+            "Paste" | "Compare with Clipboard" => Some((IconName::Copy, Color::Muted)),
             "String Manipulation" | "Rename" | "Rename..." | "Rename…" => {
-                Some((IconName::Pencil, Color::Success))
+                Some((IconName::Pencil, Color::Muted))
             }
             "New File" | "New File..." | "New File…" => Some((IconName::File, Color::Muted)),
             "New Folder" | "New Folder..." | "New Folder…" => {
                 Some((IconName::Folder, Color::Muted))
             }
-            "Delete" | "Trash" | "Remove External Library" => Some((IconName::Trash, Color::Error)),
+            "Delete" | "Trash" | "Remove External Library" => Some((IconName::Trash, Color::Muted)),
             "Git" => Some((IconName::ZenithGitBranch, Color::Muted)),
             "Split Right" | "Split Left" | "Split Up" | "Split Down" | "Split Pane" => {
                 Some((IconName::Split, Color::Muted))
