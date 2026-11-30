@@ -313,4 +313,11 @@
       "shift-tab": "zenith_ui::FocusPreviousControl",
     },
   },
+  {
+    "context": "Dock",
+    "bindings": {
+      // Hide Active Tool Window, as in PhpStorm (⇧⎋). The editor keeps ⇧⎋ for zoom.
+      "shift-escape": "workspace::CloseActiveDock",
+    },
+  },
 ]
