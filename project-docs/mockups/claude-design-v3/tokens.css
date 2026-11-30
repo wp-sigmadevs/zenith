@@ -69,6 +69,7 @@
   /* ---- type ---- */
   --font:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
   --fs-base:13px; --fs-head:12.5px; --fs-small:12px; --fs-pill:11px; --fs-caps:11px;
+  --track-caps:.06em;  /* uppercase / caps labels */
   --fs-code:13.5px; --lh-code:24px;
   /* ---- motion (see MOTION.md) ---- */
   --dur-spin:.75s; --dur-pop:120ms; --dur-dialog-in:150ms; --dur-dialog-out:100ms; --dur-toast:200ms; --delay-tooltip:500ms;
@@ -101,6 +102,9 @@
   --tl-red:#ff5f57; --tl-yellow:#febc2e; --tl-green:#28c840;                                          /* window traffic lights */
   --flame-core:#2e4f94; --flame-plugin:#8a4a22; --flame-vendor:#4a4d55; --flame-internal:#2f6a46;     /* 48: flame graph categories, light text >= 5:1 */
 }
+@media (prefers-contrast:more){:root{--border:#5a5d63;--text-2:#d2d5db;--text-3:#c4c7cd;--text-dis:#9498a0;--linenum:#8d95a6}
+  :focus-visible{outline-width:3px}}
+.num{font-variant-numeric:tabular-nums}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg-canvas);color:var(--text);font:400 var(--fs-base)/1.4 var(--font)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}

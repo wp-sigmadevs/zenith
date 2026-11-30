@@ -19,3 +19,14 @@ Anything opened from the keyboard or used many times a day: Search Everywhere, R
 - Animate `opacity` and `transform` only. Never `ease-in`. Never from `scale(0)`. UI motion stays under 300ms.
 - Buttons: colour change on press, no scaling (desktop IDE convention).
 - Reduced motion (macOS "Reduce motion"): no movement or scale; keep instant state changes and the spinner.
+
+## Drag and resize
+- Splitters, tool windows and tabs track the pointer 1:1 from the point where they were grabbed (no offset jump, no smoothing lag).
+- A drag starts only after about 4px of pointer movement; a plain click never moves anything.
+- No springs, no bounce, no overshoot.
+- Tab reorder: the neighbouring tabs slide aside over 120ms with `--ease-out` (`transform` only).
+- Resizing past a min or max resists softly (rubber-band, the pointer moves further than the edge) and settles back at the limit on release.
+
+## System settings
+- macOS Increase contrast: the `@media (prefers-contrast:more)` block in `tokens.css` raises `--border`, `--text-2`, `--text-3`, `--text-dis`, `--linenum` and the focus ring width.
+- macOS Reduce transparency: nothing to do. All chrome is opaque; do not add blur or translucency.

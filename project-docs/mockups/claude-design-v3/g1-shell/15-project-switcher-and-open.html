@@ -4,7 +4,7 @@ body{width:1640px;padding:0}
 .bh{display:flex;align-items:baseline;gap:14px;margin:0 0 14px}
 .bh h1{font:600 18px/1.2 var(--font);margin:0}
 .bh p{margin:0;color:var(--text-2);font-size:13px}
-.lbl{font:600 11px/1 var(--font);letter-spacing:.06em;text-transform:uppercase;color:var(--text-2);margin:26px 0 10px;display:flex;gap:10px;align-items:center}
+.lbl{font:600 11px/1 var(--font);letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2);margin:26px 0 10px;display:flex;gap:10px;align-items:center}
 .lbl i{font-style:normal;font-weight:400;text-transform:none;letter-spacing:0;color:var(--text-3);font-size:12px}
 .win{width:1568px;height:930px;border-radius:var(--r-window);background:var(--bg-window);box-shadow:var(--shadow-window);overflow:hidden;display:flex;flex-direction:column;position:relative;font-size:var(--fs-base)}
 .win.crop{height:var(--h,560px)}
@@ -14,7 +14,7 @@ button{font:inherit;color:inherit;cursor:default}
 .tl .dots{display:flex;gap:7px;margin-right:8px}.dots span{width:11px;height:11px;border-radius:50%;display:block}
 .tbb{height:28px;border:0;background:transparent;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:7px;padding:0 6px;color:var(--text-2)}
 .tbb b{font-weight:600;color:var(--text)}
-.pbadge{width:20px;height:20px;border-radius:var(--r-badge);background:var(--badge-bg);color:var(--on-primary);font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.pbadge{width:20px;height:20px;border-radius:var(--r-badge);background:var(--badge-bg);color:var(--on-primary);font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
 .sbox{width:340px;height:28px;border:0;border-radius:var(--r-search);background:var(--bg-field);display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;color:var(--text-2)}
 .sbox>span:not(.key){flex:1;text-align:left;font-size:12.5px}
 .key{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:var(--r-key);border:1px solid var(--border);background:var(--bg-window);color:var(--text-2);font:500 11px var(--font)}
@@ -42,7 +42,7 @@ button{font:inherit;color:inherit;cursor:default}
 .status{height:var(--h-status);flex:none;display:flex;align-items:center;gap:14px;padding:0 12px;font-size:var(--fs-small);color:var(--text-2)}
 .status .sp{flex:1}
 .code{font:400 var(--fs-code)/var(--lh-code) var(--mono);padding:6px 0;color:var(--text)}
-.code div{white-space:pre}.code .n{display:inline-block;width:48px;text-align:right;padding-right:18px;color:var(--linenum)}
+.code div{white-space:pre}.code .n{display:inline-block;width:48px;text-align:right;padding-right:18px;color:var(--linenum);font-variant-numeric:tabular-nums}
 .k{color:var(--alt-kw)}.s{color:var(--alt-str)}.f{color:var(--alt-fn)}.c{color:var(--alt-com);font-style:italic}.v{color:var(--alt-var)}
 .btn{height:var(--h-btn);padding:0 12px;border-radius:var(--r-ctl);border:1px solid var(--border);background:var(--bg-field);color:var(--text);font-size:12.5px;font-weight:500;display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
 .btn.pri{background:var(--primary);border-color:var(--primary);color:var(--on-primary);font-weight:600}
@@ -68,7 +68,7 @@ button{font:inherit;color:inherit;cursor:default}
 .card .ch .state{margin-left:auto}
 .note{color:var(--text-3);font-size:12px}
 </style></head><body><main class="board"><div class="bh"><h1>15 · Project switcher and Open Project</h1><p>Title-bar switcher with recents and windows; Open Project dialog (plan 32, plan 44 R9)</p></div><style>
-.sec{padding:8px 14px 4px;font:600 11px var(--font);letter-spacing:.06em;text-transform:uppercase;color:var(--text-2)}
+.sec{padding:8px 14px 4px;font:600 11px var(--font);letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2)}
 .pr{height:44px;white-space:nowrap;display:flex;align-items:center;gap:10px;padding:0 14px;margin:0 4px;border-radius:var(--r-ctl)}
 .pr.sel{background:var(--sel)}.pr .nm{font-weight:600;font-size:13px}.pr .pt{font:400 11.5px var(--mono);color:var(--text-2)}
 .pr .mt{margin-left:auto;display:flex;gap:8px;align-items:center;color:var(--text-2);font-size:12px}
