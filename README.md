@@ -1,67 +1,179 @@
-> [!IMPORTANT]
-> Remove this line to confirm you've reviewed this PR before submitting.
+<div align="center">
+
+<img src="project-docs/brand/zenith-icon-512.png" alt="Zenith logo" width="160" height="160">
+
 # Zenith
 
-Zenith is a fork of [Zed](https://github.com/zed-industries/zed), licensed GPL-3.0-or-later (some crates Apache-2.0; see `LICENSE-GPL`, `LICENSE-APACHE` and each crate's licence file). Zenith is not affiliated with or endorsed by Zed Industries; "Zed" is their trademark. Source for every Zenith build is in this repository at the release tag. Upstream README follows.
+**IDE depth. Editor speed.**
+
+A native, GPU-rendered code editor for PHP, WordPress and Laravel developers, built to give you PhpStorm-style tooling without the JVM.
+
+[Download](https://github.com/wp-sigmadevs/zenith/releases/latest) · [Features](#what-you-get) · [Status](#status) · [FAQ](#faq) · [Build](#build-from-source) · [Docs](project-docs/README.md)
+
+[![Release](https://img.shields.io/github/v/release/wp-sigmadevs/zenith?include_prereleases&label=release&color=6c8cff)](https://github.com/wp-sigmadevs/zenith/releases/latest)
+[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE-GPL)
+[![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-lightgrey)](#download)
+
+<img src="project-docs/docs/screenshots/splash-preview.png" alt="The Zenith splash screen: a mountain at sunrise with the tagline IDE depth. Editor speed." width="640">
+
+<sub>Splash screen design preview.</sub>
+
+</div>
+
+> [!WARNING]
+> **Pre-release.** Apple Silicon macOS only. Many features are built, tested and reviewed but have not all been used in the running app yet, so expect rough edges. See [Status](#status) for what is done and what is not.
+
+## Why Zenith
+
+PhpStorm is the standard for PHP because of everything around the editor: deployment, local history, inspections, an HTTP client, framework awareness. It is also heavy. Light editors are fast, but you assemble the rest yourself from plugins.
+
+Zenith takes a fast, native editor core and builds the missing PhpStorm-class tooling on top of it, for the way PHP, WordPress and Laravel developers actually work. It is a fork, built in the open, and credits its upstream below.
+
+**If you use this PhpStorm feature, Zenith has a counterpart:**
+
+| You reach for | In Zenith |
+|---|---|
+| Search Everywhere (double Shift) | Search Everywhere with All, Classes, Files, Symbols, Hooks and Actions tabs |
+| Recent Files | Recent Files |
+| Local History | Local History: browse, revert, recover after an external change |
+| Deployment (FTP/SFTP) | Deployment over FTP, FTPS and SFTP, upload on save, Keychain passwords |
+| HTTP Client | HTTP client with gutter run, history, cURL import |
+| Scratch files | Runnable scratch files |
+| TODO tool window | TODO panel with author and age filters |
+| Inspections and Problems | Project-wide inspections, with a "new since branch" view |
+| Live templates, postfix completion | Live templates and postfix completion |
+| File templates, New PHP Class | Templates with PSR-4 placement |
+| External Libraries | External Libraries node and PHP Include Paths dialog |
+
+## What you get
+
+### Familiar chrome, native speed
+A PhpStorm-style title bar with project switcher and run widget, a bottom navigation bar, tool-window stripes, hover cards, thin indent guides, parameter hints and a quick-fix bulb. Built in Rust on a GPU renderer: there is no JVM in the process.
+
+### Real PHP intelligence, set up for you
+- The **PHPantom** language server is the default, with code lens on, and a build of it is bundled in the app.
+- **Toolchain on demand**: PHPCS, PHPCBF, PHPStan, Pint and PHP CS Fixer are offered per project profile, and installed only after you say yes.
+- Project-wide **inspections** and a Problems panel.
+- **Refactoring** on the same rails.
+
+### Made for WordPress, Laravel and Next.js
+- **WordPress**: hook-aware tooling for plugin and theme work.
+- **Laravel**: route-name completion inside `route()` strings.
+- **Next.js and React**: route-path completion in `href` and `router.push`.
+
+### Ship from the editor
+- **Deployment**: server profiles, mappings, excluded paths, Test Connection, a Remote Host panel, upload on save.
+- **HTTP client**: run requests from the gutter, session history, Basic and Bearer auth, file uploads.
+- **Agent review queue**: see exactly what an AI agent changed before you accept it.
+
+<div align="center">
+<img src="project-docs/docs/screenshots/2026-11-27-round2/r3-search-everywhere.png" alt="Search Everywhere with tabs for All, Classes, Files, Symbols, Hooks and Actions" width="520">
+&nbsp;
+<img src="project-docs/docs/screenshots/2026-11-27-round2/r2-deployment-dialog-host-and-user-hidden.png" alt="The Deployment dialog, with host and username hidden" width="520">
+</div>
+
+## Built to be trusted
+
+Opening a project you did not write should not run its code.
+
+- A **trust gate** covers project-controlled settings, tasks and tool execution. Untrusted folders stay inert.
+- `.env` values are **redacted** on screen by default.
+- The terminal prompt makes only two hardened `git` calls and never `git status`, so a hostile repository's filters cannot execute code when you open a terminal.
+- Deployment shows a clear warning for plain FTP, uses strict host-key checking for SFTP, and never writes passwords to `servers.json`.
+- Every release is **built by CI from a tag** with a **build-provenance attestation**, so you can prove a download came from this repository.
+
+Found a problem? See [SECURITY.md](SECURITY.md).
 
 ## Download
 
 Latest build: <https://github.com/wp-sigmadevs/zenith/releases/latest>
 
-- Apple Silicon macOS only. Pre-release: expect rough edges.
-- Builds are ad-hoc signed and not notarised, so macOS blocks the first launch. The release notes give the "Open Anyway" and `xattr` steps.
-- Verify a download with `gh attestation verify <file> --repo wp-sigmadevs/zenith`.
-- Zenith's plans, specs and project notes are in [`project-docs/README.md`](project-docs/README.md).
-- Zenith is built on [Zed](https://github.com/zed-industries/zed) by Zed Industries; the upstream README follows.
+1. Download the `.dmg` for Apple Silicon and drag Zenith to Applications.
+2. The build is ad-hoc signed and **not notarised**, so macOS blocks the first launch. Open **System Settings → Privacy & Security → Open Anyway**, or run `xattr -dr com.apple.quarantine /Applications/Zenith.app`. The release notes repeat these steps.
+3. Optional, recommended: verify the download.
 
+```sh
+gh attestation verify <file> --repo wp-sigmadevs/zenith
+```
 
----
+## Status
 
-# Zed
+| Area | State |
+|---|---|
+| Editor chrome, Search Everywhere, Recent Files, scratches, TODO | ✅ built |
+| PHP language server, toolchain install, inspections, refactoring | ✅ built |
+| WordPress, Laravel, Next.js tools, live templates, postfix | ✅ built |
+| Local History, Deployment, HTTP client, agent review queue | ✅ built |
+| Test runner UI | ⬜ planned |
+| Git merge and interactive rebase UI | ⬜ planned |
+| Docker and remote interpreters | ⬜ planned |
+| Database tool | ⬜ planned |
+| Composer and npm panel, bookmarks | ⬜ planned |
+| Xdebug profiler and code coverage | ⬜ planned |
+| PhpStorm settings migration | ⬜ planned |
+| Linux and Windows builds | ⬜ not planned yet |
 
-[![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
-[![CI](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml/badge.svg)](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml)
+"Built" means implemented, tested and code-reviewed. It does **not** yet mean every screen has been used by many people. The detailed plans and current state live in [`project-docs/`](project-docs/README.md).
 
-Welcome to Zed, a high-performance, multiplayer code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
+## FAQ
 
----
+<details>
+<summary><b>Is it ready for daily use?</b></summary>
 
-### Installation
+Not yet for client work you cannot afford to lose time on. It is pre-release. Try it on a side project, keep your current editor installed, and tell us what breaks.
+</details>
 
-On macOS, Linux, and Windows you can [download Zed directly](https://zed.dev/download) or install Zed via your local package manager ([macOS](https://zed.dev/docs/installation#macos)/[Linux](https://zed.dev/docs/linux#installing-via-a-package-manager)/[Windows](https://zed.dev/docs/windows#package-managers)).
+<details>
+<summary><b>Does it run on Intel, Linux or Windows?</b></summary>
 
-Other platforms are not yet available:
+No. Apple Silicon macOS only for now.
+</details>
 
-- Web ([tracking discussion](https://github.com/zed-industries/zed/discussions/26195))
+<details>
+<summary><b>Do I need PHP and Composer installed?</b></summary>
 
-### Developing Zed
+No. Zenith offers to install the PHP tools it needs per project, into its own folder, and only after you agree. Your own tools on the project or system path are used first.
+</details>
 
-- [Building Zed for macOS](./docs/src/development/macos.md)
-- [Building Zed for Linux](./docs/src/development/linux.md)
-- [Building Zed for Windows](./docs/src/development/windows.md)
+<details>
+<summary><b>Why is the first launch blocked by macOS?</b></summary>
 
-### Contributing
+Builds are not yet notarised with an Apple Developer ID. Follow the steps in [Download](#download). You can verify the build came from this repository with `gh attestation verify`.
+</details>
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for ways you can contribute to Zed.
+<details>
+<summary><b>How does Zenith relate to its upstream editor?</b></summary>
 
-Also... we're hiring! Check out our [jobs](https://zed.dev/jobs) page for open roles.
+Zenith is a fork of [Zed](https://github.com/zed-industries/zed). The upstream provides the editor core: rendering, text engine, language-server plumbing and extensions. Zenith adds its own code in the `zenith_*` crates and keeps edits to upstream files small, so upstream changes can be merged in regularly.
+</details>
 
-### Licensing
+<details>
+<summary><b>What is the licence?</b></summary>
 
-Zed source code is licensed primarily under GPL-3.0-or-later, with Apache-2.0 components where marked.
+GPL-3.0-or-later, with some crates under Apache-2.0. See [License](#license).
+</details>
 
-License information for third party dependencies must be correctly provided for CI to pass.
+## Build from source
 
-We use [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) to automatically comply with open source licenses. If CI is failing, check the following:
+You need Rust (the version is pinned in `rust-toolchain.toml`), full Xcode, `cmake` and about 80 GB of free disk.
 
-- Is it showing a `no license specified` error for a crate you've created? If so, add `publish = false` under `[package]` in your crate's Cargo.toml.
-- Is the error `failed to satisfy license requirements` for a dependency? If so, first determine what license the project has and whether this system is sufficient to comply with this license's requirements. If you're unsure, ask a lawyer. Once you've verified that this system is acceptable add the license's SPDX identifier to the `accepted` array in `script/licenses/zed-licenses.toml`.
-- Is `cargo-about` unable to find the license for a dependency? If so, add a clarification field at the end of `script/licenses/zed-licenses.toml`, as specified in the [cargo-about book](https://embarkstudios.github.io/cargo-about/cli/generate/config.html#crate-configuration).
+```sh
+git clone https://github.com/wp-sigmadevs/zenith.git
+cd zenith
+cargo run            # debug build; the first build takes 30 to 60 minutes
+script/bundle-mac    # release .app and .dmg
+```
 
-## Sponsorship
+macOS setup details: [`docs/src/development/macos.md`](docs/src/development/macos.md).
 
-Zed is developed by **Zed Industries, Inc.**, a for-profit company.
+## Contributing
 
-If you’d like to financially support the project, you can do so via GitHub Sponsors.
-Sponsorships go directly to Zed Industries and are used as general company revenue.
-There are no perks or entitlements associated with sponsorship.
+Issues and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the project rules in [CLAUDE.md](CLAUDE.md). The plans for every feature are in [`project-docs/plan/`](project-docs/plan/README.md); pick an item that is not started.
+
+## Built on Zed
+
+Zenith is a fork of [Zed](https://github.com/zed-industries/zed) by Zed Industries and exists because of their editor core. It is not affiliated with or endorsed by Zed Industries; "Zed" is their trademark.
+
+## License
+
+GPL-3.0-or-later; some crates are Apache-2.0. See [`LICENSE-GPL`](LICENSE-GPL), [`LICENSE-APACHE`](LICENSE-APACHE) and each crate's licence file. The source for every build is in this repository at the release tag.
