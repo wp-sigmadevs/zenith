@@ -6224,13 +6224,8 @@ impl ProjectPanel {
         let depth = details.depth;
         let worktree_id = details.worktree_id;
 
-        let zenith_tint = (!is_sticky && cx.has_global::<workspace::dock::RailsActive>())
-            .then(|| zenith_row_tint(details.path.as_unix_str(), details.is_ignored))
-            .flatten();
         let bg_color = if is_marked {
             item_colors.marked
-        } else if let Some(tint) = zenith_tint {
-            tint
         } else {
             item_colors.default
         };
@@ -8572,68 +8567,9 @@ fn zenith_tilde_path(path: &Path, home: &Path) -> String {
     }
 }
 
-/// PhpStorm tints rows for test sources (green) and excluded or library folders (brown).
-const ZENITH_TEST_TINT: Hsla = Hsla {
-    h: 0.33,
-    s: 0.35,
-    l: 0.5,
-    a: 0.06,
-};
-const ZENITH_IGNORED_TINT: Hsla = Hsla {
-    h: 0.08,
-    s: 0.45,
-    l: 0.5,
-    a: 0.06,
-};
-
-fn zenith_row_tint(path: &str, is_ignored: bool) -> Option<Hsla> {
-    if is_ignored {
-        return Some(ZENITH_IGNORED_TINT);
-    }
-    let is_test_dir = path
-        .split('/')
-        .any(|part| matches!(part, "tests" | "test" | "__tests__" | "spec" | "e2e"));
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let is_test_file = name.contains(".test.")
-        || name.contains(".spec.")
-        || name.ends_with("Test.php")
-        || name.ends_with("_test.rs");
-    (is_test_dir || is_test_file).then_some(ZENITH_TEST_TINT)
-}
-
 #[cfg(test)]
 mod zenith_tests {
     use super::*;
-
-    #[test]
-    fn test_row_tint() {
-        // Tests green, ignored (node_modules, vendor) brown, everything else untinted.
-        assert_eq!(zenith_row_tint("tests/Unit", false), Some(ZENITH_TEST_TINT));
-        assert_eq!(
-            zenith_row_tint("src/__tests__/a.ts", false),
-            Some(ZENITH_TEST_TINT)
-        );
-        assert_eq!(
-            zenith_row_tint("src/Cart.test.ts", false),
-            Some(ZENITH_TEST_TINT)
-        );
-        assert_eq!(
-            zenith_row_tint("src/CartTest.php", false),
-            Some(ZENITH_TEST_TINT)
-        );
-        assert_eq!(
-            zenith_row_tint("node_modules", true),
-            Some(ZENITH_IGNORED_TINT)
-        );
-        // An ignored test folder is still marked as ignored, the stronger signal.
-        assert_eq!(
-            zenith_row_tint("tests/cache", true),
-            Some(ZENITH_IGNORED_TINT)
-        );
-        assert_eq!(zenith_row_tint("src/Cart.php", false), None);
-        assert_eq!(zenith_row_tint("latest/app.php", false), None);
-    }
-
     use gpui::{TestAppContext, VisualTestContext};
     use project::FakeFs;
     use serde_json::json;
