@@ -1,0 +1,376 @@
+use std::rc::Rc;
+
+use gpui::{ClickEvent, ElementId, FontWeight, Hsla, Role, SharedString};
+use theme::Theme;
+use ui::{Tooltip, prelude::*};
+
+use crate::{FocusRingExt as _, tokens};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZButtonVariant {
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+}
+
+pub(crate) struct ButtonColours {
+    pub bg: Hsla,
+    pub border: Hsla,
+    pub hover_bg: Hsla,
+    pub hover_border: Hsla,
+    pub active_bg: Hsla,
+    pub fg: Hsla,
+    pub icon: Hsla,
+}
+
+pub(crate) fn colours(variant: ZButtonVariant, theme: &Theme) -> ButtonColours {
+    let c = theme.colors();
+    let s = theme.status();
+    let transparent = gpui::transparent_black();
+    match variant {
+        ZButtonVariant::Primary => ButtonColours {
+            bg: tokens::rgb(tokens::PRIMARY),
+            border: tokens::rgb(tokens::PRIMARY),
+            hover_bg: tokens::rgb(tokens::PRIMARY_HOVER),
+            hover_border: tokens::rgb(tokens::PRIMARY_HOVER),
+            active_bg: tokens::rgb(tokens::PRIMARY_ACTIVE),
+            fg: tokens::rgb(tokens::ON_PRIMARY),
+            icon: tokens::rgb(tokens::ON_PRIMARY),
+        },
+        ZButtonVariant::Secondary => ButtonColours {
+            bg: c.background,
+            border: c.border_variant,
+            hover_bg: c.element_hover,
+            hover_border: c.text_placeholder,
+            active_bg: c.border,
+            fg: c.text,
+            icon: c.text,
+        },
+        ZButtonVariant::Ghost => ButtonColours {
+            bg: transparent,
+            border: transparent,
+            hover_bg: c.ghost_element_hover,
+            hover_border: transparent,
+            active_bg: tokens::rgba(tokens::ACTIVE_GHOST),
+            fg: c.text,
+            icon: c.text,
+        },
+        ZButtonVariant::Danger => ButtonColours {
+            bg: transparent,
+            border: s.error_border,
+            hover_bg: s.error_background,
+            hover_border: s.error_border,
+            active_bg: tokens::rgba(tokens::ACTIVE_DANGER),
+            fg: c.text,
+            icon: s.error_border,
+        },
+    }
+}
+
+type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct ZButton {
+    id: ElementId,
+    label: SharedString,
+    variant: ZButtonVariant,
+    large: bool,
+    icon: Option<IconName>,
+    icon_only: bool,
+    key_hint: Option<SharedString>,
+    disabled: bool,
+    error: bool,
+    tab_index: isize,
+    on_click: Option<OnClick>,
+}
+
+impl ZButton {
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        variant: ZButtonVariant,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            variant,
+            large: false,
+            icon: None,
+            icon_only: false,
+            key_hint: None,
+            disabled: false,
+            error: false,
+            tab_index: 0,
+            on_click: None,
+        }
+    }
+
+    pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self::new(id, label, ZButtonVariant::Primary)
+    }
+
+    pub fn secondary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self::new(id, label, ZButtonVariant::Secondary)
+    }
+
+    pub fn ghost(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self::new(id, label, ZButtonVariant::Ghost)
+    }
+
+    pub fn danger(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self::new(id, label, ZButtonVariant::Danger)
+    }
+
+    /// Icon only; `label` becomes the accessible name and the tooltip (board 55 "Test connection").
+    pub fn icon_only(
+        id: impl Into<ElementId>,
+        icon: IconName,
+        label: impl Into<SharedString>,
+        variant: ZButtonVariant,
+    ) -> Self {
+        Self::new(id, label, variant).icon(icon).set_icon_only()
+    }
+
+    fn set_icon_only(mut self) -> Self {
+        self.icon_only = true;
+        self
+    }
+
+    /// 32 px height (`tokens::H_BTN_LG`) for dialog footers and primary actions.
+    pub fn large(mut self) -> Self {
+        self.large = true;
+        self
+    }
+
+    /// Leading icon.
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Trailing shortcut hint (e.g. `"⌘↩"`).
+    pub fn key_hint(mut self, keys: impl Into<SharedString>) -> Self {
+        self.key_hint = Some(keys.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn error(mut self, error: bool) -> Self {
+        self.error = error;
+        self
+    }
+
+    pub fn tab_index(mut self, index: isize) -> Self {
+        self.tab_index = index;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for ZButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let group: SharedString = format!("zbtn-{:?}", self.id).into();
+        let ButtonColours {
+            bg,
+            border,
+            hover_bg,
+            hover_border,
+            active_bg,
+            fg,
+            icon: icon_fg,
+        } = colours(self.variant, cx.theme());
+        let height = if self.large {
+            tokens::H_BTN_LG
+        } else {
+            tokens::H_BTN
+        };
+        let is_primary = self.variant == ZButtonVariant::Primary;
+        let muted = cx.theme().colors().text_muted;
+
+        let visual = h_flex()
+            .id((self.id.clone(), "visual"))
+            .h(height)
+            .px(px(10.))
+            .gap(px(6.))
+            .rounded(tokens::R_CTL)
+            .border_1()
+            .bg(bg)
+            .border_color(if self.error {
+                cx.theme().status().error_border
+            } else {
+                border
+            })
+            .when(!self.disabled, |d| {
+                d.group_hover(group.clone(), move |s| {
+                    s.bg(hover_bg).border_color(hover_border)
+                })
+                .group_active(group.clone(), move |s| s.bg(active_bg))
+            })
+            .when(self.icon_only, |d| d.w(height).px_0().justify_center())
+            .when_some(self.icon, |d, i| {
+                d.child(Icon::new(i).size(IconSize::Small).color(Color::Custom(icon_fg)))
+            })
+            .when(!self.icon_only, |d| {
+                d.child(
+                    Label::new(self.label.clone())
+                        .size(LabelSize::Custom(tokens::FS_SMALL))
+                        .weight(FontWeight::MEDIUM)
+                        .color(Color::Custom(fg)),
+                )
+            })
+            .when_some(self.key_hint.clone(), |d, k| {
+                d.child(if is_primary {
+                    h_flex()
+                        .h(rems(1.))
+                        .px(px(4.))
+                        .rounded(tokens::R_KEY)
+                        .bg(tokens::rgba(tokens::KBD_ON_PRIMARY_BG))
+                        .border_1()
+                        .border_color(tokens::rgba(tokens::KBD_ON_PRIMARY_LINE))
+                        .child(
+                            Label::new(k)
+                                .size(LabelSize::Custom(tokens::FS_CAPS))
+                                .color(Color::Custom(fg)),
+                        )
+                        .into_any_element()
+                } else {
+                    Label::new(k)
+                        .size(LabelSize::Custom(tokens::FS_CAPS))
+                        .color(Color::Custom(muted))
+                        .into_any_element()
+                })
+            });
+
+        let on_click = self.on_click.clone();
+        div()
+            .id(self.id)
+            .group(group)
+            .role(Role::Button)
+            .aria_label(self.label.clone())
+            .when(self.disabled, |d| d.opacity(0.4))
+            .when(!self.disabled, |d| {
+                d.tab_index(self.tab_index)
+                    .focus_ring(tokens::R_CTL, cx)
+                    .cursor_pointer()
+                    .when_some(on_click.clone(), |d, f| {
+                        d.on_click(move |e, w, cx| f(e, w, cx))
+                    })
+                    // Enter also dispatches the base keymap's menu::Confirm;
+                    // handle it here so a parent dialog does not confirm too.
+                    .when_some(on_click, |d, f| {
+                        d.on_action(move |_: &menu::Confirm, w, cx| {
+                            f(&ClickEvent::default(), w, cx)
+                        })
+                    })
+            })
+            .when(self.icon_only, |d| d.tooltip(Tooltip::text(self.label.clone())))
+            .child(visual)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use theme::ThemeRegistry;
+
+    struct ButtonHost {
+        buttons: Vec<(SharedString, ZButtonVariant, bool, Rc<Cell<usize>>)>,
+    }
+
+    impl Render for ButtonHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut row = h_flex();
+            for (id, variant, disabled, count) in &self.buttons {
+                let c = count.clone();
+                row = row.child(
+                    ZButton::new(id.clone(), id.clone(), *variant)
+                        .disabled(*disabled)
+                        .on_click(move |_, _, _| c.set(c.get() + 1)),
+                );
+            }
+            row
+        }
+    }
+
+    #[gpui::test]
+    fn test_enter_on_focused_button_clicks_once(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let count = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| ButtonHost {
+            buttons: vec![("save".into(), ZButtonVariant::Primary, false, count.clone())],
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| window.focus_next(app));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(count.get(), 1);
+    }
+
+    #[gpui::test]
+    fn test_space_clicks(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let count = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| ButtonHost {
+            buttons: vec![("save".into(), ZButtonVariant::Secondary, false, count.clone())],
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| window.focus_next(app));
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        assert_eq!(count.get(), 1);
+    }
+
+    #[gpui::test]
+    fn test_disabled_button_is_not_focusable(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let disabled_count = Rc::new(Cell::new(0));
+        let enabled_count = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| ButtonHost {
+            buttons: vec![
+                ("off".into(), ZButtonVariant::Primary, true, disabled_count.clone()),
+                ("on".into(), ZButtonVariant::Secondary, false, enabled_count.clone()),
+            ],
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| window.focus_next(app));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(disabled_count.get(), 0);
+        assert_eq!(enabled_count.get(), 1);
+    }
+
+    #[gpui::test]
+    fn test_variant_colours(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            let zd = ThemeRegistry::global(cx)
+                .get("Zenith Dark")
+                .expect("Zenith Dark bundled");
+            assert_eq!(
+                gpui::Rgba::from(colours(ZButtonVariant::Danger, &zd).border),
+                gpui::Rgba::from(tokens::rgb(0xf44747))
+            );
+            assert_eq!(
+                gpui::Rgba::from(colours(ZButtonVariant::Primary, &zd).bg),
+                gpui::Rgba::from(tokens::rgb(tokens::PRIMARY))
+            );
+            assert_eq!(
+                gpui::Rgba::from(colours(ZButtonVariant::Secondary, &zd).bg),
+                gpui::Rgba::from(tokens::rgb(0x2b2d30))
+            );
+        });
+    }
+}
