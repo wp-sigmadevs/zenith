@@ -8,6 +8,7 @@ pub mod focus;
 pub mod keycaps;
 pub mod motion;
 pub mod progress;
+pub mod surface;
 pub mod tokens;
 
 #[cfg(test)]
@@ -24,6 +25,7 @@ pub use focus::{
 };
 pub use keycaps::{KeyCap, KeyCaps};
 pub use progress::{Progress, Skeleton, Spinner};
+pub use surface::{DialogFrame, EmptyState, ToastCard, ZBanner};
 
 /// Called from `zenith::init`. `zed.rs` unwraps `zenith.json`, which binds this
 /// crate's actions; these global fallbacks keep the crate linked so the actions exist.
