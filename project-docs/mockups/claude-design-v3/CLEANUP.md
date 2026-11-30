@@ -127,3 +127,10 @@ Noted, not new: 24 sidebar labels (Eloquent Observer, PROJECT TEMPLATES) already
 - Rendered all 52 boards (before copies in _before6/); no height changed. 44 boards differ >1.5% pixels (rows wrap-free, text sub-pixel and 2px button shifts). Opened 32 of them (all above ~3.4% plus others); no new wrapped labels, clipped text or overflowing chips found. Text fix: 52 caption "real 26 px height" -> "24 px height (32 px for dialog and primary actions)".
 - Not opened (>1.5%, <=3.5%): 12, 58, 32, 36, 47, 17, 56, 62, 51, 33.
 - Pre-existing, not fixed: 28 and 55 content touches the bottom edge (clipped before this pass too); 42 Mappings table path cells wrap to two lines in a 24px row; 43 "Remote · Staging" header wraps.
+
+## Spacing, radius and shadow pass
+- Radii: 874 px literals in border-radius (g*/ html, css, g10/g11 generators kept in sync) -> 0. Map: 1-2px -> new --r-hair (2px, bars/markers/highlights), 3-4 -> --r-key, 5 -> --r-badge, 6 -> --r-ctl, 7 -> --r-rail, 8 -> --r-card, 9-10 -> --r-island, 12 -> --r-window, 99/999 -> --r-pill. 50% circles untouched.
+- Shadows: the only raw elevation literal (`0 10px 24px rgba(0,0,0,.5)`, board 17-21 menu) -> --shadow-menu; all other elevation already used --shadow-*. New ring tokens (repeated >= 5): --ring-island (1px --bg-ring, 99), --ring-border (1px --border, 70), --ring-gap (2px --bg-window, 30). Other rings, insets, focus halos left.
+- Spacing: 662 odd px values in gap/padding/margin -> 22 left. 3->4, 7->8, 9->8, 11->12; 5 -> 6 in padding, 4 in gap/margin. Kept: 1px hairlines and 5px island container padding/gap (.main/.body/.wb, 22 values, = --gap-island).
+- Fixes: 42 mapping table columns minmax(0,1fr) x2 + 88px, nowrap + ellipsis (no wrapping); 43 "Remote · Staging"/"Local" header nowrap, path ellipsis; 52 grew 1480 -> 1520 (caption now wraps the title, bottom cards were clipped). 28 and 55 already had bottom margin in the render (no clipping seen), left as is.
+- Before PNGs in _before7/ (note: some were stale vs HTML, so diffs of 52, 53, 27, 31 etc. include earlier-pass changes). Opened: 52, 53, 27, 31, 28, 55, 42, 43.

@@ -61,6 +61,7 @@
   /* ---- radii ---- */
   --r-window:12px; --r-modal:12px; --r-island:10px; --r-popover:10px; --r-card:8px;
   --r-rail:7px; --r-search:7px; --r-ctl:6px; --r-badge:5px; --r-key:4px; --r-pill:999px;
+  --r-hair:2px;  /* tiny bars, markers, highlights (progress, underline, scroll thumb) */
   /* ---- sizes (px) ---- */
   --h-titlebar:42px; --w-rail:40px; --rail-btn:30px; --gap-island:5px;
   --h-tab:36px; --h-crumb:28px; --h-status:26px; --h-row:24px; --h-panel-head:36px;
@@ -82,6 +83,8 @@
   --shadow-dialog-lg:0 24px 70px rgba(0,0,0,.6);  /* 42-46 dialogs */
   --shadow-menu:0 12px 32px rgba(0,0,0,.5);    /* context menu / small popover, 15 uses */
   --shadow-window:0 30px 80px rgba(0,0,0,.55); /* window drop shadow, as Main (47-51) */
+  /* rings (not elevation): repeated box-shadow outlines */
+  --ring-island:0 0 0 1px var(--bg-ring); --ring-border:0 0 0 1px var(--border); --ring-gap:0 0 0 2px var(--bg-window);
   /* ---- code syntax (on --bg-editor; values from Main.dc.html) ---- */
   --syn-text:#abb2bf; --syn-kw:#c88da2; --syn-str:#98c379; --syn-num:#d19a66; --syn-fn:#61afef;
   --syn-var:#e8767f; --syn-cls:#649fc4; --syn-ns:#63b7c0; --syn-key:#e5c07b; --syn-meth:#4fb3be; --syn-com:#939aa6;
