@@ -355,7 +355,13 @@ impl Render for TitleBar {
                                         .children(project_name.as_deref().and_then(|name| {
                                             zenith_title_bar::project_badge(name, cx)
                                         }))
-                                        .child(self.render_project_name(project_name, window, cx))
+                                        .when(!zenith_title_bar::compact(window), |t| {
+                                            t.child(self.render_project_name(
+                                                project_name,
+                                                window,
+                                                cx,
+                                            ))
+                                        })
                                 })
                                 .when_some(
                                     repository.filter(|_| is_git_enabled),
