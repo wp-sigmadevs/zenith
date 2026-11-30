@@ -11,8 +11,8 @@
 
 ## 1. Overview & Worktree Isolation
 
-All work was conducted strictly inside `/Users/srafiz/GithubProjects/zed-extlib` on branch `feat/external-libraries`.
-- **Untouched Worktrees:** Neither `/Users/srafiz/GithubProjects/zed` (`feat/local-history`, Plan 05) nor `/Users/srafiz/GithubProjects/zed-p21` (`feat/inspections-baseline`, Plan 21) were modified in any way.
+All work was done inside `/Users/srafiz/GithubProjects/zed-extlib` on branch `feat/external-libraries`.
+- **Untouched Worktrees:** Neither `/Users/srafiz/GithubProjects/zed` (`feat/local-history`, Plan 05) nor `/Users/srafiz/GithubProjects/zed-p21` (`feat/inspections-baseline`, Plan 21) were modified.
 - **Pinned Toolchain:** Built, clippy-checked, and tested with Rust 1.98.1 (`cargo +1.98.1`).
 - **Disk Safety:** Target directory set to shared cache `CARGO_TARGET_DIR=/Users/srafiz/GithubProjects/zed/target`, verified `>= 60 GiB` available at all stages.
 - **Quality Standards:** Every crate includes unit tests, verified sabotage tests, and passes `cargo clippy --all-targets -- -D warnings` with zero warnings.
@@ -35,7 +35,7 @@ All work was conducted strictly inside `/Users/srafiz/GithubProjects/zed-extlib`
 - **Commits:** `d2529b4dfc` (engine), `f7cf0730e6` (tool panel)
 - **What it does:**
   - **Hook Indexer:** Streaming parser detecting `add_action`, `add_filter`, `do_action`, `apply_filters`.
-  - **Core Hook DB:** Built-in embedded registry of ~120 critical WordPress Core actions and filters (`init`, `wp_enqueue_scripts`, `the_content`, etc.) with official documentation URLs.
+  - **Core Hook DB:** Built-in embedded registry of ~120 WordPress Core actions and filters (`init`, `wp_enqueue_scripts`, `the_content`, etc.) with official documentation URLs.
   - **Callback Target Resolver:** Resolves static class methods (`['ClassName', 'method']`), instance methods (`[$this, 'method']`), procedural functions (`'function_name'`), and inline closures.
   - **`WpHooksPanel` Tool Window:**
     - Tabs for **Actions** and **Filters**.
@@ -92,10 +92,10 @@ All work was conducted strictly inside `/Users/srafiz/GithubProjects/zed-extlib`
 ### F. Plan 26: Live Templates & Postfix Completion (`zenith_postfix`)
 - **Commit:** `92f12b1d56`
 - **What it does:**
-  - **Backtracking Expression Parser:** Accurately extracts preceding expressions ending in `.<trigger>` by matching nested parentheses, brackets, braces, and string quotes.
+  - **Backtracking Expression Parser:** Extracts preceding expressions ending in `.<trigger>` by matching nested parentheses, brackets, braces, and string quotes.
   - **PHP Postfix Triggers:**
     - `.if`, `.not`, `.notnull`, `.null`, `.return`, `.var`, `.isset`, `.empty`, `.throw`, `.par`, `.echo`, `.dd`, `.dump`.
-    - `.foreach` features **intelligent singular deduction** (`$users.foreach` → `foreach ($users as $user)`, `$categories.foreach` → `foreach ($categories as $category)`, `$items.foreach` → `foreach ($items as $item)`).
+    - `.foreach` derives a singular loop variable (`$users.foreach` → `foreach ($users as $user)`, `$categories.foreach` → `foreach ($categories as $category)`, `$items.foreach` → `foreach ($items as $item)`).
   - **JS / TS / React Postfix Triggers:**
     - `.if`, `.not`, `.const`, `.let`, `.return`, `.log`, `.await`, `.forof`, `.par`.
   - **Surround-With Engine:** Wraps selected code blocks in `TryCatch` (`\Throwable $e` for PHP, `error` for JS), `If`, `Foreach`, `While`, `Function`.
@@ -108,7 +108,7 @@ All work was conducted strictly inside `/Users/srafiz/GithubProjects/zed-extlib`
 - **What it does:**
   - **Streaming Parser:** Separates multiple requests with `### [Optional Name]`, parses HTTP methods, headers, and bodies (raw, JSON, `< ./file.json`).
   - **Variable Substitution Engine:** Substitutes `{{var}}` as well as dynamic variables `{{$uuid}}`, `{{$timestamp}}`, `{{$randomInt}}`.
-  - **Environment Store:** Reads JetBrains `http-client.env.json` and `http-client.private.env.json` with secure private overrides and environment switching.
+  - **Environment Store:** Reads JetBrains `http-client.env.json` and `http-client.private.env.json` with private overrides and environment switching.
   - **Bidirectional cURL:** `to_curl` (exports request as curl command) and `parse_curl` (imports curl command as `HttpRequest`).
   - **`HttpResponseView`:** GPUI response viewer with status code badge (green 2xx, amber 4xx, red 5xx), duration ms, payload size, one-click clipboard copying (cURL & response body), and tab switching (`Body`, `Headers`, `Raw`, `Request Info`).
   - **`HttpHistoryStore`:** FIFO history store tracking executed requests and responses.
@@ -161,4 +161,4 @@ git fetch origin feat/external-libraries
 git merge origin/feat/external-libraries
 ```
 
-Because each feature was authored in its own isolated `zenith_*` crate with only 5 hook lines in `crates/project_panel/src/project_panel.rs`, the merge is essentially conflict-free.
+Because each feature was authored in its own isolated `zenith_*` crate with only 5 hook lines in `crates/project_panel/src/project_panel.rs`, the merge is close to conflict-free.

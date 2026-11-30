@@ -4,19 +4,19 @@
 
 JetBrains-grade conflict resolution and history tooling on top of Zed's existing `git_ui`.
 
-First step: audit what current Zed already ships (git panel, inline conflict markers, branch picker, blame, stash) — only build gaps.
+First step: audit what current Zed already ships (git panel, inline conflict markers, branch picker, blame, stash). Build only the gaps.
 
 ## Parity checklist
 
 - [ ] Conflicts list: all conflicted files, Accept Yours / Theirs / Merge… (must)
 - [ ] 3-way merge view: Left (ours) | Result | Right (theirs), per-chunk accept arrows, auto-merge non-conflicting chunks (must)
 - [ ] Interactive rebase editor: list commits, reorder (drag), pick/squash/fixup/reword/drop/edit (must)
-- [ ] Log view: graph, filters (branch, author, path, text), commit details, diff (must — check Zed's state first)
+- [ ] Log view: graph, filters (branch, author, path, text), commit details, diff (must; check Zed's state first)
 - [ ] Cherry-pick, revert commit from log (must)
 - [ ] Compare branches / compare with revision (must)
 - [ ] File history (git log for file) with diff (must)
 - [ ] Shelve (stash) UI with partial apply (later)
-- [ ] Partial commits (hunks/lines) (check Zed — likely exists)
+- [ ] Partial commits (hunks/lines) (check Zed; likely exists)
 
 ## UX
 
@@ -27,7 +27,7 @@ First step: audit what current Zed already ships (git panel, inline conflict mar
 ## Architecture
 
 - Prefer extending inside `git_ui` only via new modules; if not possible, new crate `zenith_git_merge` depending on `git`/`git_ui`.
-- Conflict data: `git ls-files -u` stages 1/2/3 → base/ours/theirs content; compute chunks with a diff3 algorithm (`similar` crate or Zed's diff utils — *verify*).
+- Conflict data: `git ls-files -u` stages 1/2/3 → base/ours/theirs content; compute chunks with a diff3 algorithm (`similar` crate or Zed's diff utils, *verify*).
 - Interactive rebase: run `git rebase -i` with `GIT_SEQUENCE_EDITOR` = small helper binary/script that hands the todo file path to Zed via the IDE server (feature 06) or a socket, waits for result.
 - Log graph: `git log --format=... --topo-order` parsed; lane assignment algorithm; virtualized list for large repos.
 
@@ -48,7 +48,7 @@ First step: audit what current Zed already ships (git panel, inline conflict mar
 ## Risks
 
 - Upstream `git_ui` changes often → merge conflicts in our fork. Keep our code in separate modules/crate.
-- Upstream may ship these features — re-audit each upstream release; drop ours if equivalent.
+- Upstream may ship these features: re-audit each upstream release; drop ours if equivalent.
 
 ## Effort
 

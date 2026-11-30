@@ -2,7 +2,7 @@
 
 > **Status (2026-11-22):** 🟨 `feat/look` merged into fork `zenith`. Owner: fork-only parts; upstream-heavy items listed, not built. Editor look = PhpStorm (replaces the earlier indent-background choice): thin indent guides by default (`6e11ff3720`), parameter hints only for literal arguments, as pills (`ed5d116df1`), amber 16 px gutter bulb (`80c305331b`); Find in Files colours every row and the preview is editable (`0a317ac1f1`); all merged in `zenith` via `integrate/batch-b` (not built into an app).
 
-Originally: ⬜ plan (2026-11-17) — run `lead-engineer` on each step before code.
+Originally: ⬜ plan (2026-11-17); run `lead-engineer` on each step before code.
 
 ## Goal
 
@@ -11,7 +11,7 @@ Make the running editor match `mockups/claude-design/` (11 boards, Driftwood dar
 ## Decided
 
 - Default look: theme Driftwood + icon theme Archipelago Icons (plan 14, mockups session 2026-11-17).
-- Colour roles: blue = the IDE, orange `#ff7a3d` = anything an agent did. Warnings must not look orange — warning colour gets its own hue (amber/yellow) via theme override.
+- Colour roles: blue = the IDE, orange `#ff7a3d` = anything an agent did. Warnings must not look orange: warning colour gets its own hue (amber/yellow) via theme override.
 - One scene per screen: agents stay in the title-bar chip until they need you (boards 1, 4).
 - `zenith-v1.html` is a feature inventory only; `zenith-v2.html` and `claude-design/` are the target.
 
@@ -20,16 +20,16 @@ Make the running editor match `mockups/claude-design/` (11 boards, Driftwood dar
 | Board | What it needs | Built from | Fork cost | Plan |
 |---|---|---|---|---|
 | 11 Components | Tokens: buttons, pills, status dots, tab states (incl. "pending agent changes", review tab) | Theme overrides first; `ui` component variants only where a theme token is missing | Low | 14 |
-| 1 Editing — title bar | Project badge, branch, Search Everywhere box (⇧⇧), run config + run/debug, agent chip "1 running · review 2" | New `zenith_title_bar` crate, one hook in upstream `title_bar`; run config from Zed tasks | Low | 14 |
-| 1 Editing — editor | Inline WP warning under the line, parameter-name hints, hook icons in the gutter | WP rules = diagnostics from `wp-hooks-ls`, shown by Zed inline diagnostics; hints from Intelephense inlay hints; gutter icons need a fork hook (*verify*: no extension API for custom gutter icons) | None / Medium | 19 |
-| 7 Hook hover | Listener list across plugin + active theme | `wp-hooks-ls` hover — no fork | None | 19 |
+| 1 Editing: title bar | Project badge, branch, Search Everywhere box (⇧⇧), run config + run/debug, agent chip "1 running · review 2" | New `zenith_title_bar` crate, one hook in upstream `title_bar`; run config from Zed tasks | Low | 14 |
+| 1 Editing: editor | Inline WP warning under the line, parameter-name hints, hook icons in the gutter | WP rules = diagnostics from `wp-hooks-ls`, shown by Zed inline diagnostics; hints from Intelephense inlay hints; gutter icons need a fork hook (*verify*: no extension API for custom gutter icons) | None / Medium | 19 |
+| 7 Hook hover | Listener list across plugin + active theme | `wp-hooks-ls` hover, no fork | None | 19 |
 | 5 Search Everywhere | One modal: classes, files, symbols, WP hooks, actions | `zenith_search` modal reusing file finder, project symbols, command palette pickers; hooks source from `wp-hooks-ls` workspace symbols | Medium | 14 |
 | 4 Agent popover | Chip opens a short task list | Part of `zenith_title_bar`; data from plan 22 task model | Low (after 22) | 22 |
 | 3 Agent review | One review tab per task, accept/reject per hunk, run tests in worktree, accept/reject all | Zed's agent diff multibuffer (*verify* it can target a worktree branch) + plan 22 worktrees | Medium | 22, 23 |
 | 6 Inline agent edit | Pending agent hunk inline, accept/reject in place | Zed's inline agent diff already does this for its own agent (*verify*); extend to external agents (Claude Code, Codex) via plan 06 | Medium | 06, 23 |
 | 2 Debugging | Xdebug paused, inline values, frames/variables bottom | Zed debugger + PHP extension Xdebug adapter; mainly default dock layout | Low | 03 |
 | 8 Run | PHPUnit in Docker, green gutter run icons per test | Runnables via tree-sitter `runnables.scm` (exists for PHP *verify*); results panel = plan 07; Docker = plan 11 | Medium | 07, 11 |
-| 9 Tool windows | Left/right **stripes** with panel icons, overflow for Tests/Scratches/Bookmarks/Composer/DB | Zed has dock buttons in the status bar only — stripes need upstream workspace changes | High | 14 |
+| 9 Tool windows | Left/right **stripes** with panel icons, overflow for Tests/Scratches/Bookmarks/Composer/DB | Zed has dock buttons in the status bar only; stripes need upstream workspace changes | High | 14 |
 | 10 Narrow | <900 px panels overlay the editor; <500 px title bar icons only | Upstream workspace/dock layout | High | 14 |
 | — Islands | Rounded, separated panels | Upstream workspace/pane styling; merge cost on every upstream sync | High | last, owner decides |
 
@@ -65,7 +65,7 @@ Make the running editor match `mockups/claude-design/` (11 boards, Driftwood dar
 | 4e Hooks | ⬜ waits for `wp-hooks-ls` (plan 19) | — |
 | 6a Layout | ✅ project/outline/git panels left, agent right | `20fff816a2` |
 | 9a Rails | ✅ 36 px icon rails both sides (new `zenith_rails` crate, feature `rails`): left = left-dock panels on top, bottom-dock panels (terminal, debug) at the foot, as the board; right = right-dock panels. Reuses `PanelButtons` (vertical option); the status bar's dock buttons go blank while rails are on. Upstream: ~50 lines in `dock.rs` + `workspace.rs` (rails slot, side padding, rails painted after the zoom overlay). Not seen in the app yet. **Missing icons:** DB, web and Local History have no panel in Zed | `f283f3b60f` + zoom fix | Problems button (project diagnostics) on the left rail: `12339f1e9b`.
-| 11b Defaults | ✅ From the Main board: tab file icons + git colours, minimap always, line-ending and encoding buttons in the status bar, terminal docked right (button on the right rail; ⌃` toggles it, ⌃⇧` new terminal — already bound upstream). Tests of settings, editor, search, diagnostics, outline, vim, terminal_view pass. Not seen in the app yet. **Status bar still missing:** agent message (plan 22), `PHP 8.5 · docker` (plan 35) | `f2f3431ec6` `dbb21a4ba1` |
+| 11b Defaults | ✅ From the Main board: tab file icons + git colours, minimap always, line-ending and encoding buttons in the status bar, terminal docked right (button on the right rail; ⌃` toggles it, ⌃⇧` new terminal; already bound upstream). Tests of settings, editor, search, diagnostics, outline, vim, terminal_view pass. Not seen in the app yet. **Status bar still missing:** agent message (plan 22), `PHP 8.5 · docker` (plan 35) | `f2f3431ec6` `dbb21a4ba1` |
 | 10a Islands | ✅ Panels as rounded, separated islands: darker window background, 2 px gap, rounded border on each dock and the editor area (`IslandsActive` global set by `zenith_rails`). Upstream: ~43 lines in `workspace.rs` + 3 in `dock.rs`, all guarded by the global (no effect when off). Not seen in the app yet; corner radius, gap and border colour are guesses against the board | `feat(zenith_rails): rounded, separated panel islands` |
 
 ## Main board check (2026-11-18, code vs `Main.dc.html`; not yet seen in a running app)

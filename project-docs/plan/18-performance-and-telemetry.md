@@ -1,6 +1,6 @@
 # 18 — Performance Guard, LS Tuning, Telemetry (A6, A7, A8)
 
-## A6 — Performance guard
+## A6: Performance guard
 
 Goal: prove Zenith ≈ stock Zed speed; catch regressions early.
 
@@ -18,7 +18,7 @@ Goal: prove Zenith ≈ stock Zed speed; catch regressions early.
   Compare Zenith vs stock Zed of the same upstream commit; fail QA if > 10% worse.
 - Add bench results to each release tag (13).
 
-## A7 — Language server tuning profiles
+## A7: Language server tuning profiles
 
 Ship in `zed-kit` (03), per project type:
 
@@ -33,12 +33,12 @@ Ship in `zed-kit` (03), per project type:
 
 Profiles: `laravel`, `wordpress`, `node`. Verify every key name against each server's docs.
 
-## A8 — Telemetry
+## A8: Telemetry
 
 - Zed settings: `"telemetry": { "diagnostics": false, "metrics": false }` default in Zenith.
 - Fork: ensure Zenith builds never report to Zed's endpoints under Zed's name (change/disable telemetry endpoint + crash reporter upload; *verify* where configured).
 - Auto-update: disabled or pointed to own release feed (see 13).
-- Zenith metrics stay local (perf view, optional export to JSON) — no network.
+- Zenith metrics stay local (perf view, optional export to JSON); no network.
 
 ## Effort
 

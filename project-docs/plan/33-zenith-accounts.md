@@ -1,6 +1,6 @@
 # 33 — Zenith Accounts
 
-Status: ⬜ brief only (2026-11-16) — run `lead-engineer` with this brief before any code.
+Status: ⬜ brief only (2026-11-16); run `lead-engineer` with this brief before any code.
 
 ## Goal
 

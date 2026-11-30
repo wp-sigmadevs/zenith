@@ -2,12 +2,12 @@
 
 ## Goal
 
-Automatic, git-independent history of every file change, browsable and restorable — like JetBrains Local History.
+Automatic, git-independent history of every file change, browsable and restorable, like JetBrains Local History.
 
 ## Parity checklist
 
 - [ ] Snapshot on save (must)
-- [ ] Snapshot on external change (git checkout, formatter, agent edit) (must — critical for agentic work)
+- [ ] Snapshot on external change (git checkout, formatter, agent edit) (must; critical for agentic work)
 - [ ] Labels: auto events ("Before agent edit", "Git checkout", "Reformat") (must)
 - [ ] Show History for file: list of revisions + diff vs current (must)
 - [ ] Revert file (must); revert selected hunk (milestone 2)
@@ -28,7 +28,7 @@ Automatic, git-independent history of every file change, browsable and restorabl
 
 - Crate: own `zenith_local_history` with its own `store.rs`; no `zenith_core` yet (plan 15: store extracted on second use). Upstream hooks (4/5): `Cargo.toml` members, workspace dep, `zed_actions` module, project_panel menu line.
 - Storage: SQLite (via `db`/`sqlez`) in `paths::data_dir()/local_history/history.db` (macOS `~/Library/Application Support/Zenith/local_history/`, not `~/.local/share/zenith`), a separate file, NOT the shared `db.sqlite` (pattern: `crates/agent/src/db.rs`):
-  - `blobs(hash TEXT PK, content BLOB zstd-compressed)` — content-addressed dedupe
+  - `blobs(hash TEXT PK, content BLOB zstd-compressed)`: content-addressed dedupe
   - `revisions(id, worktree_root, rel_path, blob_hash, ts, label, source)`
 - Hooks (verified, fork @ 8bcf87ad77):
   - Save: `BufferEvent::Saved` `language/src/buffer.rs:337`, subscribed via `BufferStoreEvent::BufferAdded` `project/src/buffer_store.rs:92`. Reload: `BufferEvent::Reloaded` `buffer.rs:341`.
@@ -36,7 +36,7 @@ Automatic, git-independent history of every file change, browsable and restorabl
   - Diff and revert: reuse `git_ui_core::file_diff_view::FileDiffView` (`file_diff_view.rs:105`) + `RestoreDiffOperations` (`buffer_diff.rs:53`) for Revert Hunk.
   - Agent panel edits: label "Before agent edit" (find hook point in `agent` crate; *verify*). Unverified: whether agent `edit_file` triggers `Saved`.
 - Ignore rules: skip private files (`File::is_private` `buffer.rs:401`) and ignored entries (`Entry::is_ignored` `worktree.rs:4013`); respect `file_scan_exclusions`; default exclusions `wp-config.php`, `.env*`; size limit (default 2 MB), binary detection.
-- Retention: background task daily — delete revisions older than N days, then orphan blobs.
+- Retention: background task daily: delete revisions older than N days, then orphan blobs.
 - Remote projects: snapshot on the client side using buffer content (works over SSH without server changes).
 
 ## Data & settings
@@ -107,8 +107,8 @@ Known limits (C3–C5):
 
 ## Risks
 
-- Write amplification on big repos during `git checkout` — debounce + batch insert + size caps.
-- DB growth — enforce `max_db_size_mb` with oldest-first eviction.
+- Write amplification on big repos during `git checkout`: debounce + batch insert + size caps.
+- DB growth: enforce `max_db_size_mb` with oldest-first eviction.
 
 ## Effort
 

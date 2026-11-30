@@ -8,7 +8,7 @@ Scope: All `crates/zenith*` crates (28 crates), `.github/workflows/`, and `scrip
 
 ## Findings
 
-### [Medium — F5 Supply Chain] Unpinned `cargo install` branch and `npm install --global` in `script/bundle-mac`
+### [Medium, F5 Supply Chain] Unpinned `cargo install` branch and `npm install --global` in `script/bundle-mac`
 - **Location:** `script/bundle-mac:78-81`, `script/bundle-mac:312-318`
 - **Details:**
   - Line `80`: `cargo install cargo-bundle --git https://github.com/zed-industries/cargo-bundle.git --branch zed-deploy` tracks a mutable branch without `--rev` or `--locked`.
@@ -16,17 +16,17 @@ Scope: All `crates/zenith*` crates (28 crates), `.github/workflows/`, and `scrip
 - **Mitigation Status:** CI (`.github/workflows/build-mac-dmg.yml:88-117`) mitigates both by pre-installing `cargo-bundle` at `--rev 2be2669972dff3ddd4daf89a2cb29d2d06cad7c7 --locked` and setting `ZENITH_SKIP_DMG_LICENSE=1`. Local runs without those flags/pre-installs still hit the unpinned installs.
 - **Recommendation:** Pin `cargo-bundle` to the commit SHA with `--locked` and remove/pin the `dmg-license` install in `script/bundle-mac`.
 
-### [Low — F4 Temp File Race] Predictable `/tmp/zed-certificate.p12` path in `script/bundle-mac`
+### [Low, F4 Temp File Race] Predictable `/tmp/zed-certificate.p12` path in `script/bundle-mac`
 - **Location:** `script/bundle-mac:153-155`
 - **Details:** `echo "$MACOS_CERTIFICATE" | base64 --decode > /tmp/zed-certificate.p12` writes to a fixed path in world-writable `/tmp` when `can_code_sign=true` (unlike line `298`, which uses `mktemp`).
 - **Recommendation:** Use `mktemp` for the temporary `.p12` file and remove it via `trap`.
 
-### [Low — F5 Supply Chain] Unverified binary downloads in `script/squawk` and `script/setup-sccache`
+### [Low, F5 Supply Chain] Unverified binary downloads in `script/squawk` and `script/setup-sccache`
 - **Location:** `script/squawk:21-31`, `script/setup-sccache:57-64`
 - **Details:** Inherited upstream helper scripts download and execute `squawk` and `sccache` via `curl` without SHA-256 checksum verification.
 - **Recommendation:** Verify SHA-256 checksums before extracting/executing downloaded binaries.
 
-### [Low — F5 Supply Chain] Abbreviated 10-char `--rev` for `phpantom_lsp` in `build-mac-dmg.yml` — FIXED
+### [Low, F5 Supply Chain] Abbreviated 10-char `--rev` for `phpantom_lsp` in `build-mac-dmg.yml` (FIXED)
 - **Location:** `.github/workflows/build-mac-dmg.yml:104-109`
 - **Details:** `cargo install phpantom_lsp` uses `--locked` and all `uses:` actions are pinned to 40-hex SHAs, but `--rev b759b41da6` uses a 10-character short SHA rather than a full 40-hex commit SHA.
 - **Status:** Fixed: pinned to `--rev b759b41da61efc31c66e823245cc0118ef5f87bb` with `--locked`. `script/check-release-workflow` (rule 5) now rejects unpinned `cargo install --git` lines (line-based lint; folded YAML scalars and `&&` chains are not parsed), i.e. those without a 40-hex `--rev` and `--locked`.

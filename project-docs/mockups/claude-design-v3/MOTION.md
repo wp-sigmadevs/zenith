@@ -13,7 +13,7 @@ Anything opened from the keyboard or used many times a day: Search Everywhere, R
 | Tooltip | after `--delay-tooltip` | instant | Once one is open, neighbours open instantly with no animation. |
 | Toast / notification | slide in from bottom-right, `--dur-toast`, `--ease-out` | same direction, same speed | |
 | Loading spinner | `rotate`, `--dur-spin` linear | | |
-| Running status dot | opacity pulse `.6 to 1`, 1.6s ease-in-out | | Only on states that are actually running. |
+| Running status dot | opacity pulse `.6 to 1`, 1.6s ease-in-out | | Only on states that are running. |
 
 ## Rules
 - Animate `opacity` and `transform` only. Never `ease-in`. Never from `scale(0)`. UI motion stays under 300ms.

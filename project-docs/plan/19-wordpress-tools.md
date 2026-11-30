@@ -4,7 +4,7 @@
 
 ## Goal
 
-Best-in-class WordPress plugin/theme development — beyond PhpStorm's WP support.
+WordPress plugin/theme tooling that goes beyond PhpStorm's WP support.
 
 ## Parity checklist
 
@@ -23,7 +23,7 @@ Best-in-class WordPress plugin/theme development — beyond PhpStorm's WP suppor
 
 ## Architecture (extension-first, see 16)
 
-- **`wp-hooks-ls`** — language server (Rust, reuse tree-sitter-php) — also usable in stock Zed:
+- **`wp-hooks-ls`**: language server (Rust, reuse tree-sitter-php), also usable in stock Zed:
   - Indexes `add_action|add_filter|remove_*|do_action|do_action_ref_array|apply_filters|apply_filters_ref_array|has_action|has_filter` calls with literal or simple-concatenated names (dynamic names `"save_post_{$type}"` → pattern match).
   - Index scope: project + configured WP core path (`wp_core_path` setting or detected from `ABSPATH`/`wp-config.php` / composer `johnpbloch/wordpress`) + `wp-content/plugins/*` optionally.
   - LSP features: `textDocument/definition` & `references` on hook string, completion inside hook-name string, hover with docblock.
@@ -61,8 +61,8 @@ Fixture plugin + slice of WP core; golden tests for definitions/references; perf
 
 ## Risks
 
-- Dynamic hook names can't be fully resolved — show "pattern match" results with marker.
-- Large `wp-content/plugins` — opt-in indexing.
+- Dynamic hook names can't be fully resolved: show "pattern match" results with marker.
+- Large `wp-content/plugins`: opt-in indexing.
 
 ## Effort
 

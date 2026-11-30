@@ -4,7 +4,7 @@
 
 Keep the fork as small as possible: (a) push generic hooks into upstream Zed, (b) build anything possible as a Zed extension instead of fork code.
 
-## A2 — Upstream contributions
+## A2: Upstream contributions
 
 Candidate PRs to zed-industries/zed (each generic, useful beyond Zenith):
 
@@ -29,7 +29,7 @@ Process:
 |---|---|---|
 | — | — | ⬜ |
 
-## A3 — Extension-first
+## A3: Extension-first
 
 Decision rule per feature/sub-feature:
 
@@ -51,7 +51,7 @@ Applied to the plan:
 | 28 TODO | LS emitting TODO as hint diagnostics | panel optional |
 | Themes (14) | Zenith themes as extension | — |
 
-Benefit: extension/LS parts also work in **stock Zed** and other editors.
+Benefit: extension/LS parts also work in stock Zed and other editors.
 
 ## Effort
 

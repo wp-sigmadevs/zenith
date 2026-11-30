@@ -1,4 +1,4 @@
-# Zenith — Master Plan (Zed fork with JetBrains parity)
+# Zenith: Master Plan (Zed fork with JetBrains parity)
 
 **Zenith** = fork of Zed. Bundle: `Zenith.app`, id `io.github.wp-sigmadevs.Zenith` (Dev: `…Zenith-Dev`), settings key `"zenith"`, crates `zenith_*`, branch `zenith`. Never ship with Zed name/logo (trademark); keep GPL/AGPL licence + publish source if distributed.
 
@@ -6,7 +6,7 @@ Goal: make Zed a full replacement for PhpStorm/WebStorm for classic **and** agen
 
 > Status legend: ⬜ not started · 🟨 in progress · ✅ done
 > Effort figures are estimates for one developer + Claude; revise after the first core feature ships.
-> Internal Zed APIs named in these docs (crate names, traits, events) are from memory — **verify against current `main` before implementing** (marked *verify*).
+> Internal Zed APIs named in these docs (crate names, traits, events) are from memory; **verify against current `main` before implementing** (marked *verify*).
 
 ## Documents
 
@@ -59,6 +59,8 @@ Goal: make Zed a full replacement for PhpStorm/WebStorm for classic **and** agen
 | 43 | [AI Terminal](43-ai-terminal.md) | Core + config | ~4 wk (+ plan 06) | ⏸ on hold (owner 2026-11-23); plan approved |
 | 44 | [PhpStorm parity, owner review round 1](44-phpstorm-parity-round1.md) | Core | ≈ 3 wk | ⬜ plan approved 2026-11-24 (minimap stays on) |
 
+UI build plans for the mockups (UI-00 to UI-54, one per feature, for agy/opencode builders): [`ui/README.md`](ui/README.md).
+
 ## Build order & rationale
 
 ```
@@ -73,7 +75,7 @@ Continuous            13 (maintenance), 16 (upstream PRs), 18 (A6 perf guard)
 
 - **Phase 0**: fast builds before any feature (the planned shared core, plan 15, does not exist yet: `zenith_core` is a Phase 1 item); 03 gives immediate value on stock Zed.
 - **Phase 1**: small panels prove fork workflow + measure merge cost (kill criteria). 14 early = entry points for later panels.
-- **Phase 2**: agent safety (history → review queue → parallel worktrees) — biggest agentic multiplier.
+- **Phase 2**: agent safety (history → review queue → parallel worktrees), the biggest agentic multiplier.
 - **Phase 3**: daily PHP/WP/JS depth. 35 first: 21, 19 and 25 need the tools it installs.
 - **Phase 4–5**: largest, most coupled features; start only once merge cost is known.
 - LS-based parts (19, 25, 26, 27 highlight) follow 16's extension-first rule → usable in stock Zed too.

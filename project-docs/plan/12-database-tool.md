@@ -48,14 +48,14 @@ Verified against fork @ b4130a774e. Where this conflicts with the sections below
 
 ## Architecture
 
-- Crate `zenith_db` (+ `zenith_grid` UI component — reusable, also for CSV viewing).
+- Crate `zenith_db` (+ `zenith_grid` UI component, reusable, also for CSV viewing).
 - Drivers: `sqlx` (MySQL, Postgres, SQLite) async on background executor; one pool per connection; cancellation support.
 - Introspection: `information_schema` / `pg_catalog` / `sqlite_master` queries → cached schema model; refresh on demand + after DDL.
 - SQL completion: run a SQL language server (`sqls` or `postgres-language-server`) configured with the active connection, *or* our own completion provider from cached schema (decide after spike).
 - Statement splitting: tree-sitter SQL or `sqlparser` crate.
 - Grid: GPUI `uniform_list` virtualization, column widths, cell editor overlay; pagination with `LIMIT/OFFSET` + "fetch more".
 - Edits: track row identity by primary key; generate parameterized UPDATE/INSERT/DELETE; run in a transaction.
-- Secrets: passwords in macOS Keychain (`keyring` crate *or* Zed's credentials provider — *verify*); never in settings JSON.
+- Secrets: passwords in macOS Keychain (`keyring` crate *or* Zed's credentials provider, *verify*); never in settings JSON.
 - SSH tunnel: `russh` or spawn `ssh -L` (start with spawning `ssh`).
 
 ## Settings
@@ -70,7 +70,7 @@ Verified against fork @ b4130a774e. Where this conflicts with the sections below
   }
 }
 ```
-`databases.json` holds host/port/user/db/ssh — no passwords.
+`databases.json` holds host/port/user/db/ssh, no passwords.
 
 ## Security
 
@@ -97,9 +97,9 @@ Verified against fork @ b4130a774e. Where this conflicts with the sections below
 
 ## Risks
 
-- Largest feature; grid UX performance on GPUI — prototype grid early (milestone 1).
-- Type mapping breadth (JSON, geometry, binary) — show raw for unsupported.
-- Binary size/compile time increase from sqlx — measure.
+- Largest feature; grid UX performance on GPUI: prototype grid early (milestone 1).
+- Type mapping breadth (JSON, geometry, binary): show raw for unsupported.
+- Binary size/compile time increase from sqlx: measure.
 
 ## Effort
 

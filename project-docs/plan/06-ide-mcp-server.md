@@ -4,7 +4,7 @@
 
 Let external CLI agents (Claude Code, Codex, Gemini CLI) *drive Zed* the way Claude Code drives PhpStorm/WebStorm today via their MCP servers: read open files, selection, diagnostics, symbols; open files; show diffs for approval.
 
-Note: Zed already *hosts* agents (Agent Panel, ACP). This feature is the reverse direction — Zed *serves* context to agents running in a terminal.
+Note: Zed already *hosts* agents (Agent Panel, ACP). This feature is the reverse direction: Zed *serves* context to agents running in a terminal.
 
 ## Parity checklist (vs JetBrains MCP server / Claude Code IDE integration)
 
@@ -20,7 +20,7 @@ Note: Zed already *hosts* agents (Agent Panel, ACP). This feature is the reverse
 
 ## Two protocol targets
 
-1. **Generic MCP server** (streamable HTTP or SSE on localhost) — any MCP client (`claude mcp add zed http://127.0.0.1:<port>/mcp`).
+1. **Generic MCP server** (streamable HTTP or SSE on localhost) for any MCP client (`claude mcp add zed http://127.0.0.1:<port>/mcp`).
 2. **Claude Code IDE integration**: Claude Code discovers IDEs through lockfiles in `~/.claude/ide/` and connects over a local WebSocket speaking MCP; provides `openDiff`, `getDiagnostics`, selection notifications (*verify current protocol from Claude Code source/docs and existing VS Code/JetBrains extension behaviour before building*).
 
 Build 1 first; add 2 as an adapter over the same tool implementations.
@@ -29,8 +29,8 @@ Build 1 first; add 2 as an adapter over the same tool implementations.
 
 - Crate `zenith_ide_server`: starts on workspace open, binds `127.0.0.1` random port, auth token in lockfile/env (never listen on 0.0.0.0).
 - MCP tools implemented as async fns with access to `Workspace`/`Project` entities via a handle on the main thread (`cx.spawn` + `update`).
-- Rust MCP: use the `rmcp` crate if already in Zed's dependency tree or acceptable; otherwise minimal JSON-RPC (Zed has `context_server` client code to reuse types — *verify*).
-- Diff approval: open a diff `Item` (reuse agent-panel diff review UI if reusable) — result returned to the tool call (accept/reject + final text).
+- Rust MCP: use the `rmcp` crate if already in Zed's dependency tree or acceptable; otherwise minimal JSON-RPC (Zed has `context_server` client code to reuse types, *verify*).
+- Diff approval: open a diff `Item` (reuse agent-panel diff review UI if reusable); result returned to the tool call (accept/reject + final text).
 - One server per window; lockfile includes workspace folders so the agent picks the right window.
 
 ## Tools
@@ -73,8 +73,8 @@ Build 1 first; add 2 as an adapter over the same tool implementations.
 
 ## Risks
 
-- Claude Code IDE protocol undocumented/changing — keep adapter thin.
-- Main-thread access from server threads — all workspace access via gpui async context.
+- Claude Code IDE protocol undocumented/changing: keep adapter thin.
+- Main-thread access from server threads: all workspace access via gpui async context.
 
 ## Effort
 

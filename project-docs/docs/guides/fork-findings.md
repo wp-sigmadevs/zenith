@@ -4,9 +4,9 @@ Facts learned while building Zenith in the fork (`wp-sigmadevs/zed`). Moved verb
 
 ## Build, bundle and disk
 
-- Release builds: `script/bundle-mac -i` (dev channel → `Zenith Dev.app`); `-d` debug. Unsigned → ad-hoc codesign, universal links off. `-i` exits 1 *after* "Installed application bundle" (upstream script then mv-s the moved app for the DMG) — app is fine (seen again 2026-11-22: the dmg `mv` fails, app installed). Build regenerates `assets/licenses.md` (stays clean).
+- Release builds: `script/bundle-mac -i` (dev channel → `Zenith Dev.app`); `-d` debug. Unsigned → ad-hoc codesign, universal links off. `-i` exits 1 *after* "Installed application bundle" (upstream script then mv-s the moved app for the DMG); app is fine (seen again 2026-11-22: the dmg `mv` fails, app installed). Build regenerates `assets/licenses.md` (stays clean).
 - Timings (home, first run): `cargo check -p zed` 11m 13s; bundle zed binaries 11m 10s + remote_server 7m 49s. Plan 17 targets these.
-- Disk/time (work machine, 2026-11-16): `target/` reached 73–80 GiB; `cargo clean` freed 80.1 GiB. Full release bundle from clean 115m 11s; full `./script/clippy` after it 8m 45s; incremental bundle after small UI edits ≈ 51m (35m + 16m). Never `cargo clean`/delete `target/` while a build or clippy runs — it killed clippy (`os error 2`).
+- Disk/time (work machine, 2026-11-16): `target/` reached 73–80 GiB; `cargo clean` freed 80.1 GiB. Full release bundle from clean 115m 11s; full `./script/clippy` after it 8m 45s; incremental bundle after small UI edits ≈ 51m (35m + 16m). Never `cargo clean`/delete `target/` while a build or clippy runs: it killed clippy (`os error 2`).
 - Disk (work machine, 2026-11-17): `cargo test -p zed` ≈ +18 GiB; `target/debug/incremental` grows to ≈ 26 GiB (`rm -r` is safe when nothing builds); `./script/clippy` builds the release profile. After big test runs `cargo clean -p <crates>`. Keep ≥ 30 GiB free.
 - Disk (home, 2026-11-16): target/ grew 93 → ~120 GiB from one session of per-crate `cargo test` + clippy + one release bundle; disk hit 0 mid-run (ENOSPC breaks Bash/Edit entirely). `cargo clean` freed 135.8 GiB. Check `df -h ~` before test/bundle runs; keep ≥ 30 GiB.
 - Per-crate gates are cheap after a warm build: `cargo check` 8 crates ≈ 52 s; `cargo test -p project --test integration <filter>` ≈ 1 min; incremental release bundle 12 min.
@@ -25,14 +25,14 @@ Facts learned while building Zenith in the fork (`wp-sigmadevs/zed`). Moved verb
 
 ## `.zenith` project dir
 
-- `.zenith` project dir (fork `823272e9d0`): choke point `crates/paths/src/paths.rs` (`local_settings_folder_name` = `.zenith`; `legacy_*` = `.zed`; `is_local_settings_folder_name`). Settings for both folders share one key (parent dir) in `SettingsStore`, so `project_settings.rs::load_merged_local_settings` loads both and merges (`util::merge_json_value_into`, `.zenith` wins). Tasks/debug key by the folder itself ⇒ both listed. Other touch points: worktree always-scan, `agent/src/tools/tool_permissions.rs::is_local_settings_component` (security: both folders prompt), task_inventory `.vscode` hiding, debugger new_process_modal, json_schema_store, security/alert modal text. ~10 upstream files — expect merge conflicts there.
+- `.zenith` project dir (fork `823272e9d0`): choke point `crates/paths/src/paths.rs` (`local_settings_folder_name` = `.zenith`; `legacy_*` = `.zed`; `is_local_settings_folder_name`). Settings for both folders share one key (parent dir) in `SettingsStore`, so `project_settings.rs::load_merged_local_settings` loads both and merges (`util::merge_json_value_into`, `.zenith` wins). Tasks/debug key by the folder itself ⇒ both listed. Other touch points: worktree always-scan, `agent/src/tools/tool_permissions.rs::is_local_settings_component` (security: both folders prompt), task_inventory `.vscode` hiding, debugger new_process_modal, json_schema_store, security/alert modal text. ~10 upstream files; expect merge conflicts there.
 
 ## Upstream files, settings and keymap
 
 - Zenith keymap: `assets/keymaps/zenith.json` loads after the base keymap (`zed.rs` `load_default_keymap`, `settings::ZENITH_KEYMAP_PATH`), so it wins over JetBrains bindings. Loading `.unwrap()`s: every action named there must be linked into the app, and a test that loads it must link the action's crate (`KeymapFile::load_asset` fails on unknown actions). `"secondary-…"` = cmd on macOS, ctrl elsewhere. Don't edit upstream default keymaps.
 - Optional actions without a crate dependency: `cx.build_action("debugger::Start", None).ok()`.
 - Changing `assets/settings/default.json` breaks upstream tests that assume the old default; pin the old value inside those tests (done for project_panel `test_focus_follows_mouse_into_blank_area`, git_ui `test_history_tab_pane_navigation_focuses_rendered_panel`). Run the touched crates' tests after any default change.
-- Upstream file edits that can't be one line: append a block at end of file (e.g. `command_palette.rs` shared-history fns) — modified upstream lines conflict on sync, an appended block rarely does.
+- Upstream file edits that can't be one line: append a block at end of file (e.g. `command_palette.rs` shared-history fns): modified upstream lines conflict on sync, an appended block rarely does.
 - An action shown by an upstream menu but handled in a zenith crate lives in `zed_actions` (appended `pub mod zenith_inspections`), so the upstream crate needs no dependency on ours.
 - Zenith reads `~/.config/zenith/settings.json`, not Zed's `~/.config/zed/settings.json`; a setting the owner has in Zed (e.g. `project_panel.folder_indicator: "both"`) is missing in Zenith unless it is a Zenith default or copied over (2026-11-18).
 - Every keymap loaded in `zed.rs` `load_default_keymap` must go through `filter_disabled_ai_bindings`, or `test_disable_ai_filters_keybindings` fails once it binds an AI action.
@@ -40,7 +40,7 @@ Facts learned while building Zenith in the fork (`wp-sigmadevs/zed`). Moved verb
 - Zenith chrome switches: `workspace::IslandsActive` (set by `zenith_rails`) gates the tab accent line, root location, picker 🔍/`esc` field, Go to Line dialog; `workspace::dock::RailsActive` gates the tool-window headers. Upstream crates key off these instead of depending on zenith crates.
 
 - Work machine 2026-11-19 (plan 17, details `plan/build-log.md`): release bundle after `settings_content` + `editor` edits 162 m 14 s; after a `zenith_*`-only change 47 m 09 s. `crates/settings` RustEmbeds `assets/settings/*` and `assets/keymaps/*`, so editing `default.json` or `zenith.json` recompiles `settings` and ~everything above it in release (~2.5 h); `workspace`, `editor`, `ui`, `project*`, `theme` edits cost the same. Themes (`assets/themes`) go through the `assets` crate (`editor`, `zed`, `zenith_look`, …).
-- sccache via `~/GithubRepos/.cargo/config.toml` (`rustc-wrapper`); caches third-party crates only. Its server idles out after 600 s mid-build: start it with `SCCACHE_IDLE_TIMEOUT=0 sccache --start-server`. Never put that in Cargo `[env]` — any `[env]`/profile/rustflags change invalidates every crate (cost one forced full rebuild).
+- sccache via `~/GithubRepos/.cargo/config.toml` (`rustc-wrapper`); caches third-party crates only. Its server idles out after 600 s mid-build: start it with `SCCACHE_IDLE_TIMEOUT=0 sccache --start-server`. Never put that in Cargo `[env]`: any `[env]`/profile/rustflags change invalidates every crate (cost one forced full rebuild).
 - Stopping a bundle mid-crate leaves that crate dirty; the next run recompiles it fully.
 
 ## GPUI UI
@@ -52,17 +52,17 @@ Facts learned while building Zenith in the fork (`wp-sigmadevs/zed`). Moved verb
 - gpui keymap precedence (`crates/gpui/src/keymap.rs` ~216): deepest matching context first, then later-loaded binding. `"SearchEverywhere > Editor"` in `zenith.json` beats the picker's `tab: menu::SelectNext` and `editor::Tab`; a user keymap still overrides.
 - `workspace::StatusItemView` needs `hide_setting` (return `None` when there is no setting). Status items read live state at render time instead of caching it, so settings changes show without a subscription.
 
-- Never read an entity that is mid-update: `cx.entity().read(cx)` inside `observe_new` (startup panic, `zenith_todo` `1e536b0b39`), or calling `panel.icon()` / `enabled()` inside a `Workspace` action — the terminal panel's `icon` reads the workspace (every Search Everywhere shortcut quit the app, `792dfb4795`). Pass the value in, or `window.defer`. Test with a real workspace + a panel that reads it.
-- Release panics don't reach `Zenith.log` and leave no crash report; the app just exits. Run `"/Applications/Zenith Dev.app/Contents/MacOS/zed"` directly with stderr to a file and `RUST_BACKTRACE=1` to see the panic.
+- Never read an entity that is mid-update: `cx.entity().read(cx)` inside `observe_new` (startup panic, `zenith_todo` `1e536b0b39`), or calling `panel.icon()` / `enabled()` inside a `Workspace` action; the terminal panel's `icon` reads the workspace (every Search Everywhere shortcut quit the app, `792dfb4795`). Pass the value in, or `window.defer`. Test with a real workspace + a panel that reads it.
+- Release panics don't reach `Zenith.log` and leave no crash report; the app exits. Run `"/Applications/Zenith Dev.app/Contents/MacOS/zed"` directly with stderr to a file and `RUST_BACKTRACE=1` to see the panic.
 - Upstream `IconButton` sizes are fixed (`ButtonSize` 32/28/22/18/16 px); a 30 px rail button needs a custom element.
 
 ## Testing
 
 - gpui tests: `cx.update_global::<T, _>` needs `use gpui::BorrowAppContext as _`.
-- Welcome screen (plan 32): `workspace::welcome::WelcomeOverride` global (fn ptr → `Option<AnyView>`) replaces upstream page; `zenith::show_onboarding_view` swaps onboarding in `main.rs`/`open_listener.rs`. Tests need `editor::init`, `LoadThemes::All(Box::new(assets::Assets))`, `Client` + `Fs` globals, and `AppState::test` *before* re-init (it resets themes). Never `read` the Workspace inside its own update — read `fs` in the spawned task.
+- Welcome screen (plan 32): `workspace::welcome::WelcomeOverride` global (fn ptr → `Option<AnyView>`) replaces upstream page; `zenith::show_onboarding_view` swaps onboarding in `main.rs`/`open_listener.rs`. Tests need `editor::init`, `LoadThemes::All(Box::new(assets::Assets))`, `Client` + `Fs` globals, and `AppState::test` *before* re-init (it resets themes). Never `read` the Workspace inside its own update; read `fs` in the spawned task.
 - Flaky upstream test: `agent_ui` `test_migrate_thread_remote_connections_backfills_from_workspace_db` failed once under parallel load, passed 5 reruns. Suspect the shared test KVP DB; not ours.
 - Zed's buffer loading drops NUL bytes, so a test with NUL bytes in text cannot exercise "binary" paths (2026-11-22, plan 23 binary checkpoints).
-- Agent sensitive-path tests (`edit_file_tool.rs` `expect_authorization().await`) **hang forever** instead of failing when the prompt doesn't fire — kill after a few minutes, a hang = fail.
+- Agent sensitive-path tests (`edit_file_tool.rs` `expect_authorization().await`) **hang forever** instead of failing when the prompt doesn't fire; kill after a few minutes, a hang = fail.
 - Fake LSP workspace symbols in a crate test: `language_registry.register_fake_lsp(..)` + `open_local_buffer_with_lsp` + `set_request_handler::<lsp::WorkspaceSymbolRequest,_,_>`; `LanguageConfig.matcher` needs `.into()` (Arc). Dev-deps: `language`/`lsp` test-support, `futures`.
 - `zenith_title_bar` tests need `workspace` test-support in dev-deps (they failed to build on HEAD before `9bdf1df19b`: `RemoteConnectionOptions::Mock` non-exhaustive).
 - Zed does not scan inside git-ignored folders (`vendor/`), so a FakeFs test with an ignored folder can't tell `include_ignored` true from false; use an ignored *file* in a scanned folder (`*.cache.php`).
@@ -78,7 +78,7 @@ Facts learned while building Zenith in the fork (`wp-sigmadevs/zed`). Moved verb
 ## Search Everywhere (plan 34)
 
 - Search Everywhere (`zenith_search`, plan 34 step 4): sources return results (`search_files/symbols/actions`), `update_matches` assembles per tab; All = classes, files, other symbols, actions (8 each) and publishes local results before the language server answers. Workspace symbols reuse `project_symbols`'s approach (server filter → fuzzy on `label.filter_text()` → shift positions by `filter_range.start`, in-project first).
-- Picker replaces (drops) the previous `update_matches` task synchronously, so a timer at the *start* of the delegate's task is a debounce (symbols: 100 ms). gpui tests: `cx.simulate_input("word")` is one query change — type per key with `run_until_parked()` between, then `cx.executor().advance_clock(..)`.
+- Picker replaces (drops) the previous `update_matches` task synchronously, so a timer at the *start* of the delegate's task is a debounce (symbols: 100 ms). gpui tests: `cx.simulate_input("word")` is one query change; type per key with `run_until_parked()` between, then `cx.executor().advance_clock(..)`.
 
 ## Inspections (plan 21)
 
@@ -91,15 +91,15 @@ Facts learned while building Zenith in the fork (`wp-sigmadevs/zed`). Moved verb
 
 - PHP symbol kinds (checked 2026-11-17 via workspace/symbol): Intelephense 1.18.5 trait = Module(2); PHPantom 0.11.1 trait = Class(5), names namespaced (`App\ZenTrait`); Intelephense + PHPantom: class 5, interface 11, enum 10, function 12. Phpactor 2026.10.07.0: class/interface/trait/enum all Class(5), namespaced, plus PHP stub symbols (zend_*) in results. Phpactor phar at `~/.local/bin/phpactor` (runs on PHP 8.5). Zed's PHP extension installs both under `~/Library/Application Support/Zed/extensions/work/php/`.
 - Zed PHP extension: Phpactor is the default LS; Intelephense alternate; licence via `~/intelephense/licence.txt` or `lsp.intelephense.initialization_options.licenceKey`. Xdebug debug adapter built into the PHP extension.
-- Zed extensions exist: `laravel-official` (Official Laravel LSP — plan 25 builds on it), `laravel` (community), `http` (.http highlighting only), `twig`, `codebook`, `harper`. No PHPStan/WordPress extension.
-- Intelephense `stubs` setting replaces defaults — templates list defaults + `wordpress`.
+- Zed extensions exist: `laravel-official` (Official Laravel LSP; plan 25 builds on it), `laravel` (community), `http` (.http highlighting only), `twig`, `codebook`, `harper`. No PHPStan/WordPress extension.
+- Intelephense `stubs` setting replaces defaults; templates list defaults + `wordpress`.
 - phpcbf exit codes: 0 none, 1 fixed, 2 fixed+remaining, 3 error (wrapper treats ≤2 as success).
 
 - PHP servers: since `de9214e025` the fork default is PHPantom (`["phpantom","!intelephense","!phpactor","!phptools","..."]`) with `code_lens` "on" (global only; unverified in the app, plan 41). Before that the defaults turned off `phptools`/`phpantom`/`phpactor`, but a user `languages.PHP.language_servers` ending in `"..."` turns them back on. PHPantom 0.11.1 flags every WordPress function as `Function 'x' not found`; phpactor 2026.10.07.0 dies (`Class "Amp\Failure" not found`). LSP `workspace/configuration` returns `lsp.<server>.settings.<section>`, so Intelephense stubs go under `settings.intelephense.stubs`.
 
 ## Look and mockups
 
-- Look sources live outside this repo: `~/GithubProjects/archipelago` (Driftwood theme + Archipelago Icons = Atom Material, MIT) and `~/GithubProjects/zed-config` (owner's default profile). Islands geometry (rounded, gapped docks) can't be a Zed theme — needs `workspace` dock rendering (plan 14 risk). Zed icon themes match exact names/suffixes only (`blade.php`, `test.ts` ok; `*Test.php`, `*Controller.php` impossible).
+- Look sources live outside this repo: `~/GithubProjects/archipelago` (Driftwood theme + Archipelago Icons = Atom Material, MIT) and `~/GithubProjects/zed-config` (owner's default profile). Islands geometry (rounded, gapped docks) can't be a Zed theme: it needs `workspace` dock rendering (plan 14 risk). Zed icon themes match exact names/suffixes only (`blade.php`, `test.ts` ok; `*Test.php`, `*Controller.php` impossible).
 - Mockup checks: headless Chrome (`--headless=new --screenshot` / `--dump-dom`) has a 500 px minimum window; click-test by injecting a script that clicks, then `--dump-dom` and grep PASS/FAIL. Repo mockups are full HTML docs; artifact copies omit doctype/head (the Artifact tool adds them).
 - `ui::Icon::from_path`: a path starting `icons/` is an embedded asset drawn as a single-colour mask; any other path is an external image in full colour. Colour icon themes must load from files on disk (`zenith_look` writes the bundled theme to the data dir). Archipelago Icons is not in Zed's extension registry, so `auto_install_extensions` can't fetch it (2026-11-18).
 
@@ -174,7 +174,7 @@ Facts learned while building Zenith in the fork (`wp-sigmadevs/zed`). Moved verb
 
 ## Review round: scratches, deploy M1b, PHP modal, HTTP history (2026-11-23, work machine)
 
-Opus reviews found and the fixes landed on `zenith` (tests/gate NOT run on the merged tree — owner skipped them to push):
+Opus reviews found and the fixes landed on `zenith` (tests/gate NOT run on the merged tree; owner skipped them to push):
 
 - **Scratches store**: held only while the project has a visible folder, is local and not shared; every store worktree under the store dir is removed on share or dir change (`project_node.rs`). Metadata (id, name, abs_path) can still reach the collab server for a moment (ShareProject is built before `shared()` runs); entries and contents never do. Open scratch tabs lose their worktree on share. A scratch opened from the panel while shared becomes an invisible single-file worktree and is sent to guests like any outside file.
 - **Invisible worktrees reach collab guests** (`worktree_store.rs:1293`): also true for the Deployment cached remote copies (`panel.rs`). A real fix needs an upstream hook; owner decided 2026-11-23: document only (works solo), no hook.
@@ -231,7 +231,7 @@ Process:
 ## Session 2026-11-24 (home): bundle check, tab menu 5b, PHP dialog #7
 
 - **Bundle check (owner, 21:18):** Inter, 40 px title bar, tab padding, Z icons, sticky headers (class + function pinned), Tools menu (9 toggles + IDE Features ›), editor right-click menu, palette (no branding) all seen OK. Preview tab italics works (#12 settled). Usages line ("N references | N implementations") already shows from the LS code lens (#4: author part still unbuilt). Run/Debug is absent from the editor menu on a plain PHP file by design (`editor_menu.rs:164-167`, `:236`: debugger items need a handler).
-- **Tab menu (#1) merged `zenith` @ `0c561d328a`, 4 Opus rounds.** Hook: 3 call-site lines in `pane.rs` + ~126-line appended block (`TabMenuTarget`, `set_tab_menu_builder`); menu in `zenith_menus/src/tab_menu.rs`; setting `zenith.tab_menu.enabled` read per click. Findings worth remembering:
+- **Tab menu (#1) merged `zenith` @ `0c561d328a`, 4 Opus rounds.** Hook: 3 call-site lines in `pane.rs` + ~126-line appended block (`TabMenuTarget`, `set_tab_menu_builder`); menu in `zenith_menus/src/tab_menu.rs`; setting `zenith.tab_menu.enabled` read per click. Findings:
   - A menu handler runs inside `pane.update` (`window.handler_for`). Anything that reaches `pane.update` again (git history opener → `workspace.activate_item`) double-updates and panics: wrap in `window.defer`. `Window::dispatch_action` defers itself.
   - Never call `handle_pane_focused` / `set_active_pane` by hand: the tab menu also shows on terminal and debugger panes (workspace subscribes to centre panes only, `workspace.rs:1995`, `:5130`). `pane.activate_item(ix, true, ..)` already makes a centre pane active before a deferred dispatch runs.
   - Resolve the tab by `item_id` at click time, never by the `ix` captured at menu open. `git::*Permalink` actions have no handler outside the project panel: call `workspace::{copy,open}_file_permalink` directly. Reveal through `Project::reveal_path` (WSL path conversion).

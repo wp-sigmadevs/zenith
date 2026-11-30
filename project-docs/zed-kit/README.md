@@ -1,6 +1,6 @@
 # zed-kit
 
-Zenith plan 03 — the config layer. It works on **stock Zed** today; no fork needed.
+Zenith plan 03: the config layer. It works on **stock Zed** today; no fork needed.
 
 ## Language server roles (PHP)
 

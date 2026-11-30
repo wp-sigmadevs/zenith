@@ -7,8 +7,8 @@ Earlier status: 🟨 chunks 0–8 built on fork `feat/welcome` (`6f77bb386a`, pu
 ## Goal
 
 One PhpStorm-style screen that **replaces both** upstream Zed first-run screens:
-- Onboarding item — `crates/onboarding/src/onboarding.rs`, `basics_page.rs`
-- Welcome page (no project open) — `crates/workspace/src/welcome.rs`
+- Onboarding item: `crates/onboarding/src/onboarding.rs`, `basics_page.rs`
+- Welcome page (no project open): `crates/workspace/src/welcome.rs`
 
 ```
 ┌──────────────┬──────────────────────────┐
@@ -29,7 +29,7 @@ One PhpStorm-style screen that **replaces both** upstream Zed first-run screens:
 4. Telemetry: **no** "Help improve / fix Zed" toggles on this screen (Zenith ships telemetry and crash upload off). Settings stay.
 5. Agent setup: Claude Agent and Codex first. ~~Zed Agent sign-in moves into Customize.~~ Removed 2026-11-16 (owner): no Zed branding or zed.dev sign-in on the welcome screen; keymap shown as "Zenith (default)" (fork `8083776638`, `73c2c17416`). Zenith's own sign-in is plan 33.
 6. Recent projects show a framework badge (WordPress / Laravel / Node) from cheap file-presence detection, off the main thread and cached; decide `zenith_core::detect` (plan 15) vs the welcome crate.
-7. Logo (`VectorName::ZedLogo` → `assets/images/zed_logo.svg`, now the Zenith glyph): bolder small-size variant — sun r 5.4→8, inner peak opacity 0.45→0.7, main stroke 7.5→9. Asset-only, first chunk.
+7. Logo (`VectorName::ZedLogo` → `assets/images/zed_logo.svg`, now the Zenith glyph): bolder small-size variant (sun r 5.4→8, inner peak opacity 0.45→0.7, main stroke 7.5→9). Asset-only, first chunk.
 
 ## Constraints
 
@@ -55,11 +55,11 @@ Owner decisions: hooks **approved** (7 feature lines + ~10 one-time umbrella/set
 - H1–H4 `workspace/src/welcome.rs`: `WelcomeOverride` global (fn → `Option<AnyView>`), `custom` field on `WelcomePage`, set in `new` (~:283), early-return in `render` (~:418). Covers launchpad, ShowWelcome, Finish, deserialize.
 - H5 `zed/src/main.rs:37`, H6 `zed/src/zed/open_listener.rs:20`: import `show_onboarding_view` from `zenith`.
 - One-time: root `Cargo.toml` members + workspace deps; `crates/zed/Cargo.toml` dep; `zenith::init(cx)` **after** `onboarding::init` (`main.rs:784`) so our action listeners win; `settings_content`: `mod zenith`, `zenith: Option<ZenithSettingsContent>` field (check whether `flattened_deserialize!` at ~:406 needs it).
-- `OpenOnboarding`: no hook — global listener; `stop_propagation` when enabled, `propagate` when off.
+- `OpenOnboarding`: no hook, global listener; `stop_propagation` when enabled, `propagate` when off.
 
 **Setting:** `"zenith": {"welcome": {"enabled": true}}` in new `settings_content/src/zenith.rs`; off ⇒ override returns `None`, upstream screens render.
 
-**Mapping:** 1 left nav (Projects default) · 2 Projects = embedded `Picker` over `WorkspaceDb::recent_project_workspaces`, fuzzy search, keyboard, New/Open/Clone · 3 Customize = own render fns calling upstream logic (theme, base keymap, import VS Code/Cursor, vim, trust, Zed Agent sign-in); no theme preview tiles (upstream private) · 4 no telemetry section/events · 5 agents via `AgentRegistryStore` + `agent_servers` install (as `basics_page.rs:539-597`) · 6 `detect.rs`: background `Fs` scan, cached — `artisan`→Laravel; `wp-config.php`/`wp-includes`/`wp-content`/theme `style.css` header/plugin header→WordPress; `package.json`→Node; branch from `.git/HEAD` (incl. `gitdir:`) · 7 `assets/images/zed_logo.svg` bolder (sun r 5.4→8, inner peak opacity .45→.7, stroke 7.5→9).
+**Mapping:** 1 left nav (Projects default) · 2 Projects = embedded `Picker` over `WorkspaceDb::recent_project_workspaces`, fuzzy search, keyboard, New/Open/Clone · 3 Customize = own render fns calling upstream logic (theme, base keymap, import VS Code/Cursor, vim, trust, Zed Agent sign-in); no theme preview tiles (upstream private) · 4 no telemetry section/events · 5 agents via `AgentRegistryStore` + `agent_servers` install (as `basics_page.rs:539-597`) · 6 `detect.rs`: background `Fs` scan, cached: `artisan`→Laravel; `wp-config.php`/`wp-includes`/`wp-content`/theme `style.css` header/plugin header→WordPress; `package.json`→Node; branch from `.git/HEAD` (incl. `gitdir:`) · 7 `assets/images/zed_logo.svg` bolder (sun r 5.4→8, inner peak opacity .45→.7, stroke 7.5→9).
 
 | # | Chunk | Owner | Gate | Effort |
 |---|---|---|---|---|

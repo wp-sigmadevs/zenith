@@ -4,7 +4,7 @@
 
 ## Goal
 
-Every change an agent makes — via Zed Agent Panel, ACP agents, the IDE server (06), or a CLI agent writing files directly — lands in one review queue, backed by local-history checkpoints (05), so nothing is applied blind and everything is revertible.
+Every change an agent makes, via Zed Agent Panel, ACP agents, the IDE server (06), or a CLI agent writing files directly, lands in one review queue, backed by local-history checkpoints (05), so nothing is applied blind and everything is revertible.
 
 ## Parity checklist
 
@@ -22,7 +22,7 @@ Every change an agent makes — via Zed Agent Panel, ACP agents, the IDE server 
 - Session tracking: session started by (a) Agent Panel thread start (*verify event*), (b) IDE server client connect, (c) 22 task start, (d) manual "Start agent session".
 - External writes: worktree FS events during an active session → attribute to session; diff vs last checkpoint.
 - Accept = mark reviewed (content stays); Reject = restore hunk from checkpoint via buffer edit (undoable).
-- Zed already has an agent diff review UI — reuse/extend it for Agent Panel edits; queue unifies sources (*verify* reusability).
+- Zed already has an agent diff review UI; reuse/extend it for Agent Panel edits; queue unifies sources (*verify* reusability).
 
 ## UX
 
@@ -37,7 +37,7 @@ Right-stripe "Review" panel (or tab inside 22's Agents panel). Badge with pendin
 
 ## Risks
 
-Attribution ambiguity when the user edits during an agent session — show "mixed" marker, never auto-revert user edits.
+Attribution ambiguity when the user edits during an agent session: show "mixed" marker, never auto-revert user edits.
 
 ## Effort
 
@@ -45,9 +45,9 @@ Attribution ambiguity when the user edits during an agent session — show "mixe
 
 ## M1 design (lead-engineer, 2026-11-22, verified read-only against fork `zenith` @ `769b620723`)
 
-**Scope:** cross-thread review queue, per-turn local-history checkpoints with "Revert turn", live title-bar chip, status-bar item. Hunk-level review stays Zed's `AgentDiffPane` (`agent_ui/src/agent_diff.rs:51`, per-hunk Keep/Reject) — we open it, we don't rebuild it. All fork code: an LS/extension cannot see `AcpThread`/`ActionLog`.
+**Scope:** cross-thread review queue, per-turn local-history checkpoints with "Revert turn", live title-bar chip, status-bar item. Hunk-level review stays Zed's `AgentDiffPane` (`agent_ui/src/agent_diff.rs:51`, per-hunk Keep/Reject); we open it, we don't rebuild it. All fork code: an LS/extension cannot see `AcpThread`/`ActionLog`.
 
-**Zed APIs used:** `AcpThread::status()` / `is_waiting_for_confirmation()` / `action_log()` / `session_id()` / `title()` / `parent_session_id()` and `AcpThreadEvent::{StatusChanged, Stopped, ToolAuthorization*}` (`acp_thread.rs:3941-4586`; turn start = `StatusChanged` → Generating, `:7677-7698`; turn end = `Stopped`). `ActionLog` has no events (observe `notify`): `changed_buffers` `:1026`, `DiffStats::single_file` `:1064`, `keep_edits_in_range` `:641`, `reject_edits_in_ranges` `:712`, `keep_all_edits` `:896`, `reject_all_edits` `:924`. `BufferDiff::base_text` = pre-agent text. Threads reached with `cx.observe_new::<AcpThread>` — no upstream hook.
+**Zed APIs used:** `AcpThread::status()` / `is_waiting_for_confirmation()` / `action_log()` / `session_id()` / `title()` / `parent_session_id()` and `AcpThreadEvent::{StatusChanged, Stopped, ToolAuthorization*}` (`acp_thread.rs:3941-4586`; turn start = `StatusChanged` → Generating, `:7677-7698`; turn end = `Stopped`). `ActionLog` has no events (observe `notify`): `changed_buffers` `:1026`, `DiffStats::single_file` `:1064`, `keep_edits_in_range` `:641`, `reject_edits_in_ranges` `:712`, `keep_all_edits` `:896`, `reject_all_edits` `:924`. `BufferDiff::base_text` = pre-agent text. Threads reached with `cx.observe_new::<AcpThread>` (no upstream hook).
 
 **Crates:**
 1. `zenith_local_history`: `Job::Record` gets a label; labelled records skip the dedupe (`store.rs:203`); new `Store::labeled`, `pub fn checkpoint(buffer, text, label, cx) -> bool` (false for secret/too big/not local/off), `pub fn labeled_text(buffer, label, cx)`; source "Agent".
@@ -58,7 +58,7 @@ Attribution ambiguity when the user edits during an agent session — show "mixe
 
 **Keys:** `secondary-shift-0` → `zenith_agent_review::ToggleFocus` in `zenith.json`.
 
-**Upstream touches:** root `Cargo.toml` members + workspace dependency = 2/5. Settings key `zenith.agent_review.enabled` needs `settings_content` (core rebuild) — owner decision: add now or with the next batched settings change.
+**Upstream touches:** root `Cargo.toml` members + workspace dependency = 2/5. Settings key `zenith.agent_review.enabled` needs `settings_content` (core rebuild). Owner decision: add now or with the next batched settings change.
 
 **Steps:** A label API + tests (rust-core-engineer) → B queue, turns, checkpoints, keep/reject/revert (agentic-integrations-engineer) → C panel, status item, chip (gpui-ui-engineer) → code-reviewer + performance + accessibility. Gates: `cargo test -p zenith_local_history`, `-p zenith_agent_review -p zenith_title_bar`, `-p zenith_search` (keymap), `cargo check -p zenith`, real-workspace open test.
 
@@ -66,6 +66,6 @@ Attribution ambiguity when the user edits during an agent session — show "mixe
 
 **Deferred:** external CLI-agent writes (M2), IDE `open_diff` (06), own hunk UI, turns across restarts, "mixed" detection, checks + policies (M4).
 
-**Risks / unknowns:** whether ACP agents such as Claude Code write through client fs (else edits bypass `ActionLog`) — UNVERIFIED, check in step B; revert vs `ActionLog` user-edit rebase untested; recompute cost while edits stream; `agent_ui` merge churn.
+**Risks / unknowns:** whether ACP agents such as Claude Code write through client fs (else edits bypass `ActionLog`), UNVERIFIED, check in step B; revert vs `ActionLog` user-edit rebase untested; recompute cost while edits stream; `agent_ui` merge churn.
 
 **Effort:** ≈ 4–5 days (A 1, B 2, C 1.5).

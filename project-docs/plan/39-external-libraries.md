@@ -2,7 +2,7 @@
 
 > **Status (2026-11-22):** 🟨 wired (see Progress). 3 library-worktree tests in `zenith` @ `8ef52d743d` (owner kept 3 of 5). One External Libraries node below all project roots (`e12759eb00`) merged in `zenith` via `integrate/batch-b` (not built into an app).
 
-**Goal:** Add a read-only "External Libraries" node at the bottom of Zenith's project panel that aggregates dependency folders (`vendor/`, `node_modules/`, WordPress core path) — matching PhpStorm's behaviour.
+**Goal:** Add a read-only "External Libraries" node at the bottom of Zenith's project panel that aggregates dependency folders (`vendor/`, `node_modules/`, WordPress core path), matching PhpStorm's behaviour.
 
 **Crate:** `zenith_external_libraries` (GPL-3.0-or-later)
 **Upstream hooks:** ≤ 5 one-line hooks in `project_panel.rs` (keep separate from plan 05 C3's hook).
@@ -13,7 +13,7 @@
 
 ## Problem
 
-Zed's `hide_gitignore` setting hides `vendor/` and `node_modules/` entirely, making dependencies invisible. With `hide_gitignore: false`, they appear inline — huge, noisy, and mixed with source files. Neither is ideal for PHP/JS development.
+Zed's `hide_gitignore` setting hides `vendor/` and `node_modules/` entirely, making dependencies invisible. With `hide_gitignore: false`, they appear inline: huge, noisy, and mixed with source files. Neither is ideal for PHP/JS development.
 
 PhpStorm solves this with an "External Libraries" node at the bottom of the project tree: a collapsed, read-only, visually distinct section that shows dependency folders without cluttering the source tree.
 
@@ -29,7 +29,7 @@ A directory is an "external library" when ALL of these hold:
 | `node_modules/` | `package.json` OR `package-lock.json` OR `yarn.lock` OR `pnpm-lock.yaml` | JS/TS (npm/yarn/pnpm) |
 | `wp-includes/`, `wp-admin/` | `wp-load.php` OR `wp-config.php` (at worktree root) | WordPress core (project opened at WP root) |
 
-Nested `node_modules/` (e.g. `vendor/somepackage/node_modules/`) are NOT listed separately — they appear as children of the top-level library folder when expanded.
+Nested `node_modules/` (e.g. `vendor/somepackage/node_modules/`) are NOT listed separately; they appear as children of the top-level library folder when expanded.
 
 ### Future extensibility
 
@@ -47,7 +47,7 @@ The detection table is a `Vec<LibraryPattern>` in settings, so users can add cus
 
 ## Architecture
 
-### M1 — Detection and data model (~2 days)
+### M1: Detection and data model (~2 days)
 
 New crate `zenith_external_libraries` with:
 
@@ -79,7 +79,7 @@ Detection is cheap: check the worktree root's children for known directory names
 - WordPress root with `wp-includes/` + `wp-load.php` → detected
 - Nested `node_modules/` inside `vendor/` → not listed at top level
 
-### M2 — Project panel integration (~3 days)
+### M2: Project panel integration (~3 days)
 
 **Upstream hooks (project_panel.rs):**
 
@@ -93,7 +93,7 @@ Detection is cheap: check the worktree root's children for known directory names
 - "External Libraries" is a collapsible node at the very bottom of the project panel, below all worktree roots
 - Collapsed by default
 - When expanded, shows one child per detected library (e.g. "vendor (Composer)", "node_modules (npm)")
-- Each library child is itself expandable, showing the actual directory contents (lazy-loaded from the worktree snapshot — Zed already has the entries if `is_ignored` dirs are expanded)
+- Each library child is itself expandable, showing the actual directory contents (lazy-loaded from the worktree snapshot; Zed already has the entries if `is_ignored` dirs are expanded)
 - Files inside are **read-only** in the editor (soft lock: show a warning banner, not a hard block)
 - Library entries have a dimmed/muted text colour (use `text.muted` from theme)
 - No drag-and-drop onto or from External Libraries entries
@@ -121,36 +121,36 @@ The external libraries section uses a synthetic `WorktreeId` marker (or a separa
 - No External Libraries node when no libraries detected
 - Sabotage: remove the filter hook → vendor appears in both places (test FAILs)
 
-### M3 — Read-only enforcement and trust (~1 day)
+### M3: Read-only enforcement and trust (~1 day)
 
 **Read-only:**
 - Files opened from External Libraries entries show a notification bar: "This file is from an external library and should not be edited directly."
-- The file is still editable (not hard-locked) — same as PhpStorm. The warning is informational.
+- The file is still editable (not hard-locked), same as PhpStorm. The warning is informational.
 - Implementation: set a buffer flag when opening from an External Libraries path, render a banner in the editor chrome.
 
 **Trust / security:**
 - External library directories are **not** scanned for tasks, debug configs, or agent tools (`.zenith/`, `.zed/` inside `vendor/` or `node_modules/` are ignored)
 - The `is_local_settings_component` check in `tool_permissions.rs` already covers `.zed/`; ensure `.zenith/` inside library paths is also excluded
-- Library paths are excluded from `file_scan_exclusions` override — even if a user adds `!vendor/` to always-include, the External Libraries section still shows them there (don't fight the feature)
+- Library paths are excluded from `file_scan_exclusions` override: even if a user adds `!vendor/` to always-include, the External Libraries section still shows them there (don't fight the feature)
 
 **Tests:**
 - `.zenith/settings.json` inside `vendor/` is not loaded as project settings
 - `.zed/tasks.json` inside `node_modules/` is not loaded
 - File opened from External Libraries path shows the warning banner
 
-### M4 — Indexing cost management (~1 day)
+### M4: Indexing cost management (~1 day)
 
 **Problem:** `vendor/` and `node_modules/` can contain 50K+ files. Scanning them is expensive.
 
-**Solution:** Zed already handles this — `is_ignored: true` directories are only scanned when expanded. The External Libraries node's children are loaded from the worktree snapshot, which only populates ignored directories when the user expands them. No change needed to the scanning behaviour.
+**Solution:** Zed already handles this: `is_ignored: true` directories are only scanned when expanded. The External Libraries node's children are loaded from the worktree snapshot, which only populates ignored directories when the user expands them. No change needed to the scanning behaviour.
 
 **What to verify:**
-- Expanding "External Libraries" does NOT trigger a full scan of `vendor/` — only the top-level children
+- Expanding "External Libraries" does NOT trigger a full scan of `vendor/`, only the top-level children
 - Expanding a package inside `vendor/` triggers scanning of that one package directory
 - Memory/time: opening a large project (e.g. Laravel app with 2000+ Composer packages) with External Libraries collapsed has no measurable overhead vs. without the feature
-- `file_scan_exclusions` patterns that exclude `vendor/**` still work — External Libraries shows the directory but its contents may be empty (matches Zed's existing behaviour)
+- `file_scan_exclusions` patterns that exclude `vendor/**` still work; External Libraries shows the directory but its contents may be empty (matches Zed's existing behaviour)
 
-### M5 — Settings and polish (~1 day)
+### M5: Settings and polish (~1 day)
 
 **Settings (`zenith` key in settings.json):**
 
@@ -167,7 +167,7 @@ The external libraries section uses a synthetic `WorktreeId` marker (or a separa
 ```
 
 **Polish:**
-- Icon: use a library/book icon (`IconName::Library` — add `library.svg` to assets if needed)
+- Icon: use a library/book icon (`IconName::Library`; add `library.svg` to assets if needed)
 - Keyboard navigation: External Libraries node is reachable via arrow keys after the last worktree entry
 - Search: files inside External Libraries are excluded from "Find in Files" by default (Zed already excludes `is_ignored` entries from search). "Include ignored" toggle includes them.
 
@@ -229,7 +229,7 @@ M3, M4, M5 can be done in parallel after M2.
 ## Risks
 
 1. **Worktree scanning cost**: Mitigated by Zed's lazy scanning of ignored dirs. Verify with M4.
-2. **Upstream merge conflicts in `project_panel.rs`**: Plan 05 C3 adds 1 hook line. Keep hooks separate (different line ranges). The file is 8600+ lines — conflicts unlikely if hooks are appended.
+2. **Upstream merge conflicts in `project_panel.rs`**: Plan 05 C3 adds 1 hook line. Keep hooks separate (different line ranges). The file is 8600+ lines; conflicts unlikely if hooks are appended.
 3. **Synthetic entries in the visible_entries model**: The project panel assumes all entries come from real worktrees. The External Libraries section needs a clean abstraction boundary (separate struct, not hacked into `VisibleEntriesForWorktree`).
 
 ## Out of scope
@@ -237,7 +237,7 @@ M3, M4, M5 can be done in parallel after M2.
 - Downloading/updating dependencies (plan 24 Package Manager Panel)
 - Indexing library source for go-to-definition (handled by language servers: Intelephense, Phpactor)
 - Showing library versions inline (future: read `composer.lock` / `package-lock.json`)
-- Multiple worktree support for the same library type (e.g. monorepo with multiple `package.json`) — handle in a follow-up
+- Multiple worktree support for the same library type (e.g. monorepo with multiple `package.json`): handle in a follow-up
 
 ## Progress
 
@@ -247,7 +247,7 @@ M3, M4, M5 can be done in parallel after M2.
 |---|---|---|
 | M1 detection | `ef1ff99115`, merged `7ef1dc7da2` | ✅ done, reviewed |
 | M2 panel integration | `ef1ff99115`, merged `7ef1dc7da2` | 🟨 built + reviewed; hook 5 (no drag-and-drop) built (`7ac3658fe4`, `f6ec1f24f7`); hooks over budget |
-| M3 read-only + trust | `banner.rs`; `zenith_local_settings_trust` gate (`project_settings.rs:1262`) | 🟨 built, in `zenith` @ `d58e761135`; not checked in a running app — audit 2026-11-22 |
+| M3 read-only + trust | `banner.rs`; `zenith_local_settings_trust` gate (`project_settings.rs:1262`) | 🟨 built, in `zenith` @ `d58e761135`; not checked in a running app; audit 2026-11-22 |
 | M4 indexing verification | not verified | ⬜ no measurement recorded |
 | M5 settings + polish | `7ef1dc7da2` | 🟨 `zenith.external_libraries.enabled` done; other polish not verified |
 

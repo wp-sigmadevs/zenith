@@ -22,7 +22,7 @@ Left-stripe panel "Packages": per manifest section → Scripts / Dependencies / 
 ## Architecture
 
 - Crate `zenith_packages`; all commands via `zenith_core::process` (Docker prefix from 11).
-- Parse JSON outputs; cache results in store with TTL (outdated/audit are network calls — never on startup, on demand or daily).
+- Parse JSON outputs; cache results in store with TTL (outdated/audit are network calls: never on startup, on demand or daily).
 - Registry search: Packagist API, npm registry API via Zed `http_client`.
 - Mutating commands (require/update/remove) → confirm modal showing exact command.
 

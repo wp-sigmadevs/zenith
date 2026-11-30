@@ -6,7 +6,7 @@ JetBrains-style test tool window: tree of suites/tests with pass/fail/skip, dura
 
 ## Parity checklist
 
-- [ ] Run tests at cursor / file / directory / all (must) — Zed already has gutter runnables + tasks; we add the results UI
+- [ ] Run tests at cursor / file / directory / all (must); Zed already has gutter runnables + tasks; we add the results UI
 - [ ] Results tree with status icons, durations (must)
 - [ ] Failure details: message, stack trace with clickable frames, expected/actual diff (must)
 - [ ] Rerun failed (must)
@@ -38,7 +38,7 @@ Prefer **JUnit XML** as the common format (all support it) + TeamCity streaming 
 
 - Crate `zenith_test_runner`.
 - Run model: `TestRun { id, framework, command, started, status, root: TestNode }`.
-- Execution: extend existing task spawn — run command with reporter flags injected + temp report path; stream stdout to terminal as today, parse report on exit (and TeamCity lines live).
+- Execution: extend existing task spawn: run command with reporter flags injected + temp report path; stream stdout to terminal as today, parse report on exit (and TeamCity lines live).
 - Framework detection per worktree: `vendor/bin/phpunit`, `vendor/bin/pest`, `package.json` devDeps (jest/vitest).
 - Location mapping: JUnit `file`/`line` attributes; fallback to symbol search via LSP workspace symbols.
 - Rerun failed: build filter args (`--filter 'A::b|C::d'`, jest `-t`, vitest `-t`).
@@ -82,7 +82,7 @@ Prefer **JUnit XML** as the common format (all support it) + TeamCity streaming 
 
 ## Risks
 
-- Pest/PHPUnit version differences in output — fixtures for each major.
+- Pest/PHPUnit version differences in output: fixtures for each major.
 - Data-provider tests naming (`test with data set #1`) mapping to source.
 
 ## Effort

@@ -15,10 +15,10 @@ PhpStorm-level refactorings for PHP (and TS where tsserver allows), with preview
 | Rename/move file/dir updating namespaces | Phpactor | must |
 | Extract method / variable / constant | Phpactor code actions | must |
 | Inline variable / method | Phpactor (partial) | later |
-| Change signature (add/remove/reorder params, update callers) | **none ready** — build on Phpactor's reference finder or custom | must (hardest) |
+| Change signature (add/remove/reorder params, update callers) | **none ready**; build on Phpactor's reference finder or custom | must (hardest) |
 | Safe delete (warn on usages) | find-references + delete | must |
 | Generate constructor / getters / setters / implement interface | Phpactor | must |
-| Pull members up / push down | none — custom | later |
+| Pull members up / push down | none; custom | later |
 | Introduce parameter / field | Phpactor partial | later |
 | TS: move to file, extract, rename file updates imports | tsserver / vtsls | must |
 
@@ -26,7 +26,7 @@ PhpStorm-level refactorings for PHP (and TS where tsserver allows), with preview
 
 - `Refactor This…` menu (`ctrl-t`, JetBrains binding): context-aware list.
 - Every multi-file refactor shows a **Preview** Item: tree of affected files + per-file diff, checkboxes to exclude, Apply / Cancel. (Zed's project-search-like multibuffer may serve; *verify*.)
-- Undo: whole refactor = one undo group across buffers (Zed multibuffer transactions — *verify*); plus local history label "Before refactor" (feature 05).
+- Undo: whole refactor = one undo group across buffers (Zed multibuffer transactions, *verify*); plus local history label "Before refactor" (feature 05).
 
 ## Architecture
 
@@ -71,8 +71,8 @@ References via LSP → if none, delete; else show usages in preview with "Delete
 
 ## Risks
 
-- Correctness: a bad refactor corrupts code — preview + local history mandatory; never apply without preview for multi-file edits.
-- Phpactor/Intelephense disagreement on references (dynamic PHP) — show both counts if they differ.
+- Correctness: a bad refactor corrupts code; preview + local history mandatory; never apply without preview for multi-file edits.
+- Phpactor/Intelephense disagreement on references (dynamic PHP): show both counts if they differ.
 
 ## Effort
 

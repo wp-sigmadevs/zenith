@@ -2,9 +2,9 @@
 
 ## Goal
 
-Every Zenith feature configurable through a UI, not just JSON — JetBrains-style Settings dialog for Zenith sections.
+Every Zenith feature configurable through a UI as well as JSON: a JetBrains-style Settings dialog for Zenith sections.
 
-First: check upstream Zed's settings UI (in progress upstream as of 2025/2026 — *verify*). If it supports registering sections from settings schemas, plug Zenith in; build our own only if not.
+First: check upstream Zed's settings UI (in progress upstream as of 2025/2026, *verify*). If it supports registering sections from settings schemas, plug Zenith in; build our own only if not.
 
 Owner request 2026-11-19: a JetBrains-style Settings revamp (left category tree, search, User/Project scope, reset per setting). Check Zed's current settings UI for registerable sections first (UNVERIFIED).
 
@@ -14,7 +14,7 @@ Owner request 2026-11-19: a JetBrains-style Settings revamp (left category tree,
 - [ ] Controls generated from settings JSON schema (bool → toggle, enum → dropdown, number, string, path picker, string list, key-value map) (must)
 - [ ] Scope: User vs Project (`.zed/settings.json`) switch (must)
 - [ ] Search across settings (must)
-- [ ] Changes written back preserving comments/formatting (must — reuse Zed's settings-file update helpers, *verify*)
+- [ ] Changes written back preserving comments/formatting (must; reuse Zed's settings-file update helpers, *verify*)
 - [ ] Reset to default per setting (must)
 - [ ] Per-feature "Test" buttons (e.g. DB connection test, interpreter check) (later)
 

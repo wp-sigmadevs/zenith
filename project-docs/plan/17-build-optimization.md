@@ -6,7 +6,7 @@
 
 Fast edit-compile-run loop for Zenith development; ability to compile features out.
 
-## A4 — Cargo features per Zenith crate
+## A4: Cargo features per Zenith crate
 
 `crates/zenith/Cargo.toml`:
 ```toml
@@ -18,9 +18,9 @@ db = ["dep:zenith_db"]
 ```
 - `zenith::init` uses `#[cfg(feature = "...")]` per feature.
 - Dev: `cargo run --no-default-features --features scratches,ui` → only what you're working on (heavy deps like sqlx skipped).
-- Runtime toggle still exists via settings (`zenith.<feature>.enabled`) — compile-time flag is for build speed, runtime for users.
+- Runtime toggle still exists via settings (`zenith.<feature>.enabled`); compile-time flag is for build speed, runtime for users.
 
-## A5 — Build speed
+## A5: Build speed
 
 | Change | Expected gain | Where |
 |---|---|---|
@@ -40,7 +40,7 @@ cargo install cargo-nextest bacon cargo-sweep
 
 ## Measure
 
-Record in `plan/build-log.md`: clean build time, incremental (touch one zenith file) time, `target/` size — before/after each change. Target: incremental < 60 s.
+Record in `plan/build-log.md`: clean build time, incremental (touch one zenith file) time, `target/` size, before/after each change. Target: incremental < 60 s.
 
 ## Effort
 

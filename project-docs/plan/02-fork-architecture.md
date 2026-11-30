@@ -30,8 +30,8 @@ Upstream touch points (target: ≤ 5 lines total across upstream files per featu
 
 | Need | Zed mechanism |
 |---|---|
-| Dockable panel | `workspace::Panel` trait (+ `Focusable`, `Render`, `EventEmitter<PanelEvent>`) — copy `outline_panel` as template |
-| Center tab/view | `workspace::Item` trait — e.g. diff views, HTTP response, DB grid |
+| Dockable panel | `workspace::Panel` trait (+ `Focusable`, `Render`, `EventEmitter<PanelEvent>`); copy `outline_panel` as template |
+| Center tab/view | `workspace::Item` trait (e.g. diff views, HTTP response, DB grid) |
 | Commands | `actions!(namespace, [Foo, Bar])` + `cx.on_action` / `workspace.register_action` |
 | Settings | `settings::Settings` impl + JSON schema; read with `MySettings::get_global(cx)` |
 | Persistence | `db` crate (SQLite via `sqlez`), `db::static_connection!` (`db/src/db.rs:247`; not `define_connection!`) is the shared DB; large stores get their own file (pattern: `crates/agent/src/db.rs`); migrations are `Domain::MIGRATIONS` |

@@ -4,7 +4,7 @@
 
 JetBrains bookmarks: anonymous and mnemonic (0–9, A–Z) bookmarks, persistent per project, with a panel.
 
-First: check upstream Zed for bookmarks (vim marks exist in vim mode — consider reusing their storage/anchors).
+First: check upstream Zed for bookmarks (vim marks exist in vim mode; consider reusing their storage/anchors).
 
 ## Parity checklist
 

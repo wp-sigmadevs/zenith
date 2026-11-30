@@ -1,4 +1,4 @@
-# 22 — Agent Worktrees (F4) — config only
+# 22 — Agent Worktrees (F4): config only
 
 Owner decision 2026-11-23: shrink to the gaps upstream leaves. lead-engineer audit @ fork `f97b67b69b` (2026-11-23).
 

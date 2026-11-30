@@ -76,7 +76,7 @@ External facts (vendor docs, 2026-11-23):
 
 ## Milestones
 
-### M1 — Claude Code IDE link (= plan 06, reordered)
+### M1: Claude Code IDE link (= plan 06, reordered)
 
 - Plan 06 builds its Claude Code adapter first (its M4), then generic MCP: `~/.claude/ide/<port>.lock` WebSocket server with `getCurrentSelection`, `getOpenEditors`, `getWorkspaceFolders`, `getDiagnostics`, `openFile`, `openDiff`, and a `selection_changed` push. Lockfile `ideName: "Zenith"`.
 - 43 adds only a "Claude Code: connected" state to the M2 status item.
@@ -85,7 +85,7 @@ External facts (vendor docs, 2026-11-23):
 - App exit check: in a Zenith terminal `claude` → `/ide` lists "Zenith" → select text → Claude sees it → ask for an edit → diff opens in Zenith → accept writes the file.
 - Effort: plan 06 (2–3 wk) + 0.5 d.
 
-### M2 — Agent status on terminals + notification
+### M2: Agent status on terminals + notification
 
 - A Zenith-shipped hook `zenith-agent-hook <agent>` is registered in each CLI's hook config: Claude `Notification`, `Stop`, `StopFailure`, `UserPromptSubmit`, `SessionEnd`; Codex `PermissionRequest`, `Stop`, `UserPromptSubmit`; Gemini / agy `Notification`, `AfterAgent`, `BeforeAgent`.
 - The script pipes stdin to `curl -s --max-time 1 --unix-socket "$SOCK" --data-binary @- http://zenith/status`, always exits 0, and does nothing when the socket is missing (harmless outside Zenith).
@@ -98,7 +98,7 @@ External facts (vendor docs, 2026-11-23):
 - App exit check: two Claude Terminal Threads, a task in one, switch away → permission prompt raises "Claude is waiting" and the item shows 1 waiting → click focuses the right terminal; finish shows "done"; killing `claude` leaves no stuck "running".
 - Effort: ~4 d.
 
-### M3 — Session launcher
+### M3: Session launcher
 
 - Actions `zenith_ai_terminal::NewClaudeSession`, `NewCodexSession`, `NewGeminiSession`, `ResumeAgentSession` (picker: agent × new / continue last / pick session) + a "New agent session" split button in the status item.
 - How: `AgentPanel::new_terminal` → wait for `AgentPanelEvent::EntryChanged` (`agent_panel.rs:5124`) → new id from `terminals()` → send the command via `Terminal::start_init_command_startup_handshake` + `write_init_command_after_startup` (`terminal.rs:2219,2286`), the same path upstream uses (`agent_panel.rs:2248-2275`).
@@ -108,7 +108,7 @@ External facts (vendor docs, 2026-11-23):
 - App exit check: palette "New Claude Session" opens a Terminal Thread running `claude`; "Resume agent session" → Codex opens `codex resume`; keys from `zenith.json` work.
 - Effort: ~3 d.
 
-### M4a — Bundled Supercharger: detect, install, update
+### M4a: Bundled Supercharger (detect, install, update)
 
 - Vendored pinned copy (tag or commit sha + sha256 in `vendor/supercharger/PIN`), embedded with `rust-embed` (no `script/bundle-mac` edits).
 - First run detects an existing install (`~/.claude/supercharger/` + version file, *verify* name). Notification: "Install Supercharger (safe | full)", "Not now", "Never". Install runs the bundled `install.sh --mode <m> --roles developer` in the background.
@@ -118,7 +118,7 @@ External facts (vendor docs, 2026-11-23):
 - App exit check: on a clean macOS user, Install → `claude` → a destructive test command (e.g. recursive delete of a temp dir) is blocked by Supercharger. On the owner's machine: "user install" shown, nothing written.
 - Effort: ~1 wk.
 
-### M4b — Cross-agent guard adapter
+### M4b: Cross-agent guard adapter
 
 - **Codex**: Zenith-managed `PreToolUse` entries in `~/.codex/hooks.json` → `zenith-guard-shim codex <supercharger-script>`. The shim (Python 3, already required by Supercharger) rewrites Codex stdin to Claude shape (`shell` → `Bash`, `apply_patch` → `Edit`; *verify* field names), runs the Supercharger script and passes the deny through.
 - **Gemini / agy**: `BeforeTool` entries in `~/.gemini/settings.json`; shim maps `run_shell_command` → `Bash`, `write_file` / `replace` → `Write` / `Edit` (*verify*), deny → `{"decision":"deny"}`.
@@ -129,13 +129,13 @@ External facts (vendor docs, 2026-11-23):
 - App exit check: the destructive test command is blocked in Codex and Gemini with Supercharger's reason; Zed Agent asks to deny/confirm; toggle off removes Zenith entries and keeps the user's.
 - Effort: ~1 wk.
 
-### M4c — Guard settings
+### M4c: Guard settings
 
 - `"zenith.ai_terminal.supercharger": { "manage": "detect" | "zenith" | "off", "mode": "safe" | "full", "agents": { "codex": true, "gemini": true, "zed_agent": true } }`.
 - Per-guard switches only if Supercharger has its own per-guard config (*verify* `docs/HOOKS.md`); until then mode + "Open Supercharger folder". Settings UI rides plan 29; v1 is JSON + palette actions.
 - Effort: 1–2 d.
 
-### M5 — Inline images (spike)
+### M5: Inline images (spike)
 
 - 2-day spike: does the fork's alacritty `osc_dispatch` pass OSC 1337 / kitty APC through, and how would `terminal_element` paint an image over a cell range? Output: an upstream issue / PR proposal, no fork code. Claude Code and Codex already take images via paste and paths.
 

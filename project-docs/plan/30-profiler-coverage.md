@@ -4,7 +4,7 @@
 
 View Xdebug profiles (cachegrind) and test coverage inside Zenith. Later-phase feature.
 
-## Profiler — checklist
+## Profiler checklist
 
 - [ ] Open `cachegrind.out.*` (Xdebug `xdebug.mode=profile`) as an Item (must)
 - [ ] Views: flat function list (self/inclusive time, calls, memory), sortable; callers/callees; call tree (must)
@@ -14,7 +14,7 @@ View Xdebug profiles (cachegrind) and test coverage inside Zenith. Later-phase f
 
 Architecture: crate `zenith_profiler`; cachegrind parser (streaming, files can be 100s MB; name compression `fn=(id)` support); results grid from `zenith_core::ui`; parse in background, show progress.
 
-## Coverage — checklist
+## Coverage checklist
 
 - [ ] Run tests with coverage (07): PHPUnit `--coverage-clover`, Pest `--coverage-clover`, Jest/Vitest `--coverage --coverageReporters=lcov` (must)
 - [ ] Gutter: covered/uncovered/partial line marks (must)

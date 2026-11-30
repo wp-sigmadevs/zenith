@@ -9,7 +9,7 @@ JetBrains Deployment: upload a local project to a server (FTP/FTPS/SFTP) and bro
 ## Parity checklist
 
 - [ ] Remote Host tool window: host dropdown (`<None>`), toolbar (upload, download, sync, disconnect), remote tree (must)
-- [ ] Deployment dialog: connection config — type FTP/FTPS/SFTP, host, port, user, password (Keychain), root path, web URL, passive mode (must)
+- [ ] Deployment dialog: connection config: type FTP/FTPS/SFTP, host, port, user, password (Keychain), root path, web URL, passive mode (must)
 - [ ] Locate: merged locally, unverified in the app (C7): action `zenith_deploy::SelectOpenedFileInRemoteHost` (palette "zenith deploy: select opened file in remote host", no default key). Lists the folders on the way, expands and selects the row; a mapped file resolves through the shown server, or the project default when none is shown; a remote copy selects its own path and refuses if another host is shown; a symlink on the way is named; listing only, no download or upload.
 - [ ] Planned (plan 44, not built): "Use LIST command › Compatible with old version" (`list_compat`: for FTP, change into the folder with `CWD`, then send a bare `MLSD` / `LIST` / `LIST -a` with no path argument; field in `AdvancedOptions`, `config.rs`; it applies only with LIST once the next chunk lands, today `ftp.rs` applies it to MLSD too; the JetBrains meaning of the label is UNVERIFIED), root-path Autodetect and remote folder browse, Web path column in Mappings, errors as a child row in the tree. Security review mandatory (browse and Autodetect connect with stored credentials). Spec: [44](44-phpstorm-parity-round1.md) item 9.
 - [ ] Mappings (local path to remote path) and excluded paths (must)
@@ -84,9 +84,9 @@ C7 toolbar: row 1 host dropdown + "…"; row 2 Collapse All, Refresh, Disconnect
 
 ## Risks
 
-- Keychain prompts on ad-hoc-signed Dev builds — UNVERIFIED.
+- Keychain prompts on ad-hoc-signed Dev builds: UNVERIFIED.
 - Transport `put`/`stat` for M4a: built (C1, below). No `rename` by design.
-- Upstream `askpass` fit for the sftp child process — *verify*.
+- Upstream `askpass` fit for the sftp child process (*verify*).
 
 ## Owner decisions (2026-11-22)
 

@@ -10,7 +10,7 @@
 | Free disk | ❌ 23 GB (95% used) | Free to **≥ 80 GB** (Xcode ~15–40 GB, `target/` 30–60 GB) |
 | Existing clone | none | — |
 
-Disk cleanup candidates: `~/Library/Developer/Xcode/DerivedData`, `~/Library/Caches`, old `node_modules` (`npx npkill`), `~/.cargo/registry` cache, Docker images (`docker system prune` — confirm first, destructive).
+Disk cleanup candidates: `~/Library/Developer/Xcode/DerivedData`, `~/Library/Caches`, old `node_modules` (`npx npkill`), `~/.cargo/registry` cache, Docker images (`docker system prune`; confirm first, destructive).
 
 ## Fork setup
 
@@ -22,10 +22,10 @@ Disk cleanup candidates: `~/Library/Developer/Xcode/DerivedData`, `~/Library/Cac
    git remote add upstream https://github.com/zed-industries/zed.git
    ```
 3. Branches:
-   - `main` — mirrors `upstream/main`, never commit here.
-   - `zenith` — integration branch = main + all zenith features.
-   - `feat/<name>` — one per feature, branched from `zenith`.
-4. Run `script/bootstrap` if present (*verify*) — reports missing deps.
+   - `main`: mirrors `upstream/main`, never commit here.
+   - `zenith`: integration branch = main + all zenith features.
+   - `feat/<name>`: one per feature, branched from `zenith`.
+4. Run `script/bootstrap` if present (*verify*): reports missing deps.
 
 ## Build & dev loop
 
@@ -41,7 +41,7 @@ Expected: first build 30–60 min, incremental 30 s–3 min.
 
 ## Running beside stock Zed
 
-- Dev builds use a separate channel/data dir ("Zed Dev") — your stable Zed settings stay untouched (*verify*).
+- Dev builds use a separate channel/data dir ("Zed Dev"); your stable Zed settings stay untouched (*verify*).
 - Keep stable Zed installed as fallback until feature 05 is stable.
 - Copy settings: `cp ~/.config/zed/settings.json` → dev channel config dir if it differs.
 

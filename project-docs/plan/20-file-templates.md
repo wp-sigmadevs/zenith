@@ -13,8 +13,8 @@ PhpStorm "New → PHP Class" flow: correct namespace from PSR-4, proper file nam
 - [ ] New from project panel context menu (target dir = selected dir) (must)
 - [ ] Templates for: PHPUnit/Pest test, Laravel controller/model/migration (prefer `artisan make:*` when available), WP plugin main file (header), WP theme files, Gutenberg block (`block.json` + index), TS/React component (must)
 - [x] User templates: `~/.config/zenith/templates/` + project `.zenith/templates/` (trusted worktrees only) (must)
-- [ ] Variables: `${NAME}`, `${NAMESPACE}`, `${DATE}`, `${USER}`, `${PACKAGE}`, `${TEXT_DOMAIN}` (WP), custom prompts (must) — built: `${NAME}` `${CLASS_NAME}` `${NAMESPACE}` `${DATE}` `${YEAR}` `${USER}` `${CURSOR}` + custom prompts; not: `${PACKAGE}`, `${TEXT_DOMAIN}`
-- [ ] Import PhpStorm file templates (`.idea/fileTemplates`, Velocity syntax subset) — see 31 (later)
+- [ ] Variables: `${NAME}`, `${NAMESPACE}`, `${DATE}`, `${USER}`, `${PACKAGE}`, `${TEXT_DOMAIN}` (WP), custom prompts (must). Built: `${NAME}` `${CLASS_NAME}` `${NAMESPACE}` `${DATE}` `${YEAR}` `${USER}` `${CURSOR}` + custom prompts; not: `${PACKAGE}`, `${TEXT_DOMAIN}`
+- [ ] Import PhpStorm file templates (`.idea/fileTemplates`, Velocity syntax subset); see 31 (later)
 - [ ] Project scaffolds: WP plugin, WP theme, Laravel package (later)
 
 ## UX

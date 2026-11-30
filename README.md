@@ -27,7 +27,7 @@ A native, GPU-rendered code editor for PHP, WordPress and Laravel developers, bu
 
 PhpStorm is the standard for PHP because of everything around the editor: deployment, local history, inspections, an HTTP client, framework awareness. It is also heavy. Light editors are fast, but you assemble the rest yourself from plugins.
 
-Zenith takes a fast, native editor core and builds the missing PhpStorm-class tooling on top of it, for the way PHP, WordPress and Laravel developers actually work. It is a fork, built in the open, and credits its upstream below.
+Zenith takes a fast, native editor core and builds the missing PhpStorm-class tooling on top of it, for the way PHP, WordPress and Laravel developers work. It is a fork, built in the open, and credits its upstream below.
 
 **If you use this PhpStorm feature, Zenith has a counterpart:**
 

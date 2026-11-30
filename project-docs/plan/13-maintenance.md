@@ -26,7 +26,7 @@
 
 - On push to `main`: `cargo check`, `cargo test -p zenith_*`, clippy on zenith crates.
 - Weekly scheduled job: test-merge `upstream/main` into `main`, open an issue on conflict.
-- macOS runners are expensive — run the full build locally; CI only checks zenith crates.
+- macOS runners are expensive: run the full build locally; CI only checks zenith crates.
 
 ## QA checklist (per release)
 

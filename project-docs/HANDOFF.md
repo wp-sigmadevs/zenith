@@ -32,7 +32,7 @@ Xcode notes from the work machine:
 - The App Store Xcode needs macOS ≥ 26.6. On 26.5, use Xcodes.app (`brew install --cask xcodes`) → Xcode 26.5.0 → Make active.
 - Run `sudo` in the real Terminal app, not Claude's `!` prompt (no password prompt there).
 - `sudo xcode-select -s /Applications/Xcode-26.5.0.app/Contents/Developer && sudo xcodebuild -license accept`
-- `xcodebuild -downloadComponent MetalToolchain` — required; without it `gpui_apple` fails with "missing Metal Toolchain".
+- `xcodebuild -downloadComponent MetalToolchain` is required; without it `gpui_apple` fails with "missing Metal Toolchain".
 - Need ≥ 80 GB free for Xcode plus Zed's `target/`.
 
 ## 2. State
@@ -40,12 +40,12 @@ Xcode notes from the work machine:
 | Area | State |
 |---|---|
 | Plan (35 docs) + GitHub (32 issues, 6 milestones; README, LICENSE, SECURITY, issue/PR templates) | ✅ `wp-sigmadevs/zenith`; plan 35 PHP toolchain = issue #32 (Phase 3, before 21) |
-| Engineer agents (15) + hooks | ✅ `.claude/agents/`, `.claude/hooks/` — modernized, pushed (`81cba24`) |
+| Engineer agents (15) + hooks | ✅ `.claude/agents/`, `.claude/hooks/`; modernized, pushed (`81cba24`) |
 | 03 config layer (`zed-kit`) | 🟨 installed on both machines (home 2026-11-17: install.sh, WPCS 3.4.1, Phpactor on in `zed-config` `98e70fb`); **not yet verified in a running Zed** |
-| Fork | ✅ `wp-sigmadevs/zed` (smrafiz has write). Branches: `zenith` (`0cb9e7432e`: upstream main + rebrand + `.zenith` project dir) · `feat/branding` (`0214f9dbc5`: icon, full rebrand, logo, tagline — merged into `zenith` @ `76f912fa08`) · `feat/rebrand` (`8c4e083700`, now contained in feat/branding) |
+| Fork | ✅ `wp-sigmadevs/zed` (smrafiz has write). Branches: `zenith` (`0cb9e7432e`: upstream main + rebrand + `.zenith` project dir) · `feat/branding` (`0214f9dbc5`: icon, full rebrand, logo, tagline; merged into `zenith` @ `76f912fa08`) · `feat/rebrand` (`8c4e083700`, now contained in feat/branding) |
 | Plan 01 | ✅ run, tests, upstream merge; `script/bundle-mac -i` → `/Applications/Zenith Dev.app` opens (home machine, 2026-11-16) |
 | Icon | ✅ `brand/zenith-icon.svg` (layers `background`/`glyph`) + 512/1024 PNGs; swapped into all 8 `crates/zed/resources/app-icon*.png` on `feat/branding` |
-| Plan 02 rebrand | ✅ code done, compiled, tests pass, bundle opens — see §2b |
+| Plan 02 rebrand | ✅ code done, compiled, tests pass, bundle opens; see §2b |
 | Plan 32 welcome | 🟨 `feat/welcome` merged into fork `zenith` (`2800023217`, pushed 2026-11-17; check + welcome/palette tests green). In the home app (`feat/look` @ `65c87e35ba`, installed 2026-11-18 00:05). Owner: visual check, remove README notice |
 | Plan 33 accounts | ⬜ brief only; Sign In hidden meanwhile |
 | Plan 34 Claude Design | 🟨 merged into fork `zenith` (`feat/look` @ `0e96d21d1a` is an ancestor of `zenith`). Shortcut-crash fix `792dfb4795` and board sizes are in `zenith`; never yet installed on the work machine (no `Zenith Dev.app` in `/Applications` on 2026-11-22). Visual check notes: `plan/visual-check-2026-11-19.md`. Owner keeps fonts 16/17/1.8 |
@@ -68,9 +68,9 @@ Xcode notes from the work machine:
 | UI mockups | ✅ `docs/ui-mockups` merged into `main` (`219d2e7`): `mockups/zenith-v1.html` (all features on one screen), `mockups/zenith-v2.html` = target look (Editing / Debugging / Agent review scenes, orange = agents only), Claude Design export (`5e0d712`); default Driftwood + Archipelago Icons (plan 14), being built in plan 34 |
 | First build `cargo build -p zed` | ✅ on work machine (debug, after installing the Metal Toolchain; first build ≈ 1 h, incremental ≈ 2 min; target/ ≈ 25 GB) |
 | `cargo test -p workspace` | ✅ 307 passed (work machine) |
-| Toolchain | Rust 1.98.1 (pinned by repo), Xcode 26.5 (work machine now also `/Applications/Xcode-27.2.0.app`; `xcode-select` still points at CommandLineTools — set `DEVELOPER_DIR`, see fork-findings), cmake 4.5 |
+| Toolchain | Rust 1.98.1 (pinned by repo), Xcode 26.5 (work machine now also `/Applications/Xcode-27.2.0.app`; `xcode-select` still points at CommandLineTools; set `DEVELOPER_DIR`, see fork-findings), cmake 4.5 |
 
-Installed on **work** machine (home ran `zed-kit/install.sh` 2026-11-17: zed-php-fmt link + phpactor.json; WPCS 3.4.1 in global Composer (phpcs pinned to 3.13.6 — WPCS has no PHPCS 4 support; Homebrew phpcs 4.0.4 also present, `~/.zshrc` puts `~/.composer/vendor/bin` first); no Xdebug; home Zed settings = symlink to `~/GithubProjects/zed-config`, Phpactor off via `"!phpactor"` since its first commit): `~/.local/bin/zed-php-fmt` → repo symlink; `~/.config/phpactor/phpactor.json`; Zed settings backups `~/.config/zed/settings.json.backup-20261115-*`.
+Installed on **work** machine (home ran `zed-kit/install.sh` 2026-11-17: zed-php-fmt link + phpactor.json; WPCS 3.4.1 in global Composer (phpcs pinned to 3.13.6: WPCS has no PHPCS 4 support; Homebrew phpcs 4.0.4 also present, `~/.zshrc` puts `~/.composer/vendor/bin` first); no Xdebug; home Zed settings = symlink to `~/GithubProjects/zed-config`, Phpactor off via `"!phpactor"` since its first commit): `~/.local/bin/zed-php-fmt` → repo symlink; `~/.config/phpactor/phpactor.json`; Zed settings backups `~/.config/zed/settings.json.backup-20261115-*`.
 Machine facts: PHP 8.5, Composer 2.10, Node 22, phpcs + WPCS in `~/.composer/vendor/bin`, Valet, fswatch; no Xdebug, no Intelephense licence. Home machine: Xcode 26.5 + Metal Toolchain, cmake.
 
 Open issues (plan 03):
@@ -79,7 +79,7 @@ Open issues (plan 03):
 - Xdebug not loaded (`install.sh --with-xdebug` or Herd/Valet PHP).
 - `install.sh --dry-run` labels real checks as `dry` too (cosmetic).
 
-## 2b. Rebrand (plan 02) — status
+## 2b. Rebrand (plan 02): status
 
 Owner decisions: **full rebrand** ("everything"), **telemetry/crash/auto-update off**, settings **copied once** (done).
 
@@ -92,11 +92,11 @@ Owner decisions: **full rebrand** ("everything"), **telemetry/crash/auto-update 
 
 Verified (home machine): `cargo check -p zed` ✅; tests ✅ 785 passed / 0 failed (release_channel, paths, cli, workspace, client, agent_skills, terminal, context_server, zed, title_bar, oauth_callback_server); bundle opens with Zenith name/icon.
 
-Left: Windows instance names still `Zed-Editor-*` (only matters on Windows). Fork README `> [!IMPORTANT]` notice — owner removes it by hand before merging into `zenith`.
+Left: Windows instance names still `Zed-Editor-*` (only matters on Windows). Fork README `> [!IMPORTANT]` notice: owner removes it by hand before merging into `zenith`.
 
 Data: on the work machine `~/.config/zenith` and `~/Library/Application Support/Zenith` were copied from Zed (db via `sqlite3 .backup`). On the home machine Zenith was launched first, so it has a fresh data dir; copy Zed's db over it (Zenith quit) if history is wanted.
 
-Name risk: pending USPTO "ZENITH" word mark (Zenith IOS Manager LLC, filed Jun 2025) — goods/services unchecked. Check before any public release.
+Name risk: pending USPTO "ZENITH" word mark (Zenith IOS Manager LLC, filed Jun 2025); goods/services unchecked. Check before any public release.
 
 ## 3. Owner decisions (2026-11-23, all approved)
 
@@ -123,7 +123,7 @@ Owner decisions 2026-11-22: plan 42 approved; plans 14/34 fork-only parts; batch
 0b. ✅ `feat/look` is in `zenith`. Owner: remove the fork README notice.
 0c. Plan 27 TODO window ✅ in code (`294b4c570a`, plan 27 §Progress; not seen in the app). Done in fork (unpushed): plan 21 B0–B2, plan 05 C1–C3. Next: plan 05 C4/C5, plan 21 B3, running-app checks. Board gaps waiting on plans: plan 34 "Main board check" table.
 0d. ✅ 2026-11-21 wired `zenith_http`, `zenith_refactor`, `zenith_postfix`, `zenith_wordpress`, `zenith_laravel`, `zenith_nextjs` (`zenith_nextjs` merged as in-progress/unreviewed, `d94951dfb3`). Still open from the merge review: `project_panel` 9 hook lines + 475-line module: owner accepted (§3.10). Known gaps: plan 39 M3 and hook 5 not built; `apply_to_disk` not transactional; `read_regular` duplicated in laravel/nextjs (unify with the shared fn in `zenith_php_tools`); `zenith_row_kind` per-frame cost; redirect check misses hostnames resolving to loopback; wordpress scans only the first 4 KiB of a line; `zenith_menu` hook untested; fish quoting untested (fish not installed); a future wordpress caller must use a bounded read before `index_source`.
-0a. Owner to decide: JetBrains settings import first slice (plan 31) on the welcome Customize page — detect `~/Library/Application Support/JetBrains/<Product><ver>`, import keymap base + editor font/size/tabs/soft wrap/theme; hide or redirect "get merch"/"open docs".
+0a. Owner to decide: JetBrains settings import first slice (plan 31) on the welcome Customize page: detect `~/Library/Application Support/JetBrains/<Product><ver>`, import keymap base + editor font/size/tabs/soft wrap/theme; hide or redirect "get merch"/"open docs".
 1. ✅ 2026-11-16: notice removed, `feat/branding` merged into `zenith` (`76f912fa08`), pushed.
 2. ✅ Commit prefix `feat(<crate>):` decided 2026-11-23 (§3.1); close plan 02.
 3. ✅ Plan 17 (2026-11-19): sccache, nextest, bacon, cargo-sweep, line-tables-only; `plan/build-log.md`.

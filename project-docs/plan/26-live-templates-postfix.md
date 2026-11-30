@@ -8,10 +8,10 @@ PhpStorm live templates (abbreviation → expandable snippet with tab stops & ex
 
 ## Parity checklist
 
-- [~] Live templates per language: `$END$` cursor only; no tab stops or defaults — audit 2026-11-22 (must)
-- [~] Template expressions (`expand_live_template` handles all; the wired call fills only `$CLASS_NAME$` — audit 2026-11-22): `$CLASS_NAME$`, `$METHOD_NAME$`, `$FILE_NAME$`, `$DATE$`, `$YEAR$`, `$NAMESPACE$` (must)
+- [~] Live templates per language: `$END$` cursor only; no tab stops or defaults, per audit 2026-11-22 (must)
+- [~] Template expressions (`expand_live_template` handles all; the wired call fills only `$CLASS_NAME$`, per audit 2026-11-22): `$CLASS_NAME$`, `$METHOD_NAME$`, `$FILE_NAME$`, `$DATE$`, `$YEAR$`, `$NAMESPACE$` (must)
 - [x] Surround-with templates (select → wrap in `try/catch`, `if`, `foreach`, `while`, `function`) (must)
-- [x] Postfix PHP: `.if .notnull .null .foreach .return .var .isset .empty .throw .par .not .echo .dd .dump` with intelligent singular deduction (e.g. `$users` -> `$user`) (must)
+- [x] Postfix PHP: `.if .notnull .null .foreach .return .var .isset .empty .throw .par .not .echo .dd .dump` with singular deduction (e.g. `$users` -> `$user`) (must)
 - [x] Postfix JS/TS: `.if .const .let .return .log .await .forof .not .par` (must)
 - [ ] Custom postfix templates (later)
 - [ ] Import PhpStorm live templates XML (31) (later)
@@ -43,7 +43,7 @@ PhpStorm live templates (abbreviation → expandable snippet with tab stops & ex
 
 ## Risks
 
-Completion noise: postfix items must only appear after `.` on a valid expression and rank below real member completions; in PHP `.` is concatenation — trigger only when followed by a known postfix key prefix.
+Completion noise: postfix items must only appear after `.` on a valid expression and rank below real member completions; in PHP `.` is concatenation, so trigger only when followed by a known postfix key prefix.
 
 ## Effort
 

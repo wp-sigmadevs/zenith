@@ -14,7 +14,7 @@ JetBrains-style scratches: global, project-independent files of any language, li
 - [ ] Rename / delete / reveal in Finder (must)
 - [ ] Run scratch (PHP, JS/TS, shell, `.http`, SQL→DB tool later) (must)
 - [ ] Scratch uses current project's context optionally (e.g. PHP autoload) (later)
-- [ ] Buffers (`Buffers` folder for unnamed) — skip, Zed untitled buffers cover it
+- [ ] Buffers (`Buffers` folder for unnamed): skip, Zed untitled buffers cover it
 
 ## UX
 
@@ -36,7 +36,7 @@ Verified against fork @ b4130a774e.
 ## Architecture
 
 - Storage dir: `paths::data_dir()/scratches` (setting override).
-- Files opened via `workspace.open_abs_path` — they're real files, so LSP/highlighting work.
+- Files opened via `workspace.open_abs_path`. They're real files, so LSP/highlighting work.
 - Panel watches dir via `fs.watch`.
 - Run uses `task::SpawnInTerminal` with command from runner map; `$ZED_FILE` substitution.
 - Project context: if `zenith.scratches.use_project_cwd`, set task cwd to active worktree root (so `require 'vendor/autoload.php'` works).
@@ -79,7 +79,7 @@ Verified against fork @ b4130a774e.
 
 ## Risks
 
-- `cmd-shift-n` may collide with existing Zed binding (new window) — make configurable.
+- `cmd-shift-n` may collide with existing Zed binding (new window): make configurable.
 - Files outside any worktree: LSPs may refuse/limit features (Intelephense ok single-file; tsserver ok).
 
 ## Effort

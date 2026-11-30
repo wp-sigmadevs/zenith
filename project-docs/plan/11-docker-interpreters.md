@@ -2,7 +2,7 @@
 
 ## Goal
 
-Develop against PHP/Node running in Docker (Compose, Sail, DDEV, Lando) as smoothly as PhpStorm's remote interpreters: run, test, debug, composer — all with correct path mapping.
+Develop against PHP/Node running in Docker (Compose, Sail, DDEV, Lando) as smoothly as PhpStorm's remote interpreters: run, test, debug, composer, all with correct path mapping.
 
 ## Parity checklist
 
@@ -12,7 +12,7 @@ Develop against PHP/Node running in Docker (Compose, Sail, DDEV, Lando) as smoot
 - [ ] Composer / npm / artisan commands via container (must)
 - [ ] Xdebug in container with mappings (must)
 - [ ] Language servers aware of container-only vendor (vendor usually mounted, so host LS fine) (check)
-- [ ] Dev Containers (`.devcontainer/devcontainer.json`) open-in-container (later — check upstream Zed status first)
+- [ ] Dev Containers (`.devcontainer/devcontainer.json`) open-in-container (later; check upstream Zed status first)
 - [ ] Docker panel: containers, logs, start/stop, exec shell (useful)
 
 ## UX
@@ -60,7 +60,7 @@ Develop against PHP/Node running in Docker (Compose, Sail, DDEV, Lando) as smoot
 
 ## Risks
 
-- Upstream Zed dev-container work may overlap — check before milestone 6.
+- Upstream Zed dev-container work may overlap; check before milestone 6.
 - Terminal link rewriting may need hooks in `terminal_view` (upstream file touch).
 
 ## Effort

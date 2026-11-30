@@ -1,4 +1,4 @@
-# Visual check — 2026-11-19
+# Visual check: 2026-11-19
 
 Installed `Zenith Dev` (fork `feat/look` @ `1e536b0b39`) on `easy-demo-importer`, compared with the `Main` and `ToolWindows` mockups. Only the main window was checked: keys quit the app (see Blockers), so no tool window could be opened.
 
@@ -18,7 +18,7 @@ Installed `Zenith Dev` (fork `feat/look` @ `1e536b0b39`) on `easy-demo-importer`
 | Inline diagnostics | One compact pill under the line | Red end-of-line text on every line; very noisy |
 | Hook gutter icons | Hook glyph beside `add_action` / `add_filter` | None |
 | Status bar, left | `⚠ 1`, `Claude Code waiting for review` | Error count, `Failed to run iremote, phpactor` |
-| Status bar, right | `PHP 8.5 · docker`, LS name (`Intelephense`), pos, UTF-8, LF, indent | Pos, LF, PHP, UTF-8, indent, PHP 8.5 — no LS name, no runtime |
+| Status bar, right | `PHP 8.5 · docker`, LS name (`Intelephense`), pos, UTF-8, LF, indent | Pos, LF, PHP, UTF-8, indent, PHP 8.5; no LS name, no runtime |
 | Project tree | `External Libraries` node at the bottom | Missing |
 | Parameter hints | Small grey pills | Present, larger |
 | Inline git blame | Not shown | Shown on the cursor line |
@@ -63,15 +63,15 @@ Bundle 19 m 33 s (Xcode 27.2.0 27B52, sccache on); app starts, no panic on stder
 
 **Matches now:** logo, `ED` project badge, branch, wide search pill with `⇧⇧` cap, run config + ▶ + 🐞, orange `Agents` pill, settings gear, rails (3 top / 4 bottom), project panel header, tabs, minimap, status-bar error count, indentation label, inline diagnostic chips.
 
-**Still different — needs an upstream edit (not one line):**
+**Still different, needs an upstream edit (not one line):**
 - Search pill sits left of the run controls, not centred (upstream `title_bar.rs` lays sections out with `justify_between`; centring needs a layout change).
 - No `⌄` on the project name and branch in the title bar (`render_project_name`, `render_worktree_and_branch`).
 - Project panel: flat full-width selection, not an inset rounded row; row/header heights.
 - Status bar right order: mockup `PHP 8.5 · docker · LS name · pos · UTF-8 · LF · indent`; app `pos · LF · PHP · UTF-8 · indent · PHP 8.4`, no LS name.
 - Breadcrumb shows `inc/Bootstrap.php` (slashes), mockup `project › folder › file › class › method`.
 
-**Still different — a missing feature (waits on its plan):** `External Libraries` node, hook gutter glyphs (plan 19), live agent counts and Agents/Database/HTTP rail icons (plans 22, 08, 12), `Claude Code waiting for review` in the status bar.
+**Still different, a missing feature (waits on its plan):** `External Libraries` node, hook gutter glyphs (plan 19), live agent counts and Agents/Database/HTTP rail icons (plans 22, 08, 12), `Claude Code waiting for review` in the status bar.
 
 **Owner choices, not bugs:** fonts 16/17/1.8, indent-guide background colouring (`19998b882b`), inline git blame, parameter hints.
 
-**Not checked:** tool windows, Search Everywhere dialog, TODO window (⌘⇧6) — keys can't be sent from here.
+**Not checked:** tool windows, Search Everywhere dialog, TODO window (⌘⇧6); keys can't be sent from here.

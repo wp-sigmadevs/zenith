@@ -29,7 +29,7 @@ Why now: every PHP feature in the plan (19 WordPress, 21 inspections, 25 Laravel
 
 ## UX
 
-- First PHP project: a non-modal banner — "Zenith can set up WordPress tools: PHPCS + WordPress standards, PHPStan. [Install] [Not now] [Never]".
+- First PHP project: a non-modal banner: "Zenith can set up WordPress tools: PHPCS + WordPress standards, PHPStan. [Install] [Not now] [Never]".
 - Status bar while installing: "Installing PHP tools… 3/5"; click opens the log.
 - "PHP tools: status" lists each tool, version, source (project / Zenith / system) and path.
 
@@ -42,7 +42,7 @@ Why now: every PHP feature in the plan (19 WordPress, 21 inspections, 25 Laravel
 - Composer runs with `COMPOSER_HOME` pointed into the managed folder so global config is untouched.
 - Verified against fork `feat/look` @ `65c87e35ba` (2026-11-17):
   - **Trust**: `crates/project/src/trusted_worktrees.rs`. `TrustedWorktrees::try_get_global(cx)` → `TrustedWorktreesStore::can_trust(worktree_store, worktree_id, cx)` (`&mut`; true when `session.trust_all_worktrees` is set); `TrustedWorktrees::has_restricted_worktrees(worktree_store, cx)`; subscribe to `TrustedWorktreesEvent::Trusted` to offer the install once the user trusts the project. Offer nothing while restricted.
-  - **Banner**: `Workspace::show_notification(NotificationId, cx, …)` with `workspace::notifications::simple_message_notification::MessageNotification` — `primary_message`/`primary_on_click` (Install), `secondary_message`/`secondary_on_click` (Not now), `more_info_message`/`more_info_url`. Only two action buttons: "Never" goes in settings (`profiles.<name>: "never"`) or as the secondary button.
+  - **Banner**: `Workspace::show_notification(NotificationId, cx, …)` with `workspace::notifications::simple_message_notification::MessageNotification`: `primary_message`/`primary_on_click` (Install), `secondary_message`/`secondary_on_click` (Not now), `more_info_message`/`more_info_url`. Only two action buttons: "Never" goes in settings (`profiles.<name>: "never"`) or as the secondary button.
   - **Status bar**: `workspace.status_bar().update(cx, |bar, cx| bar.add_right_item(entity, window, cx))` with an entity implementing `workspace::StatusItemView`. Upstream adds its items in `crates/zed/src/zed.rs` (~line 636); `go_to_line` tests add one from inside a workspace update, so a `zenith_*` crate can do it from `cx.observe_new::<Workspace>` with no upstream hook. Same pattern as upstream: `crates/zed/src/zed.rs:552` `cx.observe_new(|workspace: &mut Workspace, window, cx|` guards `let Some(window) = window else { return }`, then adds its items (~636). The window is `None` only for workspaces built without one; skip those the same way.
 
 ## Settings
@@ -67,7 +67,7 @@ Why now: every PHP feature in the plan (19 WordPress, 21 inspections, 25 Laravel
 | M1a Detection | ✅ WordPress (plugin/theme header, `wp-config.php`, `wp-content`), Laravel (`artisan` + `laravel/framework`), plain PHP; `resolve()` project `vendor/bin` → system `PATH`; PHP candidates Herd → Homebrew → `PATH`; version from `php -v` | `b2422817f0` |
 | M1b Status | ✅ `PHP 8.5` status bar item in PHP projects (hidden elsewhere); "zenith php tools: status" message lists project type, PHP path, each tool's source. Not seen in the app yet | `6841dc9d4d` `c63de8e982` |
 | M2a Managed folder | ✅ `~/.local/share/zenith/tools/php/<profile>/vendor/bin`; profile `composer.json` for WordPress / Laravel / plain PHP (ranges); resolution project → managed → system, tested; status shows "Zenith" as a source | `be31d8abb1` |
-| M2b Consent + install | ✅ banner in a trusted, local PHP project (PHP found, no tool in sight): **Install** / **Never** (closing = not now); answer remembered per profile in `consent.json`; Composer (the user's, else Zenith downloads `composer.phar` and keeps it only if the SHA-256 matches getcomposer.org's published one) runs with `COMPOSER_HOME` inside the managed folder; pinned `composer.lock` per profile checked in under `crates/zenith_php_tools/profiles/` (installed end to end on this Mac: WordPress standards, Pint, PHPStan, PHP-CS-Fixer present); status bar shows "Installing PHP tools…"; output in `install.log`; failure shows Composer's error with **Retry**. Banner and flow untested in the app. **Not done:** CI install job (touches CI — owner decision), log viewer command | `6639a8c85c` `324a7d63a3` + Composer download commit |
+| M2b Consent + install | ✅ banner in a trusted, local PHP project (PHP found, no tool in sight): **Install** / **Never** (closing = not now); answer remembered per profile in `consent.json`; Composer (the user's, else Zenith downloads `composer.phar` and keeps it only if the SHA-256 matches getcomposer.org's published one) runs with `COMPOSER_HOME` inside the managed folder; pinned `composer.lock` per profile checked in under `crates/zenith_php_tools/profiles/` (installed end to end on this Mac: WordPress standards, Pint, PHPStan, PHP-CS-Fixer present); status bar shows "Installing PHP tools…"; output in `install.log`; failure shows Composer's error with **Retry**. Banner and flow untested in the app. **Not done:** CI install job (touches CI; owner decision), log viewer command | `6639a8c85c` `324a7d63a3` + Composer download commit |
 | M3–M5 | ⬜ | — |
 
 Nothing here downloads or runs a tool yet.

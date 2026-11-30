@@ -99,7 +99,7 @@ Rules:
 - Zed internals in plan docs are marked *verify*; check them against the fork's source before relying on them.
 - Never use Zed's name or logo for Zenith.
 
-## How to work — humans
+## How to work: humans
 
 - Read `HANDOFF.md` for the current state and next step, then the plan doc for the issue you pick.
 - Follow the workflow above. Keep PRs to one feature; split anything over ~500 lines.
@@ -107,7 +107,7 @@ Rules:
 - Admin tasks (repo settings, visibility, collaborators) are done as `wp-sigmadevs` (`gh auth switch -u wp-sigmadevs`; switch back to `smrafiz` after).
 - Moving machines: update `HANDOFF.md` before you stop.
 
-## How to work — AI agents
+## How to work: AI agents
 
 **Claude Code**: start the session in this repo so the project rules and agents load:
 
