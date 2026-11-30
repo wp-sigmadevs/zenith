@@ -1192,6 +1192,7 @@ impl ProjectPanel {
             };
 
             let has_pasteable_content = self.has_pasteable_content(cx);
+            let zenith_replace = cx.build_action("zenith_search::ReplaceInFiles", None).ok();
             let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
                     if is_read_only {
@@ -1251,6 +1252,9 @@ impl ProjectPanel {
                         .when(is_dir, |menu| {
                             menu.separator()
                                 .action("Find in Files…", Box::new(NewSearchInDirectory))
+                                .when_some(zenith_replace, |menu, action| {
+                                    menu.action("Replace in Files…", action)
+                                })
                                 .when(is_local, |menu| {
                                     menu.action(
                                         "Inspect Code…",
