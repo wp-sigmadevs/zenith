@@ -11,6 +11,7 @@ pub mod motion;
 pub mod progress;
 pub mod surface;
 pub mod tokens;
+pub mod tool_window;
 
 #[cfg(test)]
 mod test_support;
@@ -28,6 +29,7 @@ pub use keycaps::{KeyCap, KeyCaps};
 pub use logo::LogoMark;
 pub use progress::{Progress, Skeleton, Spinner};
 pub use surface::{DialogFrame, EmptyState, ToastCard, ZBanner};
+pub use tool_window::ToolWindowHeader;
 
 /// Called from `zenith::init`. `zed.rs` unwraps `zenith.json`, which binds this
 /// crate's actions; these global fallbacks keep the crate linked so the actions exist.

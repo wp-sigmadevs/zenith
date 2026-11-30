@@ -1840,77 +1840,17 @@ impl Dock {
         v_flex()
             .size_full()
             .child(
-                h_flex()
-                    .debug_selector(|| "zenith-panel-header".into())
-                    .h_8()
-                    .flex_none()
-                    .px_2()
-                    .justify_between()
-                    .child(
-                        Label::new(title)
-                            .size(LabelSize::Small)
-                            .weight(gpui::FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_0p5()
-                            .children(zenith_header_buttons(panel, cx))
-                            .child(zenith_panel_menu(panel.clone(), cx.entity().downgrade()))
-                            .child(
-                                IconButton::new("zenith-panel-hide", IconName::ZenithMinus)
-                                    .icon_size(IconSize::Small)
-                                    .icon_color(Color::Custom(gpui::rgb(HEADER_YELLOW).into()))
-                                    .tooltip(Tooltip::text("Hide"))
-                                    .on_click(cx.listener(|dock, _, window, cx| {
-                                        dock.set_open(false, window, cx)
-                                    })),
-                            ),
-                    ),
+                div().debug_selector(|| "zenith-panel-header".into()).child(
+                    zenith_ui::ToolWindowHeader::new("zenith-panel-header", title)
+                        .menu(zenith_panel_menu(panel.clone(), cx.entity().downgrade()))
+                        .on_hide(
+                            cx.listener(|dock, _, window, cx| dock.set_open(false, window, cx)),
+                        ),
+                ),
             )
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
-}
-
-/// PhpStorm's coloured tool-window toolbar: teal ＋, pink expand/collapse, yellow ⋮ and –.
-const HEADER_TEAL: u32 = 0x4fc3c7;
-const HEADER_PINK: u32 = 0xf0a6c8;
-const HEADER_YELLOW: u32 = 0xe5c05a;
-
-/// Icon and colour for a header button, by the panel action's label.
-fn zenith_header_icon(label: &str) -> Option<(IconName, u32)> {
-    match label {
-        "New…" => Some((IconName::ZenithPlus, HEADER_TEAL)),
-        "Expand All" => Some((IconName::ZenithExpandAll, HEADER_PINK)),
-        "Collapse All" => Some((IconName::ZenithCollapseAll, HEADER_PINK)),
-        _ => None,
-    }
-}
-
-/// One icon button per panel action, before the ⋮ menu.
-fn zenith_header_buttons(
-    panel: &Arc<dyn PanelHandle>,
-    cx: &mut Context<Dock>,
-) -> Vec<gpui::AnyElement> {
-    zenith_panel_menu_actions(panel.persistent_name())
-        .iter()
-        .filter_map(|&(label, action)| {
-            let (icon, color) = zenith_header_icon(label)?;
-            let action = cx.build_action(action, None).ok()?;
-            let focus = panel.panel_focus_handle(cx);
-            Some(
-                IconButton::new(SharedString::from(format!("zenith-header-{label}")), icon)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Custom(gpui::rgb(color).into()))
-                    .tooltip(Tooltip::text(label))
-                    .on_click(move |_, window, cx| {
-                        window.focus(&focus, cx);
-                        window.dispatch_action(action.boxed_clone(), cx);
-                    })
-                    .into_any_element(),
-            )
-        })
-        .collect()
 }
 
 /// The header's ⋮ menu, in PhpStorm's order. Entries whose feature Zenith lacks (scopes, tab
@@ -1920,7 +1860,8 @@ fn zenith_panel_menu(panel: Arc<dyn PanelHandle>, dock: WeakEntity<Dock>) -> imp
         .trigger(
             IconButton::new("zenith-panel-menu-button", IconName::ZenithMoreVertical)
                 .icon_size(IconSize::Small)
-                .icon_color(Color::Custom(gpui::rgb(HEADER_YELLOW).into())),
+                .icon_color(Color::Muted)
+                .tab_index(0isize),
         )
         .menu(move |window, cx| {
             let panel = panel.clone();
@@ -2199,16 +2140,6 @@ mod zenith_tests {
             Some("Structure")
         );
         assert_eq!(super::zenith_panel_title("Git Panel"), None);
-    }
-
-    #[test]
-    fn test_every_panel_action_has_a_header_icon() {
-        for name in ["Project Panel", "Outline Panel"] {
-            for (label, _) in super::zenith_panel_menu_actions(name) {
-                assert!(super::zenith_header_icon(label).is_some(), "{label}");
-            }
-        }
-        assert!(super::zenith_header_icon("Something Else").is_none());
     }
 
     #[test]
