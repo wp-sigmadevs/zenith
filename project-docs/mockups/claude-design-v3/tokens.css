@@ -70,6 +70,9 @@
   --font:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
   --fs-base:13px; --fs-head:12.5px; --fs-small:12px; --fs-pill:11px; --fs-caps:11px;
   --fs-code:13.5px; --lh-code:24px;
+  /* ---- motion (see MOTION.md) ---- */
+  --dur-spin:.75s; --dur-pop:120ms; --dur-dialog-in:150ms; --dur-dialog-out:100ms; --dur-toast:200ms; --delay-tooltip:500ms;
+  --ease-out:cubic-bezier(.23,1,.32,1);
   /* ---- overlays / shadows ---- */
   --scrim:rgba(19,20,22,.62);                  /* dim layer behind a dialog or popup */
   --shadow-pop:0 12px 36px rgba(0,0,0,.5);

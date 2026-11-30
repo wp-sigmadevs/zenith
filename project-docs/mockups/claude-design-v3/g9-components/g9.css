@@ -104,7 +104,7 @@ svg{flex:none;display:block}
 .pb>i{display:block;height:100%;background:var(--primary);border-radius:2px}
 .pb.ok>i{background:var(--ok)}.pb.er>i{background:var(--err)}
 .pb.ind>i{width:35%;margin-left:30%}
-.spin{border-radius:50%;border:2px solid var(--bg-hint);border-top-color:var(--accent);animation:sp 1s linear infinite}
+.spin{border-radius:50%;border:2px solid var(--bg-hint);border-top-color:var(--accent);animation:sp var(--dur-spin) linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
 .sl{position:relative;height:16px;width:150px}
 .sl .tr{position:absolute;left:0;right:0;top:6px;height:4px;border-radius:2px;background:var(--bg-hint)}
