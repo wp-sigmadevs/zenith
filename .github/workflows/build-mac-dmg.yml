@@ -103,7 +103,7 @@ jobs:
           set -euo pipefail
           cargo install phpantom_lsp \
             --git https://github.com/PHPantom-dev/phpantom_lsp.git \
-            --rev b759b41da6 \
+            --rev b759b41da61efc31c66e823245cc0118ef5f87bb \
             --target aarch64-apple-darwin \
             --root /tmp/phpantom-install \
             --locked

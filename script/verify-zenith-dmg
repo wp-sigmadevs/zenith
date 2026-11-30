@@ -2,6 +2,7 @@
 # Verify a Zenith DMG: image integrity, bundle identity, ad-hoc signature, arm64, no upstream bundle id.
 # Usage: script/verify-zenith-dmg path/to/Zenith.dmg [expected-version]
 #        script/verify-zenith-dmg --leak-check path/to/Some.app   (upstream-identity scan only; used by the test)
+#        script/verify-zenith-dmg --phpantom-check path/to/Some.app <exe-name>   (bundled phpantom_lsp only; used by the test)
 set -euo pipefail
 
 fail() { echo "verify-zenith-dmg: FAIL: $*" >&2; exit 1; }
@@ -13,6 +14,24 @@ leak_check() {
     if grep -rIq -e 'dev\.zed\.' "$app"; then fail "text file mentions upstream bundle id (dev.zed.*)"; fi
     [[ ! -e "$app/Contents/embedded.provisionprofile" ]] || fail "upstream provisioning profile embedded"
 }
+
+# The bundled PHP language server must be there, runnable and built for the app's architecture.
+# Required for every DMG: the release workflow always builds it (a missing binary is a broken build).
+phpantom_check() {
+    local app=$1 exe=$2 bin app_archs bin_archs
+    bin="$app/Contents/MacOS/phpantom_lsp"
+    [[ -f "$bin" ]] || fail "bundled phpantom_lsp missing"
+    [[ -x "$bin" ]] || fail "bundled phpantom_lsp is not executable"
+    app_archs=$(lipo -archs "$app/Contents/MacOS/$exe")
+    bin_archs=$(lipo -archs "$bin") || fail "lipo cannot read phpantom_lsp"
+    [[ -n "$bin_archs" && "$bin_archs" = "$app_archs" ]] || fail "phpantom_lsp archs '$bin_archs', expected '$app_archs'"
+}
+
+if [[ "${1:-}" = "--phpantom-check" ]]; then
+    phpantom_check "${2:?usage: --phpantom-check <app> <exe-name>}" "${3:?usage: --phpantom-check <app> <exe-name>}"
+    echo "verify-zenith-dmg: phpantom check OK"
+    exit 0
+fi
 
 if [[ "${1:-}" = "--leak-check" ]]; then
     leak_check "${2:?usage: --leak-check <app>}"
@@ -62,4 +81,5 @@ sig=$(codesign -dv "$app" 2>&1 || true)
 
 archs=$(lipo -archs "$app/Contents/MacOS/$exe_name")
 [[ "$archs" = "arm64" ]] || fail "executable archs '$archs', expected arm64"
+phpantom_check "$app" "$exe_name"
 echo "verify-zenith-dmg: OK"

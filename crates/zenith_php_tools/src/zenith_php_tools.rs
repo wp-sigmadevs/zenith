@@ -2082,7 +2082,8 @@ mod tests {
         panic!("timed out waiting");
     }
 
-    /// Clicks the status item of a PHP project that has only `vendor/bin/phpcs`.
+    /// Clicks the status item of a PHP project with `vendor/bin/phpcs`, PHPStan and
+    /// PHP CS Fixer, but no Pint.
     #[cfg(unix)]
     async fn open_status_popover(
         cx: &mut gpui::TestAppContext,
@@ -2097,6 +2098,10 @@ mod tests {
         let (dir, status, multi, cx) =
             php_window_multi(cx, vec![fake_php(tools.path(), "PHP 8.5.0 (cli)")]).await;
         write(dir.path(), "vendor/bin/phpcs", "");
+        // A plain PHP project expects PHPStan and PHP CS Fixer: with both present the
+        // install banner has nothing to offer, so the status is the only notification.
+        write(dir.path(), "vendor/bin/phpstan", "");
+        write(dir.path(), "vendor/bin/php-cs-fixer", "");
         // The real keymaps, so the tests press real keys.
         cx.update(|_, cx| {
             // Read from the checkout, not the embedded copy, which cargo does not rebuild for.
@@ -2142,11 +2147,7 @@ mod tests {
         let ids = multi.read_with(cx, |multi, cx| {
             multi.workspace().read(cx).notification_ids()
         });
-        assert!(
-            !ids.iter()
-                .any(|id| id != &BannerId::unique::<InstallBanner>()),
-            "the status is no toast: {ids:?}"
-        );
+        assert!(ids.is_empty(), "the status is no toast: {ids:?}");
     }
 
     #[cfg(unix)]
@@ -2236,9 +2237,11 @@ mod tests {
         assert_eq!(
             copied,
             Some(format!(
-                "Project: PHP\nPHP 8.5.0: {}\nphpcs: project, {}\nphpcbf: not found\nphpstan: not found\npint: not found\nphp-cs-fixer: not found",
+                "Project: PHP\nPHP 8.5.0: {}\nphpcs: project, {}\nphpcbf: not found\nphpstan: project, {}\npint: not found\nphp-cs-fixer: project, {}",
                 tools.path().join("php").display(),
-                dir.path().join("vendor/bin/phpcs").display()
+                dir.path().join("vendor/bin/phpcs").display(),
+                dir.path().join("vendor/bin/phpstan").display(),
+                dir.path().join("vendor/bin/php-cs-fixer").display()
             ))
         );
         cx.simulate_keystrokes("escape");
@@ -2310,9 +2313,11 @@ mod tests {
         assert_eq!(
             copied,
             Some(format!(
-                "Project: PHP\nPHP 8.5.0: {}\nphpcs: project, {}\nphpcbf: not found\nphpstan: not found\npint: not found\nphp-cs-fixer: not found",
+                "Project: PHP\nPHP 8.5.0: {}\nphpcs: project, {}\nphpcbf: not found\nphpstan: project, {}\npint: not found\nphp-cs-fixer: project, {}",
                 tools.path().join("php").display(),
-                dir.path().join("vendor/bin/phpcs").display()
+                dir.path().join("vendor/bin/phpcs").display(),
+                dir.path().join("vendor/bin/phpstan").display(),
+                dir.path().join("vendor/bin/php-cs-fixer").display()
             ))
         );
     }
@@ -2429,6 +2434,45 @@ mod tests {
         assert!(!should_offer(Consent::Ask, false, true, false), "untrusted");
         assert!(!should_offer(Consent::Ask, true, false, false), "remote");
         assert!(!should_offer(Consent::Ask, true, true, true), "tools exist");
+    }
+
+    #[test]
+    fn test_expected_tools_per_profile() {
+        assert_eq!(
+            Profile::WordPress.expected_tools(),
+            &[Tool::Phpcs, Tool::Phpcbf, Tool::Phpstan]
+        );
+        assert_eq!(
+            Profile::Laravel.expected_tools(),
+            &[Tool::Pint, Tool::Phpstan]
+        );
+        assert_eq!(
+            Profile::Php.expected_tools(),
+            &[Tool::Phpstan, Tool::PhpCsFixer]
+        );
+    }
+
+    #[test]
+    fn test_offer_when_a_laravel_tool_is_missing_but_not_when_all_are_present() {
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), "vendor/bin/pint", "");
+        let has_all = |root: &Path| {
+            Profile::Laravel
+                .expected_tools()
+                .iter()
+                .all(|&tool| resolve(root, tool, None, &[]).is_some())
+        };
+        // Pint alone is not enough: PHPStan is missing, so the banner shows.
+        assert!(!has_all(root.path()));
+        assert!(should_offer(Consent::Ask, true, true, has_all(root.path())));
+        write(root.path(), "vendor/bin/phpstan", "");
+        assert!(has_all(root.path()));
+        assert!(!should_offer(
+            Consent::Ask,
+            true,
+            true,
+            has_all(root.path())
+        ));
     }
 
     #[test]

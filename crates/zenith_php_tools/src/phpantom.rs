@@ -56,6 +56,25 @@ fn resolve_binary_path(home: &Path, exe_dir: Option<&Path>) -> Option<PathBuf> {
     bundled_binary_path(exe_dir).filter(|path| path.is_file())
 }
 
+/// Whether `existing` (the user's `lsp.phpantom.binary.path`) is a path Zenith wrote that has
+/// gone stale: the old `default_user_bin` that no longer exists, or a bundled
+/// `.../MacOS/phpantom_lsp` that is gone or is not the binary resolved now (app moved, renamed
+/// or updated). A path the user set elsewhere is never stale.
+fn is_stale_zenith_path(existing: &str, resolved: Option<&Path>, default_user_bin: &Path) -> bool {
+    let existing = Path::new(existing);
+    if existing == default_user_bin {
+        return !existing.is_file();
+    }
+    let is_bundle_path = existing
+        .file_name()
+        .is_some_and(|name| name == "phpantom_lsp")
+        && existing
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|dir| dir == "MacOS");
+    is_bundle_path && (!existing.is_file() || resolved != Some(existing))
+}
+
 /// `XDG_CONFIG_HOME` Zenith gives its own PHPantom, so stock Zed's PHPantom (which reads
 /// `~/.config/phpantom_lsp`) never sees Zenith's library list, and the other way round.
 fn own_config_home(home: &Path) -> PathBuf {
@@ -364,9 +383,7 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
         .0
         .get("phpantom")
         .and_then(|lsp| lsp.binary.as_ref());
-    let existing_path = user_binary
-        .and_then(|binary| binary.path.as_ref())
-        .cloned();
+    let existing_path = user_binary.and_then(|binary| binary.path.as_ref()).cloned();
     let binary_unset = existing_path.is_none();
     let env_unset = user_binary
         .and_then(|binary| binary.env.as_ref())
@@ -383,10 +400,11 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let project = project.clone();
     cx.spawn(async move |cx| {
-        let default_user_bin = binary_path(&home).display().to_string();
+        let default_user_bin = binary_path(&home);
         let resolved_binary = resolve_binary_path(&home, exe_dir.as_deref());
-        let stale_default = existing_path.as_deref() == Some(default_user_bin.as_str())
-            && !binary_path(&home).is_file();
+        let stale_default = existing_path.as_deref().is_some_and(|existing| {
+            is_stale_zenith_path(existing, resolved_binary.as_deref(), &default_user_bin)
+        });
         let (write, set_binary) = cx
             .background_spawn(async move {
                 // Take back what older Zenith versions added to the global (shared) file.
@@ -396,17 +414,9 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
                 let write = write_own_config(&home, &applied_include, ticket)
                     .map_err(|error| log::warn!("phpantom config: {error}"));
                 let own = own_config_home(&home).display().to_string();
-                let set_binary = ((binary_unset || stale_default || env_unset)
-                    && resolved_binary.is_some())
-                .then(|| {
-                    (
-                        resolved_binary
-                            .expect("checked is_some")
-                            .display()
-                            .to_string(),
-                        own,
-                    )
-                });
+                let set_binary = resolved_binary
+                    .filter(|_| binary_unset || stale_default || env_unset)
+                    .map(|binary| (binary.display().to_string(), own));
                 (write, set_binary)
             })
             .await;
@@ -420,8 +430,9 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
                 settings::update_settings_file(fs, cx, move |content, _| {
                     let lsp = content.project.lsp.0.entry("phpantom".into()).or_default();
                     let binary = lsp.binary.get_or_insert_default();
-                    let replace_stale = binary.path.as_deref() == Some(default_user_bin.as_str())
-                        && !Path::new(&default_user_bin).is_file();
+                    let replace_stale = binary.path.as_deref().is_some_and(|existing| {
+                        is_stale_zenith_path(existing, Some(Path::new(&path)), &default_user_bin)
+                    });
                     if binary.path.is_none() || replace_stale {
                         binary.path = Some(path);
                     }
@@ -440,8 +451,48 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
 #[cfg(all(test, unix))]
 mod tests {
     use super::{
-        AppliedInclude, config_file, next_ticket, own_config_home, sync_config, write_own_config,
+        AppliedInclude, config_file, is_stale_zenith_path, next_ticket, own_config_home,
+        sync_config, write_own_config,
     };
+
+    #[test]
+    fn test_only_paths_zenith_wrote_can_go_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let touch = |path: &std::path::Path| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        };
+        let default_bin = root.join("home/.local/share/zenith/tools/phpantom/current/phpantom_lsp");
+        let bundle = root.join("Zenith.app/Contents/MacOS/phpantom_lsp");
+        let other_bundle = root.join("Moved.app/Contents/MacOS/phpantom_lsp");
+        let user_path = root.join("opt/bin/phpantom_lsp");
+        let stale = |existing: &std::path::Path, resolved: Option<&std::path::Path>| {
+            is_stale_zenith_path(existing.to_str().unwrap(), resolved, &default_bin)
+        };
+
+        // The user's own path, missing or not, is never replaced.
+        assert!(!stale(&user_path, Some(&bundle)), "custom missing");
+        touch(&user_path);
+        assert!(!stale(&user_path, Some(&bundle)), "custom present");
+
+        assert!(stale(&default_bin, Some(&bundle)), "old default missing");
+        touch(&default_bin);
+        assert!(!stale(&default_bin, Some(&bundle)), "old default present");
+
+        assert!(stale(&bundle, Some(&bundle)), "bundle path missing");
+        touch(&bundle);
+        assert!(
+            !stale(&bundle, Some(&bundle)),
+            "bundle present and resolved"
+        );
+        touch(&other_bundle);
+        assert!(
+            stale(&other_bundle, Some(&bundle)),
+            "bundle differs from resolved"
+        );
+        assert!(stale(&other_bundle, None), "nothing resolved now");
+    }
 
     #[test]
     fn test_each_project_restarts_for_a_changed_list() {

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Fixture test for the upstream-identity scan in script/verify-zenith-dmg (no DMG or macOS tools needed).
+# Fixture test for the upstream-identity scan and the bundled phpantom_lsp check in
+# script/verify-zenith-dmg (no DMG needed; the phpantom cases use macOS `lipo`).
 set -euo pipefail
 v=$(dirname "$0")/verify-zenith-dmg
 t=$(mktemp -d)
@@ -26,4 +27,24 @@ for i in $(seq 1 300); do echo "id: dev.zed.Zed" > "$t/text.app/Contents/Resourc
 expect fail "$t/text.app"
 
 mk "$t/profile.app"; : > "$t/profile.app/Contents/embedded.provisionprofile"; expect fail "$t/profile.app"
+
+# Bundled phpantom_lsp: any real Mach-O stands in for both binaries, so their archs match.
+expect_phpantom() { # expect_phpantom <pass|fail> <app>
+    local rc=0
+    "$v" --phpantom-check "$2" Zenith >/dev/null 2>&1 || rc=$?
+    if { [[ $1 = pass ]] && [[ $rc -ne 0 ]]; } || { [[ $1 = fail ]] && [[ $rc -eq 0 ]]; }; then
+        echo "FAIL: expected $1, rc=$rc (phpantom $2)"; exit 1
+    fi
+    n=$((n + 1))
+}
+mkexe() { mkdir -p "$1/Contents/MacOS"; cp /usr/bin/true "$1/Contents/MacOS/Zenith"; }
+
+mkexe "$t/nophp.app";                                        expect_phpantom fail "$t/nophp.app"
+mkexe "$t/php.app"; cp /usr/bin/true "$t/php.app/Contents/MacOS/phpantom_lsp"; expect_phpantom pass "$t/php.app"
+mkexe "$t/noexec.app"; cp /usr/bin/true "$t/noexec.app/Contents/MacOS/phpantom_lsp"; chmod 644 "$t/noexec.app/Contents/MacOS/phpantom_lsp"
+expect_phpantom fail "$t/noexec.app"
+mkexe "$t/junk.app"; echo not-a-binary > "$t/junk.app/Contents/MacOS/phpantom_lsp"; chmod 755 "$t/junk.app/Contents/MacOS/phpantom_lsp"
+expect_phpantom fail "$t/junk.app"
+mkexe "$t/arch.app"; lipo -thin x86_64 /usr/bin/true -output "$t/arch.app/Contents/MacOS/phpantom_lsp"; chmod 755 "$t/arch.app/Contents/MacOS/phpantom_lsp"
+expect_phpantom fail "$t/arch.app"
 echo "test-verify-zenith-dmg: OK ($n cases)"
