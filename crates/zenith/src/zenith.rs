@@ -86,11 +86,11 @@ pub fn init(cx: &mut App) {
 pub fn app_menus(upstream: fn(&mut App) -> Vec<gpui::Menu>, cx: &mut App) -> Vec<gpui::Menu> {
     #[cfg(feature = "menus")]
     {
-        zenith_menus::app_menus(upstream, cx)
+        brand::rebrand_menus(zenith_menus::app_menus(upstream, cx))
     }
     #[cfg(not(feature = "menus"))]
     {
-        upstream(cx)
+        brand::rebrand_menus(upstream(cx))
     }
 }
 
