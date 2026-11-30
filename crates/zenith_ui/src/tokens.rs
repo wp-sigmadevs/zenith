@@ -1,0 +1,224 @@
+//! Tokens from project-docs/mockups/claude-design-v3/tokens.css that have no theme key.
+//! A token with a theme key is read from `cx.theme()` (UI-00 §4.1), never from here.
+
+use gpui::{App, BoxShadow, Hsla, Pixels, Rems, px, rems};
+use std::time::Duration;
+use theme::ActiveTheme as _;
+
+/// `0xRRGGBB` → colour.
+pub fn rgb(hex: u32) -> Hsla {
+    gpui::rgb(hex).into()
+}
+
+/// `0xRRGGBBAA` → colour.
+pub fn rgba(hex: u32) -> Hsla {
+    gpui::rgba(hex).into()
+}
+
+const fn r(px_val: f32) -> Rems {
+    rems(px_val / 16.)
+}
+
+// ---- Colours without a theme key ----
+
+pub const BG_FIELD: u32 = 0x31343a;
+pub const PRIMARY: u32 = 0x2f6be0;
+pub const PRIMARY_HOVER: u32 = 0x2a62d4;
+pub const PRIMARY_ACTIVE: u32 = 0x285bbe;
+pub const ON_PRIMARY: u32 = 0xffffff;
+pub const AGENT: u32 = 0xff7a3d;
+pub const AGENT_BG: u32 = 0xff7a3d24;
+pub const TRACK_OFF: u32 = 0x4a4d54;
+pub const BADGE_BG: u32 = 0x4a5b8c;
+pub const ICON_DIM: u32 = 0x7d8bb0;
+pub const LINE_ON_PRIMARY: u32 = 0xffffff66;
+pub const LINE_ON_PRIMARY_DIM: u32 = 0xffffff4d;
+pub const KBD_ON_PRIMARY_BG: u32 = 0x00000038;
+pub const KBD_ON_PRIMARY_LINE: u32 = 0xffffff40;
+pub const ROW_TINT: u32 = 0xffffff0a;
+pub const FOCUS_HALO: u32 = 0x538af959;
+pub const ACTIVE_GHOST: u32 = 0xffffff24;
+pub const ACTIVE_DANGER: u32 = 0xf4474742;
+
+pub const ERR_SOFT: u32 = 0xff8a8a;
+pub const ERR_SOFT_2: u32 = 0xff8f8f;
+pub const OK_SOFT: u32 = 0x8fd0a4;
+pub const WARN_SOFT: u32 = 0xffb25e;
+pub const WARN_SOFT_2: u32 = 0xffb866;
+
+pub const OK_BG_2: u32 = 0x6db08329;
+pub const ERR_BG_2: u32 = 0xf4474729;
+pub const ERR_BG_3: u32 = 0xf447471f;
+
+pub const DIFF_MOD_BG: u32 = 0x538af92b;
+pub const DIFF_MOD_WORD: u32 = 0x538af961;
+pub const CONFLICT_BG: u32 = 0xff8c002b;
+pub const CONFLICT_WORD: u32 = 0xff8c0057;
+pub const STOP_BG: u32 = 0x538af94d;
+pub const STOP_LINE: u32 = 0x538af9bf;
+pub const CLIENT_BG: u32 = 0x538af92e;
+
+pub const SYN_KW_2: u32 = 0xc678dd;
+pub const ALT_KW: u32 = 0xcf8e6d;
+pub const ALT_STR: u32 = 0x6aab73;
+pub const ALT_FN: u32 = 0x56a8f5;
+pub const ALT_VAR: u32 = 0xc77dbb;
+pub const ALT_COM: u32 = 0x7a7e85;
+
+pub const AVATAR: [u32; 3] = [0x8a4a7c, 0x4a7c6a, 0x7c6a4a];
+pub const BRAND_A: u32 = 0xe8326a;
+pub const BRAND_B: u32 = 0x2a7de1;
+pub const LOGO_DEEP: u32 = 0x1b1446;
+pub const LOGO_MID: u32 = 0x2a1d6b;
+pub const LOGO_SPARK: u32 = 0xfff4d6;
+
+pub const LANG_PHP: u32 = 0x7e57c2;
+pub const LANG_JS: u32 = 0xd8b860;
+pub const LANG_SH: u32 = 0x6db083;
+pub const LANG_HTTP: u32 = 0x4fb3be;
+pub const LANG_TS: u32 = 0x50a8ff;
+
+pub const FLAME_CORE: u32 = 0x2e4f94;
+pub const FLAME_PLUGIN: u32 = 0x8a4a22;
+pub const FLAME_VENDOR: u32 = 0x4a4d55;
+pub const FLAME_INTERNAL: u32 = 0x2f6a46;
+
+pub const SCRIM: u32 = 0x1314169e;
+
+// ---- Radii (Pixels) ----
+
+pub const R_WINDOW: Pixels = px(12.);
+pub const R_MODAL: Pixels = px(12.);
+pub const R_ISLAND: Pixels = px(10.);
+pub const R_POPOVER: Pixels = px(10.);
+pub const R_CARD: Pixels = px(8.);
+pub const R_RAIL: Pixels = px(7.);
+pub const R_SEARCH: Pixels = px(7.);
+pub const R_CTL: Pixels = px(6.);
+pub const R_BADGE: Pixels = px(5.);
+pub const R_KEY: Pixels = px(4.);
+pub const R_PILL: Pixels = px(999.);
+pub const R_HAIR: Pixels = px(2.);
+
+// ---- Sizes (Rems, 16 px base) ----
+
+pub const H_TITLEBAR: Rems = r(42.);
+pub const W_RAIL: Rems = r(40.);
+pub const RAIL_BTN: Rems = r(30.);
+pub const GAP_ISLAND: Rems = r(5.);
+pub const H_TAB: Rems = r(36.);
+pub const H_CRUMB: Rems = r(28.);
+pub const H_STATUS: Rems = r(26.);
+pub const H_ROW: Rems = r(24.);
+pub const H_PANEL_HEAD: Rems = r(36.);
+pub const W_PANEL: Rems = r(300.);
+pub const H_BTN: Rems = r(24.);
+pub const H_BTN_LG: Rems = r(32.);
+pub const H_PILL: Rems = r(20.);
+pub const H_INPUT: Rems = r(26.);
+pub const W_MODAL: Rems = r(640.);
+pub const W_DIALOG: Rems = r(560.);
+
+// ---- Typography (Rems, 16 px base) ----
+
+pub const FS_CAPS: Rems = r(11.);
+pub const FS_PILL: Rems = r(11.);
+pub const FS_SMALL: Rems = r(12.);
+pub const FS_BASE: Rems = r(13.);
+pub const FS_HEAD: Rems = r(14.);
+pub const FS_TITLE: Rems = r(16.);
+pub const FS_DISPLAY: Rems = r(20.);
+pub const FS_CODE: Rems = r(13.5);
+pub const LH_CODE: Rems = r(24.);
+pub const TRACK_CAPS_EM: f32 = 0.06;
+
+// ---- Motion ----
+
+pub const DUR_SPIN: Duration = Duration::from_millis(750);
+pub const DUR_POP: Duration = Duration::from_millis(120);
+pub const DUR_DIALOG_IN: Duration = Duration::from_millis(150);
+pub const DUR_DIALOG_OUT: Duration = Duration::from_millis(100);
+pub const DUR_TOAST: Duration = Duration::from_millis(200);
+pub const DELAY_TOOLTIP: Duration = Duration::from_millis(500);
+pub const DUR_PULSE: Duration = Duration::from_millis(1600);
+
+/// `--ease-out` cubic-bezier(.23,1,.32,1): an ease-out-quint curve.
+pub fn ease_out() -> impl Fn(f32) -> f32 {
+    gpui::ease_out_quint()
+}
+
+// ---- Shadows ----
+
+fn shadow(y: f32, blur: f32, alpha: u32) -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.), px(y), rgba(alpha)).blur_radius(px(blur))]
+}
+
+/// `--shadow-pop` 0 12px 36px rgba(0,0,0,.5)
+pub fn shadow_pop() -> Vec<BoxShadow> {
+    shadow(12., 36., 0x00000080)
+}
+
+/// `--shadow-float` 0 18px 48px rgba(0,0,0,.6)
+pub fn shadow_float() -> Vec<BoxShadow> {
+    shadow(18., 48., 0x00000099)
+}
+
+/// `--shadow-dialog` 0 24px 64px rgba(0,0,0,.6)
+pub fn shadow_dialog() -> Vec<BoxShadow> {
+    shadow(24., 64., 0x00000099)
+}
+
+/// `--shadow-dialog-lg` 0 24px 70px rgba(0,0,0,.6)
+pub fn shadow_dialog_lg() -> Vec<BoxShadow> {
+    shadow(24., 70., 0x00000099)
+}
+
+/// `--shadow-menu` 0 12px 32px rgba(0,0,0,.5)
+pub fn shadow_menu() -> Vec<BoxShadow> {
+    shadow(12., 32., 0x00000080)
+}
+
+// ---- High contrast ----
+
+/// "Zenith Dark High Contrast" stands in for macOS Increase Contrast (UI-00 D6).
+// shortcut: matches the theme name, as GPUI exposes no contrast flag; upgrade when it does.
+pub fn is_high_contrast(cx: &App) -> bool {
+    cx.theme().name.ends_with("High Contrast")
+}
+
+/// 2 px, or 3 px under high contrast (tokens.css `prefers-contrast:more`).
+pub fn focus_ring_width(cx: &App) -> Pixels {
+    if is_high_contrast(cx) {
+        px(3.)
+    } else {
+        px(2.)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_alpha_tokens_match_css() {
+        // tokens.css: --agent-bg rgba(255,122,61,.14); --scrim rgba(19,20,22,.62)
+        assert_eq!(rgba(AGENT_BG), rgba(0xff7a3d24));
+        assert!((rgba(AGENT_BG).a - 0.14).abs() < 0.005);
+        assert!((rgba(SCRIM).a - 0.62).abs() < 0.005);
+    }
+
+    #[test]
+    fn test_sizes_are_16px_rems() {
+        assert_eq!(H_ROW, rems(1.5));
+        assert_eq!(H_TITLEBAR, rems(2.625));
+        assert_eq!(FS_BASE, rems(0.8125));
+    }
+
+    #[test]
+    fn test_shadow_pop_matches_css() {
+        let s = shadow_pop();
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].offset.y, px(12.));
+        assert_eq!(s[0].blur_radius, px(36.));
+    }
+}

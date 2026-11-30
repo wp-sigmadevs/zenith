@@ -23885,6 +23885,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "zenith_ui"
+version = "0.1.0"
+dependencies = [
+ "assets",
+ "gpui",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+]
+
+[[package]]
 name = "zenith_welcome"
 version = "0.1.0"
 dependencies = [
