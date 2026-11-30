@@ -502,7 +502,11 @@ fn configuration_items(mut menu: ContextMenu, model: &Entity<RunModel>, cx: &App
 
 /// `[configuration ▾] ▶ 🐞 ■ ↻`. ▶ turns into an outlined, amber icon while something
 /// started here runs, and ■ is enabled only then.
-pub(crate) fn run_controls(project: &Entity<Project>, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn run_controls(
+    project: &Entity<Project>,
+    compact: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let model = RunModel::for_project(project, cx);
     let (label, running, is_debug) = model.as_ref().map_or_else(
         || (SharedString::from(NO_CONFIGURATION), false, false),
@@ -519,39 +523,41 @@ pub(crate) fn run_controls(project: &Entity<Project>, cx: &App) -> impl IntoElem
     };
     h_flex()
         .gap_0p5()
-        .child(
-            div()
-                .debug_selector(|| "zenith-run-configuration".into())
-                .child(
-                    PopoverMenu::new("zenith-run-configuration-menu")
-                        .menu(move |window, cx| {
-                            model
-                                .clone()
-                                .map(|model| configuration_menu(model, window, cx))
-                        })
-                        .trigger_with_tooltip(
-                            Button::new("zenith-run-configuration", label)
-                                .tab_index(0isize)
-                                .label_size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .start_icon(
-                                    Icon::new(if is_debug {
-                                        IconName::Debug
-                                    } else {
-                                        IconName::PlayOutlined
-                                    })
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Muted),
-                                )
-                                .end_icon(
-                                    Icon::new(IconName::ChevronDown)
+        .when(!compact, |this| {
+            this.child(
+                div()
+                    .debug_selector(|| "zenith-run-configuration".into())
+                    .child(
+                        PopoverMenu::new("zenith-run-configuration-menu")
+                            .menu(move |window, cx| {
+                                model
+                                    .clone()
+                                    .map(|model| configuration_menu(model, window, cx))
+                            })
+                            .trigger_with_tooltip(
+                                Button::new("zenith-run-configuration", label)
+                                    .tab_index(0isize)
+                                    .label_size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .start_icon(
+                                        Icon::new(if is_debug {
+                                            IconName::Debug
+                                        } else {
+                                            IconName::PlayOutlined
+                                        })
                                         .size(IconSize::XSmall)
                                         .color(Color::Muted),
-                                ),
-                            Tooltip::text("Run Configurations"),
-                        ),
-                ),
-        )
+                                    )
+                                    .end_icon(
+                                        Icon::new(IconName::ChevronDown)
+                                            .size(IconSize::XSmall)
+                                            .color(Color::Muted),
+                                    ),
+                                Tooltip::text("Run Configurations"),
+                            ),
+                    ),
+            )
+        })
         .child(
             run_button("zenith-run", run_icon, run_title, Box::new(RunSelected))
                 .icon_color(run_color),
@@ -771,7 +777,7 @@ mod tests {
 
     impl Render for Widget {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            run_controls(&self.0, cx)
+            run_controls(&self.0, false, cx)
         }
     }
 

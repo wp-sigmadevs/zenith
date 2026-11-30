@@ -105,16 +105,40 @@ const SEARCH_HEIGHT: Pixels = px(28.);
 /// shortcut: fixed breakpoint, not the measured left group; below it the box is drawn in the row.
 pub const CENTRED_SEARCH_MIN_WIDTH: Pixels = px(1100.);
 
+/// Board 55: below this width the title bar shows icons only.
+pub const COMPACT_TITLE_BELOW: Pixels = px(700.);
+
+pub fn compact(window: &Window) -> bool {
+    window.viewport_size().width < COMPACT_TITLE_BELOW
+}
+
 /// Zenith's title bar middle: search, run controls, agent chip. One element, because
 /// the upstream title bar holds its sections in a fixed-size `ArrayVec`.
 pub fn middle(project: &Entity<Project>, window: &Window, cx: &App) -> AnyElement {
     if !ZenithTitleBarSettings::get_global(cx).enabled {
         return Empty.into_any_element();
     }
+    let compact = compact(window);
     let search = cx
         .build_action("zenith_search::Toggle", None)
         .ok()
-        .map(|action| search_box(action, cx));
+        .map(|action| {
+            if compact {
+                div()
+                    .debug_selector(|| "zenith-search-icon".into())
+                    .child(
+                        IconButton::new("zenith-search-everywhere-icon", IconName::MagnifyingGlass)
+                            .icon_size(IconSize::Small)
+                            .tab_index(0isize)
+                            .aria_label("Search Everywhere")
+                            .tooltip(action_tooltip("Search Everywhere", action.boxed_clone()))
+                            .on_click(dispatch(action)),
+                    )
+                    .into_any_element()
+            } else {
+                search_box(action, cx).into_any_element()
+            }
+        });
     let viewport = window.viewport_size().width;
     let centred = viewport >= CENTRED_SEARCH_MIN_WIDTH;
     h_flex()
@@ -134,9 +158,9 @@ pub fn middle(project: &Entity<Project>, window: &Window, cx: &App) -> AnyElemen
                 this.child(search).child(div().w(px(10.)))
             }
         })
-        .child(run::run_controls(project, cx))
+        .child(run::run_controls(project, compact, cx))
         .child(div().w(px(8.)))
-        .child(agent_chip(project, cx))
+        .child(agent_chip(project, compact, cx))
         .child(div().w(px(4.)))
         .child(
             IconButton::new("zenith-settings", IconName::Settings)
@@ -259,10 +283,12 @@ fn agent_chip_aria_label(counts: AgentCounts) -> String {
 }
 
 /// Agent chip with live counts; toggles the agent panel.
-fn agent_chip(project: &Entity<Project>, cx: &App) -> impl IntoElement + use<> {
+fn agent_chip(project: &Entity<Project>, compact: bool, cx: &App) -> impl IntoElement + use<> {
     let counts = AgentChip::counts(project.entity_id(), cx);
     let (text, badge) = agent_chip_label(counts);
     let orange: Hsla = gpui::rgb(AGENT_ORANGE).into();
+    let show_icon = !compact || badge.is_none();
+    let show_text = !compact;
     // Board: 26 px pill, rgba(255,122,61,.14), 12 px / 500 orange text; with a badge the
     // right padding is 6 px and the badge is a 16 px orange pill, 10.5 px / 700 dark text.
     ButtonLike::new("zenith-agent-chip")
@@ -272,23 +298,27 @@ fn agent_chip(project: &Entity<Project>, cx: &App) -> impl IntoElement + use<> {
         .child(
             h_flex()
                 .h(px(26.))
-                .pl(px(9.))
+                .pl(px(if show_icon { 9. } else { 6. }))
                 .pr(px(if badge.is_some() { 6. } else { 9. }))
                 .gap(px(6.))
                 .rounded_full()
                 .bg(orange.opacity(0.14))
-                .child(
-                    Icon::new(IconName::ZenithBot)
-                        .size(IconSize::XSmall)
-                        .color(Color::Custom(orange)),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(orange)
-                        .child(text),
-                )
+                .when(show_icon, |this| {
+                    this.child(
+                        Icon::new(IconName::ZenithBot)
+                            .size(IconSize::XSmall)
+                            .color(Color::Custom(orange)),
+                    )
+                })
+                .when(show_text, |this| {
+                    this.child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(orange)
+                            .child(text),
+                    )
+                })
                 .when_some(badge, |this, count| {
                     this.child(
                         div()
@@ -484,5 +514,36 @@ mod tests {
             .expect("run config rendered");
         assert_ne!(search.origin.x, gpui::px(330.));
         assert!(search.right() <= run.left());
+    }
+
+    #[gpui::test]
+    async fn test_compact_title_bar_shows_search_icon(cx: &mut TestAppContext) {
+        let mut cx = setup_probe("/search-compact", cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-search-icon").is_some());
+        assert!(cx.debug_bounds("zenith-search-everywhere-box").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_compact_title_bar_hides_run_configuration(cx: &mut TestAppContext) {
+        let mut cx = setup_probe("/run-compact", cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-run-configuration").is_none());
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(600.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-run-configuration").is_some());
+    }
+
+    #[gpui::test]
+    async fn test_compact_breakpoint(cx: &mut TestAppContext) {
+        let mut cx = setup_probe("/compact-breakpoint", cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(600.)));
+        cx.run_until_parked();
+        assert!(!cx.update(|window, _| super::compact(window)));
+        cx.simulate_resize(gpui::size(gpui::px(699.), gpui::px(600.)));
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| super::compact(window)));
     }
 }
