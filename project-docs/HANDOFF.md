@@ -146,3 +146,13 @@ Owner decisions 2026-11-22: plan 42 approved; plans 14/34 fork-only parts; batch
 cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
 > Read HANDOFF.md, CLAUDE.md and .claude/handoff-ee04072a-19df-4d7b-bb79-bad11f0f03cb.md (the current brief). Never build/bundle unless the owner says so in that message; ask about §4 step 0.
 ```
+
+## 2026-11-30 status (work machine)
+- Branches: `develop` is the working branch (pushed, @ `68c5a98bd8`); `main` @ `1fc71e9552` is release-only.
+- Alpha: tag `zenith-v0.1.0-alpha.1` on `main` @ `1fc71e9552` pushed; release run 46390900973 builds a draft pre-release. Next: check the draft (DMG, `.sha256`, attestation, notes), owner publishes.
+- Smoke test of run-3 DMG (same commit): bundled PHPantom works (inlay hints, code lens), git blame, status bar fine.
+- Mockups v3: 52 boards in 11 groups (`project-docs/mockups/claude-design-v3/`, boards 12-63), passes done: a11y (contrast, 11px minimum), taste (Larkspur, no dashes, tokens), motion (`MOTION.md`), Apple (tracking, tabular nums, increase-contrast, undo over confirm), new boards 56-63, UX (focus rings, 24px icon buttons), type scale 11/12/13/14/16/20 with button tokens 24/32, radius/shadow/4px spacing tokens.
+- Disk: 32 GiB free after removing the phpantom-fix worktree and sweeping `target` to 40 GB.
+- Upstream: `develop` 16 commits behind (base 2026-11-29); next weekly sync about 2026-12-06.
+- Next: C10 (menu "Zed" strings via zenith_menus), then C0 (tokens.css into the Zenith theme and UI defaults), C1-C5 chrome; each Opus plan, Sonnet build, gates, Opus review, owner screenshot vs board.
+- Open: sc-de-ai pass on docs/READMEs (needs a session rooted in `~/GithubRepos/zed`); `docs-final` tag deletion (owner undecided); default branch to `develop` (owner, GitHub settings); tag ruleset and Actions read-only before 0.1.0; stale branches `fix/phpantom-bundle-review`, `origin/feat/bundle-phpantom-and-tools-prompt`, merged local branches.
