@@ -149,7 +149,7 @@ impl Render for StatusBar {
             .w_full()
             .justify_between()
             .gap(DynamicSpacing::Base08.rems(cx))
-            .p(DynamicSpacing::Base04.rems(cx))
+            .map(|el| zenith_status_padding(el, cx))
             .bg(cx.theme().colors().status_bar_background)
             .map(|el| match window.window_decorations() {
                 Decorations::Server => el,
@@ -360,6 +360,7 @@ impl StatusBar {
         item.set_active_pane_item(active_pane_item.as_deref(), window, cx);
 
         self.left_items.push(Box::new(item));
+        self.zenith_sort_items(cx);
         cx.notify();
     }
 
@@ -382,6 +383,7 @@ impl StatusBar {
         item.set_active_pane_item(active_pane_item.as_deref(), window, cx);
 
         self.right_items.push(Box::new(item));
+        self.zenith_sort_items(cx);
         cx.notify();
     }
 
@@ -450,5 +452,77 @@ impl<T: StatusItemView> StatusItemViewHandle for Entity<T> {
 impl From<&dyn StatusItemViewHandle> for AnyView {
     fn from(val: &dyn StatusItemViewHandle) -> Self {
         val.to_any()
+    }
+}
+
+// Zenith: status bar layout from the design boards (UI-05). Order list set by `zenith::status_order`.
+/// Status item types in board order. `right` is left to right as drawn.
+#[derive(Default)]
+pub struct ZenithStatusOrder {
+    pub left: Vec<std::any::TypeId>,
+    pub right: Vec<std::any::TypeId>,
+}
+
+impl gpui::Global for ZenithStatusOrder {}
+
+/// Stable sort: types in `order` first, in that order; the rest keep their order after them.
+fn zenith_sort<T>(
+    items: &mut [T],
+    order: &[std::any::TypeId],
+    type_of: impl Fn(&T) -> std::any::TypeId,
+) {
+    items.sort_by_key(|item| {
+        let ty = type_of(item);
+        order.iter().position(|t| *t == ty).unwrap_or(usize::MAX)
+    });
+}
+
+impl StatusBar {
+    fn zenith_sort_items(&mut self, cx: &App) {
+        let Some(order) = cx.try_global::<ZenithStatusOrder>() else {
+            return;
+        };
+        zenith_sort(&mut self.left_items, &order.left, |item| {
+            item.to_any().entity_type()
+        });
+        // Right items are drawn reversed, so the left-to-right list applies backwards.
+        let right: Vec<_> = order.right.iter().rev().copied().collect();
+        zenith_sort(&mut self.right_items, &right, |item| {
+            item.to_any().entity_type()
+        });
+    }
+}
+
+fn zenith_status_padding(el: gpui::Stateful<Div>, cx: &App) -> gpui::Stateful<Div> {
+    if cx.has_global::<crate::IslandsActive>() {
+        el.px(px(12.)).py(px(2.))
+    } else {
+        el.p(DynamicSpacing::Base04.rems(cx))
+    }
+}
+
+#[cfg(test)]
+mod zenith_tests {
+    use std::any::TypeId;
+
+    #[test]
+    fn test_listed_types_first_in_list_order() {
+        let (a, b, c) = (TypeId::of::<u8>(), TypeId::of::<u16>(), TypeId::of::<u32>());
+        let mut items = vec![c, a, b];
+        super::zenith_sort(&mut items, &[b, a], |t| *t);
+        assert_eq!(items, vec![b, a, c]);
+    }
+
+    #[test]
+    fn test_unlisted_keep_push_order() {
+        let (a, b, c, d) = (
+            TypeId::of::<u8>(),
+            TypeId::of::<u16>(),
+            TypeId::of::<u32>(),
+            TypeId::of::<u64>(),
+        );
+        let mut items = vec![d, a, c, b];
+        super::zenith_sort(&mut items, &[b], |t| *t);
+        assert_eq!(items, vec![b, d, a, c]);
     }
 }
