@@ -296,4 +296,21 @@
       "shift-tab": "zenith_templates::PreviousField",
     },
   },
+  {
+    // Every zenith_ui DialogFrame. Tab / Shift-Tab move between its controls; the base keymap's
+    // context-less "tab" (menu::SelectNext) would step a list instead (fork-findings.md:241).
+    "context": "ZenithDialog",
+    "bindings": {
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
+    },
+  },
+  {
+    // The same keys inside a dialog's text fields, so a multi-line editor leaves with Tab.
+    "context": "ZenithDialog > Editor",
+    "bindings": {
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
+    },
+  },
 ]

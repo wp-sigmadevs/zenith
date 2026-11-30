@@ -28,6 +28,7 @@ pub fn show_splash(cx: &mut App) {
 pub fn init(cx: &mut App) {
     env_highlight::init(cx);
     zenith_title_bar::init(cx);
+    zenith_ui::init(cx);
     #[cfg(feature = "welcome")]
     zenith_welcome::init(cx);
     #[cfg(feature = "search")]

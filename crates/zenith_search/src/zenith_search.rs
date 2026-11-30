@@ -4441,6 +4441,9 @@ mod tests {
             ]
         );
     }
+    mod zenith_ui {
+        gpui::actions!(zenith_ui, [FocusNextControl, FocusPreviousControl]);
+    }
 
     #[gpui::test]
     fn test_keymap_opens_search_like_phpstorm(cx: &mut TestAppContext) {
