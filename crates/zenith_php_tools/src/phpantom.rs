@@ -549,6 +549,22 @@ mod tests {
             custom.to_str(),
             "custom path kept"
         );
+        // A bundled path that exists is kept even though another path is offered.
+        let present_bundle = root.join("Chosen.app/Contents/MacOS/phpantom_lsp");
+        std::fs::create_dir_all(present_bundle.parent().unwrap()).unwrap();
+        std::fs::write(&present_bundle, "").unwrap();
+        assert_eq!(
+            run(present_bundle.to_str()).path.as_deref(),
+            present_bundle.to_str(),
+            "present bundle path kept"
+        );
+        // So is a custom path that does not exist: only Zenith's own paths are repaired.
+        let missing_custom = root.join("gone/phpantom_lsp");
+        assert_eq!(
+            run(missing_custom.to_str()).path.as_deref(),
+            missing_custom.to_str(),
+            "missing custom path kept"
+        );
         let mut with_env = settings_with(custom.to_str());
         with_env.env = Some([("XDG_CONFIG_HOME".to_string(), "/mine".to_string())].into());
         super::apply_binary_settings(&mut with_env, new.into(), "/own".into(), &default_bin);

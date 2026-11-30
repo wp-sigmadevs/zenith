@@ -25,4 +25,6 @@ neg gitnorev     "s.replace(' --rev b759b41da61efc31c66e823245cc0118ef5f87bb',''
 neg gitshortrev  "s.replace('--rev b759b41da61efc31c66e823245cc0118ef5f87bb','--rev b759b41da6',1)"
 neg gitnolocked  "s.replace('--rev b759b41da61efc31c66e823245cc0118ef5f87bb \\\\\n            --target aarch64-apple-darwin \\\\\n            --root /tmp/phpantom-install \\\\\n            --locked','--rev b759b41da61efc31c66e823245cc0118ef5f87bb \\\\\n            --target aarch64-apple-darwin \\\\\n            --root /tmp/phpantom-install',1)"
 neg bundlenolock "s.replace('2be2669972dff3ddd4daf89a2cb29d2d06cad7c7 --locked','2be2669972dff3ddd4daf89a2cb29d2d06cad7c7',1)"
+neg installspaces "s+'      - run: |\\n          cargo  install x --git https://example.com/x.git\\n'"
+neg installplus   "s+'      - run: |\\n          cargo +stable install x --git https://example.com/x.git\\n'"
 echo "test-check-release-workflow: OK ($n negative cases rejected)"

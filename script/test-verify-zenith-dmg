@@ -49,7 +49,9 @@ mkexe "$t/arch.app"; lipo -thin x86_64 /usr/bin/true -output "$t/arch.app/Conten
 expect_phpantom fail "$t/arch.app"
 # The full verify path must run both checks: a deleted call would fail open. Column-0 calls are
 # the main path (the function definitions are not at column 0).
+# shellcheck disable=SC2016  # the single quotes are deliberate: match the script text literally, no expansion
 grep -Fxq 'phpantom_check "$app" "$exe_name"' "$v" || { echo "FAIL: full verify path does not call phpantom_check"; exit 1; }
+# shellcheck disable=SC2016  # same: literal text of the call
 grep -Fxq 'leak_check "$app"' "$v" || { echo "FAIL: full verify path does not call leak_check"; exit 1; }
 n=$((n + 2))
 echo "test-verify-zenith-dmg: OK ($n cases)"
