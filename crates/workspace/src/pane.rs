@@ -4651,101 +4651,60 @@ impl Render for Pane {
                             if !self.should_display_welcome_page {
                                 placeholder
                             } else if has_worktrees {
-                                let shortcut_for = |action: &dyn Action, fallback: &'static str| {
-                                    window
-                                        .highest_precedence_binding_for_action(action)
-                                        .map(|_| window.keystroke_text_for(action, cx))
-                                        .unwrap_or_else(|| fallback.to_string())
+                                let mac = cfg!(target_os = "macos");
+                                let glyphs = |keys: &[&'static str]| {
+                                    keys.iter()
+                                        .map(|k| SharedString::from(*k))
+                                        .collect::<Vec<_>>()
                                 };
-                                let rows: [(&'static str, String, Box<dyn Action>); 4] = [
-                                    (
+                                let row = |label: &'static str,
+                                           icon,
+                                           action: Box<dyn Action>,
+                                           mac_keys: &[&'static str],
+                                           other_keys: &[&'static str],
+                                           spoken: &'static str| {
+                                    zenith_ui::HintRow {
+                                        label: label.into(),
+                                        icon,
+                                        action,
+                                        fallback: glyphs(if mac { mac_keys } else { other_keys }),
+                                        spoken: spoken.into(),
+                                    }
+                                };
+                                placeholder.child(zenith_ui::EmptyEditor::new(vec![
+                                    row(
                                         "Search Everywhere",
-                                        shortcut_for(
-                                            &zed_actions::zenith_search::Toggle,
-                                            if cfg!(target_os = "macos") {
-                                                "Double ⇧"
-                                            } else {
-                                                "Double Shift"
-                                            },
-                                        ),
+                                        IconName::MagnifyingGlass,
                                         Box::new(zed_actions::zenith_search::Toggle),
+                                        &["⇧", "⇧"],
+                                        &["Shift", "Shift"],
+                                        "Double Shift",
                                     ),
-                                    (
+                                    row(
                                         "Go to File",
-                                        shortcut_for(
-                                            &zed_actions::zenith_search::GoToFile,
-                                            if cfg!(target_os = "macos") {
-                                                "⇧⌘O"
-                                            } else {
-                                                "Ctrl+Shift+N"
-                                            },
-                                        ),
+                                        IconName::File,
                                         Box::new(zed_actions::zenith_search::GoToFile),
+                                        &["⇧", "⌘", "O"],
+                                        &["Ctrl", "Shift", "N"],
+                                        "Shift Command O",
                                     ),
-                                    (
+                                    row(
                                         "Recent Files",
-                                        shortcut_for(
-                                            &zed_actions::zenith_search::RecentFiles,
-                                            if cfg!(target_os = "macos") {
-                                                "⌘E"
-                                            } else {
-                                                "Ctrl+E"
-                                            },
-                                        ),
+                                        IconName::HistoryRerun,
                                         Box::new(zed_actions::zenith_search::RecentFiles),
+                                        &["⌘", "E"],
+                                        &["Ctrl", "E"],
+                                        "Command E",
                                     ),
-                                    (
+                                    row(
                                         "Open Project",
-                                        shortcut_for(
-                                            &crate::Open::default(),
-                                            if cfg!(target_os = "macos") {
-                                                "⌘O"
-                                            } else {
-                                                "Ctrl+O"
-                                            },
-                                        ),
+                                        IconName::Folder,
                                         Box::new(crate::Open::default()),
+                                        &["⌘", "O"],
+                                        &["Ctrl", "O"],
+                                        "Command O",
                                     ),
-                                ];
-                                placeholder.items_center().child(
-                                    v_flex().w(rems(19.)).gap_1().children(
-                                        rows.into_iter().enumerate().map(
-                                            |(ix, (label, shortcut, action))| {
-                                                h_flex()
-                                                    .id(("empty-pane-hint", ix))
-                                                    .role(gpui::Role::Button)
-                                                    .aria_label(format!(
-                                                        "{label}, {}",
-                                                        spoken_shortcut(&shortcut)
-                                                    ))
-                                                    .w_full()
-                                                    .justify_between()
-                                                    .px_2p5()
-                                                    .py_1()
-                                                    .rounded_sm()
-                                                    .cursor_pointer()
-                                                    .hover(|style| {
-                                                        style.bg(cx
-                                                            .theme()
-                                                            .colors()
-                                                            .ghost_element_hover)
-                                                    })
-                                                    .on_click(move |_, window, cx| {
-                                                        window.dispatch_action(
-                                                            action.boxed_clone(),
-                                                            cx,
-                                                        );
-                                                    })
-                                                    .child(Label::new(label).color(Color::Muted))
-                                                    .child(
-                                                        Label::new(shortcut)
-                                                            .size(LabelSize::Small)
-                                                            .color(Color::Muted),
-                                                    )
-                                            },
-                                        ),
-                                    ),
-                                )
+                                ]))
                             } else {
                                 if self.welcome_page.is_none() {
                                     let workspace = self.workspace.clone();
@@ -10084,6 +10043,7 @@ mod tests {
 
 /// Zenith: accent line under the active tab, as on the Main board and in PhpStorm.
 /// A shortcut as a screen reader should say it: modifier symbols spelled out.
+#[allow(dead_code)]
 fn spoken_shortcut(shortcut: &str) -> String {
     let mut spoken = String::new();
     for ch in shortcut.chars() {
@@ -10319,5 +10279,23 @@ mod zenith_tests {
             clean < dirty,
             "clean {clean:?} should be narrower than dirty {dirty:?}"
         );
+    }
+
+    #[gpui::test]
+    async fn test_empty_pane_shows_hints(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/root", serde_json::json!({ "a.php": "" })).await;
+        let project = Project::test(fs, ["/root".as_ref()], cx).await;
+        let (_workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-empty-hint-0").is_some());
+        assert!(cx.debug_bounds("zenith-empty-hint-3").is_some());
+        assert!(cx.debug_bounds("zenith-empty-hint-4").is_none());
     }
 }
