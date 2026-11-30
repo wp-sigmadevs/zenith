@@ -9150,7 +9150,12 @@ impl Workspace {
             }
         }
 
-        Some(container)
+        let dock_entity = match position {
+            DockPosition::Left => self.left_dock(),
+            DockPosition::Right => self.right_dock(),
+            DockPosition::Bottom => self.bottom_dock(),
+        };
+        Some(zenith_float_dock(position, container, dock_entity, window, cx))
     }
 
     /// Returns the currently-visible major window regions ("parts"), in a stable
@@ -21612,5 +21617,114 @@ mod tests {
         fn set_zoomed(&mut self, zoomed: bool, _: &mut Window, _: &mut Context<Self>) {
             self.zoomed = zoomed;
         }
+    }
+}
+
+// Zenith: narrow windows (design board 55). Below 900 px an open side dock floats over the
+// editor; below 600 px it fills the window between the rails.
+const ZENITH_FLOAT_DOCK_BELOW: Pixels = px(900.);
+const ZENITH_FILL_DOCK_BELOW: Pixels = px(600.);
+
+/// `None`: dock sits beside the editor. `Some(None)`: floats at its own width.
+/// `Some(Some(w))`: floats at width `w`.
+fn zenith_float_width(viewport: Pixels, islands: bool) -> Option<Option<Pixels>> {
+    if !islands || viewport >= ZENITH_FLOAT_DOCK_BELOW {
+        return None;
+    }
+    if viewport < ZENITH_FILL_DOCK_BELOW {
+        return Some(Some(viewport - RAIL_WIDTH * 2.));
+    }
+    Some(None)
+}
+
+fn zenith_float_dock(
+    position: DockPosition,
+    container: Stateful<Div>,
+    dock: &Entity<Dock>,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
+    if position == DockPosition::Bottom {
+        return container;
+    }
+    let Some(width) =
+        zenith_float_width(window.viewport_size().width, cx.has_global::<IslandsActive>())
+    else {
+        return container;
+    };
+    let container = match width {
+        Some(width) => container.w(width).max_w(width),
+        None => container,
+    };
+    let dock = dock.downgrade();
+    let wrapper = div()
+        .id(match position {
+            DockPosition::Left => "zenith-floating-dock-left",
+            _ => "zenith-floating-dock-right",
+        })
+        .debug_selector(move || format!("zenith-floating-dock-{position:?}"))
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .occlude()
+        .on_mouse_down_out(move |_, window, cx| {
+            dock.update(cx, |dock, cx| dock.set_open(false, window, cx))
+                .ok();
+        })
+        .child(
+            gpui::deferred(container.shadow(zenith_ui::tokens::shadow_float())).with_priority(1),
+        );
+    match position {
+        DockPosition::Left => wrapper.left_0(),
+        _ => wrapper.right_0(),
+    }
+}
+
+#[cfg(test)]
+mod zenith_float_tests {
+    use super::tests::init_test;
+    use super::*;
+    use crate::dock::test::TestPanel;
+    use gpui::size;
+    use project::{FakeFs, Project};
+
+    #[test]
+    fn test_float_width_breakpoints() {
+        assert_eq!(zenith_float_width(px(1200.), true), None);
+        assert_eq!(zenith_float_width(px(900.), true), None);
+        assert_eq!(zenith_float_width(px(899.), true), Some(None));
+        // 500 - 2 * 40 = 420 px with 40 px rails.
+        assert_eq!(
+            zenith_float_width(px(500.), true),
+            Some(Some(px(500.) - RAIL_WIDTH * 2.))
+        );
+        assert_eq!(zenith_float_width(px(800.), false), None);
+    }
+
+    #[gpui::test]
+    async fn test_left_dock_floats_when_narrow(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        cx.update(|_, cx| cx.set_global(IslandsActive));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace
+                .left_dock()
+                .update(cx, |left_dock, cx| left_dock.set_open(true, window, cx));
+        });
+        cx.simulate_resize(size(px(800.), px(700.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-floating-dock-Left").is_some());
+        let center = cx
+            .debug_bounds("zenith-center-island")
+            .expect("center island bounds");
+        assert!(center.origin.x <= px(40.) + px(5.));
+        cx.simulate_resize(size(px(1300.), px(800.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-floating-dock-Left").is_none());
     }
 }
