@@ -30,3 +30,13 @@ Anything opened from the keyboard or used many times a day: Search Everywhere, R
 ## System settings
 - macOS Increase contrast: the `@media (prefers-contrast:more)` block in `tokens.css` raises `--border`, `--text-2`, `--text-3`, `--text-dis`, `--linenum` and the focus ring width.
 - macOS Reduce transparency: nothing to do. All chrome is opaque; do not add blur or translucency.
+
+## Editor, debugger and agent surfaces (boards 56-63)
+| Surface | Rule |
+|---|---|
+| Completion popup, parameter info, find and replace bar | Instant open and close, no animation (keyboard, used constantly). |
+| Quick documentation, hook hover card | Open after `--delay-tooltip` hover with a `--dur-pop` opacity fade; neighbours open instantly; close instantly. |
+| Debugger paused line, step over/into | Highlight and jump instantly; no scroll animation or fade. |
+| Extension install progress | Determinate bar moves linear with real progress; spinner (`--dur-spin`) only when size is unknown. |
+| Streaming agent text | Text appears as it arrives; no per-token fade; a steady (non-blinking) caret at the end. |
+| Undo toast | In `--dur-toast`, out 150ms; timer pauses on hover and while the window is in the background; auto-dismiss after about 6s. |
