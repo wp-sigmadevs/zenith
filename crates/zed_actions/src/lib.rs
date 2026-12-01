@@ -1021,6 +1021,12 @@ pub mod zenith_local_history {
 pub mod zenith_search {
     use gpui::{Action, actions};
 
+    /// Set by `zenith_search::init` while `zenith.search.enabled` is on. Menus in other crates
+    /// show their search entries only while it is set (their action has no handler otherwise).
+    pub struct Active;
+
+    impl gpui::Global for Active {}
+
     /// Opens Replace in Files with the Directory scope set to `directory`.
     ///
     /// An internal forwarding action: the project panel's `ReplaceInDirectory`

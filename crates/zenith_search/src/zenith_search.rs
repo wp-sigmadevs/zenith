@@ -131,6 +131,7 @@ pub fn init(cx: &mut App) {
     if !SearchSettings::get_global(cx).enabled {
         return;
     }
+    cx.set_global(zed_actions::zenith_search::Active);
     editor::set_code_lens_locations_handler(usages::UsagesModal::open_for_code_lens);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &Toggle, window, cx| {
@@ -2064,6 +2065,13 @@ mod tests {
         workspace.read_with(cx, |workspace, cx| {
             assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none())
         });
+        cx.update(|_, cx| assert!(!cx.has_global::<zed_actions::zenith_search::Active>()));
+    }
+
+    #[gpui::test]
+    async fn test_setting_on_marks_search_active(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| assert!(cx.has_global::<zed_actions::zenith_search::Active>()));
     }
 
     #[gpui::test]

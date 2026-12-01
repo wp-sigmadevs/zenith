@@ -1192,6 +1192,7 @@ impl ProjectPanel {
             };
 
             let has_pasteable_content = self.has_pasteable_content(cx);
+            let search_active = cx.has_global::<zed_actions::zenith_search::Active>();
             let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
                     if is_read_only {
@@ -1251,7 +1252,9 @@ impl ProjectPanel {
                         .when(is_dir, |menu| {
                             menu.separator()
                                 .action("Find in Files…", Box::new(NewSearchInDirectory))
-                                .action("Replace in Files…", Box::new(ReplaceInDirectory))
+                                .when(search_active, |menu| {
+                                    menu.action("Replace in Files…", Box::new(ReplaceInDirectory))
+                                })
                                 .when(is_local, |menu| {
                                     menu.action(
                                         "Inspect Code…",
@@ -8678,6 +8681,45 @@ mod zenith_tests {
         let cx = &mut open_panel(cx, false).await;
         assert!(cx.debug_bounds("zenith-panel-header").is_none());
         assert!(cx.debug_bounds("zenith-root-path").is_none());
+    }
+
+    async fn replace_entry_in_folder_menu(cx: &mut TestAppContext, search_active: bool) -> bool {
+        let cx = &mut open_panel(cx, false).await;
+        if search_active {
+            cx.update(|_, cx| cx.set_global(zed_actions::zenith_search::Active));
+        }
+        let panel = cx.update(|window, cx| {
+            window
+                .root::<MultiWorkspace>()
+                .flatten()
+                .expect("multi workspace root")
+                .read(cx)
+                .workspace()
+                .read(cx)
+                .panel::<ProjectPanel>(cx)
+                .expect("project panel")
+        });
+        let entry_id = crate::project_panel_tests::find_project_entry(&panel, "gallery", cx)
+            .expect("root entry");
+        panel.update_in(cx, |panel, window, cx| {
+            panel.deploy_context_menu(ContextMenuPlacement::AtEntry, entry_id, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("MENU_ITEM-Find in Files…").is_some(),
+            "the folder menu is drawn"
+        );
+        cx.debug_bounds("MENU_ITEM-Replace in Files…").is_some()
+    }
+
+    #[gpui::test]
+    async fn test_folder_menu_has_replace_in_files_while_search_is_on(cx: &mut TestAppContext) {
+        assert!(replace_entry_in_folder_menu(cx, true).await);
+    }
+
+    #[gpui::test]
+    async fn test_folder_menu_hides_replace_in_files_while_search_is_off(cx: &mut TestAppContext) {
+        assert!(!replace_entry_in_folder_menu(cx, false).await);
     }
 
     #[test]
