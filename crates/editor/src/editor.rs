@@ -322,7 +322,7 @@ pub(crate) const SCROLL_CENTER_TOP_BOTTOM_DEBOUNCE_TIMEOUT: Duration = Duration:
 pub const LSP_REQUEST_DEBOUNCE_TIMEOUT: Duration = Duration::from_millis(50);
 
 pub(crate) const EDIT_PREDICTION_KEY_CONTEXT: &str = "edit_prediction";
-pub(crate) const MINIMAP_FONT_SIZE: AbsoluteLength = AbsoluteLength::Pixels(px(2.));
+pub(crate) const MINIMAP_FONT_SIZE: AbsoluteLength = AbsoluteLength::Pixels(ZENITH_MINIMAP_PX);
 
 enum ReportEditorEvent {
     Saved { auto_saved: bool },
@@ -13504,6 +13504,10 @@ fn zenith_fold_chip(chip: Stateful<gpui::Div>, cx: &App) -> Stateful<gpui::Div> 
 /// letter as a block.
 const ZENITH_MINIMAP_FONT: &str = "Flow Block";
 
+/// Zenith: 3 px text (upstream 2 px) makes each skeleton bar about 2 px tall, as in
+/// JetBrains IDEs; `minimap.max_width_columns` 60 keeps the minimap about as wide as before.
+const ZENITH_MINIMAP_PX: Pixels = px(3.);
+
 #[cfg(test)]
 mod zenith_minimap_tests {
     use super::*;
@@ -13545,6 +13549,12 @@ mod zenith_minimap_tests {
                     .as_ref()
                     .and_then(|style| style.font_family.clone());
                 assert_eq!(family.as_deref(), Some(ZENITH_MINIMAP_FONT));
+                let font_size = minimap
+                    .read(cx)
+                    .text_style_refinement
+                    .as_ref()
+                    .and_then(|style| style.font_size);
+                assert_eq!(font_size, Some(AbsoluteLength::Pixels(px(3.))));
             })
             .expect("editor window");
     }
