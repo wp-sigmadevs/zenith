@@ -166,6 +166,13 @@ mod tests {
 
     // Plan 34 step 6: PhpStorm layout — project tools left, agent right.
     #[test]
+    fn welcome_badge_matches_title_bar() {
+        let (letters, _) = zenith_ui::avatar::badge_for(&["radius-theme"]).unwrap();
+        assert_eq!(letters, "RT");
+        assert!(zenith_ui::avatar::badge_for(&["🚀"]).is_none());
+    }
+
+    #[test]
     fn test_panels_dock_like_phpstorm() {
         let defaults: serde_json::Value =
             settings::parse_json_with_comments(&settings::default_settings())

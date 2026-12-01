@@ -79,15 +79,23 @@ pub fn open_mode(cx: &App) -> OpenMode {
     }
 }
 
-/// "just now", "5m ago", "2h ago", "yesterday", "3d ago", or the date.
+/// "just now", "5 minutes ago", "2 hours ago", "yesterday", "3 days ago", "last week",
+/// "2 weeks ago", "last month", "3 months ago", or the date.
 pub fn relative_time(then: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    let delta = now.signed_duration_since(then);
-    match delta.num_minutes() {
+    let minutes = now.signed_duration_since(then).num_minutes();
+    let days = minutes / (60 * 24);
+    match minutes {
         m if m < 1 => "just now".into(),
-        m if m < 60 => format!("{m}m ago"),
-        m if m < 60 * 24 => format!("{}h ago", m / 60),
+        1 => "1 minute ago".into(), // not "1 minutes ago"
+        m if m < 60 => format!("{m} minutes ago"),
+        m if m < 120 => "1 hour ago".into(),
+        m if m < 60 * 24 => format!("{} hours ago", m / 60),
         m if m < 60 * 48 => "yesterday".into(),
-        m if m < 60 * 24 * 30 => format!("{}d ago", m / (60 * 24)),
+        _ if days < 7 => format!("{days} days ago"),
+        _ if days < 14 => "last week".into(),
+        _ if days < 30 => format!("{} weeks ago", days / 7),
+        _ if days < 60 => "last month".into(),
+        _ if days < 365 => format!("{} months ago", days / 30),
         _ => then.format("%Y-%m-%d").to_string(),
     }
 }
@@ -287,11 +295,26 @@ mod tests {
     fn relative_time_buckets() {
         let now = Utc::now();
         assert_eq!(relative_time(now, now), "just now");
-        assert_eq!(relative_time(now - Duration::minutes(5), now), "5m ago");
-        assert_eq!(relative_time(now - Duration::hours(2), now), "2h ago");
+        assert_eq!(
+            relative_time(now - Duration::minutes(1), now),
+            "1 minute ago"
+        );
+        assert_eq!(
+            relative_time(now - Duration::minutes(5), now),
+            "5 minutes ago"
+        );
+        assert_eq!(
+            relative_time(now - Duration::minutes(90), now),
+            "1 hour ago"
+        );
+        assert_eq!(relative_time(now - Duration::hours(2), now), "2 hours ago");
         assert_eq!(relative_time(now - Duration::hours(30), now), "yesterday");
-        assert_eq!(relative_time(now - Duration::days(3), now), "3d ago");
-        let old = now - Duration::days(90);
+        assert_eq!(relative_time(now - Duration::days(3), now), "3 days ago");
+        assert_eq!(relative_time(now - Duration::days(8), now), "last week");
+        assert_eq!(relative_time(now - Duration::days(20), now), "2 weeks ago");
+        assert_eq!(relative_time(now - Duration::days(40), now), "last month");
+        assert_eq!(relative_time(now - Duration::days(90), now), "3 months ago");
+        let old = now - Duration::days(400);
         assert_eq!(relative_time(old, now), old.format("%Y-%m-%d").to_string());
     }
 }

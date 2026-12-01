@@ -355,7 +355,7 @@ Dependencies, by chunk, in `[dependencies]` of `crates/zenith_welcome/Cargo.toml
      let time = relative_time(project.timestamp, Utc::now());
      let root_names = /* per-root names, built exactly as project_switcher.rs:452-460 */;
      let (letters, fill) = zenith_ui::avatar::badge_for(&root_names)
-         .unwrap_or_else(|| ("?".into(), zenith_ui::avatar::badge_color(0)));
+         .unwrap_or_else(|| ("?".into(), zenith_ui::avatar::badge_color("?")));
      Some(
          h_flex()
              .id(("zenith-welcome-project", ix))

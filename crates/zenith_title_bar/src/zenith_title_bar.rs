@@ -46,7 +46,7 @@ impl Settings for ZenithTitleBarSettings {
 }
 
 /// Badge shown before the project name, e.g. "LG" for `lumen-gallery` (rule in
-/// [`switcher_rows::initials`]), in a colour taken from the name.
+/// [`zenith_ui::avatar::initials`]), in a colour taken from the name.
 pub fn project_badge(project_name: &str, cx: &App) -> Option<impl IntoElement + use<>> {
     if !ZenithTitleBarSettings::get_global(cx).enabled {
         return None;

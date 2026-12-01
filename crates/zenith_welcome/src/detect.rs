@@ -32,6 +32,7 @@ const MAX_PHP_FILES: usize = 20;
 pub enum Framework {
     Laravel,
     WordPress,
+    NextJs,
     Node,
 }
 
@@ -40,7 +41,16 @@ impl Framework {
         match self {
             Framework::Laravel => "Laravel",
             Framework::WordPress => "WordPress",
+            Framework::NextJs => "Next.js",
             Framework::Node => "Node",
+        }
+    }
+
+    pub fn tone(self) -> zenith_ui::Tone {
+        match self {
+            Framework::Laravel => zenith_ui::Tone::Ok,
+            Framework::WordPress => zenith_ui::Tone::Info,
+            Framework::NextJs | Framework::Node => zenith_ui::Tone::Neutral,
         }
     }
 }
@@ -64,6 +74,11 @@ async fn framework(fs: &dyn Fs, root: &Path) -> Option<Framework> {
     }
     if is_wordpress(fs, root).await {
         return Some(Framework::WordPress);
+    }
+    for name in ["next.config.js", "next.config.mjs", "next.config.ts"] {
+        if fs.is_file(&root.join(name)).await {
+            return Some(Framework::NextJs);
+        }
     }
     if fs.is_file(&root.join("package.json")).await {
         return Some(Framework::Node);
@@ -252,12 +267,31 @@ mod tests {
             (json!({"index.php": "<?php echo 1;"}), None),
             (json!({"style.css": "body {}"}), None),
             (json!({"package.json": "{}"}), Some(Node)),
+            (json!({"next.config.js": ""}), Some(NextJs)),
+            (json!({"next.config.mjs": ""}), Some(NextJs)),
+            (json!({"next.config.ts": ""}), Some(NextJs)),
+            (
+                json!({"next.config.mjs": "", "package.json": "{}"}),
+                Some(NextJs),
+            ),
+            (json!({"artisan": "", "next.config.js": ""}), Some(Laravel)),
             (json!({}), None),
         ];
         for (tree, expected) in cases {
             let label = tree.to_string();
             assert_eq!(framework_of(info(cx, tree).await), expected, "{label}");
         }
+    }
+
+    #[test]
+    fn framework_label_and_tone() {
+        use Framework::*;
+        use zenith_ui::Tone;
+        assert_eq!(NextJs.label(), "Next.js");
+        assert_eq!(Laravel.tone(), Tone::Ok);
+        assert_eq!(WordPress.tone(), Tone::Info);
+        assert_eq!(NextJs.tone(), Tone::Neutral);
+        assert_eq!(Node.tone(), Tone::Neutral);
     }
 
     #[gpui::test]
