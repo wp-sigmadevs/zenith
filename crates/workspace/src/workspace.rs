@@ -21669,6 +21669,11 @@ fn zenith_float_dock(
     if position == DockPosition::Bottom {
         return container;
     }
+    // A closed dock draws nothing: no wrapper, or it would block clicks as an invisible strip.
+    let dock = workspace.dock_at_position(position);
+    if !dock.read(cx).is_open() || dock.read(cx).visible_panel().is_none() {
+        return container;
+    }
     let Some(width) = zenith_float_width(
         window.viewport_size().width,
         cx.has_global::<IslandsActive>(),
@@ -21683,7 +21688,7 @@ fn zenith_float_dock(
     if container.style().size.width.is_none() {
         container = container.w(px(300.)).flex_none();
     }
-    let dock = workspace.dock_at_position(position).downgrade();
+    let dock = dock.downgrade();
     let wrapper = div()
         .id(match position {
             DockPosition::Left => "zenith-floating-dock-left",
@@ -21756,9 +21761,10 @@ mod zenith_float_tests {
         workspace.update_in(cx, |workspace, window, cx| {
             let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
             workspace.add_panel(panel, window, cx);
-            workspace
-                .left_dock()
-                .update(cx, |left_dock, cx| left_dock.set_open(true, window, cx));
+            workspace.left_dock().update(cx, |left_dock, cx| {
+                left_dock.activate_panel(0, window, cx);
+                left_dock.set_open(true, window, cx)
+            });
         });
         cx.simulate_resize(size(px(800.), px(700.)));
         cx.run_until_parked();
@@ -21855,9 +21861,10 @@ mod zenith_float_tests {
             let panel =
                 cx.new(|cx| TestPanel::new_with_activation_child(DockPosition::Left, 100, cx));
             workspace.add_panel(panel.clone(), window, cx);
-            workspace
-                .left_dock()
-                .update(cx, |left_dock, cx| left_dock.set_open(true, window, cx));
+            workspace.left_dock().update(cx, |left_dock, cx| {
+                left_dock.activate_panel(0, window, cx);
+                left_dock.set_open(true, window, cx)
+            });
             panel
         });
         cx.simulate_resize(size(px(800.), px(700.)));
@@ -21882,6 +21889,22 @@ mod zenith_float_tests {
     }
 
     #[gpui::test]
+    async fn test_a_closed_dock_leaves_no_floating_strip(cx: &mut gpui::TestAppContext) {
+        let (workspace, _, cx) = open_floating_left_dock(cx).await;
+        assert!(cx.debug_bounds("zenith-floating-dock-Left").is_some());
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace
+                .left_dock()
+                .update(cx, |dock, cx| dock.set_open(false, window, cx));
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("zenith-floating-dock-Left").is_none(),
+            "a closed dock must not leave an invisible strip over the editor"
+        );
+    }
+
+    #[gpui::test]
     async fn test_a_flexible_panel_floats_at_300_px(cx: &mut gpui::TestAppContext) {
         init_test(cx);
         let fs = FakeFs::new(cx.executor());
@@ -21892,9 +21915,10 @@ mod zenith_float_tests {
         workspace.update_in(cx, |workspace, window, cx| {
             let panel = cx.new(|cx| TestPanel::new_flexible(DockPosition::Left, 100, cx));
             workspace.add_panel(panel, window, cx);
-            workspace
-                .left_dock()
-                .update(cx, |left_dock, cx| left_dock.set_open(true, window, cx));
+            workspace.left_dock().update(cx, |left_dock, cx| {
+                left_dock.activate_panel(0, window, cx);
+                left_dock.set_open(true, window, cx)
+            });
         });
         cx.simulate_resize(size(px(800.), px(700.)));
         cx.run_until_parked();
