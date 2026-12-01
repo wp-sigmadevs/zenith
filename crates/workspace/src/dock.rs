@@ -1659,6 +1659,8 @@ pub mod test {
         pub activation_history: Vec<bool>,
         pub focus_handle: FocusHandle,
         pub activation_focus_handle: Option<FocusHandle>,
+        /// Zenith: key context of the activation child, e.g. "menu" to stand in for a popup.
+        pub activation_key_context: Option<&'static str>,
         pub default_size: Pixels,
         pub flexible: bool,
         pub activation_priority: u32,
@@ -1677,6 +1679,7 @@ pub mod test {
                 activation_history: Vec::new(),
                 focus_handle: cx.focus_handle(),
                 activation_focus_handle: None,
+                activation_key_context: None,
                 default_size: px(300.),
                 flexible: false,
                 activation_priority,
@@ -1713,7 +1716,12 @@ pub mod test {
                 .id("test")
                 .track_focus(&self.focus_handle(cx))
                 .children(self.activation_focus_handle.iter().map(|focus_handle| {
-                    div().id("test-activation-child").track_focus(focus_handle)
+                    div()
+                        .id("test-activation-child")
+                        .when_some(self.activation_key_context, |div, context| {
+                            div.key_context(context)
+                        })
+                        .track_focus(focus_handle)
                 }))
         }
     }

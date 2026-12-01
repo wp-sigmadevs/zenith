@@ -263,3 +263,6 @@ Report: files changed, gate commands with exit codes, §7 items for the owner's 
 ## 11. Known gaps (UI-00 round 2, 2026-12-01)
 
 - The floating dock closes on an outside click when an unrecognised popup type is open and holds a text field. Popups are recognised by the `menu` key context or a `Picker` key context (`zenith_popup_owns_focus`, `crates/workspace/src/workspace.rs:21657`). Other popup types are not.
+- Popup rule since the 2026-12-01 review: only a context whose primary entry is `menu` (a context menu) or any `Picker` keeps the floating dock open. Panels that add `menu` as a secondary entry (Project, Git, Outline) and focused panel content such as a terminal or a rename field do not.
+- While a dialog is open the floating dock is hidden by laying it out at 0×0 (`zenith_float_dock`). A terminal inside it resizes and reflows once, and element-keyed state such as scroll can reset. A clipped wrapper that keeps the panel's size would avoid that; not done.
+- Minimap (`editor.rs` `ZENITH_MINIMAP_FONT`, `ZENITH_MINIMAP_PX`): View → Minimap shows a check for `"auto"` even when no scrollbar, so no minimap, is drawn. Width is `max_width_columns` (60) × the editor's em width scaled to 3 px, not Flow Block's own advance, so 60 columns is approximate.

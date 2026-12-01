@@ -21655,12 +21655,13 @@ fn zenith_float_closes_on_press(
 /// With focus inside the panel but not on it: a menu or popover keeps the dock open, a text
 /// field (an editor in the key-context path, outside any menu or picker) does not.
 fn zenith_popup_owns_focus(contexts: &[gpui::KeyContext]) -> bool {
-    // Panels such as the Project panel carry "menu" in their own context, so "menu" can't
-    // tell a popup from the panel: a focused editor is a text field unless a picker owns it.
+    // Only a context menu (its own context is just "menu") or a picker is a popup. Panels such
+    // as the Project panel also carry "menu", but as a secondary entry after their own name.
     contexts.iter().any(|context| context.contains("Picker"))
-        || !contexts
+        || contexts
             .last()
-            .is_some_and(|context| context.contains("Editor"))
+            .and_then(|context| context.primary())
+            .is_some_and(|entry| entry.key == "menu")
 }
 
 fn zenith_float_dock(
@@ -21932,9 +21933,16 @@ mod zenith_float_tests {
             "Editor",
             "menu"
         ])));
-        assert!(zenith_popup_owns_focus(&stack(&[
+        // Focus on panel content that is neither a menu nor a picker (a terminal, a list) is
+        // not a popup: an outside press closes the dock (review 2026-12-01, SHOULD 1).
+        assert!(!zenith_popup_owns_focus(&stack(&[
             "Workspace",
             "ProjectPanel"
+        ])));
+        assert!(!zenith_popup_owns_focus(&stack(&["Workspace", "Terminal"])));
+        assert!(!zenith_popup_owns_focus(&stack(&[
+            "Workspace",
+            "GitPanel menu"
         ])));
         // A picker popover: its query editor has focus, but it is a popup, not a panel field.
         assert!(zenith_popup_owns_focus(&stack(&[
@@ -22040,10 +22048,31 @@ mod zenith_float_tests {
     }
 
     #[gpui::test]
+    async fn test_floating_dock_closes_while_plain_panel_content_has_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // Like a terminal in a side dock: focus inside the panel, but not a menu or picker.
+        let (workspace, panel, cx) = open_floating_left_dock(cx).await;
+        panel.update(cx, |panel, _| {
+            panel.activation_key_context = Some("Terminal")
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_panel_focus::<TestPanel>(window, cx);
+        });
+        cx.simulate_mouse_down(
+            gpui::point(px(600.), px(300.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        assert!(!left_dock_open(&workspace, cx));
+    }
+
+    #[gpui::test]
     async fn test_floating_dock_stays_open_while_a_popup_owns_focus(cx: &mut gpui::TestAppContext) {
         let (workspace, panel, cx) = open_floating_left_dock(cx).await;
         // The panel's activation child stands in for a menu or popover it opened: it is
-        // focused, and it is not the panel's own focus handle.
+        // focused, it is not the panel's own focus handle, and its context is "menu".
+        panel.update(cx, |panel, _| panel.activation_key_context = Some("menu"));
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.toggle_panel_focus::<TestPanel>(window, cx);
         });
