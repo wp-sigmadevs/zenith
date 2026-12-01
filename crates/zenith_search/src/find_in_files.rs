@@ -1122,7 +1122,6 @@ impl FindInFilesModal {
         self.mask_menu.is_deployed()
     }
 
-    #[cfg(test)]
     pub(crate) fn is_replace(&self) -> bool {
         self.replace.is_some()
     }

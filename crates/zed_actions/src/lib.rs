@@ -1027,14 +1027,16 @@ pub mod zenith_search {
 
     impl gpui::Global for Active {}
 
-    /// Opens Replace in Files with the Directory scope set to `directory`.
+    /// Opens Find in Files (or Replace in Files when `replace`) with the Directory scope set to
+    /// `directory`.
     ///
-    /// An internal forwarding action: the project panel's `ReplaceInDirectory`
-    /// resolves the selected folder and dispatches this action with it.
+    /// An internal forwarding action: the project panel's folder search actions resolve the
+    /// selected folder and dispatch this action with it.
     #[derive(Clone, Debug, Default, PartialEq, Action)]
     #[action(namespace = zenith_search, no_json, no_register)]
     pub struct ReplaceInDirectory {
         pub directory: String,
+        pub replace: bool,
     }
 
     actions!(
