@@ -4651,54 +4651,7 @@ impl Render for Pane {
                             if !self.should_display_welcome_page {
                                 placeholder
                             } else if has_worktrees {
-                                let mac = cfg!(target_os = "macos");
-                                let glyphs = |keys: &[&'static str]| {
-                                    keys.iter()
-                                        .map(|k| SharedString::from(*k))
-                                        .collect::<Vec<_>>()
-                                };
-                                let row = |label: &'static str,
-                                           icon,
-                                           action: Box<dyn Action>,
-                                           mac_keys: &[&'static str],
-                                           other_keys: &[&'static str]| {
-                                    zenith_ui::HintRow {
-                                        label: label.into(),
-                                        icon,
-                                        action,
-                                        fallback: glyphs(if mac { mac_keys } else { other_keys }),
-                                    }
-                                };
-                                placeholder.child(zenith_ui::EmptyEditor::new(vec![
-                                    row(
-                                        "Search Everywhere",
-                                        IconName::MagnifyingGlass,
-                                        Box::new(zed_actions::zenith_search::Toggle),
-                                        &["⇧", "⇧"],
-                                        &["Shift", "Shift"],
-                                    ),
-                                    row(
-                                        "Go to File",
-                                        IconName::File,
-                                        Box::new(zed_actions::zenith_search::GoToFile),
-                                        &["⇧", "⌘", "O"],
-                                        &["Ctrl", "Shift", "N"],
-                                    ),
-                                    row(
-                                        "Recent Files",
-                                        IconName::HistoryRerun,
-                                        Box::new(zed_actions::zenith_search::RecentFiles),
-                                        &["⌘", "E"],
-                                        &["Ctrl", "E"],
-                                    ),
-                                    row(
-                                        "Open Project",
-                                        IconName::Folder,
-                                        Box::new(crate::Open::default()),
-                                        &["⌘", "O"],
-                                        &["Ctrl", "O"],
-                                    ),
-                                ]))
+                                placeholder.child(zenith_empty_editor())
                             } else {
                                 if self.welcome_page.is_none() {
                                     let workspace = self.workspace.clone();
@@ -10038,6 +9991,58 @@ fn zenith_active_tab_line(cx: &App) -> gpui::Div {
         .bottom_0()
         .h(px(2.))
         .bg(cx.theme().colors().border_focused)
+}
+
+/// Zenith: the hint rows shown in an empty editor while a project is open.
+fn zenith_empty_editor() -> zenith_ui::EmptyEditor {
+    let mac = cfg!(target_os = "macos");
+    let glyphs = |keys: &[&'static str]| {
+        keys.iter()
+            .map(|k| SharedString::from(*k))
+            .collect::<Vec<_>>()
+    };
+    let row = |label: &'static str,
+               icon,
+               action: Box<dyn Action>,
+               mac_keys: &[&'static str],
+               other_keys: &[&'static str]| {
+        zenith_ui::HintRow {
+            label: label.into(),
+            icon,
+            action,
+            fallback: glyphs(if mac { mac_keys } else { other_keys }),
+        }
+    };
+    zenith_ui::EmptyEditor::new(vec![
+        row(
+            "Search Everywhere",
+            IconName::MagnifyingGlass,
+            Box::new(zed_actions::zenith_search::Toggle),
+            &["⇧", "⇧"],
+            &["Shift", "Shift"],
+        ),
+        row(
+            "Go to File",
+            IconName::File,
+            Box::new(zed_actions::zenith_search::GoToFile),
+            &["⇧", "⌘", "O"],
+            &["Ctrl", "Shift", "N"],
+        ),
+        row(
+            "Recent Files",
+            IconName::HistoryRerun,
+            Box::new(zed_actions::zenith_search::RecentFiles),
+            &["⌘", "E"],
+            &["Ctrl", "E"],
+        ),
+        row(
+            "Open Project",
+            IconName::Folder,
+            Box::new(crate::Open::default()),
+            &["⌘", "O"],
+            &["Ctrl", "O"],
+        ),
+    ])
 }
 
 /// What a replacement tab menu needs to know about the tab that was right-clicked.
