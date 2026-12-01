@@ -21652,6 +21652,13 @@ fn zenith_float_closes_on_press(
     !on_own_rail && !popup_open
 }
 
+/// With focus inside the panel but not on it: a menu or popover keeps the dock open, a text
+/// field (an editor in the key-context path, outside any menu) does not.
+fn zenith_popup_owns_focus(contexts: &[gpui::KeyContext]) -> bool {
+    contexts.iter().any(|context| context.contains("menu"))
+        || !contexts.iter().any(|context| context.contains("Editor"))
+}
+
 fn zenith_float_dock(
     position: DockPosition,
     container: Stateful<Div>,
@@ -21688,7 +21695,9 @@ fn zenith_float_dock(
                 .read_with(cx, |dock, cx| {
                     dock.visible_panel().is_some_and(|panel| {
                         let focus = panel.panel_focus_handle(cx);
-                        focus.contains_focused(window, cx) && !focus.is_focused(window)
+                        focus.contains_focused(window, cx)
+                            && !focus.is_focused(window)
+                            && zenith_popup_owns_focus(&window.context_stack())
                     })
                 })
                 .unwrap_or(false);
@@ -21794,6 +21803,35 @@ mod zenith_float_tests {
             viewport,
             true
         ));
+    }
+
+    #[test]
+    fn test_a_focused_text_field_is_not_a_popup() {
+        let stack = |contexts: &[&str]| {
+            contexts
+                .iter()
+                .map(|context| gpui::KeyContext::parse(context).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert!(!zenith_popup_owns_focus(&stack(&[
+            "Workspace",
+            "ProjectPanel",
+            "Editor"
+        ])));
+        assert!(zenith_popup_owns_focus(&stack(&[
+            "Workspace",
+            "ProjectPanel",
+            "menu"
+        ])));
+        assert!(zenith_popup_owns_focus(&stack(&[
+            "Workspace",
+            "Editor",
+            "menu"
+        ])));
+        assert!(zenith_popup_owns_focus(&stack(&[
+            "Workspace",
+            "ProjectPanel"
+        ])));
     }
 
     async fn open_floating_left_dock(
