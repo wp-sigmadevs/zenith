@@ -170,10 +170,7 @@ impl ZButton {
         self
     }
 
-    pub fn on_click(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(f));
         self
     }
@@ -220,7 +217,11 @@ impl RenderOnce for ZButton {
             })
             .when(self.icon_only, |d| d.w(height).px_0().justify_center())
             .when_some(self.icon, |d, i| {
-                d.child(Icon::new(i).size(IconSize::Small).color(Color::Custom(icon_fg)))
+                d.child(
+                    Icon::new(i)
+                        .size(IconSize::Small)
+                        .color(Color::Custom(icon_fg)),
+                )
             })
             .when(!self.icon_only, |d| {
                 d.child(
@@ -275,7 +276,9 @@ impl RenderOnce for ZButton {
                         })
                     })
             })
-            .when(self.icon_only, |d| d.tooltip(Tooltip::text(self.label.clone())))
+            .when(self.icon_only, |d| {
+                d.tooltip(Tooltip::text(self.label.clone()))
+            })
             .child(visual)
     }
 }
@@ -326,7 +329,12 @@ mod tests {
         crate::test_support::init(cx);
         let count = Rc::new(Cell::new(0));
         let (_, cx) = cx.add_window_view(|_, _| ButtonHost {
-            buttons: vec![("save".into(), ZButtonVariant::Secondary, false, count.clone())],
+            buttons: vec![(
+                "save".into(),
+                ZButtonVariant::Secondary,
+                false,
+                count.clone(),
+            )],
         });
         cx.run_until_parked();
         cx.update(|window, app| window.focus_next(app));
@@ -344,8 +352,18 @@ mod tests {
         let enabled_count = Rc::new(Cell::new(0));
         let (_, cx) = cx.add_window_view(|_, _| ButtonHost {
             buttons: vec![
-                ("off".into(), ZButtonVariant::Primary, true, disabled_count.clone()),
-                ("on".into(), ZButtonVariant::Secondary, false, enabled_count.clone()),
+                (
+                    "off".into(),
+                    ZButtonVariant::Primary,
+                    true,
+                    disabled_count.clone(),
+                ),
+                (
+                    "on".into(),
+                    ZButtonVariant::Secondary,
+                    false,
+                    enabled_count.clone(),
+                ),
             ],
         });
         cx.run_until_parked();

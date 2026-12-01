@@ -195,7 +195,12 @@ impl RenderOnce for ZBanner {
                 IconName::Sparkle,
                 tokens::rgb(tokens::AGENT),
             ),
-            Tone::Neutral => (s.hint_background, c.border_variant, IconName::Info, c.text_muted),
+            Tone::Neutral => (
+                s.hint_background,
+                c.border_variant,
+                IconName::Info,
+                c.text_muted,
+            ),
         };
         let role = if matches!(self.tone, Tone::Warn | Tone::Error) {
             Role::Alert
@@ -217,9 +222,11 @@ impl RenderOnce for ZBanner {
             .border_1()
             .border_color(border)
             .child(
-                div()
-                    .pt(px(2.))
-                    .child(Icon::new(icon).size(IconSize::Small).color(Color::Custom(icon_color))),
+                div().pt(px(2.)).child(
+                    Icon::new(icon)
+                        .size(IconSize::Small)
+                        .color(Color::Custom(icon_color)),
+                ),
             )
             .child(
                 v_flex()
@@ -257,11 +264,7 @@ pub struct ToastCard {
 }
 
 impl ToastCard {
-    pub fn new(
-        id: impl Into<ElementId>,
-        tone: Tone,
-        title: impl Into<SharedString>,
-    ) -> Self {
+    pub fn new(id: impl Into<ElementId>, tone: Tone, title: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
             tone,

@@ -45,10 +45,7 @@ impl ZCheckbox {
     }
 
     /// Receives the NEW state (`state.inverse()`), like `ui::Switch`.
-    pub fn on_click(
-        mut self,
-        f: impl Fn(&ToggleState, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_click(mut self, f: impl Fn(&ToggleState, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(f));
         self
     }
@@ -144,11 +141,7 @@ pub struct ZRadio {
 }
 
 impl ZRadio {
-    pub fn new(
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        selected: bool,
-    ) -> Self {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Self {
         Self {
             id: id.into(),
             selected,
@@ -232,9 +225,8 @@ impl RenderOnce for ZRadio {
                 div()
                     .id((self.id, "label"))
                     .when(!self.disabled, |d| {
-                        d.cursor_pointer().when_some(label_select, |d, f| {
-                            d.on_click(move |_, w, cx| f(w, cx))
-                        })
+                        d.cursor_pointer()
+                            .when_some(label_select, |d, f| d.on_click(move |_, w, cx| f(w, cx)))
                     })
                     .child(
                         Label::new(self.label)
@@ -270,10 +262,7 @@ impl Segmented {
         }
     }
 
-    pub fn on_select(
-        mut self,
-        f: impl Fn(usize, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_select(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(f));
         self
     }
@@ -316,9 +305,7 @@ impl RenderOnce for Segmented {
                         d.bg(c.background).border_color(c.border_variant)
                     })
                     .when(!is_selected, |d| d.border_color(c.border_transparent))
-                    .when_some(cb.clone(), |d, f| {
-                        d.on_click(move |_, w, cx| f(idx, w, cx))
-                    })
+                    .when_some(cb.clone(), |d, f| d.on_click(move |_, w, cx| f(idx, w, cx)))
                     .when_some(cb, |d, f| {
                         d.on_action(move |_: &menu::Confirm, w, cx| f(idx, w, cx))
                     })
@@ -347,11 +334,7 @@ pub struct ZTab {
 }
 
 impl ZTab {
-    pub fn new(
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        selected: bool,
-    ) -> Self {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
@@ -372,10 +355,7 @@ impl ZTab {
         self
     }
 
-    pub fn on_click(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(f));
         self
     }
@@ -420,9 +400,7 @@ impl RenderOnce for ZTab {
                 d.on_click(move |e, w, cx| f(e, w, cx))
             })
             .when_some(on_click, |d, f| {
-                d.on_action(move |_: &menu::Confirm, w, cx| {
-                    f(&ClickEvent::default(), w, cx)
-                })
+                d.on_action(move |_: &menu::Confirm, w, cx| f(&ClickEvent::default(), w, cx))
             })
             .child(
                 Label::new(self.label)
