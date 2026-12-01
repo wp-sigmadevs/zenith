@@ -427,6 +427,8 @@ actions!(
         ToggleHideHidden,
         /// Starts a new search in the selected directory.
         NewSearchInDirectory,
+        /// Starts Replace in Files in the selected directory.
+        ReplaceInDirectory,
         /// Unfolds the selected directory.
         UnfoldDirectory,
         /// Folds the selected directory.
@@ -1192,7 +1194,6 @@ impl ProjectPanel {
             };
 
             let has_pasteable_content = self.has_pasteable_content(cx);
-            let zenith_replace = cx.build_action("zenith_search::ReplaceInFiles", None).ok();
             let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
                     if is_read_only {
@@ -1252,9 +1253,7 @@ impl ProjectPanel {
                         .when(is_dir, |menu| {
                             menu.separator()
                                 .action("Find in Files…", Box::new(NewSearchInDirectory))
-                                .when_some(zenith_replace, |menu, action| {
-                                    menu.action("Replace in Files…", action)
-                                })
+                                .action("Replace in Files…", Box::new(ReplaceInDirectory))
                                 .when(is_local, |menu| {
                                     menu.action(
                                         "Inspect Code…",
@@ -4332,6 +4331,41 @@ impl ProjectPanel {
                 cx,
             );
         }
+    }
+
+    fn replace_in_directory(
+        &mut self,
+        _: &ReplaceInDirectory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((worktree, entry)) = self.selected_sub_entry(cx) else {
+            return;
+        };
+        let path = if entry.is_dir() {
+            entry.path.clone()
+        } else {
+            entry
+                .path
+                .parent()
+                .map_or_else(|| entry.path.clone(), Arc::from)
+        };
+        let worktree = worktree.read(cx);
+        // Several roots: the relative path would not say which one, an absolute one does.
+        let directory = if self.project.read(cx).visible_worktrees(cx).count() > 1 {
+            worktree
+                .abs_path()
+                .join(path.as_std_path())
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            path.display(self.project.read(cx).path_style(cx))
+                .into_owned()
+        };
+        window.dispatch_action(
+            Box::new(zed_actions::zenith_search::ReplaceInDirectory { directory }),
+            cx,
+        );
     }
 
     fn move_worktree_root(
@@ -7789,6 +7823,7 @@ impl Render for ProjectPanel {
                 .on_action(cx.listener(Self::open_file_permalink))
                 .on_action(cx.listener(Self::copy_file_permalink))
                 .on_action(cx.listener(Self::new_search_in_directory))
+                .on_action(cx.listener(Self::replace_in_directory))
                 .on_action(cx.listener(Self::unfold_directory))
                 .on_action(cx.listener(Self::fold_directory))
                 .on_action(cx.listener(Self::remove_from_project))

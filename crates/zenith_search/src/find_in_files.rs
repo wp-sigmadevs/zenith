@@ -915,7 +915,6 @@ impl FindInFilesModal {
             .update(cx, |editor, cx| editor.set_text(mask, window, cx));
     }
 
-    #[cfg(test)]
     pub(crate) fn set_directory(
         &mut self,
         directory: &str,
@@ -1111,6 +1110,11 @@ impl FindInFilesModal {
     #[cfg(test)]
     pub(crate) fn mask_menu_open(&self) -> bool {
         self.mask_menu.is_deployed()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_replace(&self) -> bool {
+        self.replace.is_some()
     }
 
     #[cfg(test)]

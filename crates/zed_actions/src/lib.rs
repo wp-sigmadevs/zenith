@@ -1019,7 +1019,17 @@ pub mod zenith_local_history {
 }
 
 pub mod zenith_search {
-    use gpui::actions;
+    use gpui::{Action, actions};
+
+    /// Opens Replace in Files with the Directory scope set to `directory`.
+    ///
+    /// An internal forwarding action: the project panel's `ReplaceInDirectory`
+    /// resolves the selected folder and dispatches this action with it.
+    #[derive(Clone, Debug, Default, PartialEq, Action)]
+    #[action(namespace = zenith_search, no_json, no_register)]
+    pub struct ReplaceInDirectory {
+        pub directory: String,
+    }
 
     actions!(
         zenith_search,
