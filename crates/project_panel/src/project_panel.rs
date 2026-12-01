@@ -427,8 +427,6 @@ actions!(
         ToggleHideHidden,
         /// Starts a new search in the selected directory.
         NewSearchInDirectory,
-        /// Starts Replace in Files in the selected directory.
-        ReplaceInDirectory,
         /// Unfolds the selected directory.
         UnfoldDirectory,
         /// Folds the selected directory.
@@ -4331,41 +4329,6 @@ impl ProjectPanel {
                 cx,
             );
         }
-    }
-
-    fn replace_in_directory(
-        &mut self,
-        _: &ReplaceInDirectory,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((worktree, entry)) = self.selected_sub_entry(cx) else {
-            return;
-        };
-        let path = if entry.is_dir() {
-            entry.path.clone()
-        } else {
-            entry
-                .path
-                .parent()
-                .map_or_else(|| entry.path.clone(), Arc::from)
-        };
-        let worktree = worktree.read(cx);
-        // Several roots: the relative path would not say which one, an absolute one does.
-        let directory = if self.project.read(cx).visible_worktrees(cx).count() > 1 {
-            worktree
-                .abs_path()
-                .join(path.as_std_path())
-                .to_string_lossy()
-                .into_owned()
-        } else {
-            path.display(self.project.read(cx).path_style(cx))
-                .into_owned()
-        };
-        window.dispatch_action(
-            Box::new(zed_actions::zenith_search::ReplaceInDirectory { directory }),
-            cx,
-        );
     }
 
     fn move_worktree_root(
@@ -8594,6 +8557,52 @@ impl ProjectPanel {
         }
         let parent = worktree.abs_path().parent()?.to_path_buf();
         Some(zenith_tilde_path(&parent, util::paths::home_dir()))
+    }
+}
+
+actions!(
+    project_panel,
+    [
+        /// Starts Replace in Files in the selected directory.
+        ReplaceInDirectory,
+    ]
+);
+
+// Zenith: the folder menu's Replace in Files entry.
+impl ProjectPanel {
+    fn replace_in_directory(
+        &mut self,
+        _: &ReplaceInDirectory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((worktree, entry)) = self.selected_sub_entry(cx) else {
+            return;
+        };
+        let path = if entry.is_dir() {
+            entry.path.clone()
+        } else {
+            entry
+                .path
+                .parent()
+                .map_or_else(|| entry.path.clone(), Arc::from)
+        };
+        let worktree = worktree.read(cx);
+        // Several roots: the relative path would not say which one, an absolute one does.
+        let directory = if self.project.read(cx).visible_worktrees(cx).count() > 1 {
+            worktree
+                .abs_path()
+                .join(path.as_std_path())
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            path.display(self.project.read(cx).path_style(cx))
+                .into_owned()
+        };
+        window.dispatch_action(
+            Box::new(zed_actions::zenith_search::ReplaceInDirectory { directory }),
+            cx,
+        );
     }
 }
 
