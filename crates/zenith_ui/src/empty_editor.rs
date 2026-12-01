@@ -13,8 +13,6 @@ pub struct HintRow {
     pub action: Box<dyn Action>,
     /// Glyphs shown when the action has no binding, e.g. `["⇧", "⇧"]`.
     pub fallback: Vec<SharedString>,
-    /// What a screen reader says after the label, e.g. `"Double Shift"`.
-    pub spoken: SharedString,
 }
 
 #[derive(IntoElement)]
@@ -41,7 +39,37 @@ impl EmptyEditor {
 /// Every keystroke of the action's binding as glyphs (`shift shift` → `⇧ ⇧`).
 pub fn binding_glyphs(action: &dyn Action, window: &Window) -> Option<Vec<SharedString>> {
     let binding = window.highest_precedence_binding_for_action(action)?;
-    Some(binding.keystrokes().iter().flat_map(keystroke_glyphs).collect())
+    Some(
+        binding
+            .keystrokes()
+            .iter()
+            .flat_map(keystroke_glyphs)
+            .collect(),
+    )
+}
+
+/// The keys as a screen reader should say them, from the glyphs actually shown, so a
+/// Ctrl binding is never spoken as Command (`["⇧", "⌘", "O"]` → `"Shift Command O"`).
+pub fn spoken_keys(keys: &[SharedString]) -> String {
+    keys.iter()
+        .map(|key| match key.as_ref() {
+            "⇧" => "Shift",
+            "⌘" => "Command",
+            "⌥" => "Option",
+            "⌃" => "Control",
+            "↩" => "Enter",
+            "⇥" => "Tab",
+            "⌫" => "Backspace",
+            "⌦" => "Delete",
+            "esc" => "Escape",
+            "↑" => "Up",
+            "↓" => "Down",
+            "←" => "Left",
+            "→" => "Right",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl RenderOnce for EmptyEditor {
@@ -74,6 +102,7 @@ impl RenderOnce for EmptyEditor {
                     .children(self.rows.into_iter().enumerate().map(|(ix, row)| {
                         let keys =
                             binding_glyphs(row.action.as_ref(), window).unwrap_or(row.fallback);
+                        let spoken = spoken_keys(&keys);
                         let action: Rc<dyn Action> = Rc::from(row.action);
                         let on_click = {
                             let a = action.clone();
@@ -91,7 +120,7 @@ impl RenderOnce for EmptyEditor {
                             .id(ElementId::from(("zenith-empty-hint", ix)))
                             .debug_selector(move || format!("zenith-empty-hint-{ix}"))
                             .role(Role::Button)
-                            .aria_label(format!("{}, {}", row.label, row.spoken))
+                            .aria_label(format!("{}, {}", row.label, spoken))
                             .tab_index(0isize)
                             .focus_ring_inset(cx)
                             .h(px(32.))
@@ -102,11 +131,15 @@ impl RenderOnce for EmptyEditor {
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(on_click)
                             .on_action(on_confirm)
-                            .child(Icon::new(row.icon).size(IconSize::Small).color(Color::Muted))
                             .child(
-                                div()
-                                    .flex_1()
-                                    .child(Label::new(row.label).size(LabelSize::Custom(T::FS_BASE))),
+                                Icon::new(row.icon)
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    Label::new(row.label).size(LabelSize::Custom(T::FS_BASE)),
+                                ),
                             )
                             .child(KeyCaps::new(keys))
                     })),
@@ -143,28 +176,24 @@ mod tests {
                 icon: IconName::MagnifyingGlass,
                 action: Box::new(A),
                 fallback: vec!["⇧".into(), "⇧".into()],
-                spoken: "Double Shift".into(),
             },
             HintRow {
                 label: "Go to File".into(),
                 icon: IconName::File,
                 action: Box::new(B),
                 fallback: vec!["⇧".into(), "⌘".into(), "O".into()],
-                spoken: "Shift Command O".into(),
             },
             HintRow {
                 label: "Recent Files".into(),
                 icon: IconName::HistoryRerun,
                 action: Box::new(C),
                 fallback: vec!["⌘".into(), "E".into()],
-                spoken: "Command E".into(),
             },
             HintRow {
                 label: "Open Project".into(),
                 icon: IconName::Folder,
                 action: Box::new(D),
                 fallback: vec!["⌘".into(), "O".into()],
-                spoken: "Command O".into(),
             },
         ]
     }
@@ -213,12 +242,7 @@ mod tests {
             "zenith-empty-hint-3",
         ]
         .into_iter()
-        .map(|sel| {
-            cx.debug_bounds(sel)
-                .expect("hint row rendered")
-                .origin
-                .y
-        })
+        .map(|sel| cx.debug_bounds(sel).expect("hint row rendered").origin.y)
         .collect();
         for pair in ys.windows(2) {
             assert_eq!(pair[1] - pair[0], px(34.));
@@ -282,6 +306,38 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("zenith-empty-title").is_some());
+    }
+
+    #[test]
+    fn test_spoken_keys_spell_out_the_shown_glyphs() {
+        let keys = |glyphs: &[&str]| {
+            glyphs
+                .iter()
+                .map(|g| SharedString::from(g.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spoken_keys(&keys(&["⇧", "⇧"])), "Shift Shift");
+        assert_eq!(spoken_keys(&keys(&["⇧", "⌘", "O"])), "Shift Command O");
+        assert_eq!(spoken_keys(&keys(&["Ctrl", "E"])), "Ctrl E");
+    }
+
+    #[gpui::test]
+    fn test_spoken_label_follows_the_binding(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            cx.bind_keys([KeyBinding::new("ctrl-e", C, None)]);
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| Probe {
+            sibling: cx.focus_handle().tab_stop(true),
+            no_project: false,
+            rows_empty: false,
+            b_count: Rc::new(Cell::new(0)),
+            c_count: Rc::new(Cell::new(0)),
+        });
+        cx.update(|window, _| {
+            let keys = binding_glyphs(&C, window).expect("bound");
+            assert_eq!(spoken_keys(&keys), "Control E");
+        });
     }
 
     #[gpui::test]

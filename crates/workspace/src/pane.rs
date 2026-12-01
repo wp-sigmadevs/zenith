@@ -4661,14 +4661,12 @@ impl Render for Pane {
                                            icon,
                                            action: Box<dyn Action>,
                                            mac_keys: &[&'static str],
-                                           other_keys: &[&'static str],
-                                           spoken: &'static str| {
+                                           other_keys: &[&'static str]| {
                                     zenith_ui::HintRow {
                                         label: label.into(),
                                         icon,
                                         action,
                                         fallback: glyphs(if mac { mac_keys } else { other_keys }),
-                                        spoken: spoken.into(),
                                     }
                                 };
                                 placeholder.child(zenith_ui::EmptyEditor::new(vec![
@@ -4678,7 +4676,6 @@ impl Render for Pane {
                                         Box::new(zed_actions::zenith_search::Toggle),
                                         &["⇧", "⇧"],
                                         &["Shift", "Shift"],
-                                        "Double Shift",
                                     ),
                                     row(
                                         "Go to File",
@@ -4686,7 +4683,6 @@ impl Render for Pane {
                                         Box::new(zed_actions::zenith_search::GoToFile),
                                         &["⇧", "⌘", "O"],
                                         &["Ctrl", "Shift", "N"],
-                                        "Shift Command O",
                                     ),
                                     row(
                                         "Recent Files",
@@ -4694,7 +4690,6 @@ impl Render for Pane {
                                         Box::new(zed_actions::zenith_search::RecentFiles),
                                         &["⌘", "E"],
                                         &["Ctrl", "E"],
-                                        "Command E",
                                     ),
                                     row(
                                         "Open Project",
@@ -4702,7 +4697,6 @@ impl Render for Pane {
                                         Box::new(crate::Open::default()),
                                         &["⌘", "O"],
                                         &["Ctrl", "O"],
-                                        "Command O",
                                     ),
                                 ]))
                             } else {
@@ -5177,13 +5171,6 @@ impl Render for DraggedTab {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn spoken_shortcut_spells_out_modifier_symbols() {
-        assert_eq!(super::spoken_shortcut("Double ⇧"), "Double Shift");
-        assert_eq!(super::spoken_shortcut("⇧⌘O"), "Shift Command O");
-        assert_eq!(super::spoken_shortcut("Ctrl+E"), "Ctrl+E");
-    }
-
     use std::{cell::Cell, iter::zip, num::NonZero, rc::Rc};
 
     use super::*;
@@ -10042,30 +10029,6 @@ mod tests {
 }
 
 /// Zenith: accent line under the active tab, as on the Main board and in PhpStorm.
-/// A shortcut as a screen reader should say it: modifier symbols spelled out.
-#[allow(dead_code)]
-fn spoken_shortcut(shortcut: &str) -> String {
-    let mut spoken = String::new();
-    for ch in shortcut.chars() {
-        let word = match ch {
-            '⇧' => "Shift",
-            '⌘' => "Command",
-            '⌥' => "Option",
-            '⌃' => "Control",
-            _ => {
-                spoken.push(ch);
-                continue;
-            }
-        };
-        if !spoken.is_empty() && !spoken.ends_with(' ') {
-            spoken.push(' ');
-        }
-        spoken.push_str(word);
-        spoken.push(' ');
-    }
-    spoken.trim_end().to_string()
-}
-
 fn zenith_active_tab_line(cx: &App) -> gpui::Div {
     div()
         .debug_selector(|| "zenith-active-tab-line".into())
