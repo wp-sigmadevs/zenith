@@ -7,7 +7,7 @@
 | Depends on | UI-00 (0.2 Zenith Dark: `status_bar.background` = `--bg-window`). Sibling plans that add items here: UI-30 (language-server item), UI-31 (Problems counts), UI-45 (interpreter tag), UI-50 (agent item). |
 | Tier | T1 |
 | Size | S, 3 chunks, about 4 builder-hours |
-| Upstream lines | 3 in `crates/workspace/src/status_bar.rs` (1 changed, 2 inserted) + a block appended at the end of that file; 1 changed re-export in `workspace.rs`; 3 default lines in `assets/settings/default.json` |
+| Upstream lines | 6 (owner accepted): 3 in `crates/workspace/src/status_bar.rs` (`:152` changed, `:363` and `:386` inserted) + 3 default lines in `assets/settings/default.json`; plus a block appended at the end of `status_bar.rs` and `pub use status_bar::ZenithStatusOrder;` in the block appended to `workspace.rs` (`:21616`) |
 | Crates | `workspace` (`status_bar.rs` hook + appended block), `zenith` umbrella (new `status_order.rs`), `zenith_agent_review` (1 `pub use`) |
 
 Fork @ `e18075c028`, branch `develop`. Paths relative to `/Users/radiustheme/GithubRepos/zed`.
@@ -232,7 +232,9 @@ cargo clippy -p <crates of the chunk> --tests -- -D warnings
 | `crates/workspace/src/workspace.rs` | `pub use status_bar::{HideStatusItem, StatusItemView, add_hide_button_entry};` | + `ZenithStatusOrder` in the list | `mod status_bar` is private |
 | `assets/settings/default.json` | 3 lines in §5.3 | `true` → `false` | upstream defaults |
 
-New upstream lines: 4 (+ appended block, + 3 default values).
+New upstream lines: 6, accepted by the owner (3 in `status_bar.rs`, 3 default values; the re-export and the order block are appended).
+
+Owner decision (2026-12-01): four upstream buttons are hidden by fork defaults even with the Zenith bars off: `title_bar.show_worktree_name`, `search.button`, `edit_predictions.button`, `status_bar.active_language_button` (`assets/settings/default.json:647, :840, :2000, :2103`). Users turn them back on in settings.
 
 ## 7. Visual acceptance
 

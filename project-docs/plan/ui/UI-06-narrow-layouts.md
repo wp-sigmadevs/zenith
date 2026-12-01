@@ -7,7 +7,7 @@
 | Depends on | UI-02 chunk 2.2 (`middle(project, window, cx)` and `CENTRED_SEARCH_MIN_WIDTH`), UI-03 chunk 3.1 (`RAIL_WIDTH` 40), UI-01 chunk 1.x (`surface::dialog_width`, used by every dialog plan). |
 | Tier | T1 (a viewport breakpoint, no input parsing) |
 | Size | M, 3 chunks (+1 gated), about 7 builder-hours |
-| Upstream lines | 1 changed in `crates/workspace/src/workspace.rs` + a block appended at the end of it; gated chunk 6.4: 1 changed in `crates/title_bar/src/title_bar.rs` |
+| Upstream lines | 1 changed in `crates/workspace/src/workspace.rs` (`:9151`) + a block appended at the end of it; `crates/title_bar/src/title_bar.rs`: the project-name child wrapped in `.when(..)` (`:358-364`, 1 line became 7 after rustfmt) and 1 changed call (`:383`, `middle(.., window, cx)`) |
 | Crates | `workspace` (appended block), `zenith_title_bar`, `assets/keymaps/zenith.json` |
 
 Fork @ `e18075c028`, branch `develop`. Paths relative to `/Users/radiustheme/GithubRepos/zed`.
@@ -206,7 +206,9 @@ cargo clippy -p <crates of the chunk> --tests -- -D warnings
 | `crates/workspace/src/workspace.rs` end |: | appended block (~55 lines) + tests | |
 | gated `crates/title_bar/src/title_bar.rs` | `.child(self.render_project_name(project_name, window, cx))` | wrapped in `.when(!zenith_title_bar::compact(window), ..)` | upstream renders the name |
 
-New upstream lines: 1 (+ appended block); gated: +1.
+New upstream lines (counted from `git diff main...HEAD`): 1 in `workspace.rs`, 2 in `title_bar.rs` (one is the 7-line wrapper), + appended block.
+
+Owner decision (2026-12-01): the float/dock edge is `ZENITH_FLOAT_DOCK_BELOW` = 900 px (`workspace.rs:21623`). Below 900 px an open side dock floats; at 900 px and above it docks. Below 600 px it fills the window between the rails.
 
 ## 7. Visual acceptance
 
@@ -257,3 +259,7 @@ Report: files changed, gate commands with exit codes, §7 items for the owner's 
 2. **Hide the project name under 700 px** (1 upstream line; the badge stays). Recommendation: yes.
 3. **Status bar at 500 px**: today items clip at the right; the board drops whole items. Recommendation: accept clipping for now.
 4. **Click on the editor closes a floating tool window** (PhpStorm "float" mode does this). Recommendation: yes.
+
+## 11. Known gaps (UI-00 round 2, 2026-12-01)
+
+- The floating dock closes on an outside click when an unrecognised popup type is open and holds a text field. Popups are recognised by the `menu` key context or a `Picker` key context (`zenith_popup_owns_focus`, `crates/workspace/src/workspace.rs:21657`). Other popup types are not.

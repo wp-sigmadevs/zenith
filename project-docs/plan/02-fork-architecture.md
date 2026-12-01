@@ -53,6 +53,27 @@ Upstream touch points (target: ≤ 5 lines total across upstream files per featu
 - Commit prefix: conventional with crate scope, e.g. `feat(zenith_local_history): ...` (settles the old `zenith(<feature>)` style; the commit hook rejects it).
 - Each feature doc in `plan/` updated to ✅ with "Implemented in" crate path + notes on deviations.
 
+## Approved upstream hooks (UI-00 branch `ui/00-design-tokens`)
+
+Rule: an inline edit in an upstream file is a **call site only** (one line, or a formatter-wrapped call). Everything else goes in a block **appended at the end of the file** (before its test module where one exists). Line numbers are at `6a39d257cd`; re-grep after a sync.
+
+| File | Inline hook (file:line) | Appended block |
+|---|---|---|
+| `Cargo.toml` | `:279` member `"crates/zenith_ui"`; `:583` `zenith_ui = { path = "crates/zenith_ui" }` | none |
+| `crates/workspace/Cargo.toml` | `:76` `zenith_ui.workspace = true` (workspace depends on `zenith_ui`; owner-approved; `zenith_ui` stays a leaf crate) | none |
+| `assets/settings/default.json` | `:647` `title_bar.show_worktree_name` false; `:840` `search.button` false; `:2000` `edit_predictions.button` false; `:2103` `status_bar.active_language_button` false (4 hidden upstream buttons, fork defaults) | none |
+| `crates/ui/src/components/tab.rs` | `:80` and `:84` `+ zenith_tab_extra(cx)` | `:248` `TallTabs` global + `zenith_tab_extra` (4 px only while islands are on) |
+| `crates/ui/src/components/context_menu.rs` | none new; edits are inside the existing Zenith fn `zenith_default_icon` (`:1524`, arms `:1531-1546`) | n/a (fn already in upstream impl) |
+| `crates/workspace/src/pane.rs` | `:2939` `zenith_active_tab_line(cx)`; `:3128` `zenith_tab_menu(..)`; `:4654` `placeholder.child(zenith_empty_editor())` | `:9984` onward: `zenith_active_tab_line`, `zenith_empty_editor` (`:9997`), `zenith_tab_menu` (`:10088`), `mod zenith_tests` |
+| `crates/workspace/src/workspace.rs` | `:9151` `Some(zenith_float_dock(position, container, self, window, cx))`; `:180` `IslandsActive` | `:21616` `pub use status_bar::ZenithStatusOrder;`, `RAIL_WIDTH`, float constants (900 / 600 px) and `zenith_float_dock` to end of file |
+| `crates/workspace/src/dock.rs` | `:1285` `self.zenith_panel_body(..)`; `:1585` drag id | `:1408` `RailsActive`; `:1818` `impl Dock` Zenith methods and fns (before `mod zenith_tests`, `:2182`) |
+| `crates/workspace/src/status_bar.rs` | `:152` `.map(\|el\| zenith_status_padding(el, cx))`; `:363` and `:386` `self.zenith_sort_items(cx);` | `:458` `ZenithStatusOrder`, `zenith_sort`, `zenith_status_padding` |
+| `crates/project_panel/src/project_panel.rs` | `:1195` `let search_active = cx.has_global::<zed_actions::zenith_search::Active>();`; `:1255-1257` `.when(search_active, ..)` adds "Replace in Files…"; `:7792` `.on_action(cx.listener(Self::replace_in_directory))` | `:8574` Replace in Files handler and `actions!` |
+| `crates/title_bar/src/title_bar.rs` | `:358-364` `.when(!zenith_title_bar::compact(window, cx), ..)` around the project name; `:383` `zenith_title_bar::middle(&self.project, window, cx)` | none |
+| `crates/zed_actions/src/lib.rs` | none | `:1021` existing `zenith_search` module: `Active` global (`:1024`), `ReplaceInDirectory` action (`:1035`) |
+
+Deviations from the rule, accepted: `context_menu.rs` edits sit inside a Zenith fn that already lives in the upstream `impl`; `dock.rs` keeps its Zenith methods in an `impl Dock` block before the test module, not at the last line.
+
 ## Feature doc template
 
 Every plan file 04–12 follows: Goal · Parity checklist · UX · Architecture · Data & settings · Actions & keymap · Milestones · Tests · Risks/open questions · Effort.

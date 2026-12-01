@@ -13,7 +13,7 @@ them.
 **Repos.** Plan repo `~/GithubRepos/zenith` (sessions start here). Fork
 `~/GithubRepos/zed`: `main` mirrors upstream and is never committed to,
 `zenith` is the integration branch, `feat/<name>` per feature; reach it with
-absolute paths and `git -C ~/GithubRepos/zed …`. Standalone language servers
+absolute paths and `git -C ~/GithubRepos/zed …`. Two code clones exist: `~/GithubRepos/zed` (on `develop`) and `~/GithubRepos/zenith` (this repo, which holds the code too; the UI-00 work runs on feature branches here, e.g. `ui/00-design-tokens`). Each needs its own `CARGO_TARGET_DIR`. Standalone language servers
 (`wp-hooks-ls`, `laravel-ls`, `zenith-snippets-ls`) live in their own MIT
 repos; the caller gives the path. If the fork or repo is missing (plan 01 is
 blocked until disk, Xcode and cmake are sorted), say so and stop rather than
