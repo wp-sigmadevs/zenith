@@ -16,12 +16,12 @@
   --sel:#2a4371;            /* selected row / rail button */
   --tab-active:#233558;
   --accent:#538af9;         /* tab underline, focus ring, links base */
-  --accent-text:#71a1fe;
+  --accent-text:#8fb6ff;
   --accent-hover:#a9c4ff;
   --primary:#2f6be0;        /* primary button */
   --primary-hover:#2a62d4;  /* darker on hover, white text 5.5:1 */
   --on-primary:#ffffff;     /* text on --primary buttons, 4.6:1 */
-  --agent:#ff7a3d;          /* agent chip, pending-agent dot */
+  --agent:#ff8b55;          /* agent chip, pending-agent dot */
   --agent-bg:rgba(255,122,61,.14);
   --hover:rgba(255,255,255,.08);
   --hl-line:rgba(255,255,255,.06);   /* jumped-to / current line in the editor (27-36) */
@@ -41,7 +41,7 @@
   --linenum:#495162;
   --indent-guide:#3b4048;
   /* ---- status ---- */
-  --ok:#6db083;
+  --ok:#7cbf92;
   --err:#f44747;            /* icons / large marks only (3.8:1) */
   --warn:#ff8c00;
   --err-text:#ff7b72;       /* error TEXT on --bg-window, 5.4:1 */
@@ -101,11 +101,11 @@
   --client-bg:rgba(83,138,249,.18);    /* 27-31: client component badge fill */
   --logo-deep:#1b1446; --logo-mid:#2a1d6b; --logo-spark:#fff4d6;   /* Zenith mark gradient + spark, inline SVG in 28 boards */
   --term-bg:#1e1f22;                   /* 28, 30, 36: terminal surface (same hex as --bg-ring, kept for meaning) */
-  --lang-php:#7e57c2; --lang-js:#d8b860; --lang-sh:#6db083; --lang-http:#4fb3be; --lang-ts:#50a8ff;  /* scratch language marks */
+  --lang-php:#7e57c2; --lang-js:#d8b860; --lang-sh:#7cbf92; --lang-http:#4fb3be; --lang-ts:#50a8ff;  /* scratch language marks */
   --tl-red:#ff5f57; --tl-yellow:#febc2e; --tl-green:#28c840;                                          /* window traffic lights */
   --flame-core:#2e4f94; --flame-plugin:#8a4a22; --flame-vendor:#4a4d55; --flame-internal:#2f6a46;     /* 48: flame graph categories, light text >= 5:1 */
 }
-@media (prefers-contrast:more){:root{--border:#5a5d63;--text-2:#d2d5db;--text-3:#c4c7cd;--text-dis:#9498a0;--linenum:#8d95a6}
+@media (prefers-contrast:more){:root{--border:#5a5d63;--text-2:#d2d5db;--text-3:#c4c7cd;--text-dis:#9498a0;--linenum:#9aa2b2}
   :focus-visible{outline-width:3px}}
 .num{font-variant-numeric:tabular-nums}
 *{box-sizing:border-box}
@@ -128,8 +128,8 @@ body{margin:0;background:var(--bg-canvas);color:var(--text);font:400 var(--fs-ba
    --syn-com       | #8b919c                   | g2 --syn-cm #7f848e; g5 --g5-syn-comment #7f8794
    --diff-add-bg   | rgba(109,176,131,.17)     | g7 --diff-add rgba(109,176,131,.18)  (board 43)
    --diff-del-bg   | rgba(244,71,71,.15)       | g7 --diff-del rgba(244,71,71,.18)    (board 43)
-   --accent-text   | #71a1fe                   | g2 --info (identical value, name dropped)
-   --ok            | #6db083                   | g3 --g3-lib-green (identical, name dropped)
+   --accent-text   | #8fb6ff                   | g2 --info (identical value, name dropped)
+   --ok            | #7cbf92                   | g3 --g3-lib-green (identical, name dropped)
    --on-primary    | #ffffff                   | g5 --g5-on-primary (identical, name dropped)
    Agreeing duplicates merged unchanged: --syn-text/str/num/fn, --syn-ns, --g4-syn-cls (=--syn-cls), --g4-syn-cmt (=--syn-com).
    Prefixes dropped: --g3-* --g4-* --g5-* (stop-*, client-bg, hl-line, lang-*, tl-*, term-bg).

@@ -15,7 +15,7 @@ Source of truth: `UI-00-design-tokens-theme.md` §4 and `UI-01-component-kit.md`
 | `--sel` #2a4371 | `c.element_selected` / `c.ghost_element_selected` |
 | `--tab-active` #233558 | `c.tab_active_background` |
 | `--accent` #538af9 | `c.icon_accent`, `c.border_focused` (focus ring) |
-| `--accent-text` #71a1fe | `c.text_accent`, `s.info` |
+| `--accent-text` #8fb6ff | `c.text_accent`, `s.info` |
 | `--accent-hover` #a9c4ff | `c.link_text_hover` |
 | `--hover` #ffffff14 | `c.element_hover` / `c.ghost_element_hover` |
 | `--hl-line` | `c.editor_active_line_background` |
