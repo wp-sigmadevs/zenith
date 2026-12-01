@@ -26,7 +26,7 @@ pub const PRIMARY: u32 = 0x2f6be0;
 pub const PRIMARY_HOVER: u32 = 0x2a62d4;
 pub const PRIMARY_ACTIVE: u32 = 0x285bbe;
 pub const ON_PRIMARY: u32 = 0xffffff;
-pub const AGENT: u32 = 0xff7a3d;
+pub const AGENT: u32 = 0xff8b55;
 pub const AGENT_BG: u32 = 0xff7a3d24;
 pub const TRACK_OFF: u32 = 0x4a4d54;
 pub const BADGE_BG: u32 = 0x4a5b8c;
@@ -74,7 +74,7 @@ pub const LOGO_SPARK: u32 = 0xfff4d6;
 
 pub const LANG_PHP: u32 = 0x7e57c2;
 pub const LANG_JS: u32 = 0xd8b860;
-pub const LANG_SH: u32 = 0x6db083;
+pub const LANG_SH: u32 = 0x7cbf92;
 pub const LANG_HTTP: u32 = 0x4fb3be;
 pub const LANG_TS: u32 = 0x50a8ff;
 

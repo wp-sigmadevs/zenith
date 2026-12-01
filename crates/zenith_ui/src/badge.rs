@@ -300,7 +300,7 @@ mod tests {
 
             let (agent_bg, agent_fg) = Tone::Agent.colors(&zd);
             assert_eq!(Rgba::from(agent_bg), Rgba::from(tokens::rgba(0xff7a3d24)));
-            assert_eq!(Rgba::from(agent_fg), Rgba::from(tokens::rgb(0xff7a3d)));
+            assert_eq!(Rgba::from(agent_fg), Rgba::from(tokens::rgb(0xff8b55)));
 
             assert_eq!(
                 Rgba::from(Tone::Warn.mark(&zd)),
