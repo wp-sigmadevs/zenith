@@ -14168,3 +14168,43 @@ async fn test_replace_in_directory_names_the_worktree_when_there_are_several(
     }
     assert_eq!(*sent.borrow(), ["api/src", "api"]);
 }
+
+#[gpui::test]
+async fn test_find_in_files_goes_to_zenith_search_when_it_is_active(cx: &mut gpui::TestAppContext) {
+    init_test_with_editor(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root", json!({ "inc": { "a.php": "" } }))
+        .await;
+    let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(cx, ProjectPanel::new);
+    cx.run_until_parked();
+
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let upstream = std::rc::Rc::new(std::cell::Cell::new(0));
+    cx.update(|_, cx| {
+        cx.set_global(zed_actions::zenith_search::Active);
+        let sent = sent.clone();
+        cx.on_action(
+            move |action: &zed_actions::zenith_search::ReplaceInDirectory, _| {
+                sent.borrow_mut()
+                    .push((action.directory.clone(), action.replace));
+            },
+        );
+        let upstream = upstream.clone();
+        cx.on_action(move |_: &zed_actions::search::NewSearchInDirectory, _| {
+            upstream.set(upstream.get() + 1);
+        });
+    });
+    select_path(&panel, "root/inc", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.new_search_in_directory(&NewSearchInDirectory, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(*sent.borrow(), [("inc".to_string(), false)]);
+    assert_eq!(upstream.get(), 0);
+}

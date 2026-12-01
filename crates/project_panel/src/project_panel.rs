@@ -4299,6 +4299,9 @@ impl ProjectPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if cx.has_global::<zed_actions::zenith_search::Active>() {
+            return self.zenith_search_directory(false, window, cx); // Zenith hook
+        }
         if let Some((worktree, entry)) = self.selected_sub_entry(cx) {
             let dir_path = if entry.is_dir() {
                 entry.path.clone()
@@ -8571,11 +8574,21 @@ actions!(
     ]
 );
 
-// Zenith: the folder menu's Replace in Files entry.
+// Zenith: the folder menu's Find / Replace in Files entries.
 impl ProjectPanel {
     fn replace_in_directory(
         &mut self,
         _: &ReplaceInDirectory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.zenith_search_directory(true, window, cx);
+    }
+
+    /// Sends the selected folder to Zenith's Find / Replace in Files popup.
+    fn zenith_search_directory(
+        &mut self,
+        replace: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -8602,7 +8615,7 @@ impl ProjectPanel {
             relative.into_owned()
         };
         window.dispatch_action(
-            Box::new(zed_actions::zenith_search::ReplaceInDirectory { directory }),
+            Box::new(zed_actions::zenith_search::ReplaceInDirectory { directory, replace }),
             cx,
         );
     }

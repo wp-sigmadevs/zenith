@@ -22,7 +22,7 @@ use web_time::Instant;
 
 mod preview;
 
-const CONTEXT_MENU_MIN_WIDTH: Pixels = px(200.);
+const CONTEXT_MENU_MIN_WIDTH: Pixels = px(260.);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum SubmenuOpenTrigger {
@@ -3303,7 +3303,7 @@ mod tests {
             });
             SubmenuTestView {
                 menu,
-                left: px(400.),
+                left: px(340.),
             }
         });
         cx.run_until_parked();

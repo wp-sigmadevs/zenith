@@ -420,7 +420,7 @@ impl FindInFilesModal {
         let roots: Vec<(PathBuf, String)> = self
             .project
             .read(cx)
-            .worktrees(cx)
+            .visible_worktrees(cx)
             .map(|worktree| {
                 let worktree = worktree.read(cx);
                 (
@@ -1122,7 +1122,6 @@ impl FindInFilesModal {
         self.mask_menu.is_deployed()
     }
 
-    #[cfg(test)]
     pub(crate) fn is_replace(&self) -> bool {
         self.replace.is_some()
     }

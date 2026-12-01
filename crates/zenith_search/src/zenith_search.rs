@@ -148,7 +148,16 @@ pub fn init(cx: &mut App) {
         });
         workspace.register_action(
             |workspace, action: &zed_actions::zenith_search::ReplaceInDirectory, window, cx| {
-                find_in_files::FindInFilesModal::open(workspace, true, window, cx);
+                // Already open in this mode (a pinned popup): rescope it. `open` would close it.
+                if let Some(modal) = workspace.active_modal::<find_in_files::FindInFilesModal>(cx) {
+                    if modal.read(cx).is_replace() == action.replace {
+                        modal.update(cx, |modal, cx| {
+                            modal.set_directory(&action.directory, window, cx)
+                        });
+                        return;
+                    }
+                }
+                find_in_files::FindInFilesModal::open(workspace, action.replace, window, cx);
                 if let Some(modal) = workspace.active_modal::<find_in_files::FindInFilesModal>(cx) {
                     modal.update(cx, |modal, cx| {
                         modal.set_directory(&action.directory, window, cx)
@@ -3430,6 +3439,7 @@ mod tests {
         let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
         cx.dispatch_action(zed_actions::zenith_search::ReplaceInDirectory {
             directory: "inc".into(),
+            replace: true,
         });
         cx.run_until_parked();
         let modal = workspace.update(cx, |workspace, cx| {
@@ -3441,6 +3451,115 @@ mod tests {
         cx.run_until_parked();
         assert!(modal.read_with(cx, |m, _| m.is_replace()));
         assert!(modal.read_with(cx, |m, _| m.scope() == find_in_files::Scope::Directory));
+        assert_eq!(modal.read_with(cx, |m, _| m.hit_labels()), ["a.php:1"]);
+    }
+
+    #[gpui::test]
+    async fn test_find_in_directory_opens_find_scoped_to_the_directory(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                "/root",
+                serde_json::json!({
+                    "inc": { "a.php": "add_action();\n" },
+                    "src": { "b.php": "add_action();\n" },
+                }),
+            )
+            .await;
+        let project = Project::test(app_state.fs.clone(), ["/root".as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.dispatch_action(zed_actions::zenith_search::ReplaceInDirectory {
+            directory: "inc".into(),
+            replace: false,
+        });
+        cx.run_until_parked();
+        let modal = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .expect("open")
+        });
+        modal.update_in(cx, |m, window, cx| m.set_query("add_action", window, cx));
+        cx.run_until_parked();
+        assert!(!modal.read_with(cx, |m, _| m.is_replace()));
+        assert!(modal.read_with(cx, |m, _| m.scope() == find_in_files::Scope::Directory));
+        assert_eq!(modal.read_with(cx, |m, _| m.hit_labels()), ["a.php:1"]);
+    }
+
+    #[gpui::test]
+    async fn test_find_in_directory_rescopes_an_open_pinned_popup(cx: &mut TestAppContext) {
+        let (workspace, modal, cx) = open_find_in_files(
+            serde_json::json!({ "inc": { "a.php": "add_action();\n" }, "b.php": "add_action();\n" }),
+            cx,
+        )
+        .await;
+        cx.dispatch_action(TogglePinFindPopup);
+        cx.dispatch_action(zed_actions::zenith_search::ReplaceInDirectory {
+            directory: "inc".into(),
+            replace: false,
+        });
+        cx.run_until_parked();
+        let still_open = workspace.read_with(cx, |w, cx| {
+            w.active_modal::<find_in_files::FindInFilesModal>(cx)
+                .is_some()
+        });
+        assert!(still_open);
+        modal.update_in(cx, |m, window, cx| m.set_query("add_action", window, cx));
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.scope() == find_in_files::Scope::Directory));
+        assert_eq!(modal.read_with(cx, |m, _| m.hit_labels()), ["a.php:1"]);
+    }
+
+    #[gpui::test]
+    async fn test_directory_named_like_the_root_ignores_a_hidden_worktree(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                "/app",
+                serde_json::json!({
+                    "app": { "a.php": "add_action();\n" },
+                    "b.php": "add_action();\n",
+                }),
+            )
+            .await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/outside", serde_json::json!({ "c.php": "" }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), ["/app".as_ref()], cx).await;
+        // A file opened from outside the project adds a hidden worktree.
+        // Hidden worktrees are held weakly: keep this one alive for the whole test.
+        let _hidden = project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree("/outside", false, cx)
+            })
+            .await
+            .unwrap();
+        project.read_with(cx, |project, cx| {
+            assert_eq!(project.worktrees(cx).count(), 2);
+            assert_eq!(project.visible_worktrees(cx).count(), 1);
+        });
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.dispatch_action(zed_actions::zenith_search::ReplaceInDirectory {
+            directory: "app".into(),
+            replace: false,
+        });
+        cx.run_until_parked();
+        let modal = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .expect("open")
+        });
+        modal.update_in(cx, |m, window, cx| m.set_query("add_action", window, cx));
+        cx.run_until_parked();
         assert_eq!(modal.read_with(cx, |m, _| m.hit_labels()), ["a.php:1"]);
     }
 
