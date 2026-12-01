@@ -21690,6 +21690,10 @@ fn zenith_float_dock(
     if container.style().size.width.is_none() {
         container = container.w(px(300.)).flex_none();
     }
+    // Beside the editor the dock row stretches it; floating, it must fill the wrapper itself.
+    let container = container
+        .h_full()
+        .debug_selector(move || format!("zenith-floating-dock-panel-{position:?}"));
     let dock = dock.downgrade();
     let wrapper = div()
         .id(match position {
@@ -21770,7 +21774,15 @@ mod zenith_float_tests {
         });
         cx.simulate_resize(size(px(800.), px(700.)));
         cx.run_until_parked();
-        assert!(cx.debug_bounds("zenith-floating-dock-Left").is_some());
+        let wrapper = cx
+            .debug_bounds("zenith-floating-dock-Left")
+            .expect("floating dock bounds");
+        let panel = cx
+            .debug_bounds("zenith-floating-dock-panel-Left")
+            .expect("floating panel bounds");
+        // The panel fills the floating dock top to bottom, not just its header.
+        assert_eq!(panel.size.height, wrapper.size.height);
+        assert!(wrapper.size.height > px(300.));
         let center = cx
             .debug_bounds("zenith-center-island")
             .expect("center island bounds");
