@@ -2065,14 +2065,19 @@ fn include_globs(mask: &str, directory: &str) -> Vec<String> {
         return masks.map(str::to_string).collect();
     }
     // The directory is a literal path, not a glob: `app/[slug]` must not read as a class.
-    let directory = escape_glob(directory);
+    let escaped = escape_glob(directory);
     let masks: Vec<&str> = masks.collect();
     if masks.is_empty() {
-        vec![directory]
+        // The matcher takes a plain source as a path prefix, but an escaped one only as a glob.
+        vec![if escaped == directory {
+            escaped
+        } else {
+            format!("{escaped}/**")
+        }]
     } else {
         masks
             .into_iter()
-            .map(|glob| format!("{directory}/**/{glob}"))
+            .map(|glob| format!("{escaped}/**/{glob}"))
             .collect()
     }
 }
@@ -2330,7 +2335,20 @@ mod tests {
         let rel = util::rel_path::RelPath::new_test;
         assert!(matcher.is_match(rel("app/[slug]/page.php")));
         assert!(!matcher.is_match(rel("app/s/page.php")));
-        assert_eq!(include_globs("", "a{b}?*"), ["a[{]b[}][?][*]"]);
+        assert_eq!(include_globs("", "a{b}?*"), ["a[{]b[}][?][*]/**"]);
+    }
+
+    #[test]
+    fn test_a_directory_with_glob_characters_and_no_mask_matches_its_files() {
+        let rel = util::rel_path::RelPath::new_test;
+        let matcher = |directory| {
+            let globs = include_globs("", directory);
+            PathMatcher::new(&globs, util::paths::PathStyle::Unix).unwrap()
+        };
+        assert!(matcher("app/[slug]").is_match(rel("app/[slug]/page.php")));
+        assert!(!matcher("app/[slug]").is_match(rel("app/s/page.php")));
+        assert!(matcher("src").is_match(rel("src/a.php")));
+        assert!(!matcher("src").is_match(rel("lib/a.php")));
     }
 
     #[test]
