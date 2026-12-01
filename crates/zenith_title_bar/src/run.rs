@@ -153,6 +153,18 @@ impl RunModel {
             .or_else(|| self.configs.first())
     }
 
+    /// Whether the selection is a debug scenario; before the first refresh the saved id's kind
+    /// says so, as it does for [`Self::label`].
+    pub fn is_debug_selected(&self) -> bool {
+        match self.selected_config() {
+            Some(config) => config.is_debug(),
+            None => self
+                .selected
+                .as_deref()
+                .is_some_and(|id| id.starts_with("debug:")),
+        }
+    }
+
     pub fn label(&self) -> SharedString {
         if let Some(config) = self.selected_config() {
             return config.label().to_string().into();
@@ -512,7 +524,7 @@ pub(crate) fn run_controls(
         || (SharedString::from(NO_CONFIGURATION), false, false),
         |model| {
             let model = model.read(cx);
-            let is_debug = model.selected_config().is_some_and(RunConfig::is_debug);
+            let is_debug = model.is_debug_selected();
             (model.label(), model.is_running(), is_debug)
         },
     );
@@ -742,6 +754,21 @@ mod tests {
         reloaded.read_with(&cx, |model, _| {
             assert_eq!(model.selected.as_deref(), Some("debug:Listen for Xdebug"));
             assert_eq!(model.label(), "Listen for Xdebug");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_debug_icon_is_known_before_the_first_refresh(cx: &mut TestAppContext) {
+        let (project, mut cx) = setup("/run-debug-icon", cx).await;
+        let model = model(&project, &mut cx);
+        model.update(&mut cx, |model, cx| {
+            model.select("debug:Listen for Xdebug".to_string(), cx)
+        });
+        cx.run_until_parked();
+        let reloaded = cx.update(|_, cx| cx.new(|cx| RunModel::new(&project, cx)));
+        reloaded.read_with(&cx, |model, _| {
+            assert!(model.configs().is_empty(), "not refreshed yet");
+            assert!(model.is_debug_selected());
         });
     }
 
