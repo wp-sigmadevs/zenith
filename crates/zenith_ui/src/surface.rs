@@ -114,7 +114,7 @@ impl RenderOnce for DialogFrame {
             .children(self.footer);
 
         let frame = v_flex()
-            .id(self.id)
+            .id(self.id.clone())
             .key_context(DIALOG_CONTEXT)
             .track_focus(&self.focus)
             .tab_group()
@@ -132,8 +132,13 @@ impl RenderOnce for DialogFrame {
             .child(body)
             .when(has_footer, |d| d.child(footer));
 
-        motion::dialog_in(frame, "zenith-dialog-in")
+        motion::dialog_in(frame, dialog_animation_id(&self.id))
     }
+}
+
+/// One animation id per dialog: the fade state is keyed by it, so two dialogs must not share.
+fn dialog_animation_id(id: &ElementId) -> ElementId {
+    (id.clone(), "dialog-in").into()
 }
 
 #[derive(IntoElement)]
@@ -439,6 +444,14 @@ impl RenderOnce for EmptyState {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn test_each_dialog_has_its_own_animation_id() {
+        assert_ne!(
+            dialog_animation_id(&"deploy".into()),
+            dialog_animation_id(&"templates".into())
+        );
+    }
 
     #[test]
     fn test_dialog_width_clamps_to_viewport() {
