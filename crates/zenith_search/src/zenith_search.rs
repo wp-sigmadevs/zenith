@@ -282,9 +282,9 @@ fn tool_window_color(name: &str) -> Color {
         "Structure" | "Outline" => 0xe5c05a,
         "Problems" => 0xe0705a,
         "Terminal" => 0xb08ad8,
-        "Services" | "Run" => 0x6db083,
+        "Services" | "Run" => return Color::Success,
         "TODO" => 0xc9a27a,
-        "Agents" | "Agent" => 0xff7a3d,
+        "Agents" | "Agent" => zenith_ui::tokens::AGENT,
         _ => return Color::Muted,
     };
     Color::Custom(gpui::rgb(hue).into())
@@ -4441,10 +4441,6 @@ mod tests {
             ]
         );
     }
-    mod zenith_ui {
-        gpui::actions!(zenith_ui, [FocusNextControl, FocusPreviousControl]);
-    }
-
     #[gpui::test]
     fn test_keymap_opens_search_like_phpstorm(cx: &mut TestAppContext) {
         cx.update(|cx| {

@@ -215,7 +215,7 @@ fn search_box(action: Box<dyn gpui::Action>, cx: &App) -> impl IntoElement + use
 }
 
 /// Plan 34: orange marks anything an agent did; nothing else in the UI uses it.
-pub const AGENT_ORANGE: u32 = 0xff7a3d;
+pub const AGENT_ORANGE: u32 = zenith_ui::tokens::AGENT;
 
 /// Agent activity of one project, as the title-bar chip shows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
