@@ -108,8 +108,11 @@ pub const CENTRED_SEARCH_MIN_WIDTH: Pixels = px(1100.);
 /// Board 55: below this width the title bar shows icons only.
 pub const COMPACT_TITLE_BELOW: Pixels = px(700.);
 
-pub fn compact(window: &Window) -> bool {
-    window.viewport_size().width < COMPACT_TITLE_BELOW
+/// Never with `zenith.title_bar.enabled` off: the title bar is then upstream's, which keeps
+/// the project name at every width.
+pub fn compact(window: &Window, cx: &App) -> bool {
+    ZenithTitleBarSettings::get_global(cx).enabled
+        && window.viewport_size().width < COMPACT_TITLE_BELOW
 }
 
 /// Zenith's title bar middle: search, run controls, agent chip. One element, because
@@ -118,7 +121,7 @@ pub fn middle(project: &Entity<Project>, window: &Window, cx: &App) -> AnyElemen
     if !ZenithTitleBarSettings::get_global(cx).enabled {
         return Empty.into_any_element();
     }
-    let compact = compact(window);
+    let compact = compact(window, cx);
     let search = cx
         .build_action("zenith_search::Toggle", None)
         .ok()
@@ -620,9 +623,29 @@ mod tests {
         let mut cx = setup_probe("/compact-breakpoint", cx).await;
         cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(600.)));
         cx.run_until_parked();
-        assert!(!cx.update(|window, _| super::compact(window)));
+        assert!(!cx.update(|window, cx| super::compact(window, cx)));
         cx.simulate_resize(gpui::size(gpui::px(699.), gpui::px(600.)));
         cx.run_until_parked();
-        assert!(cx.update(|window, _| super::compact(window)));
+        assert!(cx.update(|window, cx| super::compact(window, cx)));
+    }
+
+    #[gpui::test]
+    async fn test_compact_never_with_the_title_bar_setting_off(cx: &mut TestAppContext) {
+        use gpui::BorrowAppContext as _;
+        let mut cx = setup_probe("/compact-off", cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+        cx.update(|_, cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.zenith = Some(settings::ZenithSettingsContent {
+                        title_bar: Some(settings::ZenithTitleBarSettingsContent {
+                            enabled: Some(false),
+                        }),
+                        ..Default::default()
+                    });
+                });
+            });
+        });
+        assert!(!cx.update(|window, cx| super::compact(window, cx)));
     }
 }
