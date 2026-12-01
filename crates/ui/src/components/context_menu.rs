@@ -1541,7 +1541,9 @@ impl ContextMenu {
             "Split Right" | "Split Left" | "Split Up" | "Split Down" | "Split Pane" => {
                 Some((IconName::Split, Color::Muted))
             }
-            "Close" | "Close Others" | "Close All" => Some((IconName::Close, Color::Muted)),
+            "Close" | "Close Others" | "Close Other Tabs" | "Close All" => {
+                Some((IconName::Close, Color::Muted))
+            }
             "New Terminal" => Some((IconName::Terminal, Color::Muted)),
             _ => None,
         }
@@ -2657,6 +2659,14 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
 
     use super::*;
+
+    #[test]
+    fn test_close_other_tabs_has_the_close_icon() {
+        assert!(matches!(
+            ContextMenu::zenith_default_icon("Close Other Tabs"),
+            Some((IconName::Close, _))
+        ));
+    }
 
     struct SubmenuTestView {
         menu: Entity<ContextMenu>,
