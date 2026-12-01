@@ -42,10 +42,7 @@ impl ToolWindowHeader {
         self
     }
 
-    pub fn on_hide(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_hide(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_hide = Some(Rc::new(f));
         self
     }
@@ -61,9 +58,12 @@ impl RenderOnce for ToolWindowHeader {
             .pr(px(8.))
             .justify_between()
             .child(
-                Label::new(self.title)
-                    .size(LabelSize::Custom(T::FS_HEAD))
-                    .weight(FontWeight::SEMIBOLD),
+                div().flex_1().min_w_0().child(
+                    Label::new(self.title)
+                        .size(LabelSize::Custom(T::FS_HEAD))
+                        .weight(FontWeight::SEMIBOLD)
+                        .truncate(),
+                ),
             )
             .child(
                 h_flex()
@@ -124,10 +124,7 @@ impl ToolWindowTabs {
         self
     }
 
-    pub fn on_hide(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_hide(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_hide = Some(Rc::new(f));
         self
     }
@@ -171,11 +168,7 @@ impl RenderOnce for ToolWindowTabs {
                     .on_action(move |_: &menu::Confirm, w, cx| {
                         on_confirm(&ClickEvent::default(), w, cx)
                     })
-                    .child(
-                        Icon::new(tab.icon)
-                            .size(IconSize::Small)
-                            .color(text_color),
-                    )
+                    .child(Icon::new(tab.icon).size(IconSize::Small).color(text_color))
                     .child(
                         Label::new(tab.label)
                             .size(LabelSize::Custom(T::FS_BASE))
@@ -198,24 +191,22 @@ impl RenderOnce for ToolWindowTabs {
             .pr(px(6.))
             .justify_between()
             .child(tab_list)
-            .child(
-                h_flex()
-                    .gap(px(2.))
-                    .children(self.menu)
-                    .when_some(self.on_hide, |this, on_hide| {
-                        this.child(
-                            div().debug_selector(|| "tool-window-hide".into()).child(
-                                IconButton::new("tool-window-hide", IconName::Close)
-                                    .icon_size(IconSize::Small)
-                                    .icon_color(Color::Muted)
-                                    .tab_index(0isize)
-                                    .aria_label("Hide")
-                                    .tooltip(Tooltip::text("Hide"))
-                                    .on_click(move |e, w, cx| on_hide(e, w, cx)),
-                            ),
-                        )
-                    }),
-            )
+            .child(h_flex().gap(px(2.)).children(self.menu).when_some(
+                self.on_hide,
+                |this, on_hide| {
+                    this.child(
+                        div().debug_selector(|| "tool-window-hide".into()).child(
+                            IconButton::new("tool-window-hide", IconName::Close)
+                                .icon_size(IconSize::Small)
+                                .icon_color(Color::Muted)
+                                .tab_index(0isize)
+                                .aria_label("Hide")
+                                .tooltip(Tooltip::text("Hide"))
+                                .on_click(move |e, w, cx| on_hide(e, w, cx)),
+                        ),
+                    )
+                },
+            ))
     }
 }
 
@@ -240,6 +231,33 @@ mod tests {
         }
     }
 
+    struct LongTitleProbe;
+
+    impl Render for LongTitleProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(200.)).child(
+                ToolWindowHeader::new(
+                    "h",
+                    "A tool window title far too long to fit in two hundred pixels",
+                )
+                .on_hide(|_, _, _| {}),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn test_long_title_truncates_and_keeps_the_hide_button_inside(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| LongTitleProbe);
+        cx.run_until_parked();
+        let hide = cx.debug_bounds("tool-window-hide").expect("hide button");
+        assert!(
+            hide.right() <= px(200.),
+            "hide button ends at {:?}",
+            hide.right()
+        );
+    }
+
     #[gpui::test]
     fn test_header_is_36_px(cx: &mut gpui::TestAppContext) {
         crate::test_support::init(cx);
@@ -248,7 +266,10 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(
-            cx.debug_bounds("probe").expect("probe rendered").size.height,
+            cx.debug_bounds("probe")
+                .expect("probe rendered")
+                .size
+                .height,
             px(36.)
         );
     }
