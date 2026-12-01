@@ -300,7 +300,19 @@ impl RenderOnce for Segmented {
                 .map(|_| cx.focus_handle())
                 .collect::<Vec<FocusHandle>>()
         });
+        // Options can be added after the first render.
+        handles.update(cx, |handles, cx| {
+            while handles.len() < count {
+                handles.push(cx.focus_handle());
+            }
+        });
         let handles = handles.read(cx).clone();
+        // With no valid selection the first segment stays reachable.
+        let tab_stop_at = if self.selected < count {
+            self.selected
+        } else {
+            0
+        };
         let c = cx.theme().colors();
         h_flex()
             .id(self.id.clone())
@@ -315,7 +327,10 @@ impl RenderOnce for Segmented {
             .children(self.options.into_iter().enumerate().map(|(idx, opt)| {
                 let is_selected = idx == self.selected;
                 let cb = on_select.clone();
-                let handle = handles[idx].clone().tab_index(0).tab_stop(is_selected);
+                let handle = handles[idx]
+                    .clone()
+                    .tab_index(0)
+                    .tab_stop(idx == tab_stop_at);
                 let neighbours = handles.clone();
                 let on_arrow = on_select.clone();
                 h_flex()
@@ -568,6 +583,62 @@ mod tests {
         // Tab left the group after its one stop: Enter reaches no segment.
         cx.simulate_keystrokes("enter");
         assert_eq!(selected.get(), None);
+    }
+
+    struct VariableSegmented {
+        count: usize,
+        selected: usize,
+        picked: Rc<Cell<Option<usize>>>,
+    }
+
+    impl Render for VariableSegmented {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let picked = self.picked.clone();
+            Segmented::new(
+                "variable",
+                "Variable",
+                (0..self.count).map(|i| format!("option {i}")),
+                self.selected,
+            )
+            .on_select(move |idx, _, _| picked.set(Some(idx)))
+        }
+    }
+
+    #[gpui::test]
+    fn test_segmented_survives_gaining_options(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let picked = Rc::new(Cell::new(None));
+        let (host, cx) = cx.add_window_view(|_, _| VariableSegmented {
+            count: 2,
+            selected: 0,
+            picked: picked.clone(),
+        });
+        cx.run_until_parked();
+        host.update(cx, |host, cx| {
+            host.count = 3;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| window.focus_next(app));
+        cx.simulate_keystrokes("right right");
+        assert_eq!(picked.get(), Some(2));
+    }
+
+    #[gpui::test]
+    fn test_segmented_with_no_valid_selection_keeps_its_first_segment_focusable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        crate::test_support::init(cx);
+        let picked = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view(|_, _| VariableSegmented {
+            count: 3,
+            selected: 5,
+            picked: picked.clone(),
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| window.focus_next(app));
+        cx.simulate_keystrokes("right");
+        assert_eq!(picked.get(), Some(1));
     }
 
     #[test]
