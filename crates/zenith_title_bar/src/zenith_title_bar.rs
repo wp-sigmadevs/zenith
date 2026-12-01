@@ -152,7 +152,16 @@ pub fn middle(project: &Entity<Project>, window: &Window, cx: &App) -> AnyElemen
                 this.child(
                     anchored()
                         .position(point((viewport - SEARCH_WIDTH) * 0.5 - px(4.), top))
-                        .child(search),
+                        // The anchored box sits outside this row's bounds, so the row's guard
+                        // above never sees a press on it.
+                        .child(
+                            div()
+                                // The button's 4 px padding either side, and the full box height.
+                                .w(SEARCH_WIDTH + px(8.))
+                                .h(SEARCH_HEIGHT)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(search),
+                        ),
                 )
             } else {
                 this.child(search).child(div().w(px(10.)))
@@ -357,9 +366,7 @@ fn dispatch(action: Box<dyn Action>) -> impl Fn(&gpui::ClickEvent, &mut Window, 
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        AgentChip, AgentCounts, agent_chip_aria_label, agent_chip_label, badge_name,
-    };
+    use super::{AgentChip, AgentCounts, agent_chip_aria_label, agent_chip_label, badge_name};
     use gpui::{EntityId, TestAppContext};
 
     #[gpui::test]
@@ -467,10 +474,7 @@ mod tests {
         }
     }
 
-    async fn setup_probe(
-        root: &str,
-        cx: &mut TestAppContext,
-    ) -> gpui::VisualTestContext {
+    async fn setup_probe(root: &str, cx: &mut TestAppContext) -> gpui::VisualTestContext {
         let app_state = cx.update(|cx| {
             let app_state = workspace::AppState::test(cx);
             workspace::init(app_state.clone(), cx);
@@ -482,7 +486,8 @@ mod tests {
             .as_fake()
             .insert_tree(root, serde_json::json!({ "index.php": "" }))
             .await;
-        let project = project::Project::test(app_state.fs.clone(), [std::path::Path::new(root)], cx).await;
+        let project =
+            project::Project::test(app_state.fs.clone(), [std::path::Path::new(root)], cx).await;
         let window = cx.add_window(|_, _| MiddleProbe(project.clone()));
         let cx = gpui::VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
@@ -499,6 +504,80 @@ mod tests {
             .expect("search box rendered");
         assert_eq!(bounds.origin.x, gpui::px(630.));
         assert_eq!(bounds.size.width, gpui::px(340.));
+    }
+
+    struct PressProbe {
+        project: gpui::Entity<project::Project>,
+        presses: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl gpui::Render for PressProbe {
+        fn render(
+            &mut self,
+            window: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+            let presses = self.presses.clone();
+            // Stands in for the platform title bar, which starts a window move on a left press.
+            gpui::div()
+                .w_full()
+                .h_full()
+                .on_mouse_down(gpui::MouseButton::Left, move |_, _, _| {
+                    presses.set(presses.get() + 1)
+                })
+                .child(super::middle(&self.project, window, cx))
+        }
+    }
+
+    #[gpui::test]
+    async fn test_press_on_the_centred_search_box_does_not_reach_the_title_bar(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            workspace::init(app_state.clone(), cx);
+            crate::init(cx);
+            app_state
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/search-press", serde_json::json!({ "index.php": "" }))
+            .await;
+        let project = project::Project::test(
+            app_state.fs.clone(),
+            [std::path::Path::new("/search-press")],
+            cx,
+        )
+        .await;
+        let presses = std::rc::Rc::new(std::cell::Cell::new(0));
+        let window = cx.add_window({
+            let presses = presses.clone();
+            move |_, _| PressProbe { project, presses }
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds("zenith-search-everywhere-box")
+            .expect("search box rendered");
+        for point in [
+            bounds.center(),
+            bounds.origin + gpui::point(gpui::px(1.), gpui::px(1.)),
+            // The box's lower edge lies outside the button, which the press fell through.
+            bounds.bottom_right() - gpui::point(gpui::px(1.), gpui::px(1.)),
+        ] {
+            cx.simulate_mouse_down(point, gpui::MouseButton::Left, gpui::Modifiers::none());
+        }
+        assert_eq!(presses.get(), 0);
+        // Control: a press elsewhere in the bar does reach the parent.
+        cx.simulate_mouse_down(
+            gpui::point(gpui::px(5.), gpui::px(100.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        assert_eq!(presses.get(), 1);
     }
 
     #[gpui::test]
