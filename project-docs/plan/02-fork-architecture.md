@@ -71,6 +71,7 @@ Rule: an inline edit in an upstream file is a **call site only** (one line, or a
 | `crates/project_panel/src/project_panel.rs` | `:1195` `let search_active = cx.has_global::<zed_actions::zenith_search::Active>();`; `:1255-1257` `.when(search_active, ..)` adds "Replace in Files…"; `:7792` `.on_action(cx.listener(Self::replace_in_directory))` | `:8574` Replace in Files handler and `actions!` |
 | `crates/title_bar/src/title_bar.rs` | `:358-364` `.when(!zenith_title_bar::compact(window, cx), ..)` around the project name; `:383` `zenith_title_bar::middle(&self.project, window, cx)` | none |
 | `crates/zed_actions/src/lib.rs` | none | `:1021` existing `zenith_search` module: `Active` global (`:1024`), `ReplaceInDirectory` action (`:1035`) |
+| `crates/editor/src/editor.rs` | `:9060` minimap font `ZENITH_MINIMAP_FONT` (skeleton minimap, Flow Block, OFL, `assets/fonts/flow-block/`) | const `ZENITH_MINIMAP_FONT` + `zenith_minimap_tests` at end of file |
 
 Deviations from the rule, accepted: `context_menu.rs` edits sit inside a Zenith fn that already lives in the upstream `impl`; `dock.rs` keeps its Zenith methods in an `impl Dock` block before the test module, not at the last line.
 
