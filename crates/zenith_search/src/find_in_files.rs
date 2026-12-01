@@ -420,7 +420,7 @@ impl FindInFilesModal {
         let roots: Vec<(PathBuf, String)> = self
             .project
             .read(cx)
-            .worktrees(cx)
+            .visible_worktrees(cx)
             .map(|worktree| {
                 let worktree = worktree.read(cx);
                 (

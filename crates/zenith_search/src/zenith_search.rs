@@ -3514,6 +3514,56 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_directory_named_like_the_root_ignores_a_hidden_worktree(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                "/app",
+                serde_json::json!({
+                    "app": { "a.php": "add_action();\n" },
+                    "b.php": "add_action();\n",
+                }),
+            )
+            .await;
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/outside", serde_json::json!({ "c.php": "" }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), ["/app".as_ref()], cx).await;
+        // A file opened from outside the project adds a hidden worktree.
+        // Hidden worktrees are held weakly: keep this one alive for the whole test.
+        let _hidden = project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree("/outside", false, cx)
+            })
+            .await
+            .unwrap();
+        project.read_with(cx, |project, cx| {
+            assert_eq!(project.worktrees(cx).count(), 2);
+            assert_eq!(project.visible_worktrees(cx).count(), 1);
+        });
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.dispatch_action(zed_actions::zenith_search::ReplaceInDirectory {
+            directory: "app".into(),
+            replace: false,
+        });
+        cx.run_until_parked();
+        let modal = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .expect("open")
+        });
+        modal.update_in(cx, |m, window, cx| m.set_query("add_action", window, cx));
+        cx.run_until_parked();
+        assert_eq!(modal.read_with(cx, |m, _| m.hit_labels()), ["a.php:1"]);
+    }
+
+    #[gpui::test]
     async fn test_find_in_files_funnel_filters_hits_by_context(cx: &mut TestAppContext) {
         use find_in_files::SearchContext::*;
         let (_, modal, cx) = open_find_in_files(
