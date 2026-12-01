@@ -401,16 +401,8 @@ impl FindInFilesModal {
             String::new()
         };
         let directory = if self.scope == Scope::Directory {
-            let roots: Vec<PathBuf> = self
-                .project
-                .read(cx)
-                .worktrees(cx)
-                .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
-                .collect();
-            relative_directory(&self.directory.read(cx).text(cx), &roots)
+            self.directory_target(cx).0
         } else {
-            // ponytail: the name goes in as a glob, so a worktree named with glob
-            // characters ([ ] { } * ?) matches nothing; escape it if that shows up.
             self.module_prefix(cx).unwrap_or_default().to_string()
         };
         include_globs(&mask, &directory)
@@ -420,6 +412,24 @@ impl FindInFilesModal {
     /// with the worktree's name, as the project search tab does.
     fn match_full_paths(&self, cx: &App) -> bool {
         self.module_prefix(cx).is_some()
+            || (self.scope == Scope::Directory && self.directory_target(cx).1)
+    }
+
+    /// The Directory field as the search wants it, and whether it starts with a worktree name.
+    fn directory_target(&self, cx: &App) -> (String, bool) {
+        let roots: Vec<(PathBuf, String)> = self
+            .project
+            .read(cx)
+            .worktrees(cx)
+            .map(|worktree| {
+                let worktree = worktree.read(cx);
+                (
+                    worktree.abs_path().to_path_buf(),
+                    worktree.root_name_str().to_string(),
+                )
+            })
+            .collect();
+        directory_target(&self.directory.read(cx).text(cx), &roots)
     }
 
     /// The Scope tab searches the tabs that were open, nothing else.
@@ -2054,6 +2064,8 @@ fn include_globs(mask: &str, directory: &str) -> Vec<String> {
     if directory.is_empty() {
         return masks.map(str::to_string).collect();
     }
+    // The directory is a literal path, not a glob: `app/[slug]` must not read as a class.
+    let directory = escape_glob(directory);
     let masks: Vec<&str> = masks.collect();
     if masks.is_empty() {
         vec![directory.to_string()]
@@ -2065,18 +2077,42 @@ fn include_globs(mask: &str, directory: &str) -> Vec<String> {
     }
 }
 
-/// The directory as the search wants it: relative to a worktree root. An absolute
-/// path inside a root loses the root; a root itself, or nothing, means everywhere.
-fn relative_directory(input: &str, roots: &[PathBuf]) -> String {
+/// `text` with the glob metacharacters in brackets, so it matches itself.
+fn escape_glob(text: &str) -> String {
+    text.chars().fold(String::new(), |mut out, c| {
+        if "[]*?{}".contains(c) {
+            out.push_str(&format!("[{c}]"));
+        } else {
+            out.push(c);
+        }
+        out
+    })
+}
+
+/// The directory as the search wants it, and whether it starts with a worktree name.
+/// An absolute path inside a root loses the root, or becomes `<worktree name>/<rest>` with
+/// several roots, where a relative input that starts with a worktree name is taken the same
+/// way. A root itself, or nothing, means everywhere.
+fn directory_target(input: &str, roots: &[(PathBuf, String)]) -> (String, bool) {
     let input = input.trim();
-    let relative = roots
-        .iter()
-        .find_map(|root| Path::new(input).strip_prefix(root).ok())
-        .map_or(input, |rest| rest.to_str().unwrap_or(input));
-    relative
-        .trim_start_matches("./")
-        .trim_matches('/')
-        .to_string()
+    let several = roots.len() > 1;
+    let inside = roots.iter().find_map(|(root, name)| {
+        let rest = Path::new(input).strip_prefix(root).ok()?;
+        Some((name, rest.to_str()?))
+    });
+    let tidy = |path: &str| path.trim_start_matches("./").trim_matches('/').to_string();
+    match inside {
+        Some((name, rest)) if several => (tidy(&format!("{name}/{rest}")), true),
+        Some((_, rest)) => (tidy(rest), false),
+        None => {
+            let relative = tidy(input);
+            let named = several
+                && roots.iter().any(|(_, name)| {
+                    relative == *name || relative.starts_with(&format!("{name}/"))
+                });
+            (relative, named)
+        }
+    }
 }
 
 /// The name of the worktree the Module tab searches: that of the active file, else
@@ -2255,12 +2291,46 @@ mod tests {
     }
 
     #[test]
-    fn test_relative_directory_accepts_absolute_paths_inside_a_worktree() {
-        let roots = [PathBuf::from("/work/site")];
-        assert_eq!(relative_directory("/work/site/inc/", &roots), "inc");
-        assert_eq!(relative_directory(" ./inc ", &roots), "inc");
-        assert_eq!(relative_directory("/work/site", &roots), "");
-        assert_eq!(relative_directory("inc/App", &roots), "inc/App");
+    fn test_directory_target_accepts_absolute_paths_inside_a_worktree() {
+        let one = [(PathBuf::from("/work/site"), "site".to_string())];
+        assert_eq!(
+            directory_target("/work/site/inc/", &one),
+            ("inc".into(), false)
+        );
+        assert_eq!(directory_target(" ./inc ", &one), ("inc".into(), false));
+        assert_eq!(directory_target("/work/site", &one), ("".into(), false));
+        assert_eq!(directory_target("inc/App", &one), ("inc/App".into(), false));
+        assert_eq!(
+            directory_target("site/inc", &one),
+            ("site/inc".into(), false)
+        );
+    }
+
+    #[test]
+    fn test_directory_target_names_the_worktree_when_there_are_several() {
+        let two = [
+            (PathBuf::from("/work/site"), "site".to_string()),
+            (PathBuf::from("/work/api"), "api".to_string()),
+        ];
+        assert_eq!(
+            directory_target("/work/api/inc", &two),
+            ("api/inc".into(), true)
+        );
+        assert_eq!(directory_target("api/inc", &two), ("api/inc".into(), true));
+        assert_eq!(directory_target("/work/api", &two), ("api".into(), true));
+        // No worktree named: any worktree's `inc`.
+        assert_eq!(directory_target("inc", &two), ("inc".into(), false));
+    }
+
+    #[test]
+    fn test_directory_glob_characters_are_literal() {
+        let globs = include_globs("*.php", "app/[slug]");
+        assert_eq!(globs, ["app/[[]slug[]]/**/*.php"]);
+        let matcher = PathMatcher::new(&globs, util::paths::PathStyle::Unix).unwrap();
+        let rel = util::rel_path::RelPath::new_test;
+        assert!(matcher.is_match(rel("app/[slug]/page.php")));
+        assert!(!matcher.is_match(rel("app/s/page.php")));
+        assert_eq!(include_globs("", "a{b}?*"), ["a[{]b[}][?][*]"]);
     }
 
     #[test]

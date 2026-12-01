@@ -8591,16 +8591,15 @@ impl ProjectPanel {
                 .map_or_else(|| entry.path.clone(), Arc::from)
         };
         let worktree = worktree.read(cx);
-        // Several roots: the relative path would not say which one, an absolute one does.
+        let relative = path.display(self.project.read(cx).path_style(cx));
+        // Several roots: the relative path would not say which one, so it starts with the
+        // worktree's name, as paths do in project search.
         let directory = if self.project.read(cx).visible_worktrees(cx).count() > 1 {
-            worktree
-                .abs_path()
-                .join(path.as_std_path())
-                .to_string_lossy()
-                .into_owned()
+            format!("{}/{relative}", worktree.root_name_str())
+                .trim_end_matches('/')
+                .to_string()
         } else {
-            path.display(self.project.read(cx).path_style(cx))
-                .into_owned()
+            relative.into_owned()
         };
         window.dispatch_action(
             Box::new(zed_actions::zenith_search::ReplaceInDirectory { directory }),
