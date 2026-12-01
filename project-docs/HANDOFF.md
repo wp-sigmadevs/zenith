@@ -163,3 +163,10 @@ cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
 - De-AI pass done on project docs and README.
 - Next: build UI-00 chunk 0.1, then UI-01, then UI-02..07.
 - Open: telemetry switch sends to Zed servers (plan 18 A8); `0.*` releases marked pre-release by CI; `docs-final` tag; `zenith_core::ui` → `zenith_ui` in gpui-ui-engineer.md and plan 15.
+
+## 2026-12-02 status (home machine)
+- `develop` @ `27ebf309be` pushed. Merged: UI-07 Chunk 7.2 (`CONTEXT_MENU_MIN_WIDTH` 260, test anchor left 340), 12-01 fixes (floating dock fills height and hides while a dialog is open; popup stays open only for a context menu or Picker; skeleton minimap + View → Minimap), Find in Files from the Project panel (`NewSearchInDirectory` hook forwards to the Zenith popup; pinned popup rescoped; hidden worktrees ignored).
+- UI-08 (welcome) planned on branch `ui/08-welcome`: six chunks (8.1, 8.2a, 8.2b, 8.3, 8.4, 8.5), nothing built. Plan: `project-docs/plan/ui/UI-08-welcome.md` (§11 review).
+- A debug app build was started on the home machine.
+- Unverified on screen: dock, minimap, Find in Files, 260 px menus.
+- UI session state: `project-docs/plan/ui/HANDOFF.md`.

@@ -6,7 +6,7 @@
 | Feature plan | project-docs/plan/32-welcome-screen.md (🟨 merged in fork, function built, look is upstream default) |
 | Depends on | UI-00 (chunks 0.1, 0.2: `zenith_ui::tokens`, Zenith Dark), UI-01 (chunks 1.1 to 1.6: `ZButton`, `KeyCap(s)`, `Badge`, `Tone`, `Progress`, `Select`, `EmptyState`, `FocusRingExt`). UI-02..UI-04 own the window chrome around this item. |
 | Tier | T1 (UI restyle of a built feature; no new process, socket or parser) |
-| Size | M, 5 chunks, about 11 builder-hours |
+| Size | M, six chunks (8.1, 8.2a, 8.2b, 8.3, 8.4, 8.5), all T1, about 11 builder-hours |
 | Upstream lines | 0 |
 | Crates | `zenith_welcome` (existing), `zenith_ui` (new module `avatar`, moved from `zenith_title_bar`), `zenith_title_bar` (re-export only), `assets/keymaps/zenith.json` (fork file) |
 
@@ -17,7 +17,7 @@ Verified against `~/GithubRepos/zed`, branch `develop` @ `e18075c028`. All `path
 The board draws the welcome screen as its own window titled "Welcome to Zenith". In Zenith it is the center item that replaces upstream's welcome page (§3 D1), so only the two islands inside matter here.
 
 **Left nav island** (width 232 px, padding 14 8, gap 2):
-- Brand row: logo 28 px, "Zenith" (`FS_TITLE` 16 bold), under it "Version 0.1.0" (`FS_SMALL` 12, `c.text_muted`). Padding 2 10 16.
+- Brand row: logo 28 px, "Zenith" (`FS_TITLE` 16 bold). Padding 2 10 16. The board also draws "Version 0.1.0" under the name; not built until UI-13 chunk 13.4 adds `ZENITH_VERSION` (Q9).
 - Four nav items, 34 px high, radius `R_CTL` 6, padding 0 10, gap 10, icon 14 + label `FS_BASE` 13 `c.text_muted` + keycap at the right: Projects ⌘1 (folder icon), Customize ⌘2 (palette), Plugins ⌘3 (puzzle), Learn ⌘4 (book).
 - Selected item: bg `--sel` (`c.element_selected`), text `c.text` semibold, a 3 px accent bar on the left edge (top 7, bottom 7, radius 2, `c.icon_accent`).
 - Bottom: "Settings ⌘," (gear icon), same item style.
@@ -54,7 +54,7 @@ Decoration only: the traffic lights and "Welcome to Zenith" title bar, the sampl
 |---|---|---|---|
 | Item registration, override, first run, OpenOnboarding → Customize | BUILT | `crates/zenith_welcome/src/zenith_welcome.rs:46-121` (`init`, `welcome_override`, `show_page`, `show_onboarding_view`) | none |
 | Page switching | BUILT | `view.rs:36-54` (`Page`), `view.rs:144-150` (`set_page`), `request_page` `view.rs:371` | no actions per page, no shortcuts |
-| Nav column | PARTIAL | `view.rs:218-247` (`render_nav`): `rems(12.)` = 192 px, `ui::Button` with `toggle_state`, logo + "Zenith" headline | 232 px, 34 px items with icon + keycap + accent bar, version line, Settings item missing |
+| Nav column | PARTIAL | `view.rs:218-247` (`render_nav`): `rems(12.)` = 192 px, `ui::Button` with `toggle_state`, logo + "Zenith" headline | 232 px, 34 px items with icon + keycap + accent bar, Settings item missing (version line deferred, Q9) |
 | Header + actions | PARTIAL | `view.rs:251-268`: three `ui::Button`s "New Project", "Open", "Clone Repository" above the picker; actions `NewProject` `view.rs:20-28`, `workspace::Open`, `git::Clone` | No title, wrong order (title left, buttons right), label "Clone Repository" → "Clone from VCS", no primary style, no key hints |
 | Search field | PARTIAL | `Picker::list(..).embedded()` `view.rs:79-83`; placeholder "Search projects…" `projects.rs:102-104` | Upstream picker editor look; no ⌘F keycap, no field fill |
 | Fuzzy filter, ↑↓, Enter opens via open-choice | BUILT | `projects.rs:118-174` | none |
@@ -89,8 +89,8 @@ Decoration only: the traffic lights and "Welcome to Zenith" title bar, the sampl
 | Board element | GPUI building block | Theme key / token | Size |
 |---|---|---|---|
 | Nav column | `v_flex()` in `render_nav` | bg inherits; right border `c.border_variant` | `w(px(232.))`, `py(px(14.)) px(px(8.))`, gap `px(2.)` |
-| Brand | `Vector::square(VectorName::ZedLogo, rems_from_px(28.))` (`view.rs:231`) + `Label` | `c.text`; version `c.text_muted` | name `LabelSize::Custom(T::FS_TITLE)` bold; version `T::FS_SMALL` |
-| Nav item | `h_flex().id(..).role(Role::Tab)` + `Icon` + `Label` + `KeyCap` | off `c.text_muted`; on bg `c.element_selected`, text `c.text`, bar `c.icon_accent`; hover `c.element_hover` | h `px(34.)`, `rounded(T::R_CTL)`, px 10, gap 10, bar `w(px(3.))` |
+| Brand | `zenith_ui::LogoMark::new(28.)` (`crates/zenith_ui/src/logo.rs:14`; replaces the bare `Vector` at `view.rs:231`) + `Label` | `c.text` | name `LabelSize::Custom(T::FS_TITLE)` bold |
+| Nav item | outer `div().id(..).role(Role::Tab).tab_index(..).focus_ring(..)` (focus ring sets its own padding/margin), inside it the 34 px `h_flex()` + `Icon` + `Label` + `KeyCap` | off `c.text_muted`; on bg `c.element_selected`, text `c.text`, bar `c.icon_accent`; hover `c.element_hover` | h `px(34.)`, `rounded(T::R_CTL)`, px 10, gap 10, bar `w(px(3.))` |
 | Nav keycap | `KeyCaps::for_action(&ShowProjects, window)` (UI-01 `keycaps`) | kit | kit 18 |
 | Title | `Label::new("Recent projects")` | `c.text` | `T::FS_DISPLAY`, `FontWeight::SEMIBOLD` |
 | Header buttons | `ZButton::primary(..).large().icon(IconName::Plus).key_hint("⌘N")`, `ZButton::secondary(..).large().icon(IconName::Folder)`, `.icon(IconName::GitBranch)` | kit | `T::H_BTN_LG` 32 |
@@ -117,7 +117,7 @@ Decoration only: the traffic lights and "Welcome to Zenith" title bar, the sampl
 
 Gate preamble for every chunk (exact):
 ```
-export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zed/target
+export CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/Users/srafiz/GithubProjects/zenith/target   # home Mac: DEVELOPER_DIR unset
 df -h ~        # stop if less than 30 GiB free
 cargo check -p zenith
 cargo nextest run -p zenith_welcome
@@ -125,7 +125,7 @@ cargo clippy -p zenith_welcome --tests -- -D warnings
 ```
 Fork rule: README.md must start with the `> [!IMPORTANT]` review line; add it if missing, never remove it.
 
-First, every chunk: add `zenith_ui.workspace = true` and `release_channel.workspace = true` to `[dependencies]` of `crates/zenith_welcome/Cargo.toml` (chunk 8.1 only; later chunks find them there). In the test init helper of `zenith_welcome.rs` tests (the function `init_test`), add `zenith_ui::init(cx);` after the existing settings init.
+Dependencies, by chunk, in `[dependencies]` of `crates/zenith_welcome/Cargo.toml`: 8.1 adds `zenith_ui.workspace = true` and `ui_input.workspace = true`; 8.3 adds `vim_mode_setting.workspace = true` and moves `theme` and `theme_settings` from `[dev-dependencies]` to `[dependencies]`. No `release_channel` (Q9). `zenith_ui::init` is not needed in `init_test`.
 
 ### Chunk 8.1 — Nav column, header, search field, page actions
 
@@ -199,35 +199,39 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
   4. Replace the body of `render_nav` (keep the signature; it now also needs `window`: change to `fn render_nav(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement` and pass `window` from `render`, renaming `_window` to `window` there):
      ```rust
      let colors = cx.theme().colors();
-     let version = release_channel::AppVersion::global(cx); // release_channel/src/lib.rs:128
      let item = |id: &'static str, icon: IconName, label: &'static str, selected: bool,
                  action: Box<dyn gpui::Action>, tab_index: isize, window: &mut Window, cx: &App| {
          let keys = zenith_ui::KeyCaps::for_action(action.as_ref(), window);
-         h_flex()
+         // `focus_ring` sets its own padding and margin (focus.rs:44-60): id, role,
+         // tab_index and focus_ring go on this outer element; the 34 px row is its child.
+         div()
              .id(id)
              .role(gpui::Role::Tab)
              .aria_label(label)
              .aria_selected(selected)
              .tab_index(tab_index)
              .focus_ring(zenith_ui::tokens::R_CTL, cx)
-             .relative()
-             .h(px(34.))
-             .px(px(10.))
-             .gap(px(10.))
-             .rounded(zenith_ui::tokens::R_CTL)
              .cursor_pointer()
-             .when(selected, |d| d.bg(colors.element_selected))
-             .when(!selected, |d| d.hover(|s| s.bg(colors.element_hover)))
-             .when(selected, |d| d.child(
-                 div().absolute().left_0().top(px(7.)).bottom(px(7.)).w(px(3.))
-                     .rounded(zenith_ui::tokens::R_HAIR).bg(colors.icon_accent)))
-             .child(Icon::new(icon).size(IconSize::Small)
-                 .color(if selected { Color::Default } else { Color::Muted }))
-             .child(Label::new(label).size(LabelSize::Custom(zenith_ui::tokens::FS_BASE))
-                 .weight(if selected { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL })
-                 .color(if selected { Color::Default } else { Color::Muted }))
-             .child(div().ml_auto().children(keys))
              .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+             .child(
+                 h_flex()
+                     .relative()
+                     .h(px(34.))
+                     .px(px(10.))
+                     .gap(px(10.))
+                     .rounded(zenith_ui::tokens::R_CTL)
+                     .when(selected, |d| d.bg(colors.element_selected))
+                     .when(!selected, |d| d.hover(|s| s.bg(colors.element_hover)))
+                     .when(selected, |d| d.child(
+                         div().absolute().left_0().top(px(7.)).bottom(px(7.)).w(px(3.))
+                             .rounded(zenith_ui::tokens::R_HAIR).bg(colors.icon_accent)))
+                     .child(Icon::new(icon).size(IconSize::Small)
+                         .color(if selected { Color::Default } else { Color::Muted }))
+                     .child(Label::new(label).size(LabelSize::Custom(zenith_ui::tokens::FS_BASE))
+                         .weight(if selected { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL })
+                         .color(if selected { Color::Default } else { Color::Muted }))
+                     .child(div().ml_auto().children(keys)),
+             )
      };
      ```
      `KeyCaps::for_action` returns `Option<KeyCaps>` per UI-01 chunk 1.1; if the kit returns `KeyCaps` (not `Option`), use `.child(keys)` instead. Then the column:
@@ -236,10 +240,8 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
          .w(px(232.)).h_full().py(px(14.)).px(px(8.)).gap(px(2.))
          .border_r_1().border_color(colors.border_variant)
          .child(h_flex().gap(px(10.)).pt(px(2.)).px(px(10.)).pb(px(16.))
-             .child(Vector::square(VectorName::ZedLogo, rems_from_px(28_f32)))
-             .child(v_flex()
-                 .child(Label::new("Zenith").size(LabelSize::Custom(zenith_ui::tokens::FS_TITLE)).weight(gpui::FontWeight::BOLD))
-                 .child(Label::new(format!("Version {version}")).size(LabelSize::Custom(zenith_ui::tokens::FS_SMALL)).color(Color::Muted))))
+             .child(zenith_ui::LogoMark::new(28.)) // crates/zenith_ui/src/logo.rs:14
+             .child(Label::new("Zenith").size(LabelSize::Custom(zenith_ui::tokens::FS_TITLE)).weight(gpui::FontWeight::BOLD)))
          .children(Page::ALL.into_iter().enumerate().map(|(i, page)| {
              item(page.label(), page.icon(), page.label(), self.page == page, page.action(), i as isize + 1, window, cx)
          }))
@@ -247,7 +249,7 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
          .child(item("Settings", IconName::Settings, "Settings", false,
              Box::new(zed_actions::OpenSettings), 5, window, cx))
      ```
-     Wrap the four page items in `v_flex().role(gpui::Role::TabList).aria_label("Welcome pages")`. `Version` implements `Display` (semver); if the formatted string carries build metadata, use `format!("Version {}.{}.{}", version.major, version.minor, version.patch)`.
+     Wrap the four page items in `v_flex().role(gpui::Role::TabList).aria_label("Welcome pages")`. No version line (Q9): `AppVersion::global` is Zed's 1.32.0, not Zenith's. It comes back only after UI-13 chunk 13.4 adds `ZENITH_VERSION`.
   5. Replace the `Page::Projects` arm of `render_page` (`view.rs:251-268`) with:
      ```rust
      Page::Projects => v_flex()
@@ -299,11 +301,12 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
   - `focus_search_focuses_picker`: on Customize, dispatch `FocusProjectSearch` → page is Projects and `picker.focus_handle(cx).contains_focused(window, cx)` is `true`.
   - Update `every_page_renders` only if it breaks on a renamed label (it does not assert labels today).
 - Commit: `feat(zenith_welcome): board 13 nav column, header and search field`
-- Done when: the welcome tab shows the 232 px nav with version, Settings at the bottom, the title row with three kit buttons, and the filled search field.
+- Done when: the welcome tab shows the 232 px nav (no version line), Settings at the bottom, the title row with three kit buttons, and the filled search field.
 
-### Chunk 8.2 — Project rows, remove, Next.js, relative time, empty state
+### Chunk 8.2a — Avatar badge to the kit, Next.js detection, wording
 
-- Goal: rows match the board; × and ⇧⌫ remove a row; first run shows the empty state.
+- Goal: shared badge in `zenith_ui::avatar`, `NextJs` detected, board time wording. Steps 1 to 3 and their tests (`detects_frameworks`, avatar tests, `welcome_badge_matches_title_bar`, `relative_time_buckets`). Commit: `feat(zenith_welcome): shared project badge, Next.js detection and board time wording`.
+- Chunk 8.2b below covers steps 4 to 7 (rows, remove, empty state) and the remaining tests.
 - Files: EDIT `crates/zenith_welcome/src/projects.rs`, `crates/zenith_welcome/src/detect.rs`, `crates/zenith_welcome/src/view.rs`, `crates/zenith_title_bar/src/switcher_rows.rs`, `crates/zenith_title_bar/Cargo.toml`, `crates/zenith_ui/src/zenith_ui.rs`; NEW `crates/zenith_ui/src/avatar.rs`. Gate: `cargo nextest run -p zenith_welcome -p zenith_title_bar -p zenith_ui`; clippy on the same three.
 - Steps:
   1. `detect.rs`: add `NextJs` to `Framework` (anchor `    Node,\n}`), label `"Next.js"`. In `framework()` insert before the `package.json` check:
@@ -315,7 +318,7 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
      }
      ```
      Add `Framework::tone(self) -> zenith_ui::Tone`: Laravel → `Tone::Ok`, WordPress → `Tone::Info`, NextJs and Node → `Tone::Neutral`.
-  2. Move the project badge into the kit (D9). NEW `crates/zenith_ui/src/avatar.rs`: cut `PALETTE`, `words`, `first_letter`, `initials`, `badge_index`, `badge_color`, `badge_for` from `crates/zenith_title_bar/src/switcher_rows.rs:11-86` and paste them unchanged (they use only `gpui::Hsla` and `gpui::rgb`); make `words`/`first_letter`/`badge_index` private as they are now. Add `pub mod avatar;` to `crates/zenith_ui/src/zenith_ui.rs`. In `switcher_rows.rs` put back `pub use zenith_ui::avatar::{badge_color, badge_for, initials};` at the top and add `zenith_ui.workspace = true` to `crates/zenith_title_bar/Cargo.toml` if missing. Move any `#[cfg(test)]` tests in `switcher_rows.rs` that test only these functions (grep `fn .*initials\|badge_` in its tests module) into `avatar.rs` unchanged. `switcher_rows.rs:189` uses `PALETTE[index]` directly: replace with `zenith_ui::avatar::palette_color(index)`, a new `pub fn palette_color(index: usize) -> Hsla { gpui::rgb(PALETTE[index % PALETTE.len()]).into() }` in `avatar.rs`. Gate for this step also runs `cargo nextest run -p zenith_title_bar -p zenith_ui`.
+  2. Move the project badge into the kit (D9). NEW `crates/zenith_ui/src/avatar.rs`: cut `PALETTE`, `words`, `first_letter`, `initials`, `badge_index`, `badge_color`, `badge_for` from `crates/zenith_title_bar/src/switcher_rows.rs:11-86` and paste them unchanged (they use only `gpui::Hsla` and `gpui::rgb`); make `words`/`first_letter`/`badge_index` private as they are now. Add `pub mod avatar;` to `crates/zenith_ui/src/zenith_ui.rs`. In `switcher_rows.rs` put back `pub use zenith_ui::avatar::{badge_color, badge_for, initials};` at the top and add `zenith_ui.workspace = true` to `crates/zenith_title_bar/Cargo.toml` if missing. Move any `#[cfg(test)]` tests in `switcher_rows.rs` that test only these functions (grep `fn .*initials\|badge_` in its tests module) into `avatar.rs` unchanged. `switcher_rows.rs:189` uses `PALETTE[index]` inside its test module only, so no `palette_color` helper is needed (the welcome fallback uses `badge_color`, see 8.2b step 4). Gate for this step also runs `cargo nextest run -p zenith_title_bar -p zenith_ui`.
   3. Replace `relative_time` (D7):
      ```rust
      pub fn relative_time(then: DateTime<Utc>, now: DateTime<Utc>) -> String {
@@ -323,7 +326,8 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
          let days = minutes / (60 * 24);
          match minutes {
              m if m < 1 => "just now".into(),
-             m if m < 60 => format!("{m} minutes ago"),
+             1 => "1 minute ago".into(), // not "1 minutes ago"
+         m if m < 60 => format!("{m} minutes ago"),
              m if m < 120 => "1 hour ago".into(),
              m if m < 60 * 24 => format!("{} hours ago", m / 60),
              m if m < 60 * 48 => "yesterday".into(),
@@ -336,16 +340,22 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
          }
      }
      ```
-     Update test `relative_time_buckets` to these literal values: 5 min → `"5 minutes ago"`, 2 h → `"2 hours ago"`, 30 h → `"yesterday"`, 3 d → `"3 days ago"`, 8 d → `"last week"`, 20 d → `"2 weeks ago"`, 40 d → `"last month"`, 90 d → `"3 months ago"`, 400 d → the date. (This changes an existing test because the wording is the requested change; it is not weakened: it gains 5 asserts.)
-  4. Rewrite `render_match` to return a `Stateful<Div>` (`type ListItem = gpui::Stateful<Div>;`):
+     Update test `relative_time_buckets` (`projects.rs:250`) to these literal values: 1 min → `"1 minute ago"`, 5 min → `"5 minutes ago"`, 2 h → `"2 hours ago"`, 30 h → `"yesterday"`, 3 d → `"3 days ago"`, 8 d → `"last week"`, 20 d → `"2 weeks ago"`, 40 d → `"last month"`, 90 d → `"3 months ago"`, 400 d → the date. (This changes an existing test because the wording is the requested change; it is not weakened: it gains 5 asserts.)
+### Chunk 8.2b — Project rows, remove, empty state
+
+- Goal: rows match the board; × and ⇧⌫ remove a row; first run shows the empty state.
+- Files: EDIT `crates/zenith_welcome/src/projects.rs`, `crates/zenith_welcome/src/view.rs`. Gate: `cargo nextest run -p zenith_welcome`.
+- Steps (numbering continues from 8.2a):
+  4. Rewrite `render_match` to return a `Stateful<Div>` (`type ListItem = gpui::Stateful<Div>;`). Avatar input is the per-root names, as `project_switcher.rs:452-460` does (not the joined name); `name` below is the display name only:
      ```rust
      let colors = cx.theme().colors();
      let name = project_name(project);
      let framework = info.and_then(|i| i.framework);
      let branch = info.and_then(|i| i.branch.clone());
      let time = relative_time(project.timestamp, Utc::now());
-     let (letters, fill) = zenith_ui::avatar::badge_for(&[name.as_str()])
-         .unwrap_or_else(|| ("?".into(), zenith_ui::avatar::palette_color(0)));
+     let root_names = /* per-root names, built exactly as project_switcher.rs:452-460 */;
+     let (letters, fill) = zenith_ui::avatar::badge_for(&root_names)
+         .unwrap_or_else(|| ("?".into(), zenith_ui::avatar::badge_color(0)));
      Some(
          h_flex()
              .id(("zenith-welcome-project", ix))
@@ -375,8 +385,7 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
                          .icon_size(IconSize::Small)
                          .tooltip(Tooltip::text("Remove from list"))
                          .aria_label(format!("Remove {name} from list"))
-                         .visible_on_hover("zenith-welcome-row")
-                         .when(selected, |b| b.visible_on_hover("")) // always visible when selected
+                         .when(!selected, |b| b.visible_on_hover("zenith-welcome-row")) // always visible when selected
                          .on_click(cx.listener(move |picker, _, window, cx| {
                              cx.stop_propagation();
                              picker.delegate.remove(ix, window, cx);
@@ -390,14 +399,13 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
      pub(crate) fn remove(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Picker<Self>>) {
          let Some(project) = self.matches.get(ix).and_then(|m| self.projects.get(m.candidate_id)).cloned() else { return };
          let Some(fs) = self.workspace.upgrade().map(|ws| ws.read(cx).app_state().fs.clone()) else { return };
+         // Drop the row's group from the delegate at once (no reload); DB work runs in the background.
+         self.remove_group_from_list(&project);
+         cx.notify();
          let db = WorkspaceDb::global(cx);
          cx.spawn_in(window, async move |picker, cx| {
              let deleted = db.delete_recent_workspace_group(&project, fs.as_ref()).await.log_err().unwrap_or_default();
-             let projects = db.recent_project_workspaces(fs.as_ref()).await.log_err().unwrap_or_default();
-             picker.update_in(cx, |picker, window, cx| {
-                 picker.delegate.set_projects(projects);
-                 let query = picker.query(cx);
-                 picker.update_matches(query, window, cx);
+             picker.update_in(cx, |_, _, cx| {
                  if let Some(history) = workspace::HistoryManager::global(cx) {
                      history.update(cx, |h, cx| for id in &deleted { h.delete_history(*id, cx); });
                  }
@@ -405,6 +413,7 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
          }).detach();
      }
      ```
+     `remove_group_from_list` (new, on the delegate) removes every entry of the same project group from `projects`/`matches` and clamps the selected index. No DB reload: the test cannot seed the DB (`save_workspace` is `pub(crate)`, `persistence.rs:1560`), and the list is already correct.
      Verify `HistoryManager` is exported from `workspace` (`grep -n "pub use history_manager\|HistoryManager" crates/workspace/src/workspace.rs`) and the exact name `delete_history` (`crates/workspace/src/history_manager.rs`). If either is private, drop the history block and list it (the DB delete is what matters; the dock menu refreshes on next launch).
   6. `view.rs`: handle the action on the root: `.on_action(cx.listener(|this, _: &RemoveRecentProject, window, cx| this.projects.update(cx, |p, cx| { let ix = p.delegate.selected_index(); p.delegate.remove(ix, window, cx) })))`.
   7. Empty state: in `view.rs` `Page::Projects` arm, when `self.projects.read(cx).delegate.is_empty()` (add `pub fn is_empty(&self) -> bool { self.projects.is_empty() }` to the delegate) and the DB load has finished (add `loaded: bool` to the delegate, set `true` in `set_projects`), render instead of the header + picker:
@@ -418,9 +427,9 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
      centered with `v_flex().size_full().items_center().justify_center()`. While `!loaded`, render the header + picker as before (no flash of the empty state).
 - Tests:
   - `detect.rs` `detects_frameworks`: add cases `(json!({"next.config.js": "", "package.json": "{}"}), Some(NextJs))`, `(json!({"next.config.ts": ""}), Some(NextJs))`, `(json!({"artisan": "", "next.config.js": ""}), Some(Laravel))`.
-  - `zenith_ui/src/avatar.rs`: the moved tests pass unchanged; add `palette_color_wraps`: `palette_color(8) == palette_color(0)`.
+  - `zenith_ui/src/avatar.rs`: the moved tests pass unchanged.
   - `zenith_welcome.rs`: `welcome_badge_matches_title_bar`: `zenith_ui::avatar::badge_for(&["radius-theme"]).unwrap().0 == "RT"` (same function the title bar uses, so this pins the shared rule).
-  - `zenith_welcome.rs`: `remove_drops_row`: seed two projects (helper `recent`), select index 1, dispatch `RemoveRecentProject`, `run_until_parked`; `matched_paths()` no longer contains `/sites/radius-theme`. The FakeFs DB is empty, so after reload the list is the DB list: assert `matched_paths().is_empty() || !contains(..)`. If the test DB returns nothing, assert on `delete_recent_workspace_group` having run by seeding through `WorkspaceDb` first; if seeding the DB in tests is not possible with the existing helpers, stop and report (do not write an assert-nothing test).
+  - `zenith_welcome.rs`: `remove_drops_row`: seed two projects (helper `recent`), select index 1, dispatch `RemoveRecentProject`, `run_until_parked`; assert exactly one row remains and `matched_paths()` no longer contains `/sites/radius-theme`. It passes because the delegate drops the group immediately, not because of the DB; it fails without `remove_group_from_list`.
   - `empty_state_after_load`: `workspace(cx)` with no recents, `run_until_parked`, draw; `cx.debug_bounds("zenith-welcome-empty")` is `Some` (add `.debug_selector(|| "zenith-welcome-empty".into())` to the empty-state container).
 - Commit: `feat(zenith_welcome): board 13 project rows, remove from list and first-run empty state`
 - Done when: rows are 56 px with avatar, badge, branch, time; × and ⇧⌫ remove; a fresh profile shows the empty state.
@@ -428,7 +437,7 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
 ### Chunk 8.3 — Customize rows
 
 - Goal: Customize is the board's list of 44 px rows; same settings writes as today.
-- Files: EDIT `crates/zenith_welcome/src/customize.rs`, `crates/zenith_welcome/src/view.rs`; add `theme.workspace = true`, `theme_settings.workspace = true` to `[dependencies]` if missing (`theme_settings` is a dev-dependency today, Cargo.toml).
+- Files: EDIT `crates/zenith_welcome/src/customize.rs`, `crates/zenith_welcome/src/view.rs`, `crates/zenith_welcome/Cargo.toml`: move `theme` and `theme_settings` from `[dev-dependencies]` to `[dependencies]` and add `vim_mode_setting.workspace = true`.
 - Steps:
   1. Helper in `customize.rs`:
      ```rust
@@ -454,8 +463,12 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
                      let n = name.clone();
                      menu = menu.toggleable_entry(name, selected, IconPosition::Start, None, move |_, cx| {
                          let n = n.clone();
+                         // Appearance type is `theme::Appearance` (theme.rs:83), taken from the
+                         // chosen theme itself via `ThemeRegistry::get` (registry.rs:215).
+                         let appearance = theme::ThemeRegistry::global(cx).get(&n).map(|t| t.appearance)
+                             .unwrap_or(theme::Appearance::Dark);
                          settings::update_settings_file(<dyn Fs>::global(cx), cx, move |s, cx| {
-                             theme_settings::set_theme(s, n.to_string(), gpui::Appearance::Dark, *theme::SystemAppearance::global(cx));
+                             theme_settings::set_theme(s, n.to_string(), appearance, *theme::SystemAppearance::global(cx));
                          });
                      });
                  }
@@ -465,7 +478,7 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
      ```
      Sub-label = current theme name. Verify `SystemAppearance::global` path with `grep -rn "pub struct SystemAppearance" crates/theme*/src`; use the crate it is in.
   3. Base keymap row: same `PopoverMenu` + `Select`, entries from the existing `KEYMAPS` const (`customize.rs:72-89`), click writes `setting.base_keymap = Some(keymap.into())` exactly as `customize.rs:96-98`. Value label = the matching `KEYMAPS` label. Keep the const and its two tests unchanged.
-  4. Import row: title "Import settings", sub "VS Code or Cursor", control `PopoverMenu` with trigger `ZButton::secondary("zenith-welcome-import", "Import").icon(IconName::Download)` and two entries "VS Code" / "Cursor" that `window.dispatch_action(Box::new(ImportVsCodeSettings { skip_prompt: false }), cx)` / `ImportCursorSettings { skip_prompt: false }` (same values as `basics_page.rs:509,514`; import the types from where `basics_page.rs:25` imports them). If `ZButton` does not implement `Clickable + Toggleable` (needed by `PopoverMenu::trigger`, `popover_menu.rs:12-14`), use two buttons "VS Code" and "Cursor" side by side instead and note it.
+  4. Import row: title "Import settings", sub "VS Code or Cursor", control `PopoverMenu` with trigger `ZButton::secondary("zenith-welcome-import", "Import").icon(IconName::Download)` and two entries "VS Code" / "Cursor" that `window.dispatch_action(Box::new(ImportVsCodeSettings { skip_prompt: false }), cx)` / `ImportCursorSettings { skip_prompt: false }` (same values as `basics_page.rs:509,514`; import the types from where `basics_page.rs:25` imports them). Decision: `ZButton` has no `Clickable`/`Toggleable`, so it cannot trigger a `PopoverMenu` (`popover_menu.rs:12-14`). Use two secondary buttons "VS Code" and "Cursor" side by side (each with the `Download` icon or none), no menu.
   5. Vim row: `ui::Switch::new("zenith-welcome-vim", state).color(SwitchColor::Custom(zenith_ui::tokens::rgb(zenith_ui::tokens::PRIMARY))).tab_index(..).on_click(..)` writing `setting.vim_mode = Some(on)` (as `basics_page.rs:418-420`). State from `vim_mode_setting::VimModeSetting::get_global(cx).0` (as `basics_page.rs:398`; add the crate dep `vim_mode_setting.workspace = true`, verify its name in root `Cargo.toml`).
   6. Trust row: title "Trust all projects", sub "Skips the trust prompt for every folder", switch writing `setting.session.get_or_insert_default().trust_all_worktrees = Some(on)` (as `basics_page.rs:461-463`), state from `project::project_settings::ProjectSettings::get_global(cx).session.trust_all_worktrees` (`basics_page.rs:436`). The board's "in ~/Sites" per-folder scope does not exist (Q3).
   7. Agents row: title "Agents", sub "Claude Agent, Codex"; control: if `AllAgentServersSettings` contains `"claude-acp"` → `zenith_ui::Badge::new("Claude found", zenith_ui::Tone::Ok)`, else `ZButton::secondary("zenith-welcome-agents", "Set up").on_click(|_, w, cx| w.dispatch_action(Box::new(zed_actions::agent::OpenSettings), cx))`. Delete `render_agents` (D4) but keep `PRIMARY_AGENTS` and its test only if still used; if unused, delete the const and the test `claude_and_codex_lead_the_agent_list` together and say so in the report (it pins a removed layout, not behaviour).
@@ -480,18 +493,19 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
 ### Chunk 8.4 — Plugins rows, progress and failed state
 
 - Goal: board Plugins rows; Installed badge, indeterminate bar, Install, failed + Retry.
-- Files: EDIT `crates/zenith_welcome/src/plugins.rs`, `crates/zenith_welcome/src/view.rs`.
+- Files: EDIT `crates/zenith_welcome/src/plugins.rs`, `crates/zenith_welcome/src/view.rs`, `crates/zenith_ui/src/button.rs` (add `ZButton::aria_label`).
 - Steps:
+  0. `ZButton` has no `aria_label` (it uses its label as the accessible name, `button.rs:273`), so seven "Install" buttons would be indistinguishable to screen readers. Add `pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self` to `ZButton` in `zenith_ui`, applied to the rendered element in place of the label; add a test that the override is used.
   1. Add `Failed` to `PluginAction`. Change `plugin_action` to take `failed: bool`: `NotInstalled` + `failed` → `PluginAction::Failed`. Update the one caller and the existing test (add one assert: `plugin_action(&ExtensionStatus::NotInstalled, None, true) == PluginAction::Failed`).
-  2. In `ZenithWelcome` add `pending_installs: HashSet<Arc<str>>` and `failed_installs: HashSet<Arc<str>>`. Subscribe once in `new` (next to the existing store observe, `view.rs:95-97`): `cx.subscribe(&store, |this, store, event: &extension_host::Event, cx| { if let extension_host::Event::ExtensionInstalled(id) = event { this.pending_installs.remove(id); this.failed_installs.remove(id); } })` and in the existing `cx.observe(&store, ..)` closure: for each id in `pending_installs` whose `store.read(cx).extension_status(id)` is `NotInstalled`, move it to `failed_installs`. Install and Retry buttons call a new `fn install(&mut self, id: Arc<str>, cx)` that inserts into `pending_installs`, removes from `failed_installs` and calls `store.install_latest_extension(id, cx)` (`extension_host.rs:975`). Because the buttons now need `self`, `render_plugins` takes `&ZenithWelcome` state via parameters `(updates, &pending, &failed, cx)` and returns closures built with `cx.listener` in `view.rs`; keep `plugin_action` pure.
+  2. In `ZenithWelcome` add `pending_installs: HashSet<Arc<str>>` and `failed_installs: HashSet<Arc<str>>`. No subscription is needed (`ExtensionInstalled` fires before the operation clears its status). In the existing `cx.observe(&store, ..)` closure (`view.rs:95-97`) call `reconcile_installs`: for each id in `pending_installs`, status `Installed` ⇒ drop it from `pending_installs`; status `NotInstalled` ⇒ move it to `failed_installs`; status `Installing` ⇒ keep. Install and Retry buttons call a new `fn install(&mut self, id: Arc<str>, cx)` that inserts into `pending_installs`, removes from `failed_installs` and calls `store.install_latest_extension(id, cx)` (`extension_host.rs:975`). Because the buttons now need `self`, `render_plugins` takes `&ZenithWelcome` state via parameters `(updates, &pending, &failed, cx)` and returns closures built with `cx.listener` in `view.rs`; keep `plugin_action` pure.
   3. Row layout: `h_flex().gap(px(12.)).py(px(10.)).border_b_1().border_color(c.border)`, tile `div().size(px(32.)).rounded(T::R_RAIL).bg(T::rgb(T::BG_FIELD))` with `Icon::new(IconName::Blocks).color(Color::Muted)`, text column (name `FS_BASE` semibold; description `FS_SMALL` muted, or "Install failed" in `s.error` when `Failed`; "Installing…" when `Busy`), right control:
      - `Installed` → `Badge::new("Installed", Tone::Ok)`
      - `Busy(label)` → `div().w(px(96.)).child(Progress::indeterminate(("plugin-progress", ix), label))`
-     - `Install` → `ZButton::secondary(("plugin-action", ix), "Install").icon(IconName::Download)`, `aria_label("Install {name}")`
+     - `Install` → `ZButton::secondary(("plugin-action", ix), "Install").icon(IconName::Download)`, `.aria_label(format!("Install {name}"))` (uses the new `ZButton::aria_label`, step 0)
      - `Failed` → `ZButton::secondary(("plugin-action", ix), "Retry").icon(IconName::RotateCw)` (verify name in icons.rs; else `IconName::ArrowCircle`)
      - `Update(v)` → `ZButton::secondary(.., "Update")` as today.
      Keep the row click that opens the Extensions page (`plugins.rs:73-79`). Title "Plugins" (`FS_DISPLAY` semibold) above the list like Projects.
-- Tests: `plugin_action_follows_store_status` gains the Failed assert; new gpui test `failed_install_is_reported`: insert `"twig"` into `pending_installs`, call the observe logic fn (extract it as `fn reconcile_installs(&mut self, store: &ExtensionStore)`), with no store entry the status is `NotInstalled` → `failed_installs.contains("twig")`.
+- Tests: `plugin_action_follows_store_status` gains the Failed assert; new gpui test `failed_install_is_reported`: insert `"twig"` into `pending_installs`, call `fn reconcile_installs(&mut self, store: &ExtensionStore)`; with no store entry the status is `NotInstalled` → `failed_installs.contains("twig")`, and a second case with status `Installed` → dropped from `pending_installs`, not in `failed_installs`.
 - Commit: `feat(zenith_welcome): board 13 Plugins rows with progress and retry`
 - Done when: clicking Install with the network off shows "Install failed" and Retry.
 
@@ -521,8 +535,8 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
   }
   ```
   Use only the keys the owner approved in Q2. ⌘O already reaches `workspace::Open`. Remove any line the owner rejects.
-- Test: in `zenith_welcome.rs` tests load `zenith.json` the same way `crates/zenith_menus/src/tests.rs` does (grep `zenith.json` there for the loader) and assert `cmd-3` in the welcome dispatches `ShowPlugins` (page becomes Plugins). If that loader does not exist, bind the keys with `cx.bind_keys` in the test (pattern UI-01 §5 test init) and `simulate_keystrokes("cmd-3")`.
-- Gate adds: launch the app once (an unknown action name in `zenith.json` panics at startup, `crates/zed/src/zed.rs:2393-2401`).
+- Test: reuse the `zenith.json` loader at `crates/zenith_welcome/src/open_choice/tests.rs:290-305`, then assert `cmd-3` in the welcome dispatches `ShowPlugins` (page becomes Plugins) via `simulate_keystrokes("cmd-3")`.
+- Gate adds: launch the app once (an unknown action name in `zenith.json` panics at startup, `crates/zed/src/zed.rs:2393-2401`). `zenith.json` loads even when the welcome feature is off, so an unregistered `zenith_welcome::*` action would panic there; the launch check covers it.
 - Commit: `feat(zenith_welcome): welcome screen shortcuts`
 
 ## 6. Upstream hooks
@@ -532,7 +546,7 @@ None. Files touched: `crates/zenith_welcome/**`, `crates/zenith_ui/src/avatar.rs
 ## 7. Visual acceptance
 
 Owner, app on Zenith Dark, no project open (File > Close Window until the welcome shows, or a fresh profile), next to `13-welcome.png`:
-1. Nav 232 px; "Zenith" + "Version 0.1.x"; four items 34 px with icons and ⌘1..⌘4 keycaps (keycaps only after 8.5); selected item blue fill with a 3 px accent bar on the left; Settings at the bottom opens Settings.
+1. Nav 232 px; logo + "Zenith" (no version line, Q9); four items 34 px with icons and ⌘1..⌘4 keycaps (keycaps only after 8.5); selected item blue fill with a 3 px accent bar on the left; Settings at the bottom opens Settings.
 2. Title "Recent projects" 20 px; New Project solid blue at the right, then Open, Clone from VCS; all 32 px.
 3. Search field 28 px, grey fill, blue border when focused.
 4. Rows 56 px: coloured avatar with two initials, name 14 px bold, mono path, badge (Laravel green, WordPress blue, Next.js/Node grey), branch with icon, "2 hours ago" style time.
@@ -550,26 +564,26 @@ Owner, app on Zenith Dark, no project open (File > Close Window until the welcom
 - R3. `remove` runs DB I/O: keep it inside `cx.spawn_in` (never `block_on`); `delete_recent_workspace_group` deletes every workspace of that project group, same as upstream.
 - R4. Startup panic if `zenith.json` names an action that is not registered: chunk 8.5 only after 8.1 is merged; launch the app once.
 - R5. `KeyCaps::for_action` shows nothing until 8.5 binds the keys; that is expected, not a bug.
-- R6. Theme dropdown writes `Appearance::Dark`; picking a light theme in dark system mode may set the dark slot. Same as upstream onboarding's Dark mode branch (`basics_page.rs:234`). Accept.
+- R6. Removed: the dropdown passes the chosen theme's own `theme::Appearance` (`ThemeRegistry::get`), so no wrong-slot write.
 - R7. Do not move `detect` to `zenith_core` here (plan 32 says on second use; not this plan).
 - R8. Weak models tend to put the new actions in a second `actions!` block: keep one block in `view.rs`.
 
 ## 9. Builder prompt (paste-ready)
 
 ```
-You are a Rust/GPUI implementer (gpui-ui-engineer) on Zenith, a Zed fork. Repo: /Users/radiustheme/GithubRepos/zed.
-Create branch ui/08-welcome from develop (after UI-00 and UI-01 are merged).
-Follow ONLY /private/tmp/claude-501/-Users-radiustheme-GithubRepos-zenith/a39798fb-dce7-41b3-a77c-6b4f64884a39/scratchpad/ui-plans/UI-08-welcome.md.
-Do chunk 8.1 now; repeat this prompt for 8.2, 8.3, 8.4 (and 8.5 only when the owner has answered Q2), one chunk per session.
+You are a Rust/GPUI implementer (gpui-ui-engineer) on Zenith, a Zed fork. Repo: /Users/srafiz/GithubProjects/zenith.
+Branch ui/08-welcome (off develop).
+Follow ONLY project-docs/plan/ui/UI-08-welcome.md.
+Do chunk 8.1 now; repeat this prompt for 8.2a, 8.2b, 8.3, 8.4 (and 8.5 only when the owner has answered Q2), one chunk per session.
 Fork rules:
-- Code only in crates/zenith_welcome, assets/keymaps/zenith.json, and (chunk 8.2 only) crates/zenith_ui/src/avatar.rs + the re-export in crates/zenith_title_bar/src/switcher_rows.rs.
+- Code only in crates/zenith_welcome, assets/keymaps/zenith.json, and (chunks 8.2a and 8.4) crates/zenith_ui (avatar.rs, ZButton::aria_label) + the re-export in crates/zenith_title_bar/src/switcher_rows.rs.
 - No upstream file edits (crates/ui, picker, workspace, onboarding, default keymaps).
 - Nothing user-visible says "Zed".
 - README.md must start with the "> [!IMPORTANT]" review line; add it if missing, never remove it.
 - Never delete, skip or weaken a test; a test whose wording the plan changes gets the plan's literal values. Never push.
 - If an API in the plan does not compile or a verify-grep in the plan finds nothing, stop and report the exact error; do not guess another API.
 Gates (run unpiped, report each exit code):
-export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zed/target
+export CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/Users/srafiz/GithubProjects/zenith/target   (DEVELOPER_DIR unset on the home Mac)
 df -h ~   (stop if < 30 GiB free)
 cargo check -p zenith ; cargo nextest run -p zenith_welcome ; cargo clippy -p zenith_welcome --tests -- -D warnings
 Commit with the chunk's exact message (git commit --only <paths>).
@@ -587,3 +601,41 @@ screenshots the owner must take (the §7 items this chunk covers).
 6. **Plugin list**: board shows PHP, Laravel Blade, WordPress Hooks LS, Twig, Tailwind CSS; code mirrors zed-kit (`plugins.rs:12-20`). Recommendation: keep the zed-kit list; add WordPress Hooks LS when plan 19 ships it as an extension.
 7. **Install percent**: not available from the extension store. Recommendation: indeterminate bar (D6).
 8. **Avatar colours**: board uses `--av-1..3` + `--badge-bg`; the title bar already uses an 8-colour contrast-checked palette and "first + last word" initials (`easy-demo-importer` → "EI", board shows "ED"). Recommendation: keep the existing rule so a project looks the same everywhere (D9).
+9. **Version line** under the brand: `AppVersion::global` is Zed's 1.32.0, not Zenith's. Recommendation: hide it; show it only after UI-13 chunk 13.4 adds `ZENITH_VERSION`.
+
+## 11. Review 2026-12-02
+
+Lead-engineer review of this plan against current source. Applied above:
+
+1. Version line dropped, no `release_channel` dependency; shown only after UI-13 chunk 13.4 adds `ZENITH_VERSION` (new Q9, recommendation: hide).
+2. Brand uses `zenith_ui::LogoMark::new(28.)` (`crates/zenith_ui/src/logo.rs:14`), not a bare `Vector`.
+3. Nav focus ring: `focus_ring` sets its own padding and margin (`focus.rs:44-60`), so id, tab_index and focus_ring sit on an outer element with the 34 px row inside.
+4. Theme dropdown: type is `theme::Appearance` (`theme.rs:83`); the chosen theme's own appearance comes from `ThemeRegistry::get` (`registry.rs:215`). Risk R6 removed.
+5. Import: `ZButton` has no `Clickable`/`Toggleable`, so no `PopoverMenu`; two buttons "VS Code" and "Cursor" (decision).
+6. Install button: `ZButton` has no `aria_label` (label used, `button.rs:273`); chunk 8.4 adds `ZButton::aria_label` to `zenith_ui`.
+7. `palette_color` not needed (`switcher_rows.rs:189` is in the test module); fallback uses `badge_color`.
+8. Avatar input is the per-root names as `project_switcher.rs:452-460` does.
+9. Remove test cannot seed the DB (`save_workspace` is `pub(crate)`, `persistence.rs:1560`): the delegate drops the row's group at once, DB delete and history update run in `spawn_in`, no reload; the test asserts exactly one row remains.
+10. Failed installs: no subscription; `reconcile_installs` in the existing observe (Installed ⇒ drop from pending; NotInstalled ⇒ failed).
+11. `relative_time` special-cases 1 minute; its test is at `projects.rs:250`; hover-only × uses `.when(!selected, visible_on_hover(..))`; `zenith_ui::init` not needed in `init_test`.
+12. Dependencies: `ui_input` (8.1); `theme` and `theme_settings` moved to deps and `vim_mode_setting` added (8.3).
+13. Gate and env paths are for the home Mac: `DEVELOPER_DIR` unset, `CARGO_TARGET_DIR=/Users/srafiz/GithubProjects/zenith/target`, plan path `project-docs/plan/ui/UI-08-welcome.md`.
+14. 8.5 keymap test reuses the `zenith.json` loader at `crates/zenith_welcome/src/open_choice/tests.rs:290-305`.
+
+Six chunks, all T1, 0 upstream lines:
+
+| Chunk | Scope |
+|---|---|
+| 8.1 | nav, header, search, page actions |
+| 8.2a | badge to `zenith_ui::avatar`, Next.js detection, wording |
+| 8.2b | rows, remove, empty state |
+| 8.3 | customize rows |
+| 8.4 | plugin rows, failed, Retry, `ZButton::aria_label` |
+| 8.5 | shortcuts (after Q2) |
+
+Owner recommendations: Q1 no separate window; Q2 ⌘1 to ⌘4, ⌘F, ⌘N only in the `ZenithWelcome` context; Q3 one global "Trust all projects" switch; Q4 remove key ⇧⌫; Q5 keep "JetBrains (default)"; Q6 keep the zed-kit plugin list; Q8 title-bar avatar rule (one-word names give one letter); Q9 hide the version line.
+
+Open risks:
+- `zenith.json` loads when the welcome feature is off; an unregistered action panics at startup. Launch the app once in 8.5.
+- `EmptyState` may lay its actions in a row. Wrap them in one `v_flex`.
+- `IconButton::aria_label` is unchecked. Use `.tooltip` if it is absent.
