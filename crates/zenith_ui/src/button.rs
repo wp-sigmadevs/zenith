@@ -176,6 +176,15 @@ impl ZButton {
     }
 }
 
+/// The resting and hover border: the error colour stays on both while the button is in error.
+fn error_borders(error: bool, border: Hsla, hover: Hsla, error_border: Hsla) -> (Hsla, Hsla) {
+    if error {
+        (error_border, error_border)
+    } else {
+        (border, hover)
+    }
+}
+
 impl RenderOnce for ZButton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let group: SharedString = format!("zbtn-{:?}", self.id).into();
@@ -193,6 +202,12 @@ impl RenderOnce for ZButton {
         } else {
             tokens::H_BTN
         };
+        let (border, hover_border) = error_borders(
+            self.error,
+            border,
+            hover_border,
+            cx.theme().status().error_border,
+        );
         let is_primary = self.variant == ZButtonVariant::Primary;
         let muted = cx.theme().colors().text_muted;
 
@@ -204,11 +219,7 @@ impl RenderOnce for ZButton {
             .rounded(tokens::R_CTL)
             .border_1()
             .bg(bg)
-            .border_color(if self.error {
-                cx.theme().status().error_border
-            } else {
-                border
-            })
+            .border_color(border)
             .when(!self.disabled, |d| {
                 d.group_hover(group.clone(), move |s| {
                     s.bg(hover_bg).border_color(hover_border)
@@ -288,6 +299,13 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use theme::ThemeRegistry;
+
+    #[test]
+    fn test_error_border_is_kept_on_hover() {
+        let (border, hover, error) = (gpui::red(), gpui::green(), gpui::blue());
+        assert_eq!(error_borders(true, border, hover, error), (error, error));
+        assert_eq!(error_borders(false, border, hover, error), (border, hover));
+    }
 
     struct ButtonHost {
         buttons: Vec<(SharedString, ZButtonVariant, bool, Rc<Cell<usize>>)>,
