@@ -76,13 +76,12 @@ impl Tab {
         self
     }
 
-    // Zenith: 36 px tab bar (design board --h-tab).
     pub fn content_height(cx: &App) -> Pixels {
-        DynamicSpacing::Base32.px(cx) + px(3.)
+        DynamicSpacing::Base32.px(cx) - px(1.) + zenith_tab_extra(cx)
     }
 
     pub fn container_height(cx: &App) -> Pixels {
-        DynamicSpacing::Base32.px(cx) + px(4.)
+        DynamicSpacing::Base32.px(cx) + zenith_tab_extra(cx)
     }
 }
 
@@ -243,5 +242,18 @@ impl Component for Tab {
                 ],
             )])
             .into_any_element()
+    }
+}
+
+/// Set while the islands layout is on: tabs are 36 px (design board `--h-tab`) instead of 32 px.
+pub struct TallTabs;
+
+impl gpui::Global for TallTabs {}
+
+fn zenith_tab_extra(cx: &App) -> Pixels {
+    if cx.has_global::<TallTabs>() {
+        px(4.)
+    } else {
+        px(0.)
     }
 }

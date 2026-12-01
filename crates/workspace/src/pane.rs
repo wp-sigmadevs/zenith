@@ -10174,13 +10174,17 @@ mod zenith_tests {
     use settings::SettingsStore;
 
     #[gpui::test]
-    fn test_tab_bar_is_36_px(cx: &mut TestAppContext) {
+    fn test_tab_bar_is_32_px_without_islands_36_with(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let mut store = SettingsStore::test(cx);
             store.update_user_settings(cx, |s| s.theme.ui_font_size = Some(16.0.into()));
             cx.set_global(store);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
+            assert_eq!(ui::Tab::container_height(cx), gpui::px(32.));
+            assert_eq!(ui::Tab::content_height(cx), gpui::px(31.));
+            cx.set_global(ui::TallTabs);
             assert_eq!(ui::Tab::container_height(cx), gpui::px(36.));
+            assert_eq!(ui::Tab::content_height(cx), gpui::px(35.));
         });
     }
 

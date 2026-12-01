@@ -46,6 +46,7 @@ pub fn init(cx: &mut App) {
     let settings = *RailsSettings::get_global(cx);
     if settings.islands {
         cx.set_global(IslandsActive);
+        cx.set_global(ui::TallTabs);
     }
     if !settings.enabled {
         return;
@@ -310,6 +311,7 @@ mod tests {
                 cx.has_global::<IslandsActive>(),
                 "islands are their own setting"
             );
+            assert!(cx.has_global::<ui::TallTabs>());
         });
     }
 
@@ -326,7 +328,10 @@ mod tests {
         );
         let cx = &mut open_window(cx, true).await;
         assert!(cx.debug_bounds("zenith-left-rail").is_some());
-        cx.update(|_, cx| assert!(!cx.has_global::<IslandsActive>()));
+        cx.update(|_, cx| {
+            assert!(!cx.has_global::<IslandsActive>());
+            assert!(!cx.has_global::<ui::TallTabs>());
+        });
     }
 
     #[gpui::test]
