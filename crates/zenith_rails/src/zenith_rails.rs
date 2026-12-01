@@ -413,6 +413,38 @@ mod tests {
         assert!(cx.debug_bounds("zenith-rail-overflow").is_some());
     }
 
+    #[gpui::test]
+    async fn test_picking_an_overflow_entry_runs_the_panels_toggle_action(cx: &mut TestAppContext) {
+        let cx = &mut open_window(cx, true).await;
+        cx.update(|window, cx| {
+            let multi = window.root::<MultiWorkspace>().flatten().unwrap();
+            let ws = multi.read(cx).workspace().clone();
+            ws.update(cx, |workspace, cx| {
+                let panel = cx
+                    .new(|cx| workspace::dock::test::TestPanel::new(DockPosition::Left, 100, cx));
+                workspace.add_panel(panel, window, cx);
+            });
+        });
+        let toggled = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let toggled = toggled.clone();
+            cx.on_action(move |_: &workspace::dock::test::ToggleTestPanel, _| {
+                toggled.set(toggled.get() + 1)
+            });
+        });
+        draw(cx);
+        let button = cx
+            .debug_bounds("zenith-rail-overflow-button")
+            .or_else(|| cx.debug_bounds("zenith-rail-overflow"))
+            .expect("overflow button");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        draw(cx);
+        let item = cx.debug_bounds("MENU_ITEM-TestPanel").expect("overflow entry");
+        cx.simulate_click(item.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(toggled.get(), 1);
+    }
+
     fn draw(cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| window.draw(cx).clear(cx));
     }
