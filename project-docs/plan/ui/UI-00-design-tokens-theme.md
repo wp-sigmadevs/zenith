@@ -14,7 +14,7 @@ Verified against the fork `~/GithubRepos/zed`, branch `develop` @ `e18075c028`. 
 
 ## 1. Target (what the board shows)
 
-`tokens.css` is the single source of every colour, radius, size, type size, motion value and shadow on the v3 boards. Its `@media (prefers-contrast:more)` block raises `--border #5a5d63`, `--text-2 #d2d5db`, `--text-3 #c4c7cd`, `--text-dis #9498a0`, `--linenum #8d95a6` and the focus ring to 3 px. Its `@media (prefers-reduced-motion:reduce)` block turns animation off.
+`tokens.css` is the single source of every colour, radius, size, type size, motion value and shadow on the v3 boards. Its `@media (prefers-contrast:more)` block raises `--border #5a5d63`, `--text-2 #d2d5db`, `--text-3 #c4c7cd`, `--text-dis #9498a0`, `--linenum #9aa2b2` and the focus ring to 3 px. Its `@media (prefers-reduced-motion:reduce)` block turns animation off.
 
 Decoration only (never built): `--bg-canvas #131416` (page behind the window), `--shadow-window` (window drop shadow, macOS draws it), `--tl-*` traffic lights (macOS draws them), `.mk` tab-order markers on board 54.
 
@@ -63,7 +63,7 @@ JSON key names: `crates/settings_content/src/theme.rs:<line>`; Rust fields: `cra
 | `--sel` | `#2a4371` | `element.selected` (636), `ghost_element.selected` (682) | `colors().element_selected` (:53), `.ghost_element_selected` (:83) |
 | `--tab-active` | `#233558` | `tab.active_background` (762) | `colors().tab_active_background` (:129) |
 | `--accent` | `#538af9` | `icon.accent` (736); Δ `border.focused` (584) was `#2e4d89` | `colors().icon_accent` (:115), `.border_focused` (:21) |
-| `--accent-text` | `#71a1fe` | `text.accent` (708); Δ `info` (1288) was `#e5c07b` | `colors().text_accent` (:97), `status().info` (status.rs:48) |
+| `--accent-text` | `#8fb6ff` | `text.accent` (708); Δ `info` (1288) was `#e5c07b` | `colors().text_accent` (:97), `status().info` (status.rs:48) |
 | `--accent-hover` | `#a9c4ff` | Δ `link_text.hover` (1063) was `#71a1fe` | `colors().link_text_hover` (:324) |
 | `--hover` | `#ffffff14` | Δ `element.hover` (622), `ghost_element.hover` (668) were `#ffffff17` | `colors().element_hover` (:43), `.ghost_element_hover` (:73) |
 | `--hl-line` | `#ffffff0f` | Δ `editor.active_line.background` (861), `editor.highlighted_line.background` (864) were `#2c313c` | `colors().editor_active_line_background` (:214) |
@@ -74,7 +74,7 @@ JSON key names: `crates/settings_content/src/theme.rs:<line>`; Rust fields: `cra
 | `--text-dis` | `#6b6e75` | Δ `text.disabled` (704), `icon.disabled` (724) were `#4c4f56` | `colors().text_disabled` (:95), `.icon_disabled` (:107) |
 | `--linenum` | `#495162` | `editor.line_number` (872) | `colors().editor_line_number` (:219) |
 | `--indent-guide` | `#373b43` (owner's PhpStorm value, `default.json:22`; tokens.css says `#3b4048`) | Δ `editor.indent_guide` (895) was `#3b4048`; `editor.indent_guide_active` (898) `#4b505a` | `colors().editor_indent_guide` (:230) |
-| `--ok` | `#6db083` | `success` (1328) | `status().success` (status.rs:68) |
+| `--ok` | `#7cbf92` | `success` (1328) | `status().success` (status.rs:68) |
 | `--ok-bg` | `#6db08324` | Δ `success.background` (1331) was `#203b2a` | `status().success_background` |
 | `--err-text` | `#ff7b72` | Δ `error` (1248) was `#f44747` (D5) | `status().error` (status.rs:28) |
 | `--err` | `#f44747` | Δ `error.border` (1254) was `#80383e` | `status().error_border` (status.rs:30) |
@@ -121,7 +121,7 @@ Colours are `u32` (`0xRRGGBB`, or `0xRRGGBBAA` when the token has alpha) and tur
 | `--primary` / `--primary-hover` | `PRIMARY` / `PRIMARY_HOVER` | `0x2f6be0` / `0x2a62d4` |
 | (board 52 `.btn.pri.act` brightness .85) | `PRIMARY_ACTIVE` | `0x285bbe` |
 | `--on-primary` | `ON_PRIMARY` | `0xffffff` |
-| `--agent` / `--agent-bg` | `AGENT` / `AGENT_BG` | `0xff7a3d` / `0xff7a3d24` |
+| `--agent` / `--agent-bg` | `AGENT` / `AGENT_BG` | `0xff8b55` / `0xff7a3d24` |
 | `--track-off` | `TRACK_OFF` | `0x4a4d54` |
 | `--badge-bg` | `BADGE_BG` | `0x4a5b8c` |
 | `--icon-dim` | `ICON_DIM` | `0x7d8bb0` |
@@ -143,7 +143,7 @@ Colours are `u32` (`0xRRGGBB`, or `0xRRGGBBAA` when the token has alpha) and tur
 | `--av-1..3` | `AVATAR` (array) | `[0x8a4a7c, 0x4a7c6a, 0x7c6a4a]` |
 | `--brand-a/b` | `BRAND_A` / `BRAND_B` | `0xe8326a` / `0x2a7de1` |
 | `--logo-deep/mid/spark` | `LOGO_DEEP`, `LOGO_MID`, `LOGO_SPARK` | `0x1b1446`, `0x2a1d6b`, `0xfff4d6` |
-| `--lang-php/js/sh/http/ts` | `LANG_PHP`, `LANG_JS`, `LANG_SH`, `LANG_HTTP`, `LANG_TS` | `0x7e57c2`, `0xd8b860`, `0x6db083`, `0x4fb3be`, `0x50a8ff` |
+| `--lang-php/js/sh/http/ts` | `LANG_PHP`, `LANG_JS`, `LANG_SH`, `LANG_HTTP`, `LANG_TS` | `0x7e57c2`, `0xd8b860`, `0x7cbf92`, `0x4fb3be`, `0x50a8ff` |
 | `--flame-core/plugin/vendor/internal` | `FLAME_CORE`, `FLAME_PLUGIN`, `FLAME_VENDOR`, `FLAME_INTERNAL` | `0x2e4f94`, `0x8a4a22`, `0x4a4d55`, `0x2f6a46` |
 | `--scrim` | `SCRIM` | `0x1314169e` (not applied: upstream modal layer draws its own dim, Q6) |
 | `--r-window` .. `--r-hair` | `R_WINDOW 12`, `R_MODAL 12`, `R_ISLAND 10`, `R_POPOVER 10`, `R_CARD 8`, `R_RAIL 7`, `R_SEARCH 7`, `R_CTL 6`, `R_BADGE 5`, `R_KEY 4`, `R_PILL 999`, `R_HAIR 2` | `Pixels` (`px(..)`) |
@@ -337,7 +337,7 @@ Fork rule: any source edit ⇒ README.md must start with the `> [!IMPORTANT]` re
        "error": "#ff7b72", "error.border": "#f44747", "error.background": "#f4474724",
        "warning": "#e2b13c", "warning.background": "#3d3420", "warning.border": "#6b5a28",
        "success.background": "#6db08324",
-       "info": "#71a1fe", "info.background": "#538af924", "info.border": "#538af9",
+       "info": "#8fb6ff", "info.background": "#538af924", "info.border": "#538af9",
        "editor.diff_hunk.added.background": "#6db0832b", "editor.diff_hunk.deleted.background": "#f4474726",
        "version_control.word_added": "#6db08361", "version_control.word_deleted": "#f447475c",
      })
@@ -346,7 +346,7 @@ Fork rule: any source edit ⇒ README.md must start with the `> [!IMPORTANT]` re
      hc = copy.deepcopy(dark); hc["name"] = "Zenith Dark High Contrast"
      hc["style"].update({
        "border.variant": "#5a5d63", "text.muted": "#d2d5db", "text.placeholder": "#c4c7cd",
-       "text.disabled": "#9498a0", "icon.disabled": "#9498a0", "editor.line_number": "#8d95a6",
+       "text.disabled": "#9498a0", "icon.disabled": "#9498a0", "editor.line_number": "#9aa2b2",
      })
      out = {"$schema": src["$schema"], "name": "Zenith", "author": "Zenith", "themes": [dark, hc]}
      json.dump(out, open("assets/themes/zenith/zenith.json", "w"), indent=2)
@@ -388,7 +388,7 @@ Fork rule: any source edit ⇒ README.md must start with the `> [!IMPORTANT]` re
              assert_eq!(s.error, c(0xff7b72));
              assert_eq!(s.error_border, c(0xf44747));
              assert_eq!(s.warning, c(0xe2b13c));
-             assert_eq!(s.info, c(0x71a1fe));
+             assert_eq!(s.info, c(0x8fb6ff));
              let comment = t.syntax().style_for_name("comment").and_then(|h| h.color);
              assert_eq!(comment, Some(c(0x939aa6)));
          });
@@ -402,7 +402,7 @@ Fork rule: any source edit ⇒ README.md must start with the `> [!IMPORTANT]` re
              assert_eq!(t.colors().border_variant, c(0x5a5d63));
              assert_eq!(t.colors().text_muted, c(0xd2d5db));
              assert_eq!(t.colors().text_placeholder, c(0xc4c7cd));
-             assert_eq!(t.colors().editor_line_number, c(0x8d95a6));
+             assert_eq!(t.colors().editor_line_number, c(0x9aa2b2));
              assert_eq!(t.colors().background, c(0x2b2d30));
          });
      }
