@@ -123,7 +123,7 @@ use sqlez::{
     statement::Statement,
 };
 use status_bar::StatusBar;
-pub use status_bar::{HideStatusItem, StatusItemView, ZenithStatusOrder, add_hide_button_entry};
+pub use status_bar::{HideStatusItem, StatusItemView, add_hide_button_entry};
 use std::{
     any::TypeId,
     borrow::Cow,
@@ -175,8 +175,6 @@ use crate::{
 
 pub const SERIALIZATION_THROTTLE_TIME: Duration = Duration::from_millis(200);
 pub const MAX_RECENT_SELECTIONS: usize = 20;
-/// Zenith: width of the icon rails (board --w-rail).
-pub const RAIL_WIDTH: Pixels = px(40.);
 
 /// Set when Zenith draws panels as rounded, separated islands.
 pub struct IslandsActive;
@@ -9150,12 +9148,7 @@ impl Workspace {
             }
         }
 
-        let dock_entity = match position {
-            DockPosition::Left => self.left_dock(),
-            DockPosition::Right => self.right_dock(),
-            DockPosition::Bottom => self.bottom_dock(),
-        };
-        Some(zenith_float_dock(position, container, dock_entity, window, cx))
+        Some(zenith_float_dock(position, container, self, window, cx))
     }
 
     /// Returns the currently-visible major window regions ("parts"), in a stable
@@ -21620,6 +21613,11 @@ mod tests {
     }
 }
 
+pub use status_bar::ZenithStatusOrder;
+
+/// Zenith: width of the icon rails (board --w-rail).
+pub const RAIL_WIDTH: Pixels = px(40.);
+
 // Zenith: narrow windows (design board 55). Below 900 px an open side dock floats over the
 // editor; below 600 px it fills the window between the rails.
 const ZENITH_FLOAT_DOCK_BELOW: Pixels = px(900.);
@@ -21657,7 +21655,7 @@ fn zenith_float_closes_on_press(
 fn zenith_float_dock(
     position: DockPosition,
     container: Stateful<Div>,
-    dock: &Entity<Dock>,
+    workspace: &Workspace,
     window: &Window,
     cx: &App,
 ) -> Stateful<Div> {
@@ -21674,7 +21672,7 @@ fn zenith_float_dock(
         Some(width) => container.w(width).max_w(width),
         None => container,
     };
-    let dock = dock.downgrade();
+    let dock = workspace.dock_at_position(position).downgrade();
     let wrapper = div()
         .id(match position {
             DockPosition::Left => "zenith-floating-dock-left",
