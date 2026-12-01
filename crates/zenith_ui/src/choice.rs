@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gpui::{ClickEvent, ElementId, FontWeight, Role, SharedString, Toggled};
+use gpui::{ClickEvent, ElementId, FocusHandle, FontWeight, Role, SharedString, Toggled};
 use ui::{ToggleState, prelude::*};
 
 use crate::{FocusRingExt as _, tokens};
@@ -12,6 +12,7 @@ pub struct ZCheckbox {
     id: ElementId,
     state: ToggleState,
     label: Option<SharedString>,
+    aria_label: Option<SharedString>,
     disabled: bool,
     tab_index: isize,
     on_click: Option<OnToggle>,
@@ -23,10 +24,21 @@ impl ZCheckbox {
             id: id.into(),
             state,
             label: None,
+            aria_label: None,
             disabled: false,
             tab_index: 0,
             on_click: None,
         }
+    }
+
+    /// The accessible name when the checkbox has no visible [`label`](Self::label).
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    fn accessible_name(&self) -> Option<SharedString> {
+        self.aria_label.clone().or_else(|| self.label.clone())
     }
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
@@ -92,7 +104,7 @@ impl RenderOnce for ZCheckbox {
             .id(self.id.clone())
             .role(Role::CheckBox)
             .aria_toggled(toggled)
-            .when_some(self.label.clone(), |d, l| d.aria_label(l))
+            .when_some(self.accessible_name(), |d, l| d.aria_label(l))
             .when(!self.disabled, |d| {
                 d.tab_index(self.tab_index)
                     .focus_ring(tokens::R_KEY, cx)
@@ -237,6 +249,15 @@ impl RenderOnce for ZRadio {
     }
 }
 
+/// The segment an arrow key moves to from `idx` of `count`, wrapping at both ends.
+fn arrow_target(key: &str, idx: usize, count: usize) -> Option<usize> {
+    match key {
+        "right" | "down" => Some((idx + 1) % count),
+        "left" | "up" => Some((idx + count - 1) % count),
+        _ => None,
+    }
+}
+
 #[derive(IntoElement)]
 pub struct Segmented {
     id: ElementId,
@@ -269,9 +290,18 @@ impl Segmented {
 }
 
 impl RenderOnce for Segmented {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let c = cx.theme().colors();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let on_select = self.on_select;
+        let count = self.options.len();
+        // One focus handle per segment, so arrow keys can move focus and only the selected
+        // segment is a tab stop (a radio group is one stop, arrows move inside it).
+        let handles = window.use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| {
+            (0..count)
+                .map(|_| cx.focus_handle())
+                .collect::<Vec<FocusHandle>>()
+        });
+        let handles = handles.read(cx).clone();
+        let c = cx.theme().colors();
         h_flex()
             .id(self.id.clone())
             .role(Role::RadioGroup)
@@ -285,6 +315,9 @@ impl RenderOnce for Segmented {
             .children(self.options.into_iter().enumerate().map(|(idx, opt)| {
                 let is_selected = idx == self.selected;
                 let cb = on_select.clone();
+                let handle = handles[idx].clone().tab_index(0).tab_stop(is_selected);
+                let neighbours = handles.clone();
+                let on_arrow = on_select.clone();
                 h_flex()
                     .id((self.id.clone(), idx.to_string()))
                     .role(Role::RadioButton)
@@ -294,8 +327,19 @@ impl RenderOnce for Segmented {
                     } else {
                         Toggled::False
                     })
-                    .tab_index(0)
+                    .track_focus(&handle)
                     .focus_ring_inset(cx)
+                    .on_key_down(move |event, window, cx| {
+                        let Some(next) = arrow_target(event.keystroke.key.as_str(), idx, count)
+                        else {
+                            return;
+                        };
+                        cx.stop_propagation();
+                        window.focus(&neighbours[next], cx);
+                        if let Some(f) = &on_arrow {
+                            f(next, window, cx);
+                        }
+                    })
                     .cursor_pointer()
                     .h(rems(22. / 16.))
                     .px(px(10.))
@@ -478,29 +522,69 @@ mod tests {
     impl Render for SegmentedHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let sel = self.selected.clone();
-            Segmented::new("proto", "Protocol", ["FTPS", "FTP", "SFTP"], 0)
-                .on_select(move |idx, _, _| sel.set(Some(idx)))
+            v_flex()
+                .child(
+                    Segmented::new("proto", "Protocol", ["FTPS", "FTP", "SFTP"], 0)
+                        .on_select(move |idx, _, _| sel.set(Some(idx))),
+                )
+                .child(div().id("after").tab_index(0).child("after"))
         }
     }
 
-    #[gpui::test]
-    fn test_segmented_enter_selects_focused_item(cx: &mut gpui::TestAppContext) {
+    fn segmented_window(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Rc<Cell<Option<usize>>>, &mut gpui::VisualTestContext) {
         crate::test_support::init(cx);
         let selected = Rc::new(Cell::new(None));
         let (_, cx) = cx.add_window_view(|_, _| SegmentedHost {
             selected: selected.clone(),
         });
         cx.run_until_parked();
-        cx.update(|window, app| {
-            window.focus_next(app);
-            window.focus_next(app);
-            window.focus_next(app);
-        });
+        (selected, cx)
+    }
+
+    #[gpui::test]
+    fn test_segmented_arrows_move_and_enter_selects_focused_item(cx: &mut gpui::TestAppContext) {
+        let (selected, cx) = segmented_window(cx);
+        cx.update(|window, app| window.focus_next(app));
+        cx.simulate_keystrokes("right right");
+        assert_eq!(selected.get(), Some(2));
         cx.simulate_keystrokes("enter");
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
         });
         assert_eq!(selected.get(), Some(2));
+        cx.simulate_keystrokes("left");
+        assert_eq!(selected.get(), Some(1));
+    }
+
+    #[gpui::test]
+    fn test_segmented_is_one_tab_stop(cx: &mut gpui::TestAppContext) {
+        let (selected, cx) = segmented_window(cx);
+        cx.update(|window, app| {
+            window.focus_next(app);
+            window.focus_next(app);
+        });
+        // Tab left the group after its one stop: Enter reaches no segment.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(selected.get(), None);
+    }
+
+    #[test]
+    fn test_arrow_target_wraps() {
+        assert_eq!(arrow_target("right", 2, 3), Some(0));
+        assert_eq!(arrow_target("left", 0, 3), Some(2));
+        assert_eq!(arrow_target("a", 0, 3), None);
+    }
+
+    #[test]
+    fn test_checkbox_aria_label_names_a_label_less_checkbox() {
+        let plain = ZCheckbox::new("c", ToggleState::Unselected);
+        assert_eq!(plain.accessible_name(), None);
+        let named = ZCheckbox::new("c", ToggleState::Unselected).aria_label("Remember me");
+        assert_eq!(named.accessible_name(), Some("Remember me".into()));
+        let labelled = ZCheckbox::new("c", ToggleState::Unselected).label("Visible");
+        assert_eq!(labelled.accessible_name(), Some("Visible".into()));
     }
 
     struct TabHost {
