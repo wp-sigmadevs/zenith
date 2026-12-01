@@ -21675,10 +21675,14 @@ fn zenith_float_dock(
     ) else {
         return container;
     };
-    let container = match width {
+    let mut container = match width {
         Some(width) => container.w(width).max_w(width),
         None => container,
     };
+    // A flexible panel has a flex share but no width: floating, that is 0 px wide.
+    if container.style().size.width.is_none() {
+        container = container.w(px(300.)).flex_none();
+    }
     let dock = workspace.dock_at_position(position).downgrade();
     let wrapper = div()
         .id(match position {
@@ -21875,6 +21879,29 @@ mod zenith_float_tests {
             gpui::Modifiers::none(),
         );
         assert!(!left_dock_open(&workspace, cx));
+    }
+
+    #[gpui::test]
+    async fn test_a_flexible_panel_floats_at_300_px(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        cx.update(|_, cx| cx.set_global(IslandsActive));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new_flexible(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace
+                .left_dock()
+                .update(cx, |left_dock, cx| left_dock.set_open(true, window, cx));
+        });
+        cx.simulate_resize(size(px(800.), px(700.)));
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds("zenith-floating-dock-Left")
+            .expect("floating dock");
+        assert_eq!(bounds.size.width, px(300.));
     }
 
     #[gpui::test]
