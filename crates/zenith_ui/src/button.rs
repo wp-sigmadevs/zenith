@@ -315,6 +315,9 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, app| window.focus_next(app));
         cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
         assert_eq!(count.get(), 1);
     }
 
@@ -348,6 +351,9 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, app| window.focus_next(app));
         cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
         assert_eq!(disabled_count.get(), 0);
         assert_eq!(enabled_count.get(), 1);
     }

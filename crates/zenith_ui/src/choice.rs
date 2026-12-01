@@ -486,6 +486,9 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, app| window.focus_next(app));
         cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
         assert_eq!(*got.borrow(), Some(ToggleState::Selected));
         assert_eq!(parent.get(), 0);
     }
@@ -516,6 +519,9 @@ mod tests {
             window.focus_next(app);
         });
         cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
         assert_eq!(selected.get(), Some(2));
     }
 
@@ -558,6 +564,9 @@ mod tests {
             window.focus_next(app);
         });
         cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
         assert_eq!(tab2.get(), 1);
         assert_eq!(parent.get(), 0);
     }

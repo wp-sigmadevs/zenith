@@ -446,6 +446,7 @@ mod tests {
 
     struct DialogProbe {
         focus: FocusHandle,
+        outside: FocusHandle,
         root_confirm: Rc<Cell<usize>>,
         btn_clicks: [Rc<Cell<usize>>; 3],
     }
@@ -475,6 +476,7 @@ mod tests {
                                 .on_click(move |_, _, _| b2.set(b2.get() + 1)),
                         ),
                 )
+                .child(div().id("outside").track_focus(&self.outside).tab_index(0))
         }
     }
 
@@ -483,6 +485,7 @@ mod tests {
         crate::test_support::init(cx);
         let (view, cx) = cx.add_window_view(|_, cx| DialogProbe {
             focus: cx.focus_handle(),
+            outside: cx.focus_handle().tab_stop(true),
             root_confirm: Rc::new(Cell::new(0)),
             btn_clicks: Default::default(),
         });
@@ -498,16 +501,24 @@ mod tests {
         });
         cx.run_until_parked();
 
-        // Tab from last wraps to first (b0).
+        // Tab from last wraps to first (b0), never out to the control beside the dialog.
         cx.simulate_keystrokes("tab");
+        cx.update(|window, app| assert!(!view.read(app).outside.is_focused(window)));
         cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
         cx.update(|_, app| {
             assert_eq!(view.read(app).btn_clicks[0].get(), 1);
         });
 
         // Shift-Tab from first wraps back to last (b2).
         cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, app| assert!(!view.read(app).outside.is_focused(window)));
         cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
         cx.update(|_, app| {
             assert_eq!(view.read(app).btn_clicks[2].get(), 1);
         });
@@ -518,6 +529,7 @@ mod tests {
         crate::test_support::init(cx);
         let (view, cx) = cx.add_window_view(|_, cx| DialogProbe {
             focus: cx.focus_handle(),
+            outside: cx.focus_handle().tab_stop(true),
             root_confirm: Rc::new(Cell::new(0)),
             btn_clicks: Default::default(),
         });
@@ -534,6 +546,9 @@ mod tests {
         cx.run_until_parked();
 
         cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
         cx.update(|_, app| {
             let p = view.read(app);
             assert_eq!(p.btn_clicks[2].get(), 1);

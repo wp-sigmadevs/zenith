@@ -51,6 +51,8 @@ fn test_zenith_dark_matches_tokens(cx: &mut TestAppContext) {
         assert_color_eq(s.error_border, c(0xf44747));
         assert_color_eq(s.warning, c(0xe2b13c));
         assert_color_eq(s.info, c(0x8fb6ff));
+        assert_color_eq(k.text_accent, c(0x8fb6ff));
+        assert_color_eq(s.success, c(0x7cbf92));
         let comment = t.syntax().style_for_name("comment").and_then(|h| h.color);
         assert_color_eq(comment.expect("comment syntax color"), c(0x939aa6));
     });
@@ -68,5 +70,7 @@ fn test_high_contrast_raises_text_and_borders(cx: &mut TestAppContext) {
         assert_color_eq(t.colors().text_placeholder, c(0xc4c7cd));
         assert_color_eq(t.colors().editor_line_number, c(0x9aa2b2));
         assert_color_eq(t.colors().background, c(0x2b2d30));
+        assert_color_eq(t.colors().text_accent, c(0x8fb6ff));
+        assert_color_eq(t.status().success, c(0x7cbf92));
     });
 }
