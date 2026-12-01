@@ -86,10 +86,7 @@ impl Pill {
         self
     }
 
-    pub fn on_click(
-        mut self,
-        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(f));
         self
     }
@@ -194,6 +191,48 @@ pub fn count_text(count: usize) -> SharedString {
     }
 }
 
+/// WCAG relative luminance of `colour`.
+fn luminance(colour: Hsla) -> f32 {
+    let rgb = gpui::Rgba::from(colour);
+    let linear = |c: f32| {
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+}
+
+/// WCAG contrast ratio of two colours, 1.0..=21.0.
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Black or white, whichever reads better on `bg` (at least 4.58:1 on any colour).
+fn legible_on(bg: Hsla) -> Hsla {
+    let (black, white) = (gpui::black(), gpui::white());
+    if contrast(black, bg) >= contrast(white, bg) {
+        black
+    } else {
+        white
+    }
+}
+
+/// The count's background and text colour.
+fn count_colours(accent: bool, theme: &Theme) -> (Hsla, Hsla) {
+    if accent {
+        (
+            tokens::rgb(tokens::PRIMARY),
+            tokens::rgb(tokens::ON_PRIMARY),
+        )
+    } else {
+        let bg = theme.status().error_border;
+        (bg, legible_on(bg))
+    }
+}
+
 #[derive(IntoElement)]
 pub struct Count {
     count: usize,
@@ -216,14 +255,7 @@ impl Count {
 
 impl RenderOnce for Count {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (bg, fg) = if self.accent {
-            (tokens::rgb(tokens::PRIMARY), tokens::rgb(tokens::ON_PRIMARY))
-        } else {
-            (
-                cx.theme().status().error_border,
-                cx.theme().colors().border,
-            )
-        };
+        let (bg, fg) = count_colours(self.accent, cx.theme());
         h_flex()
             .justify_center()
             .h(rems(1.))
@@ -285,6 +317,19 @@ mod tests {
         assert_eq!(count_text(0), SharedString::from("0"));
         assert_eq!(count_text(99), SharedString::from("99"));
         assert_eq!(count_text(100), SharedString::from("99+"));
+    }
+
+    #[gpui::test]
+    fn test_count_text_meets_aa_on_the_error_background(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            for name in ["Zenith Dark", "Zenith Dark High Contrast"] {
+                let theme = ThemeRegistry::global(cx).get(name).expect(name);
+                let (bg, fg) = count_colours(false, &theme);
+                let ratio = contrast(fg, bg);
+                assert!(ratio >= 4.5, "{name}: {ratio}");
+            }
+        });
     }
 
     #[gpui::test]
