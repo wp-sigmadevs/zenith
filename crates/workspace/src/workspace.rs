@@ -21653,9 +21653,11 @@ fn zenith_float_closes_on_press(
 }
 
 /// With focus inside the panel but not on it: a menu or popover keeps the dock open, a text
-/// field (an editor in the key-context path, outside any menu) does not.
+/// field (an editor in the key-context path, outside any menu or picker) does not.
 fn zenith_popup_owns_focus(contexts: &[gpui::KeyContext]) -> bool {
-    contexts.iter().any(|context| context.contains("menu"))
+    contexts
+        .iter()
+        .any(|context| context.contains("menu") || context.contains("Picker"))
         || !contexts.iter().any(|context| context.contains("Editor"))
 }
 
@@ -21841,6 +21843,12 @@ mod zenith_float_tests {
         assert!(zenith_popup_owns_focus(&stack(&[
             "Workspace",
             "ProjectPanel"
+        ])));
+        // A picker popover: its query editor has focus, but it is a popup, not a panel field.
+        assert!(zenith_popup_owns_focus(&stack(&[
+            "Workspace",
+            "Picker",
+            "Editor"
         ])));
     }
 
