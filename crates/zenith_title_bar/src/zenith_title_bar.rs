@@ -6,10 +6,14 @@ mod switcher_rows;
 
 use std::collections::HashMap;
 
-use gpui::{Action, AnyElement, Empty, Entity, EntityId, FontWeight, Global, Hsla};
+use gpui::{
+    Action, AnyElement, Empty, Entity, EntityId, FontWeight, Global, Hsla, MouseButton, anchored,
+    point,
+};
 use project::Project;
 use settings::{RegisterSetting, Settings, SettingsContent};
-use ui::{ButtonLike, IconButton, Tooltip, Vector, VectorName, prelude::*};
+use ui::{ButtonLike, IconButton, Tooltip, prelude::*, utils::platform_title_bar_height};
+use zenith_ui::{KeyCap, tokens as T};
 
 pub use project_switcher::{
     ProjectSwitcher, ToggleProjectSwitcher, open_recent_paths, project_switcher,
@@ -51,12 +55,12 @@ pub fn project_badge(project_name: &str, cx: &App) -> Option<impl IntoElement + 
     // name is the project, as in the switcher's rows.
     let (initials, color) = switcher_rows::badge_for(&[badge_name(project_name)])?;
     // Board: 22 px mark, then a 20 px badge.
-    let mark = show_mark(cx).then(|| Vector::square(VectorName::ZedLogo, rems_from_px(22_f32)));
+    let mark = zenith_ui::LogoMark::new(22.);
     Some(
         h_flex()
             .flex_none()
             .gap(px(8.))
-            .children(mark)
+            .child(mark)
             .child(badge(&initials, color)),
     )
 }
@@ -79,7 +83,7 @@ pub fn chevron(cx: &App) -> Option<Icon> {
     })
 }
 
-/// 20 px badge, radius 5, 9.5 px bold white letters on `color`.
+/// 20 px badge, radius 5, 11 px bold white letters on `color`.
 fn badge(initials: &str, color: Hsla) -> impl IntoElement + use<> {
     div()
         .flex_none()
@@ -90,38 +94,90 @@ fn badge(initials: &str, color: Hsla) -> impl IntoElement + use<> {
         .rounded(px(5.))
         .bg(color)
         .text_color(gpui::white())
-        .text_size(rems_from_px(9.5_f32))
+        .text_size(rems_from_px(11_f32))
         .font_weight(FontWeight::BOLD)
         .child(SharedString::from(initials.to_string()))
 }
 
-/// JetBrains' title bar has no logo: the mark is dropped under the islands/rails chrome.
-fn show_mark(cx: &App) -> bool {
-    !cx.has_global::<workspace::IslandsActive>() && !cx.has_global::<workspace::dock::RailsActive>()
+/// Board: 340 × 28 search box (`--r-search` 7).
+const SEARCH_WIDTH: Pixels = px(340.);
+const SEARCH_HEIGHT: Pixels = px(28.);
+/// shortcut: fixed breakpoint, not the measured left group; below it the box is drawn in the row.
+pub const CENTRED_SEARCH_MIN_WIDTH: Pixels = px(1100.);
+
+/// Board 55: below this width the title bar shows icons only.
+pub const COMPACT_TITLE_BELOW: Pixels = px(700.);
+
+/// Never with `zenith.title_bar.enabled` off: the title bar is then upstream's, which keeps
+/// the project name at every width.
+pub fn compact(window: &Window, cx: &App) -> bool {
+    ZenithTitleBarSettings::get_global(cx).enabled
+        && window.viewport_size().width < COMPACT_TITLE_BELOW
 }
 
 /// Zenith's title bar middle: search, run controls, agent chip. One element, because
 /// the upstream title bar holds its sections in a fixed-size `ArrayVec`.
-pub fn middle(project: &Entity<Project>, cx: &App) -> AnyElement {
+pub fn middle(project: &Entity<Project>, window: &Window, cx: &App) -> AnyElement {
     if !ZenithTitleBarSettings::get_global(cx).enabled {
         return Empty.into_any_element();
     }
-    // Board gaps: run controls 2 px apart, 8 px before the chip, 4 px before settings.
+    let compact = compact(window, cx);
+    let search = cx
+        .build_action("zenith_search::Toggle", None)
+        .ok()
+        .map(|action| {
+            if compact {
+                div()
+                    .debug_selector(|| "zenith-search-icon".into())
+                    .child(
+                        IconButton::new("zenith-search-everywhere-icon", IconName::MagnifyingGlass)
+                            .icon_size(IconSize::Small)
+                            .tab_index(0isize)
+                            .aria_label("Search Everywhere")
+                            .tooltip(action_tooltip("Search Everywhere", action.boxed_clone()))
+                            .on_click(dispatch(action)),
+                    )
+                    .into_any_element()
+            } else {
+                search_box(action, cx).into_any_element()
+            }
+        });
+    let viewport = window.viewport_size().width;
+    let centred = viewport >= CENTRED_SEARCH_MIN_WIDTH;
     h_flex()
         .gap(px(2.))
-        .children(
-            cx.build_action("zenith_search::Toggle", None)
-                .ok()
-                .map(|action| search_box(action, cx)),
-        )
-        .child(div().w(px(10.)))
-        .child(run::run_controls(project, cx))
+        // Like upstream's left group: a click here must not start a window drag.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .when_some(search, |this, search| {
+            if centred {
+                let top = (platform_title_bar_height(window) - SEARCH_HEIGHT) * 0.5;
+                // Offset by ButtonLike's 4 px (`px_1`) horizontal padding so the 340 px box itself sits centred.
+                this.child(
+                    anchored()
+                        .position(point((viewport - SEARCH_WIDTH) * 0.5 - px(4.), top))
+                        // The anchored box sits outside this row's bounds, so the row's guard
+                        // above never sees a press on it.
+                        .child(
+                            div()
+                                // The button's 4 px padding either side, and the full box height.
+                                .w(SEARCH_WIDTH + px(8.))
+                                .h(SEARCH_HEIGHT)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(search),
+                        ),
+                )
+            } else {
+                this.child(search).child(div().w(px(10.)))
+            }
+        })
+        .child(run::run_controls(project, compact, cx))
         .child(div().w(px(8.)))
-        .child(agent_chip(project, cx))
+        .child(agent_chip(project, compact, cx))
         .child(div().w(px(4.)))
         .child(
             IconButton::new("zenith-settings", IconName::Settings)
                 .icon_size(IconSize::Small)
+                .tab_index(0isize)
                 .tooltip(action_tooltip(
                     "Settings",
                     Box::new(zed_actions::OpenSettings),
@@ -133,21 +189,21 @@ pub fn middle(project: &Entity<Project>, cx: &App) -> AnyElement {
 
 /// "Search Everywhere" box for the middle of the title bar; dispatches `action`.
 fn search_box(action: Box<dyn gpui::Action>, cx: &App) -> impl IntoElement + use<> {
-    // Board: 340×28, radius 7, 12.5 px placeholder, ⇧⇧ key cap; theme colours so light
-    // themes work.
     let colors = cx.theme().colors();
     ButtonLike::new("zenith-search-everywhere")
         .style(ButtonStyle::Transparent)
+        .tab_index(0isize)
         .child(
             h_flex()
-                .w(px(340.))
-                .h(px(28.))
+                .debug_selector(|| "zenith-search-everywhere-box".into())
+                .w(SEARCH_WIDTH)
+                .h(SEARCH_HEIGHT)
                 .min_w_0()
                 .pl(px(10.))
                 .pr(px(8.))
                 .gap(px(8.))
-                .rounded(px(7.))
-                .bg(colors.element_background)
+                .rounded(T::R_SEARCH)
+                .bg(T::rgb(T::BG_FIELD))
                 .child(
                     Icon::new(IconName::MagnifyingGlass)
                         .size(IconSize::Small)
@@ -157,24 +213,11 @@ fn search_box(action: Box<dyn gpui::Action>, cx: &App) -> impl IntoElement + use
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.5))
-                        .text_color(colors.text_placeholder)
+                        .text_size(rems(13. / 16.))
+                        .text_color(colors.text_muted)
                         .child("Search everywhere"),
                 )
-                .child(
-                    div()
-                        .h(px(18.))
-                        .px(px(5.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(colors.border_variant)
-                        .bg(colors.editor_background)
-                        .text_size(px(11.))
-                        .text_color(colors.text_placeholder)
-                        .child("⇧⇧"),
-                ),
+                .child(KeyCap::new("⇧⇧")),
         )
         .tooltip({
             let action = action.boxed_clone();
@@ -184,7 +227,7 @@ fn search_box(action: Box<dyn gpui::Action>, cx: &App) -> impl IntoElement + use
 }
 
 /// Plan 34: orange marks anything an agent did; nothing else in the UI uses it.
-pub const AGENT_ORANGE: u32 = 0xff7a3d;
+pub const AGENT_ORANGE: u32 = zenith_ui::tokens::AGENT;
 
 /// Agent activity of one project, as the title-bar chip shows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -252,35 +295,42 @@ fn agent_chip_aria_label(counts: AgentCounts) -> String {
 }
 
 /// Agent chip with live counts; toggles the agent panel.
-fn agent_chip(project: &Entity<Project>, cx: &App) -> impl IntoElement + use<> {
+fn agent_chip(project: &Entity<Project>, compact: bool, cx: &App) -> impl IntoElement + use<> {
     let counts = AgentChip::counts(project.entity_id(), cx);
     let (text, badge) = agent_chip_label(counts);
     let orange: Hsla = gpui::rgb(AGENT_ORANGE).into();
+    let show_icon = !compact || badge.is_none();
+    let show_text = !compact;
     // Board: 26 px pill, rgba(255,122,61,.14), 12 px / 500 orange text; with a badge the
     // right padding is 6 px and the badge is a 16 px orange pill, 10.5 px / 700 dark text.
     ButtonLike::new("zenith-agent-chip")
         .style(ButtonStyle::Transparent)
+        .tab_index(0isize)
         .aria_label(agent_chip_aria_label(counts))
         .child(
             h_flex()
                 .h(px(26.))
-                .pl(px(9.))
+                .pl(px(if show_icon { 9. } else { 6. }))
                 .pr(px(if badge.is_some() { 6. } else { 9. }))
                 .gap(px(6.))
                 .rounded_full()
                 .bg(orange.opacity(0.14))
-                .child(
-                    Icon::new(IconName::ZenithBot)
-                        .size(IconSize::XSmall)
-                        .color(Color::Custom(orange)),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(orange)
-                        .child(text),
-                )
+                .when(show_icon, |this| {
+                    this.child(
+                        Icon::new(IconName::ZenithBot)
+                            .size(IconSize::XSmall)
+                            .color(Color::Custom(orange)),
+                    )
+                })
+                .when(show_text, |this| {
+                    this.child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(orange)
+                            .child(text),
+                    )
+                })
                 .when_some(badge, |this, count| {
                     this.child(
                         div()
@@ -319,22 +369,19 @@ fn dispatch(action: Box<dyn Action>) -> impl Fn(&gpui::ClickEvent, &mut Window, 
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        AgentChip, AgentCounts, agent_chip_aria_label, agent_chip_label, badge_name, show_mark,
-    };
+    use super::{AgentChip, AgentCounts, agent_chip_aria_label, agent_chip_label, badge_name};
     use gpui::{EntityId, TestAppContext};
 
     #[gpui::test]
-    fn test_mark_hidden_under_islands_or_rails(cx: &mut TestAppContext) {
-        cx.update(|cx| assert!(show_mark(cx)));
-        cx.update(|cx| cx.set_global(workspace::IslandsActive));
-        cx.update(|cx| assert!(!show_mark(cx)));
-    }
-
-    #[gpui::test]
-    fn test_mark_hidden_under_rails(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.set_global(workspace::dock::RailsActive));
-        cx.update(|cx| assert!(!show_mark(cx)));
+    fn test_badge_comes_with_the_mark_under_rails(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            cx.set_global(workspace::dock::RailsActive);
+            cx.set_global(workspace::IslandsActive);
+            // The mark is part of the badge group: no badge without it, none without the setting.
+            assert!(super::project_badge("lumen-gallery", cx).is_some());
+        });
     }
 
     #[test]
@@ -416,5 +463,189 @@ mod tests {
             AgentChip::set(first, AgentCounts::default(), cx);
             assert_eq!(AgentChip::counts(first, cx), AgentCounts::default());
         });
+    }
+
+    struct MiddleProbe(gpui::Entity<project::Project>);
+
+    impl gpui::Render for MiddleProbe {
+        fn render(
+            &mut self,
+            window: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            super::middle(&self.0, window, cx)
+        }
+    }
+
+    async fn setup_probe(root: &str, cx: &mut TestAppContext) -> gpui::VisualTestContext {
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            workspace::init(app_state.clone(), cx);
+            crate::init(cx);
+            app_state
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(root, serde_json::json!({ "index.php": "" }))
+            .await;
+        let project =
+            project::Project::test(app_state.fs.clone(), [std::path::Path::new(root)], cx).await;
+        let window = cx.add_window(|_, _| MiddleProbe(project.clone()));
+        let cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        cx
+    }
+
+    #[gpui::test]
+    async fn test_search_box_is_window_centred(cx: &mut TestAppContext) {
+        let mut cx = setup_probe("/search-centred", cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds("zenith-search-everywhere-box")
+            .expect("search box rendered");
+        assert_eq!(bounds.origin.x, gpui::px(630.));
+        assert_eq!(bounds.size.width, gpui::px(340.));
+    }
+
+    struct PressProbe {
+        project: gpui::Entity<project::Project>,
+        presses: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl gpui::Render for PressProbe {
+        fn render(
+            &mut self,
+            window: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+            let presses = self.presses.clone();
+            // Stands in for the platform title bar, which starts a window move on a left press.
+            gpui::div()
+                .w_full()
+                .h_full()
+                .on_mouse_down(gpui::MouseButton::Left, move |_, _, _| {
+                    presses.set(presses.get() + 1)
+                })
+                .child(super::middle(&self.project, window, cx))
+        }
+    }
+
+    #[gpui::test]
+    async fn test_press_on_the_centred_search_box_does_not_reach_the_title_bar(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            workspace::init(app_state.clone(), cx);
+            crate::init(cx);
+            app_state
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/search-press", serde_json::json!({ "index.php": "" }))
+            .await;
+        let project = project::Project::test(
+            app_state.fs.clone(),
+            [std::path::Path::new("/search-press")],
+            cx,
+        )
+        .await;
+        let presses = std::rc::Rc::new(std::cell::Cell::new(0));
+        let window = cx.add_window({
+            let presses = presses.clone();
+            move |_, _| PressProbe { project, presses }
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds("zenith-search-everywhere-box")
+            .expect("search box rendered");
+        for point in [
+            bounds.center(),
+            bounds.origin + gpui::point(gpui::px(1.), gpui::px(1.)),
+            // The box's lower edge lies outside the button, which the press fell through.
+            bounds.bottom_right() - gpui::point(gpui::px(1.), gpui::px(1.)),
+        ] {
+            cx.simulate_mouse_down(point, gpui::MouseButton::Left, gpui::Modifiers::none());
+        }
+        assert_eq!(presses.get(), 0);
+        // Control: a press elsewhere in the bar does reach the parent.
+        cx.simulate_mouse_down(
+            gpui::point(gpui::px(5.), gpui::px(100.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        assert_eq!(presses.get(), 1);
+    }
+
+    #[gpui::test]
+    async fn test_search_box_in_the_row_below_breakpoint(cx: &mut TestAppContext) {
+        let mut cx = setup_probe("/search-narrow", cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+        cx.run_until_parked();
+        let search = cx
+            .debug_bounds("zenith-search-everywhere-box")
+            .expect("search box rendered");
+        let run = cx
+            .debug_bounds("zenith-run-configuration")
+            .expect("run config rendered");
+        assert_ne!(search.origin.x, gpui::px(330.));
+        assert!(search.right() <= run.left());
+    }
+
+    #[gpui::test]
+    async fn test_compact_title_bar_shows_search_icon(cx: &mut TestAppContext) {
+        let mut cx = setup_probe("/search-compact", cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-search-icon").is_some());
+        assert!(cx.debug_bounds("zenith-search-everywhere-box").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_compact_title_bar_hides_run_configuration(cx: &mut TestAppContext) {
+        let mut cx = setup_probe("/run-compact", cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-run-configuration").is_none());
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(600.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-run-configuration").is_some());
+    }
+
+    #[gpui::test]
+    async fn test_compact_breakpoint(cx: &mut TestAppContext) {
+        let mut cx = setup_probe("/compact-breakpoint", cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(600.)));
+        cx.run_until_parked();
+        assert!(!cx.update(|window, cx| super::compact(window, cx)));
+        cx.simulate_resize(gpui::size(gpui::px(699.), gpui::px(600.)));
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| super::compact(window, cx)));
+    }
+
+    #[gpui::test]
+    async fn test_compact_never_with_the_title_bar_setting_off(cx: &mut TestAppContext) {
+        use gpui::BorrowAppContext as _;
+        let mut cx = setup_probe("/compact-off", cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+        cx.update(|_, cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.zenith = Some(settings::ZenithSettingsContent {
+                        title_bar: Some(settings::ZenithTitleBarSettingsContent {
+                            enabled: Some(false),
+                        }),
+                        ..Default::default()
+                    });
+                });
+            });
+        });
+        assert!(!cx.update(|window, cx| super::compact(window, cx)));
     }
 }

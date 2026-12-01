@@ -22378,6 +22378,7 @@ dependencies = [
  "util",
  "uuid",
  "zed_actions",
+ "zenith_ui",
  "zlog",
 ]
 
@@ -23208,9 +23209,13 @@ dependencies = [
 name = "zenith"
 version = "0.1.0"
 dependencies = [
+ "diagnostics",
  "editor",
+ "encoding_selector",
+ "go_to_line",
  "gpui",
  "language",
+ "line_ending_selector",
  "onboarding",
  "project_panel",
  "settings",
@@ -23241,6 +23246,7 @@ dependencies = [
  "zenith_templates",
  "zenith_title_bar",
  "zenith_todo",
+ "zenith_ui",
  "zenith_welcome",
  "zenith_wordpress",
 ]
@@ -23788,6 +23794,7 @@ dependencies = [
  "util",
  "workspace",
  "zed_actions",
+ "zenith_ui",
 ]
 
 [[package]]
@@ -23858,6 +23865,7 @@ dependencies = [
  "util",
  "workspace",
  "zed_actions",
+ "zenith_ui",
  "zenith_welcome",
 ]
 
@@ -23882,6 +23890,20 @@ dependencies = [
  "ui",
  "util",
  "workspace",
+]
+
+[[package]]
+name = "zenith_ui"
+version = "0.1.0"
+dependencies = [
+ "assets",
+ "gpui",
+ "menu",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+ "ui_input",
 ]
 
 [[package]]

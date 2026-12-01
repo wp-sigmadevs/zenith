@@ -1192,6 +1192,7 @@ impl ProjectPanel {
             };
 
             let has_pasteable_content = self.has_pasteable_content(cx);
+            let search_active = cx.has_global::<zed_actions::zenith_search::Active>();
             let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
                     if is_read_only {
@@ -1251,6 +1252,9 @@ impl ProjectPanel {
                         .when(is_dir, |menu| {
                             menu.separator()
                                 .action("Find in Files…", Box::new(NewSearchInDirectory))
+                                .when(search_active, |menu| {
+                                    menu.action("Replace in Files…", Box::new(ReplaceInDirectory))
+                                })
                                 .when(is_local, |menu| {
                                     menu.action(
                                         "Inspect Code…",
@@ -6224,13 +6228,8 @@ impl ProjectPanel {
         let depth = details.depth;
         let worktree_id = details.worktree_id;
 
-        let zenith_tint = (!is_sticky && cx.has_global::<workspace::dock::RailsActive>())
-            .then(|| zenith_row_tint(details.path.as_unix_str(), details.is_ignored))
-            .flatten();
         let bg_color = if is_marked {
             item_colors.marked
-        } else if let Some(tint) = zenith_tint {
-            tint
         } else {
             item_colors.default
         };
@@ -7790,6 +7789,7 @@ impl Render for ProjectPanel {
                 .on_action(cx.listener(Self::open_file_permalink))
                 .on_action(cx.listener(Self::copy_file_permalink))
                 .on_action(cx.listener(Self::new_search_in_directory))
+                .on_action(cx.listener(Self::replace_in_directory))
                 .on_action(cx.listener(Self::unfold_directory))
                 .on_action(cx.listener(Self::fold_directory))
                 .on_action(cx.listener(Self::remove_from_project))
@@ -8563,6 +8563,51 @@ impl ProjectPanel {
     }
 }
 
+actions!(
+    project_panel,
+    [
+        /// Starts Replace in Files in the selected directory.
+        ReplaceInDirectory,
+    ]
+);
+
+// Zenith: the folder menu's Replace in Files entry.
+impl ProjectPanel {
+    fn replace_in_directory(
+        &mut self,
+        _: &ReplaceInDirectory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((worktree, entry)) = self.selected_sub_entry(cx) else {
+            return;
+        };
+        let path = if entry.is_dir() {
+            entry.path.clone()
+        } else {
+            entry
+                .path
+                .parent()
+                .map_or_else(|| entry.path.clone(), Arc::from)
+        };
+        let worktree = worktree.read(cx);
+        let relative = path.display(self.project.read(cx).path_style(cx));
+        // Several roots: the relative path would not say which one, so it starts with the
+        // worktree's name, as paths do in project search.
+        let directory = if self.project.read(cx).visible_worktrees(cx).count() > 1 {
+            format!("{}/{relative}", worktree.root_name_str())
+                .trim_end_matches('/')
+                .to_string()
+        } else {
+            relative.into_owned()
+        };
+        window.dispatch_action(
+            Box::new(zed_actions::zenith_search::ReplaceInDirectory { directory }),
+            cx,
+        );
+    }
+}
+
 /// `path` with the home folder shown as `~`.
 fn zenith_tilde_path(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
@@ -8572,68 +8617,9 @@ fn zenith_tilde_path(path: &Path, home: &Path) -> String {
     }
 }
 
-/// PhpStorm tints rows for test sources (green) and excluded or library folders (brown).
-const ZENITH_TEST_TINT: Hsla = Hsla {
-    h: 0.33,
-    s: 0.35,
-    l: 0.5,
-    a: 0.06,
-};
-const ZENITH_IGNORED_TINT: Hsla = Hsla {
-    h: 0.08,
-    s: 0.45,
-    l: 0.5,
-    a: 0.06,
-};
-
-fn zenith_row_tint(path: &str, is_ignored: bool) -> Option<Hsla> {
-    if is_ignored {
-        return Some(ZENITH_IGNORED_TINT);
-    }
-    let is_test_dir = path
-        .split('/')
-        .any(|part| matches!(part, "tests" | "test" | "__tests__" | "spec" | "e2e"));
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let is_test_file = name.contains(".test.")
-        || name.contains(".spec.")
-        || name.ends_with("Test.php")
-        || name.ends_with("_test.rs");
-    (is_test_dir || is_test_file).then_some(ZENITH_TEST_TINT)
-}
-
 #[cfg(test)]
 mod zenith_tests {
     use super::*;
-
-    #[test]
-    fn test_row_tint() {
-        // Tests green, ignored (node_modules, vendor) brown, everything else untinted.
-        assert_eq!(zenith_row_tint("tests/Unit", false), Some(ZENITH_TEST_TINT));
-        assert_eq!(
-            zenith_row_tint("src/__tests__/a.ts", false),
-            Some(ZENITH_TEST_TINT)
-        );
-        assert_eq!(
-            zenith_row_tint("src/Cart.test.ts", false),
-            Some(ZENITH_TEST_TINT)
-        );
-        assert_eq!(
-            zenith_row_tint("src/CartTest.php", false),
-            Some(ZENITH_TEST_TINT)
-        );
-        assert_eq!(
-            zenith_row_tint("node_modules", true),
-            Some(ZENITH_IGNORED_TINT)
-        );
-        // An ignored test folder is still marked as ignored, the stronger signal.
-        assert_eq!(
-            zenith_row_tint("tests/cache", true),
-            Some(ZENITH_IGNORED_TINT)
-        );
-        assert_eq!(zenith_row_tint("src/Cart.php", false), None);
-        assert_eq!(zenith_row_tint("latest/app.php", false), None);
-    }
-
     use gpui::{TestAppContext, VisualTestContext};
     use project::FakeFs;
     use serde_json::json;
@@ -8694,6 +8680,45 @@ mod zenith_tests {
         let cx = &mut open_panel(cx, false).await;
         assert!(cx.debug_bounds("zenith-panel-header").is_none());
         assert!(cx.debug_bounds("zenith-root-path").is_none());
+    }
+
+    async fn replace_entry_in_folder_menu(cx: &mut TestAppContext, search_active: bool) -> bool {
+        let cx = &mut open_panel(cx, false).await;
+        if search_active {
+            cx.update(|_, cx| cx.set_global(zed_actions::zenith_search::Active));
+        }
+        let panel = cx.update(|window, cx| {
+            window
+                .root::<MultiWorkspace>()
+                .flatten()
+                .expect("multi workspace root")
+                .read(cx)
+                .workspace()
+                .read(cx)
+                .panel::<ProjectPanel>(cx)
+                .expect("project panel")
+        });
+        let entry_id = crate::project_panel_tests::find_project_entry(&panel, "gallery", cx)
+            .expect("root entry");
+        panel.update_in(cx, |panel, window, cx| {
+            panel.deploy_context_menu(ContextMenuPlacement::AtEntry, entry_id, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("MENU_ITEM-Find in Files…").is_some(),
+            "the folder menu is drawn"
+        );
+        cx.debug_bounds("MENU_ITEM-Replace in Files…").is_some()
+    }
+
+    #[gpui::test]
+    async fn test_folder_menu_has_replace_in_files_while_search_is_on(cx: &mut TestAppContext) {
+        assert!(replace_entry_in_folder_menu(cx, true).await);
+    }
+
+    #[gpui::test]
+    async fn test_folder_menu_hides_replace_in_files_while_search_is_off(cx: &mut TestAppContext) {
+        assert!(!replace_entry_in_folder_menu(cx, false).await);
     }
 
     #[test]

@@ -153,6 +153,18 @@ impl RunModel {
             .or_else(|| self.configs.first())
     }
 
+    /// Whether the selection is a debug scenario; before the first refresh the saved id's kind
+    /// says so, as it does for [`Self::label`].
+    pub fn is_debug_selected(&self) -> bool {
+        match self.selected_config() {
+            Some(config) => config.is_debug(),
+            None => self
+                .selected
+                .as_deref()
+                .is_some_and(|id| id.starts_with("debug:")),
+        }
+    }
+
     pub fn label(&self) -> SharedString {
         if let Some(config) = self.selected_config() {
             return config.label().to_string().into();
@@ -502,13 +514,18 @@ fn configuration_items(mut menu: ContextMenu, model: &Entity<RunModel>, cx: &App
 
 /// `[configuration ▾] ▶ 🐞 ■ ↻`. ▶ turns into an outlined, amber icon while something
 /// started here runs, and ■ is enabled only then.
-pub(crate) fn run_controls(project: &Entity<Project>, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn run_controls(
+    project: &Entity<Project>,
+    compact: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let model = RunModel::for_project(project, cx);
-    let (label, running) = model.as_ref().map_or_else(
-        || (SharedString::from(NO_CONFIGURATION), false),
+    let (label, running, is_debug) = model.as_ref().map_or_else(
+        || (SharedString::from(NO_CONFIGURATION), false, false),
         |model| {
             let model = model.read(cx);
-            (model.label(), model.is_running())
+            let is_debug = model.is_debug_selected();
+            (model.label(), model.is_running(), is_debug)
         },
     );
     let (run_icon, run_color, run_title) = if running {
@@ -518,46 +535,70 @@ pub(crate) fn run_controls(project: &Entity<Project>, cx: &App) -> impl IntoElem
     };
     h_flex()
         .gap_0p5()
-        .child(
-            PopoverMenu::new("zenith-run-configuration-menu")
-                .menu(move |window, cx| {
-                    model
-                        .clone()
-                        .map(|model| configuration_menu(model, window, cx))
-                })
-                .trigger_with_tooltip(
-                    Button::new("zenith-run-configuration", label)
-                        .label_size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        ),
-                    Tooltip::text("Run Configurations"),
-                ),
-        )
+        .when(!compact, |this| {
+            this.child(
+                div()
+                    .debug_selector(|| "zenith-run-configuration".into())
+                    .child(
+                        PopoverMenu::new("zenith-run-configuration-menu")
+                            .menu(move |window, cx| {
+                                model
+                                    .clone()
+                                    .map(|model| configuration_menu(model, window, cx))
+                            })
+                            .trigger_with_tooltip(
+                                Button::new("zenith-run-configuration", label)
+                                    .tab_index(0isize)
+                                    .label_size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .start_icon(
+                                        Icon::new(if is_debug {
+                                            IconName::Debug
+                                        } else {
+                                            IconName::PlayOutlined
+                                        })
+                                        .size(IconSize::XSmall)
+                                        .color(Color::Muted),
+                                    )
+                                    .end_icon(
+                                        Icon::new(IconName::ChevronDown)
+                                            .size(IconSize::XSmall)
+                                            .color(Color::Muted),
+                                    ),
+                                Tooltip::text("Run Configurations"),
+                            ),
+                    ),
+            )
+        })
         .child(
             run_button("zenith-run", run_icon, run_title, Box::new(RunSelected))
                 .icon_color(run_color),
         )
-        .child(run_button(
-            "zenith-debug",
-            IconName::Debug,
-            "Debug",
-            Box::new(DebugSelected),
-        ))
         .child(
-            run_button("zenith-stop", IconName::Stop, "Stop", Box::new(StopRun))
-                .icon_color(if running { Color::Error } else { Color::Muted })
-                .disabled(!running),
+            run_button(
+                "zenith-debug",
+                IconName::Debug,
+                "Debug",
+                Box::new(DebugSelected),
+            )
+            .icon_color(Color::Success),
         )
-        .child(run_button(
-            "zenith-rerun",
-            IconName::RotateCw,
-            "Rerun",
-            Box::new(RerunLast),
-        ))
+        .when(running, |this| {
+            this.child(
+                div().debug_selector(|| "zenith-stop".into()).child(
+                    run_button("zenith-stop", IconName::Stop, "Stop", Box::new(StopRun))
+                        .icon_color(Color::Error),
+                ),
+            )
+            .child(div().debug_selector(|| "zenith-rerun".into()).child(
+                run_button(
+                    "zenith-rerun",
+                    IconName::RotateCw,
+                    "Rerun",
+                    Box::new(RerunLast),
+                ),
+            ))
+        })
 }
 
 fn run_button(
@@ -568,6 +609,7 @@ fn run_button(
 ) -> IconButton {
     IconButton::new(id, icon)
         .icon_size(IconSize::Small)
+        .tab_index(0isize)
         .aria_label(title)
         .tooltip(crate::action_tooltip(title, action.boxed_clone()))
         .on_click(crate::dispatch(action))
@@ -716,6 +758,21 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_debug_icon_is_known_before_the_first_refresh(cx: &mut TestAppContext) {
+        let (project, mut cx) = setup("/run-debug-icon", cx).await;
+        let model = model(&project, &mut cx);
+        model.update(&mut cx, |model, cx| {
+            model.select("debug:Listen for Xdebug".to_string(), cx)
+        });
+        cx.run_until_parked();
+        let reloaded = cx.update(|_, cx| cx.new(|cx| RunModel::new(&project, cx)));
+        reloaded.read_with(&cx, |model, _| {
+            assert!(model.configs().is_empty(), "not refreshed yet");
+            assert!(model.is_debug_selected());
+        });
+    }
+
+    #[gpui::test]
     async fn test_stop_is_enabled_only_while_something_runs(cx: &mut TestAppContext) {
         let (project, mut cx) = setup("/run-stop", cx).await;
         let model = model(&project, &mut cx);
@@ -747,7 +804,7 @@ mod tests {
 
     impl Render for Widget {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            run_controls(&self.0, cx)
+            run_controls(&self.0, false, cx)
         }
     }
 
@@ -762,10 +819,9 @@ mod tests {
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         assert!(cx.debug_bounds("ICON-PlayFilled").is_some(), "idle ▶");
-        assert!(cx.debug_bounds("ICON-PlayOutlined").is_none());
         assert!(cx.debug_bounds("ICON-Debug").is_some());
-        assert!(cx.debug_bounds("ICON-Stop").is_some());
-        assert!(cx.debug_bounds("ICON-RotateCw").is_some());
+        assert!(cx.debug_bounds("zenith-stop").is_none());
+        assert!(cx.debug_bounds("zenith-rerun").is_none());
 
         model.update(&mut cx, |model, cx| {
             model.started("task:Build".into(), false, Some(TaskId("build".into())), cx)
@@ -776,5 +832,34 @@ mod tests {
             "▶ changes while running"
         );
         assert!(cx.debug_bounds("ICON-PlayFilled").is_none());
+        assert!(cx.debug_bounds("zenith-stop").is_some());
+        assert!(cx.debug_bounds("zenith-rerun").is_some());
+    }
+
+    #[gpui::test]
+    async fn test_stop_and_rerun_only_while_running(cx: &mut TestAppContext) {
+        let (project, mut workspace_cx) = setup("/run-idle-only", cx).await;
+        let model = model(&project, &mut workspace_cx);
+        let window = cx.add_window({
+            let project = project.clone();
+            move |_, _| Widget(project)
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-stop").is_none());
+        assert!(cx.debug_bounds("zenith-rerun").is_none());
+
+        let task_id = TaskId("build".into());
+        model.update(&mut cx, |model, cx| {
+            model.started("task:Build".into(), false, Some(task_id.clone()), cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-stop").is_some());
+        assert!(cx.debug_bounds("zenith-rerun").is_some());
+
+        model.update(&mut cx, |model, cx| model.finished(&task_id, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-stop").is_none());
+        assert!(cx.debug_bounds("zenith-rerun").is_none());
     }
 }

@@ -1121,3 +1121,48 @@ async fn unit_actions_toggle_like_the_menu(cx: &mut TestAppContext) {
         );
     }
 }
+
+fn minimap_checked(menus: &[OwnedMenu]) -> Option<bool> {
+    menus
+        .iter()
+        .find(|menu| menu.name == "View")?
+        .items
+        .iter()
+        .find_map(|item| match item {
+            OwnedMenuItem::Action { name, checked, .. } if name == "Minimap" => Some(*checked),
+            _ => None,
+        })
+}
+
+#[gpui::test]
+fn view_menu_minimap_follows_the_setting(cx: &mut TestAppContext) {
+    use editor::ShowMinimap;
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        crate::init(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.editor.minimap.get_or_insert_default().show = Some(ShowMinimap::Always);
+            });
+        });
+        let menus = crate::app_menus(fake_upstream, cx);
+        cx.set_menus(menus);
+        assert_eq!(minimap_checked(&cx.get_menus().expect("menus")), Some(true));
+    });
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.editor.minimap.get_or_insert_default().show = Some(ShowMinimap::Never);
+            });
+        });
+    });
+    cx.update(|cx| {
+        assert_eq!(
+            minimap_checked(&cx.get_menus().expect("menus")),
+            Some(false)
+        );
+    });
+    assert_eq!(crate::minimap::next_show(true), ShowMinimap::Never);
+    assert_eq!(crate::minimap::next_show(false), ShowMinimap::Always);
+}

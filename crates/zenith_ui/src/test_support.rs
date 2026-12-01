@@ -1,0 +1,78 @@
+use std::{any::Any, sync::Arc};
+
+use gpui::{
+    AnyElement, App, AppContext as _, Entity, FocusHandle, IntoElement, KeyBinding, Subscription,
+    TestAppContext, Window, div,
+};
+use settings::SettingsStore;
+use ui::InteractiveElement as _;
+use ui_input::{ERASED_EDITOR_FACTORY, ErasedEditor, ErasedEditorEvent};
+
+struct TestErasedEditor {
+    text: Entity<String>,
+    focus: FocusHandle,
+}
+
+impl ErasedEditor for TestErasedEditor {
+    fn text(&self, cx: &App) -> String {
+        self.text.read(cx).clone()
+    }
+
+    fn set_text(&self, text: &str, _: &mut Window, cx: &mut App) {
+        self.text.update(cx, |s, _| *s = text.to_string());
+    }
+
+    fn clear(&self, _: &mut Window, cx: &mut App) {
+        self.text.update(cx, |s, _| s.clear());
+    }
+
+    fn set_placeholder_text(&self, _: &str, _: &mut Window, _: &mut App) {}
+    fn move_selection_to_end(&self, _: &mut Window, _: &mut App) {}
+    fn select_all(&self, _: &mut Window, _: &mut App) {}
+    fn set_masked(&self, _: bool, _: &mut Window, _: &mut App) {}
+    fn set_read_only(&self, _: bool, _: &mut App) {}
+    fn set_multiline(&self, _: Option<usize>, _: &mut Window, _: &mut App) {}
+
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    fn subscribe(
+        &self,
+        _: Box<dyn FnMut(ErasedEditorEvent, &mut Window, &mut App) + 'static>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Subscription {
+        Subscription::new(|| {})
+    }
+
+    fn render(&self, _: &mut Window, _: &App) -> AnyElement {
+        div().track_focus(&self.focus).into_any_element()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+fn new_test_editor(_: &mut Window, cx: &mut App) -> Arc<dyn ErasedEditor> {
+    Arc::new(TestErasedEditor {
+        text: cx.new(|_| String::new()),
+        focus: cx.focus_handle().tab_stop(true),
+    })
+}
+
+pub(crate) fn init(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        theme_settings::init(theme::LoadThemes::All(Box::new(assets::Assets)), cx);
+        let _ = ERASED_EDITOR_FACTORY.get_or_init(|| new_test_editor);
+        crate::init(cx);
+        cx.bind_keys([
+            KeyBinding::new("enter", menu::Confirm, None),
+            KeyBinding::new("tab", crate::FocusNextControl, Some("ZenithDialog")),
+            KeyBinding::new("shift-tab", crate::FocusPreviousControl, Some("ZenithDialog")),
+        ]);
+    });
+}

@@ -30,6 +30,7 @@ zed_actions.workspace = true
 workspace.workspace = true
 settings.workspace = true
 zenith_welcome.workspace = true
+zenith_ui.workspace = true
 
 [dev-dependencies]
 assets.workspace = true

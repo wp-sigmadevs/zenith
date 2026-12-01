@@ -114,7 +114,7 @@ pub(crate) fn rows(f: &Facts) -> Vec<Row> {
             false,
         )),
         Row::Item(entry(
-            "Close Others",
+            "Close Other Tabs",
             CloseOtherItems {
                 save_intent: None,
                 close_pinned: false,
@@ -511,7 +511,7 @@ mod tests {
         };
         let menu = shape(&only);
         for greyed in [
-            "Close Others!",
+            "Close Other Tabs!",
             "Close Tabs to the Left!",
             "Close Tabs to the Right!",
             "Close Unmodified!",
@@ -521,7 +521,7 @@ mod tests {
         }
         let middle = shape(&file_facts());
         for on in [
-            "Close Others",
+            "Close Other Tabs",
             "Close Tabs to the Left",
             "Close Tabs to the Right",
         ] {

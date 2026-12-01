@@ -644,7 +644,7 @@
     // Whether to show the branch name button in the titlebar.
     "show_branch_name": true,
     // Whether to show the worktree name button in the titlebar.
-    "show_worktree_name": true,
+    "show_worktree_name": false,
     // Whether to show the project host and name in the titlebar.
     "show_project_items": true,
     // Whether to show onboarding banners in the titlebar.
@@ -758,7 +758,7 @@
     // 3. "gutter" or "none" to not highlight the current line in the minimap.
     "current_line_highlight": null,
     // Maximum number of columns to display in the minimap.
-    "max_width_columns": 80,
+    "max_width_columns": 60,
   },
   // Enable middle-click paste on Linux.
   "middle_click_paste": true,
@@ -837,7 +837,7 @@
   // Search options to enable by default when opening new project and buffer searches.
   "search": {
     // Whether to show the project search button in the status bar.
-    "button": true,
+    "button": false,
     // Whether to only match on whole words.
     "whole_word": false,
     // Whether to match case sensitively.
@@ -1997,7 +1997,7 @@
   "load_direnv": "direct",
   "edit_predictions": {
     // Whether to show the edit prediction button in the status bar.
-    "button": true,
+    "button": false,
     // Which edit prediction provider to use.
     "provider": "none",
     // Disable edit predictions for files matching these glob patterns.
@@ -2100,7 +2100,7 @@
     // Whether to show the name of the active file in the status bar.
     "show_active_file": false,
     // Whether to show the active language button in the status bar.
-    "active_language_button": true,
+    "active_language_button": false,
     // Whether to show the cursor position button in the status bar.
     "cursor_position_button": true,
     // Whether to show active line endings button in the status bar.

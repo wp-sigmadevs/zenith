@@ -791,3 +791,8 @@ what the owner must check in the app (chunk 1.1: the app starts).
 4. **Arrow keys in radio groups and segmented controls** (macOS standard: arrows move the choice, Tab leaves the group). The kit ships Tab between items for now. Recommendation: add arrows in a follow-up chunk when the first dialog with a segmented control is built.
 5. **Primary hover.** tokens.css `--primary-hover #2a62d4` (darker) vs board 52 `brightness(1.15)` (lighter). Recommendation: tokens.css (darker), already chosen; say if you want lighter.
 6. **Spinner under Reduce Motion** (R4) freezes. Recommendation: accept.
+
+## 11. Known gaps (UI-00 round 2, 2026-12-01)
+
+- **Disabled controls are not exposed to screen readers.** gpui has no setter for a disabled state, so it needs an upstream gpui change. Left open by the owner.
+- CONSIDER: arrow keys in `Segmented` ignore modifiers.

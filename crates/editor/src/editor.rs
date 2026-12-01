@@ -322,7 +322,7 @@ pub(crate) const SCROLL_CENTER_TOP_BOTTOM_DEBOUNCE_TIMEOUT: Duration = Duration:
 pub const LSP_REQUEST_DEBOUNCE_TIMEOUT: Duration = Duration::from_millis(50);
 
 pub(crate) const EDIT_PREDICTION_KEY_CONTEXT: &str = "edit_prediction";
-pub(crate) const MINIMAP_FONT_SIZE: AbsoluteLength = AbsoluteLength::Pixels(px(2.));
+pub(crate) const MINIMAP_FONT_SIZE: AbsoluteLength = AbsoluteLength::Pixels(ZENITH_MINIMAP_PX);
 
 enum ReportEditorEvent {
     Saved { auto_saved: bool },
@@ -9057,7 +9057,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Entity<Self> {
         const MINIMAP_FONT_WEIGHT: gpui::FontWeight = gpui::FontWeight::BLACK;
-        const MINIMAP_FONT_FAMILY: SharedString = SharedString::new_static(".ZedMono");
+        const MINIMAP_FONT_FAMILY: SharedString = SharedString::new_static(ZENITH_MINIMAP_FONT);
 
         let mut minimap = Editor::new_internal(
             EditorMode::Minimap {
@@ -13497,4 +13497,65 @@ fn zenith_fold_chip(chip: Stateful<gpui::Div>, cx: &App) -> Stateful<gpui::Div> 
         .rounded_sm()
         .bg(colors.element_hover)
         .child("...")
+}
+
+/// Zenith: the minimap draws code as a skeleton, every word a solid bar in its syntax
+/// colour, like JetBrains IDEs. Flow Block (OFL, `assets/fonts/flow-block`) draws each
+/// letter as a block.
+const ZENITH_MINIMAP_FONT: &str = "Flow Block";
+
+/// Zenith: 3 px text (upstream 2 px) makes each skeleton bar about 2 px tall, as in
+/// JetBrains IDEs; `minimap.max_width_columns` 60 keeps the minimap about as wide as before.
+const ZENITH_MINIMAP_PX: Pixels = px(3.);
+
+#[cfg(test)]
+mod zenith_minimap_tests {
+    use super::*;
+    use crate::editor_tests::init_test;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn test_minimap_uses_the_bundled_block_font(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let font = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/flow-block/FlowBlock-Regular.ttf"
+        ))
+        .expect("bundled minimap font");
+        // The family name must match the file's, or the minimap falls back silently to plain
+        // text. The test text system lists no fonts, so read the name table's UTF-16 entry.
+        let family_utf16: Vec<u8> = ZENITH_MINIMAP_FONT
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        assert!(
+            font.windows(family_utf16.len())
+                .any(|window| window == family_utf16.as_slice())
+        );
+        let editor = cx.add_window(|window, cx| {
+            let buffer = MultiBuffer::build_simple("fn main() {}", cx);
+            Editor::new(EditorMode::full(), buffer, None, window, cx)
+        });
+        editor
+            .update(cx, |editor, window, cx| {
+                let minimap = editor.initialize_new_minimap(
+                    EditorSettings::get_global(cx).minimap,
+                    window,
+                    cx,
+                );
+                let family = minimap
+                    .read(cx)
+                    .text_style_refinement
+                    .as_ref()
+                    .and_then(|style| style.font_family.clone());
+                assert_eq!(family.as_deref(), Some(ZENITH_MINIMAP_FONT));
+                let font_size = minimap
+                    .read(cx)
+                    .text_style_refinement
+                    .as_ref()
+                    .and_then(|style| style.font_size);
+                assert_eq!(font_size, Some(AbsoluteLength::Pixels(px(3.))));
+            })
+            .expect("editor window");
+    }
 }

@@ -73,6 +73,7 @@ url.workspace = true
 util.workspace = true
 uuid.workspace = true
 zed_actions.workspace = true
+zenith_ui.workspace = true
 
 [dev-dependencies]
 client = { workspace = true, features = ["test-support"] }

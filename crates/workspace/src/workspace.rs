@@ -175,8 +175,6 @@ use crate::{
 
 pub const SERIALIZATION_THROTTLE_TIME: Duration = Duration::from_millis(200);
 pub const MAX_RECENT_SELECTIONS: usize = 20;
-/// Zenith: width of the icon rails.
-pub const RAIL_WIDTH: Pixels = px(34.);
 
 /// Set when Zenith draws panels as rounded, separated islands.
 pub struct IslandsActive;
@@ -9150,7 +9148,7 @@ impl Workspace {
             }
         }
 
-        Some(container)
+        Some(zenith_float_dock(position, container, self, window, cx))
     }
 
     /// Returns the currently-visible major window regions ("parts"), in a stable
@@ -21612,5 +21610,484 @@ mod tests {
         fn set_zoomed(&mut self, zoomed: bool, _: &mut Window, _: &mut Context<Self>) {
             self.zoomed = zoomed;
         }
+    }
+}
+
+pub use status_bar::ZenithStatusOrder;
+
+/// Zenith: width of the icon rails (board --w-rail).
+pub const RAIL_WIDTH: Pixels = px(40.);
+
+// Zenith: narrow windows (design board 55). Below 900 px an open side dock floats over the
+// editor; below 600 px it fills the window between the rails.
+const ZENITH_FLOAT_DOCK_BELOW: Pixels = px(900.);
+const ZENITH_FILL_DOCK_BELOW: Pixels = px(600.);
+
+/// `None`: dock sits beside the editor. `Some(None)`: floats at its own width.
+/// `Some(Some(w))`: floats at width `w`.
+fn zenith_float_width(viewport: Pixels, islands: bool) -> Option<Option<Pixels>> {
+    if !islands || viewport >= ZENITH_FLOAT_DOCK_BELOW {
+        return None;
+    }
+    if viewport < ZENITH_FILL_DOCK_BELOW {
+        return Some(Some(viewport - RAIL_WIDTH * 2.));
+    }
+    Some(None)
+}
+
+/// Whether a press outside the floating dock hides it. Not on the dock's own rail
+/// (its button toggles the dock: closing on press would reopen it on click), and not
+/// while something inside the panel other than the panel itself has focus, e.g. a
+/// context menu or popover whose items can sit past the dock's edge.
+fn zenith_float_closes_on_press(
+    position: DockPosition,
+    press_x: Pixels,
+    viewport: Pixels,
+    popup_open: bool,
+) -> bool {
+    let on_own_rail = match position {
+        DockPosition::Left => press_x < RAIL_WIDTH,
+        _ => press_x > viewport - RAIL_WIDTH,
+    };
+    !on_own_rail && !popup_open
+}
+
+/// With focus inside the panel but not on it: a menu or popover keeps the dock open, a text
+/// field (an editor in the key-context path, outside any menu or picker) does not.
+fn zenith_popup_owns_focus(contexts: &[gpui::KeyContext]) -> bool {
+    // Only a context menu (its own context is just "menu") or a picker is a popup. Panels such
+    // as the Project panel also carry "menu", but as a secondary entry after their own name.
+    contexts.iter().any(|context| context.contains("Picker"))
+        || contexts
+            .last()
+            .and_then(|context| context.primary())
+            .is_some_and(|entry| entry.key == "menu")
+}
+
+fn zenith_float_dock(
+    position: DockPosition,
+    container: Stateful<Div>,
+    workspace: &Workspace,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
+    if position == DockPosition::Bottom {
+        return container;
+    }
+    // A closed dock draws nothing: no wrapper, or it would block clicks as an invisible strip.
+    let dock = workspace.dock_at_position(position);
+    if !dock.read(cx).is_open() || dock.read(cx).visible_panel().is_none() {
+        return container;
+    }
+    let Some(width) = zenith_float_width(
+        window.viewport_size().width,
+        cx.has_global::<IslandsActive>(),
+    ) else {
+        return container;
+    };
+    // Dialogs draw below the floating dock: hide it, still mounted, until the dialog closes.
+    if workspace.modal_layer.read(cx).has_active_modal() {
+        return container
+            .absolute()
+            .w(px(0.))
+            .min_w(px(0.))
+            .h(px(0.))
+            .overflow_hidden();
+    }
+    let mut container = match width {
+        Some(width) => container.w(width).max_w(width),
+        None => container,
+    };
+    // A flexible panel has a flex share but no width: floating, that is 0 px wide.
+    if container.style().size.width.is_none() {
+        container = container.w(px(300.)).flex_none();
+    }
+    // Beside the editor the dock row stretches it; floating, it must fill the wrapper itself.
+    let container = container
+        .h_full()
+        .debug_selector(move || format!("zenith-floating-dock-panel-{position:?}"));
+    let dock = dock.downgrade();
+    let wrapper = div()
+        .id(match position {
+            DockPosition::Left => "zenith-floating-dock-left",
+            _ => "zenith-floating-dock-right",
+        })
+        .debug_selector(move || format!("zenith-floating-dock-{position:?}"))
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .occlude()
+        .on_mouse_down_out(move |event, window, cx| {
+            let popup_open = dock
+                .read_with(cx, |dock, cx| {
+                    dock.visible_panel().is_some_and(|panel| {
+                        let focus = panel.panel_focus_handle(cx);
+                        focus.contains_focused(window, cx)
+                            && !focus.is_focused(window)
+                            && zenith_popup_owns_focus(&window.context_stack())
+                    })
+                })
+                .unwrap_or(false);
+            if zenith_float_closes_on_press(
+                position,
+                event.position.x,
+                window.viewport_size().width,
+                popup_open,
+            ) {
+                dock.update(cx, |dock, cx| dock.set_open(false, window, cx))
+                    .ok();
+            }
+        })
+        .child(
+            gpui::deferred(container.shadow(zenith_ui::tokens::shadow_float())).with_priority(1),
+        );
+    match position {
+        DockPosition::Left => wrapper.left_0(),
+        _ => wrapper.right_0(),
+    }
+}
+
+#[cfg(test)]
+mod zenith_float_tests {
+    use super::tests::init_test;
+    use super::*;
+    use crate::dock::test::TestPanel;
+    use gpui::size;
+    use project::{FakeFs, Project};
+
+    #[test]
+    fn test_float_width_breakpoints() {
+        assert_eq!(zenith_float_width(px(1200.), true), None);
+        assert_eq!(zenith_float_width(px(900.), true), None);
+        assert_eq!(zenith_float_width(px(899.), true), Some(None));
+        // 500 - 2 * 40 = 420 px with 40 px rails.
+        assert_eq!(
+            zenith_float_width(px(500.), true),
+            Some(Some(px(500.) - RAIL_WIDTH * 2.))
+        );
+        assert_eq!(zenith_float_width(px(800.), false), None);
+    }
+
+    #[gpui::test]
+    async fn test_left_dock_floats_when_narrow(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        cx.update(|_, cx| cx.set_global(IslandsActive));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace.left_dock().update(cx, |left_dock, cx| {
+                left_dock.activate_panel(0, window, cx);
+                left_dock.set_open(true, window, cx)
+            });
+        });
+        cx.simulate_resize(size(px(800.), px(700.)));
+        cx.run_until_parked();
+        let wrapper = cx
+            .debug_bounds("zenith-floating-dock-Left")
+            .expect("floating dock bounds");
+        let panel = cx
+            .debug_bounds("zenith-floating-dock-panel-Left")
+            .expect("floating panel bounds");
+        // The panel fills the floating dock top to bottom, not just its header.
+        assert_eq!(panel.size.height, wrapper.size.height);
+        assert!(wrapper.size.height > px(300.));
+        let center = cx
+            .debug_bounds("zenith-center-island")
+            .expect("center island bounds");
+        assert!(center.origin.x <= px(40.) + px(5.));
+        cx.simulate_resize(size(px(1300.), px(800.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-floating-dock-Left").is_none());
+    }
+
+    struct FloatTestModal(gpui::FocusHandle);
+
+    impl gpui::EventEmitter<gpui::DismissEvent> for FloatTestModal {}
+
+    impl Focusable for FloatTestModal {
+        fn focus_handle(&self, _cx: &App) -> gpui::FocusHandle {
+            self.0.clone()
+        }
+    }
+
+    impl ModalView for FloatTestModal {}
+
+    impl Render for FloatTestModal {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().track_focus(&self.0)
+        }
+    }
+
+    #[gpui::test]
+    async fn test_floating_dock_hides_while_a_dialog_is_open(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        cx.update(|_, cx| cx.set_global(IslandsActive));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace.left_dock().update(cx, |left_dock, cx| {
+                left_dock.activate_panel(0, window, cx);
+                left_dock.set_open(true, window, cx)
+            });
+        });
+        cx.simulate_resize(size(px(800.), px(700.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-floating-dock-Left").is_some());
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_modal(window, cx, |_, cx| FloatTestModal(cx.focus_handle()));
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("zenith-floating-dock-Left").is_none(),
+            "the floating dock would cover the dialog"
+        );
+        let center = cx
+            .debug_bounds("zenith-center-island")
+            .expect("center island bounds");
+        assert!(
+            center.origin.x <= px(40.) + px(5.),
+            "hidden, not docked beside the editor"
+        );
+        assert!(workspace.read_with(cx, |workspace, cx| workspace.left_dock().read(cx).is_open()));
+
+        workspace.update_in(cx, |workspace, window, cx| workspace.hide_modal(window, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("zenith-floating-dock-Left").is_some(),
+            "back after the dialog"
+        );
+    }
+
+    #[test]
+    fn test_float_closes_on_press_rules() {
+        let viewport = px(800.);
+        assert!(zenith_float_closes_on_press(
+            DockPosition::Left,
+            px(500.),
+            viewport,
+            false
+        ));
+        // Its own rail button toggles it.
+        assert!(!zenith_float_closes_on_press(
+            DockPosition::Left,
+            px(10.),
+            viewport,
+            false
+        ));
+        assert!(!zenith_float_closes_on_press(
+            DockPosition::Right,
+            px(790.),
+            viewport,
+            false
+        ));
+        assert!(zenith_float_closes_on_press(
+            DockPosition::Right,
+            px(10.),
+            viewport,
+            false
+        ));
+        // A menu or popover owns focus.
+        assert!(!zenith_float_closes_on_press(
+            DockPosition::Left,
+            px(500.),
+            viewport,
+            true
+        ));
+    }
+
+    #[test]
+    fn test_a_focused_text_field_is_not_a_popup() {
+        let stack = |contexts: &[&str]| {
+            contexts
+                .iter()
+                .map(|context| gpui::KeyContext::parse(context).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert!(!zenith_popup_owns_focus(&stack(&[
+            "Workspace",
+            "ProjectPanel",
+            "Editor"
+        ])));
+        assert!(zenith_popup_owns_focus(&stack(&[
+            "Workspace",
+            "ProjectPanel",
+            "menu"
+        ])));
+        // The Project panel's own context includes "menu": its rename field is still a field.
+        assert!(!zenith_popup_owns_focus(&stack(&[
+            "Workspace",
+            "ProjectPanel menu",
+            "Editor"
+        ])));
+        assert!(zenith_popup_owns_focus(&stack(&[
+            "Workspace",
+            "Editor",
+            "menu"
+        ])));
+        // Focus on panel content that is neither a menu nor a picker (a terminal, a list) is
+        // not a popup: an outside press closes the dock (review 2026-12-01, SHOULD 1).
+        assert!(!zenith_popup_owns_focus(&stack(&[
+            "Workspace",
+            "ProjectPanel"
+        ])));
+        assert!(!zenith_popup_owns_focus(&stack(&["Workspace", "Terminal"])));
+        assert!(!zenith_popup_owns_focus(&stack(&[
+            "Workspace",
+            "GitPanel menu"
+        ])));
+        // A picker popover: its query editor has focus, but it is a popup, not a panel field.
+        assert!(zenith_popup_owns_focus(&stack(&[
+            "Workspace",
+            "Picker",
+            "Editor"
+        ])));
+    }
+
+    async fn open_floating_left_dock(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<Workspace>,
+        Entity<TestPanel>,
+        &mut gpui::VisualTestContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        cx.update(|_, cx| cx.set_global(IslandsActive));
+        let panel = workspace.update_in(cx, |workspace, window, cx| {
+            let panel =
+                cx.new(|cx| TestPanel::new_with_activation_child(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            workspace.left_dock().update(cx, |left_dock, cx| {
+                left_dock.activate_panel(0, window, cx);
+                left_dock.set_open(true, window, cx)
+            });
+            panel
+        });
+        cx.simulate_resize(size(px(800.), px(700.)));
+        cx.run_until_parked();
+        (workspace, panel, cx)
+    }
+
+    fn left_dock_open(workspace: &Entity<Workspace>, cx: &mut gpui::VisualTestContext) -> bool {
+        workspace.read_with(cx, |workspace, cx| workspace.left_dock().read(cx).is_open())
+    }
+
+    #[gpui::test]
+    async fn test_floating_dock_closes_on_a_press_in_the_editor(cx: &mut gpui::TestAppContext) {
+        let (workspace, _, cx) = open_floating_left_dock(cx).await;
+        assert!(left_dock_open(&workspace, cx));
+        cx.simulate_mouse_down(
+            gpui::point(px(600.), px(300.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        assert!(!left_dock_open(&workspace, cx));
+    }
+
+    #[gpui::test]
+    async fn test_a_closed_dock_leaves_no_floating_strip(cx: &mut gpui::TestAppContext) {
+        let (workspace, _, cx) = open_floating_left_dock(cx).await;
+        assert!(cx.debug_bounds("zenith-floating-dock-Left").is_some());
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace
+                .left_dock()
+                .update(cx, |dock, cx| dock.set_open(false, window, cx));
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("zenith-floating-dock-Left").is_none(),
+            "a closed dock must not leave an invisible strip over the editor"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_flexible_panel_floats_at_300_px(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        cx.update(|_, cx| cx.set_global(IslandsActive));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new_flexible(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace.left_dock().update(cx, |left_dock, cx| {
+                left_dock.activate_panel(0, window, cx);
+                left_dock.set_open(true, window, cx)
+            });
+        });
+        cx.simulate_resize(size(px(800.), px(700.)));
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds("zenith-floating-dock-Left")
+            .expect("floating dock");
+        assert_eq!(bounds.size.width, px(300.));
+    }
+
+    #[gpui::test]
+    async fn test_floating_dock_ignores_a_press_on_its_own_rail(cx: &mut gpui::TestAppContext) {
+        let (workspace, _, cx) = open_floating_left_dock(cx).await;
+        cx.simulate_mouse_down(
+            gpui::point(px(10.), px(300.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        assert!(left_dock_open(&workspace, cx));
+    }
+
+    #[gpui::test]
+    async fn test_floating_dock_closes_while_plain_panel_content_has_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        // Like a terminal in a side dock: focus inside the panel, but not a menu or picker.
+        let (workspace, panel, cx) = open_floating_left_dock(cx).await;
+        panel.update(cx, |panel, _| {
+            panel.activation_key_context = Some("Terminal")
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_panel_focus::<TestPanel>(window, cx);
+        });
+        cx.simulate_mouse_down(
+            gpui::point(px(600.), px(300.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        assert!(!left_dock_open(&workspace, cx));
+    }
+
+    #[gpui::test]
+    async fn test_floating_dock_stays_open_while_a_popup_owns_focus(cx: &mut gpui::TestAppContext) {
+        let (workspace, panel, cx) = open_floating_left_dock(cx).await;
+        // The panel's activation child stands in for a menu or popover it opened: it is
+        // focused, it is not the panel's own focus handle, and its context is "menu".
+        panel.update(cx, |panel, _| panel.activation_key_context = Some("menu"));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_panel_focus::<TestPanel>(window, cx);
+        });
+        cx.update(|window, cx| {
+            let panel = panel.read(cx);
+            let popup = panel.activation_focus_handle.clone().unwrap();
+            assert!(popup.is_focused(window));
+            assert!(!panel.focus_handle.is_focused(window));
+            assert!(panel.focus_handle.contains_focused(window, cx));
+        });
+        cx.simulate_mouse_down(
+            gpui::point(px(600.), px(300.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        assert!(left_dock_open(&workspace, cx));
     }
 }

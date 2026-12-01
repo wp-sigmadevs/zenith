@@ -355,7 +355,13 @@ impl Render for TitleBar {
                                         .children(project_name.as_deref().and_then(|name| {
                                             zenith_title_bar::project_badge(name, cx)
                                         }))
-                                        .child(self.render_project_name(project_name, window, cx))
+                                        .when(!zenith_title_bar::compact(window, cx), |t| {
+                                            t.child(self.render_project_name(
+                                                project_name,
+                                                window,
+                                                cx,
+                                            ))
+                                        })
                                 })
                                 .when_some(
                                     repository.filter(|_| is_git_enabled),
@@ -374,7 +380,7 @@ impl Render for TitleBar {
         );
 
         children.push(self.render_collaborator_list(window, cx).into_any_element());
-        children.push(zenith_title_bar::middle(&self.project, cx).into_any_element());
+        children.push(zenith_title_bar::middle(&self.project, window, cx).into_any_element());
 
         if title_bar_settings.show_onboarding_banner {
             if let Some(banner) = &self.banner {

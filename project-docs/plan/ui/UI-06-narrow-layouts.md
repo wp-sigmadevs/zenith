@@ -7,7 +7,7 @@
 | Depends on | UI-02 chunk 2.2 (`middle(project, window, cx)` and `CENTRED_SEARCH_MIN_WIDTH`), UI-03 chunk 3.1 (`RAIL_WIDTH` 40), UI-01 chunk 1.x (`surface::dialog_width`, used by every dialog plan). |
 | Tier | T1 (a viewport breakpoint, no input parsing) |
 | Size | M, 3 chunks (+1 gated), about 7 builder-hours |
-| Upstream lines | 1 changed in `crates/workspace/src/workspace.rs` + a block appended at the end of it; gated chunk 6.4: 1 changed in `crates/title_bar/src/title_bar.rs` |
+| Upstream lines | 1 changed in `crates/workspace/src/workspace.rs` (`:9151`) + a block appended at the end of it; `crates/title_bar/src/title_bar.rs`: the project-name child wrapped in `.when(..)` (`:358-364`, 1 line became 7 after rustfmt) and 1 changed call (`:383`, `middle(.., window, cx)`) |
 | Crates | `workspace` (appended block), `zenith_title_bar`, `assets/keymaps/zenith.json` |
 
 Fork @ `e18075c028`, branch `develop`. Paths relative to `/Users/radiustheme/GithubRepos/zed`.
@@ -37,7 +37,7 @@ Decoration only: the three frames side by side and their captions.
 
 ## 3. Decisions
 
-- **D1. Floating dock is a wrapper around the dock's own container.** `render_dock` keeps building the container; its last line hands it to an appended `zenith_float_dock(position, container, window, cx)`. Under the breakpoint (viewport < 900 px, `IslandsActive`, Left or Right) it returns `div().id(..).absolute().top_0().bottom_0().left_0()` (or `right_0()`) with the container inside `gpui::deferred(..)` so it paints over the editor, plus `occlude()` and a float shadow. Otherwise it returns the container unchanged. Rejected: a separate overlay layer in `Workspace::render` (many upstream lines in the 4 `BottomDockLayout` branches, `workspace.rs:10349-10581`).
+- **D1. Floating dock is a wrapper around the dock's own container.** `render_dock` keeps building the container; its last line hands it to an appended `zenith_float_dock(position, container, self.dock_at_position(position), window, cx)` (`workspace.rs:9151`). Only while the dock is open with a visible panel (a closed dock keeps its container, so no invisible strip covers the editor), and under the breakpoint (viewport < 900 px, `IslandsActive`, Left or Right) it returns `div().id(..).absolute().top_0().bottom_0().left_0()` (or `right_0()`) with the container inside `gpui::deferred(..)` so it paints over the editor, plus `occlude()` and a float shadow; a flexible panel with no width floats at 300 px. A press outside closes it, except on the dock's own rail strip or while a `menu`/`Picker` opened from the panel owns focus (`zenith_float_closes_on_press`, `zenith_popup_owns_focus`). Otherwise it returns the container unchanged. Rejected: a separate overlay layer in `Workspace::render` (many upstream lines in the 4 `BottomDockLayout` branches, `workspace.rs:10349-10581`).
 - **D2. Width under 600 px = viewport − 2 × `RAIL_WIDTH`** (the board's "fills the width minus the rail"; both rails stay).
 - **D3. Breakpoints are constants in one place**: `zenith_ui::tokens` has no breakpoints, so `workspace` keeps `ZENITH_FLOAT_DOCK_BELOW = px(900.)`, `ZENITH_FILL_DOCK_BELOW = px(600.)` in its appended block, and `zenith_title_bar` keeps `COMPACT_TITLE_BELOW = px(700.)` next to UI-02's `CENTRED_SEARCH_MIN_WIDTH`. shortcut: fixed breakpoints, not measured content; upgrade if users report overlap at other widths.
 - **D4. ⇧⎋ = `workspace::CloseActiveDock` inside the `Dock` key context only** (`dock.rs:1233` adds "Dock"), in `assets/keymaps/zenith.json`. The editor keeps upstream ⇧⎋ (ToggleZoom). This is PhpStorm's "Hide Active Tool Window" and works at every width.
@@ -206,7 +206,9 @@ cargo clippy -p <crates of the chunk> --tests -- -D warnings
 | `crates/workspace/src/workspace.rs` end |: | appended block (~55 lines) + tests | |
 | gated `crates/title_bar/src/title_bar.rs` | `.child(self.render_project_name(project_name, window, cx))` | wrapped in `.when(!zenith_title_bar::compact(window), ..)` | upstream renders the name |
 
-New upstream lines: 1 (+ appended block); gated: +1.
+New upstream lines (counted from `git diff main...HEAD`): 1 in `workspace.rs`, 2 in `title_bar.rs` (one is the 7-line wrapper), + appended block.
+
+Owner decision (2026-12-01): the float/dock edge is `ZENITH_FLOAT_DOCK_BELOW` = 900 px (`workspace.rs:21623`). Below 900 px an open side dock floats; at 900 px and above it docks. Below 600 px it fills the window between the rails.
 
 ## 7. Visual acceptance
 
@@ -257,3 +259,10 @@ Report: files changed, gate commands with exit codes, §7 items for the owner's 
 2. **Hide the project name under 700 px** (1 upstream line; the badge stays). Recommendation: yes.
 3. **Status bar at 500 px**: today items clip at the right; the board drops whole items. Recommendation: accept clipping for now.
 4. **Click on the editor closes a floating tool window** (PhpStorm "float" mode does this). Recommendation: yes.
+
+## 11. Known gaps (UI-00 round 2, 2026-12-01)
+
+- The floating dock closes on an outside click when an unrecognised popup type is open and holds a text field. Popups are recognised by the `menu` key context or a `Picker` key context (`zenith_popup_owns_focus`, `crates/workspace/src/workspace.rs:21657`). Other popup types are not.
+- Popup rule since the 2026-12-01 review: only a context whose primary entry is `menu` (a context menu) or any `Picker` keeps the floating dock open. Panels that add `menu` as a secondary entry (Project, Git, Outline) and focused panel content such as a terminal or a rename field do not.
+- While a dialog is open the floating dock is hidden by laying it out at 0×0 (`zenith_float_dock`). A terminal inside it resizes and reflows once, and element-keyed state such as scroll can reset. A clipped wrapper that keeps the panel's size would avoid that; not done.
+- Minimap (`editor.rs` `ZENITH_MINIMAP_FONT`, `ZENITH_MINIMAP_PX`): View → Minimap shows a check for `"auto"` even when no scrollbar, so no minimap, is drawn. Width is `max_width_columns` (60) × the editor's em width scaled to 3 px, not Flow Block's own advance, so 60 columns is approximate.

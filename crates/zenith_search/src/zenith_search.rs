@@ -131,6 +131,7 @@ pub fn init(cx: &mut App) {
     if !SearchSettings::get_global(cx).enabled {
         return;
     }
+    cx.set_global(zed_actions::zenith_search::Active);
     editor::set_code_lens_locations_handler(usages::UsagesModal::open_for_code_lens);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &Toggle, window, cx| {
@@ -145,6 +146,16 @@ pub fn init(cx: &mut App) {
         workspace.register_action(|workspace, _: &ReplaceInFiles, window, cx| {
             find_in_files::FindInFilesModal::open(workspace, true, window, cx)
         });
+        workspace.register_action(
+            |workspace, action: &zed_actions::zenith_search::ReplaceInDirectory, window, cx| {
+                find_in_files::FindInFilesModal::open(workspace, true, window, cx);
+                if let Some(modal) = workspace.active_modal::<find_in_files::FindInFilesModal>(cx) {
+                    modal.update(cx, |modal, cx| {
+                        modal.set_directory(&action.directory, window, cx)
+                    });
+                }
+            },
+        );
         workspace.register_action(|workspace, _: &ShowUsages, window, cx| {
             usages::UsagesModal::open(workspace, window, cx)
         });
@@ -282,9 +293,9 @@ fn tool_window_color(name: &str) -> Color {
         "Structure" | "Outline" => 0xe5c05a,
         "Problems" => 0xe0705a,
         "Terminal" => 0xb08ad8,
-        "Services" | "Run" => 0x6db083,
+        "Services" | "Run" => return Color::Success,
         "TODO" => 0xc9a27a,
-        "Agents" | "Agent" => 0xff7a3d,
+        "Agents" | "Agent" => zenith_ui::tokens::AGENT,
         _ => return Color::Muted,
     };
     Color::Custom(gpui::rgb(hue).into())
@@ -2054,6 +2065,13 @@ mod tests {
         workspace.read_with(cx, |workspace, cx| {
             assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none())
         });
+        cx.update(|_, cx| assert!(!cx.has_global::<zed_actions::zenith_search::Active>()));
+    }
+
+    #[gpui::test]
+    async fn test_setting_on_marks_search_active(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| assert!(cx.has_global::<zed_actions::zenith_search::Active>()));
     }
 
     #[gpui::test]
@@ -3391,6 +3409,42 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_replace_in_directory_opens_replace_scoped_to_the_directory(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                "/root",
+                serde_json::json!({
+                    "inc": { "a.php": "add_action();\n" },
+                    "src": { "b.php": "add_action();\n" },
+                }),
+            )
+            .await;
+        let project = Project::test(app_state.fs.clone(), ["/root".as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.dispatch_action(zed_actions::zenith_search::ReplaceInDirectory {
+            directory: "inc".into(),
+        });
+        cx.run_until_parked();
+        let modal = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .expect("open")
+        });
+        modal.update_in(cx, |m, window, cx| m.set_query("add_action", window, cx));
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.is_replace()));
+        assert!(modal.read_with(cx, |m, _| m.scope() == find_in_files::Scope::Directory));
+        assert_eq!(modal.read_with(cx, |m, _| m.hit_labels()), ["a.php:1"]);
+    }
+
+    #[gpui::test]
     async fn test_find_in_files_funnel_filters_hits_by_context(cx: &mut TestAppContext) {
         use find_in_files::SearchContext::*;
         let (_, modal, cx) = open_find_in_files(
@@ -4441,7 +4495,6 @@ mod tests {
             ]
         );
     }
-
     #[gpui::test]
     fn test_keymap_opens_search_like_phpstorm(cx: &mut TestAppContext) {
         cx.update(|cx| {

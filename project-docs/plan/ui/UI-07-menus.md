@@ -219,3 +219,7 @@ Report: files changed, gate commands with exit codes, §7 items for the owner's 
 2. **Replace in Files… in the folder menu** opens the dialog for the whole project (the action takes no folder yet; UI-15's scope menu could add it). Recommendation: yes now, folder scope later with UI-15.
 3. **Tab menu extras** (Override File Type, Run ›, Debug ›) and **"Close Others" → "Close Other Tabs"**: Override File Type would act on the active tab, not the right-clicked one, until the tab menu activates the tab first. Recommendation: rename "Close Others" (one string, plus its test strings in `tab_menu.rs`), skip the rest until UI-48 (run configurations) lands.
 4. **Generate… ⌘N, Mark Directory as ›, Reload from Disk** need features Zenith does not have. Recommendation: leave out; list them in plan 44 as future parity items.
+
+## 11. Owner decision and gap (2026-12-01)
+
+- "Replace in Files…" is hidden from the folder menu while `zenith.search` is off (`crates/project_panel/src/project_panel.rs:1195`, `:1255-1257`; gated on `zed_actions::zenith_search::Active`, set at `crates/zenith_search/src/zenith_search.rs:134`). Its action has no handler otherwise.

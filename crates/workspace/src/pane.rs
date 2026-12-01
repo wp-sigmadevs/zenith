@@ -4651,101 +4651,7 @@ impl Render for Pane {
                             if !self.should_display_welcome_page {
                                 placeholder
                             } else if has_worktrees {
-                                let shortcut_for = |action: &dyn Action, fallback: &'static str| {
-                                    window
-                                        .highest_precedence_binding_for_action(action)
-                                        .map(|_| window.keystroke_text_for(action, cx))
-                                        .unwrap_or_else(|| fallback.to_string())
-                                };
-                                let rows: [(&'static str, String, Box<dyn Action>); 4] = [
-                                    (
-                                        "Search Everywhere",
-                                        shortcut_for(
-                                            &zed_actions::zenith_search::Toggle,
-                                            if cfg!(target_os = "macos") {
-                                                "Double ⇧"
-                                            } else {
-                                                "Double Shift"
-                                            },
-                                        ),
-                                        Box::new(zed_actions::zenith_search::Toggle),
-                                    ),
-                                    (
-                                        "Go to File",
-                                        shortcut_for(
-                                            &zed_actions::zenith_search::GoToFile,
-                                            if cfg!(target_os = "macos") {
-                                                "⇧⌘O"
-                                            } else {
-                                                "Ctrl+Shift+N"
-                                            },
-                                        ),
-                                        Box::new(zed_actions::zenith_search::GoToFile),
-                                    ),
-                                    (
-                                        "Recent Files",
-                                        shortcut_for(
-                                            &zed_actions::zenith_search::RecentFiles,
-                                            if cfg!(target_os = "macos") {
-                                                "⌘E"
-                                            } else {
-                                                "Ctrl+E"
-                                            },
-                                        ),
-                                        Box::new(zed_actions::zenith_search::RecentFiles),
-                                    ),
-                                    (
-                                        "Open Project",
-                                        shortcut_for(
-                                            &crate::Open::default(),
-                                            if cfg!(target_os = "macos") {
-                                                "⌘O"
-                                            } else {
-                                                "Ctrl+O"
-                                            },
-                                        ),
-                                        Box::new(crate::Open::default()),
-                                    ),
-                                ];
-                                placeholder.items_center().child(
-                                    v_flex().w(rems(19.)).gap_1().children(
-                                        rows.into_iter().enumerate().map(
-                                            |(ix, (label, shortcut, action))| {
-                                                h_flex()
-                                                    .id(("empty-pane-hint", ix))
-                                                    .role(gpui::Role::Button)
-                                                    .aria_label(format!(
-                                                        "{label}, {}",
-                                                        spoken_shortcut(&shortcut)
-                                                    ))
-                                                    .w_full()
-                                                    .justify_between()
-                                                    .px_2p5()
-                                                    .py_1()
-                                                    .rounded_sm()
-                                                    .cursor_pointer()
-                                                    .hover(|style| {
-                                                        style.bg(cx
-                                                            .theme()
-                                                            .colors()
-                                                            .ghost_element_hover)
-                                                    })
-                                                    .on_click(move |_, window, cx| {
-                                                        window.dispatch_action(
-                                                            action.boxed_clone(),
-                                                            cx,
-                                                        );
-                                                    })
-                                                    .child(Label::new(label).color(Color::Muted))
-                                                    .child(
-                                                        Label::new(shortcut)
-                                                            .size(LabelSize::Small)
-                                                            .color(Color::Muted),
-                                                    )
-                                            },
-                                        ),
-                                    ),
-                                )
+                                placeholder.child(zenith_empty_editor())
                             } else {
                                 if self.welcome_page.is_none() {
                                     let workspace = self.workspace.clone();
@@ -5218,13 +5124,6 @@ impl Render for DraggedTab {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn spoken_shortcut_spells_out_modifier_symbols() {
-        assert_eq!(super::spoken_shortcut("Double ⇧"), "Double Shift");
-        assert_eq!(super::spoken_shortcut("⇧⌘O"), "Shift Command O");
-        assert_eq!(super::spoken_shortcut("Ctrl+E"), "Ctrl+E");
-    }
-
     use std::{cell::Cell, iter::zip, num::NonZero, rc::Rc};
 
     use super::*;
@@ -10083,29 +9982,6 @@ mod tests {
 }
 
 /// Zenith: accent line under the active tab, as on the Main board and in PhpStorm.
-/// A shortcut as a screen reader should say it: modifier symbols spelled out.
-fn spoken_shortcut(shortcut: &str) -> String {
-    let mut spoken = String::new();
-    for ch in shortcut.chars() {
-        let word = match ch {
-            '⇧' => "Shift",
-            '⌘' => "Command",
-            '⌥' => "Option",
-            '⌃' => "Control",
-            _ => {
-                spoken.push(ch);
-                continue;
-            }
-        };
-        if !spoken.is_empty() && !spoken.ends_with(' ') {
-            spoken.push(' ');
-        }
-        spoken.push_str(word);
-        spoken.push(' ');
-    }
-    spoken.trim_end().to_string()
-}
-
 fn zenith_active_tab_line(cx: &App) -> gpui::Div {
     div()
         .debug_selector(|| "zenith-active-tab-line".into())
@@ -10114,7 +9990,59 @@ fn zenith_active_tab_line(cx: &App) -> gpui::Div {
         .right_0()
         .bottom_0()
         .h(px(2.))
-        .bg(cx.theme().colors().text_accent)
+        .bg(cx.theme().colors().border_focused)
+}
+
+/// Zenith: the hint rows shown in an empty editor while a project is open.
+fn zenith_empty_editor() -> zenith_ui::EmptyEditor {
+    let mac = cfg!(target_os = "macos");
+    let glyphs = |keys: &[&'static str]| {
+        keys.iter()
+            .map(|k| SharedString::from(*k))
+            .collect::<Vec<_>>()
+    };
+    let row = |label: &'static str,
+               icon,
+               action: Box<dyn Action>,
+               mac_keys: &[&'static str],
+               other_keys: &[&'static str]| {
+        zenith_ui::HintRow {
+            label: label.into(),
+            icon,
+            action,
+            fallback: glyphs(if mac { mac_keys } else { other_keys }),
+        }
+    };
+    zenith_ui::EmptyEditor::new(vec![
+        row(
+            "Search Everywhere",
+            IconName::MagnifyingGlass,
+            Box::new(zed_actions::zenith_search::Toggle),
+            &["⇧", "⇧"],
+            &["Shift", "Shift"],
+        ),
+        row(
+            "Go to File",
+            IconName::File,
+            Box::new(zed_actions::zenith_search::GoToFile),
+            &["⇧", "⌘", "O"],
+            &["Ctrl", "Shift", "N"],
+        ),
+        row(
+            "Recent Files",
+            IconName::HistoryRerun,
+            Box::new(zed_actions::zenith_search::RecentFiles),
+            &["⌘", "E"],
+            &["Ctrl", "E"],
+        ),
+        row(
+            "Open Project",
+            IconName::Folder,
+            Box::new(crate::Open::default()),
+            &["⌘", "O"],
+            &["Ctrl", "O"],
+        ),
+    ])
 }
 
 /// What a replacement tab menu needs to know about the tab that was right-clicked.
@@ -10250,6 +10178,21 @@ mod zenith_tests {
     use project::{FakeFs, Project};
     use settings::SettingsStore;
 
+    #[gpui::test]
+    fn test_tab_bar_is_32_px_without_islands_36_with(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut store = SettingsStore::test(cx);
+            store.update_user_settings(cx, |s| s.theme.ui_font_size = Some(16.0.into()));
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            assert_eq!(ui::Tab::container_height(cx), gpui::px(32.));
+            assert_eq!(ui::Tab::content_height(cx), gpui::px(31.));
+            cx.set_global(ui::TallTabs);
+            assert_eq!(ui::Tab::container_height(cx), gpui::px(36.));
+            assert_eq!(ui::Tab::content_height(cx), gpui::px(35.));
+        });
+    }
+
     async fn active_tab_line(cx: &mut TestAppContext, islands: bool) -> bool {
         cx.update(|cx| {
             let store = SettingsStore::test(cx);
@@ -10308,5 +10251,23 @@ mod zenith_tests {
             clean < dirty,
             "clean {clean:?} should be narrower than dirty {dirty:?}"
         );
+    }
+
+    #[gpui::test]
+    async fn test_empty_pane_shows_hints(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/root", serde_json::json!({ "a.php": "" })).await;
+        let project = Project::test(fs, ["/root".as_ref()], cx).await;
+        let (_workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-empty-hint-0").is_some());
+        assert!(cx.debug_bounds("zenith-empty-hint-3").is_some());
+        assert!(cx.debug_bounds("zenith-empty-hint-4").is_none());
     }
 }

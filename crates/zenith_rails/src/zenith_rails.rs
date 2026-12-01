@@ -9,13 +9,15 @@ pub use tab_bar_end::{
     draws_tab_bar_end, quick_actions_tab_bar_end, tab_bar_end, tab_bar_end_hiding_split,
 };
 
+use std::rc::Rc;
+
 use gpui::{AnyElement, App, Context, Entity, IntoElement, Render, Window};
 use settings::{RegisterSetting, Settings, SettingsContent};
 use theme::ActiveTheme as _;
-use ui::prelude::*;
+use ui::{ContextMenu, IconButton, PopoverMenu, Tooltip, prelude::*};
 use workspace::{
     IslandsActive, Workspace,
-    dock::{DockPosition, DraggedPanelButton, PanelButtons, RailsActive},
+    dock::{Dock, DockPosition, DraggedPanelButton, PanelButtons, RailsActive, zenith_panel_title},
 };
 
 /// `zenith.rails.enabled` and `zenith.ui.islands`: read once at init, so a change takes
@@ -44,6 +46,7 @@ pub fn init(cx: &mut App) {
     let settings = *RailsSettings::get_global(cx);
     if settings.islands {
         cx.set_global(IslandsActive);
+        cx.set_global(ui::TallTabs);
     }
     if !settings.enabled {
         return;
@@ -57,17 +60,36 @@ pub fn init(cx: &mut App) {
             let dock = workspace.dock_at_position(position).clone();
             cx.new(|cx| PanelButtons::new(dock, cx).vertical())
         };
-        let left = Rail {
-            side: DockPosition::Left,
-            top: buttons(DockPosition::Left, workspace, cx),
-            foot: Some(buttons(DockPosition::Bottom, workspace, cx)),
-        };
-        let right = Rail {
-            side: DockPosition::Right,
-            top: buttons(DockPosition::Right, workspace, cx),
-            foot: None,
-        };
-        let (left, right) = (cx.new(|_| left), cx.new(|_| right));
+        let left_docks = vec![
+            workspace.dock_at_position(DockPosition::Left).clone(),
+            workspace.dock_at_position(DockPosition::Bottom).clone(),
+        ];
+        let left_top = buttons(DockPosition::Left, workspace, cx);
+        let left_foot = Some(buttons(DockPosition::Bottom, workspace, cx));
+        let left = cx.new(|cx| {
+            for dock in &left_docks {
+                cx.observe(dock, |_, _, cx| cx.notify()).detach();
+            }
+            Rail {
+                side: DockPosition::Left,
+                top: left_top,
+                foot: left_foot,
+                docks: left_docks,
+            }
+        });
+        let right_docks = vec![workspace.dock_at_position(DockPosition::Right).clone()];
+        let right_top = buttons(DockPosition::Right, workspace, cx);
+        let right = cx.new(|cx| {
+            for dock in &right_docks {
+                cx.observe(dock, |_, _, cx| cx.notify()).detach();
+            }
+            Rail {
+                side: DockPosition::Right,
+                top: right_top,
+                foot: None,
+                docks: right_docks,
+            }
+        });
         workspace.set_rails(left.into(), right.into(), cx);
         for pane in workspace.panes() {
             tab_bar_end::install(pane, cx);
@@ -86,13 +108,15 @@ struct Rail {
     side: DockPosition,
     top: Entity<PanelButtons>,
     foot: Option<Entity<PanelButtons>>,
+    docks: Vec<Entity<Dock>>,
 }
 
 impl Render for Rail {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
         let left = self.side == DockPosition::Left;
-        v_flex()
+        let overflow = overflow_button(&self.docks, window, cx);
+        let el = v_flex()
             .debug_selector(move || {
                 if left {
                     "zenith-left-rail".into()
@@ -103,8 +127,8 @@ impl Render for Rail {
             .h_full()
             .w(workspace::RAIL_WIDTH)
             .flex_none()
-            // Board: rails sit on the window background, no border; 4 px top, 6 px bottom.
-            .pt(px(4.))
+            // Board: rails sit on the window background, no border; 2 px top, 6 px bottom.
+            .pt(px(2.))
             .pb(px(6.))
             .items_center()
             .justify_between()
@@ -115,21 +139,74 @@ impl Render for Rail {
                 true,
                 self.top.clone().into_any_element(),
                 cx,
-            ))
-            .when(left, |this| {
-                this.child(drop_zone(
-                    DockPosition::Bottom,
-                    "foot",
-                    false,
-                    v_flex()
-                        .items_center()
-                        .gap_1()
-                        .children(self.foot.clone())
-                        .into_any_element(),
-                    cx,
-                ))
-            })
+            ));
+        if left {
+            el.child(
+                v_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(drop_zone(
+                        DockPosition::Bottom,
+                        "foot",
+                        false,
+                        v_flex()
+                            .items_center()
+                            .gap_1()
+                            .children(self.foot.clone())
+                            .into_any_element(),
+                        cx,
+                    ))
+                    .children(overflow),
+            )
+        } else {
+            el.children(overflow)
+        }
     }
+}
+
+fn overflow_button(docks: &[Entity<Dock>], window: &Window, cx: &App) -> Option<AnyElement> {
+    let hidden: Rc<Vec<(SharedString, Box<dyn gpui::Action>)>> = Rc::new(
+        docks
+            .iter()
+            .flat_map(|dock| dock.read(cx).zenith_panels().cloned().collect::<Vec<_>>())
+            .filter(|panel| panel.enabled(cx) && panel.icon(window, cx).is_none())
+            .map(|panel| {
+                let name = zenith_panel_title(panel.persistent_name())
+                    .map(SharedString::from)
+                    .unwrap_or_else(|| panel.persistent_name().into());
+                (name, panel.toggle_action(window, cx))
+            })
+            .collect(),
+    );
+    if hidden.is_empty() {
+        return None;
+    }
+    Some(
+        div()
+            .debug_selector(|| "zenith-rail-overflow".into())
+            .child(
+                PopoverMenu::new("zenith-rail-overflow")
+                    .trigger_with_tooltip(
+                        IconButton::new("zenith-rail-overflow-button", IconName::Ellipsis)
+                            .icon_size(IconSize::Small)
+                            .size(ButtonSize::Medium)
+                            .width(px(30.))
+                            .tab_index(0isize)
+                            .aria_label("More tool windows"),
+                        Tooltip::text("More Tool Windows"),
+                    )
+                    .menu(move |window, cx| {
+                        let hidden = hidden.clone();
+                        Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                            for (name, action) in hidden.iter() {
+                                menu = menu.action(name.clone(), action.boxed_clone());
+                            }
+                            menu
+                        }))
+                    }),
+            )
+            .into_any_element(),
+    )
 }
 
 /// A stretch of rail that takes a dragged tool-window button and docks its panel at
@@ -200,6 +277,7 @@ mod tests {
             .debug_bounds("zenith-right-rail")
             .expect("right rail is drawn");
         assert_eq!(left.size.width, workspace::RAIL_WIDTH);
+        assert_eq!(left.size.width, px(40.));
         assert_eq!(right.size.width, workspace::RAIL_WIDTH);
         assert!(left.right() <= right.left());
         assert!(cx.debug_bounds("zenith-center-island").is_some());
@@ -233,6 +311,7 @@ mod tests {
                 cx.has_global::<IslandsActive>(),
                 "islands are their own setting"
             );
+            assert!(cx.has_global::<ui::TallTabs>());
         });
     }
 
@@ -249,7 +328,10 @@ mod tests {
         );
         let cx = &mut open_window(cx, true).await;
         assert!(cx.debug_bounds("zenith-left-rail").is_some());
-        cx.update(|_, cx| assert!(!cx.has_global::<IslandsActive>()));
+        cx.update(|_, cx| {
+            assert!(!cx.has_global::<IslandsActive>());
+            assert!(!cx.has_global::<ui::TallTabs>());
+        });
     }
 
     #[gpui::test]
@@ -311,6 +393,56 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("probe").is_none());
         assert!(cx.debug_bounds("zenith-tab-bar-end").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_overflow_lists_hidden_panels(cx: &mut TestAppContext) {
+        let cx = &mut open_window(cx, true).await;
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("zenith-rail-overflow").is_none());
+
+        cx.update(|window, cx| {
+            let multi = window.root::<MultiWorkspace>().flatten().unwrap();
+            let ws = multi.read(cx).workspace().clone();
+            ws.update(cx, |workspace, cx| {
+                let panel = cx.new(|cx| workspace::dock::test::TestPanel::new(DockPosition::Left, 100, cx));
+                workspace.add_panel(panel, window, cx);
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("zenith-rail-overflow").is_some());
+    }
+
+    #[gpui::test]
+    async fn test_picking_an_overflow_entry_runs_the_panels_toggle_action(cx: &mut TestAppContext) {
+        let cx = &mut open_window(cx, true).await;
+        cx.update(|window, cx| {
+            let multi = window.root::<MultiWorkspace>().flatten().unwrap();
+            let ws = multi.read(cx).workspace().clone();
+            ws.update(cx, |workspace, cx| {
+                let panel = cx
+                    .new(|cx| workspace::dock::test::TestPanel::new(DockPosition::Left, 100, cx));
+                workspace.add_panel(panel, window, cx);
+            });
+        });
+        let toggled = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let toggled = toggled.clone();
+            cx.on_action(move |_: &workspace::dock::test::ToggleTestPanel, _| {
+                toggled.set(toggled.get() + 1)
+            });
+        });
+        draw(cx);
+        let button = cx
+            .debug_bounds("zenith-rail-overflow-button")
+            .or_else(|| cx.debug_bounds("zenith-rail-overflow"))
+            .expect("overflow button");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        draw(cx);
+        let item = cx.debug_bounds("MENU_ITEM-TestPanel").expect("overflow entry");
+        cx.simulate_click(item.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(toggled.get(), 1);
     }
 
     fn draw(cx: &mut gpui::VisualTestContext) {

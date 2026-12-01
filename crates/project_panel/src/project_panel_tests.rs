@@ -14095,3 +14095,76 @@ fn entry_row_bounds(panel: &ProjectPanel, entry_id: ProjectEntryId) -> Bounds<Pi
         size(viewport.size.width, row_height),
     )
 }
+
+#[gpui::test]
+async fn test_replace_in_directory_sends_the_selected_folder(cx: &mut gpui::TestAppContext) {
+    init_test_with_editor(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        "/root",
+        json!({ "inc": { "a.php": "" }, "src": { "b.php": "" } }),
+    )
+    .await;
+    let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(cx, ProjectPanel::new);
+    cx.run_until_parked();
+
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let sent = sent.clone();
+        cx.on_action(
+            move |action: &zed_actions::zenith_search::ReplaceInDirectory, _| {
+                sent.borrow_mut().push(action.directory.clone());
+            },
+        );
+    });
+    select_path(&panel, "root/inc", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.replace_in_directory(&ReplaceInDirectory, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(*sent.borrow(), ["inc"]);
+}
+
+#[gpui::test]
+async fn test_replace_in_directory_names_the_worktree_when_there_are_several(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test_with_editor(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/site", json!({ "inc": { "a.php": "" } }))
+        .await;
+    fs.insert_tree("/api", json!({ "src": { "b.php": "" } }))
+        .await;
+    let project = Project::test(fs.clone(), ["/site".as_ref(), "/api".as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(cx, ProjectPanel::new);
+    cx.run_until_parked();
+
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let sent = sent.clone();
+        cx.on_action(
+            move |action: &zed_actions::zenith_search::ReplaceInDirectory, _| {
+                sent.borrow_mut().push(action.directory.clone());
+            },
+        );
+    });
+    for path in ["api/src", "api"] {
+        select_path(&panel, path, cx);
+        panel.update_in(cx, |panel, window, cx| {
+            panel.replace_in_directory(&ReplaceInDirectory, window, cx)
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(*sent.borrow(), ["api/src", "api"]);
+}

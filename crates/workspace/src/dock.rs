@@ -1279,10 +1279,10 @@ impl Dock {
 }
 
 impl Render for Dock {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dispatch_context = Self::dispatch_context(cx);
         if let Some(entry) = self.visible_entry() {
-            let panel_body = self.zenith_panel_body(&entry.panel.clone(), cx);
+            let panel_body = self.zenith_panel_body(&entry.panel.clone(), window, cx);
             let position = self.position;
             let create_resize_handle = || {
                 let handle = div()
@@ -1565,7 +1565,7 @@ impl Render for PanelButtons {
                                 .toggle_state(is_active_button)
                                 .tab_index(0isize)
                                 .when(vertical, |this| {
-                                    this.size(ButtonSize::Medium).width(px(28.))
+                                    this.size(ButtonSize::Medium).width(px(30.))
                                 })
                                 .aria_label(icon_tooltip)
                                 .on_click({
@@ -1659,6 +1659,8 @@ pub mod test {
         pub activation_history: Vec<bool>,
         pub focus_handle: FocusHandle,
         pub activation_focus_handle: Option<FocusHandle>,
+        /// Zenith: key context of the activation child, e.g. "menu" to stand in for a popup.
+        pub activation_key_context: Option<&'static str>,
         pub default_size: Pixels,
         pub flexible: bool,
         pub activation_priority: u32,
@@ -1677,6 +1679,7 @@ pub mod test {
                 activation_history: Vec::new(),
                 focus_handle: cx.focus_handle(),
                 activation_focus_handle: None,
+                activation_key_context: None,
                 default_size: px(300.),
                 flexible: false,
                 activation_priority,
@@ -1713,7 +1716,12 @@ pub mod test {
                 .id("test")
                 .track_focus(&self.focus_handle(cx))
                 .children(self.activation_focus_handle.iter().map(|focus_handle| {
-                    div().id("test-activation-child").track_focus(focus_handle)
+                    div()
+                        .id("test-activation-child")
+                        .when_some(self.activation_key_context, |div, context| {
+                            div.key_context(context)
+                        })
+                        .track_focus(focus_handle)
                 }))
         }
     }
@@ -1825,8 +1833,12 @@ impl Dock {
     fn zenith_panel_body(
         &self,
         panel: &Arc<dyn PanelHandle>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        if self.position == DockPosition::Bottom && cx.has_global::<RailsActive>() {
+            return self.zenith_bottom_tabs(panel, window, cx);
+        }
         let body = panel
             .to_any()
             .cached(StyleRefinement::default().v_flex().size_full());
@@ -1840,77 +1852,57 @@ impl Dock {
         v_flex()
             .size_full()
             .child(
-                h_flex()
-                    .debug_selector(|| "zenith-panel-header".into())
-                    .h_8()
-                    .flex_none()
-                    .px_2()
-                    .justify_between()
-                    .child(
-                        Label::new(title)
-                            .size(LabelSize::Small)
-                            .weight(gpui::FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_0p5()
-                            .children(zenith_header_buttons(panel, cx))
-                            .child(zenith_panel_menu(panel.clone(), cx.entity().downgrade()))
-                            .child(
-                                IconButton::new("zenith-panel-hide", IconName::ZenithMinus)
-                                    .icon_size(IconSize::Small)
-                                    .icon_color(Color::Custom(gpui::rgb(HEADER_YELLOW).into()))
-                                    .tooltip(Tooltip::text("Hide"))
-                                    .on_click(cx.listener(|dock, _, window, cx| {
-                                        dock.set_open(false, window, cx)
-                                    })),
-                            ),
-                    ),
+                div().debug_selector(|| "zenith-panel-header".into()).child(
+                    zenith_ui::ToolWindowHeader::new("zenith-panel-header", title)
+                        .menu(zenith_panel_menu(panel.clone(), cx.entity().downgrade()))
+                        .on_hide(
+                            cx.listener(|dock, _, window, cx| dock.set_open(false, window, cx)),
+                        ),
+                ),
             )
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
-}
 
-/// PhpStorm's coloured tool-window toolbar: teal ＋, pink expand/collapse, yellow ⋮ and –.
-const HEADER_TEAL: u32 = 0x4fc3c7;
-const HEADER_PINK: u32 = 0xf0a6c8;
-const HEADER_YELLOW: u32 = 0xe5c05a;
-
-/// Icon and colour for a header button, by the panel action's label.
-fn zenith_header_icon(label: &str) -> Option<(IconName, u32)> {
-    match label {
-        "New…" => Some((IconName::ZenithPlus, HEADER_TEAL)),
-        "Expand All" => Some((IconName::ZenithExpandAll, HEADER_PINK)),
-        "Collapse All" => Some((IconName::ZenithCollapseAll, HEADER_PINK)),
-        _ => None,
+    fn zenith_bottom_tabs(
+        &self,
+        panel: &Arc<dyn PanelHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let body = panel
+            .to_any()
+            .cached(StyleRefinement::default().v_flex().size_full());
+        let mut tabs = zenith_ui::ToolWindowTabs::new("zenith-bottom-tabs")
+            .menu(zenith_panel_menu(panel.clone(), cx.entity().downgrade()))
+            .on_hide(cx.listener(|dock, _, window, cx| dock.set_open(false, window, cx)));
+        for (ix, entry) in self.panel_entries.iter().enumerate() {
+            let Some(icon) = entry.panel.icon(window, cx) else {
+                continue;
+            };
+            let label = zenith_panel_title(entry.panel.persistent_name())
+                .map(SharedString::from)
+                .or_else(|| entry.panel.icon_tooltip(window, cx).map(SharedString::from))
+                .unwrap_or_else(|| entry.panel.persistent_name().into());
+            let count = entry.panel.icon_label(window, cx).map(SharedString::from);
+            let selected = Some(ix) == self.active_panel_index;
+            let on_click = std::rc::Rc::new(cx.listener(move |dock, _, window, cx| {
+                dock.activate_panel(ix, window, cx);
+            }));
+            tabs = tabs.tab(zenith_ui::ToolWindowTab {
+                label,
+                icon,
+                count,
+                selected,
+                on_click,
+            });
+        }
+        v_flex()
+            .size_full()
+            .child(div().debug_selector(|| "zenith-bottom-tabs".into()).child(tabs))
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
     }
-}
-
-/// One icon button per panel action, before the ⋮ menu.
-fn zenith_header_buttons(
-    panel: &Arc<dyn PanelHandle>,
-    cx: &mut Context<Dock>,
-) -> Vec<gpui::AnyElement> {
-    zenith_panel_menu_actions(panel.persistent_name())
-        .iter()
-        .filter_map(|&(label, action)| {
-            let (icon, color) = zenith_header_icon(label)?;
-            let action = cx.build_action(action, None).ok()?;
-            let focus = panel.panel_focus_handle(cx);
-            Some(
-                IconButton::new(SharedString::from(format!("zenith-header-{label}")), icon)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Custom(gpui::rgb(color).into()))
-                    .tooltip(Tooltip::text(label))
-                    .on_click(move |_, window, cx| {
-                        window.focus(&focus, cx);
-                        window.dispatch_action(action.boxed_clone(), cx);
-                    })
-                    .into_any_element(),
-            )
-        })
-        .collect()
 }
 
 /// The header's ⋮ menu, in PhpStorm's order. Entries whose feature Zenith lacks (scopes, tab
@@ -1920,7 +1912,8 @@ fn zenith_panel_menu(panel: Arc<dyn PanelHandle>, dock: WeakEntity<Dock>) -> imp
         .trigger(
             IconButton::new("zenith-panel-menu-button", IconName::ZenithMoreVertical)
                 .icon_size(IconSize::Small)
-                .icon_color(Color::Custom(gpui::rgb(HEADER_YELLOW).into())),
+                .icon_color(Color::Muted)
+                .tab_index(0isize),
         )
         .menu(move |window, cx| {
             let panel = panel.clone();
@@ -2185,12 +2178,18 @@ pub fn zenith_panel_title(persistent_name: &str) -> Option<&'static str> {
     match persistent_name {
         "Project Panel" => Some("Project"),
         "Outline Panel" => Some("Structure"),
+        "TerminalPanel" => Some("Terminal"),
+        "DebugPanel" => Some("Debug"),
+        "Problems Panel" => Some("Problems"),
+        "TODO Panel" => Some("TODO"),
         _ => None,
     }
 }
 
 #[cfg(test)]
 mod zenith_tests {
+    use gpui::{AppContext as _, EventEmitter, FocusHandle, Focusable, IntoElement, Render, px};
+
     #[test]
     fn test_panel_titles() {
         assert_eq!(super::zenith_panel_title("Project Panel"), Some("Project"));
@@ -2202,13 +2201,109 @@ mod zenith_tests {
     }
 
     #[test]
-    fn test_every_panel_action_has_a_header_icon() {
-        for name in ["Project Panel", "Outline Panel"] {
-            for (label, _) in super::zenith_panel_menu_actions(name) {
-                assert!(super::zenith_header_icon(label).is_some(), "{label}");
+    fn test_bottom_panel_titles() {
+        assert_eq!(super::zenith_panel_title("TerminalPanel"), Some("Terminal"));
+        assert_eq!(super::zenith_panel_title("DebugPanel"), Some("Debug"));
+        assert_eq!(
+            super::zenith_panel_title("Problems Panel"),
+            Some("Problems")
+        );
+        assert_eq!(super::zenith_panel_title("TODO Panel"), Some("TODO"));
+    }
+
+    macro_rules! test_tab_panel {
+        ($name:ident, $label:expr, $priority:expr) => {
+            struct $name(FocusHandle);
+            impl EventEmitter<super::PanelEvent> for $name {}
+            impl Render for $name {
+                fn render(
+                    &mut self,
+                    _: &mut gpui::Window,
+                    _: &mut gpui::Context<Self>,
+                ) -> impl IntoElement {
+                    gpui::div()
+                }
             }
-        }
-        assert!(super::zenith_header_icon("Something Else").is_none());
+            impl Focusable for $name {
+                fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+                    self.0.clone()
+                }
+            }
+            impl super::Panel for $name {
+                fn persistent_name() -> &'static str {
+                    stringify!($name)
+                }
+                fn panel_key() -> &'static str {
+                    stringify!($name)
+                }
+                fn position(&self, _: &gpui::Window, _: &gpui::App) -> super::DockPosition {
+                    super::DockPosition::Bottom
+                }
+                fn position_is_valid(&self, _: super::DockPosition) -> bool {
+                    true
+                }
+                fn set_position(
+                    &mut self,
+                    _: super::DockPosition,
+                    _: &mut gpui::Window,
+                    _: &mut gpui::Context<Self>,
+                ) {
+                }
+                fn default_size(&self, _: &gpui::Window, _: &gpui::App) -> gpui::Pixels {
+                    px(100.)
+                }
+                fn icon(&self, _: &gpui::Window, _: &gpui::App) -> Option<ui::IconName> {
+                    Some(ui::IconName::Terminal)
+                }
+                fn icon_tooltip(&self, _: &gpui::Window, _: &gpui::App) -> Option<&'static str> {
+                    Some($label)
+                }
+                fn toggle_action(&self) -> Box<dyn gpui::Action> {
+                    Box::new(gpui::NoAction)
+                }
+                fn activation_priority(&self) -> u32 {
+                    $priority
+                }
+            }
+        };
+    }
+
+    test_tab_panel!(FirstTabPanel, "First", 100);
+    test_tab_panel!(SecondTabPanel, "Second", 101);
+
+    #[gpui::test]
+    async fn test_bottom_dock_shows_tab_row_and_switches_panel(cx: &mut gpui::TestAppContext) {
+        let fs = fs::FakeFs::new(cx.executor());
+        cx.update(|cx| {
+            let app_state = crate::AppState::test(cx);
+            crate::init(app_state, cx);
+            cx.set_global(super::RailsActive);
+        });
+        let project = project::Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| crate::Workspace::test_new(project, window, cx));
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            let p1 = cx.new(|cx| FirstTabPanel(cx.focus_handle()));
+            let p2 = cx.new(|cx| SecondTabPanel(cx.focus_handle()));
+            workspace.add_panel(p1, window, cx);
+            workspace.add_panel(p2, window, cx);
+            workspace.bottom_dock().update(cx, |dock, cx| {
+                dock.activate_panel(0, window, cx);
+                dock.set_open(true, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert!(cx.debug_bounds("zenith-bottom-tabs").is_some());
+        let tab1 = cx
+            .debug_bounds("zenith-bottom-tab-1")
+            .expect("second bottom tab rendered");
+        cx.simulate_click(tab1.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.bottom_dock().read(cx).active_panel_index(), Some(1));
+        });
     }
 
     #[test]

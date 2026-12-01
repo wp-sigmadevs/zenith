@@ -1,0 +1,41 @@
+//! Zenith's design tokens (UI-00) and shared UI kit (UI-01).
+//! Colours with a theme key come from `cx.theme()`; this crate holds the rest.
+pub mod badge;
+pub mod button;
+pub mod choice;
+pub mod empty_editor;
+pub mod field;
+pub mod focus;
+pub mod keycaps;
+pub mod logo;
+pub mod motion;
+pub mod progress;
+pub mod surface;
+pub mod tokens;
+pub mod tool_window;
+
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod theme_tests;
+
+pub use badge::{Badge, Count, Pill, StatusDot, Tone};
+pub use button::{ZButton, ZButtonVariant};
+pub use choice::{Segmented, ZCheckbox, ZRadio, ZTab};
+pub use empty_editor::{EmptyEditor, HintRow};
+pub use field::{InlineMessage, Select, TextField, field};
+pub use focus::{
+    DIALOG_CONTEXT, FocusNextControl, FocusPreviousControl, FocusRingExt, move_focus,
+};
+pub use keycaps::{KeyCap, KeyCaps};
+pub use logo::LogoMark;
+pub use progress::{Progress, Skeleton, Spinner};
+pub use surface::{DialogFrame, EmptyState, ToastCard, ZBanner};
+pub use tool_window::{ToolWindowHeader, ToolWindowTab, ToolWindowTabs};
+
+/// Called from `zenith::init`. `zed.rs` unwraps `zenith.json`, which binds this
+/// crate's actions; these global fallbacks keep the crate linked so the actions exist.
+pub fn init(cx: &mut gpui::App) {
+    cx.on_action(|_: &FocusNextControl, _| {});
+    cx.on_action(|_: &FocusPreviousControl, _| {});
+}

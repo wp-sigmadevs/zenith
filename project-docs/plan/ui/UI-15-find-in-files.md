@@ -235,3 +235,8 @@ Report: files changed, gate commands with exit codes, tests added, screenshots t
 4. **Collapsible file groups?** Board draws chevrons. Recommendation: later; needs a focusable results list.
 5. **"Type at least 2 characters."** Recommendation: keep searching from 1 character.
 6. **Footer extras.** Keep "Open results in new tab" and "Open in Find Window" at the footer's right (not on the board)? Recommendation: keep; they are PhpStorm features.
+
+## 11. Known gaps (UI-00 round 2, 2026-12-01)
+
+- **Directory scope treats glob characters literally.** By design (PhpStorm parity). Patterns go in the file mask.
+- CONSIDER list, not fixed: nested roots pick the first matching prefix; `.` is not normalised; a backslash in the directory field is not handled; the visible-worktrees count and the all-worktrees count can differ.

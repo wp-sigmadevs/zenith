@@ -39,6 +39,43 @@ pub fn rebrand_text(text: Cow<'static, str>) -> Cow<'static, str> {
     }
 }
 
+/// Rebrands every label of the menu bar: menu names, submenus and items.
+pub fn rebrand_menus(menus: Vec<gpui::Menu>) -> Vec<gpui::Menu> {
+    menus.into_iter().map(rebrand_menu).collect()
+}
+
+fn rebrand_menu(menu: gpui::Menu) -> gpui::Menu {
+    gpui::Menu {
+        name: rebrand_text(Cow::Owned(menu.name.to_string()))
+            .into_owned()
+            .into(),
+        items: menu.items.into_iter().map(rebrand_item).collect(),
+        disabled: menu.disabled,
+    }
+}
+
+fn rebrand_item(item: gpui::MenuItem) -> gpui::MenuItem {
+    match item {
+        gpui::MenuItem::Action {
+            name,
+            action,
+            os_action,
+            checked,
+            disabled,
+        } => gpui::MenuItem::Action {
+            name: rebrand_text(Cow::Owned(name.to_string()))
+                .into_owned()
+                .into(),
+            action,
+            os_action,
+            checked,
+            disabled,
+        },
+        gpui::MenuItem::Submenu(menu) => gpui::MenuItem::Submenu(rebrand_menu(menu)),
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,5 +171,42 @@ mod tests {
                 n + 1
             );
         }
+    }
+
+    #[test]
+    fn rebrands_every_menu_label() {
+        use gpui::{Menu, MenuItem, NoAction};
+        let menus = rebrand_menus(vec![Menu {
+            name: "Zed".into(),
+            items: vec![
+                MenuItem::action("About Zed", NoAction),
+                MenuItem::action("Zed Agent", NoAction),
+                MenuItem::submenu(Menu {
+                    name: "Zed Links".into(),
+                    items: vec![MenuItem::action("Open Zed Docs", NoAction)],
+                    disabled: false,
+                }),
+            ],
+            disabled: false,
+        }]);
+        let labels = |items: &[MenuItem]| -> Vec<String> {
+            items
+                .iter()
+                .map(|item| match item {
+                    MenuItem::Action { name, .. } => name.to_string(),
+                    MenuItem::Submenu(menu) => menu.name.to_string(),
+                    _ => String::new(),
+                })
+                .collect()
+        };
+        assert_eq!(menus[0].name.as_ref(), "Zenith");
+        assert_eq!(
+            labels(&menus[0].items),
+            ["About Zenith", "Zed Agent", "Zenith Links"]
+        );
+        let MenuItem::Submenu(sub) = &menus[0].items[2] else {
+            panic!("submenu")
+        };
+        assert_eq!(labels(&sub.items), ["Open Zenith Docs"]);
     }
 }

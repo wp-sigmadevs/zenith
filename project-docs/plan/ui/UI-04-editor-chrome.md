@@ -7,7 +7,7 @@
 | Depends on | UI-00 (0.1 tokens, 0.2 Zenith Dark), UI-01 (1.1 `KeyCaps`, `keycaps::keystroke_glyphs`, `FocusRingExt`), UI-02 chunk 2.1 (`zenith_ui::LogoMark`). UI-03 chunk 3.2 adds `zenith_ui` to `crates/workspace/Cargo.toml`; if UI-03 has not landed, chunk 4.2 adds that line. |
 | Tier | T1 |
 | Size | M, 4 chunks (one gated), about 8 builder-hours |
-| Upstream lines | 2 changed in `crates/ui/src/components/tab.rs`; 1 Zenith line changed in `pane.rs`; the Zenith empty-pane block in `pane.rs` shrinks from about 90 lines to about 15; gated chunk 4.4: 2 lines in `default.json` + 1 line and a 6-line appended block in `toolbar.rs` |
+| Upstream lines | 2 changed in `crates/ui/src/components/tab.rs` (`:80`, `:84`, each `+ zenith_tab_extra(cx)`) + a block appended there; 1 Zenith line changed in `pane.rs`; the Zenith empty-pane block in `pane.rs` shrinks from about 90 lines to about 15; gated chunk 4.4: 2 lines in `default.json` + 1 line and a 6-line appended block in `toolbar.rs` |
 | Crates | `zenith_ui` (new module `empty_editor`), upstream `ui` (tab height), `workspace` (pane Zenith block, toolbar) |
 
 Fork @ `e18075c028`, branch `develop`. Paths relative to `/Users/radiustheme/GithubRepos/zed`.
@@ -54,7 +54,7 @@ Decoration only: the sample project names, the "hover + :focus-visible" and "com
 - **D1. Move the empty editor into `zenith_ui::EmptyEditor`.** The pane keeps one Zenith call that builds the rows (actions are known only in `workspace`). This shrinks the upstream diff in `pane.rs` and lets `zenith_ui` test it. Rejected: keep growing the inline block (90 lines of fork code inside upstream `Pane::render`, merge pain).
 - **D2. Rows are focusable buttons**: `tab_index(0)`, `FocusRingExt::focus_ring_inset`, click and `menu::Confirm` both dispatch the row's action (UI-01 D5 pattern). `Role::Button`, label "Search Everywhere, Double Shift" as today (`spoken_shortcut`, `pane.rs:10087`).
 - **D3. Key caps from the real binding**, all keystrokes of it (so `shift shift` shows ⇧ ⇧), glyphs from UI-01 `keycaps::keystroke_glyphs`; fallback glyphs when unbound (as today's fallbacks `pane.rs:4660-4705`).
-- **D4. Tab height 36 in upstream `Tab`** (2 lines). `ui` cannot see Zenith globals, so it is unconditional; every tab bar (editor, terminal, debugger) gets 36 px. Rejected: a Zenith wrapper around `Tab` (every caller in `pane.rs` would change).
+- **D4. Tab height 36 px only while islands are on (32 px otherwise).** `ui` cannot see Zenith globals, so `Tab` reads a `ui::TallTabs` global (`crates/ui/src/components/tab.rs`, appended block at `:248`). `zenith_rails` sets it with the islands layout (`crates/zenith_rails/src/zenith_rails.rs:49`). The two upstream lines in `Tab` (`:80`, `:84`) add `+ zenith_tab_extra(cx)`, which is 4 px with the global and 0 without. Terminal and debugger tab bars share `Tab`, so they follow the same switch. Owner decision (2026-12-01). Rejected: unconditional 36 px (breaks the non-islands layout); a Zenith wrapper around `Tab` (every caller in `pane.rs` would change).
 - **D5. Active line colour = `border_focused`** (`--accent` per UI-00-01-NAMES).
 - **D6. Breadcrumb row only after the owner says yes (Q1).** The navbar (status bar) and the breadcrumb row show the same path; the chunk turns on the row and turns the navbar off by default, both reversible in settings.
 - **D7. No project open keeps the welcome page** until UI-08 decides; `EmptyEditor` already supports `no_project` (title "No project open", Go to File left out) so UI-08 can switch to it with one argument.
@@ -268,8 +268,8 @@ cargo clippy -p <crates of the chunk> --tests -- -D warnings
 
 | File | Anchor line | Inserted / changed | Why not in a zenith crate |
 |---|---|---|---|
-| `crates/ui/src/components/tab.rs` | `DynamicSpacing::Base32.px(cx) - px(1.)` | `+ px(3.)` | tab height is upstream's `Tab` |
-| `crates/ui/src/components/tab.rs` | `DynamicSpacing::Base32.px(cx)` in `container_height` | `+ px(4.)` | same |
+| `crates/ui/src/components/tab.rs` | `DynamicSpacing::Base32.px(cx) - px(1.)` | `+ zenith_tab_extra(cx)` (4 px only with `TallTabs`) | tab height is upstream's `Tab` |
+| `crates/ui/src/components/tab.rs` | `DynamicSpacing::Base32.px(cx)` in `container_height` | `+ zenith_tab_extra(cx)` | same |
 | `crates/workspace/src/pane.rs` (Zenith fn) | `.bg(cx.theme().colors().text_accent)` | `border_focused` | existing Zenith fn |
 | `crates/workspace/src/pane.rs` (Zenith block) | `let shortcut_for = |action: &dyn Action, fallback: &'static str| {` … | replaced by the `EmptyEditor` call (about −75 lines) | existing Zenith block; actions live in `workspace` |
 | gated `assets/settings/default.json` | `"breadcrumbs": false,` / navbar `"enabled": true,` | `true` / `false` | upstream defaults |
