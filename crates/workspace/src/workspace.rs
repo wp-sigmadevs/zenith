@@ -21682,6 +21682,15 @@ fn zenith_float_dock(
     ) else {
         return container;
     };
+    // Dialogs draw below the floating dock: hide it, still mounted, until the dialog closes.
+    if workspace.modal_layer.read(cx).has_active_modal() {
+        return container
+            .absolute()
+            .w(px(0.))
+            .min_w(px(0.))
+            .h(px(0.))
+            .overflow_hidden();
+    }
     let mut container = match width {
         Some(width) => container.w(width).max_w(width),
         None => container,
@@ -21790,6 +21799,69 @@ mod zenith_float_tests {
         cx.simulate_resize(size(px(1300.), px(800.)));
         cx.run_until_parked();
         assert!(cx.debug_bounds("zenith-floating-dock-Left").is_none());
+    }
+
+    struct FloatTestModal(gpui::FocusHandle);
+
+    impl gpui::EventEmitter<gpui::DismissEvent> for FloatTestModal {}
+
+    impl Focusable for FloatTestModal {
+        fn focus_handle(&self, _cx: &App) -> gpui::FocusHandle {
+            self.0.clone()
+        }
+    }
+
+    impl ModalView for FloatTestModal {}
+
+    impl Render for FloatTestModal {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().track_focus(&self.0)
+        }
+    }
+
+    #[gpui::test]
+    async fn test_floating_dock_hides_while_a_dialog_is_open(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        cx.update(|_, cx| cx.set_global(IslandsActive));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace.left_dock().update(cx, |left_dock, cx| {
+                left_dock.activate_panel(0, window, cx);
+                left_dock.set_open(true, window, cx)
+            });
+        });
+        cx.simulate_resize(size(px(800.), px(700.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-floating-dock-Left").is_some());
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_modal(window, cx, |_, cx| FloatTestModal(cx.focus_handle()));
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("zenith-floating-dock-Left").is_none(),
+            "the floating dock would cover the dialog"
+        );
+        let center = cx
+            .debug_bounds("zenith-center-island")
+            .expect("center island bounds");
+        assert!(
+            center.origin.x <= px(40.) + px(5.),
+            "hidden, not docked beside the editor"
+        );
+        assert!(workspace.read_with(cx, |workspace, cx| workspace.left_dock().read(cx).is_open()));
+
+        workspace.update_in(cx, |workspace, window, cx| workspace.hide_modal(window, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("zenith-floating-dock-Left").is_some(),
+            "back after the dialog"
+        );
     }
 
     #[test]
