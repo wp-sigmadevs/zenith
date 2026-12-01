@@ -18,14 +18,15 @@ pub struct Progress {
 
 impl Progress {
     /// `value` 0.0..=1.0 (clamped); `label` is the accessible name (e.g. `"Uploading theme.zip"`).
-    pub fn new(
-        id: impl Into<ElementId>,
-        value: f32,
-        label: impl Into<SharedString>,
-    ) -> Self {
+    pub fn new(id: impl Into<ElementId>, value: f32, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
-            value: Some(value.clamp(0.0, 1.0)),
+            // NaN would survive clamp and reach the bar width.
+            value: Some(if value.is_nan() {
+                0.0
+            } else {
+                value.clamp(0.0, 1.0)
+            }),
             tone: Tone::Info,
             label: label.into(),
         }
@@ -147,11 +148,7 @@ pub struct Skeleton {
 }
 
 impl Skeleton {
-    pub fn new(
-        id: impl Into<ElementId>,
-        width: impl Into<DefiniteLength>,
-        height: Pixels,
-    ) -> Self {
+    pub fn new(id: impl Into<ElementId>, width: impl Into<DefiniteLength>, height: Pixels) -> Self {
         Self {
             id: id.into(),
             width: width.into(),
@@ -181,5 +178,6 @@ mod tests {
         assert_eq!(Progress::new("p", 1.7, "x").clamped(), Some(1.0));
         assert_eq!(Progress::new("p", -1.0, "x").clamped(), Some(0.0));
         assert_eq!(Progress::indeterminate("p", "x").clamped(), None);
+        assert_eq!(Progress::new("p", f32::NAN, "x").clamped(), Some(0.0));
     }
 }
