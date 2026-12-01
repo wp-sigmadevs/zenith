@@ -73,3 +73,5 @@ crates/docs_preprocessor/actions.json
 .supercharger.json
 .claude/supercharger/
 .worktrees/
+# hook state written when a shell runs inside the docs tree
+project-docs/**/.claude/
