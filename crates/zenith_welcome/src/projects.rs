@@ -100,7 +100,7 @@ impl PickerDelegate for ProjectsDelegate {
     }
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Search projects…".into()
+        "Search projects".into()
     }
 
     fn match_count(&self) -> usize {
@@ -181,6 +181,43 @@ impl PickerDelegate for ProjectsDelegate {
         } else {
             "No matches".into()
         })
+    }
+
+    fn render_editor(
+        &self,
+        editor: &Arc<dyn ui_input::ErasedEditor>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Div> {
+        let colors = cx.theme().colors();
+        let handle = editor.focus_handle(cx).tab_index(9).tab_stop(true);
+        let focused = handle.is_focused(window);
+        Some(
+            div().pb(px(12.)).child(
+                h_flex()
+                    .id("zenith-welcome-search")
+                    .role(gpui::Role::Group)
+                    .aria_label("Search projects")
+                    .track_focus(&handle)
+                    .h(px(28.))
+                    .px(px(10.))
+                    .gap(px(8.))
+                    .rounded(zenith_ui::tokens::R_SEARCH)
+                    .bg(zenith_ui::tokens::rgb(zenith_ui::tokens::BG_FIELD))
+                    .border_1()
+                    .border_color(if focused {
+                        colors.border_focused
+                    } else {
+                        colors.border_variant
+                    })
+                    .child(
+                        Icon::new(IconName::MagnifyingGlass)
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .child(div().flex_1().child(editor.render(window, cx))),
+            ),
+        )
     }
 
     fn render_match(

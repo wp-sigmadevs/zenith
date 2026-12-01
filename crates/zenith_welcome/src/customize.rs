@@ -17,7 +17,9 @@ use ui::{
 const PRIMARY_AGENTS: usize = 2;
 
 pub fn render_customize(cx: &mut App) -> impl IntoElement {
-    let mut tab_index = 0;
+    // Page controls start after the nav (1 to 5), as on Plugins and Learn. The upstream
+    // widgets use the counter, then bump it, so the first control gets this value.
+    let mut tab_index = 6;
     v_flex()
         .gap_6()
         .child(render_theme_section(&mut tab_index, cx))

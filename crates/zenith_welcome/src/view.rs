@@ -7,12 +7,13 @@ use gpui::{
     Focusable as _, Global, Render, Subscription, Task, WeakEntity, Window, actions,
 };
 use picker::Picker;
-use ui::{Vector, VectorName, prelude::*};
+use ui::prelude::*;
 use util::ResultExt as _;
 use workspace::{
     Open, RecentWorkspace, SerializedWorkspaceLocation, Workspace, WorkspaceDb,
     notifications::NotifyTaskExt as _,
 };
+use zenith_ui::FocusRingExt as _;
 
 use crate::detect::{self, ProjectInfo};
 use crate::projects::{self, ProjectsDelegate};
@@ -24,6 +25,18 @@ actions!(
         NewProject,
         /// Leaves the setup page for the projects list.
         FinishSetup,
+        /// Shows the Projects page of the welcome screen.
+        ShowProjects,
+        /// Shows the Customize page of the welcome screen.
+        ShowCustomize,
+        /// Shows the Plugins page of the welcome screen.
+        ShowPlugins,
+        /// Shows the Learn page of the welcome screen.
+        ShowLearn,
+        /// Moves focus to the project search field.
+        FocusProjectSearch,
+        /// Removes the selected project from the recent list (the folder stays on disk).
+        RemoveRecentProject,
     ]
 );
 
@@ -51,6 +64,24 @@ impl Page {
             Page::Learn => "Learn",
         }
     }
+
+    fn icon(self) -> IconName {
+        match self {
+            Page::Projects => IconName::Folder,
+            Page::Customize => IconName::Sparkle, // no palette icon in icons.rs
+            Page::Plugins => IconName::Blocks,
+            Page::Learn => IconName::Book,
+        }
+    }
+
+    fn action(self) -> Box<dyn gpui::Action> {
+        match self {
+            Page::Projects => Box::new(ShowProjects),
+            Page::Customize => Box::new(ShowCustomize),
+            Page::Plugins => Box::new(ShowPlugins),
+            Page::Learn => Box::new(ShowLearn),
+        }
+    }
 }
 
 /// Asks the welcome screen of one workspace to switch to a page.
@@ -61,6 +92,8 @@ impl Global for PageRequest {}
 pub struct ZenithWelcome {
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
+    /// One per nav item: the four pages in `Page::ALL` order, then Settings.
+    nav_focus: Vec<FocusHandle>,
     page: Page,
     projects: Entity<Picker<ProjectsDelegate>>,
     /// Extension id → newer version on the server; fetched when Plugins first shows.
@@ -98,6 +131,7 @@ impl ZenithWelcome {
         let mut this = Self {
             workspace,
             focus_handle,
+            nav_focus: (0..=Page::ALL.len()).map(|_| cx.focus_handle()).collect(),
             page: Page::Projects,
             projects,
             plugin_updates: HashMap::default(),
@@ -110,6 +144,11 @@ impl ZenithWelcome {
 
     pub fn page(&self) -> Page {
         self.page
+    }
+
+    #[cfg(test)]
+    pub(crate) fn nav_focus(&self, page: Page) -> &FocusHandle {
+        &self.nav_focus[page as usize]
     }
 
     #[cfg(test)]
@@ -175,6 +214,54 @@ impl ZenithWelcome {
         }));
     }
 
+    /// Shows `page` and puts keyboard focus where its keys belong.
+    fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_page(page, cx);
+        if page == Page::Projects {
+            self.projects.focus_handle(cx).focus(window, cx);
+        } else {
+            self.nav_focus[page as usize].focus(window, cx);
+        }
+    }
+
+    /// Up and Down in the page list: focus the next or previous page item, wrapping.
+    fn step_nav(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let pages = &self.nav_focus[..Page::ALL.len()];
+        let Some(current) = pages.iter().position(|handle| handle.is_focused(window)) else {
+            cx.propagate();
+            return;
+        };
+        let next = (current as isize + delta).rem_euclid(pages.len() as isize) as usize;
+        pages[next].focus(window, cx);
+    }
+
+    /// Tab and Shift-Tab. A step that leaves the welcome screen wraps to its first (or,
+    /// backwards, last) control. `zenith_ui::move_focus` was tried here and failed
+    /// `tab_leaves_the_search_field`: from the search field (the last stop) Tab ended on a focus
+    /// handle outside the root instead of the first nav item. Cause not isolated; this version
+    /// restarts the wrap from the first nav item, which is inside the group and in the tab order.
+    fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        if self.focus_handle.contains_focused(window, cx) {
+            return;
+        }
+        self.nav_focus[0].focus(window, cx);
+        if !forward {
+            // ponytail: walks forward to the last control; a page has far fewer than 256.
+            for _ in 0..256 {
+                window.focus_next(cx);
+                if !self.focus_handle.contains_focused(window, cx) {
+                    window.focus_prev(cx);
+                    break;
+                }
+            }
+        }
+    }
+
     fn finish_setup(&mut self, _: &FinishSetup, window: &mut Window, cx: &mut Context<Self>) {
         self.set_page(Page::Projects, cx);
         self.projects.focus_handle(cx).focus(window, cx);
@@ -215,56 +302,213 @@ impl ZenithWelcome {
         self.set_page(page, cx);
     }
 
-    fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut tab_index: isize = 0;
+    fn render_nav(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let item = |id: &'static str,
+                    icon: IconName,
+                    label: &'static str,
+                    selected: bool,
+                    role: gpui::Role,
+                    action: Box<dyn gpui::Action>,
+                    focus: FocusHandle,
+                    window: &mut Window,
+                    cx: &App| {
+            let keys = zenith_ui::KeyCaps::for_action(action.as_ref(), window);
+            // `focus_ring` sets its own padding and margin (focus.rs): id, role,
+            // tab_index and focus_ring go on this outer element; the 34 px row is its child.
+            div()
+                .id(id)
+                .track_focus(&focus)
+                .role(role)
+                .aria_label(label)
+                .when(role == gpui::Role::Tab, |d| d.aria_selected(selected))
+                .focus_ring(zenith_ui::tokens::R_CTL, cx)
+                .cursor_pointer()
+                // Enter also dispatches the base keymap's menu::Confirm; take it here, as
+                // `ZButton` does, so it neither misses the item nor reaches the workspace.
+                .on_action({
+                    let action = action.boxed_clone();
+                    move |_: &menu::Confirm, window, cx| {
+                        window.dispatch_action(action.boxed_clone(), cx)
+                    }
+                })
+                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+                .child(
+                    h_flex()
+                        .relative()
+                        .h(px(34.))
+                        .px(px(10.))
+                        .gap(px(10.))
+                        .rounded(zenith_ui::tokens::R_CTL)
+                        .when(selected, |d| d.bg(colors.element_selected))
+                        .when(!selected, |d| d.hover(|s| s.bg(colors.element_hover)))
+                        .when(selected, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(7.))
+                                    .bottom(px(7.))
+                                    .w(px(3.))
+                                    .rounded(zenith_ui::tokens::R_HAIR)
+                                    .bg(colors.icon_accent),
+                            )
+                        })
+                        .child(Icon::new(icon).size(IconSize::Small).color(if selected {
+                            Color::Default
+                        } else {
+                            Color::Muted
+                        }))
+                        .child(
+                            Label::new(label)
+                                .size(LabelSize::Custom(zenith_ui::tokens::FS_BASE))
+                                .weight(if selected {
+                                    gpui::FontWeight::SEMIBOLD
+                                } else {
+                                    gpui::FontWeight::NORMAL
+                                })
+                                .color(if selected {
+                                    Color::Default
+                                } else {
+                                    Color::Muted
+                                }),
+                        )
+                        .child(div().ml_auto().children(keys)),
+                )
+        };
+        let pages: Vec<_> = Page::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, page)| {
+                item(
+                    page.label(),
+                    page.icon(),
+                    page.label(),
+                    self.page == page,
+                    gpui::Role::Tab,
+                    page.action(),
+                    self.nav_focus[i]
+                        .clone()
+                        .tab_index(i as isize + 1)
+                        .tab_stop(true),
+                    window,
+                    cx,
+                )
+            })
+            .collect();
         v_flex()
-            .w(rems(12.))
+            .w(px(232.))
             .h_full()
-            .p_4()
-            .gap_1()
+            .py(px(14.))
+            .px(px(8.))
+            .gap(px(2.))
             .border_r_1()
-            .border_color(cx.theme().colors().border_variant)
+            .border_color(colors.border_variant)
             .child(
                 h_flex()
-                    .gap_2()
-                    .mb_4()
-                    .child(Vector::square(VectorName::ZedLogo, rems_from_px(28_f32)))
-                    .child(Headline::new("Zenith").size(HeadlineSize::Small)),
+                    .gap(px(10.))
+                    .pt(px(2.))
+                    .px(px(10.))
+                    .pb(px(16.))
+                    .child(zenith_ui::LogoMark::new(28.))
+                    .child(
+                        Label::new("Zenith")
+                            .size(LabelSize::Custom(zenith_ui::tokens::FS_TITLE))
+                            .weight(gpui::FontWeight::BOLD),
+                    ),
             )
-            .children(Page::ALL.into_iter().map(|page| {
-                tab_index += 1;
-                // Not full_width: that centers the label; the column stretches it instead.
-                Button::new(page.label(), page.label())
-                    .tab_index(tab_index)
-                    .toggle_state(self.page == page)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_page(page, cx);
-                        if page == Page::Projects {
-                            this.projects.focus_handle(cx).focus(window, cx);
-                        }
+            .child(
+                v_flex()
+                    .id("zenith-welcome-pages")
+                    .on_action(cx.listener(|this, _: &menu::SelectNext, window, cx| {
+                        this.step_nav(1, window, cx)
                     }))
-            }))
+                    .on_action(cx.listener(|this, _: &menu::SelectPrevious, window, cx| {
+                        this.step_nav(-1, window, cx)
+                    }))
+                    .role(gpui::Role::TabList)
+                    .aria_label("Welcome pages")
+                    .gap(px(2.))
+                    .children(pages),
+            )
+            .child(div().flex_1())
+            .child(item(
+                "Settings",
+                IconName::Settings,
+                "Settings",
+                false,
+                gpui::Role::Button,
+                Box::new(zed_actions::OpenSettings),
+                self.nav_focus[Page::ALL.len()]
+                    .clone()
+                    .tab_index(Page::ALL.len() as isize + 1)
+                    .tab_stop(true),
+                window,
+                cx,
+            ))
     }
 
     fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {
         match self.page {
             Page::Projects => v_flex()
                 .size_full()
-                .gap_4()
                 .child(
                     h_flex()
-                        .gap_2()
-                        .child(Button::new("new-project", "New Project").on_click(
-                            |_, window, cx| window.dispatch_action(NewProject.boxed_clone(), cx),
-                        ))
-                        .child(Button::new("open", "Open").on_click(|_, window, cx| {
-                            window.dispatch_action(Open::DEFAULT.boxed_clone(), cx)
-                        }))
-                        .child(Button::new("clone", "Clone Repository").on_click(
-                            |_, window, cx| window.dispatch_action(git::Clone.boxed_clone(), cx),
-                        )),
+                        .mb(px(14.))
+                        .gap(px(10.))
+                        .child(
+                            Label::new("Recent projects")
+                                .size(LabelSize::Custom(zenith_ui::tokens::FS_DISPLAY))
+                                .weight(gpui::FontWeight::SEMIBOLD),
+                        )
+                        .child(div().flex_1())
+                        // No key hint on New Project until Q2 binds one (UI-08 chunk 8.5).
+                        .child(
+                            zenith_ui::ZButton::primary("new-project", "New Project")
+                                .large()
+                                .icon(IconName::Plus)
+                                .tab_index(6)
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(NewProject.boxed_clone(), cx)
+                                }),
+                        )
+                        .child(
+                            zenith_ui::ZButton::secondary("open", "Open")
+                                .large()
+                                .icon(IconName::Folder)
+                                .tab_index(7)
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Open::DEFAULT.boxed_clone(), cx)
+                                }),
+                        )
+                        .child(
+                            zenith_ui::ZButton::secondary("clone", "Clone from VCS")
+                                .large()
+                                .icon(IconName::GitBranch)
+                                .tab_index(8)
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(git::Clone.boxed_clone(), cx)
+                                }),
+                        ),
                 )
                 .child(self.projects.clone())
+                .child(
+                    h_flex()
+                        .pt(px(12.))
+                        .gap(px(6.))
+                        .child(
+                            Icon::new(IconName::Info)
+                                .size(IconSize::XSmall)
+                                .color(Color::Placeholder),
+                        )
+                        .child(
+                            Label::new(
+                                "Framework badges come from files in the project root (artisan, wp-content, package.json). ↑ ↓ choose, ↵ open.",
+                            )
+                            .size(LabelSize::Custom(zenith_ui::tokens::FS_SMALL))
+                            .color(Color::Placeholder),
+                        ),
+                )
                 .into_any_element(),
             Page::Customize => v_flex()
                 .gap_6()
@@ -276,12 +520,13 @@ impl ZenithWelcome {
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("customize-skip", "Skip").on_click(|_, window, cx| {
+                            Button::new("customize-skip", "Skip").tab_index(100_i16).on_click(|_, window, cx| {
                                 window.dispatch_action(FinishSetup.boxed_clone(), cx)
                             }),
                         )
                         .child(
                             Button::new("customize-finish", "Finish Setup")
+                                .tab_index(101_i16)
                                 .style(ButtonStyle::Filled)
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(FinishSetup.boxed_clone(), cx)
@@ -298,21 +543,49 @@ impl ZenithWelcome {
 }
 
 impl Render for ZenithWelcome {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .key_context("ZenithWelcome")
             .track_focus(&self.focus_handle)
+            .tab_group()
+            .on_action(
+                cx.listener(|this, _: &zenith_ui::FocusNextControl, window, cx| {
+                    this.move_focus(true, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &zenith_ui::FocusPreviousControl, window, cx| {
+                    this.move_focus(false, window, cx)
+                }),
+            )
             .on_action(cx.listener(Self::new_project))
             .on_action(cx.listener(Self::finish_setup))
+            .on_action(
+                cx.listener(|this, _: &ShowProjects, window, cx| {
+                    this.go(Page::Projects, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ShowCustomize, window, cx| {
+                this.go(Page::Customize, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ShowPlugins, window, cx| this.go(Page::Plugins, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowLearn, window, cx| this.go(Page::Learn, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FocusProjectSearch, window, cx| {
+                this.go(Page::Projects, window, cx)
+            }))
             .size_full()
-            .bg(cx.theme().colors().editor_background)
-            .child(self.render_nav(cx))
+            .bg(cx.theme().colors().background)
+            .child(self.render_nav(window, cx))
             .child(
                 v_flex()
                     .id("zenith-welcome-page")
                     .size_full()
-                    .p_8()
-                    .gap_4()
+                    .py(px(20.))
+                    .px(px(28.))
                     .overflow_y_scroll()
                     .child(self.render_page(cx)),
             )

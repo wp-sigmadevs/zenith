@@ -314,6 +314,23 @@
     },
   },
   {
+    // The Zenith welcome screen. Without this the base keymap's context-less "tab"
+    // (menu::SelectNext) swallows Tab; the nav, header buttons and search then never get it.
+    "context": "ZenithWelcome",
+    "bindings": {
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
+    },
+  },
+  {
+    // The search field: its own "Picker > Editor" tab is picker::ConfirmCompletion.
+    "context": "ZenithWelcome > Editor",
+    "bindings": {
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
+    },
+  },
+  {
     "context": "Dock",
     "bindings": {
       // Hide Active Tool Window, as in PhpStorm (⇧⎋). The editor keeps ⇧⎋ for zoom.

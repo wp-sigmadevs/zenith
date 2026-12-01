@@ -270,7 +270,7 @@ Dependencies, by chunk, in `[dependencies]` of `crates/zenith_welcome/Cargo.toml
                  .size(LabelSize::Custom(zenith_ui::tokens::FS_SMALL)).color(Color::Placeholder)))
          .into_any_element(),
      ```
-     Key hints on ⌘N and ⌘O only appear once Q2 is answered; until then pass no `.key_hint` for New Project (⌘O is upstream `workspace::Open`, `default-macos.json:699`, so keep it). In the main page container (`view.rs:311-317`) change `.p_8().gap_4()` to `.py(px(20.)).px(px(28.))`.
+     Key hints on ⌘N and ⌘O only appear once Q2 is answered; until then pass no `.key_hint` for New Project (⌘O is upstream `workspace::Open` in `default-macos.json:699` only; the fork's default JetBrains keymap unbinds it in Workspace, `macos/jetbrains.json:6`, and binds it to Go to Class at `:143`, so show no ⌘O hint). In the main page container (`view.rs:311-317`) change `.p_8().gap_4()` to `.py(px(20.)).px(px(28.))`.
   6. Search field: in `projects.rs` add to `impl PickerDelegate for ProjectsDelegate`:
      ```rust
      fn render_editor(
@@ -534,7 +534,7 @@ Dependencies, by chunk, in `[dependencies]` of `crates/zenith_welcome/Cargo.toml
     }
   }
   ```
-  Use only the keys the owner approved in Q2. ⌘O already reaches `workspace::Open`. Remove any line the owner rejects.
+  Use only the keys the owner approved in Q2. ⌘O does not reach `workspace::Open` under the default JetBrains keymap (`macos/jetbrains.json:6,143`); do not advertise it. Remove any line the owner rejects.
 - Test: reuse the `zenith.json` loader at `crates/zenith_welcome/src/open_choice/tests.rs:290-305`, then assert `cmd-3` in the welcome dispatches `ShowPlugins` (page becomes Plugins) via `simulate_keystrokes("cmd-3")`.
 - Gate adds: launch the app once (an unknown action name in `zenith.json` panics at startup, `crates/zed/src/zed.rs:2393-2401`). `zenith.json` loads even when the welcome feature is off, so an unregistered `zenith_welcome::*` action would panic there; the launch check covers it.
 - Commit: `feat(zenith_welcome): welcome screen shortcuts`
@@ -639,3 +639,13 @@ Open risks:
 - `zenith.json` loads when the welcome feature is off; an unregistered action panics at startup. Launch the app once in 8.5.
 - `EmptyState` may lay its actions in a row. Wrap them in one `v_flex`.
 - `IconButton::aria_label` is unchecked. Use `.tooltip` if it is absent.
+
+## 12. Chunk 8.1 status (2026-12-02)
+
+Built on `ui/08-welcome` in two review rounds (code-reviewer + accessibility, Opus). Tab/Shift-Tab, arrow keys in the nav, Enter on nav items and Learn entries are keyboard-driven and tested against the real keymaps. Carried forward:
+- 8.3: the agent install tiles on Customize (`AgentSetupButton`, upstream `basics_page.rs:574`) are not tab stops and have no role; wrap each in an id'd div with `tab_index`, `Role::Button`, `aria_label("Install <name>")`, `focus_ring`, `menu::Confirm`.
+- 8.4: Plugins rows' own click (open the extension) has no keyboard route; wrap as for Learn, rows take two tab indexes each (row 6 + 2*ix, button 7 + 2*ix, Browse 6 + 2*RECOMMENDED.len()).
+- 8.2b: `RemoveRecentProject` is declared and exported but has no handler yet.
+- Open: `zenith_ui::move_focus` fails `tab_leaves_the_search_field` here (cause not isolated; likely its root handle is not a tab stop). The welcome view keeps its own wrap code. The same helper is used by `DialogFrame` and the deploy dialog; check it in a real window.
+- Open: Learn entries with an in-app target could take `Role::Button` instead of `Role::Link`; Up/Down on the Learn list; a Space keystroke assertion in `learn_entry_opens_from_the_keyboard`.
+

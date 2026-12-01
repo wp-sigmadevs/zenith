@@ -79,11 +79,15 @@ pub fn render_plugins(updates: &HashMap<Arc<str>, Arc<str>>, cx: &mut App) -> im
                         })
                 }),
         )
-        .child(h_flex().pt_2().child(
-            Button::new("browse-extensions", "Browse All Extensions").on_click(|_, window, cx| {
-                window.dispatch_action(Extensions::default().boxed_clone(), cx)
-            }),
-        ))
+        .child(
+            h_flex().pt_2().child(
+                Button::new("browse-extensions", "Browse All Extensions")
+                    .tab_index(6 + RECOMMENDED.len() as isize)
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Extensions::default().boxed_clone(), cx)
+                    }),
+            ),
+        )
 }
 
 fn render_action_button(
@@ -93,9 +97,12 @@ fn render_action_button(
     action: PluginAction,
 ) -> Button {
     let element_id = ("plugin-action", ix);
+    // After the nav (1 to 5); the Projects header buttons are not on this page.
+    let tab_index = 6 + ix as isize;
     match action {
         // Same store calls as extensions_ui's extension card.
         PluginAction::Install => Button::new(element_id, "Install")
+            .tab_index(tab_index)
             .style(ButtonStyle::Tinted(TintColor::Accent))
             .aria_label(format!("Install {name}"))
             .on_click(move |_, _, cx| {
@@ -106,6 +113,7 @@ fn render_action_button(
                 }
             }),
         PluginAction::Update(version) => Button::new(element_id, "Update")
+            .tab_index(tab_index)
             .style(ButtonStyle::Tinted(TintColor::Accent))
             .aria_label(format!("Update {name} to {version}"))
             .on_click(move |_, _, cx| {

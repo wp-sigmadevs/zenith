@@ -24,7 +24,10 @@ use workspace::{
 use zed_actions::OpenOnboarding;
 
 pub use projects::open_mode;
-pub use view::{DetectCache, FinishSetup, NewProject, Page, ZenithWelcome};
+pub use view::{
+    DetectCache, FinishSetup, FocusProjectSearch, NewProject, Page, RemoveRecentProject,
+    ShowCustomize, ShowLearn, ShowPlugins, ShowProjects, ZenithWelcome,
+};
 
 #[derive(Debug, Clone, Copy, RegisterSetting)]
 pub struct ZenithWelcomeSettings {
@@ -540,6 +543,199 @@ mod tests {
         cx.dispatch_action(FinishSetup);
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Projects);
+    }
+
+    #[gpui::test]
+    async fn nav_actions_switch_pages(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (_workspace, cx) = workspace(cx).await;
+        cx.dispatch_action(OpenOnboarding);
+        cx.run_until_parked();
+        let view = last_welcome(cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.dispatch_action(ShowPlugins);
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Plugins);
+        // Keys stay with the page's own nav item, not the root.
+        let plugins_item = view.read_with(cx, |view, _| view.nav_focus(Page::Plugins).clone());
+        cx.update(|window, _| assert!(plugins_item.is_focused(window)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.dispatch_action(ShowLearn);
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Learn);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.dispatch_action(ShowCustomize);
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Customize);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.dispatch_action(ShowProjects);
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Projects);
+    }
+
+    #[gpui::test]
+    async fn focus_search_focuses_picker(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (_workspace, cx) = workspace(cx).await;
+        cx.dispatch_action(OpenOnboarding);
+        cx.run_until_parked();
+        let view = last_welcome(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Customize);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let picker = view.read_with(cx, |view, _| view.projects().clone());
+        let in_picker = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| picker.focus_handle(cx).contains_focused(window, cx))
+        };
+        assert!(!in_picker(cx), "Customize does not focus the search");
+
+        cx.dispatch_action(FocusProjectSearch);
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Projects);
+        assert!(in_picker(cx));
+    }
+
+    /// The base keymap and the fork's own file, as the app loads them: the base binds a
+    /// context-less `tab` to `menu::SelectNext`, which only `zenith.json` takes over.
+    fn bind_real_keymaps(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            for json in [
+                include_str!("../../../assets/keymaps/default-macos.json"),
+                include_str!("../../../assets/keymaps/zenith.json"),
+            ] {
+                let bindings = match settings::KeymapFile::load(json, cx) {
+                    settings::KeymapFileLoadResult::Success { key_bindings }
+                    | settings::KeymapFileLoadResult::SomeFailedToLoad { key_bindings, .. } => {
+                        key_bindings
+                    }
+                    settings::KeymapFileLoadResult::JsonParseFailure { error } => {
+                        panic!("{error:#}")
+                    }
+                };
+                cx.bind_keys(bindings);
+            }
+        });
+    }
+
+    #[gpui::test]
+    async fn nav_tab_and_enter(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (_workspace, cx) = workspace(cx).await;
+        bind_real_keymaps(cx);
+        cx.dispatch_action(OpenOnboarding);
+        cx.run_until_parked();
+        let view = last_welcome(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Customize);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Projects item, then Tab twice: Customize, Plugins.
+        let projects_item = view.read_with(cx, |view, _| view.nav_focus(Page::Projects).clone());
+        cx.update(|window, cx| projects_item.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("tab tab");
+        cx.run_until_parked();
+        let plugins_item = view.read_with(cx, |view, _| view.nav_focus(Page::Plugins).clone());
+        cx.update(|window, _| assert!(plugins_item.is_focused(window), "two Tabs reach Plugins"));
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Plugins);
+    }
+
+    #[gpui::test]
+    async fn nav_arrows_move_between_pages(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (_workspace, cx) = workspace(cx).await;
+        bind_real_keymaps(cx);
+        cx.dispatch_action(OpenOnboarding);
+        cx.run_until_parked();
+        let view = last_welcome(cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let projects_item = view.read_with(cx, |view, _| view.nav_focus(Page::Projects).clone());
+        cx.update(|window, cx| projects_item.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Plugins);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Up from Plugins is Customize; Down from Learn wraps to Projects.
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Customize);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Learn);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Projects);
+    }
+
+    #[gpui::test]
+    async fn learn_entry_opens_from_the_keyboard(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        init_test(cx);
+        let (_workspace, cx) = workspace(cx).await;
+        bind_real_keymaps(cx);
+        let opened = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let opened = opened.clone();
+            cx.on_action(move |_: &zed_actions::command_palette::Toggle, _| {
+                opened.set(opened.get() + 1)
+            });
+        });
+        cx.dispatch_action(OpenOnboarding);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.dispatch_action(ShowLearn);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Focus is on the Learn nav item; Settings is next, then the first entry.
+        cx.simulate_keystrokes("tab tab");
+        cx.run_until_parked();
+        assert_eq!(opened.get(), 0);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            opened.get(),
+            1,
+            "Enter on the first entry runs its action once"
+        );
+    }
+
+    #[gpui::test]
+    async fn tab_leaves_the_search_field(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (_workspace, cx) = workspace(cx).await;
+        bind_real_keymaps(cx);
+        cx.dispatch_action(OpenOnboarding);
+        cx.run_until_parked();
+        let view = last_welcome(cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.dispatch_action(FocusProjectSearch);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let picker = view.read_with(cx, |view, _| view.projects().clone());
+        let in_picker = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| picker.focus_handle(cx).contains_focused(window, cx))
+        };
+        assert!(in_picker(cx), "FocusProjectSearch focuses the search");
+
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert!(!in_picker(cx), "Tab moves on instead of completing");
+        let first_nav = view.read_with(cx, |view, _| view.nav_focus(Page::Projects).clone());
+        cx.update(|window, _| assert!(first_nav.is_focused(window), "wraps to the first nav item"));
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        assert!(in_picker(cx), "Shift-Tab comes back to the search");
     }
 
     #[gpui::test]
