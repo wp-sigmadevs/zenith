@@ -2068,7 +2068,7 @@ fn include_globs(mask: &str, directory: &str) -> Vec<String> {
     let directory = escape_glob(directory);
     let masks: Vec<&str> = masks.collect();
     if masks.is_empty() {
-        vec![directory.to_string()]
+        vec![directory]
     } else {
         masks
             .into_iter()
