@@ -133,6 +133,7 @@ impl ProjectPanel {
                 !is_library_worktree(&worktree.abs_path(), cx)
                     && !detect_libraries(worktree).is_empty()
             })
+            .take(2)
             .count();
         if with_libraries < 2 {
             return None;
