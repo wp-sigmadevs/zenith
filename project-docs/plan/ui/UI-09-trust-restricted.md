@@ -393,9 +393,21 @@ Deviations from the chunk text:
 
 - Key context and Tab: the focused node is the dialog root, so `ZenithDialog`, `tab_group()` and the two focus actions sit on the ROOT (`key_context` = `SecurityModal` + `ZenithDialog`), not on the inner container (the Tab binding would never match with focus on the root; the Tab-order tests failed that way first).
 - Crate deps: `theme` and `menu` added; `project`, `settings`, `util`, `zed_actions` left out of `[dependencies]` (unused until 9.2+). `util` is a dev-dependency (`path!`).
-- Upstream hook is 4 lines after rustfmt (one statement); the appended block is 90 lines (rustfmt). Root `Cargo.toml` 2 lines. Total sites unchanged: 5 planned, 4 touched in 9.1 (`title_bar.rs` is 9.3).
-- Checkbox row: the box carries the accessible name ("Trust all projects in <path>"); the text beside it is a clickable label that toggles it. Badge text is "Parent folder" (no warning glyph; the amber tone plus text is not colour alone).
-- Path list keeps upstream's scrolling behaviour with `overflow_y_scroll` but no scrollbar (upstream's scroll handle is private).
+- Upstream in `security_modal.rs`: a 3-line hook (one statement; rustfmt split it) + an 87-line appended block (90 added lines in all). Root `Cargo.toml` 2 lines. Total sites unchanged: 5 planned, 4 touched in 9.1 (`title_bar.rs` is 9.3).
+- Checkbox row: the box carries the accessible name ("Trust all projects in <path>, parent folder"); the text beside it is a clickable label that toggles it. Badge text is "Parent folder" (no warning glyph; the amber tone plus text is not colour alone).
+- Path list keeps upstream's scrolling behaviour with `overflow_y_scroll` but no scrollbar (upstream's scroll handle is private). R2: with more than 3 folders it is a tab stop (first, before the checkbox) and Up/Down scroll one row.
 - Bullet 3 sub-label names `.zed/settings.json` only when the project has a legacy `.zed/` folder (plan D5, the fork's existing legacy notice).
 - Extra tests beyond the plan: `test_toggle_action_stays_restricted`, `test_tab_reaches_stay_before_trust`, `test_tab_reaches_trust_last`, `test_escape_on_trust_button_stays_restricted`. `test_paths_are_tilde_shortened` is covered by the literal `zenith_paths` assertion in `test_zenith_renderer_draws_modal`.
 - Bullet text is exactly §1 / D5. Code backing seen while building: all non-editorconfig local settings kinds (settings, tasks, debug) wait for trust (`project_settings.rs:1471-1496`), LSP start is gated (`lsp_store.rs:540`), agent worktree checks use `can_trust` (`agent.rs:1254`, `:4319`). The security reviewer still owns the per-bullet check.
+
+### Chunk 9.1 review round 1 (R2, 2026-12-03) — fix commit `fix(zenith_trust): 9.1 review round 1`
+
+Only `crates/zenith_trust` changed; `security_modal.rs` untouched.
+
+- Path list: `Role::List` "Folders to trust", rows `Role::ListItem` labelled with the path, rows wrap (`min_h` 24, never truncated); keyboard scroll as above (focus + `ScrollHandle` kept in `window.use_keyed_state`).
+- Root `aria_description` = body + "Press Enter to trust, Escape to stay in Restricted Mode."; bullets are a labelled list, each item named "title. sub-line".
+- Checkbox hidden (and no "Parent folder" badge) when the parent of any listed folder is the home folder (`~`, also the local home path before the modal has learned it), the filesystem or a drive root, or `/Volumes/<name>`. Unparseable counts as broad. Hiding is the safe side; with the box gone the first Tab lands on Stay.
+- Wording (owner-approved): bullet 3 = "Project settings, Zed Agent skills and project MCP servers are ignored"; body gains "Formatting can still run a project's own Prettier." ("Zed Agent" is the one allowed use of the name.)
+- `theme` moved to dev-dependencies.
+- NOT DONE: multi-project checkbox label naming the deduplicated parent folders. `zenith_paths` cannot tell a single-file worktree (its entry is already the parent folder) from a directory, so deriving parents from it could name a folder wider than the one trusted. Needs one upstream accessor (e.g. `zenith_trust_scope_paths() -> Vec<SharedString>` = the same parents `trust_and_dismiss` inserts, deduplicated, shortened); not added without the owner's word.
+- Not done by decision: Enter debounce, light-theme colours, key-hint derivation.

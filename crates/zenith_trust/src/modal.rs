@@ -2,23 +2,34 @@
 //! `zenith_trust` (trust) or `zenith_stay` (stay restricted); nothing here trusts a folder itself.
 
 use gpui::{
-    AnyElement, Context, Focusable, FontWeight, KeyContext, Role, SharedString, Window, px,
+    AnyElement, Context, FocusHandle, Focusable, FontWeight, KeyContext, Role, ScrollHandle,
+    SharedString, Window, px,
 };
 use ui::{ToggleState, prelude::*};
 use workspace::security_modal::SecurityModal;
-use zenith_ui::{Badge, InlineMessage, Tone, ZButton, ZCheckbox, tokens as T};
+use zenith_ui::{Badge, FocusRingExt as _, InlineMessage, Tone, ZButton, ZCheckbox, tokens as T};
 
 const BULLET_TASKS: &str = "Tasks and debug configurations in .zenith/ do not load";
 const BULLET_LSP: &str = "Project language servers stay off";
-const BULLET_SETTINGS: &str = "Project settings, agent skills and MCP servers are ignored";
-const BODY: &str = "Zenith can run code that comes with a project. Only trust it if you know where it came from. In Restricted Mode you can still read and edit files.";
+const BULLET_SETTINGS: &str =
+    "Project settings, Zed Agent skills and project MCP servers are ignored";
+const BODY: &str = "Zenith can run code that comes with a project. Only trust it if you know where it came from. In Restricted Mode you can still read and edit files. Formatting can still run a project's own Prettier.";
+const KEYS_HINT: &str = "Press Enter to trust, Escape to stay in Restricted Mode.";
+/// Rows the folder list shows before it scrolls (96 px, 24 px rows, 4 px gaps).
+const VISIBLE_PATH_ROWS: usize = 3;
+
+/// Focus and scroll state of the folder list, kept across renders (the modal type is upstream's
+/// and has no field for it).
+struct PathList {
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+}
 
 pub(crate) fn render(
     m: &mut SecurityModal,
     window: &mut Window,
     cx: &mut Context<SecurityModal>,
 ) -> AnyElement {
-    let colors = cx.theme().colors();
     let paths = m.zenith_paths(cx);
     let title: SharedString = if paths.len() == 1 {
         "Trust this project?".into()
@@ -28,6 +39,18 @@ pub(crate) fn render(
     let focus = m.focus_handle(cx);
     let next = focus.clone();
     let prev = focus.clone();
+    let list = window.use_keyed_state("zenith-trust-path-list", cx, |_, cx| PathList {
+        focus: cx.focus_handle().tab_index(0).tab_stop(true),
+        scroll: ScrollHandle::new(),
+    });
+    let (list_focus, list_scroll) = {
+        let list = list.read(cx);
+        (list.focus.clone(), list.scroll.clone())
+    };
+    let colors = cx.theme().colors();
+    // Before the modal learns its home folder (a remote one resolves late) paths are not yet
+    // shortened to `~`, so the local home is checked too; for a remote project that only hides more.
+    let home = std::env::home_dir().map(|home| home.to_string_lossy().into_owned());
     let scope_error = m
         .zenith_trust_parents()
         .then(|| m.zenith_scope_error(cx))
@@ -52,6 +75,7 @@ pub(crate) fn render(
         })
         .role(Role::AlertDialog)
         .aria_label(title.clone())
+        .aria_description(format!("{BODY} {KEYS_HINT}"))
         // Esc and the toggle shortcut both mean "stay restricted" (fail-closed).
         .on_action(cx.listener(|m, _: &menu::Confirm, _, cx| m.zenith_trust(cx)))
         .on_action(cx.listener(|m, _: &menu::Cancel, _, cx| m.zenith_stay(cx)))
@@ -69,7 +93,7 @@ pub(crate) fn render(
                 .border_1()
                 .border_color(colors.border_variant)
                 .shadow(T::shadow_dialog())
-                .child(header(&title, &paths, cx))
+                .child(header(&title, &paths, &list_focus, &list_scroll, cx))
                 .child(
                     div()
                         .px(px(24.))
@@ -80,9 +104,14 @@ pub(crate) fn render(
                         .child(BODY),
                 )
                 .child(bullets(m.zenith_has_legacy_settings(cx), cx))
-                .when_some(m.zenith_scope_label(cx), |d, label| {
-                    d.child(scope_row(m, label, cx))
-                })
+                .when_some(
+                    m.zenith_scope_label(cx).filter(|_| {
+                        !paths
+                            .iter()
+                            .any(|path| parent_is_broad(path, home.as_deref()))
+                    }),
+                    |d, label| d.child(scope_row(m, label, cx)),
+                )
                 .when_some(scope_error, |d, error| {
                     d.child(
                         div()
@@ -96,9 +125,18 @@ pub(crate) fn render(
         .into_any_element()
 }
 
-fn header(title: &SharedString, paths: &[SharedString], cx: &App) -> impl IntoElement {
+fn header(
+    title: &SharedString,
+    paths: &[SharedString],
+    list_focus: &FocusHandle,
+    list_scroll: &ScrollHandle,
+    cx: &App,
+) -> impl IntoElement {
     let colors = cx.theme().colors();
     let warn = Color::Custom(T::rgb(T::WARN_SOFT_2));
+    let scrollable = paths.len() > VISIBLE_PATH_ROWS;
+    let rows = paths.len();
+    let (down, up) = (list_scroll.clone(), list_scroll.clone());
     h_flex()
         .items_start()
         .gap(px(14.))
@@ -124,16 +162,42 @@ fn header(title: &SharedString, paths: &[SharedString], cx: &App) -> impl IntoEl
                         .weight(FontWeight::SEMIBOLD),
                 )
                 // Enter trusts every listed folder, so the list scrolls instead of truncating.
+                // With more folders than fit it is a tab stop and Up/Down scroll one row.
                 .child(
                     v_flex()
                         .id("zenith-trust-paths")
+                        .role(Role::List)
+                        .aria_label("Folders to trust")
+                        .items_start()
                         .max_h(px(96.))
                         .overflow_y_scroll()
+                        .track_scroll(list_scroll)
                         .gap(px(4.))
-                        .children(paths.iter().map(|path| {
+                        .when(scrollable, |d| {
+                            d.track_focus(list_focus)
+                                .focus_ring_inset(cx)
+                                .on_action(move |_: &menu::SelectNext, window, _| {
+                                    let next = down.bottom_item() + 1;
+                                    if next < rows {
+                                        down.scroll_to_item(next);
+                                        window.refresh();
+                                    }
+                                })
+                                .on_action(move |_: &menu::SelectPrevious, window, _| {
+                                    up.scroll_to_item(up.top_item().saturating_sub(1));
+                                    window.refresh();
+                                })
+                        })
+                        .children(paths.iter().enumerate().map(|(ix, path)| {
                             h_flex()
-                                .h(px(24.))
+                                .id(("zenith-trust-path", ix))
+                                .debug_selector(move || format!("zenith-trust-path-{ix}"))
+                                .role(Role::ListItem)
+                                .aria_label(path.clone())
+                                .max_w_full()
+                                .min_h(px(24.))
                                 .px(px(8.))
+                                .py(px(3.))
                                 .gap(px(6.))
                                 .rounded(T::R_BADGE)
                                 .bg(T::rgb(T::BG_FIELD))
@@ -142,8 +206,10 @@ fn header(title: &SharedString, paths: &[SharedString], cx: &App) -> impl IntoEl
                                         .size(IconSize::XSmall)
                                         .color(Color::Muted),
                                 )
+                                // A long path wraps; it is never cut off.
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .font_buffer(cx)
                                         .text_size(T::FS_SMALL)
                                         .text_color(colors.text_muted)
@@ -161,13 +227,17 @@ fn bullets(legacy: bool, cx: &App) -> impl IntoElement {
         ".zenith/settings.json"
     };
     v_flex()
+        .id("zenith-trust-bullets")
+        .role(Role::List)
+        .aria_label("What Restricted Mode turns off")
         .pt(px(8.))
         .px(px(24.))
         .pb(px(6.))
         .gap(px(10.))
-        .child(bullet(IconName::PlayOutlined, BULLET_TASKS, None, cx))
-        .child(bullet(IconName::Settings, BULLET_LSP, None, cx))
+        .child(bullet(0, IconName::PlayOutlined, BULLET_TASKS, None, cx))
+        .child(bullet(1, IconName::Settings, BULLET_LSP, None, cx))
         .child(bullet(
+            2,
             IconName::Lock,
             BULLET_SETTINGS,
             Some(settings_sub),
@@ -176,13 +246,21 @@ fn bullets(legacy: bool, cx: &App) -> impl IntoElement {
 }
 
 fn bullet(
+    ix: usize,
     icon: IconName,
     title: &'static str,
     sub: Option<&'static str>,
     cx: &App,
 ) -> impl IntoElement {
     let colors = cx.theme().colors();
+    let name: SharedString = match sub {
+        Some(sub) => format!("{title}. {sub}").into(),
+        None => title.into(),
+    };
     h_flex()
+        .id(("zenith-trust-bullet", ix))
+        .role(Role::ListItem)
+        .aria_label(name)
         .items_start()
         .gap(px(10.))
         .child(
@@ -227,11 +305,13 @@ fn scope_row(
     let on = m.zenith_trust_parents();
     let single = m.zenith_is_single();
     let name: SharedString = if single {
-        format!("Trust all projects in {label}").into()
+        format!("Trust all projects in {label}, parent folder").into()
     } else {
         label.clone()
     };
     h_flex()
+        .id("zenith-trust-scope")
+        .debug_selector(|| "zenith-trust-scope".into())
         .mt(px(12.))
         .mx(px(24.))
         .py(px(10.))
@@ -275,6 +355,28 @@ fn scope_row(
         .when(single, |d| d.child(Badge::new("Parent folder", Tone::Warn)))
 }
 
+/// Whether trusting the parent of this folder label would trust far too much: the home folder
+/// (`~`), the filesystem or a drive root, or a whole volume (`/Volumes/<name>`). The box is not
+/// offered then. Anything unparseable counts as broad (hiding the box is the safe side).
+fn parent_is_broad(path_label: &str, home: Option<&str>) -> bool {
+    let path = match path_label.rsplit_once(" (") {
+        Some((path, host)) if host.ends_with(')') => path,
+        _ => path_label,
+    };
+    let Some(cut) = path.rfind(['/', '\\']) else {
+        return true;
+    };
+    let parent = &path[..cut];
+    let drive_root = parent.len() == 2 && parent.ends_with(':');
+    let volume = parent
+        .strip_prefix("/Volumes/")
+        .is_some_and(|name| !name.contains('/'));
+    matches!(parent, "" | "~" | "/" | "/Volumes")
+        || drive_root
+        || volume
+        || home.is_some_and(|home| parent == home)
+}
+
 fn footer(cx: &mut Context<SecurityModal>) -> impl IntoElement {
     h_flex()
         .mt(px(8.))
@@ -303,7 +405,7 @@ fn footer(cx: &mut Context<SecurityModal>) -> impl IntoElement {
 mod tests {
     use std::path::Path;
 
-    use gpui::{Entity, KeyBinding, TestAppContext, VisualTestContext};
+    use gpui::{Entity, KeyBinding, TestAppContext, VisualTestContext, px};
     use project::{
         Project,
         trusted_worktrees::{PathTrust, TrustedWorktrees},
@@ -333,6 +435,13 @@ mod tests {
                 KeyBinding::new("enter", menu::Confirm, None),
                 KeyBinding::new("escape", menu::Cancel, None),
                 KeyBinding::new("tab", zenith_ui::FocusNextControl, Some("ZenithDialog")),
+                KeyBinding::new(
+                    "shift-tab",
+                    zenith_ui::FocusPreviousControl,
+                    Some("ZenithDialog"),
+                ),
+                KeyBinding::new("down", menu::SelectNext, None),
+                KeyBinding::new("up", menu::SelectPrevious, None),
             ]);
             app_state
         });
@@ -527,8 +636,221 @@ mod tests {
         });
         cx.run_until_parked();
         add_worktree(&project, path!("/a/x/y/r"), cx).await;
-        assert!(!restricted(&project, cx), "the parent the label shows (/a/x/y) is trusted");
+        assert!(
+            !restricted(&project, cx),
+            "the parent the label shows (/a/x/y) is trusted"
+        );
         add_worktree(&project, path!("/a/x/z"), cx).await;
         assert!(restricted(&project, cx), "/a/x must stay untrusted");
+    }
+
+    fn parents_ticked(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+        let m = modal(workspace, cx).expect("modal open");
+        m.read_with(cx, |m, _| m.zenith_trust_parents())
+    }
+
+    fn has_scope_row(cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("zenith-trust-scope").is_some()
+    }
+
+    #[gpui::test]
+    async fn test_space_on_checkbox_toggles(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        open_modal(&workspace, cx);
+        assert!(!parents_ticked(&workspace, cx));
+        cx.simulate_keystrokes("tab space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        assert!(modal(&workspace, cx).is_some());
+        assert!(parents_ticked(&workspace, cx));
+        assert!(restricted(&project, cx));
+    }
+
+    #[gpui::test]
+    async fn test_enter_on_checkbox_toggles_and_stays_open(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        open_modal(&workspace, cx);
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        assert!(modal(&workspace, cx).is_some());
+        assert!(parents_ticked(&workspace, cx));
+        assert!(restricted(&project, cx));
+    }
+
+    #[gpui::test]
+    async fn test_shift_tab_from_the_root_wraps_to_trust(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        open_modal(&workspace, cx);
+        cx.simulate_keystrokes("shift-tab enter");
+        cx.run_until_parked();
+        assert!(modal(&workspace, cx).is_none());
+        assert!(!restricted(&project, cx));
+    }
+
+    #[gpui::test]
+    async fn test_shift_tab_steps_back_to_stay(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        open_modal(&workspace, cx);
+        cx.simulate_keystrokes("tab tab tab shift-tab enter");
+        cx.run_until_parked();
+        assert!(modal(&workspace, cx).is_none());
+        assert!(restricted(&project, cx));
+    }
+
+    /// Past Trust the next Tab wraps to the first control, the checkbox.
+    #[gpui::test]
+    async fn test_tab_wraps_from_trust_to_the_checkbox(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        open_modal(&workspace, cx);
+        cx.simulate_keystrokes("tab tab tab tab enter");
+        cx.run_until_parked();
+        assert!(modal(&workspace, cx).is_some());
+        assert!(parents_ticked(&workspace, cx));
+        assert!(restricted(&project, cx));
+    }
+
+    #[gpui::test]
+    async fn test_root_parent_has_no_checkbox_and_tab_lands_on_stay(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(&[path!("/x")], &[], cx).await;
+        open_modal(&workspace, cx);
+        assert!(
+            !has_scope_row(cx),
+            "the parent of /x is the filesystem root"
+        );
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        assert!(modal(&workspace, cx).is_none());
+        assert!(restricted(&project, cx));
+    }
+
+    #[gpui::test]
+    async fn test_volume_parent_has_no_checkbox(cx: &mut TestAppContext) {
+        let (_, workspace, cx) = open(&[path!("/Volumes/disk/proj")], &[], cx).await;
+        open_modal(&workspace, cx);
+        assert!(!has_scope_row(cx));
+    }
+
+    #[gpui::test]
+    async fn test_home_parent_has_no_checkbox(cx: &mut TestAppContext) {
+        let home = std::env::home_dir().expect("home dir");
+        let project_path = format!("{}/zenith-trust-proj", home.display());
+        let (_, workspace, cx) = open(&[project_path.as_str()], &[], cx).await;
+        open_modal(&workspace, cx);
+        assert!(!has_scope_row(cx));
+    }
+
+    #[gpui::test]
+    async fn test_ordinary_parent_keeps_the_checkbox(cx: &mut TestAppContext) {
+        let (_, workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        open_modal(&workspace, cx);
+        assert!(has_scope_row(cx));
+    }
+
+    #[gpui::test]
+    async fn test_several_projects_focus_order(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(&[path!("/dl/a"), path!("/dl/b")], &[], cx).await;
+        open_modal(&workspace, cx);
+        assert!(has_scope_row(cx));
+        // Checkbox, Stay: Enter on Stay leaves the folders restricted.
+        cx.simulate_keystrokes("tab tab enter");
+        cx.run_until_parked();
+        assert!(modal(&workspace, cx).is_none());
+        assert!(restricted(&project, cx));
+    }
+
+    fn five() -> [&'static str; 5] {
+        [
+            path!("/dl/p1"),
+            path!("/dl/p2"),
+            path!("/dl/p3"),
+            path!("/dl/p4"),
+            path!("/dl/p5"),
+        ]
+    }
+
+    /// More folders than fit: the list is the first tab stop, before the checkbox.
+    #[gpui::test]
+    async fn test_long_path_list_is_the_first_tab_stop(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(&five(), &[], cx).await;
+        open_modal(&workspace, cx);
+        cx.simulate_keystrokes("tab tab tab enter");
+        cx.run_until_parked();
+        assert!(modal(&workspace, cx).is_none());
+        assert!(restricted(&project, cx), "list, checkbox, Stay");
+    }
+
+    #[gpui::test]
+    async fn test_short_path_list_is_not_a_tab_stop(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(
+            &[path!("/dl/p1"), path!("/dl/p2"), path!("/dl/p3")],
+            &[],
+            cx,
+        )
+        .await;
+        open_modal(&workspace, cx);
+        cx.simulate_keystrokes("tab tab tab enter");
+        cx.run_until_parked();
+        assert!(!restricted(&project, cx), "checkbox, Stay, Trust");
+    }
+
+    #[gpui::test]
+    async fn test_down_key_scrolls_the_focused_path_list(cx: &mut TestAppContext) {
+        let (_, workspace, cx) = open(&five(), &[], cx).await;
+        open_modal(&workspace, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let top = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("zenith-trust-path-0").expect("row 0").top()
+        };
+        let before = top(cx);
+        cx.simulate_keystrokes("tab down");
+        cx.run_until_parked();
+        assert!(top(cx) < before, "one row scrolled out of view");
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert_eq!(top(cx), before);
+    }
+
+    #[gpui::test]
+    async fn test_a_long_path_wraps_instead_of_truncating(cx: &mut TestAppContext) {
+        let long = format!("/dl{}", "/a-very-long-folder-name".repeat(12));
+        let (_, workspace, cx) = open(&[long.as_str()], &[], cx).await;
+        open_modal(&workspace, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let row = cx.debug_bounds("zenith-trust-path-0").expect("row 0");
+        assert!(
+            row.size.height > px(24.),
+            "wrapped to several lines: {row:?}"
+        );
+    }
+
+    #[test]
+    fn test_parent_is_broad() {
+        for broad in [
+            "/x",
+            "~/x",
+            "~",
+            "/Volumes/disk/proj",
+            "/Volumes/x",
+            "C:\\proj",
+            "x",
+            "/x (user@host)",
+            "/Users/me/proj",
+        ] {
+            assert!(super::parent_is_broad(broad, Some("/Users/me")), "{broad}");
+        }
+        for fine in [
+            "/dl/shop",
+            "~/Sites/shop",
+            "/Volumes/disk/sub/proj",
+            "C:\\Users\\me\\proj",
+            "/dl/shop (user@host)",
+            "/Users/me/Sites/proj",
+        ] {
+            assert!(!super::parent_is_broad(fine, Some("/Users/me")), "{fine}");
+        }
     }
 }
