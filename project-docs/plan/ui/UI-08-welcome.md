@@ -10,7 +10,22 @@
 | Upstream lines | 0 |
 | Crates | `zenith_welcome` (existing), `zenith_ui` (new module `avatar`, moved from `zenith_title_bar`), `zenith_title_bar` (re-export only), `assets/keymaps/zenith.json` (fork file) |
 
-Verified against `~/GithubRepos/zed`, branch `develop` @ `e18075c028`. All `path:line` are in that checkout. `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
+Verified against `~/GithubRepos/zenith`, branch `ui/00-design-tokens` (first pass `e18075c028`; re-verified 2026-12-02, see below). All `path:line` are in that checkout. `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
+
+## Verification 2026-12-02 (Opus)
+
+Status: none of chunks 8.1 to 8.5 is built. Kit deps are built, except `zenith_ui::avatar` (chunk 8.2 creates it). `zenith_ui`, `release_channel` and `ui_input` are not yet dependencies of `zenith_welcome`. Verdict: all of 8.1 to 8.5 are ready.
+
+Fixes made to the body: repo, branch, target dir and plan path in the builder prompt; no hard-coded ⌘O hint (8.1); the avatar tests move to `avatar.rs` unchanged (8.2); ZButton fallbacks (8.3); `cx.bind_keys` test (8.5). Resolved verify-greps: `HighlightedLabel::buffer_font`, `IconButton::visible_on_hover`, `HistoryManager` exported (`workspace.rs:70`), `delete_history` (`history_manager.rs:93`). The brand row's logo is the welcome page's own and stays; the owner removed only the title-bar mark.
+
+Owner answers 2026-12-02:
+
+| Q | Answer |
+|---|---|
+| Q2 | ⌘1 to ⌘4, ⌘F, ⌘N bound only in the `ZenithWelcome` context; no key for Clone |
+| Q3 | One global "Trust all projects" switch |
+| Q4 | ⇧⌫ for remove |
+| Q8 | Keep the title-bar badge rule |
 
 ## 1. Target (what the board shows)
 
@@ -117,7 +132,7 @@ Decoration only: the traffic lights and "Welcome to Zenith" title bar, the sampl
 
 Gate preamble for every chunk (exact):
 ```
-export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zed/target
+export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zenith/target
 df -h ~        # stop if less than 30 GiB free
 cargo check -p zenith
 cargo nextest run -p zenith_welcome
@@ -258,7 +273,7 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
              .child(zenith_ui::ZButton::primary("new-project", "New Project").large().icon(IconName::Plus)
                  .key_hint("⌘N").on_click(|_, window, cx| window.dispatch_action(NewProject.boxed_clone(), cx)))
              .child(zenith_ui::ZButton::secondary("open", "Open").large().icon(IconName::Folder)
-                 .key_hint("⌘O").on_click(|_, window, cx| window.dispatch_action(Open::DEFAULT.boxed_clone(), cx)))
+                 .on_click(|_, window, cx| window.dispatch_action(Open::DEFAULT.boxed_clone(), cx)))
              .child(zenith_ui::ZButton::secondary("clone", "Clone from VCS").large().icon(IconName::GitBranch)
                  .on_click(|_, window, cx| window.dispatch_action(git::Clone.boxed_clone(), cx))))
          .child(self.projects.clone())
@@ -268,7 +283,7 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
                  .size(LabelSize::Custom(zenith_ui::tokens::FS_SMALL)).color(Color::Placeholder)))
          .into_any_element(),
      ```
-     Key hints on ⌘N and ⌘O only appear once Q2 is answered; until then pass no `.key_hint` for New Project (⌘O is upstream `workspace::Open`, `default-macos.json:699`, so keep it). In the main page container (`view.rs:311-317`) change `.p_8().gap_4()` to `.py(px(20.)).px(px(28.))`.
+     The Open button has no hard-coded `.key_hint`: in the fork's JetBrains keymap ⌘O is Go to Class (`assets/keymaps/macos/jetbrains.json:6`, `:143`; `assets/keymaps/zenith.json:11`), not `workspace::Open`. If a hint is wanted, take it from `zenith_ui::empty_editor::binding_glyphs(&Open::DEFAULT, window)`; otherwise none. The New Project hint ⌘N is valid because 8.5 binds it in `ZenithWelcome` (Q2 answered). In the main page container (`view.rs:311-317`) change `.p_8().gap_4()` to `.py(px(20.)).px(px(28.))`.
   6. Search field: in `projects.rs` add to `impl PickerDelegate for ProjectsDelegate`:
      ```rust
      fn render_editor(
@@ -315,7 +330,7 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
      }
      ```
      Add `Framework::tone(self) -> zenith_ui::Tone`: Laravel → `Tone::Ok`, WordPress → `Tone::Info`, NextJs and Node → `Tone::Neutral`.
-  2. Move the project badge into the kit (D9). NEW `crates/zenith_ui/src/avatar.rs`: cut `PALETTE`, `words`, `first_letter`, `initials`, `badge_index`, `badge_color`, `badge_for` from `crates/zenith_title_bar/src/switcher_rows.rs:11-86` and paste them unchanged (they use only `gpui::Hsla` and `gpui::rgb`); make `words`/`first_letter`/`badge_index` private as they are now. Add `pub mod avatar;` to `crates/zenith_ui/src/zenith_ui.rs`. In `switcher_rows.rs` put back `pub use zenith_ui::avatar::{badge_color, badge_for, initials};` at the top and add `zenith_ui.workspace = true` to `crates/zenith_title_bar/Cargo.toml` if missing. Move any `#[cfg(test)]` tests in `switcher_rows.rs` that test only these functions (grep `fn .*initials\|badge_` in its tests module) into `avatar.rs` unchanged. `switcher_rows.rs:189` uses `PALETTE[index]` directly: replace with `zenith_ui::avatar::palette_color(index)`, a new `pub fn palette_color(index: usize) -> Hsla { gpui::rgb(PALETTE[index % PALETTE.len()]).into() }` in `avatar.rs`. Gate for this step also runs `cargo nextest run -p zenith_title_bar -p zenith_ui`.
+  2. Move the project badge into the kit (D9). NEW `crates/zenith_ui/src/avatar.rs`: cut `PALETTE`, `words`, `first_letter`, `initials`, `badge_index`, `badge_color`, `badge_for` from `crates/zenith_title_bar/src/switcher_rows.rs:11-86` and paste them unchanged (they use only `gpui::Hsla` and `gpui::rgb`); make `words`/`first_letter`/`badge_index` private as they are now. Add `pub mod avatar;` to `crates/zenith_ui/src/zenith_ui.rs`. In `switcher_rows.rs` put back `pub use zenith_ui::avatar::{badge_color, badge_for, initials};` at the top and add `zenith_ui.workspace = true` to `crates/zenith_title_bar/Cargo.toml` if missing. Move the tests that cover only these functions into `avatar.rs` unchanged and do not edit them: `test_badge_color_is_stable_and_spread` (line 189 is inside this test, it is not a call site), the helper `white_contrast`, and `test_white_text_reads_on_every_badge_colour` (:224). Grep `fn .*initials\|badge_` in the tests module for any other. Check any remaining direct `PALETTE[index]` use in `switcher_rows.rs` (outside those tests): replace with `zenith_ui::avatar::palette_color(index)`, a new `pub fn palette_color(index: usize) -> Hsla { gpui::rgb(PALETTE[index % PALETTE.len()]).into() }` in `avatar.rs`. Gate for this step also runs `cargo nextest run -p zenith_welcome`, `cargo nextest run -p zenith_title_bar` and `cargo nextest run -p zenith_ui` as three separate invocations.
   3. Replace `relative_time` (D7):
      ```rust
      pub fn relative_time(then: DateTime<Utc>, now: DateTime<Utc>) -> String {
@@ -465,7 +480,7 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
      ```
      Sub-label = current theme name. Verify `SystemAppearance::global` path with `grep -rn "pub struct SystemAppearance" crates/theme*/src`; use the crate it is in.
   3. Base keymap row: same `PopoverMenu` + `Select`, entries from the existing `KEYMAPS` const (`customize.rs:72-89`), click writes `setting.base_keymap = Some(keymap.into())` exactly as `customize.rs:96-98`. Value label = the matching `KEYMAPS` label. Keep the const and its two tests unchanged.
-  4. Import row: title "Import settings", sub "VS Code or Cursor", control `PopoverMenu` with trigger `ZButton::secondary("zenith-welcome-import", "Import").icon(IconName::Download)` and two entries "VS Code" / "Cursor" that `window.dispatch_action(Box::new(ImportVsCodeSettings { skip_prompt: false }), cx)` / `ImportCursorSettings { skip_prompt: false }` (same values as `basics_page.rs:509,514`; import the types from where `basics_page.rs:25` imports them). If `ZButton` does not implement `Clickable + Toggleable` (needed by `PopoverMenu::trigger`, `popover_menu.rs:12-14`), use two buttons "VS Code" and "Cursor" side by side instead and note it.
+  4. Import row: title "Import settings", sub "VS Code or Cursor", control `PopoverMenu` with trigger `ZButton::secondary("zenith-welcome-import", "Import").icon(IconName::Download)` and two entries "VS Code" / "Cursor" that `window.dispatch_action(Box::new(ImportVsCodeSettings { skip_prompt: false }), cx)` / `ImportCursorSettings { skip_prompt: false }` (same values as `basics_page.rs:509,514`; import the types from where `basics_page.rs:25` imports them). `ZButton` has no `Clickable`/`Toggleable` (only `Select` does, `field.rs:167`, `:181`), so use the fallbacks: two buttons "VS Code" and "Cursor" side by side instead and note it.
   5. Vim row: `ui::Switch::new("zenith-welcome-vim", state).color(SwitchColor::Custom(zenith_ui::tokens::rgb(zenith_ui::tokens::PRIMARY))).tab_index(..).on_click(..)` writing `setting.vim_mode = Some(on)` (as `basics_page.rs:418-420`). State from `vim_mode_setting::VimModeSetting::get_global(cx).0` (as `basics_page.rs:398`; add the crate dep `vim_mode_setting.workspace = true`, verify its name in root `Cargo.toml`).
   6. Trust row: title "Trust all projects", sub "Skips the trust prompt for every folder", switch writing `setting.session.get_or_insert_default().trust_all_worktrees = Some(on)` (as `basics_page.rs:461-463`), state from `project::project_settings::ProjectSettings::get_global(cx).session.trust_all_worktrees` (`basics_page.rs:436`). The board's "in ~/Sites" per-folder scope does not exist (Q3).
   7. Agents row: title "Agents", sub "Claude Agent, Codex"; control: if `AllAgentServersSettings` contains `"claude-acp"` → `zenith_ui::Badge::new("Claude found", zenith_ui::Tone::Ok)`, else `ZButton::secondary("zenith-welcome-agents", "Set up").on_click(|_, w, cx| w.dispatch_action(Box::new(zed_actions::agent::OpenSettings), cx))`. Delete `render_agents` (D4) but keep `PRIMARY_AGENTS` and its test only if still used; if unused, delete the const and the test `claude_and_codex_lead_the_agent_list` together and say so in the report (it pins a removed layout, not behaviour).
@@ -495,7 +510,7 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
 - Commit: `feat(zenith_welcome): board 13 Plugins rows with progress and retry`
 - Done when: clicking Install with the network off shows "Install failed" and Retry.
 
-### Chunk 8.5 — Shortcuts (only after Q2 is answered)
+### Chunk 8.5 — Shortcuts (Q2 answered 2026-12-02)
 
 - Files: EDIT `assets/keymaps/zenith.json`.
 - Add, at the end of the array (anchor: the last `}` before the closing `]`):
@@ -520,8 +535,8 @@ First, every chunk: add `zenith_ui.workspace = true` and `release_channel.worksp
     }
   }
   ```
-  Use only the keys the owner approved in Q2. ⌘O already reaches `workspace::Open`. Remove any line the owner rejects.
-- Test: in `zenith_welcome.rs` tests load `zenith.json` the same way `crates/zenith_menus/src/tests.rs` does (grep `zenith.json` there for the loader) and assert `cmd-3` in the welcome dispatches `ShowPlugins` (page becomes Plugins). If that loader does not exist, bind the keys with `cx.bind_keys` in the test (pattern UI-01 §5 test init) and `simulate_keystrokes("cmd-3")`.
+  Q2 answer: ⌘1 to ⌘4, ⌘F and ⌘N, bound only in the `ZenithWelcome` context; no key for Clone. They shadow JetBrains ⌘1/⌘N only while the welcome tab has focus. ⌘O is not touched (Go to Class in this keymap).
+- Test: in `zenith_welcome.rs` tests bind the keys with `cx.bind_keys` (there is no `zenith.json` loader in the `zenith_menus` tests) in the test (pattern UI-01 §5 test init), `simulate_keystrokes("cmd-3")`, and assert the page becomes Plugins (`ShowPlugins`).
 - Gate adds: launch the app once (an unknown action name in `zenith.json` panics at startup, `crates/zed/src/zed.rs:2393-2401`).
 - Commit: `feat(zenith_welcome): welcome screen shortcuts`
 
@@ -557,10 +572,10 @@ Owner, app on Zenith Dark, no project open (File > Close Window until the welcom
 ## 9. Builder prompt (paste-ready)
 
 ```
-You are a Rust/GPUI implementer (gpui-ui-engineer) on Zenith, a Zed fork. Repo: /Users/radiustheme/GithubRepos/zed.
-Create branch ui/08-welcome from develop (after UI-00 and UI-01 are merged).
-Follow ONLY /private/tmp/claude-501/-Users-radiustheme-GithubRepos-zenith/a39798fb-dce7-41b3-a77c-6b4f64884a39/scratchpad/ui-plans/UI-08-welcome.md.
-Do chunk 8.1 now; repeat this prompt for 8.2, 8.3, 8.4 (and 8.5 only when the owner has answered Q2), one chunk per session.
+You are a Rust/GPUI implementer (gpui-ui-engineer) on Zenith, a Zed fork. Repo: /Users/radiustheme/GithubRepos/zenith.
+Create branch ui/08-welcome from ui/00-design-tokens (after UI-00 and UI-01 are merged).
+Follow ONLY project-docs/plan/ui/UI-08-welcome.md.
+Do chunk 8.1 now; repeat this prompt for 8.2, 8.3, 8.4 (and 8.5; Q2 is answered), one chunk per session.
 Fork rules:
 - Code only in crates/zenith_welcome, assets/keymaps/zenith.json, and (chunk 8.2 only) crates/zenith_ui/src/avatar.rs + the re-export in crates/zenith_title_bar/src/switcher_rows.rs.
 - No upstream file edits (crates/ui, picker, workspace, onboarding, default keymaps).
@@ -569,10 +584,10 @@ Fork rules:
 - Never delete, skip or weaken a test; a test whose wording the plan changes gets the plan's literal values. Never push.
 - If an API in the plan does not compile or a verify-grep in the plan finds nothing, stop and report the exact error; do not guess another API.
 Gates (run unpiped, report each exit code):
-export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zed/target
+export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zenith/target
 df -h ~   (stop if < 30 GiB free)
 cargo check -p zenith ; cargo nextest run -p zenith_welcome ; cargo clippy -p zenith_welcome --tests -- -D warnings
-Commit with the chunk's exact message (git commit --only <paths>).
+Commit with the chunk's exact message (git commit --only <paths>), then run `cargo check -p zenith` again after each commit.
 Report: first line DONE|PARTIAL|BLOCKED; files changed; each gate command with exit code; tests added;
 screenshots the owner must take (the §7 items this chunk covers).
 ```
