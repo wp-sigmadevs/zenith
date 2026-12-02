@@ -44,8 +44,8 @@ use super::{
     popup::{Frame, NoDragPreview, PopupKind, preview_height, set_preview_height},
     style::{
         FIELD_HEIGHT, FOOTER_HEIGHT, HEADER_GAP, HEADER_HEIGHT, MASK_WIDTH, MIN_LIST_ROWS,
-        MIN_PREVIEW_HEIGHT, PADDING, POPUP_BAND, POPUP_FOOTER, PREVIEW_HEIGHT, ROW_HEIGHT,
-        SEARCH_BOX_HEIGHT, SPLITTER_HEIGHT, VISIBLE_ROWS,
+        MIN_PREVIEW_HEIGHT, PADDING, PREVIEW_HEIGHT, ROW_HEIGHT, SEARCH_BOX_HEIGHT,
+        SPLITTER_HEIGHT, VISIBLE_ROWS, popup_band,
     },
 };
 
@@ -1264,7 +1264,7 @@ impl FindInFilesModal {
             .px(PADDING)
             .gap(HEADER_GAP)
             .justify_between()
-            .bg(gpui::rgb(POPUP_BAND))
+            .bg(popup_band(cx))
             .child(
                 h_flex()
                     .gap(HEADER_GAP)
@@ -1747,7 +1747,7 @@ impl FindInFilesModal {
             .px(PADDING)
             .gap_2()
             .justify_between()
-            .bg(gpui::rgb(POPUP_FOOTER))
+            .bg(popup_band(cx))
             .border_t_1()
             .border_color(cx.theme().colors().border_variant)
             .child(

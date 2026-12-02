@@ -39,7 +39,7 @@ mod popup;
 mod style;
 mod usages;
 use popup::{Frame, PopupKind};
-use style::{POPUP_BAND, POPUP_FOOTER};
+use style::popup_band;
 use text::Point;
 use ui::{HighlightedLabel, ListItem, ListItemSpacing, TintColor, prelude::*};
 use util::{
@@ -705,7 +705,7 @@ impl SearchEverywhere {
             .h_11()
             .px_4()
             .justify_between()
-            .bg(gpui::rgb(POPUP_BAND))
+            .bg(popup_band(cx))
             .child(Label::new(tab.label()).weight(gpui::FontWeight::SEMIBOLD))
             .when(tab == Tab::Recent, |this| {
                 this.child(
@@ -1674,7 +1674,7 @@ impl PickerDelegate for SearchDelegate {
                 .pr_6()
                 .gap_3()
                 .justify_between()
-                .bg(gpui::rgb(POPUP_FOOTER))
+                .bg(popup_band(cx))
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)
                 .child(

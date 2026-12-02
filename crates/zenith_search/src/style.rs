@@ -1,12 +1,13 @@
 //! Sizes, spacing and colours the popups share, so a look change is one edit here.
-//! Theme colours come from `cx.theme()` at the call sites; only PhpStorm's two
-//! popup bands, which no theme colour matches, are fixed values.
+//! Every colour comes from the theme, so light themes get light popups.
 
-use gpui::{Pixels, Rems, px, rems};
+use gpui::{App, Hsla, Pixels, Rems, px, rems};
+use theme::ActiveTheme;
 
-/// PhpStorm's popup palette: a lighter title band and footer over the list.
-pub(crate) const POPUP_BAND: u32 = 0x393b40;
-pub(crate) const POPUP_FOOTER: u32 = 0x303236;
+/// The popups' title band and footer: the theme's surface, one step off the list.
+pub(crate) fn popup_band(cx: &App) -> Hsla {
+    cx.theme().colors().surface_background
+}
 
 /// Header and footer heights.
 pub(crate) const HEADER_HEIGHT: Rems = rems(2.75);
@@ -30,3 +31,22 @@ pub(crate) const SPLITTER_HEIGHT: f32 = 5.;
 pub(crate) const FIELD_HEIGHT: Pixels = px(30.);
 pub(crate) const SEARCH_BOX_HEIGHT: Pixels = px(36.);
 pub(crate) const MASK_WIDTH: Rems = rems(10.);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, hsla};
+
+    /// A light theme's popups must be light: the band and footer follow the theme's
+    /// surface, not a fixed dark value.
+    #[gpui::test]
+    fn popup_band_follows_the_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            theme::init(theme::LoadThemes::JustBase, cx);
+            let mut light = (*cx.theme().clone()).clone();
+            light.styles.colors.surface_background = hsla(0., 0., 0.97, 1.);
+            theme::GlobalTheme::update_theme(cx, std::sync::Arc::new(light));
+            assert_eq!(popup_band(cx), hsla(0., 0., 0.97, 1.));
+        });
+    }
+}

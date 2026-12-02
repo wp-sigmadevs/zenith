@@ -30,8 +30,7 @@ use super::{
     },
     popup::{Frame, PopupKind},
     style::{
-        FOOTER_HEIGHT, HEADER_GAP, HEADER_HEIGHT, PADDING, POPUP_BAND, POPUP_FOOTER, ROW_HEIGHT,
-        VISIBLE_ROWS,
+        FOOTER_HEIGHT, HEADER_GAP, HEADER_HEIGHT, PADDING, ROW_HEIGHT, VISIBLE_ROWS, popup_band,
     },
 };
 
@@ -345,13 +344,13 @@ impl UsagesModal {
         }
     }
 
-    fn render_header(&self) -> impl IntoElement + use<> {
+    fn render_header(&self, cx: &App) -> impl IntoElement + use<> {
         h_flex()
             .debug_selector(|| "zenith-popup-header".into())
             .h(HEADER_HEIGHT)
             .px(PADDING)
             .gap(HEADER_GAP)
-            .bg(gpui::rgb(POPUP_BAND))
+            .bg(popup_band(cx))
             .child(
                 Label::new(if self.symbol.is_empty() {
                     SharedString::from(self.kind.title())
@@ -477,7 +476,7 @@ impl UsagesModal {
             .px(PADDING)
             .gap_2()
             .justify_end()
-            .bg(gpui::rgb(POPUP_FOOTER))
+            .bg(popup_band(cx))
             .border_t_1()
             .border_color(cx.theme().colors().border_variant)
             .child(
@@ -510,7 +509,7 @@ impl UsagesModal {
 impl Render for UsagesModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (_, height) = self.frame.size(PopupKind::Usages, window, cx);
-        let header = self.render_header();
+        let header = self.render_header(cx);
         let body = v_flex()
             .size_full()
             .child(self.render_body(height.is_some(), window, cx))
