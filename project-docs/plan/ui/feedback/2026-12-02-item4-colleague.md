@@ -32,3 +32,22 @@ Item 4 of [2026-12-02.md](2026-12-02.md). The colleague's log was read on the ow
 - **Stubs:** after detection, push stubs/include paths to the PHP server without a restart.
 - **Perf:** move `next_batch` work in `setup.rs` off the main thread.
 - **First step for the colleague:** update to the latest build, because his is 99 commits behind.
+
+## Root cause (code reading, Sonnet debugger, 2026-12-02)
+
+This corrects the "likely root cause" above. The deferred indexing in finding 1 is **not** the cause: it only skips folders 5 levels deep, and detection checks just the top level of the opened folder. Updating his build will not help: none of the files involved changed after `1fc71e9`.
+
+| # | Root cause | Fix | Size |
+|---|---|---|---|
+| 1 | External Libraries: `detect` / `LIBRARY_TABLE` (`zenith_external_libraries.rs:96-151`) and `row_kind_with` / `may_be_library_path` (`:169-209`) only look at the opened folder itself. `foodmenu/<plugin>/vendor` is one level down, so nothing is found. Adding a library works through a different path (`is_library_worktree`, `project_panel/src/zenith_libraries.rs:76-78`). | Also check the immediate child folders (cap ~64, skip hidden/library dirs) and label each library with its child folder. Tests: `test_detects_library_in_child_repo` and 3 more. | M |
+| 2 | WordPress: `detect_project` (`zenith_php_tools.rs:50-102`) only looks at the opened folder itself. `setup.rs:150/157` remembers a "not WordPress" result for good. The added WooCommerce worktree has a plugin header in its top level, so detection flips. | Move the checks into `is_wordpress_root(dir)`; return WordPress if the root or any immediate child passes (cap ~64). This fixes all 9 callers. Tests: `test_detects_wordpress_plugin_in_child_folder` and 2 more. | S |
+| 3 | Stubs: nothing pushes them. Zenith only writes `indexing.include` from `zenith.external_libraries.paths` and restarts PHPantom (`phpantom.rs:384-449`). Detection never reaches the server, and stub packages are deliberately not written (`phpantom.rs:3-4`, plan 42). Adding a library changes the include list, which restarts PHPantom. | Needs a design decision (per-project config route; plan 42 rejects a global one). Interim: offer detected child libraries as one-click "Add Library Path". | L (interim S) |
+| 4 | Freeze: `next_batch` (`setup.rs:289-337`) reloads the hooks panel (a full `hook_summaries` and row rebuild) and runs `remove_dir` on the main thread every 500-file round, up to 40 rounds. | Build the summaries in the background step; notify the panel when it finishes or every ~500 ms. Test: count panel reloads against rounds. | M |
+
+**Order:** 2 and 4 first (independent), then 1, then the interim for 3; full stubs after a design decision.
+
+**UNKNOWN:**
+- whether PHPantom re-reads its config without a restart;
+- which workspace root it gets for child repos;
+- whether a gitignored `<child>/vendor` shows in the snapshot (unloaded dir);
+- the timing claims in row 4, which were not profiled.
