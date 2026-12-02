@@ -1,3 +1,4 @@
+| Splash screen has no on/off option | Owner 2026-12-02: add a setting to show or hide it. `crates/zenith_splash` (plan 34) has no setting today | New setting `zenith.splash.enabled` (default true), read before the splash window opens; a test that `false` opens no splash window. Small T1 chunk |
 # Home session guide (2026-12-02 evening)
 
 Branch `ui/00-design-tokens`. Work machine state was pushed before leaving.
