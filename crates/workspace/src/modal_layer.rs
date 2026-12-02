@@ -351,29 +351,45 @@ pub fn zenith_set_click_through(modal: gpui::EntityId, on: bool, cx: &mut App) {
     }
 }
 
+/// Whether the layer's modal blocks the layout behind it (dock resizing, the floating dock).
+/// A click-through modal does not: the window outside it stays live.
+impl ModalLayer {
+    pub fn zenith_blocking_modal(&self, cx: &App) -> bool {
+        self.active_modal
+            .as_ref()
+            .is_some_and(|active| !zenith_click_through(active.modal.view().entity_id(), cx))
+    }
+}
+
 pub fn zenith_click_through(modal: gpui::EntityId, cx: &App) -> bool {
     cx.try_global::<ClickThroughModals>()
         .is_some_and(|modals| modals.0.contains(&modal))
 }
 
-/// The layer blocks the mouse, unless the modal is click-through: then a right-click
-/// outside the modal dismisses an unpinned one, as a left-click does, and passes on.
+/// The layer blocks the mouse, unless the modal is click-through: then a right- or
+/// middle-click outside the modal dismisses an unpinned one, as a left-click does, and
+/// passes on.
 fn zenith_layer_outer(layer: Div, click_through: bool, cx: &mut Context<ModalLayer>) -> Div {
     if !click_through {
         return layer.occlude();
     }
-    layer.on_mouse_down(
-        MouseButton::Right,
-        cx.listener(|this, _, window, cx| {
-            this.hide_modal(window, cx);
-        }),
-    )
+    [MouseButton::Right, MouseButton::Middle]
+        .into_iter()
+        .fold(layer, |layer, button| {
+            layer.on_mouse_down(
+                button,
+                cx.listener(|this, _, window, cx| {
+                    this.hide_modal(window, cx);
+                }),
+            )
+        })
 }
 
-/// A right-click inside a click-through modal stays inside it.
+/// A right- or middle-click inside a click-through modal stays inside it.
 fn zenith_layer_inner(body: Div, click_through: bool) -> Div {
     if click_through {
         body.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
     } else {
         body
     }
@@ -453,11 +469,15 @@ mod zenith_tests {
                     let presses = self.presses.clone();
                     move |_, _, _| presses.set(presses.get() + 10)
                 })
+                .on_mouse_down(MouseButton::Middle, {
+                    let presses = self.presses.clone();
+                    move |_, _, _| presses.set(presses.get() + 100)
+                })
                 .child(self.layer.clone())
         }
     }
 
-    /// Opens a modal in a layer; the page counts right presses as 1, left as 10.
+    /// Opens a modal in a layer; the page counts right presses as 1, left as 10, middle as 100.
     fn open(
         click_through: bool,
         pinned: bool,
@@ -515,6 +535,45 @@ mod zenith_tests {
         let (layer, presses, cx) = open(true, false, cx);
         press(cx, MouseButton::Right, 10., 400.);
         assert_eq!(presses.get(), 1);
+        assert!(!layer.read_with(cx, |layer, _| layer.has_active_modal()));
+    }
+
+    #[gpui::test]
+    fn middle_clicks_follow_right_clicks(cx: &mut TestAppContext) {
+        // Pinned: the page hears a middle-click outside, the modal stays; inside, nothing passes.
+        let (layer, presses, cx) = open(true, true, cx);
+        press(cx, MouseButton::Middle, 10., 400.);
+        assert_eq!(presses.get(), 100);
+        assert!(layer.read_with(cx, |layer, _| layer.has_active_modal()));
+        press(cx, MouseButton::Middle, 500., 100.);
+        assert_eq!(presses.get(), 100);
+    }
+
+    #[gpui::test]
+    fn unpinned_click_through_modal_closes_on_a_middle_click_outside(cx: &mut TestAppContext) {
+        let (layer, presses, cx) = open(true, false, cx);
+        press(cx, MouseButton::Middle, 10., 400.);
+        assert_eq!(presses.get(), 100);
+        assert!(!layer.read_with(cx, |layer, _| layer.has_active_modal()));
+    }
+
+    #[gpui::test]
+    fn a_middle_click_inside_an_unpinned_click_through_modal_keeps_it_open(
+        cx: &mut TestAppContext,
+    ) {
+        let (layer, presses, cx) = open(true, false, cx);
+        press(cx, MouseButton::Middle, 500., 100.);
+        assert_eq!(presses.get(), 0);
+        assert!(layer.read_with(cx, |layer, _| layer.has_active_modal()));
+    }
+
+    #[gpui::test]
+    fn unpinned_click_through_modal_closes_on_a_left_click_outside_and_the_page_hears_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (layer, presses, cx) = open(true, false, cx);
+        press(cx, MouseButton::Left, 10., 400.);
+        assert_eq!(presses.get(), 10);
         assert!(!layer.read_with(cx, |layer, _| layer.has_active_modal()));
     }
 

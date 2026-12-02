@@ -524,7 +524,7 @@ impl Dock {
     }
 
     fn resizable(&self, cx: &App) -> bool {
-        !(self.zoom_layer_open || self.modal_layer.read(cx).has_active_modal())
+        !(self.zoom_layer_open || self.modal_layer.read(cx).zenith_blocking_modal(cx))
     }
 
     pub fn panel<T: Panel>(&self) -> Option<Entity<T>> {
@@ -2318,5 +2318,75 @@ mod zenith_tests {
             super::zenith_panel_menu_actions("Project Panel")[0],
             ("New…", "zenith_templates::NewFromTemplate")
         );
+    }
+}
+
+#[cfg(test)]
+mod zenith_modal_tests {
+    use super::test::TestPanel;
+    use super::*;
+    use crate::{DismissDecision, IslandsActive, ModalView, modal_layer};
+    use gpui::{DismissEvent, EventEmitter, FocusHandle, Focusable, px, size};
+    use project::{FakeFs, Project};
+
+    struct Popup(FocusHandle);
+    impl Focusable for Popup {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.0.clone()
+        }
+    }
+    impl EventEmitter<DismissEvent> for Popup {}
+    impl Render for Popup {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(100.)).h(px(50.))
+        }
+    }
+    impl ModalView for Popup {
+        fn on_before_dismiss(&mut self, _: &mut Window, _: &mut Context<Self>) -> DismissDecision {
+            DismissDecision::Dismiss(false)
+        }
+    }
+
+    #[gpui::test]
+    async fn test_a_click_through_modal_leaves_the_dock_resizable_and_floating(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        crate::tests::init_test(cx);
+        let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        cx.update(|_, cx| cx.set_global(IslandsActive));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace.left_dock().update(cx, |dock, cx| {
+                dock.activate_panel(0, window, cx);
+                dock.set_open(true, window, cx)
+            });
+            workspace.toggle_modal(window, cx, |_, cx| Popup(cx.focus_handle()));
+        });
+        // Narrow window: the dock floats over the editor.
+        cx.simulate_resize(size(px(800.), px(700.)));
+        cx.run_until_parked();
+        let dock_state = |cx: &mut gpui::VisualTestContext| {
+            let resizable = workspace.read_with(cx, |workspace, cx| {
+                workspace.left_dock().read(cx).resizable(cx)
+            });
+            let height = cx
+                .debug_bounds("zenith-floating-dock-Left")
+                .map(|bounds| bounds.size.height)
+                .unwrap_or_default();
+            (resizable, height > px(300.))
+        };
+        // An ordinary modal blocks both.
+        assert_eq!(dock_state(cx), (false, false));
+        // A click-through modal blocks neither.
+        let modal = workspace.update(cx, |workspace, cx| {
+            workspace.active_modal::<Popup>(cx).unwrap()
+        });
+        cx.update(|_, cx| modal_layer::zenith_set_click_through(modal.entity_id(), true, cx));
+        workspace.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(dock_state(cx), (true, true));
     }
 }

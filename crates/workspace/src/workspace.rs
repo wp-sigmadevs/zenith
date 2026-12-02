@@ -21689,7 +21689,7 @@ fn zenith_float_dock(
         return container;
     };
     // Dialogs draw below the floating dock: hide it, still mounted, until the dialog closes.
-    if workspace.modal_layer.read(cx).has_active_modal() {
+    if workspace.modal_layer.read(cx).zenith_blocking_modal(cx) {
         return container
             .absolute()
             .w(px(0.))
