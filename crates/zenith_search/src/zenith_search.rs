@@ -156,6 +156,10 @@ pub fn init(cx: &mut App) {
                         });
                         return;
                     }
+                    // The other mode: close it for good (even pinned), else `open` would
+                    // only toggle it off.
+                    modal.update(cx, |modal, _| modal.close_for_reopen());
+                    workspace.hide_modal(window, cx);
                 }
                 find_in_files::FindInFilesModal::open(workspace, action.replace, window, cx);
                 if let Some(modal) = workspace.active_modal::<find_in_files::FindInFilesModal>(cx) {
@@ -3511,6 +3515,81 @@ mod tests {
         cx.run_until_parked();
         assert!(modal.read_with(cx, |m, _| m.scope() == find_in_files::Scope::Directory));
         assert_eq!(modal.read_with(cx, |m, _| m.hit_labels()), ["a.php:1"]);
+    }
+
+    /// The popup open in the other mode goes away and one in the requested mode opens.
+    async fn reopen_in_other_mode(open_replace: bool, cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                "/root",
+                serde_json::json!({ "inc": { "a.php": "add_action();\n" }, "b.php": "add_action();\n" }),
+            )
+            .await;
+        let project = Project::test(app_state.fs.clone(), ["/root".as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            find_in_files::FindInFilesModal::open(workspace, open_replace, window, cx)
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(TogglePinFindPopup);
+        cx.dispatch_action(zed_actions::zenith_search::ReplaceInDirectory {
+            directory: "inc".into(),
+            replace: !open_replace,
+        });
+        cx.run_until_parked();
+        let modal = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .expect("a popup is open")
+        });
+        modal.update_in(cx, |m, window, cx| m.set_query("add_action", window, cx));
+        cx.run_until_parked();
+        assert_eq!(modal.read_with(cx, |m, _| m.is_replace()), !open_replace);
+        assert!(modal.read_with(cx, |m, _| m.scope() == find_in_files::Scope::Directory));
+        assert_eq!(modal.read_with(cx, |m, _| m.hit_labels()), ["a.php:1"]);
+    }
+
+    #[gpui::test]
+    async fn test_replace_in_directory_replaces_an_open_find_popup(cx: &mut TestAppContext) {
+        reopen_in_other_mode(false, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_find_in_directory_replaces_an_open_replace_popup(cx: &mut TestAppContext) {
+        reopen_in_other_mode(true, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_set_directory_refreshes_when_the_text_is_unchanged(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(
+            serde_json::json!({ "inc": { "a.php": "add_action();\n" }, "b.php": "add_action();\n" }),
+            cx,
+        )
+        .await;
+        modal.update_in(cx, |m, window, cx| m.set_query("add_action", window, cx));
+        cx.run_until_parked();
+        // Open Files finds nothing: no tab is open.
+        modal.update_in(cx, |m, window, cx| {
+            m.pick_scope(find_in_files::Scope::OpenFiles, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.hit_labels()).is_empty());
+        // The directory text stays "": no edit event, yet the scope is the root folder.
+        modal.update_in(cx, |m, window, cx| m.set_directory("", window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            modal.read_with(cx, |m, _| m.scope()),
+            find_in_files::Scope::Directory
+        );
+        assert_eq!(
+            modal.read_with(cx, |m, _| m.hit_labels()),
+            ["b.php:1", "a.php:1"]
+        );
     }
 
     #[gpui::test]

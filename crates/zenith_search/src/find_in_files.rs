@@ -925,6 +925,11 @@ impl FindInFilesModal {
             .update(cx, |editor, cx| editor.set_text(mask, window, cx));
     }
 
+    /// Lets `hide_modal` dismiss the popup even when pinned.
+    pub(crate) fn close_for_reopen(&mut self) {
+        self.closing = true;
+    }
+
     pub(crate) fn set_directory(
         &mut self,
         directory: &str,
@@ -934,6 +939,10 @@ impl FindInFilesModal {
         self.scope = Scope::Directory;
         self.directory
             .update(cx, |editor, cx| editor.set_text(directory, window, cx));
+        // Unchanged text fires no edit event, but the scope did change.
+        if !self.query.read(cx).text(cx).trim().is_empty() {
+            self.refresh(window, cx);
+        }
         cx.notify();
     }
 
