@@ -45,20 +45,52 @@ pub enum ProjectKind {
     Php,
 }
 
-/// WordPress: a plugin or theme header, `wp-config.php` or `wp-content`.
+/// WordPress: a plugin or theme header, `wp-config.php` or `wp-content`, in the folder or in
+/// one of its direct child folders (a parent folder holding plugin repos).
 /// Laravel: `artisan` and `laravel/framework` in `composer.json`.
 pub fn detect_project(root: &Path) -> ProjectKind {
-    if root.join("wp-config.php").exists()
-        || root.join("wp-content").is_dir()
-        || has_header(&root.join("style.css"), "Theme Name:")
-        || top_level_php_files(root).any(|file| has_header(&file, "Plugin Name:"))
-    {
+    if is_wordpress_root(root) {
         return ProjectKind::WordPress;
     }
     if root.join("artisan").is_file() && composer_requires(root, "laravel/framework") {
         return ProjectKind::Laravel;
     }
+    if project_child_dirs(root)
+        .iter()
+        .any(|child| is_wordpress_root(child))
+    {
+        return ProjectKind::WordPress;
+    }
     ProjectKind::Php
+}
+
+fn is_wordpress_root(dir: &Path) -> bool {
+    dir.join("wp-config.php").exists()
+        || dir.join("wp-content").is_dir()
+        || has_header(&dir.join("style.css"), "Theme Name:")
+        || top_level_php_files(dir).any(|file| has_header(&file, "Plugin Name:"))
+}
+
+/// The most direct child folders of a parent folder that are looked at as projects.
+pub const MAX_CHILD_PROJECTS: usize = 64;
+
+/// Direct child folders of `root` that can be projects: not hidden, not `vendor` or
+/// `node_modules`, not symlinks (a link could leave the opened folder). At most
+/// [`MAX_CHILD_PROJECTS`], in directory order.
+pub fn project_child_dirs(root: &Path) -> Vec<PathBuf> {
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            !name.starts_with('.') && name != "vendor" && name != "node_modules"
+        })
+        .map(|entry| entry.path())
+        .take(MAX_CHILD_PROJECTS)
+        .collect()
 }
 
 fn top_level_php_files(root: &Path) -> impl Iterator<Item = PathBuf> {
@@ -1569,6 +1601,63 @@ mod tests {
         );
         write(library.path(), "src/Thing.php", "<?php\nclass Thing {}");
         assert_eq!(detect_project(library.path()), ProjectKind::Php);
+    }
+
+    #[test]
+    fn test_detects_wordpress_plugin_in_child_folder() {
+        let parent = tempfile::tempdir().unwrap();
+        write(parent.path(), "notes/readme.txt", "x");
+        write(
+            parent.path(),
+            "food-menu/food-menu.php",
+            "<?php\n/*\nPlugin Name: Food Menu\n*/",
+        );
+        assert_eq!(detect_project(parent.path()), ProjectKind::WordPress);
+        assert!(looks_like_php(parent.path()));
+
+        // A Laravel root stays Laravel even with a plugin folder inside it.
+        let app = tempfile::tempdir().unwrap();
+        write(app.path(), "artisan", "");
+        write(
+            app.path(),
+            "composer.json",
+            r#"{"require": {"laravel/framework": "^11.0"}}"#,
+        );
+        write(app.path(), "plugin/p.php", "<?php\n// Plugin Name: P");
+        assert_eq!(detect_project(app.path()), ProjectKind::Laravel);
+    }
+
+    #[test]
+    fn test_child_without_header_stays_php() {
+        let parent = tempfile::tempdir().unwrap();
+        write(parent.path(), "lib/Thing.php", "<?php\nclass Thing {}");
+        // Hidden, `vendor`, `node_modules` and grandchild folders do not count.
+        write(parent.path(), ".hidden/p.php", "<?php\n// Plugin Name: H");
+        write(parent.path(), "vendor/p.php", "<?php\n// Plugin Name: V");
+        write(
+            parent.path(),
+            "node_modules/p.php",
+            "<?php\n// Plugin Name: N",
+        );
+        write(parent.path(), "lib/deep/p.php", "<?php\n// Plugin Name: D");
+        assert_eq!(detect_project(parent.path()), ProjectKind::Php);
+    }
+
+    #[test]
+    fn test_child_scan_is_capped() {
+        let parent = tempfile::tempdir().unwrap();
+        for index in 0..(MAX_CHILD_PROJECTS + 36) {
+            write(parent.path(), &format!("child-{index}/a.txt"), "x");
+        }
+        write(parent.path(), "vendor/a.txt", "x");
+        write(parent.path(), "file.txt", "x");
+        let children = project_child_dirs(parent.path());
+        assert_eq!(children.len(), MAX_CHILD_PROJECTS);
+        assert!(children.iter().all(|child| {
+            child
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("child-"))
+        }));
     }
 
     #[test]
