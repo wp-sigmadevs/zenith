@@ -354,12 +354,12 @@
     },
   },
   {
-    // The search field: plain backspace edits the query, so removal takes shift (as upstream's
-    // recent projects list); cmd-n is the editor's own otherwise.
+    // The search field sits under ZenithWelcome, so cmd-1..4, cmd-f and cmd-n above work there
+    // too. Plain backspace edits the query, so removal takes shift (as upstream's recent
+    // projects list); with text in the query the handler edits the query instead.
     "context": "ZenithWelcome > Picker > Editor",
     "bindings": {
       "shift-backspace": "zenith_welcome::RemoveRecentProject",
-      "cmd-n": "zenith_welcome::NewProject",
     },
   },
 ]

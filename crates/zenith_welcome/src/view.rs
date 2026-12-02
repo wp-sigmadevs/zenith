@@ -741,6 +741,14 @@ impl Render for ZenithWelcome {
                 if this.page != Page::Projects {
                     return;
                 }
+                // Shift is often still down after a capital letter: with text in the query,
+                // behave like plain backspace instead of dropping a project.
+                if !this.projects.read(cx).query(cx).is_empty() {
+                    if let Ok(backspace) = cx.build_action("editor::Backspace", None) {
+                        window.dispatch_action(backspace, cx);
+                    }
+                    return;
+                }
                 this.projects.update(cx, |picker, cx| {
                     let ix = picker.delegate.selected_index();
                     projects::remove_project(picker, ix, window, cx);

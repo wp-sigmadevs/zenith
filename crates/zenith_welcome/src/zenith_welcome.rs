@@ -1319,6 +1319,39 @@ mod tests {
         assert_eq!(matched(&view, cx), vec!["/code/laravel-crm"]);
     }
 
+    /// Shift is often still down after a capital letter: with text in the query, ⇧⌫ must edit
+    /// the query like plain ⌫, never drop a project from the recent list.
+    #[gpui::test]
+    async fn shift_backspace_with_a_query_edits_the_query(cx: &mut TestAppContext) {
+        let (view, cx) = welcome_with_keys(cx).await;
+        seed_projects(
+            &view,
+            vec![
+                recent(1, "/code/laravel-crm"),
+                recent(2, "/sites/radius-theme"),
+            ],
+            cx,
+        );
+        cx.simulate_keystrokes("cmd-f");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_input("rad");
+        cx.run_until_parked();
+        let picker = view.read_with(cx, |view, _| view.projects().clone());
+        assert_eq!(picker.read_with(cx, |p, cx| p.query(cx)), "rad");
+
+        cx.simulate_keystrokes("shift-backspace");
+        cx.run_until_parked();
+        assert_eq!(picker.read_with(cx, |p, cx| p.query(cx)), "ra");
+        picker.update_in(cx, |p, window, cx| p.set_query("", window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            matched(&view, cx),
+            vec!["/code/laravel-crm", "/sites/radius-theme"],
+            "nothing was removed"
+        );
+    }
+
     /// Startup binds `zenith.json` with `.unwrap()`: one unknown action name panics the app
     /// (crates/zed/src/zed.rs). Other crates' actions are not registered in this test, so only
     /// the welcome bindings are checked; the dev build covers the rest.
@@ -1347,7 +1380,6 @@ mod tests {
                 "ZenithWelcome cmd-f zenith_welcome::FocusProjectSearch",
                 "ZenithWelcome cmd-n zenith_welcome::NewProject",
                 "ZenithWelcome > Picker > Editor shift-backspace zenith_welcome::RemoveRecentProject",
-                "ZenithWelcome > Picker > Editor cmd-n zenith_welcome::NewProject",
             ] {
                 assert!(welcome.iter().any(|b| b == want), "missing binding: {want}");
             }

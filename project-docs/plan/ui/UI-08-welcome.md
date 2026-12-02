@@ -544,8 +544,7 @@ Dependencies, by chunk, in `[dependencies]` of `crates/zenith_welcome/Cargo.toml
   {
     "context": "ZenithWelcome > Picker > Editor",
     "bindings": {
-      "shift-backspace": "zenith_welcome::RemoveRecentProject",
-      "cmd-n": "zenith_welcome::NewProject"
+      "shift-backspace": "zenith_welcome::RemoveRecentProject"
     }
   }
   ```
@@ -707,7 +706,7 @@ Code wins over the plan text in these places:
 Code wins over the plan text in these places:
 - `assets/keymaps/zenith.json` gets the two blocks from the spec (comments in the file's own style, trailing commas). The action namespace is `zenith_welcome` (checked against `actions!(zenith_welcome, ..)` in `view.rs`).
 - The tests load the real `default-macos.json` + `zenith.json` through the existing `bind_real_keymaps` (not `cx.bind_keys` with hand-written keys): a hand-bound key would pass with the keymap file untouched. Each of the four key tests fails with its binding removed from the file.
-- `zenith_keymap_welcome_actions_resolve` parses `zenith.json` (`KeymapFile::parse`, JSONC) and runs `cx.build_action` on every binding whose context mentions `ZenithWelcome`, and pins the eight expected bindings. It cannot assert the whole file loads: other fork crates' actions (`zenith_search::..`, `zenith_http::..`) are not registered in this crate's tests. The whole-file check is the dev-build launch.
+- `zenith_keymap_welcome_actions_resolve` parses `zenith.json` (`KeymapFile::parse`, JSONC) and runs `cx.build_action` on every binding whose context mentions `ZenithWelcome`, and pins the seven expected bindings. It cannot assert the whole file loads: other fork crates' actions (`zenith_search::..`, `zenith_http::..`) are not registered in this crate's tests. The whole-file check is the dev-build launch.
 - Footer is back to "(artisan, wp-content, next.config.js). ↑ ↓ choose, ↵ open, ⇧⌫ remove from list." (see §13). The New Project header button shows the ⌘N hint (`ZButton::key_hint`). Nav keycaps ⌘1..⌘4 appear by themselves (`KeyCaps::for_action`).
-- Not done: the ⌘F keycap inside the search field. `KeyCaps::for_action` resolves in the focused context, and inside the field `ZenithWelcome > Picker > Editor` has no ⌘F (the editor's own ⌘F wins there), so the cap would vanish on focus. Needs a fixed glyph or a context-free lookup.
-- Not covered by a test: ⌘N inside the search field (second block); ⌘F while the search field already has focus (Editor's own ⌘F binding is deeper than the `ZenithWelcome` block).
+- Not done: the ⌘F keycap inside the search field is unchecked. The field sits under `ZenithWelcome` and the editor binds ⌘F only in `Editor && mode == full` (not a single-line field), so `KeyCaps::for_action` should find ⌘F there; check in the app.
+- The search field needs no ⌘1..4, ⌘F or ⌘N of its own: it is under `ZenithWelcome`, so the first block covers it (review of 7e14ace7f1). The second block holds only ⇧⌫; with text in the query the handler sends `editor::Backspace` instead of removing a project (test `shift_backspace_with_a_query_edits_the_query`).
