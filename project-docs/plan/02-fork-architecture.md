@@ -61,7 +61,7 @@ Rule: an inline edit in an upstream file is a **call site only** (one line, or a
 |---|---|---|
 | `Cargo.toml` | `:279` member `"crates/zenith_ui"`; `:583` `zenith_ui = { path = "crates/zenith_ui" }` | none |
 | `crates/workspace/Cargo.toml` | `:76` `zenith_ui.workspace = true` (workspace depends on `zenith_ui`; owner-approved; `zenith_ui` stays a leaf crate) | none |
-| `assets/settings/default.json` | `:647` `title_bar.show_worktree_name` false; `:840` `search.button` false; `:2000` `edit_predictions.button` false; `:2103` `status_bar.active_language_button` false (4 hidden upstream buttons, fork defaults) | none |
+| `assets/settings/default.json` | `:647` `title_bar.show_worktree_name` false; `:840` `search.button` false; `:2000` `edit_predictions.button` false; `:2103` `status_bar.active_language_button` false (4 hidden upstream buttons, fork defaults); `:629` `use_system_window_tabs` true (item 6, merge project windows) | none |
 | `crates/ui/src/components/tab.rs` | `:80` and `:84` `+ zenith_tab_extra(cx)` | `:248` `TallTabs` global + `zenith_tab_extra` (4 px only while islands are on) |
 | `crates/ui/src/components/context_menu.rs` | none new; edits are inside the existing Zenith fn `zenith_default_icon` (`:1524`, arms `:1531-1546`) | n/a (fn already in upstream impl) |
 | `crates/workspace/src/pane.rs` | `:2939` `zenith_active_tab_line(cx)`; `:3128` `zenith_tab_menu(..)`; `:4654` `placeholder.child(zenith_empty_editor())` | `:9984` onward: `zenith_active_tab_line`, `zenith_empty_editor` (`:9997`), `zenith_tab_menu` (`:10088`), `mod zenith_tests` |

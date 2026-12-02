@@ -922,6 +922,39 @@ fn bar_items_follow_phpstorm_order() {
 }
 
 #[test]
+fn test_window_menu_has_project_window_items() {
+    let arranged = with_extras(extras_where(|_| true, false));
+    // Ours lead, then a separator, then upstream's own items.
+    assert_eq!(
+        shape(find(&arranged, "Window")),
+        [
+            "workspace::ActivateNextWindow",
+            "workspace::ActivatePreviousWindow",
+            "window::MergeAllWindows",
+            "-",
+            "zed::Minimize",
+        ]
+    );
+    assert_eq!(
+        labels(find(&arranged, "Window"))[..3],
+        [
+            "Next Project Window",
+            "Previous Project Window",
+            "Merge All Project Windows"
+        ]
+    );
+}
+
+#[gpui::test]
+fn test_system_window_tabs_default_on(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        assert!(workspace::WorkspaceSettings::get_global(cx).use_system_window_tabs);
+    });
+}
+
+#[test]
 fn upstream_items_the_bar_items_repeat_stay_single_and_keep_their_place() {
     let arranged = with_extras(extras_where(|_| true, false));
     let mut all = Vec::new();
@@ -1061,6 +1094,7 @@ const UNLINKED: &[&str] = &[
     "zenith_problems::",
     "zenith_refactor::",
     "zenith_run::",
+    "window::",
     "zenith_scratches::",
     "zenith_http::",
     "git::DiffBranch",

@@ -161,7 +161,19 @@ fn run() -> Vec<Spec> {
     ]
 }
 
-/// The four menus' items, in bar order. `resolve` turns an action name into an action.
+fn window() -> Vec<Spec> {
+    use Spec::Item;
+    vec![
+        Item("Next Project Window", "workspace::ActivateNextWindow"),
+        Item(
+            "Previous Project Window",
+            "workspace::ActivatePreviousWindow",
+        ),
+        Item("Merge All Project Windows", "window::MergeAllWindows"),
+    ]
+}
+
+/// The five menus' items, in bar order. `resolve` turns an action name into an action.
 pub(crate) fn build(
     mut resolve: impl FnMut(&str) -> Option<Box<dyn Action>>,
     ai_disabled: bool,
@@ -177,6 +189,7 @@ pub(crate) fn build(
         ("Refactor", refactor()),
         ("Run", run()),
         ("Git", git()),
+        ("Window", window()),
     ]
     .into_iter()
     .map(|(menu, spec)| {
@@ -186,11 +199,11 @@ pub(crate) fn build(
     .collect()
 }
 
-/// Every action name the Code, Refactor, Run and Git menus look up, for tests that check they
+/// Every action name the Code, Refactor, Run, Git and Window menus look up, for tests that check they
 /// exist.
 pub fn bar_action_names() -> Vec<&'static str> {
     let mut names = Vec::new();
-    for spec in [code(), refactor(), run(), git()] {
+    for spec in [code(), refactor(), run(), git(), window()] {
         names.extend(spec_names(spec));
     }
     names
