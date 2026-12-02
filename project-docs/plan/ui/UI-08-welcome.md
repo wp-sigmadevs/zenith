@@ -10,7 +10,22 @@
 | Upstream lines | 0 |
 | Crates | `zenith_welcome` (existing), `zenith_ui` (new module `avatar`, moved from `zenith_title_bar`), `zenith_title_bar` (re-export only), `assets/keymaps/zenith.json` (fork file) |
 
-Verified against `~/GithubRepos/zed`, branch `develop` @ `e18075c028`. All `path:line` are in that checkout. `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
+Verified against `~/GithubRepos/zenith`, branch `ui/00-design-tokens` (first pass `e18075c028`; re-verified 2026-12-02, see below). All `path:line` are in that checkout. `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
+
+## Verification 2026-12-02 (Opus)
+
+Status (as of the 2026-12-02 verification; 8.1 and 8.2a were built and reviewed afterwards, see §12): none of chunks 8.1 to 8.5 was built. Kit deps are built, except `zenith_ui::avatar` (chunk 8.2 creates it). `zenith_ui`, `release_channel` and `ui_input` are not yet dependencies of `zenith_welcome`. Verdict: all of 8.1 to 8.5 are ready.
+
+Fixes made to the body: repo, branch, target dir and plan path in the builder prompt; no hard-coded ⌘O hint (8.1); the avatar tests move to `avatar.rs` unchanged (8.2); ZButton fallbacks (8.3); `cx.bind_keys` test (8.5). Resolved verify-greps: `HighlightedLabel::buffer_font`, `IconButton::visible_on_hover`, `HistoryManager` exported (`workspace.rs:70`), `delete_history` (`history_manager.rs:93`). The brand row's logo is the welcome page's own and stays; the owner removed only the title-bar mark.
+
+Owner answers 2026-12-02:
+
+| Q | Answer |
+|---|---|
+| Q2 | ⌘1 to ⌘4, ⌘F, ⌘N bound only in the `ZenithWelcome` context; no key for Clone |
+| Q3 | One global "Trust all projects" switch |
+| Q4 | ⇧⌫ for remove |
+| Q8 | Keep the title-bar badge rule |
 
 ## 1. Target (what the board shows)
 
@@ -260,7 +275,7 @@ Dependencies, by chunk, in `[dependencies]` of `crates/zenith_welcome/Cargo.toml
              .child(zenith_ui::ZButton::primary("new-project", "New Project").large().icon(IconName::Plus)
                  .key_hint("⌘N").on_click(|_, window, cx| window.dispatch_action(NewProject.boxed_clone(), cx)))
              .child(zenith_ui::ZButton::secondary("open", "Open").large().icon(IconName::Folder)
-                 .key_hint("⌘O").on_click(|_, window, cx| window.dispatch_action(Open::DEFAULT.boxed_clone(), cx)))
+                 .on_click(|_, window, cx| window.dispatch_action(Open::DEFAULT.boxed_clone(), cx)))
              .child(zenith_ui::ZButton::secondary("clone", "Clone from VCS").large().icon(IconName::GitBranch)
                  .on_click(|_, window, cx| window.dispatch_action(git::Clone.boxed_clone(), cx))))
          .child(self.projects.clone())
@@ -270,7 +285,7 @@ Dependencies, by chunk, in `[dependencies]` of `crates/zenith_welcome/Cargo.toml
                  .size(LabelSize::Custom(zenith_ui::tokens::FS_SMALL)).color(Color::Placeholder)))
          .into_any_element(),
      ```
-     Key hints on ⌘N and ⌘O only appear once Q2 is answered; until then pass no `.key_hint` for New Project (⌘O is upstream `workspace::Open` in `default-macos.json:699` only; the fork's default JetBrains keymap unbinds it in Workspace, `macos/jetbrains.json:6`, and binds it to Go to Class at `:143`, so show no ⌘O hint). In the main page container (`view.rs:311-317`) change `.p_8().gap_4()` to `.py(px(20.)).px(px(28.))`.
+     The Open button has no hard-coded `.key_hint`: in the fork's JetBrains keymap ⌘O is Go to Class (`assets/keymaps/macos/jetbrains.json:6`, `:143`; `assets/keymaps/zenith.json:11`), not `workspace::Open`. If a hint is wanted, take it from `zenith_ui::empty_editor::binding_glyphs(&Open::DEFAULT, window)`; otherwise none. The New Project hint ⌘N is valid because 8.5 binds it in `ZenithWelcome` (Q2 answered). In the main page container (`view.rs:311-317`) change `.p_8().gap_4()` to `.py(px(20.)).px(px(28.))`.
   6. Search field: in `projects.rs` add to `impl PickerDelegate for ProjectsDelegate`:
      ```rust
      fn render_editor(
@@ -509,7 +524,7 @@ Dependencies, by chunk, in `[dependencies]` of `crates/zenith_welcome/Cargo.toml
 - Commit: `feat(zenith_welcome): board 13 Plugins rows with progress and retry`
 - Done when: clicking Install with the network off shows "Install failed" and Retry.
 
-### Chunk 8.5 — Shortcuts (only after Q2 is answered)
+### Chunk 8.5 — Shortcuts (Q2 answered 2026-12-02)
 
 - Files: EDIT `assets/keymaps/zenith.json`.
 - Add, at the end of the array (anchor: the last `}` before the closing `]`):
@@ -534,9 +549,9 @@ Dependencies, by chunk, in `[dependencies]` of `crates/zenith_welcome/Cargo.toml
     }
   }
   ```
-  Use only the keys the owner approved in Q2. ⌘O does not reach `workspace::Open` under the default JetBrains keymap (`macos/jetbrains.json:6,143`); do not advertise it. Remove any line the owner rejects.
-- Test: reuse the `zenith.json` loader at `crates/zenith_welcome/src/open_choice/tests.rs:290-305`, then assert `cmd-3` in the welcome dispatches `ShowPlugins` (page becomes Plugins) via `simulate_keystrokes("cmd-3")`.
-- Gate adds: launch the app once (an unknown action name in `zenith.json` panics at startup, `crates/zed/src/zed.rs:2393-2401`). `zenith.json` loads even when the welcome feature is off, so an unregistered `zenith_welcome::*` action would panic there; the launch check covers it.
+  Q2 answer: ⌘1 to ⌘4, ⌘F and ⌘N, bound only in the `ZenithWelcome` context; no key for Clone. They shadow JetBrains ⌘1/⌘N only while the welcome tab has focus. ⌘O is not touched (Go to Class in this keymap).
+- Test: in `zenith_welcome.rs` tests bind the keys with `cx.bind_keys` (there is no `zenith.json` loader in the `zenith_menus` tests) in the test (pattern UI-01 §5 test init), `simulate_keystrokes("cmd-3")`, and assert the page becomes Plugins (`ShowPlugins`).
+- Gate adds: launch the app once (an unknown action name in `zenith.json` panics at startup, `crates/zed/src/zed.rs:2393-2401`).
 - Commit: `feat(zenith_welcome): welcome screen shortcuts`
 
 ## 6. Upstream hooks
@@ -586,7 +601,7 @@ Gates (run unpiped, report each exit code):
 export CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/Users/srafiz/GithubProjects/zenith/target   (DEVELOPER_DIR unset on the home Mac)
 df -h ~   (stop if < 30 GiB free)
 cargo check -p zenith ; cargo nextest run -p zenith_welcome ; cargo clippy -p zenith_welcome --tests -- -D warnings
-Commit with the chunk's exact message (git commit --only <paths>).
+Commit with the chunk's exact message (git commit --only <paths>), then run `cargo check -p zenith` again after each commit.
 Report: first line DONE|PARTIAL|BLOCKED; files changed; each gate command with exit code; tests added;
 screenshots the owner must take (the §7 items this chunk covers).
 ```

@@ -12,12 +12,15 @@ pub use tab_bar_end::{
 use std::rc::Rc;
 
 use gpui::{AnyElement, App, Context, Entity, IntoElement, Render, Window};
-use settings::{RegisterSetting, Settings, SettingsContent};
+use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore};
 use theme::ActiveTheme as _;
 use ui::{ContextMenu, IconButton, PopoverMenu, Tooltip, prelude::*};
 use workspace::{
     IslandsActive, Workspace,
-    dock::{Dock, DockPosition, DraggedPanelButton, PanelButtons, RailsActive, zenith_panel_title},
+    dock::{
+        Dock, DockPosition, DraggedPanelButton, PanelButtons, RailLabels, RailsActive,
+        zenith_panel_title,
+    },
 };
 
 /// `zenith.rails.enabled` and `zenith.ui.islands`: read once at init, so a change takes
@@ -26,6 +29,8 @@ use workspace::{
 pub struct RailsSettings {
     pub enabled: bool,
     pub islands: bool,
+    /// `zenith.rails.labels`; unlike the other two it applies live.
+    pub labels: bool,
 }
 
 impl Settings for RailsSettings {
@@ -38,12 +43,24 @@ impl Settings for RailsSettings {
             islands: zenith
                 .and_then(|zenith| zenith.ui.as_ref()?.islands)
                 .unwrap_or(true),
+            labels: zenith
+                .and_then(|zenith| zenith.rails.as_ref()?.labels)
+                .unwrap_or(true),
         }
     }
 }
 
 pub fn init(cx: &mut App) {
     let settings = *RailsSettings::get_global(cx);
+    cx.set_global(RailLabels(settings.labels));
+    // The panel buttons already repaint on a settings change; this only keeps the flag current.
+    cx.observe_global::<SettingsStore>(|cx| {
+        let labels = RailsSettings::get_global(cx).labels;
+        if cx.global::<RailLabels>().0 != labels {
+            cx.set_global(RailLabels(labels));
+        }
+    })
+    .detach();
     if settings.islands {
         cx.set_global(IslandsActive);
         cx.set_global(ui::TallTabs);
@@ -189,6 +206,9 @@ fn overflow_button(docks: &[Entity<Dock>], window: &Window, cx: &App) -> Option<
                     .trigger_with_tooltip(
                         IconButton::new("zenith-rail-overflow-button", IconName::Ellipsis)
                             .icon_size(IconSize::Small)
+                            .when_some(zenith_ui::tokens::on_dark_bar(cx), |this, c| {
+                                this.icon_color(Color::Custom(c))
+                            })
                             .size(ButtonSize::Medium)
                             .width(px(30.))
                             .tab_index(0isize)
@@ -277,7 +297,7 @@ mod tests {
             .debug_bounds("zenith-right-rail")
             .expect("right rail is drawn");
         assert_eq!(left.size.width, workspace::RAIL_WIDTH);
-        assert_eq!(left.size.width, px(40.));
+        assert_eq!(left.size.width, px(60.));
         assert_eq!(right.size.width, workspace::RAIL_WIDTH);
         assert!(left.right() <= right.left());
         assert!(cx.debug_bounds("zenith-center-island").is_some());
@@ -298,6 +318,7 @@ mod tests {
             settings::ZenithSettingsContent {
                 rails: Some(settings::ZenithRailsSettingsContent {
                     enabled: Some(false),
+                    ..Default::default()
                 }),
                 ..Default::default()
             },
@@ -313,6 +334,155 @@ mod tests {
             );
             assert!(cx.has_global::<ui::TallTabs>());
         });
+    }
+
+    /// A rail with one panel that has an icon, so it draws a button.
+    async fn open_with_panel(
+        cx: &mut TestAppContext,
+        labels: Option<bool>,
+    ) -> gpui::VisualTestContext {
+        set_zenith_settings(
+            cx,
+            settings::ZenithSettingsContent {
+                rails: Some(settings::ZenithRailsSettingsContent {
+                    labels,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let mut cx = open_window(cx, true).await;
+        add_icon_panel(&mut cx);
+        cx
+    }
+
+    fn add_icon_panel(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            let multi = window.root::<MultiWorkspace>().flatten().unwrap();
+            let ws = multi.read(cx).workspace().clone();
+            ws.update(cx, |workspace, cx| {
+                let panel = cx.new(|cx| {
+                    let mut panel =
+                        workspace::dock::test::TestPanel::new(DockPosition::Left, 100, cx);
+                    panel.icon = Some(IconName::FileTree);
+                    panel
+                });
+                workspace.add_panel(panel, window, cx);
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    async fn test_rail_buttons_show_labels(cx: &mut TestAppContext) {
+        let cx = &mut open_with_panel(cx, None).await;
+        let rail = cx.debug_bounds("zenith-left-rail").expect("left rail");
+        let label = cx
+            .debug_bounds("zenith-rail-label-TestPanel")
+            .expect("labels are on by default");
+        assert!(rail.contains(&label.origin) && label.right() <= rail.right());
+        assert_eq!(rail.size.width, px(60.));
+    }
+
+    #[gpui::test]
+    async fn test_rail_labels_off_keep_the_width(cx: &mut TestAppContext) {
+        let cx = &mut open_with_panel(cx, Some(false)).await;
+        assert!(cx.debug_bounds("zenith-rail-label-TestPanel").is_none());
+        let rail = cx.debug_bounds("zenith-left-rail").expect("left rail");
+        assert_eq!(rail.size.width, px(60.));
+    }
+
+    #[gpui::test]
+    async fn test_rail_labels_follow_the_setting_live(cx: &mut TestAppContext) {
+        let cx = &mut open_with_panel(cx, None).await;
+        assert!(cx.debug_bounds("zenith-rail-label-TestPanel").is_some());
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content
+                        .zenith
+                        .get_or_insert_default()
+                        .rails
+                        .get_or_insert_default()
+                        .labels = Some(false);
+                });
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("zenith-rail-label-TestPanel").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_click_on_a_rail_label_toggles_its_panel(cx: &mut TestAppContext) {
+        let cx = &mut open_with_panel(cx, None).await;
+        let toggled = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let toggled = toggled.clone();
+            cx.on_action(move |_: &workspace::dock::test::ToggleTestPanel, _| {
+                toggled.set(toggled.get() + 1)
+            });
+        });
+        let label = cx
+            .debug_bounds("zenith-rail-label-TestPanel")
+            .expect("label");
+        cx.simulate_click(label.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(toggled.get(), 1, "the label is part of the button");
+        // The icon's own handler stops the click, so the column does not fire it twice.
+        let icon_y = label.top() - px(8.);
+        cx.simulate_click(
+            gpui::point(label.center().x, icon_y),
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        assert_eq!(toggled.get(), 2);
+    }
+
+    #[test]
+    fn test_every_built_in_rail_label_fits_the_rail() {
+        use workspace::dock::{ZENITH_RAIL_LABEL_MAX, zenith_rail_text};
+        // The icon tooltip of every panel in the tree, with its persistent name where upstream
+        // gives the panel a title of its own.
+        let panels = [
+            ("AgentPanel", "Agent Panel"),
+            ("CollabPanel", "Collab Panel"),
+            ("DebugPanel", "Debug Panel"),
+            ("GitPanel", "Git Panel"),
+            ("Outline Panel", "Outline Panel"),
+            ("Project Panel", "Project Panel"),
+            ("TerminalPanel", "Terminal Panel"),
+            ("Agent Review Panel", "Agent Review"),
+            ("Remote Host Panel", "Remote Host"),
+            ("NextJsPanel", "Next.js App Router"),
+            ("Scratches Panel", "Scratches"),
+            ("WorkspaceReadingPanel", "Reader"),
+            ("WpHooksPanel", "WordPress Hooks"),
+            ("TODO Panel", "TODO"),
+            ("LaravelPanel", "Laravel Routes & Views"),
+            ("Problems Panel", "Problems"),
+            ("NotificationPanel", "Notification Panel"),
+        ];
+        for (name, tooltip) in panels {
+            let text = zenith_rail_text(name, tooltip);
+            assert!(
+                text.chars().count() <= ZENITH_RAIL_LABEL_MAX,
+                "{name}: {text:?} is longer than {ZENITH_RAIL_LABEL_MAX}"
+            );
+        }
+        assert_eq!(zenith_rail_text("x", "Notification Panel"), "Alerts");
+        assert_eq!(zenith_rail_text("x", "Some Future Panel"), "Some Fut…");
+    }
+
+    #[test]
+    fn test_rail_label_text() {
+        use workspace::dock::zenith_rail_text;
+        assert_eq!(
+            zenith_rail_text("Outline Panel", "Outline Panel"),
+            "Structure"
+        );
+        assert_eq!(zenith_rail_text("Git Panel", "Git Panel"), "Git");
+        assert_eq!(zenith_rail_text("x", "Laravel Routes & Views"), "Laravel");
+        assert_eq!(zenith_rail_text("x", "Scratches"), "Scratches");
     }
 
     #[gpui::test]
@@ -405,7 +575,8 @@ mod tests {
             let multi = window.root::<MultiWorkspace>().flatten().unwrap();
             let ws = multi.read(cx).workspace().clone();
             ws.update(cx, |workspace, cx| {
-                let panel = cx.new(|cx| workspace::dock::test::TestPanel::new(DockPosition::Left, 100, cx));
+                let panel =
+                    cx.new(|cx| workspace::dock::test::TestPanel::new(DockPosition::Left, 100, cx));
                 workspace.add_panel(panel, window, cx);
             });
         });
@@ -420,8 +591,8 @@ mod tests {
             let multi = window.root::<MultiWorkspace>().flatten().unwrap();
             let ws = multi.read(cx).workspace().clone();
             ws.update(cx, |workspace, cx| {
-                let panel = cx
-                    .new(|cx| workspace::dock::test::TestPanel::new(DockPosition::Left, 100, cx));
+                let panel =
+                    cx.new(|cx| workspace::dock::test::TestPanel::new(DockPosition::Left, 100, cx));
                 workspace.add_panel(panel, window, cx);
             });
         });
@@ -439,7 +610,9 @@ mod tests {
             .expect("overflow button");
         cx.simulate_click(button.center(), gpui::Modifiers::none());
         draw(cx);
-        let item = cx.debug_bounds("MENU_ITEM-TestPanel").expect("overflow entry");
+        let item = cx
+            .debug_bounds("MENU_ITEM-TestPanel")
+            .expect("overflow entry");
         cx.simulate_click(item.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(toggled.get(), 1);

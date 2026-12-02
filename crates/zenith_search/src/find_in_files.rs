@@ -29,9 +29,9 @@ use project::{
 use settings::SeedQuerySetting;
 use text::{Point, ToPoint as _};
 use ui::{
-    Button, ButtonSize, ButtonStyle, Checkbox, ContextMenu, IconButton, IconPosition, Label,
-    PopoverMenu, PopoverMenuHandle, ScrollAxes, Scrollbars, TintColor, Tooltip, WithScrollbar,
-    prelude::*,
+    Button, ButtonSize, ButtonStyle, Checkbox, CommonAnimationExt, ContextMenu, IconButton,
+    IconPosition, Label, PopoverMenu, PopoverMenuHandle, ScrollAxes, Scrollbars, TintColor,
+    Tooltip, WithScrollbar, prelude::*,
 };
 use util::paths::PathMatcher;
 use workspace::{
@@ -44,8 +44,8 @@ use super::{
     popup::{Frame, NoDragPreview, PopupKind, preview_height, set_preview_height},
     style::{
         FIELD_HEIGHT, FOOTER_HEIGHT, HEADER_GAP, HEADER_HEIGHT, MASK_WIDTH, MIN_LIST_ROWS,
-        MIN_PREVIEW_HEIGHT, PADDING, POPUP_BAND, POPUP_FOOTER, PREVIEW_HEIGHT, ROW_HEIGHT,
-        SEARCH_BOX_HEIGHT, SPLITTER_HEIGHT, VISIBLE_ROWS,
+        MIN_PREVIEW_HEIGHT, PADDING, PREVIEW_HEIGHT, ROW_HEIGHT, SEARCH_BOX_HEIGHT,
+        SPLITTER_HEIGHT, VISIBLE_ROWS, popup_band,
     },
 };
 
@@ -214,6 +214,8 @@ pub struct FindInFilesModal {
     /// Enter sends the results to a project search tab instead of opening one hit.
     open_in_tab: bool,
     search: Task<()>,
+    /// A search is running: the header and an empty list say so instead of "No matches".
+    searching: bool,
     /// The card: dragging the header moves it, the corner grip resizes it.
     frame: Frame,
     /// The splitter, so the arrow keys can resize the preview.
@@ -246,6 +248,9 @@ impl Focusable for FindInFilesModal {
         self.query.read(cx).focus_handle(cx)
     }
 }
+
+/// The empty list's text while a search runs; it also gets the spinner.
+const SEARCHING: &str = "Searching…";
 
 impl FindInFilesModal {
     pub fn open(
@@ -345,6 +350,12 @@ impl FindInFilesModal {
                 editor.select_all(&editor::actions::SelectAll, window, cx);
             });
         }
+        // The window outside the popup stays live, so a pinned popup can be kept
+        // while right-clicking a folder in the Project panel.
+        let id = cx.entity_id();
+        workspace::zenith_set_click_through(id, true, cx);
+        subscriptions
+            .push(cx.on_release(move |_, cx| workspace::zenith_set_click_through(id, false, cx)));
         Self {
             query,
             mask,
@@ -374,6 +385,7 @@ impl FindInFilesModal {
             open_buffers: Vec::new(),
             open_in_tab: false,
             search: Task::ready(()),
+            searching: false,
             frame: Frame::with_replace_row(replace),
             splitter_focus: cx.focus_handle(),
             list: Rc::default(),
@@ -485,6 +497,8 @@ impl FindInFilesModal {
         let results = self
             .project
             .update(cx, |project, cx| project.search(built, cx));
+        self.searching = true;
+        cx.notify();
         self.search = cx.spawn_in(window, async move |this, cx| {
             let _search = results.task_handle;
             let mut hits: Vec<Hit> = Vec::new();
@@ -527,6 +541,7 @@ impl FindInFilesModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.searching = false;
         self._syntax_watch = watch_syntax(&hits, cx);
         self.hits = hits;
         self.capped = capped;
@@ -897,10 +912,24 @@ impl FindInFilesModal {
         window.dispatch_action(Box::new(action), cx);
     }
 
+    /// What the list says while it has no rows.
+    pub(crate) fn empty_text(&self, cx: &App) -> &'static str {
+        if self.query.read(cx).text(cx).trim().is_empty() {
+            "Type search query to find in files"
+        } else if self.searching {
+            SEARCHING
+        } else {
+            "No matches"
+        }
+    }
+
     /// "4 matches in 1 file"; empty until something is searched for.
     fn summary(&self, cx: &App) -> String {
         if self.query.read(cx).text(cx).trim().is_empty() {
             return String::new();
+        }
+        if self.searching {
+            return "Searching…".to_string();
         }
         let matches = self.hits.iter().map(|hit| hit.matches.len()).sum();
         let mut files: Vec<&ProjectPath> = self.hits.iter().map(|hit| &hit.project_path).collect();
@@ -925,6 +954,11 @@ impl FindInFilesModal {
             .update(cx, |editor, cx| editor.set_text(mask, window, cx));
     }
 
+    /// Lets `hide_modal` dismiss the popup even when pinned.
+    pub(crate) fn close_for_reopen(&mut self) {
+        self.closing = true;
+    }
+
     pub(crate) fn set_directory(
         &mut self,
         directory: &str,
@@ -934,7 +968,16 @@ impl FindInFilesModal {
         self.scope = Scope::Directory;
         self.directory
             .update(cx, |editor, cx| editor.set_text(directory, window, cx));
+        // Unchanged text fires no edit event, but the scope did change.
+        if !self.query.read(cx).text(cx).trim().is_empty() {
+            self.refresh(window, cx);
+        }
         cx.notify();
+    }
+
+    /// Puts the cursor in the search box (a rescope from outside the popup leaves focus elsewhere).
+    pub(crate) fn focus_query(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.query.read(cx).focus_handle(cx), cx);
     }
 
     /// The splitter pressed at `y`. Nothing changes until the pointer moves: a
@@ -1230,7 +1273,7 @@ impl FindInFilesModal {
             .px(PADDING)
             .gap(HEADER_GAP)
             .justify_between()
-            .bg(gpui::rgb(POPUP_BAND))
+            .bg(popup_band(cx))
             .child(
                 h_flex()
                     .gap(HEADER_GAP)
@@ -1523,15 +1566,28 @@ impl FindInFilesModal {
             .when(sized, |list| list.flex_1().min_h_0())
             .when(!sized, |list| list.h(px(ROW_HEIGHT * VISIBLE_ROWS)));
         if self.hits.is_empty() {
-            let text = if self.query.read(cx).text(cx).trim().is_empty() {
-                "Type search query to find in files"
-            } else {
-                "No matches"
-            };
+            // Centred in the list, like the preview's "No results to preview".
+            let text = self.empty_text(cx);
             return list
-                .px_4()
-                .py_1()
-                .child(Label::new(text).color(Color::Muted))
+                .child(
+                    h_flex()
+                        .debug_selector(|| "zenith-find-empty".into())
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .when(text == SEARCHING, |this| {
+                            this.child(
+                                div().debug_selector(|| "zenith-find-spinner".into()).child(
+                                    Icon::new(IconName::LoadCircle)
+                                        .size(IconSize::Small)
+                                        .color(Color::Muted)
+                                        .with_rotate_animation(2),
+                                ),
+                            )
+                        })
+                        .child(Label::new(text).color(Color::Muted)),
+                )
                 .into_any_element();
         }
         list.child(
@@ -1718,7 +1774,7 @@ impl FindInFilesModal {
             .px(PADDING)
             .gap_2()
             .justify_between()
-            .bg(gpui::rgb(POPUP_FOOTER))
+            .bg(popup_band(cx))
             .border_t_1()
             .border_color(cx.theme().colors().border_variant)
             .child(

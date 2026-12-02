@@ -16,7 +16,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use collections::HashMap;
-use editor::{Addon, Editor, EditorEvent};
+use editor::{Addon, Editor, EditorEvent, actions::MoveToEnd};
 use file_icons::FileIcons;
 use fs::{CreateOptions, Fs, RemoveOptions, RenameOptions};
 use futures::StreamExt as _;
@@ -476,7 +476,16 @@ fn grouped(mut items: Vec<Scratch>) -> (Vec<Scratch>, Vec<Row>) {
     (items, rows)
 }
 
-/// Creates an empty `scratch*.<ext>` in `dir` and returns its path. Never overwrites.
+/// What a new scratch starts with: PHP needs its open tag (as in PhpStorm); the rest start empty.
+fn starter(ext: &str) -> &'static str {
+    match ext {
+        "php" => "<?php\n\n",
+        _ => "",
+    }
+}
+
+/// Creates a `scratch*.<ext>` holding its [`starter`] text in `dir` and returns its path.
+/// Never overwrites.
 async fn create(fs: &dyn Fs, dir: &Path, ext: &str) -> Result<PathBuf> {
     fs.create_dir(dir).await?;
     let taken = read_paths(fs, dir)
@@ -493,6 +502,9 @@ async fn create(fs: &dyn Fs, dir: &Path, ext: &str) -> Result<PathBuf> {
         },
     )
     .await?;
+    if !starter(ext).is_empty() {
+        fs.write(&path, starter(ext).as_bytes()).await?;
+    }
     Ok(path)
 }
 
@@ -1099,11 +1111,21 @@ impl PickerDelegate for KindDelegate {
             window
                 .spawn(cx, async move |cx| {
                     let path = create(fs.as_ref(), &dir, ext).await?;
-                    workspace
+                    let item = workspace
                         .update_in(cx, |workspace, window, cx| {
                             workspace.open_abs_path(path, OpenOptions::default(), window, cx)
                         })?
                         .await?;
+                    // The cursor waits after the starter text, on the first line to type.
+                    if !starter(ext).is_empty() {
+                        cx.update(|window, cx| {
+                            if let Some(editor) = item.act_as::<Editor>(cx) {
+                                editor.update(cx, |editor, cx| {
+                                    editor.move_to_end(&MoveToEnd, window, cx)
+                                });
+                            }
+                        })?;
+                    }
                     anyhow::Ok(())
                 })
                 .detach_and_prompt_err(
@@ -1245,6 +1267,7 @@ impl ModalView for RenameModal {}
 mod tests {
     use super::*;
     use gpui::{KeyBinding, TestAppContext, VisualTestContext};
+    use language::Point;
     use settings::{ZenithScratchesSettingsContent, ZenithSettingsContent};
     use workspace::{AppState, MultiWorkspace};
 
@@ -1584,6 +1607,44 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn new_php_scratch_starts_with_the_open_tag_and_the_cursor_below_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (fixture, cx) = fixture(cx).await;
+        new_scratch(cx, 0);
+        let editor = active_editor(&fixture, cx);
+        let (text, cursor) = editor.update(cx, |editor, cx| {
+            (
+                editor.text(cx),
+                editor
+                    .selections
+                    .newest::<Point>(&editor.display_snapshot(cx))
+                    .head(),
+            )
+        });
+        assert_eq!(text, "<?php\n\n");
+        assert_eq!(cursor, Point::new(2, 0), "line 3, ready to type");
+        assert_eq!(
+            fixture
+                .fs
+                .load(&default_store_dir().join("scratch.php"))
+                .await
+                .unwrap(),
+            "<?php\n\n"
+        );
+        // Other languages stay empty.
+        new_scratch(cx, 1);
+        assert_eq!(
+            fixture
+                .fs
+                .load(&default_store_dir().join("scratch.js"))
+                .await
+                .unwrap(),
+            ""
+        );
+    }
+
+    #[gpui::test]
     async fn autosave_writes_a_dirty_scratch(cx: &mut TestAppContext) {
         let (fixture, cx) = fixture(cx).await;
         new_scratch(cx, 0);
@@ -1631,8 +1692,8 @@ mod tests {
         edit_and_wait(&editor, "<?php echo 2;", cx);
         assert_eq!(
             fixture.fs.load(Path::new("/proj/copy.php")).await.unwrap(),
-            "",
-            "a file the user moved into a project is never autosaved"
+            "<?php\n\n",
+            "a file the user moved into a project keeps its starter text and is never autosaved"
         );
     }
 

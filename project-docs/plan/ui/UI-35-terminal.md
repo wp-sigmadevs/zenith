@@ -247,3 +247,9 @@ Report: files changed, upstream lines changed (must be 5), gate commands with ex
 4. **`default` pill** in the menu. Recommendation: the check mark is enough.
 5. **Remote projects and project files:** hide detected shells on remote projects (one `project.is_local()` check), and should a project's `.zed`-style settings be allowed to define profiles (they run commands)? Recommendation: yes to the local check; user settings only for profiles (read them from the user settings layer, not the merged value) if you want project files excluded.
 6. **Docker profiles from `docker-compose.yml`** (auto-listing services). Recommendation: later, with the Docker/Sail work; settings profiles cover it now.
+
+## Deferred owner request: terminal sessions survive a restart (2026-12-02)
+- Owner request: [feedback item 12](feedback/2026-12-02.md). The design is in [2026-12-02-plan-A-live-toggles-and-12.md](feedback/2026-12-02-plan-A-live-toggles-and-12.md), item 12.
+- Approach: opt-in tmux-backed sessions in a new `zenith_terminal` crate, 4 upstream lines.
+- The owner moved this here on 2026-12-02 ("push the terminal works for later in the UI plan"), so it is built with this plan, after the mockup UI work.
+- Related: "A", making Tools-menu toggles apply live so fewer restarts are needed, is in the same plan doc and is deferred with it.

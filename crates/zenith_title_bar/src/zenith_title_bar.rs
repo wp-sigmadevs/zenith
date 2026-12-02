@@ -18,6 +18,8 @@ use zenith_ui::{KeyCap, tokens as T};
 pub use project_switcher::{
     ProjectSwitcher, ToggleProjectSwitcher, open_recent_paths, project_switcher,
 };
+pub use zenith_ui::tokens::on_dark_bar;
+
 pub use run::{DebugSelected, RerunLast, RunConfig, RunModel, RunSelected, StopRun};
 
 pub fn init(cx: &mut gpui::App) {
@@ -54,15 +56,8 @@ pub fn project_badge(project_name: &str, cx: &App) -> Option<impl IntoElement + 
     // The title bar shows `repo/subfolder` for a project opened in a repo subfolder: the repo
     // name is the project, as in the switcher's rows.
     let (initials, color) = switcher_rows::badge_for(&[badge_name(project_name)])?;
-    // Board: 22 px mark, then a 20 px badge.
-    let mark = zenith_ui::LogoMark::new(22.);
-    Some(
-        h_flex()
-            .flex_none()
-            .gap(px(8.))
-            .child(mark)
-            .child(badge(&initials, color)),
-    )
+    // No logo mark before the badge (owner, 2026-12-02: wasted space), unlike the board.
+    Some(badge(&initials, color))
 }
 
 /// The repo name of `repo/subfolder`: what the badge is made from.
@@ -99,6 +94,9 @@ fn badge(initials: &str, color: Hsla) -> impl IntoElement + use<> {
         .child(SharedString::from(initials.to_string()))
 }
 
+/// Icon size of Zenith's title-bar buttons (search, run, rerun, settings).
+pub(crate) const BUTTON_ICON: IconSize = IconSize::Medium;
+
 /// Board: 340 × 28 search box (`--r-search` 7).
 const SEARCH_WIDTH: Pixels = px(340.);
 const SEARCH_HEIGHT: Pixels = px(28.);
@@ -131,7 +129,8 @@ pub fn middle(project: &Entity<Project>, window: &Window, cx: &App) -> AnyElemen
                     .debug_selector(|| "zenith-search-icon".into())
                     .child(
                         IconButton::new("zenith-search-everywhere-icon", IconName::MagnifyingGlass)
-                            .icon_size(IconSize::Small)
+                            .icon_size(BUTTON_ICON)
+                            .when_some(on_dark_bar(cx), |this, c| this.icon_color(Color::Custom(c)))
                             .tab_index(0isize)
                             .aria_label("Search Everywhere")
                             .tooltip(action_tooltip("Search Everywhere", action.boxed_clone()))
@@ -176,7 +175,8 @@ pub fn middle(project: &Entity<Project>, window: &Window, cx: &App) -> AnyElemen
         .child(div().w(px(4.)))
         .child(
             IconButton::new("zenith-settings", IconName::Settings)
-                .icon_size(IconSize::Small)
+                .icon_size(BUTTON_ICON)
+                .when_some(on_dark_bar(cx), |this, c| this.icon_color(Color::Custom(c)))
                 .tab_index(0isize)
                 .tooltip(action_tooltip(
                     "Settings",
@@ -373,13 +373,12 @@ mod tests {
     use gpui::{EntityId, TestAppContext};
 
     #[gpui::test]
-    fn test_badge_comes_with_the_mark_under_rails(cx: &mut TestAppContext) {
+    fn test_badge_shows_under_rails(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let store = settings::SettingsStore::test(cx);
             cx.set_global(store);
             cx.set_global(workspace::dock::RailsActive);
             cx.set_global(workspace::IslandsActive);
-            // The mark is part of the badge group: no badge without it, none without the setting.
             assert!(super::project_badge("lumen-gallery", cx).is_some());
         });
     }
@@ -416,6 +415,7 @@ mod tests {
                     content.zenith = Some(settings::ZenithSettingsContent {
                         title_bar: Some(settings::ZenithTitleBarSettingsContent {
                             enabled: Some(false),
+                            ..Default::default()
                         }),
                         ..Default::default()
                     });
@@ -608,6 +608,16 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_title_bar_buttons_use_medium_icons(cx: &mut TestAppContext) {
+        let mut cx = setup_probe("/medium-icons", cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+        cx.run_until_parked();
+        let button = cx.debug_bounds("zenith-search-icon").expect("search icon");
+        // A Medium (16 px) icon in the button's 4 px padding; Small (14 px) is 22 px wide.
+        assert_eq!(button.size.width, gpui::px(24.));
+    }
+
+    #[gpui::test]
     async fn test_compact_title_bar_hides_run_configuration(cx: &mut TestAppContext) {
         let mut cx = setup_probe("/run-compact", cx).await;
         cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
@@ -640,6 +650,7 @@ mod tests {
                     content.zenith = Some(settings::ZenithSettingsContent {
                         title_bar: Some(settings::ZenithTitleBarSettingsContent {
                             enabled: Some(false),
+                            ..Default::default()
                         }),
                         ..Default::default()
                     });

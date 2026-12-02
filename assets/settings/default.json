@@ -626,7 +626,7 @@
     "code_actions": false,
   },
   // Whether to allow windows to tab together based on the user's tabbing preference (macOS only).
-  "use_system_window_tabs": false,
+  "use_system_window_tabs": true,
   // Which fullscreen mode the `zed::ToggleFullScreen` action enters (macOS only).
   //
   // 1. Use macOS's native fullscreen, which moves the window into its own Mission Control space.
@@ -3044,6 +3044,8 @@
     // Tool window buttons in rails down each side of the window (restart to apply).
     "rails": {
       "enabled": true,
+      // Show each tool window's name under its icon.
+      "labels": true,
     },
 
     // Window chrome.
@@ -3055,6 +3057,9 @@
     // Title bar additions: project badge, search box, run controls, agent chip.
     "title_bar": {
       "enabled": true,
+      // A dark title bar and rails in light themes too. Off until the title bar is
+      // rebuilt from the mockup: upstream title-bar items stay dark-on-dark (owner, 2026-12-02).
+      "dark": false,
     },
 
     // Editor look: icon theme, hint pills, AI bulb actions, hover card, indent status item

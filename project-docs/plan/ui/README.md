@@ -43,3 +43,4 @@ Each plan ends with §10 Open questions (about 300 in total). Answer the ones fo
 - UI-01 D9 vs UI-18 Q4: undo toast is 6 s bottom-right on the board, upstream toasts are 10 s bottom-centre. Settle before UI-18.
 - Not buildable as drawn: "Kept, Undo" after Keep in agent review (upstream ActionLog cannot undo a keep, UI-51); extension trust/verified/checksum (no registry support, UI-49); Accounts half of UI-52 (no plan 33 service).
 - Doc fix: `.claude/agents/gpui-ui-engineer.md` and plan 15 still say `zenith_core::ui`; the kit lives in `zenith_ui`.
+- Owner app feedback 2026-12-02 (12 items, screenshots, batches, status): [feedback/2026-12-02.md](feedback/2026-12-02.md).

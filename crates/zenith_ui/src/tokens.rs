@@ -85,6 +85,18 @@ pub const FLAME_INTERNAL: u32 = 0x2f6a46;
 
 pub const SCRIM: u32 = 0x1314169e;
 
+/// The title bar and rails in a light theme (`zenith.title_bar.dark`), and the text on them.
+pub const TITLE_BAR_DARK: u32 = 0x1e1f22;
+pub const TITLE_BAR_DARK_INACTIVE: u32 = 0x26282c;
+pub const ON_DARK_TEXT: u32 = 0xdfe1e5;
+pub const ON_DARK_MUTED: u32 = 0xa4a8b0;
+
+/// The text colour to draw on the title bar and rails when a light theme has been given the dark
+/// bar; `None` when the bar is the theme's own. Read from the theme, so it never goes stale.
+pub fn on_dark_bar(cx: &App) -> Option<Hsla> {
+    (cx.theme().colors().title_bar_background == rgb(TITLE_BAR_DARK)).then(|| rgb(ON_DARK_TEXT))
+}
+
 // ---- Radii (Pixels) ----
 
 pub const R_WINDOW: Pixels = px(12.);

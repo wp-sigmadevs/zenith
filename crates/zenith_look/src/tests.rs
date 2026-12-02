@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 fn bundled() -> &'static dyn AssetSource {
     Box::leak(Box::new(assets::Assets))
@@ -394,5 +394,68 @@ async fn test_look_setting_off_installs_nothing(cx: &mut gpui::TestAppContext) {
     workspace.read_with(cx, |workspace, cx| {
         let status_bar = workspace.status_bar().read(cx);
         assert!(status_bar.item_of_type::<IndentIndicator>().is_none());
+    });
+}
+
+/// A first launch: the data dir does not exist yet and the window is already up on the
+/// default icons. Once the install finishes, the project tree must get the coloured
+/// Archipelago icons without any other action.
+#[gpui::test]
+async fn test_fresh_profile_gets_the_coloured_icons_after_the_install(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("Zenith").join("icon_themes");
+    assert!(!base.exists());
+    cx.executor().allow_parking();
+    let name = |cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| theme::GlobalTheme::icon_theme(cx).name.to_string())
+    };
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+    });
+    // What the project tree draws for `index.php`.
+    let php = |cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            let theme = theme::GlobalTheme::icon_theme(cx);
+            let kind = theme.file_suffixes.get("php")?;
+            Some(theme.file_icons.get(kind)?.path.clone())
+        })
+    };
+    assert_ne!(
+        name(cx),
+        "Archipelago Icons",
+        "the window opens on the default icons"
+    );
+    assert!(php(cx).is_none_or(|icon| !Path::new(icon.as_ref()).is_absolute()));
+    cx.update(|cx| install_icon_theme(Arc::new(assets::Assets), base, cx))
+        .await;
+    assert_eq!(name(cx), "Archipelago Icons");
+    let icon = php(cx).expect("a PHP icon");
+    assert!(Path::new(icon.as_ref()).is_file(), "{icon}");
+}
+
+/// Every launch after the first: the theme is on disk, so it applies before any window
+/// draws (no wait for the background task, no flash of the default icons).
+#[gpui::test]
+async fn test_an_installed_icon_theme_applies_without_waiting(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("icon_themes");
+    install(bundled(), &base).unwrap();
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+    });
+    let _task = cx.update(|cx| {
+        let task = install_icon_theme(Arc::new(assets::Assets), base, cx);
+        // Nothing has run yet: only the synchronous part has had a chance.
+        assert_eq!(
+            theme::GlobalTheme::icon_theme(cx).name.as_ref(),
+            "Archipelago Icons"
+        );
+        task
     });
 }

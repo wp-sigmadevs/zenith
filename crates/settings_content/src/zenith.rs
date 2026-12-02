@@ -175,6 +175,11 @@ pub struct ZenithRailsSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
+
+    /// Whether each tool window icon in the rails has its name under it.
+    ///
+    /// Default: true
+    pub labels: Option<bool>,
 }
 
 /// Settings for Zenith's window chrome.
@@ -194,6 +199,12 @@ pub struct ZenithTitleBarSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
+
+    /// Whether the title bar, and the rails that share its colour, are dark in every theme.
+    /// A light theme keeps its other colours.
+    ///
+    /// Default: false
+    pub dark: Option<bool>,
 }
 
 /// Settings for Zenith's editor look.

@@ -8,10 +8,14 @@ use super::*;
 mod scratches_node;
 use scratches_node::scratch_node_menu;
 use zenith_external_libraries::{
-    RowDecoration, RowKind, create_external_libraries_root_entry, decorate_row, detect_libraries,
-    is_enabled, is_library_worktree, is_section_expanded, is_under_library, may_be_library_path,
+    RowDecoration, RowKind, add_library_paths, added_library_paths, child_libraries_to_add,
+    create_external_libraries_root_entry, decorate_row, detect_libraries, is_enabled,
+    is_library_worktree, is_section_expanded, is_under_library, may_be_library_path,
     remove_library_path, row_kind, section_worktree, set_section_expanded, take_libraries,
 };
+
+/// Most child-repo libraries the node's menu offers to add.
+const MAX_OFFERED_LIBRARIES: usize = 8;
 
 impl ProjectPanel {
     /// Expands (`Some(true)`), collapses (`Some(false)`) or toggles (`None`) an "External
@@ -129,12 +133,26 @@ impl ProjectPanel {
                 !is_library_worktree(&worktree.abs_path(), cx)
                     && !detect_libraries(worktree).is_empty()
             })
+            .take(2)
             .count();
         if with_libraries < 2 {
             return None;
         }
         let worktree = project.worktree_for_id(worktree_id, cx)?;
         Some(worktree.read(cx).root_name_str().to_string())
+    }
+
+    /// Child-repo libraries (`<child>/vendor`...) of the project folders that the PHP include
+    /// paths do not list yet, as (shown name, absolute path), at most [`MAX_OFFERED_LIBRARIES`].
+    fn zenith_child_libraries_to_add(&self, cx: &App) -> Vec<(String, String)> {
+        let added = added_library_paths(cx);
+        self.project
+            .read(cx)
+            .visible_worktrees(cx)
+            .filter(|worktree| !is_library_worktree(&worktree.read(cx).abs_path(), cx))
+            .flat_map(|worktree| child_libraries_to_add(&worktree.read(cx).snapshot(), &added))
+            .take(MAX_OFFERED_LIBRARIES)
+            .collect()
     }
 
     /// Whether the project is PHP: `composer.json` or a `.php` file at the root of its first
@@ -198,16 +216,25 @@ impl ProjectPanel {
         let focus = self.focus_handle.clone();
         let is_scratch = self.zenith_is_scratch(worktree_id, cx);
         let is_php = self.zenith_is_php_project(cx);
+        let offered = self.zenith_child_libraries_to_add(cx);
+        let fs = self.project.read(cx).fs().clone();
         let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
             let menu = menu.context(focus);
             if is_scratch {
                 return scratch_node_menu(menu);
             }
-            menu.action(
+            let menu = menu.action(
                 "Add Library Path…",
                 Box::new(zenith_external_libraries::AddLibraryPath),
-            )
-            .when(is_php, |menu| {
+            );
+            // Libraries of the child repos of an opened parent folder, one click each.
+            let menu = offered.into_iter().fold(menu, |menu, (shown, abs)| {
+                let fs = fs.clone();
+                menu.entry(format!("Add Library Path: {shown}"), None, move |_, cx| {
+                    add_library_paths(fs.clone(), vec![abs.clone()], cx)
+                })
+            });
+            menu.when(is_php, |menu| {
                 menu.action(
                     "Configure PHP Include Paths…",
                     Box::new(zenith_external_libraries::ConfigurePhpIncludePaths),
@@ -608,6 +635,64 @@ mod tests {
         assert_eq!(depth_of("External Libraries"), Some(0));
         assert_eq!(depth_of("Composer Packages (read-only)"), Some(1));
         assert_eq!(depth_of("autoload.php"), Some(2));
+    }
+
+    #[gpui::test]
+    async fn test_child_repo_libraries_join_the_node(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/parent",
+            json!({
+                "plugin-a": composer_tree(),
+                "plugin-b": composer_tree(),
+                "notes": { "todo.txt": "" }
+            }),
+        )
+        .await;
+        let (panel, mut cx) = open_panel(cx, fs, &["/parent"]).await;
+        let cx = &mut cx;
+
+        let collapsed = names(&panel, cx);
+        assert!(
+            !collapsed.iter().any(|name| name == "vendor"),
+            "{collapsed:?}"
+        );
+        assert_eq!(
+            collapsed.last().map(String::as_str),
+            Some("External Libraries")
+        );
+
+        toggle_node(&panel, cx);
+        panel.update_in(cx, |panel, window, cx| {
+            let vendor = panel
+                .project
+                .read(cx)
+                .worktrees(cx)
+                .next()
+                .unwrap()
+                .read(cx)
+                .entry_for_path(RelPath::from_unix_str("plugin-a/vendor").unwrap())
+                .unwrap()
+                .id;
+            panel.toggle_expanded(vendor, window, cx);
+        });
+        cx.run_until_parked();
+        let expanded = rows(&panel, cx);
+        let section = expanded
+            .iter()
+            .position(|(name, _)| name == "External Libraries")
+            .unwrap();
+        assert_eq!(
+            expanded[section..section + 5].to_vec(),
+            vec![
+                ("External Libraries".to_string(), 0),
+                ("plugin-a: Composer Packages (read-only)".to_string(), 1),
+                ("autoload.php".to_string(), 2),
+                ("laravel".to_string(), 2),
+                ("plugin-b: Composer Packages (read-only)".to_string(), 1),
+            ],
+            "{expanded:?}"
+        );
     }
 
     #[gpui::test]

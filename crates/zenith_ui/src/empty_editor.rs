@@ -97,7 +97,7 @@ impl RenderOnce for EmptyEditor {
                 v_flex()
                     .id("zenith-empty-hint-list")
                     .w(px(420.))
-                    .gap(px(2.))
+                    .gap(px(4.))
                     .role(Role::List)
                     .children(self.rows.into_iter().enumerate().map(|(ix, row)| {
                         let keys =
@@ -123,7 +123,7 @@ impl RenderOnce for EmptyEditor {
                             .aria_label(format!("{}, {}", row.label, spoken))
                             .tab_index(0isize)
                             .focus_ring_inset(cx)
-                            .h(px(32.))
+                            .h(px(36.))
                             .px(px(10.))
                             .gap(px(12.))
                             .rounded(T::R_CTL)
@@ -134,11 +134,13 @@ impl RenderOnce for EmptyEditor {
                             .child(
                                 Icon::new(row.icon)
                                     .size(IconSize::Small)
-                                    .color(Color::Muted),
+                                    .color(Color::Placeholder),
                             )
                             .child(
                                 div().flex_1().child(
-                                    Label::new(row.label).size(LabelSize::Custom(T::FS_BASE)),
+                                    Label::new(row.label)
+                                        .size(LabelSize::Custom(T::FS_BASE))
+                                        .color(Color::Muted),
                                 ),
                             )
                             .child(KeyCaps::new(keys))
@@ -245,7 +247,7 @@ mod tests {
         .map(|sel| cx.debug_bounds(sel).expect("hint row rendered").origin.y)
         .collect();
         for pair in ys.windows(2) {
-            assert_eq!(pair[1] - pair[0], px(34.));
+            assert_eq!(pair[1] - pair[0], px(40.), "36 px rows, 4 px apart");
         }
     }
 
