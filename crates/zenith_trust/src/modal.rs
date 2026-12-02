@@ -77,7 +77,10 @@ pub(crate) fn render(
         .aria_label(title.clone())
         .aria_description(format!("{BODY} {KEYS_HINT}"))
         // Esc and the toggle shortcut both mean "stay restricted" (fail-closed).
-        .on_action(cx.listener(|m, _: &menu::Confirm, _, cx| m.zenith_trust(cx)))
+        .on_action({
+            let home = home.clone();
+            cx.listener(move |m, _: &menu::Confirm, window, cx| trust(m, home.as_deref(), window, cx))
+        })
         .on_action(cx.listener(|m, _: &menu::Cancel, _, cx| m.zenith_stay(cx)))
         .on_action(cx.listener(|m, _: &workspace::ToggleWorktreeSecurity, _, cx| m.zenith_stay(cx)))
         .child(
@@ -115,7 +118,7 @@ pub(crate) fn render(
                             .child(InlineMessage::new(Tone::Error, error)),
                     )
                 })
-                .child(footer(cx)),
+                .child(footer(home, cx)),
         )
         .into_any_element()
 }
@@ -300,13 +303,30 @@ fn scope(m: &SecurityModal, home: Option<&str>, cx: &App) -> Option<(SharedStrin
         return None;
     }
     if m.zenith_is_single() {
-        return m.zenith_scope_label(cx).map(|label| (label, true));
+        // A project opened at `/` or `C:\` has no parent: `folders` is empty and the label falls
+        // back to the project itself, whose scope would be the whole filesystem.
+        if folders.is_empty() {
+            return None;
+        }
+        return m
+            .zenith_scope_label(cx)
+            .filter(|label| !folder_is_broad(label, home))
+            .map(|label| (label, true));
     }
     if folders.is_empty() {
         return m.zenith_scope_label(cx).map(|label| (label, false));
     }
     let names: Vec<&str> = folders.iter().map(|folder| folder.as_ref()).collect();
     Some((names.join(", ").into(), true))
+}
+
+/// Trust through the dialog. A box that was ticked and is no longer on screen (the folder set
+/// changed to a broad one) is unticked first, so Enter never trusts a scope the user cannot see.
+fn trust(m: &mut SecurityModal, home: Option<&str>, window: &mut Window, cx: &mut Context<SecurityModal>) {
+    if m.zenith_trust_parents() && scope(m, home, cx).is_none() {
+        m.zenith_set_trust_parents(false, window, cx);
+    }
+    m.zenith_trust(cx);
 }
 
 fn scope_row(
@@ -369,8 +389,9 @@ fn scope_row(
         .when(single, |d| d.child(Badge::new("Parent folder", Tone::Warn)))
 }
 
-/// Whether trusting this folder would trust far too much: the home folder (`~`), the filesystem
-/// or a drive root, or a whole volume (`/Volumes/<name>`). The box is not offered then.
+/// Whether trusting this folder would trust far too much: the home folder (`~`) or any folder
+/// above it (`/Users`, `/home`, `C:\Users`: every account's home), the filesystem or a drive root,
+/// or a whole volume (`/Volumes/<name>`). The box is not offered then.
 fn folder_is_broad(folder: &str, home: Option<&str>) -> bool {
     // `~` shortening and drive roots leave trailing separators ("~/", "C:\").
     let folder = folder.trim_end_matches(['/', '\\']);
@@ -381,10 +402,20 @@ fn folder_is_broad(folder: &str, home: Option<&str>) -> bool {
     matches!(folder, "" | "~" | "/Volumes")
         || drive_root
         || volume
-        || home.is_some_and(|home| folder == home.trim_end_matches(['/', '\\']))
+        || home.is_some_and(|home| is_ancestor_or_same(folder, home))
 }
 
-fn footer(cx: &mut Context<SecurityModal>) -> impl IntoElement {
+/// Component-wise (either separator, so a Windows path is handled on any host): whether
+/// `folder` is `path` or one of its ancestors. `/Users2` is not an ancestor of `/Users/me`.
+fn is_ancestor_or_same(folder: &str, path: &str) -> bool {
+    fn parts(s: &str) -> Vec<&str> {
+        s.split(['/', '\\']).filter(|p| !p.is_empty()).collect()
+    }
+    let (folder, path) = (parts(folder), parts(path));
+    path.starts_with(&folder)
+}
+
+fn footer(home: Option<String>, cx: &mut Context<SecurityModal>) -> impl IntoElement {
     h_flex()
         .mt(px(8.))
         .pt(px(18.))
@@ -404,7 +435,7 @@ fn footer(cx: &mut Context<SecurityModal>) -> impl IntoElement {
                 .large()
                 .key_hint("↵")
                 .tab_index(4)
-                .on_click(cx.listener(|m, _, _, cx| m.zenith_trust(cx))),
+                .on_click(cx.listener(move |m, _, window, cx| trust(m, home.as_deref(), window, cx))),
         )
 }
 
@@ -976,5 +1007,94 @@ mod tests {
         let (_, workspace, cx) = open(&[path!("/dl/a"), in_home.as_str()], &[], cx).await;
         open_modal(&workspace, cx);
         assert!(!has_scope_row(cx));
+    }
+
+    /// Trusting `/Users` would trust every account's home, so any ancestor of the home folder
+    /// is as broad as the home folder itself.
+    #[test]
+    fn test_an_ancestor_of_home_is_broad() {
+        for (folder, home) in [
+            ("/Users", "/Users/me"),
+            ("/Users/", "/Users/me"),
+            ("/home", "/home/me"),
+            ("C:\\Users", "C:\\Users\\me"),
+            ("/a/b", "/a/b/c/d"),
+        ] {
+            assert!(super::folder_is_broad(folder, Some(home)), "{folder}");
+        }
+        for (folder, home) in [
+            ("/Users/me/Sites", "/Users/me"),
+            ("/Users2", "/Users/me"),
+            ("/Use", "/Users/me"),
+            ("/home/other", "/home/me"),
+            ("/dl", "/Users/me"),
+        ] {
+            assert!(!super::folder_is_broad(folder, Some(home)), "{folder}");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_a_project_opened_at_the_filesystem_root_has_no_checkbox(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, workspace, cx) = open(&["/"], &[], cx).await;
+        open_modal(&workspace, cx);
+        assert!(modal(&workspace, cx).is_some());
+        assert!(!has_scope_row(cx), "ticking it would trust the whole filesystem");
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        assert!(modal(&workspace, cx).is_none());
+        assert!(restricted(&project, cx), "first Tab lands on Stay");
+    }
+
+    /// `/Users/me` as the project: its parent `/Users` holds every account's home.
+    #[gpui::test]
+    async fn test_the_home_folder_as_a_project_has_no_checkbox(cx: &mut TestAppContext) {
+        let home = std::env::home_dir().expect("home dir");
+        let (_, workspace, cx) = open(&[home.to_str().unwrap()], &[], cx).await;
+        open_modal(&workspace, cx);
+        assert!(!has_scope_row(cx));
+    }
+
+    #[gpui::test]
+    async fn test_a_project_deeper_in_home_keeps_the_checkbox(cx: &mut TestAppContext) {
+        let home = std::env::home_dir().expect("home dir");
+        let deep = format!("{}/zenith-trust-sites/shop", home.display());
+        let (_, workspace, cx) = open(&[deep.as_str()], &[], cx).await;
+        open_modal(&workspace, cx);
+        assert!(has_scope_row(cx));
+    }
+
+    /// A box ticked and then hidden (the modal's set changed to a broad folder) must not widen
+    /// what Enter trusts: only the project itself.
+    #[gpui::test]
+    async fn test_enter_ignores_a_ticked_box_that_is_not_shown(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(&[path!("/x")], &[path!("/y")], cx).await;
+        open_modal(&workspace, cx);
+        let m = modal(&workspace, cx).expect("modal open");
+        m.update_in(cx, |m, window, cx| m.zenith_set_trust_parents(true, window, cx));
+        assert!(!has_scope_row(cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(modal(&workspace, cx).is_none());
+        assert!(!restricted(&project, cx), "the project itself is trusted");
+        add_worktree(&project, path!("/y"), cx).await;
+        assert!(restricted(&project, cx), "nothing wider than the project");
+    }
+
+    #[gpui::test]
+    async fn test_trust_button_ignores_a_ticked_box_that_is_not_shown(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(&[path!("/x")], &[path!("/y")], cx).await;
+        open_modal(&workspace, cx);
+        let m = modal(&workspace, cx).expect("modal open");
+        m.update_in(cx, |m, window, cx| m.zenith_set_trust_parents(true, window, cx));
+        assert!(!has_scope_row(cx));
+        // No checkbox: Stay, then Trust.
+        cx.simulate_keystrokes("tab tab enter");
+        cx.run_until_parked();
+        assert!(modal(&workspace, cx).is_none());
+        assert!(!restricted(&project, cx), "the project itself is trusted");
+        add_worktree(&project, path!("/y"), cx).await;
+        assert!(restricted(&project, cx), "nothing wider than the project");
     }
 }

@@ -411,3 +411,12 @@ Only `crates/zenith_trust` changed; `security_modal.rs` untouched.
 - `theme` moved to dev-dependencies.
 - R2b (owner approved one upstream accessor): `SecurityModal::zenith_trust_scope_paths` (17 lines, inside the appended block) returns the parents `trust_and_dismiss` inserts for the ticked box (parent of every non-file restricted folder), deduplicated, sorted, `~`-shortened. With several projects the checkbox reads "Trust all projects in ~/Sites, ~/Downloads". The broad-folder hide (`~`, `/`, drive root, `/Volumes/<x>`, local home) now tests these scope folders for one or many projects. Note: the modal lists single-file worktrees only when no folder is restricted, so a file never mixes with folders; a files-only modal keeps the generic "Trust all single files" text and trusts no extra folder.
 - Not done by decision: Enter debounce, light-theme colours, key-hint derivation.
+
+### Chunk 9.1 review round 2 (R3, 2026-12-03) — fix commit `fix(zenith_trust): 9.1 review round 2, no whole-filesystem or all-users scope`
+
+Only `crates/zenith_trust/src/modal.rs` changed; zero upstream edits.
+
+- A project opened at `/` or `C:\` (no parent, empty scope-folder list, label falls back to the project) no longer gets a checkbox: `scope()` returns `None` for a single project with no scope folder, and also runs `folder_is_broad` on the single-project label.
+- `folder_is_broad` also treats any ANCESTOR of the home folder as broad (`/Users`, `/home`, `C:\Users`: every account's home), compared component-wise with either separator (`/Users2` is not an ancestor of `/Users/me`). The check uses the local home folder (`std::env::home_dir`).
+- Enter and the Trust button go through `trust()`: if the box is ticked but `scope()` is `None` (not on screen), it is unticked first, so a hidden scope is never trusted. Nothing mutates in render.
+- Still open (owner decides; needs another upstream line): the modal's own home folder for REMOTE projects is private, so an ancestor of a remote home (`/home`) is not detected; the local home is only a fallback.
