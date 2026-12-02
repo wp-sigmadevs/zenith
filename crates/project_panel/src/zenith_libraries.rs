@@ -8,10 +8,14 @@ use super::*;
 mod scratches_node;
 use scratches_node::scratch_node_menu;
 use zenith_external_libraries::{
-    RowDecoration, RowKind, create_external_libraries_root_entry, decorate_row, detect_libraries,
-    is_enabled, is_library_worktree, is_section_expanded, is_under_library, may_be_library_path,
+    RowDecoration, RowKind, add_library_paths, added_library_paths, child_libraries_to_add,
+    create_external_libraries_root_entry, decorate_row, detect_libraries, is_enabled,
+    is_library_worktree, is_section_expanded, is_under_library, may_be_library_path,
     remove_library_path, row_kind, section_worktree, set_section_expanded, take_libraries,
 };
+
+/// Most child-repo libraries the node's menu offers to add.
+const MAX_OFFERED_LIBRARIES: usize = 8;
 
 impl ProjectPanel {
     /// Expands (`Some(true)`), collapses (`Some(false)`) or toggles (`None`) an "External
@@ -137,6 +141,19 @@ impl ProjectPanel {
         Some(worktree.read(cx).root_name_str().to_string())
     }
 
+    /// Child-repo libraries (`<child>/vendor`...) of the project folders that the PHP include
+    /// paths do not list yet, as (shown name, absolute path), at most [`MAX_OFFERED_LIBRARIES`].
+    fn zenith_child_libraries_to_add(&self, cx: &App) -> Vec<(String, String)> {
+        let added = added_library_paths(cx);
+        self.project
+            .read(cx)
+            .visible_worktrees(cx)
+            .filter(|worktree| !is_library_worktree(&worktree.read(cx).abs_path(), cx))
+            .flat_map(|worktree| child_libraries_to_add(&worktree.read(cx).snapshot(), &added))
+            .take(MAX_OFFERED_LIBRARIES)
+            .collect()
+    }
+
     /// Whether the project is PHP: `composer.json` or a `.php` file at the root of its first
     /// visible folder that is not a library, the rule and the folder of
     /// `zenith_php_tools::looks_like_php` and its `first_root`, read from the scanned tree.
@@ -198,16 +215,25 @@ impl ProjectPanel {
         let focus = self.focus_handle.clone();
         let is_scratch = self.zenith_is_scratch(worktree_id, cx);
         let is_php = self.zenith_is_php_project(cx);
+        let offered = self.zenith_child_libraries_to_add(cx);
+        let fs = self.project.read(cx).fs().clone();
         let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
             let menu = menu.context(focus);
             if is_scratch {
                 return scratch_node_menu(menu);
             }
-            menu.action(
+            let menu = menu.action(
                 "Add Library Path…",
                 Box::new(zenith_external_libraries::AddLibraryPath),
-            )
-            .when(is_php, |menu| {
+            );
+            // Libraries of the child repos of an opened parent folder, one click each.
+            let menu = offered.into_iter().fold(menu, |menu, (shown, abs)| {
+                let fs = fs.clone();
+                menu.entry(format!("Add Library Path: {shown}"), None, move |_, cx| {
+                    add_library_paths(fs.clone(), vec![abs.clone()], cx)
+                })
+            });
+            menu.when(is_php, |menu| {
                 menu.action(
                     "Configure PHP Include Paths…",
                     Box::new(zenith_external_libraries::ConfigurePhpIncludePaths),

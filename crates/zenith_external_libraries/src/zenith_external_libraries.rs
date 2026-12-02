@@ -417,8 +417,8 @@ pub fn append_children_recursive(
 mod add_path;
 mod banner;
 pub use add_path::{
-    AddLibraryPath, ConfigurePhpIncludePaths, open_as_libraries, remove_libraries,
-    remove_library_path,
+    AddLibraryPath, ConfigurePhpIncludePaths, add_library_paths, added_library_paths,
+    child_libraries_to_add, open_as_libraries, remove_libraries, remove_library_path,
 };
 pub use banner::{LibraryFileBanner, init};
 
@@ -833,6 +833,28 @@ mod tests {
                 rel("plugin-a/src/main.php")
             ),
             None
+        );
+
+        // Offered for one-click Add Library Path, minus what the settings list already.
+        assert_eq!(
+            child_libraries_to_add(&snapshot, &[]),
+            [
+                (
+                    "plugin-a/vendor".to_string(),
+                    "/parent/plugin-a/vendor".to_string()
+                ),
+                (
+                    "plugin-b/vendor".to_string(),
+                    "/parent/plugin-b/vendor".to_string()
+                ),
+            ]
+        );
+        assert_eq!(
+            child_libraries_to_add(&snapshot, &["/parent/plugin-a/vendor/".to_string()]),
+            [(
+                "plugin-b/vendor".to_string(),
+                "/parent/plugin-b/vendor".to_string()
+            )]
         );
 
         // The child libraries leave the tree and form the section's rows.
