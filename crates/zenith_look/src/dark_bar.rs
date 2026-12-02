@@ -1,12 +1,14 @@
 //! A dark title bar (and rails, which share its colour) in light themes: `zenith.title_bar.dark`.
 //!
 //! gpui has one global theme, so the bar cannot use another theme. Instead the active theme's two
-//! title-bar background keys are replaced. The patch is made when the settings change, never from
-//! an observer of `GlobalTheme`: that would fire again for its own update. `patched` returns
-//! `None` once the keys already hold the value, so a repeat run changes nothing.
+//! title-bar background keys are replaced. `apply` runs when the settings change and whenever the
+//! active theme is replaced (a system appearance flip, startup and extension themes, "Reload
+//! Theme"), so the patch never goes stale.
 //!
-//! Known gap: a theme reloaded without a settings change (an extension's theme finishing loading,
-//! "Reload Theme") is unpatched until the next settings change.
+//! Observing `GlobalTheme` does not loop, though `apply` itself replaces the theme: `patched`
+//! returns `None` once the keys hold the dark values, so the second round changes nothing. Turning
+//! the setting off reloads the theme only when the active one is the very `Arc` this module made,
+//! so a light theme whose own bar happens to be dark cannot reload forever.
 
 use std::sync::Arc;
 
@@ -58,21 +60,32 @@ pub(crate) fn apply(cx: &mut App) {
     let theme = GlobalTheme::theme(cx).clone();
     if DarkBarSettings::get_global(cx).dark {
         if let Some(theme) = patched(&theme) {
-            GlobalTheme::update_theme(cx, Arc::new(theme));
+            let theme = Arc::new(theme);
+            cx.set_global(OurPatch(theme.clone()));
+            GlobalTheme::update_theme(cx, theme);
             cx.refresh_windows();
         }
-    } else if theme.styles.colors.title_bar_background == rgb(TITLE_BAR_DARK)
-        && theme.appearance == Appearance::Light
+    } else if cx
+        .try_global::<OurPatch>()
+        .is_some_and(|ours| Arc::ptr_eq(&ours.0, &theme))
     {
         theme_settings::reload_theme(cx);
     }
 }
+
+/// The theme `apply` last made, so turning the setting off knows the active theme is its own.
+struct OurPatch(Arc<Theme>);
+
+impl gpui::Global for OurPatch {}
 
 pub(crate) fn init(cx: &mut App) {
     apply(cx);
     // After theme_settings' own observer (registered first), so a theme switch is patched after
     // it has replaced the theme.
     cx.observe_global::<SettingsStore>(apply).detach();
+    // A reload that no settings change caused: system appearance, extension and startup themes,
+    // "Reload Theme".
+    cx.observe_global::<GlobalTheme>(apply).detach();
 }
 
 #[cfg(test)]
@@ -172,6 +185,67 @@ mod tests {
         cx.update(|cx| set(cx, |_| {}));
         assert!(Arc::ptr_eq(&patched_once, &theme_of(cx)));
         assert!(patched(&patched_once).is_none());
+    }
+
+    #[gpui::test]
+    fn test_reload_without_a_settings_change_keeps_the_bar_dark(cx: &mut TestAppContext) {
+        cx.update(init_test);
+        cx.update(select_light);
+        cx.update(|cx| assert_eq!(bar(cx), rgb(TITLE_BAR_DARK)));
+        // "Reload Theme", a system appearance flip or an extension theme loading: the theme is
+        // replaced and no setting moved.
+        cx.update(theme_settings::reload_theme);
+        cx.update(|cx| {
+            assert_eq!(GlobalTheme::theme(cx).name.as_ref(), LIGHT);
+            assert_eq!(bar(cx), rgb(TITLE_BAR_DARK));
+        });
+    }
+
+    /// Counts the times the active theme is replaced.
+    fn count_theme_updates(cx: &mut TestAppContext) -> std::rc::Rc<std::cell::Cell<usize>> {
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| {
+            let count = count.clone();
+            cx.observe_global::<GlobalTheme>(move |_| count.set(count.get() + 1))
+                .detach();
+        });
+        count
+    }
+
+    #[gpui::test]
+    fn test_the_theme_observer_settles_after_one_patch(cx: &mut TestAppContext) {
+        cx.update(init_test);
+        let updates = count_theme_updates(cx);
+        cx.update(select_light);
+        // The reload for the new theme name and our patch of it reach observers as one change;
+        // the observer's own second round finds the keys already dark and replaces nothing.
+        assert_eq!(updates.get(), 1);
+        cx.run_until_parked();
+        cx.update(|cx| set(cx, |_| {}));
+        assert_eq!(updates.get(), 1);
+    }
+
+    #[gpui::test]
+    fn test_a_light_theme_with_its_own_dark_bar_does_not_reload_forever(cx: &mut TestAppContext) {
+        cx.update(init_test);
+        cx.update(|cx| {
+            let mut own = (*ThemeRegistry::global(cx).get(LIGHT).unwrap()).clone();
+            own.name = "Own Dark Bar".into();
+            own.id = "Own Dark Bar".into();
+            own.styles.colors.title_bar_background = rgb(TITLE_BAR_DARK);
+            own.styles.colors.title_bar_inactive_background = rgb(TITLE_BAR_DARK_INACTIVE);
+            ThemeRegistry::global(cx).insert_themes([own]);
+            set(cx, |content| {
+                content.theme.theme =
+                    Some(ThemeSelection::Static(ThemeName("Own Dark Bar".into())));
+            });
+        });
+        let updates = count_theme_updates(cx);
+        cx.update(|cx| set_dark_bar(cx, false));
+        cx.run_until_parked();
+        // Not our patch, so switching the setting off leaves it alone.
+        assert_eq!(updates.get(), 0);
+        cx.update(|cx| assert_eq!(bar(cx), rgb(TITLE_BAR_DARK)));
     }
 
     #[gpui::test]
