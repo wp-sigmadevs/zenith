@@ -8,10 +8,11 @@ use fuzzy_nucleo::{
 use gpui::{Action as _, App, Context, Task, WeakEntity, Window};
 use picker::{Picker, PickerDelegate};
 use settings::Settings as _;
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
+use ui::{HighlightedLabel, Tooltip, VisibleOnHover as _, prelude::*};
 use util::{ResultExt as _, paths::PathExt as _};
 use workspace::{
-    OpenMode, RecentWorkspace, SerializedWorkspaceLocation, Workspace, WorkspaceSettings,
+    OpenMode, RecentWorkspace, SerializedWorkspaceLocation, Workspace, WorkspaceDb,
+    WorkspaceSettings,
 };
 
 pub struct ProjectsDelegate {
@@ -20,6 +21,8 @@ pub struct ProjectsDelegate {
     info: HashMap<PathBuf, ProjectInfo>,
     matches: Vec<StringMatch>,
     selected_index: usize,
+    /// Set once the recent list has been read, so the empty state never flashes while it loads.
+    loaded: bool,
 }
 
 impl ProjectsDelegate {
@@ -30,11 +33,31 @@ impl ProjectsDelegate {
             info: HashMap::new(),
             matches: Vec::new(),
             selected_index: 0,
+            loaded: false,
         }
     }
 
     pub fn set_projects(&mut self, projects: Vec<RecentWorkspace>) {
         self.projects = projects;
+        self.loaded = true;
+    }
+
+    /// True once the list is loaded and holds no recent project at all (not "no search match").
+    pub fn shows_empty_state(&self) -> bool {
+        self.loaded && self.projects.is_empty()
+    }
+
+    /// Takes the project at match `ix` and its whole group (same identity paths and host,
+    /// as upstream's delete does) out of the list. The caller refreshes the picker.
+    fn take_group(&mut self, ix: usize) -> Option<RecentWorkspace> {
+        let project = self
+            .matches
+            .get(ix)
+            .and_then(|hit| self.projects.get(hit.candidate_id))
+            .cloned()?;
+        let key = project.project_group_key();
+        self.projects.retain(|p| p.project_group_key() != key);
+        Some(project)
     }
 
     pub fn set_info(&mut self, info: HashMap<PathBuf, ProjectInfo>) {
@@ -61,14 +84,73 @@ fn search_text(project: &RecentWorkspace) -> String {
         .join(", ")
 }
 
-fn project_name(project: &RecentWorkspace) -> String {
+/// One name per root, as the title bar's project switcher builds them.
+fn root_names(project: &RecentWorkspace) -> Vec<String> {
     project
         .identity_paths
         .ordered_paths()
         .filter_map(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join(", ")
+        .collect()
+}
+
+fn project_name(project: &RecentWorkspace) -> String {
+    root_names(project).join(", ")
+}
+
+/// The avatar letters and fill of a row: the same `badge_for` input as the title bar and
+/// switcher, so one project looks the same everywhere. "?" when no name has a letter.
+pub(crate) fn project_badge(project: &RecentWorkspace) -> (String, gpui::Hsla) {
+    let names = root_names(project);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    zenith_ui::avatar::badge_for(&names)
+        .unwrap_or_else(|| ("?".into(), zenith_ui::avatar::badge_color("?")))
+}
+
+/// Removes the project at match `ix` from the list at once and deletes it (and its group)
+/// from the recent-workspace store in the background. The folder stays on disk. Same DB
+/// call as upstream's recent projects list. Takes the picker, not the delegate: its list
+/// state must be reset when a row disappears.
+pub(crate) fn remove_project(
+    picker: &mut Picker<ProjectsDelegate>,
+    ix: usize,
+    window: &mut Window,
+    cx: &mut Context<Picker<ProjectsDelegate>>,
+) {
+    let Some(fs) = picker
+        .delegate
+        .workspace
+        .upgrade()
+        .map(|workspace| workspace.read(cx).app_state().fs.clone())
+    else {
+        return;
+    };
+    let Some(project) = picker.delegate.take_group(ix) else {
+        return;
+    };
+    picker.refresh(window, cx);
+    let last = picker.delegate.match_count().saturating_sub(1);
+    picker.set_selected_index(ix.min(last), None, true, window, cx);
+    let db = WorkspaceDb::global(cx);
+    cx.spawn_in(window, async move |picker, cx| {
+        let deleted = db
+            .delete_recent_workspace_group(&project, fs.as_ref())
+            .await
+            .log_err()
+            .unwrap_or_default();
+        picker
+            .update_in(cx, |_, _, cx| {
+                if let Some(history) = workspace::HistoryManager::global(cx) {
+                    history.update(cx, |history, cx| {
+                        for id in deleted {
+                            history.delete_history(id, cx);
+                        }
+                    });
+                }
+            })
+            .log_err();
+    })
+    .detach();
 }
 
 /// Where opened projects go, per the `default_open_behavior` setting.
@@ -101,7 +183,7 @@ pub fn relative_time(then: DateTime<Utc>, now: DateTime<Utc>) -> String {
 }
 
 impl PickerDelegate for ProjectsDelegate {
-    type ListItem = ListItem;
+    type ListItem = gpui::Stateful<Div>;
 
     fn name() -> &'static str {
         "zenith welcome projects"
@@ -233,8 +315,9 @@ impl PickerDelegate for ProjectsDelegate {
         ix: usize,
         selected: bool,
         _: &mut Window,
-        _: &mut Context<Picker<Self>>,
+        cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
+        let colors = cx.theme().colors();
         let hit = self.matches.get(ix)?;
         let project = self.projects.get(hit.candidate_id)?;
         let info = project
@@ -242,44 +325,97 @@ impl PickerDelegate for ProjectsDelegate {
             .paths()
             .first()
             .and_then(|root| self.info.get(root));
-        let mut meta = relative_time(project.timestamp, Utc::now());
-        if let Some(branch) = info.and_then(|info| info.branch.as_deref()) {
-            meta = format!("{branch} · {meta}");
-        }
+        let name = project_name(project);
+        let framework = info.and_then(|info| info.framework);
+        let branch = info.and_then(|info| info.branch.clone());
+        let mut time = relative_time(project.timestamp, Utc::now());
         if let SerializedWorkspaceLocation::Remote(options) = &project.location {
-            meta = format!("{} · {meta}", options.display_name());
+            time = format!("{} · {time}", options.display_name());
         }
+        let (letters, fill) = project_badge(project);
+        let small = LabelSize::Custom(zenith_ui::tokens::FS_SMALL);
         Some(
-            ListItem::new(ix)
-                .toggle_state(selected)
-                .inset(true)
-                .spacing(ListItemSpacing::Sparse)
+            h_flex()
+                .id(("zenith-welcome-project", ix))
+                .group("zenith-welcome-row")
+                .h(px(56.))
+                .px(px(12.))
+                .gap(px(12.))
+                .rounded(zenith_ui::tokens::R_CARD)
+                .when(selected, |row| row.bg(colors.element_selected))
+                .when(!selected, |row| {
+                    row.hover(|style| style.bg(colors.element_hover))
+                })
+                .child(
+                    div()
+                        .size(px(32.))
+                        .flex_none()
+                        .rounded(zenith_ui::tokens::R_RAIL)
+                        .bg(fill)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Label::new(letters)
+                                .size(small)
+                                .weight(gpui::FontWeight::BOLD)
+                                .color(Color::Custom(zenith_ui::tokens::rgb(
+                                    zenith_ui::tokens::ON_PRIMARY,
+                                ))),
+                        ),
+                )
                 .child(
                     v_flex()
                         .min_w_0()
+                        .flex_1()
                         .child(
-                            h_flex()
-                                .gap_2()
-                                .child(Label::new(project_name(project)))
-                                .children(info.and_then(|info| info.framework).map(|framework| {
-                                    Label::new(framework.label())
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Accent)
-                                })),
+                            Label::new(name.clone())
+                                .size(LabelSize::Custom(zenith_ui::tokens::FS_HEAD))
+                                .weight(gpui::FontWeight::SEMIBOLD),
                         )
                         .child(
+                            HighlightedLabel::new(hit.string.clone(), hit.positions.clone())
+                                .size(small)
+                                .color(Color::Muted)
+                                .buffer_font(cx)
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(14.))
+                        .flex_none()
+                        .children(framework.map(|f| zenith_ui::Badge::new(f.label(), f.tone())))
+                        .children(branch.map(|branch| {
                             h_flex()
-                                .gap_2()
+                                .gap(px(4.))
                                 .child(
-                                    HighlightedLabel::new(
-                                        hit.string.clone(),
-                                        hit.positions.clone(),
-                                    )
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .truncate(),
+                                    Icon::new(IconName::GitBranch)
+                                        .size(IconSize::XSmall)
+                                        .color(Color::Muted),
                                 )
-                                .child(Label::new(meta).size(LabelSize::Small).color(Color::Muted)),
+                                .child(Label::new(branch).size(small).color(Color::Muted))
+                        }))
+                        .child(Label::new(time).size(small).color(Color::Muted))
+                        .child(
+                            div()
+                                .w(px(16.))
+                                .debug_selector(|| format!("zenith-welcome-remove-{ix}"))
+                                .child(
+                                    IconButton::new(("zenith-welcome-remove", ix), IconName::Close)
+                                        .icon_size(IconSize::Small)
+                                        .tooltip(Tooltip::text("Remove from list"))
+                                        .aria_label(format!("Remove {name} from list"))
+                                        // Always visible on the selected row.
+                                        .when(!selected, |button| {
+                                            button.visible_on_hover("zenith-welcome-row")
+                                        })
+                                        .on_click(cx.listener(move |picker, _, window, cx| {
+                                            // The row itself opens the project.
+                                            cx.stop_propagation();
+                                            remove_project(picker, ix, window, cx);
+                                        })),
+                                ),
                         ),
                 ),
         )

@@ -6,7 +6,7 @@ use gpui::{
     Action as _, AnyElement, App, AsyncWindowContext, Context, Entity, EntityId, FocusHandle,
     Focusable as _, Global, Render, Subscription, Task, WeakEntity, Window, actions,
 };
-use picker::Picker;
+use picker::{Picker, PickerDelegate as _};
 use ui::prelude::*;
 use util::ResultExt as _;
 use workspace::{
@@ -119,9 +119,19 @@ impl ZenithWelcome {
             cx.observe_global::<PageRequest>(Self::take_page_request),
             // The item focuses our root; hand keys to the picker on Projects.
             cx.on_focus(&focus_handle, window, |this, window, cx| {
-                if this.page == Page::Projects {
+                if this.page == Page::Projects && !this.shows_empty_state(cx) {
                     this.projects.focus_handle(cx).focus(window, cx);
                 }
+            }),
+            // The page swaps between the list and the empty state as the list loads or empties.
+            // Keys must not stay on a search field that is no longer drawn.
+            cx.observe_in(&projects, window, |this, picker, window, cx| {
+                if this.shows_empty_state(cx)
+                    && picker.focus_handle(cx).contains_focused(window, cx)
+                {
+                    this.focus_handle.focus(window, cx);
+                }
+                cx.notify();
             }),
         ];
         // Plugins shows install state; re-render when it changes.
@@ -149,6 +159,12 @@ impl ZenithWelcome {
     #[cfg(test)]
     pub(crate) fn nav_focus(&self, page: Page) -> &FocusHandle {
         &self.nav_focus[page as usize]
+    }
+
+    /// Whether keyboard focus is on the root or something inside the page.
+    #[cfg(test)]
+    pub(crate) fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus_handle.contains_focused(window, cx)
     }
 
     #[cfg(test)]
@@ -214,11 +230,25 @@ impl ZenithWelcome {
         }));
     }
 
+    fn shows_empty_state(&self, cx: &App) -> bool {
+        self.projects.read(cx).delegate.shows_empty_state()
+    }
+
+    /// Keys for the Projects page: the search field, or the root when the empty state
+    /// is up (the field is not drawn then, and a focus handle outside the tree gets no keys).
+    fn focus_projects(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shows_empty_state(cx) {
+            self.focus_handle.focus(window, cx);
+        } else {
+            self.projects.focus_handle(cx).focus(window, cx);
+        }
+    }
+
     /// Shows `page` and puts keyboard focus where its keys belong.
     fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.set_page(page, cx);
         if page == Page::Projects {
-            self.projects.focus_handle(cx).focus(window, cx);
+            self.focus_projects(window, cx);
         } else {
             self.nav_focus[page as usize].focus(window, cx);
         }
@@ -264,7 +294,7 @@ impl ZenithWelcome {
 
     fn finish_setup(&mut self, _: &FinishSetup, window: &mut Window, cx: &mut Context<Self>) {
         self.set_page(Page::Projects, cx);
-        self.projects.focus_handle(cx).focus(window, cx);
+        self.focus_projects(window, cx);
     }
 
     fn new_project(&mut self, _: &NewProject, window: &mut Window, cx: &mut Context<Self>) {
@@ -448,8 +478,78 @@ impl ZenithWelcome {
             ))
     }
 
+    /// First run, or every project removed: the board's centred empty state. Keeps the
+    /// "Recent projects" title as the board does; the three actions stack at full width.
+    fn render_empty_state(&self) -> AnyElement {
+        let action = |id: &'static str, label: &'static str, icon, index, primary: bool| {
+            let button = if primary {
+                zenith_ui::ZButton::primary(id, label)
+            } else {
+                zenith_ui::ZButton::secondary(id, label)
+            };
+            button.large().icon(icon).tab_index(index)
+        };
+        v_flex()
+            .size_full()
+            .child(
+                Label::new("Recent projects")
+                    .size(LabelSize::Custom(zenith_ui::tokens::FS_DISPLAY))
+                    .weight(gpui::FontWeight::SEMIBOLD),
+            )
+            .child(
+                v_flex()
+                    .id("zenith-welcome-empty")
+                    .debug_selector(|| "zenith-welcome-empty".into())
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        zenith_ui::EmptyState::new(IconName::Folder, "No recent projects yet")
+                            .description(
+                                "Start from a template, open a folder or clone a repository.",
+                            )
+                            .action(
+                                v_flex()
+                                    .w(px(220.))
+                                    .gap(px(8.))
+                                    .child(
+                                        action("empty-new", "New Project", IconName::Plus, 6, true)
+                                            .on_click(|_, window, cx| {
+                                                window.dispatch_action(NewProject.boxed_clone(), cx)
+                                            }),
+                                    )
+                                    .child(
+                                        action("empty-open", "Open", IconName::Folder, 7, false)
+                                            .on_click(|_, window, cx| {
+                                                window.dispatch_action(
+                                                    Open::DEFAULT.boxed_clone(),
+                                                    cx,
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        action(
+                                            "empty-clone",
+                                            "Clone from VCS",
+                                            IconName::GitBranch,
+                                            8,
+                                            false,
+                                        )
+                                        .on_click(
+                                            |_, window, cx| {
+                                                window.dispatch_action(git::Clone.boxed_clone(), cx)
+                                            },
+                                        ),
+                                    ),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {
         match self.page {
+            Page::Projects if self.shows_empty_state(cx) => self.render_empty_state(),
             Page::Projects => v_flex()
                 .size_full()
                 .child(
@@ -503,7 +603,7 @@ impl ZenithWelcome {
                         )
                         .child(
                             Label::new(
-                                "Framework badges come from files in the project root (artisan, wp-content, package.json). ↑ ↓ choose, ↵ open.",
+                                "Framework badges come from files in the project root (artisan, wp-content, next.config.js). ↑ ↓ choose, ↵ open.",
                             )
                             .size(LabelSize::Custom(zenith_ui::tokens::FS_SMALL))
                             .color(Color::Placeholder),
@@ -576,6 +676,16 @@ impl Render for ZenithWelcome {
             )
             .on_action(cx.listener(|this, _: &FocusProjectSearch, window, cx| {
                 this.go(Page::Projects, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RemoveRecentProject, window, cx| {
+                // Only the Projects page has a list; elsewhere the action is a no-op.
+                if this.page != Page::Projects {
+                    return;
+                }
+                this.projects.update(cx, |picker, cx| {
+                    let ix = picker.delegate.selected_index();
+                    projects::remove_project(picker, ix, window, cx);
+                });
             }))
             .size_full()
             .bg(cx.theme().colors().background)

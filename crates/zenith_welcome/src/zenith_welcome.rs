@@ -131,6 +131,7 @@ mod tests {
     use super::*;
     use fs::{FakeFs, Fs as _};
     use gpui::{BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
+    use picker::PickerDelegate as _;
     use project::Project;
     use settings::SettingsStore;
     use std::path::{Path, PathBuf};
@@ -164,14 +165,32 @@ mod tests {
         assert!(!defaults.contains(r#""archipelago-icons": true"#));
     }
 
-    // Plan 34 step 6: PhpStorm layout — project tools left, agent right.
+    // The row's avatar comes from `projects::project_badge`; it must feed the shared
+    // `badge_for` the per-root names, exactly as the title bar's switcher does.
     #[test]
     fn welcome_badge_matches_title_bar() {
         let (letters, _) = zenith_ui::avatar::badge_for(&["radius-theme"]).unwrap();
         assert_eq!(letters, "RT");
         assert!(zenith_ui::avatar::badge_for(&["🚀"]).is_none());
+
+        let radius = projects::project_badge(&recent(1, "/sites/radius-theme"));
+        assert_eq!(
+            Some(radius),
+            zenith_ui::avatar::badge_for(&["radius-theme"])
+        );
+        // Two roots: per-root names, not one joined name.
+        let mut two = recent(2, "/a/radius-theme");
+        two.identity_paths =
+            workspace::PathList::new(&["/a/radius-theme", "/b/easy-demo-importer"]);
+        assert_eq!(
+            Some(projects::project_badge(&two)),
+            zenith_ui::avatar::badge_for(&["radius-theme", "easy-demo-importer"]),
+        );
+        // No letter in any name: the "?" fallback, like an emoji-only folder.
+        assert_eq!(projects::project_badge(&recent(3, "/x/🚀")).0, "?");
     }
 
+    // Plan 34 step 6: PhpStorm layout — project tools left, agent right.
     #[test]
     fn test_panels_dock_like_phpstorm() {
         let defaults: serde_json::Value =
@@ -253,6 +272,20 @@ mod tests {
             path_style: None,
             timestamp: chrono::Utc::now(),
         }
+    }
+
+    /// Puts `projects` in the welcome view's list, as a finished DB load would.
+    fn seed_projects(
+        view: &Entity<ZenithWelcome>,
+        projects: Vec<workspace::RecentWorkspace>,
+        cx: &mut VisualTestContext,
+    ) {
+        let picker = view.read_with(cx, |view, _| view.projects().clone());
+        picker.update_in(cx, |picker, window, cx| {
+            picker.delegate.set_projects(projects);
+            picker.refresh(window, cx);
+        });
+        cx.run_until_parked();
     }
 
     /// Whether any window has a project rooted at `root`. Through the app context, not a
@@ -592,6 +625,8 @@ mod tests {
         cx.run_until_parked();
         let view = last_welcome(cx);
         assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Customize);
+        // With no recent project the search is not drawn (empty state), so keep one.
+        seed_projects(&view, vec![recent(1, "/code/crm")], cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let picker = view.read_with(cx, |view, _| view.projects().clone());
         let in_picker = |cx: &mut VisualTestContext| {
@@ -603,6 +638,139 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Projects);
         assert!(in_picker(cx));
+    }
+
+    async fn projects_page(
+        cx: &mut TestAppContext,
+        seed: Vec<workspace::RecentWorkspace>,
+    ) -> (Entity<ZenithWelcome>, &mut VisualTestContext) {
+        init_test(cx);
+        // Real folders, so a click that wrongly opens one would be seen.
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/code",
+            serde_json::json!({ "crm": { "artisan": "" }, "api": {} }),
+        )
+        .await;
+        let (_workspace, cx) = workspace_on(fs, cx).await;
+        cx.dispatch_action(OpenOnboarding);
+        cx.run_until_parked();
+        let view = last_welcome(cx);
+        seed_projects(&view, seed, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.dispatch_action(ShowProjects);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (view, cx)
+    }
+
+    fn matched(view: &Entity<ZenithWelcome>, cx: &mut VisualTestContext) -> Vec<String> {
+        let picker = view.read_with(cx, |view, _| view.projects().clone());
+        picker.read_with(cx, |picker, _| picker.delegate.matched_paths())
+    }
+
+    #[gpui::test]
+    async fn remove_drops_row(cx: &mut TestAppContext) {
+        let (view, cx) = projects_page(
+            cx,
+            vec![
+                recent(1, "/code/laravel-crm"),
+                recent(2, "/sites/radius-theme"),
+            ],
+        )
+        .await;
+        let picker = view.read_with(cx, |view, _| view.projects().clone());
+        picker.update_in(cx, |picker, window, cx| {
+            picker.set_selected_index(1, None, true, window, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.dispatch_action(RemoveRecentProject);
+        cx.run_until_parked();
+        assert_eq!(matched(&view, cx), vec!["/code/laravel-crm"]);
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(
+                picker.delegate.selected_index(),
+                0,
+                "clamped to the last row"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn removing_the_last_project_shows_the_empty_state(cx: &mut TestAppContext) {
+        let (view, cx) = projects_page(cx, vec![recent(1, "/code/crm")]).await;
+        assert!(cx.debug_bounds("zenith-welcome-empty").is_none());
+
+        cx.dispatch_action(RemoveRecentProject);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("zenith-welcome-empty").is_some());
+        // Keys still reach the welcome view: focus left the search field that is gone.
+        cx.update(|window, cx| assert!(view.read(cx).has_focus(window, cx)));
+        cx.dispatch_action(ShowCustomize);
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Customize);
+    }
+
+    #[gpui::test]
+    async fn remove_button_removes_its_row_without_opening_it(cx: &mut TestAppContext) {
+        let (view, cx) =
+            projects_page(cx, vec![recent(1, "/code/crm"), recent(2, "/code/api")]).await;
+        let button = cx
+            .debug_bounds("zenith-welcome-remove-1")
+            .expect("the second row has a remove button");
+        // A real pointer moves over the button before it clicks; a click alone misses it.
+        cx.simulate_mouse_move(button.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+
+        assert_eq!(matched(&view, cx), vec!["/code/crm"]);
+        assert!(!project_open("/code/api", cx));
+        assert!(
+            !project_open("/code/crm", cx),
+            "the click must not open a project"
+        );
+    }
+
+    #[gpui::test]
+    async fn empty_state_after_load(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = workspace(cx).await;
+        let weak = workspace.downgrade();
+        let view = cx.update(|window, cx| {
+            let focus = cx.focus_handle();
+            welcome_override(weak, focus, window, cx)
+                .and_then(|v| v.downcast::<ZenithWelcome>().ok())
+                .expect("zenith view")
+        });
+        let picker = view.read_with(cx, |view, _| view.projects().clone());
+        picker.read_with(cx, |picker, _| {
+            assert!(!picker.delegate.shows_empty_state(), "not before the load");
+        });
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| {
+            assert!(picker.delegate.shows_empty_state(), "empty once loaded");
+        });
+    }
+
+    #[gpui::test]
+    async fn empty_state_is_drawn_on_a_fresh_profile(cx: &mut TestAppContext) {
+        let (view, cx) = projects_page(cx, Vec::new()).await;
+        assert!(cx.debug_bounds("zenith-welcome-empty").is_some());
+        // No search field is drawn, so the Projects page keeps keys on the root.
+        cx.update(|window, cx| assert!(view.read(cx).has_focus(window, cx)));
+        cx.dispatch_action(ShowCustomize);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.dispatch_action(ShowProjects);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| assert!(view.read(cx).has_focus(window, cx)));
+        cx.dispatch_action(ShowLearn);
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Learn);
     }
 
     /// The base keymap and the fork's own file, as the app loads them: the base binds a
@@ -725,6 +893,8 @@ mod tests {
         cx.dispatch_action(OpenOnboarding);
         cx.run_until_parked();
         let view = last_welcome(cx);
+        // With no recent project the search is not drawn (empty state), so keep one.
+        seed_projects(&view, vec![recent(1, "/code/crm")], cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.dispatch_action(FocusProjectSearch);
         cx.run_until_parked();
