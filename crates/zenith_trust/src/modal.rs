@@ -406,7 +406,19 @@ fn folder_is_broad(folder: &str, home: Option<&str>) -> bool {
     let volume = folder
         .strip_prefix("/Volumes/")
         .is_some_and(|name| !name.contains('/'));
+    // Shared home roots by name: a remote home is unknown to the modal, `/home` may link to
+    // `/var/home`, and a root user's home is `/root`.
+    let parts: Vec<&str> = folder
+        .split(['/', '\\'])
+        .filter(|p| !p.is_empty())
+        .collect();
+    let home_root = match parts.as_slice() {
+        ["Users"] | ["home"] | ["var", "home"] => true,
+        [drive, users] => drive.ends_with(':') && users.eq_ignore_ascii_case("Users"),
+        _ => false,
+    };
     matches!(folder, "" | "~" | "/Volumes")
+        || home_root
         || drive_root
         || volume
         || home.is_some_and(|home| is_ancestor_or_same(folder, home))
@@ -1039,6 +1051,33 @@ mod tests {
             ("/dl", "/Users/me"),
         ] {
             assert!(!super::folder_is_broad(folder, Some(home)), "{folder}");
+        }
+    }
+
+    /// The shared home roots are broad by name, whatever home the modal knows: a remote home is
+    /// private to the modal, and `/home` may link to `/var/home` or the user may be root.
+    #[test]
+    fn test_shared_home_roots_are_broad_by_name() {
+        for folder in [
+            "/Users",
+            "/home",
+            "/home/",
+            "/var/home",
+            "C:\\Users",
+            "d:\\users\\",
+        ] {
+            assert!(super::folder_is_broad(folder, None), "{folder}");
+            assert!(super::folder_is_broad(folder, Some("/root")), "{folder}");
+        }
+        for folder in [
+            "/home/alice",
+            "/Users/alice",
+            "/var/homes",
+            "/var",
+            "/srv/home",
+            "C:\\Users\\me",
+        ] {
+            assert!(!super::folder_is_broad(folder, None), "{folder}");
         }
     }
 
