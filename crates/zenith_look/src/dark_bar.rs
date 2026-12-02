@@ -120,7 +120,13 @@ mod tests {
     }
 
     /// One Dark plus a light theme made from it, the theme settings and the dark bar observer.
+    /// The dark bar is off by default (owner, 2026-12-02), so the feature tests turn it on.
     fn init_test(cx: &mut App) {
+        init_defaults(cx);
+        set_dark_bar(cx, true);
+    }
+
+    fn init_defaults(cx: &mut App) {
         let store = SettingsStore::test(cx);
         cx.set_global(store);
         theme_settings::init(LoadThemes::JustBase, cx);
@@ -130,6 +136,12 @@ mod tests {
         light.appearance = Appearance::Light;
         ThemeRegistry::global(cx).insert_themes([light]);
         init(cx);
+    }
+
+    #[gpui::test]
+    fn test_dark_bar_is_off_by_default(cx: &mut TestAppContext) {
+        cx.update(init_defaults);
+        cx.update(|cx| assert!(!DarkBarSettings::get_global(cx).dark));
     }
 
     fn bar(cx: &App) -> gpui::Hsla {

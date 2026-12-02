@@ -203,7 +203,7 @@ pub struct ZenithTitleBarSettingsContent {
     /// Whether the title bar, and the rails that share its colour, are dark in every theme.
     /// A light theme keeps its other colours.
     ///
-    /// Default: true
+    /// Default: false
     pub dark: Option<bool>,
 }
 
