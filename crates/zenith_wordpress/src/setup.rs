@@ -332,7 +332,8 @@ impl Wiring {
                 unpublished = true;
                 if let Some(hooks) = hooks {
                     unpublished = false;
-                    published = now;
+                    // After the round: a long one must not make the next one publish again.
+                    published = cx.background_executor().now();
                     if this
                         .update(cx, |this, cx| {
                             if let Some(panel) = &this.panel {
