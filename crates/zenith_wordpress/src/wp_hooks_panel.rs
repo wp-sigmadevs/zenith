@@ -68,7 +68,7 @@ pub struct WpHooksPanel {
     expanded_hooks: HashSet<String>,
     workspace: WeakEntity<Workspace>,
     /// Every hook of the index, sorted by name. Rebuilt when the index changes, not per frame.
-    hooks: Vec<HookSummary>,
+    pub(crate) hooks: Vec<HookSummary>,
     /// What the list shows: the hooks passing the filter and the lines of the expanded ones.
     rows: Vec<Row>,
     /// The keyboard-selected line of `rows`.
@@ -76,6 +76,9 @@ pub struct WpHooksPanel {
     /// Hook lines in `rows`.
     shown_hooks: usize,
     scroll_handle: UniformListScrollHandle,
+    /// How often `rows` was rebuilt, for tests of how often the indexer disturbs the panel.
+    #[cfg(test)]
+    pub(crate) rebuilds: usize,
 }
 
 impl WpHooksPanel {
@@ -96,6 +99,8 @@ impl WpHooksPanel {
             selected: None,
             shown_hooks: 0,
             scroll_handle: UniformListScrollHandle::new(),
+            #[cfg(test)]
+            rebuilds: 0,
         };
         panel.reload_hooks();
         panel
@@ -104,6 +109,14 @@ impl WpHooksPanel {
     /// The index changed (the indexer finished a round): take its hooks again.
     pub(crate) fn index_changed(&mut self, cx: &mut Context<Self>) {
         self.reload_hooks();
+        cx.notify();
+    }
+
+    /// The indexer read the hooks off the main thread: take them.
+    pub(crate) fn set_hooks(&mut self, hooks: Vec<HookSummary>, cx: &mut Context<Self>) {
+        let selected = self.selected_key();
+        self.hooks = hooks;
+        self.build_rows(selected);
         cx.notify();
     }
 
@@ -132,6 +145,10 @@ impl WpHooksPanel {
     /// Rebuilds `rows`, then selects `selected` again: its own line, else its hook's line, else
     /// (it is gone) the old position kept within the list.
     fn build_rows(&mut self, selected: Option<RowKey>) {
+        #[cfg(test)]
+        {
+            self.rebuilds += 1;
+        }
         let query = self.search_query.to_lowercase();
         let index = self.index.clone();
         let index = read_index(&index);
