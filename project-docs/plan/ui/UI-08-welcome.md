@@ -664,3 +664,14 @@ Built on `ui/08-welcome` in two review rounds (code-reviewer + accessibility, Op
 - Open: `zenith_ui::move_focus` fails `tab_leaves_the_search_field` here (cause not isolated; likely its root handle is not a tab stop). The welcome view keeps its own wrap code. The same helper is used by `DialogFrame` and the deploy dialog; check it in a real window.
 - Open: Learn entries with an in-app target could take `Role::Button` instead of `Role::Link`; Up/Down on the Learn list; a Space keystroke assertion in `learn_entry_opens_from_the_keyboard`.
 
+
+## 13. Chunk 8.2a / 8.2b status (2026-12-02)
+
+Code wins over the plan text in these places:
+- 8.2a step 2: `switcher_rows.rs` re-exports `badge_for` only, not `badge_color` / `initials` (nothing in the title bar uses them there). `welcome_badge_matches_title_bar` now checks the welcome's own row helper `projects::project_badge` against `badge_for` (one root, two roots, the "?" fallback), not just `badge_for`.
+- Footer text: "(artisan, wp-content, next.config.js). ↑ ↓ choose, ↵ open." The board's "⌫ remove from list" is left out: the ⇧⌫ binding lands in chunk 8.5 (Q4), and a hint for a key that does nothing is wrong. Add "⇧⌫ remove from list" in 8.5.
+- 8.2b step 5: removal is `projects::remove_project(picker, ix, ..)`, a function on the picker, not `ProjectsDelegate::remove`. The picker is a `Picker::list`, whose `ListState` must be reset when a row goes, and only `Picker::refresh` does that. The delegate half is `take_group` (drops the whole project group by `project_group_key`, as upstream's DB delete groups).
+- 8.2b step 7: the empty state keeps the "Recent projects" title (the board's third mini window shows it); no header buttons, no footer. The three actions are one stacked `v_flex` (220 px) passed as a single `EmptyState::action`, because `EmptyState` lays its actions in a row. `ZButton` content is left-aligned: centring would need a `zenith_ui` change.
+- With no recent project the search field is not drawn, so keys go to the welcome root (`focus_projects`); the two tests that focus the search (`focus_search_focuses_picker`, `tab_leaves_the_search_field`) now seed one project first, with the same assertions.
+- The view observes the picker (`cx.observe_in`) so the page swaps between list and empty state, and moves focus off a search field that is no longer drawn.
+- Unproven in the test harness: the focus hand-off to the root when the search field is not drawn (`focus_projects`, the observer in `ZenithWelcome::new`). Removing it does not fail any test (gpui keeps keys reachable in tests). Owner check in the app: on the empty state press Tab, and remove the last project with the mouse; Tab and the page shortcuts must still work.
