@@ -3162,6 +3162,36 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_find_in_files_popup_is_click_through_only_while_open(cx: &mut TestAppContext) {
+        let (workspace, modal, cx) =
+            open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        let id = modal.entity_id();
+        let is_open = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |w, cx| {
+                w.active_modal::<find_in_files::FindInFilesModal>(cx)
+                    .is_some()
+            })
+        };
+        let none = gpui::Modifiers::none();
+        let outside = gpui::point(px(4.), px(4.));
+        assert!(cx.update(|_, cx| workspace::zenith_click_through(id, cx)));
+        // Pinned, a right-click outside leaves it open.
+        cx.dispatch_action(TogglePinFindPopup);
+        cx.simulate_mouse_down(outside, gpui::MouseButton::Right, none);
+        assert!(is_open(cx));
+        // Unpinned, it closes, as on a left-click.
+        cx.dispatch_action(TogglePinFindPopup);
+        cx.simulate_mouse_down(outside, gpui::MouseButton::Right, none);
+        assert!(!is_open(cx));
+        // Gone: the mark goes with the popup.
+        drop(modal);
+        // The last painted frame still holds the view; painting again lets it go.
+        cx.simulate_resize(gpui::size(px(900.), px(700.)));
+        cx.run_until_parked();
+        assert!(!cx.update(|_, cx| workspace::zenith_click_through(id, cx)));
+    }
+
+    #[gpui::test]
     async fn test_find_in_files_says_searching_until_results_arrive(cx: &mut TestAppContext) {
         let (_, modal, cx) = open_find_in_files(
             serde_json::json!({ "a.php": "needle\n", "b.php": "hay\n" }),

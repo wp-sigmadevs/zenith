@@ -347,6 +347,12 @@ impl FindInFilesModal {
                 editor.select_all(&editor::actions::SelectAll, window, cx);
             });
         }
+        // The window outside the popup stays live, so a pinned popup can be kept
+        // while right-clicking a folder in the Project panel.
+        let id = cx.entity_id();
+        workspace::zenith_set_click_through(id, true, cx);
+        subscriptions
+            .push(cx.on_release(move |_, cx| workspace::zenith_set_click_through(id, false, cx)));
         Self {
             query,
             mask,
