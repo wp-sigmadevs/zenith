@@ -500,8 +500,9 @@ impl SwitcherDelegate {
     }
 }
 
-/// The one place a recent project is opened: the open-choice dialog (plan 44, C) plugs
-/// in here. `new_window` is the secondary confirm (cmd-enter): no dialog, new window.
+/// The one place a recent project is opened. Enter goes through the open-choice dialog (a
+/// remembered choice or an empty window skips it); `new_window` is the secondary confirm
+/// (cmd-enter): no dialog, new window.
 pub fn open_recent_paths(
     workspace: &WeakEntity<Workspace>,
     paths: Vec<PathBuf>,
@@ -509,16 +510,15 @@ pub fn open_recent_paths(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let open_mode = if new_window {
-        OpenMode::NewWindow
-    } else {
-        zenith_welcome::open_mode(cx)
-    };
     workspace
         .update(cx, |workspace, cx| {
-            workspace
-                .open_workspace_for_paths(open_mode, paths, window, cx)
-                .detach_and_log_err(cx);
+            if new_window {
+                workspace
+                    .open_workspace_for_paths(OpenMode::NewWindow, paths, window, cx)
+                    .detach_and_log_err(cx);
+            } else {
+                zenith_welcome::open_choice::open_with_choice(paths, workspace, window, cx);
+            }
         })
         .log_err();
 }
@@ -806,9 +806,10 @@ mod tests {
     use fs::FakeFs;
     use gpui::{TestAppContext, VisualTestContext};
     use project::Project;
-    use settings::SettingsStore;
+    use settings::{SettingsStore, ZenithOpenProjectWindow};
     use std::{cell::RefCell, path::Path, rc::Rc};
     use workspace::ModalView;
+    use zenith_welcome::open_choice::OpenProjectDialog;
 
     /// Hosts the switcher in the workspace's modal layer: focus and key dispatch as in a window.
     struct TestModal(
@@ -836,6 +837,7 @@ mod tests {
             cx.set_global(store);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
+            zenith_welcome::open_choice::init(cx);
             init(cx);
         });
     }
@@ -856,7 +858,16 @@ mod tests {
         fs: Arc<FakeFs>,
         cx: &mut TestAppContext,
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
-        let project = Project::test(fs, [Path::new("/code/app")], cx).await;
+        open_switcher_on(fs, &["/code/app"], cx).await
+    }
+
+    async fn open_switcher_on<'a>(
+        fs: Arc<FakeFs>,
+        roots: &[&str],
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+        let roots: Vec<&Path> = roots.iter().map(Path::new).collect();
+        let project = Project::test(fs, roots, cx).await;
         let (multi, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
         let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
@@ -1087,24 +1098,113 @@ mod tests {
         assert!(upstream);
     }
 
-    #[gpui::test]
-    async fn test_recent_row_confirm_opens_the_project(cx: &mut TestAppContext) {
-        init_test(cx);
+    fn remember(window: ZenithOpenProjectWindow, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content
+                        .zenith
+                        .get_or_insert_default()
+                        .open_project
+                        .get_or_insert_default()
+                        .window = Some(window);
+                });
+            })
+        });
+    }
+
+    fn dialog_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.active_modal::<OpenProjectDialog>(cx).is_some()
+        })
+    }
+
+    /// Selects the recent row "b" (found by label, as the empty window has no group rows).
+    fn confirm_recent_b(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        let index = rows(workspace, cx)
+            .iter()
+            .position(|row| row == "b, /code/b")
+            .expect("recent row b");
+        // `rows` lists `shown` entries; `selected_index` counts them the same way.
+        select_row(workspace, index, cx);
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+    }
+
+    async fn fs_with_projects(cx: &mut TestAppContext) -> Arc<FakeFs> {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree("/code", serde_json::json!({ "app": {}, "b": {}, "c": {} }))
             .await;
+        // The open-choice path reads it.
+        cx.update(|cx| <dyn fs::Fs>::set_global(fs.clone(), cx));
+        fs
+    }
+
+    #[gpui::test]
+    async fn test_recent_row_asks_where_to_open(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = fs_with_projects(cx).await;
         let (workspace, cx) = open_switcher(fs, cx).await;
         set_recent(&workspace, &["/code/b", "/code/c"], cx);
         cx.run_until_parked();
+        let before = windows(cx);
+        confirm_recent_b(&workspace, cx);
+        assert!(dialog_open(&workspace, cx));
         assert!(!project_open("/code/b", cx));
-        for _ in 0..3 {
-            cx.dispatch_action(menu::SelectNext);
-        }
-        assert_eq!(selected(&workspace, cx), 5);
-        cx.dispatch_action(menu::Confirm);
+        assert_eq!(windows(cx), before);
+    }
+
+    #[gpui::test]
+    async fn test_recent_row_remembered_this_window_opens_the_project(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = fs_with_projects(cx).await;
+        let (workspace, cx) = open_switcher(fs, cx).await;
+        remember(ZenithOpenProjectWindow::ThisWindow, cx);
+        set_recent(&workspace, &["/code/b", "/code/c"], cx);
         cx.run_until_parked();
+        assert!(!project_open("/code/b", cx));
+        confirm_recent_b(&workspace, cx);
+        assert!(!dialog_open(&workspace, cx));
         assert!(project_open("/code/b", cx));
         assert!(!project_open("/code/c", cx));
+    }
+
+    #[gpui::test]
+    async fn test_recent_row_remembered_attach_adds_worktree(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = fs_with_projects(cx).await;
+        let (workspace, cx) = open_switcher(fs, cx).await;
+        remember(ZenithOpenProjectWindow::Attach, cx);
+        set_recent(&workspace, &["/code/b", "/code/c"], cx);
+        cx.run_until_parked();
+        let before = windows(cx);
+        confirm_recent_b(&workspace, cx);
+        let roots = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .project()
+                .read(cx)
+                .visible_worktrees(cx)
+                .map(|tree| tree.read(cx).abs_path().to_path_buf())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            roots,
+            [PathBuf::from("/code/app"), PathBuf::from("/code/b")]
+        );
+        assert_eq!(windows(cx), before);
+        assert!(!dialog_open(&workspace, cx));
+    }
+
+    #[gpui::test]
+    async fn test_recent_row_in_an_empty_window_opens_without_asking(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = fs_with_projects(cx).await;
+        let (workspace, cx) = open_switcher_on(fs, &[], cx).await;
+        set_recent(&workspace, &["/code/b", "/code/c"], cx);
+        cx.run_until_parked();
+        confirm_recent_b(&workspace, cx);
+        assert!(!dialog_open(&workspace, cx));
+        assert!(project_open("/code/b", cx));
     }
 
     #[gpui::test]
