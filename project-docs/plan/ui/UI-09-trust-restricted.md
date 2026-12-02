@@ -384,3 +384,18 @@ screenshots the owner must take (§7 items for this chunk).
 5. **ANSWERED: accept.** **Initial focus** on the dialog root (Enter trusts) instead of a ring on Trust and Continue (D6). Recommendation: accept.
 6. **ANSWERED: keep upstream's position.** **Badge position**: upstream puts it at the left after the app menu; the board shows it at the right before Run. Recommendation: UI-02 decides the title-bar layout; this plan keeps upstream's position.
 7. **Status text**: board windows show plain "Restricted Mode", the states card shows an amber "Restricted" badge. Recommendation: the badge (more visible, not colour alone because it has text).
+
+## Chunk 9.1 status + deviations (2026-12-03)
+
+Built on `ui/09-trust-restricted`: render hook + appended block in `security_modal.rs`, new crate `zenith_trust` (`modal.rs`), umbrella feature `trust`. MUST 1 fixed: `zenith_set_trust_parents` refills the scope input; `test_parent_checkbox_refills_after_path_change` fails without it (sabotage-proven, as are the Esc, Enter, toggle, Tab-order and draw tests). Owner visual check (§7 items 1-5) is still open. 9.2 to 9.4 not started.
+
+Deviations from the chunk text:
+
+- Key context and Tab: the focused node is the dialog root, so `ZenithDialog`, `tab_group()` and the two focus actions sit on the ROOT (`key_context` = `SecurityModal` + `ZenithDialog`), not on the inner container (the Tab binding would never match with focus on the root; the Tab-order tests failed that way first).
+- Crate deps: `theme` and `menu` added; `project`, `settings`, `util`, `zed_actions` left out of `[dependencies]` (unused until 9.2+). `util` is a dev-dependency (`path!`).
+- Upstream hook is 4 lines after rustfmt (one statement); the appended block is 90 lines (rustfmt). Root `Cargo.toml` 2 lines. Total sites unchanged: 5 planned, 4 touched in 9.1 (`title_bar.rs` is 9.3).
+- Checkbox row: the box carries the accessible name ("Trust all projects in <path>"); the text beside it is a clickable label that toggles it. Badge text is "Parent folder" (no warning glyph; the amber tone plus text is not colour alone).
+- Path list keeps upstream's scrolling behaviour with `overflow_y_scroll` but no scrollbar (upstream's scroll handle is private).
+- Bullet 3 sub-label names `.zed/settings.json` only when the project has a legacy `.zed/` folder (plan D5, the fork's existing legacy notice).
+- Extra tests beyond the plan: `test_toggle_action_stays_restricted`, `test_tab_reaches_stay_before_trust`, `test_tab_reaches_trust_last`, `test_escape_on_trust_button_stays_restricted`. `test_paths_are_tilde_shortened` is covered by the literal `zenith_paths` assertion in `test_zenith_renderer_draws_modal`.
+- Bullet text is exactly §1 / D5. Code backing seen while building: all non-editorconfig local settings kinds (settings, tasks, debug) wait for trust (`project_settings.rs:1471-1496`), LSP start is gated (`lsp_store.rs:540`), agent worktree checks use `can_trust` (`agent.rs:1254`, `:4319`). The security reviewer still owns the per-bullet check.

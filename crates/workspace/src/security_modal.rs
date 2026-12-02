@@ -101,6 +101,9 @@ impl Render for SecurityModal {
             self.dismiss(cx);
             return v_flex().into_any_element();
         }
+        if let Some(render) = cx.try_global::<SecurityModalRenderer>().map(|r| r.0) {
+            return render(self, window, cx);
+        } // Zenith UI-09
 
         let restricted_count = self.restricted_paths.len();
         let header_label: SharedString = if restricted_count == 1 {
@@ -835,5 +838,92 @@ mod zenith_tests {
         )
         .await;
         assert!(text.contains(".zed/settings.json"), "{text}");
+    }
+}
+
+// ---- Zenith (UI-09): render hook and read/act API for the fork's trust dialog. ----
+
+/// Set by `zenith_trust::init`; when present it draws the modal instead of the code above.
+pub struct SecurityModalRenderer(
+    pub fn(&mut SecurityModal, &mut Window, &mut Context<SecurityModal>) -> AnyElement,
+);
+impl gpui::Global for SecurityModalRenderer {}
+
+impl SecurityModal {
+    /// One label per restricted folder: `~/path` (+ ` (host)` when remote).
+    pub fn zenith_paths(&self, cx: &App) -> Vec<SharedString> {
+        let path_style = self.path_style(cx);
+        self.restricted_paths
+            .values()
+            .filter_map(|restricted_path| {
+                let abs_path = if restricted_path.is_file {
+                    path_style.parent(&restricted_path.abs_path)
+                } else {
+                    Some(restricted_path.abs_path.as_ref())
+                }?;
+                let path = self.shorten_path(abs_path, path_style);
+                Some(
+                    match &restricted_path.host {
+                        Some(host) => format!("{} ({})", path.display(), remote_host_label(host)),
+                        None => path.display().to_string(),
+                    }
+                    .into(),
+                )
+            })
+            .collect()
+    }
+    /// "~/Downloads" for one project, else upstream's sentence; `None` = no checkbox.
+    pub fn zenith_scope_label(&self, cx: &App) -> Option<SharedString> {
+        let path_style = self.path_style(cx);
+        if let Some(project) = self.single_trustable_path() {
+            let parent = path_style.parent(&project).unwrap_or(&project);
+            return Some(
+                self.shorten_path(parent, path_style)
+                    .display()
+                    .to_string()
+                    .into(),
+            );
+        }
+        self.build_trust_label(path_style)
+            .map(|label| label.into_owned().into())
+    }
+    pub fn zenith_is_single(&self) -> bool {
+        self.single_trustable_path().is_some()
+    }
+    pub fn zenith_trust_parents(&self) -> bool {
+        self.trust_parents
+    }
+    pub fn zenith_set_trust_parents(
+        &mut self,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.trust_parents = on;
+        // Refill the hidden scope input from the CURRENT single path (same code as `new`), so the box trusts the parent the label shows.
+        if on && let Some(project) = self.single_trustable_path() {
+            let parent = self
+                .path_style(cx)
+                .parent(&project)
+                .unwrap_or(&project)
+                .to_path_buf();
+            self.trust_path_input.update(cx, |field, cx| {
+                field.set_text(&parent.to_string_lossy(), window, cx)
+            });
+        }
+        cx.notify();
+    }
+    pub fn zenith_has_legacy_settings(&self, cx: &App) -> bool {
+        self.has_legacy_settings(cx)
+    }
+    /// The validation error trusting would hit now, if any.
+    pub fn zenith_scope_error(&self, cx: &App) -> Option<SharedString> {
+        self.edited_trust_scope(cx).err()
+    }
+    pub fn zenith_trust(&mut self, cx: &mut Context<Self>) {
+        self.trust_and_dismiss(cx)
+    }
+    pub fn zenith_stay(&mut self, cx: &mut Context<Self>) {
+        self.stay_restricted_and_dismiss(cx)
     }
 }

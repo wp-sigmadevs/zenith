@@ -13,7 +13,7 @@ path = "src/zenith.rs"
 doctest = false
 
 [features]
-default = ["welcome", "search", "rails", "php", "inspections", "look", "todo", "splash", "markdown", "problems", "folds", "templates", "scratches", "local_history", "wordpress", "laravel", "external_libraries", "nextjs", "postfix", "http", "refactor", "agent_review", "navbar", "deploy", "menus"]
+default = ["welcome", "search", "rails", "php", "inspections", "look", "todo", "splash", "markdown", "problems", "folds", "templates", "scratches", "local_history", "wordpress", "laravel", "external_libraries", "nextjs", "postfix", "http", "refactor", "agent_review", "navbar", "deploy", "menus", "trust"]
 welcome = ["dep:zenith_welcome"]
 search = ["dep:zenith_search"]
 rails = ["dep:zenith_rails"]
@@ -39,6 +39,7 @@ agent_review = ["dep:zenith_agent_review"]
 navbar = ["dep:zenith_navbar"]
 deploy = ["dep:zenith_deploy"]
 menus = ["dep:zenith_menus"]
+trust = ["dep:zenith_trust"]
 
 [dependencies]
 diagnostics.workspace = true
@@ -74,6 +75,7 @@ zenith_search = { workspace = true, optional = true }
 zenith_splash = { workspace = true, optional = true }
 zenith_templates = { workspace = true, optional = true }
 zenith_todo = { workspace = true, optional = true }
+zenith_trust = { workspace = true, optional = true }
 zenith_welcome = { workspace = true, optional = true }
 zenith_wordpress = { workspace = true, optional = true }
 zenith_postfix = { workspace = true, optional = true }

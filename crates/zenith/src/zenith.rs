@@ -31,6 +31,8 @@ pub fn init(cx: &mut App) {
     status_order::init(cx);
     zenith_title_bar::init(cx);
     zenith_ui::init(cx);
+    #[cfg(feature = "trust")]
+    zenith_trust::init(cx);
     #[cfg(feature = "welcome")]
     zenith_welcome::init(cx);
     #[cfg(feature = "search")]

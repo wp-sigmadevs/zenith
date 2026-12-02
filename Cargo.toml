@@ -278,6 +278,7 @@ members = [
     "crates/zenith_title_bar",
     "crates/zenith_ui",
     "crates/zenith_todo",
+    "crates/zenith_trust",
     "crates/zenith_welcome",
     "crates/zenith_wordpress",
     "crates/zeta_prompt",
@@ -582,6 +583,7 @@ zenith_templates = { path = "crates/zenith_templates" }
 zenith_title_bar = { path = "crates/zenith_title_bar" }
 zenith_ui = { path = "crates/zenith_ui" }
 zenith_todo = { path = "crates/zenith_todo" }
+zenith_trust = { path = "crates/zenith_trust" }
 zenith_welcome = { path = "crates/zenith_welcome" }
 zenith_wordpress = { path = "crates/zenith_wordpress" }
 zeta_prompt = { path = "crates/zeta_prompt" }

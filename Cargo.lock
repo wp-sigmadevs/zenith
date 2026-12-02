@@ -23246,6 +23246,7 @@ dependencies = [
  "zenith_templates",
  "zenith_title_bar",
  "zenith_todo",
+ "zenith_trust",
  "zenith_ui",
  "zenith_welcome",
  "zenith_wordpress",
@@ -23892,6 +23893,25 @@ dependencies = [
  "ui",
  "util",
  "workspace",
+]
+
+[[package]]
+name = "zenith_trust"
+version = "0.1.0"
+dependencies = [
+ "editor",
+ "fs",
+ "gpui",
+ "menu",
+ "project",
+ "serde_json",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "workspace",
+ "zenith_ui",
 ]
 
 [[package]]
