@@ -611,23 +611,32 @@ impl ZenithWelcome {
                 )
                 .into_any_element(),
             Page::Customize => v_flex()
-                .gap_6()
-                .max_w(rems(48.))
+                .size_full()
+                .child(
+                    Label::new("Customize")
+                        .size(LabelSize::Custom(zenith_ui::tokens::FS_DISPLAY))
+                        .weight(gpui::FontWeight::SEMIBOLD),
+                )
+                .child(div().h(px(14.)))
                 .child(crate::customize::render_customize(cx))
+                .child(div().flex_1())
                 // Upstream onboarding's Finish only leaves setup; both buttons do that here.
                 .child(
                     h_flex()
                         .justify_end()
-                        .gap_2()
+                        .gap(px(10.))
+                        .pt(px(12.))
                         .child(
-                            Button::new("customize-skip", "Skip").tab_index(100_i16).on_click(|_, window, cx| {
-                                window.dispatch_action(FinishSetup.boxed_clone(), cx)
-                            }),
+                            zenith_ui::ZButton::ghost("customize-skip", "Skip")
+                                .tab_index(100)
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(FinishSetup.boxed_clone(), cx)
+                                }),
                         )
                         .child(
-                            Button::new("customize-finish", "Finish Setup")
-                                .tab_index(101_i16)
-                                .style(ButtonStyle::Filled)
+                            zenith_ui::ZButton::primary("customize-finish", "Finish setup")
+                                .key_hint("↵")
+                                .tab_index(101)
                                 .on_click(|_, window, cx| {
                                     window.dispatch_action(FinishSetup.boxed_clone(), cx)
                                 }),

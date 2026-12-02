@@ -489,6 +489,95 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn customize_vim_switch_writes_setting(cx: &mut TestAppContext) {
+        use settings::Settings as _;
+        init_test(cx);
+        let (_workspace, _cx) = workspace(cx).await;
+        cx.update(|cx| assert!(!vim_mode_setting::VimModeSetting::get_global(cx).0));
+        cx.update(|cx| customize::set_vim(true, cx));
+        cx.run_until_parked();
+        cx.update(|cx| assert!(vim_mode_setting::VimModeSetting::get_global(cx).0));
+        cx.update(|cx| customize::set_vim(false, cx));
+        cx.run_until_parked();
+        cx.update(|cx| assert!(!vim_mode_setting::VimModeSetting::get_global(cx).0));
+    }
+
+    #[gpui::test]
+    async fn customize_trust_switch_writes_setting(cx: &mut TestAppContext) {
+        use settings::Settings as _;
+        init_test(cx);
+        let (_workspace, _cx) = workspace(cx).await;
+        let trusted = |cx: &App| {
+            project::project_settings::ProjectSettings::get_global(cx)
+                .session
+                .trust_all_worktrees
+        };
+        cx.update(|cx| assert!(!trusted(cx)));
+        cx.update(|cx| customize::set_trust_all(true, cx));
+        cx.run_until_parked();
+        cx.update(|cx| assert!(trusted(cx)));
+        cx.update(|cx| customize::set_trust_all(false, cx));
+        cx.run_until_parked();
+        cx.update(|cx| assert!(!trusted(cx)));
+    }
+
+    #[gpui::test]
+    async fn customize_theme_and_keymap_rows_write_settings(cx: &mut TestAppContext) {
+        use settings::Settings as _;
+        use theme::ActiveTheme as _;
+        init_test(cx);
+        let (_workspace, _cx) = workspace(cx).await;
+        let other = cx.update(|cx| {
+            let current = cx.theme().name.clone();
+            theme::ThemeRegistry::global(cx)
+                .list_names()
+                .into_iter()
+                .find(|name| *name != current)
+                .expect("a second bundled theme")
+        });
+        cx.update(|cx| customize::set_theme(&other, cx));
+        cx.update(|cx| customize::set_base_keymap(settings::BaseKeymap::VSCode, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(cx.theme().name, other);
+            assert_eq!(
+                *settings::BaseKeymap::get_global(cx),
+                settings::BaseKeymap::VSCode
+            );
+        });
+    }
+
+    // The switches on the page are wired to the write functions: click them as a user would.
+    #[gpui::test]
+    async fn customize_switches_are_wired_to_settings(cx: &mut TestAppContext) {
+        use settings::Settings as _;
+        init_test(cx);
+        let (workspace, cx) = workspace(cx).await;
+        cx.dispatch_action(OpenOnboarding);
+        cx.run_until_parked();
+        cx.update(|_, cx| view::request_page(workspace.entity_id(), Page::Customize, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let click = |id: &'static str, cx: &mut VisualTestContext| {
+            let bounds = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} drawn"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        click("zenith-welcome-vim", cx);
+        cx.update(|_, cx| assert!(vim_mode_setting::VimModeSetting::get_global(cx).0));
+        click("zenith-welcome-trust", cx);
+        cx.update(|_, cx| {
+            assert!(
+                project::project_settings::ProjectSettings::get_global(cx)
+                    .session
+                    .trust_all_worktrees
+            );
+        });
+    }
+
+    #[gpui::test]
     async fn first_run_opens_customize_and_writes_flag(cx: &mut TestAppContext) {
         // `AppState::test` installs its own settings store and base themes.
         let app_state = cx.update(AppState::test);
@@ -740,21 +829,23 @@ mod tests {
             projects_page(cx, vec![recent(1, "/code/crm"), recent(2, "/code/api")]).await;
         let mut time_rights = Vec::new();
         for (ix, [time_id, cell_id, button_id]) in [
-            ["zenith-welcome-time-0", "zenith-welcome-remove-0", "zenith-welcome-remove-button-0"],
-            ["zenith-welcome-time-1", "zenith-welcome-remove-1", "zenith-welcome-remove-button-1"],
+            [
+                "zenith-welcome-time-0",
+                "zenith-welcome-remove-0",
+                "zenith-welcome-remove-button-0",
+            ],
+            [
+                "zenith-welcome-time-1",
+                "zenith-welcome-remove-1",
+                "zenith-welcome-remove-button-1",
+            ],
         ]
         .into_iter()
         .enumerate()
         {
-            let time = cx
-                .debug_bounds(time_id)
-                .expect("time cell");
-            let cell = cx
-                .debug_bounds(cell_id)
-                .expect("remove cell");
-            let button = cx
-                .debug_bounds(button_id)
-                .expect("remove button");
+            let time = cx.debug_bounds(time_id).expect("time cell");
+            let cell = cx.debug_bounds(cell_id).expect("remove cell");
+            let button = cx.debug_bounds(button_id).expect("remove button");
             assert_eq!(time.size.width, gpui::px(84.), "time cell, row {ix}");
             assert_eq!(cell.size.width, gpui::px(24.), "remove cell, row {ix}");
             assert!(
@@ -856,6 +947,29 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Plugins);
+    }
+
+    // `zenith_ui::Select` fixes its tab index at 0; without a tab group around it the two
+    // dropdowns sort before the nav, so Shift-Tab from the first nav item would land on the
+    // keymap dropdown. It must wrap to the last control instead: Enter on "Finish setup"
+    // leaves the page.
+    #[gpui::test]
+    async fn customize_dropdowns_come_after_the_nav_in_tab_order(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (_workspace, cx) = workspace(cx).await;
+        bind_real_keymaps(cx);
+        cx.dispatch_action(OpenOnboarding);
+        cx.run_until_parked();
+        let view = last_welcome(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Customize);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let projects_item = view.read_with(cx, |view, _| view.nav_focus(Page::Projects).clone());
+        cx.update(|window, cx| projects_item.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.simulate_keystrokes("shift-tab enter");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Projects);
     }
 
     #[gpui::test]

@@ -676,3 +676,15 @@ Code wins over the plan text in these places:
 - T1 review fix: project rows have a fixed 84 px right-aligned time cell and a 24 px centred, `flex_none` × cell, so badge, branch, time and × columns line up row to row (the × was 16 px and the button overflowed it). `project_row_time_and_remove_cells_have_fixed_widths` measures both cells and the button with `debug_bounds` (selectors `zenith-welcome-time-{ix}`, `zenith-welcome-remove-{ix}`, `zenith-welcome-remove-button-{ix}`); it fails with the fixed widths removed (time cell 51 px, not 84).
 - The view observes the picker (`cx.observe_in`) so the page swaps between list and empty state, and moves focus off a search field that is no longer drawn.
 - Unproven in the test harness: the focus hand-off to the root when the search field is not drawn (`focus_projects`, the observer in `ZenithWelcome::new`). Removing it does not fail any test (gpui keeps keys reachable in tests). Owner check in the app: on the empty state press Tab, and remove the last project with the mouse; Tab and the page shortcuts must still work.
+
+## 14. Chunk 8.3 status (2026-12-02)
+
+Code wins over the plan text in these places:
+- `Select` fixes its own `tab_index(0)` (`zenith_ui/src/field.rs`), which sorts before the nav (1 to 5). Each dropdown sits in a `div().tab_group().tab_index(n).tab_stop(false)` (theme 6, keymap 7) so it keeps its place in the page order; the import buttons are 8 and 9, Vim 10, Trust 11, Agents 12, Skip and Finish 100 and 101. `customize_dropdowns_come_after_the_nav_in_tab_order` fails without the group. Cleaner fix, outside this chunk: a `Select::tab_index`.
+- The Customize page has the board's "Customize" title (`FS_DISPLAY`, semibold) above the rows; the plan step 8 does not list it, the board's mini window 1 shows it.
+- `PRIMARY_AGENTS` and its test stay: the Agents row reads `FEATURED_AGENT_IDS[..PRIMARY_AGENTS][0]` for "Claude found", so the test still pins a real dependency (no test deleted).
+- Theme row sub-label is the current theme name, as the board; the appearance slot comes from the chosen theme (`ThemeRegistry::get`), system appearance is `SystemAppearance::global(cx).0` (it returns the value, not a reference as the plan snippet had).
+- The write functions are `pub(crate) fn set_theme / set_base_keymap / set_vim / set_trust_all(.., cx: &App)` in `customize.rs`; `customize_switches_are_wired_to_settings` clicks the real switches (`debug_selector` `zenith-welcome-vim`, `zenith-welcome-trust`).
+- The agent install tiles from the 8.1 carry-forward are gone (D4), so that item is moot.
+- The popup menus cannot be keyboard-driven in the test harness (PopoverMenu focuses the menu on a platform frame), so the dropdown choice is tested through the write functions, not by clicking menu entries. Owner check in the app: open the theme dropdown, pick a theme, the whole UI switches.
+- `Cargo.lock` gains one line (`vim_mode_setting` under `zenith_welcome`), unavoidable for the new dependency.
