@@ -439,6 +439,41 @@ mod tests {
     }
 
     #[test]
+    fn test_every_built_in_rail_label_fits_the_rail() {
+        use workspace::dock::{ZENITH_RAIL_LABEL_MAX, zenith_rail_text};
+        // The icon tooltip of every panel in the tree, with its persistent name where upstream
+        // gives the panel a title of its own.
+        let panels = [
+            ("AgentPanel", "Agent Panel"),
+            ("CollabPanel", "Collab Panel"),
+            ("DebugPanel", "Debug Panel"),
+            ("GitPanel", "Git Panel"),
+            ("Outline Panel", "Outline Panel"),
+            ("Project Panel", "Project Panel"),
+            ("TerminalPanel", "Terminal Panel"),
+            ("Agent Review Panel", "Agent Review"),
+            ("Remote Host Panel", "Remote Host"),
+            ("NextJsPanel", "Next.js App Router"),
+            ("Scratches Panel", "Scratches"),
+            ("WorkspaceReadingPanel", "Reader"),
+            ("WpHooksPanel", "WordPress Hooks"),
+            ("TODO Panel", "TODO"),
+            ("LaravelPanel", "Laravel Routes & Views"),
+            ("Problems Panel", "Problems"),
+            ("NotificationPanel", "Notification Panel"),
+        ];
+        for (name, tooltip) in panels {
+            let text = zenith_rail_text(name, tooltip);
+            assert!(
+                text.chars().count() <= ZENITH_RAIL_LABEL_MAX,
+                "{name}: {text:?} is longer than {ZENITH_RAIL_LABEL_MAX}"
+            );
+        }
+        assert_eq!(zenith_rail_text("x", "Notification Panel"), "Alerts");
+        assert_eq!(zenith_rail_text("x", "Some Future Panel"), "Some Fut…");
+    }
+
+    #[test]
     fn test_rail_label_text() {
         use workspace::dock::zenith_rail_text;
         assert_eq!(

@@ -1929,11 +1929,7 @@ impl Dock {
         }
         v_flex()
             .size_full()
-            .child(
-                div()
-                    .debug_selector(|| "zenith-bottom-tabs".into())
-                    .child(tabs),
-            )
+            .child(div().debug_selector(|| "zenith-bottom-tabs".into()).child(tabs))
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -2237,19 +2233,30 @@ fn zenith_rail_icon_size(vertical: bool) -> IconSize {
 /// The short name drawn under a rail icon: PhpStorm's title where there is one, else the panel's
 /// own tooltip without its " Panel" suffix, trimmed for the rail's width.
 pub fn zenith_rail_text(persistent_name: &str, tooltip: &str) -> String {
-    if let Some(title) = zenith_panel_title(persistent_name) {
-        return title.into();
+    let text = match zenith_panel_title(persistent_name) {
+        Some(title) => title,
+        None => match tooltip {
+            "Agent Review" => "Review",
+            "Remote Host" => "Remote",
+            "Next.js App Router" => "Next.js",
+            "WordPress Hooks" => "Hooks",
+            "Laravel Routes & Views" => "Laravel",
+            "Notification Panel" | "Notifications" => "Alerts",
+            other => other.strip_suffix(" Panel").unwrap_or(other),
+        },
+    };
+    // A name nobody shortened (a new panel) is cut rather than spilling out of the rail.
+    if text.chars().count() > ZENITH_RAIL_LABEL_MAX {
+        let cut: String = text.chars().take(ZENITH_RAIL_LABEL_MAX - 1).collect();
+        return format!("{}…", cut.trim_end());
     }
-    match tooltip {
-        "Agent Review" => "Review",
-        "Remote Host" => "Remote",
-        "Next.js App Router" => "Next.js",
-        "WordPress Hooks" => "Hooks",
-        "Laravel Routes & Views" => "Laravel",
-        other => other.strip_suffix(" Panel").unwrap_or(other),
-    }
-    .into()
+    text.into()
 }
+
+/// Longest rail label, in characters. 60 px rail less 2 px of padding each side leaves 56 px; a
+/// 10 px (XSmall) UI font advances at most about 0.62 em (6.2 px) per character in mixed text with
+/// capitals, which gives 9. Estimated, not measured on screen.
+pub const ZENITH_RAIL_LABEL_MAX: usize = 9;
 
 /// On a light theme's dark rail the text colours of the theme would be dark on dark: the label
 /// takes the light ones.
@@ -2449,10 +2456,7 @@ mod zenith_tests {
         cx.simulate_click(tab1.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, cx| {
-            assert_eq!(
-                workspace.bottom_dock().read(cx).active_panel_index(),
-                Some(1)
-            );
+            assert_eq!(workspace.bottom_dock().read(cx).active_panel_index(), Some(1));
         });
     }
 

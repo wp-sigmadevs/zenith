@@ -200,7 +200,11 @@ pub fn is_high_contrast(cx: &App) -> bool {
 
 /// 2 px, or 3 px under high contrast (tokens.css `prefers-contrast:more`).
 pub fn focus_ring_width(cx: &App) -> Pixels {
-    if is_high_contrast(cx) { px(3.) } else { px(2.) }
+    if is_high_contrast(cx) {
+        px(3.)
+    } else {
+        px(2.)
+    }
 }
 
 #[cfg(test)]
