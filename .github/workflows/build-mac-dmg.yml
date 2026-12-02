@@ -5,16 +5,17 @@
 #  - manual run (workflow_dispatch): `profile` input picks `release-dmg-test` (default, faster, no LTO or debuginfo)
 #    or `release`; builds and uploads an artifact only
 #  - weekly schedule (Mon 03:17 UTC): cache warm-up build of the `release` profile; no artifact, no release
-#  - only runs on `main` write the cargo cache; other refs read it
+#  - only runs on `main` and `develop` write the cargo cache; other refs read it
 #
 # Safety properties (checked by script/check-release-workflow):
-#  - triggers: tags `zenith-v*` and manual runs only; no PR-triggered runs, never upstream `v*` tags
+#  - triggers: tag push `zenith-v*` (release), manual runs (artifact only) and a weekly schedule (cache warm-up);
+#    no PR-triggered runs, never upstream `v*` tags; a manual run on a tag ref still builds `release` and never publishes
 #  - top-level `permissions: contents: read`; only the `release` job can write
 #  - every third-party action is pinned to a full commit SHA
 #  - no secrets and no PAT: the release uses the job's GITHUB_TOKEN in this same repository
 #  - untrusted/ref-derived values reach shell only through `env:`, never `${{ }}` inside `run:`
 #  - the build is ad-hoc signed, NOT notarised (no Apple Developer account)
-#  - workflow_dispatch builds and uploads an artifact only; publishing needs a tag
+#  - workflow_dispatch builds and uploads an artifact only; publishing needs a tag PUSH (the release job checks the event)
 #  - the release is created as a DRAFT: the owner reviews it and clicks Publish by hand
 #  - owner setup (repo Settings, not in this file): a tag ruleset restricting who can create `zenith-v*` tags
 #    (a tag push is what triggers a release); no `release` environment is used
@@ -48,7 +49,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 240
     env:
-      ZENITH_CARGO_PROFILE: ${{ inputs.profile || 'release' }}
+      ZENITH_CARGO_PROFILE: ${{ github.ref_type == 'tag' && 'release' || inputs.profile || 'release' }}
       ZENITH_SKIP_REMOTE_SERVER: "1"
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -97,7 +98,7 @@ jobs:
           cache-bin: false
           cache-on-failure: true
           key: ${{ env.ZENITH_CARGO_PROFILE }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
 
       - name: Select Xcode with macOS SDK 26
         # script/bundle-mac refuses SDKs older than 26; macos-15 defaults to an older Xcode.
@@ -173,7 +174,7 @@ jobs:
   release:
     # Only this job can write to the repository (contents: write).
     needs: build-dmg
-    if: startsWith(github.ref, 'refs/tags/zenith-v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/zenith-v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

@@ -413,6 +413,6 @@ fi
 sign_app_binaries
 
 if [[ "${ZENITH_SKIP_REMOTE_SERVER:-}" != "1" ]]; then
-sign_binary "target/$target_triple/release/remote-server"
-gzip -f --stdout --best target/$target_triple/release/remote-server > target/zed-remote-server-macos-$arch_suffix.gz
+sign_binary "target/$target_triple/${target_dir}/remote-server"
+gzip -f --stdout --best target/$target_triple/${target_dir}/remote-server > target/zed-remote-server-macos-$arch_suffix.gz
 fi
