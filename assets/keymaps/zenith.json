@@ -340,4 +340,26 @@
       "shift-escape": "workspace::CloseActiveDock",
     },
   },
+  {
+    // Welcome screen pages and search (board 13). Bound only while the welcome tab has focus,
+    // so ⌘1 and ⌘N keep their JetBrains meaning everywhere else. No key for Clone; ⌘O is Go to Class.
+    "context": "ZenithWelcome",
+    "bindings": {
+      "cmd-1": "zenith_welcome::ShowProjects",
+      "cmd-2": "zenith_welcome::ShowCustomize",
+      "cmd-3": "zenith_welcome::ShowPlugins",
+      "cmd-4": "zenith_welcome::ShowLearn",
+      "cmd-f": "zenith_welcome::FocusProjectSearch",
+      "cmd-n": "zenith_welcome::NewProject",
+    },
+  },
+  {
+    // The search field: plain backspace edits the query, so removal takes shift (as upstream's
+    // recent projects list); cmd-n is the editor's own otherwise.
+    "context": "ZenithWelcome > Picker > Editor",
+    "bindings": {
+      "shift-backspace": "zenith_welcome::RemoveRecentProject",
+      "cmd-n": "zenith_welcome::NewProject",
+    },
+  },
 ]

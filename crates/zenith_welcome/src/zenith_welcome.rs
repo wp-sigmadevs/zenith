@@ -1231,4 +1231,126 @@ mod tests {
             }
         }
     }
+
+    /// The welcome view in focus on the nav, with the real keymaps bound (the shortcuts come
+    /// from `assets/keymaps/zenith.json`, so a test that binds its own keys proves nothing).
+    async fn welcome_with_keys(
+        cx: &mut TestAppContext,
+    ) -> (Entity<ZenithWelcome>, &mut VisualTestContext) {
+        init_test(cx);
+        let (_workspace, cx) = workspace(cx).await;
+        bind_real_keymaps(cx);
+        cx.dispatch_action(OpenOnboarding);
+        cx.run_until_parked();
+        let view = last_welcome(cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let item = view.read_with(cx, |view, _| view.nav_focus(Page::Projects).clone());
+        cx.update(|window, cx| item.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (view, cx)
+    }
+
+    #[gpui::test]
+    async fn cmd_1_to_4_switch_pages(cx: &mut TestAppContext) {
+        let (view, cx) = welcome_with_keys(cx).await;
+        for (keys, page) in [
+            ("cmd-3", Page::Plugins),
+            ("cmd-4", Page::Learn),
+            ("cmd-2", Page::Customize),
+            ("cmd-1", Page::Projects),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert_eq!(view.read_with(cx, |view, _| view.page()), page, "{keys}");
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    }
+
+    #[gpui::test]
+    async fn cmd_n_asks_for_a_new_project_folder(cx: &mut TestAppContext) {
+        let (_view, cx) = welcome_with_keys(cx).await;
+        assert!(!cx.did_prompt_for_new_path());
+        cx.simulate_keystrokes("cmd-n");
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+    }
+
+    #[gpui::test]
+    async fn cmd_f_focuses_the_search_field(cx: &mut TestAppContext) {
+        let (view, cx) = welcome_with_keys(cx).await;
+        // With no recent project the search field is not drawn, so keep one.
+        seed_projects(&view, vec![recent(1, "/code/crm")], cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let picker = view.read_with(cx, |view, _| view.projects().clone());
+        cx.update(|window, cx| assert!(!picker.focus_handle(cx).contains_focused(window, cx)));
+        cx.simulate_keystrokes("cmd-3");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.simulate_keystrokes("cmd-f");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.page()), Page::Projects);
+        cx.update(|window, cx| assert!(picker.focus_handle(cx).contains_focused(window, cx)));
+    }
+
+    #[gpui::test]
+    async fn shift_backspace_in_the_search_removes_the_selected_project(cx: &mut TestAppContext) {
+        let (view, cx) = welcome_with_keys(cx).await;
+        seed_projects(
+            &view,
+            vec![
+                recent(1, "/code/laravel-crm"),
+                recent(2, "/sites/radius-theme"),
+            ],
+            cx,
+        );
+        cx.simulate_keystrokes("cmd-1");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let picker = view.read_with(cx, |view, _| view.projects().clone());
+        picker.update_in(cx, |picker, window, cx| {
+            picker.set_selected_index(1, None, true, window, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| assert!(picker.focus_handle(cx).contains_focused(window, cx)));
+
+        cx.simulate_keystrokes("shift-backspace");
+        cx.run_until_parked();
+        assert_eq!(matched(&view, cx), vec!["/code/laravel-crm"]);
+    }
+
+    /// Startup binds `zenith.json` with `.unwrap()`: one unknown action name panics the app
+    /// (crates/zed/src/zed.rs). Other crates' actions are not registered in this test, so only
+    /// the welcome bindings are checked; the dev build covers the rest.
+    #[gpui::test]
+    fn zenith_keymap_welcome_actions_resolve(cx: &mut TestAppContext) {
+        init_test(cx);
+        let json = include_str!("../../../assets/keymaps/zenith.json");
+        cx.update(|cx| {
+            let file = settings::KeymapFile::parse(json).expect("zenith.json parses");
+            let mut welcome = Vec::new();
+            for section in file.sections().filter(|s| s.context.contains("ZenithWelcome")) {
+                for (keys, action) in section.bindings() {
+                    let name = action.to_string();
+                    assert!(
+                        cx.build_action(&name, None).is_ok(),
+                        "{keys} -> {name} is not a registered action"
+                    );
+                    welcome.push(format!("{} {keys} {name}", section.context));
+                }
+            }
+            for want in [
+                "ZenithWelcome cmd-1 zenith_welcome::ShowProjects",
+                "ZenithWelcome cmd-2 zenith_welcome::ShowCustomize",
+                "ZenithWelcome cmd-3 zenith_welcome::ShowPlugins",
+                "ZenithWelcome cmd-4 zenith_welcome::ShowLearn",
+                "ZenithWelcome cmd-f zenith_welcome::FocusProjectSearch",
+                "ZenithWelcome cmd-n zenith_welcome::NewProject",
+                "ZenithWelcome > Picker > Editor shift-backspace zenith_welcome::RemoveRecentProject",
+                "ZenithWelcome > Picker > Editor cmd-n zenith_welcome::NewProject",
+            ] {
+                assert!(welcome.iter().any(|b| b == want), "missing binding: {want}");
+            }
+        });
+    }
 }

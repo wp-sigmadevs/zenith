@@ -610,9 +610,10 @@ impl ZenithWelcome {
                                 .weight(gpui::FontWeight::SEMIBOLD),
                         )
                         .child(div().flex_1())
-                        // No key hint on New Project until Q2 binds one (UI-08 chunk 8.5).
+                        // ⌘N is bound in `ZenithWelcome` (zenith.json); Open and Clone have no key there.
                         .child(
                             zenith_ui::ZButton::primary("new-project", "New Project")
+                                .key_hint("⌘N")
                                 .large()
                                 .icon(IconName::Plus)
                                 .tab_index(6)
@@ -651,7 +652,7 @@ impl ZenithWelcome {
                         )
                         .child(
                             Label::new(
-                                "Framework badges come from files in the project root (artisan, wp-content, next.config.js). ↑ ↓ choose, ↵ open.",
+                                "Framework badges come from files in the project root (artisan, wp-content, next.config.js). ↑ ↓ choose, ↵ open, ⇧⌫ remove from list.",
                             )
                             .size(LabelSize::Custom(zenith_ui::tokens::FS_SMALL))
                             .color(Color::Placeholder),
