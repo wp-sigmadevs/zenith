@@ -1,4 +1,3 @@
-| Splash screen has no on/off option | Owner 2026-12-02: add a setting to show or hide it. `crates/zenith_splash` (plan 34) has no setting today | New setting `zenith.splash.enabled` (default true), read before the splash window opens; a test that `false` opens no splash window. Small T1 chunk |
 # Home session guide (2026-12-02 evening)
 
 Branch `ui/00-design-tokens`. Work machine state was pushed before leaving.
@@ -38,6 +37,7 @@ Also read project-docs/plan/ui/feedback/2026-12-02-home-session.md (open feedbac
 | WordPress tools notification blends into the background | Ours has no title, icon, accent or shadow | One shared toast to the mockup: `project-docs/mockups/claude-design-v3/g9-components/g9.css:159-162` (360 px, border, shadow, 3 px colour strip, icon, bold title, muted text) |
 | Title-bar logo mark | Owner: wasted space, removed (do not add back, even though the board shows it) | Done |
 | Dark title bar | Off by default (owner, option A) until the title bar is rebuilt from the mockup; upstream items stay dark-on-dark when on | Done |
+| Splash screen has no on/off option | Owner 2026-12-02: add a setting to show or hide it. `crates/zenith_splash` (plan 34) has no setting today | New setting `zenith.splash.enabled` (default true), read before the splash window opens; a test that `false` opens no splash window. Small T1 chunk |
 
 Live security bug to fix in UI-09 9.1: the "trust parent folder" checkbox can trust a different parent than it shows, because `trust_path_input` is filled only in `new` (`crates/workspace/src/security_modal.rs:365`) and not in `refresh_restricted_paths` (`:511`).
 
