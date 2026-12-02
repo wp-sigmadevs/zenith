@@ -51,3 +51,13 @@ This corrects the "likely root cause" above. The deferred indexing in finding 1 
 - which workspace root it gets for child repos;
 - whether a gitignored `<child>/vendor` shows in the snapshot (unloaded dir);
 - the timing claims in row 4, which were not profiled.
+
+## Owner decision (2026-12-02)
+
+"If i open a parent folder, zenith should be able to detect the child folders as well and prepare the environment like that."
+
+When the opened folder is a parent of projects:
+- every direct child that is a project (has `composer.json`, `package.json`, a WordPress plugin or theme header, `wp-config.php`, or `.git`) is set up as its own project;
+- each gets its own External Libraries, WordPress or Laravel detection, and PHP stubs and include paths. Nothing is shared between children, so one repo cannot affect another (the plan 42 concern);
+- depth: direct children only, capped at ~64 children, skipping hidden folders, `vendor` and `node_modules`;
+- the root itself still counts when it is a project.
