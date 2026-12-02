@@ -79,7 +79,9 @@ pub(crate) fn render(
         // Esc and the toggle shortcut both mean "stay restricted" (fail-closed).
         .on_action({
             let home = home.clone();
-            cx.listener(move |m, _: &menu::Confirm, window, cx| trust(m, home.as_deref(), window, cx))
+            cx.listener(move |m, _: &menu::Confirm, window, cx| {
+                trust(m, home.as_deref(), window, cx)
+            })
         })
         .on_action(cx.listener(|m, _: &menu::Cancel, _, cx| m.zenith_stay(cx)))
         .on_action(cx.listener(|m, _: &workspace::ToggleWorktreeSecurity, _, cx| m.zenith_stay(cx)))
@@ -322,7 +324,12 @@ fn scope(m: &SecurityModal, home: Option<&str>, cx: &App) -> Option<(SharedStrin
 
 /// Trust through the dialog. A box that was ticked and is no longer on screen (the folder set
 /// changed to a broad one) is unticked first, so Enter never trusts a scope the user cannot see.
-fn trust(m: &mut SecurityModal, home: Option<&str>, window: &mut Window, cx: &mut Context<SecurityModal>) {
+fn trust(
+    m: &mut SecurityModal,
+    home: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<SecurityModal>,
+) {
     if m.zenith_trust_parents() && scope(m, home, cx).is_none() {
         m.zenith_set_trust_parents(false, window, cx);
     }
@@ -435,7 +442,9 @@ fn footer(home: Option<String>, cx: &mut Context<SecurityModal>) -> impl IntoEle
                 .large()
                 .key_hint("↵")
                 .tab_index(4)
-                .on_click(cx.listener(move |m, _, window, cx| trust(m, home.as_deref(), window, cx))),
+                .on_click(
+                    cx.listener(move |m, _, window, cx| trust(m, home.as_deref(), window, cx)),
+                ),
         )
 }
 
@@ -1034,13 +1043,14 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_a_project_opened_at_the_filesystem_root_has_no_checkbox(
-        cx: &mut TestAppContext,
-    ) {
+    async fn test_a_project_opened_at_the_filesystem_root_has_no_checkbox(cx: &mut TestAppContext) {
         let (project, workspace, cx) = open(&["/"], &[], cx).await;
         open_modal(&workspace, cx);
         assert!(modal(&workspace, cx).is_some());
-        assert!(!has_scope_row(cx), "ticking it would trust the whole filesystem");
+        assert!(
+            !has_scope_row(cx),
+            "ticking it would trust the whole filesystem"
+        );
         cx.simulate_keystrokes("tab enter");
         cx.run_until_parked();
         assert!(modal(&workspace, cx).is_none());
@@ -1072,7 +1082,9 @@ mod tests {
         let (project, workspace, cx) = open(&[path!("/x")], &[path!("/y")], cx).await;
         open_modal(&workspace, cx);
         let m = modal(&workspace, cx).expect("modal open");
-        m.update_in(cx, |m, window, cx| m.zenith_set_trust_parents(true, window, cx));
+        m.update_in(cx, |m, window, cx| {
+            m.zenith_set_trust_parents(true, window, cx)
+        });
         assert!(!has_scope_row(cx));
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
@@ -1087,7 +1099,9 @@ mod tests {
         let (project, workspace, cx) = open(&[path!("/x")], &[path!("/y")], cx).await;
         open_modal(&workspace, cx);
         let m = modal(&workspace, cx).expect("modal open");
-        m.update_in(cx, |m, window, cx| m.zenith_set_trust_parents(true, window, cx));
+        m.update_in(cx, |m, window, cx| {
+            m.zenith_set_trust_parents(true, window, cx)
+        });
         assert!(!has_scope_row(cx));
         // No checkbox: Stay, then Trust.
         cx.simulate_keystrokes("tab tab enter");

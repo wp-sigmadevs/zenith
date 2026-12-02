@@ -4,5 +4,7 @@
 mod modal;
 
 pub fn init(cx: &mut gpui::App) {
-    cx.set_global(workspace::security_modal::SecurityModalRenderer(modal::render));
+    cx.set_global(workspace::security_modal::SecurityModalRenderer(
+        modal::render,
+    ));
 }
