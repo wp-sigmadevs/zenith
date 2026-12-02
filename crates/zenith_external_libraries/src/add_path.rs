@@ -2,11 +2,16 @@
 //! and tasks inside never loaded) and open them in the project.
 
 use fs::Fs;
-use gpui::{App, Context, Entity, PathPromptOptions, TaskExt as _, Window, actions};
+use gpui::{
+    App, Context, Entity, PathPromptOptions, ReadGlobal as _, TaskExt as _, Window, actions,
+};
 use project::Project;
-use settings::update_settings_file;
+use settings::{SettingsStore, update_settings_file};
 use std::{path::PathBuf, sync::Arc};
 use workspace::Workspace;
+use worktree::Snapshot;
+
+use crate::detect_libraries;
 
 actions!(
     zenith_external_libraries,
@@ -43,25 +48,66 @@ pub(crate) fn add_library_path(
                     .iter()
                     .map(|path| path.to_string_lossy().into_owned())
                     .collect();
-                update_settings_file(fs, cx, move |content, _| {
-                    let list = content
-                        .zenith
-                        .get_or_insert_default()
-                        .external_libraries
-                        .get_or_insert_default()
-                        .paths
-                        .get_or_insert_default();
-                    for path in strings {
-                        if !list.iter().any(|existing| same_path(existing, &path)) {
-                            list.push(path);
-                        }
-                    }
-                });
+                add_library_paths(fs, strings, cx);
                 open_as_libraries(&paths, &project, cx);
             })
             .ok();
     })
     .detach();
+}
+
+/// Records `paths` in `zenith.external_libraries.paths`; the ones already listed are skipped.
+pub fn add_library_paths(fs: Arc<dyn Fs>, paths: Vec<String>, cx: &App) {
+    update_settings_file(fs, cx, move |content, _| {
+        let list = content
+            .zenith
+            .get_or_insert_default()
+            .external_libraries
+            .get_or_insert_default()
+            .paths
+            .get_or_insert_default();
+        push_new_paths(list, paths);
+    });
+}
+
+fn push_new_paths(list: &mut Vec<String>, paths: Vec<String>) {
+    for path in paths {
+        if !list.iter().any(|existing| same_path(existing, &path)) {
+            list.push(path);
+        }
+    }
+}
+
+/// The absolute paths in `zenith.external_libraries.paths`.
+pub fn added_library_paths(cx: &App) -> Vec<String> {
+    SettingsStore::global(cx)
+        .raw_user_settings()
+        .and_then(|user| user.content.zenith.as_ref())
+        .and_then(|zenith| zenith.external_libraries.as_ref())
+        .and_then(|libraries| libraries.paths.clone())
+        .unwrap_or_default()
+}
+
+/// The libraries of a parent folder's child repos that PHP tools can index (`<child>/vendor`,
+/// WordPress core folders; not `node_modules`) and `added` does not list yet, as (path relative
+/// to the worktree, absolute path). Offered for one-click "Add Library Path", since nothing
+/// pushes them to the PHP language server on its own.
+pub fn child_libraries_to_add(snapshot: &Snapshot, added: &[String]) -> Vec<(String, String)> {
+    detect_libraries(snapshot)
+        .into_iter()
+        .filter(|library| {
+            library.path.components().count() > 1
+                && library.path.file_name() != Some("node_modules")
+        })
+        .map(|library| {
+            let abs = snapshot
+                .absolutize(&library.path)
+                .to_string_lossy()
+                .into_owned();
+            (library.path.as_unix_str().to_string(), abs)
+        })
+        .filter(|(_, abs)| !added.iter().any(|existing| same_path(existing, abs)))
+        .collect()
 }
 
 /// Marks `paths` as library roots and opens them in `project`. The roots go first, immediately
@@ -151,13 +197,23 @@ fn normalised(path: &str) -> Vec<std::ffi::OsString> {
 
 #[cfg(test)]
 mod tests {
-    use super::{remove_entry, same_path};
+    use super::{push_new_paths, remove_entry, same_path};
 
     #[test]
     fn remove_takes_only_the_exact_entry() {
         let mut list = vec!["/x/Lib".to_string(), "/x/lib".to_string()];
         remove_entry(&mut list, "/x/Lib");
         assert_eq!(list, ["/x/lib"]);
+    }
+
+    #[test]
+    fn push_new_paths_skips_the_ones_listed() {
+        let mut list = vec!["/p/a/vendor".to_string()];
+        push_new_paths(
+            &mut list,
+            vec!["/p/a/vendor/".to_string(), "/p/b/vendor".to_string()],
+        );
+        assert_eq!(list, ["/p/a/vendor", "/p/b/vendor"]);
     }
 
     #[test]

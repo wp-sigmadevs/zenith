@@ -37,6 +37,19 @@ const MAX_INDEXED_FILES: usize = 20_000;
 /// closed workspace stops the work between rounds.
 const FILES_PER_BATCH: usize = 500;
 
+/// Longest the panel waits for a new hook list while the worker is busy. Rebuilding its rows is
+/// work on the main thread, so it is done a few times, not once per round.
+const PANEL_REFRESH: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// One round of the worker: what to forget and read, and whether the panel is told afterwards.
+struct Round {
+    batch: HashMap<PathBuf, bool>,
+    roots: Vec<Arc<Path>>,
+    stale: Vec<Arc<Path>>,
+    /// Nothing else is waiting.
+    last: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
 pub struct WordPressSettings {
     pub enabled: bool,
@@ -285,38 +298,64 @@ impl Wiring {
         }
         let index = self.index.clone();
         self.worker = Some(cx.spawn(async move |this, cx| {
+            let mut published = cx.background_executor().now();
+            // Rounds applied to the index that the panel has not been told about.
+            let mut unpublished = false;
             loop {
-                let Ok(job) = this.update(cx, |this, cx| this.next_batch(cx)) else {
+                let Ok(job) = this.update(cx, |this, _| this.next_batch(unpublished)) else {
                     return;
                 };
-                let Some((batch, roots)) = job else {
+                let Some(Round {
+                    batch,
+                    roots,
+                    stale,
+                    last,
+                }) = job
+                else {
                     return;
                 };
+                // The panel rebuilds its list from the hooks, so the hooks are read in the
+                // background and handed over; that happens at the end and at most every
+                // PANEL_REFRESH, not each round.
+                let now = cx.background_executor().now();
+                let publish = last || now.duration_since(published) >= PANEL_REFRESH;
                 let index = index.clone();
-                cx.background_spawn(async move {
-                    apply_changes(&index, batch, &roots, MAX_INDEXED_FILES)
-                })
-                .await;
+                let hooks = cx
+                    .background_spawn(async move {
+                        for root in &stale {
+                            write_index(&index).remove_dir(root);
+                        }
+                        apply_changes(&index, batch, &roots, MAX_INDEXED_FILES);
+                        publish.then(|| read_index(&index).hook_summaries())
+                    })
+                    .await;
+                unpublished = true;
+                if let Some(hooks) = hooks {
+                    unpublished = false;
+                    // After the round: a long one must not make the next one publish again.
+                    published = cx.background_executor().now();
+                    if this
+                        .update(cx, |this, cx| {
+                            if let Some(panel) = &this.panel {
+                                panel.update(cx, |panel, cx| panel.set_hooks(hooks, cx));
+                            }
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
             }
         }));
     }
 
     /// The worker's next round: up to [`FILES_PER_BATCH`] waiting files that lie under a folder
-    /// still in the project, with those folders. `None` ends the worker.
-    fn next_batch(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Option<(HashMap<PathBuf, bool>, Vec<Arc<Path>>)> {
-        // Forget before taking more, so a re-added folder's files are queued after it.
+    /// still in the project, with those folders and the roots to forget first. `None` ends the
+    /// worker; while `unpublished`, an empty round comes first so the panel gets the final index.
+    fn next_batch(&mut self, unpublished: bool) -> Option<Round> {
+        // Forgotten in the same background step, before the batch, so a re-added folder's files
+        // (queued after it left) are read after it is forgotten.
         let stale = std::mem::take(&mut self.stale_roots);
-        if !stale.is_empty() {
-            let mut index = write_index(&self.index);
-            for root in &stale {
-                index.remove_dir(root);
-            }
-        }
-        // The previous round's results are in the index now.
-        self.notify_panel(cx);
         let roots: Vec<Arc<Path>> = self.wordpress.values().cloned().collect();
         let paths: Vec<PathBuf> = self.pending.keys().take(FILES_PER_BATCH).cloned().collect();
         let mut batch = HashMap::new();
@@ -326,14 +365,20 @@ impl Wiring {
                 batch.insert(path, live);
             }
         }
-        if batch.is_empty() && self.pending.is_empty() {
+        let last = self.pending.is_empty();
+        if batch.is_empty() && stale.is_empty() && last && !unpublished {
             // Detached on purpose: this task is the worker, and it ends right here.
             if let Some(worker) = self.worker.take() {
                 worker.detach();
             }
             return None;
         }
-        Some((batch, roots))
+        Some(Round {
+            batch,
+            roots,
+            stale,
+            last,
+        })
     }
 
     fn notify_panel(&self, cx: &mut Context<Self>) {
@@ -710,6 +755,43 @@ mod tests {
             .await;
         cx.run_until_parked();
         assert_eq!(hook_names(&panel, cx), ["fresh_hook", "plugin_loaded_hook"]);
+    }
+
+    #[gpui::test]
+    async fn test_a_big_index_does_not_rebuild_the_panel_every_round(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let files: usize = 1_200;
+        let mut tree = serde_json::Map::new();
+        std::fs::create_dir_all(env.dir.path().join("gen")).unwrap();
+        for n in 0..files {
+            let source = format!("<?php\ndo_action('gen_{n}_hook');\n");
+            std::fs::write(env.dir.path().join(format!("gen/f{n}.php")), &source).unwrap();
+            tree.insert(format!("f{n}.php"), json!(source));
+        }
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                env.dir.path().join("gen").to_str().unwrap(),
+                serde_json::Value::Object(tree),
+            )
+            .await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        cx.run_until_parked();
+
+        // 1,201 files are read in three rounds of at most 500; the panel is rebuilt once when it
+        // is created and once when the last round is done.
+        let rounds = (files + 1).div_ceil(FILES_PER_BATCH);
+        assert_eq!(rounds, 3);
+        assert_eq!(panel.read_with(cx, |panel, _| panel.rebuilds), 2);
+        let names = hook_names(&panel, cx);
+        assert_eq!(names.len(), files + 1);
+        // The panel shows what the index holds.
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.hooks, read_index(&panel.index).hook_summaries());
+        });
     }
 
     /// A second wiring for the test to drive by hand. The setting is off, so it does nothing by
