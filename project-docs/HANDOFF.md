@@ -170,3 +170,8 @@ cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
 - A debug app build was started on the home machine.
 - Unverified on screen: dock, minimap, Find in Files, 260 px menus.
 - UI session state: `project-docs/plan/ui/HANDOFF.md`.
+
+## 2026-12-03 status (home machine)
+- `ui/00-design-tokens` @ `224f5a0a87`, pushed: UI-08 Welcome complete (8.1-8.5) and UI-09 chunk 9.1 (board trust dialog via `zenith_trust`, security-reviewed over 3 Opus rounds). `ui/08-welcome`, `ui/09-trust-restricted` and the phpantom branch are deleted. `develop` is behind (no UI-08/09).
+- Next: owner running-app check of UI-08 and the 9.1 modal; then UI-09 chunks 9.2 (banner + status), 9.3 (title-bar badge + popover), 9.4 (Run gating), UI-10. Open decisions: 8.3 Trust sub-label wording, remote-home trust gap accessor, deferred feedback items (`project-docs/plan/ui/feedback/2026-12-02*.md`).
+- Details: `fork-findings.md` 2026-12-03; plan status in `UI-08-welcome.md` §12-§16 and `UI-09-trust-restricted.md`.
