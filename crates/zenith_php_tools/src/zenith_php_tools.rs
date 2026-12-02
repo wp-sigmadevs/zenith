@@ -45,8 +45,9 @@ pub enum ProjectKind {
     Php,
 }
 
-/// WordPress: a plugin or theme header, `wp-config.php` or `wp-content`, in the folder or in
-/// one of its direct child folders (a parent folder holding plugin repos).
+/// WordPress: a plugin or theme header, `wp-config.php` or `wp-content`, in the folder or, when
+/// the folder is not itself a project (no `composer.json` or `package.json`), in one of its
+/// direct child folders (a parent folder holding plugin repos).
 /// Laravel: `artisan` and `laravel/framework` in `composer.json`.
 pub fn detect_project(root: &Path) -> ProjectKind {
     if is_wordpress_root(root) {
@@ -55,9 +56,14 @@ pub fn detect_project(root: &Path) -> ProjectKind {
     if root.join("artisan").is_file() && composer_requires(root, "laravel/framework") {
         return ProjectKind::Laravel;
     }
-    if project_child_dirs(root)
+    // A parent folder only: a project root with a plugin folder inside is not WordPress.
+    let root_is_project = ["composer.json", "package.json", "wp-config.php"]
         .iter()
-        .any(|child| is_wordpress_root(child))
+        .any(|file| root.join(file).exists());
+    if !root_is_project
+        && project_child_dirs(root)
+            .iter()
+            .any(|child| is_wordpress_root(child))
     {
         return ProjectKind::WordPress;
     }
@@ -1625,6 +1631,20 @@ mod tests {
         );
         write(app.path(), "plugin/p.php", "<?php\n// Plugin Name: P");
         assert_eq!(detect_project(app.path()), ProjectKind::Laravel);
+    }
+
+    #[test]
+    fn test_child_wordpress_ignored_when_root_is_a_project() {
+        for manifest in ["composer.json", "package.json"] {
+            let root = tempfile::tempdir().unwrap();
+            write(root.path(), manifest, "{}");
+            write(
+                root.path(),
+                "plugin/plugin.php",
+                "<?php\n/*\nPlugin Name: P\n*/",
+            );
+            assert_eq!(detect_project(root.path()), ProjectKind::Php, "{manifest}");
+        }
     }
 
     #[test]
