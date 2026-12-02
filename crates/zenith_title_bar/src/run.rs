@@ -550,7 +550,9 @@ pub(crate) fn run_controls(
                                 Button::new("zenith-run-configuration", label)
                                     .tab_index(0isize)
                                     .label_size(LabelSize::Small)
-                                    .color(Color::Muted)
+                                    .color(
+                                        crate::on_dark_bar(cx).map_or(Color::Muted, Color::Custom),
+                                    )
                                     .start_icon(
                                         Icon::new(if is_debug {
                                             IconName::Debug
@@ -591,14 +593,17 @@ pub(crate) fn run_controls(
                 ),
             )
             .child(
-                div()
-                    .debug_selector(|| "zenith-rerun".into())
-                    .child(run_button(
+                div().debug_selector(|| "zenith-rerun".into()).child(
+                    run_button(
                         "zenith-rerun",
                         IconName::RotateCw,
                         "Rerun",
                         Box::new(RerunLast),
-                    )),
+                    )
+                    .when_some(crate::on_dark_bar(cx), |this, c| {
+                        this.icon_color(Color::Custom(c))
+                    }),
+                ),
             )
         })
 }

@@ -19,6 +19,7 @@ settings.workspace = true
 theme.workspace = true
 ui.workspace = true
 workspace.workspace = true
+zenith_ui.workspace = true
 
 [dev-dependencies]
 editor = { workspace = true, features = ["test-support"] }

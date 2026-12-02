@@ -18,6 +18,8 @@ use zenith_ui::{KeyCap, tokens as T};
 pub use project_switcher::{
     ProjectSwitcher, ToggleProjectSwitcher, open_recent_paths, project_switcher,
 };
+pub use zenith_ui::tokens::on_dark_bar;
+
 pub use run::{DebugSelected, RerunLast, RunConfig, RunModel, RunSelected, StopRun};
 
 pub fn init(cx: &mut gpui::App) {
@@ -135,6 +137,7 @@ pub fn middle(project: &Entity<Project>, window: &Window, cx: &App) -> AnyElemen
                     .child(
                         IconButton::new("zenith-search-everywhere-icon", IconName::MagnifyingGlass)
                             .icon_size(BUTTON_ICON)
+                            .when_some(on_dark_bar(cx), |this, c| this.icon_color(Color::Custom(c)))
                             .tab_index(0isize)
                             .aria_label("Search Everywhere")
                             .tooltip(action_tooltip("Search Everywhere", action.boxed_clone()))
@@ -180,6 +183,7 @@ pub fn middle(project: &Entity<Project>, window: &Window, cx: &App) -> AnyElemen
         .child(
             IconButton::new("zenith-settings", IconName::Settings)
                 .icon_size(BUTTON_ICON)
+                .when_some(on_dark_bar(cx), |this, c| this.icon_color(Color::Custom(c)))
                 .tab_index(0isize)
                 .tooltip(action_tooltip(
                     "Settings",
@@ -419,6 +423,7 @@ mod tests {
                     content.zenith = Some(settings::ZenithSettingsContent {
                         title_bar: Some(settings::ZenithTitleBarSettingsContent {
                             enabled: Some(false),
+                            ..Default::default()
                         }),
                         ..Default::default()
                     });
@@ -653,6 +658,7 @@ mod tests {
                     content.zenith = Some(settings::ZenithSettingsContent {
                         title_bar: Some(settings::ZenithTitleBarSettingsContent {
                             enabled: Some(false),
+                            ..Default::default()
                         }),
                         ..Default::default()
                     });
