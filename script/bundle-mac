@@ -120,7 +120,7 @@ else
 fi
 # Build remote_server in separate invocation to prevent feature unification from other crates
 # from influencing dynamic libraries required by it.
-cargo --config .cargo/bundle-config.toml build ${build_flag} ${remote_server_features} --package remote_server --target $target_triple
+[[ "${ZENITH_SKIP_REMOTE_SERVER:-}" = "1" ]] || cargo --config .cargo/bundle-config.toml build ${build_flag} ${remote_server_features} --package remote_server --target $target_triple
 
 echo "Creating application bundle"
 pushd crates/zed
@@ -358,7 +358,7 @@ function extract_debug_symbols() {
         cat target/dsymutil.log
         exit 1
     fi
-    if ! dsymutil --flat "target/${target_triple}/${target_dir}/remote-server" 2> target/dsymutil.log; then
+    if [[ "${ZENITH_SKIP_REMOTE_SERVER:-}" != "1" ]] && ! dsymutil --flat "target/${target_triple}/${target_dir}/remote-server" 2> target/dsymutil.log; then
         echo "dsymutil failed"
         cat target/dsymutil.log
         exit 1
@@ -400,7 +400,7 @@ if [[ "$target_dir" != "debug" && "$local_install" != true ]]; then
     extract_debug_symbols
     strip -x "target/${target_triple}/${target_dir}/zed"
     strip -x "target/${target_triple}/${target_dir}/cli"
-    strip -x "target/${target_triple}/${target_dir}/remote-server"
+    [[ "${ZENITH_SKIP_REMOTE_SERVER:-}" = "1" ]] || strip -x "target/${target_triple}/${target_dir}/remote-server"
 fi
 
 cp target/${target_triple}/${target_dir}/zed "${app_path}/Contents/MacOS/zed"
@@ -412,5 +412,7 @@ if [[ -n "${ZENITH_PHPANTOM_BIN:-}" ]]; then
 fi
 sign_app_binaries
 
+if [[ "${ZENITH_SKIP_REMOTE_SERVER:-}" != "1" ]]; then
 sign_binary "target/$target_triple/release/remote-server"
 gzip -f --stdout --best target/$target_triple/release/remote-server > target/zed-remote-server-macos-$arch_suffix.gz
+fi
