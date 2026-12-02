@@ -1557,11 +1557,14 @@ impl Render for PanelButtons {
                         })
                         .anchor(menu_anchor)
                         .attach(menu_attach)
-                        .trigger(move |is_active, _window, _cx| {
+                        .trigger(move |is_active, _window, cx| {
                             // Include active state in element ID to invalidate the cached
                             // tooltip when panel state changes (e.g., via keyboard shortcut)
+                            // The rail's label is part of the button: a click anywhere in the column.
+                            let rail_press =
+                                vertical.then(|| (action.boxed_clone(), focus_handle.clone()));
                             let button = IconButton::new((name, is_active_button as u64), icon)
-                                .icon_size(IconSize::Small)
+                                .icon_size(zenith_rail_icon_size(vertical))
                                 .toggle_state(is_active_button)
                                 .tab_index(0isize)
                                 .when(vertical, |this| {
@@ -1583,19 +1586,39 @@ impl Render for PanelButtons {
 
                             div()
                                 .id(SharedString::from(format!("zenith-drag-{name}")))
-                                .relative()
                                 .when(vertical, |this| {
-                                    this.on_drag(dragged.clone(), |dragged, _, _, cx| {
-                                        cx.new(|_| dragged.clone())
+                                    this.w_full()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .on_drag(dragged.clone(), |dragged, _, _, cx| {
+                                            cx.new(|_| dragged.clone())
+                                        })
+                                })
+                                .when_some(rail_press, |this, (action, focus_handle)| {
+                                    this.on_click(move |_, window, cx| {
+                                        window.focus(&focus_handle, cx);
+                                        window.dispatch_action(action.boxed_clone(), cx)
                                     })
                                 })
-                                .child(button)
+                                .child(
+                                    div().relative().child(button).when_some(
+                                        icon_label
+                                            .clone()
+                                            .filter(|_| !is_active_button)
+                                            .and_then(|label| label.parse::<usize>().ok()),
+                                        |this, count| this.child(CountBadge::new(count)),
+                                    ),
+                                )
                                 .when_some(
-                                    icon_label
-                                        .clone()
-                                        .filter(|_| !is_active_button)
-                                        .and_then(|label| label.parse::<usize>().ok()),
-                                    |this, count| this.child(CountBadge::new(count)),
+                                    zenith_rail_label(
+                                        vertical,
+                                        name,
+                                        icon_tooltip,
+                                        is_active_button,
+                                        cx,
+                                    ),
+                                    |this, label| this.child(label),
                                 )
                         }),
                 )
@@ -1665,6 +1688,8 @@ pub mod test {
         pub flexible: bool,
         pub activation_priority: u32,
         pub pane: Option<Entity<Pane>>,
+        /// Zenith: a panel with an icon gets a button (in the status bar or a rail).
+        pub icon: Option<ui::IconName>,
     }
     actions!(test_only, [ToggleTestPanel]);
 
@@ -1684,6 +1709,7 @@ pub mod test {
                 flexible: false,
                 activation_priority,
                 pane: None,
+                icon: None,
             }
         }
 
@@ -1783,11 +1809,11 @@ pub mod test {
         }
 
         fn icon(&self, _window: &Window, _: &App) -> Option<ui::IconName> {
-            None
+            self.icon
         }
 
         fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-            None
+            self.icon.map(|_| "Test Panel")
         }
 
         fn toggle_action(&self) -> Box<dyn Action> {
@@ -1899,7 +1925,11 @@ impl Dock {
         }
         v_flex()
             .size_full()
-            .child(div().debug_selector(|| "zenith-bottom-tabs".into()).child(tabs))
+            .child(
+                div()
+                    .debug_selector(|| "zenith-bottom-tabs".into())
+                    .child(tabs),
+            )
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -2186,6 +2216,67 @@ pub fn zenith_panel_title(persistent_name: &str) -> Option<&'static str> {
     }
 }
 
+/// Set while the rails draw a short name under each tool window icon (`zenith.rails.labels`).
+pub struct RailLabels(pub bool);
+
+impl gpui::Global for RailLabels {}
+
+/// Rail icons are larger than the status bar's.
+fn zenith_rail_icon_size(vertical: bool) -> IconSize {
+    if vertical {
+        IconSize::Medium
+    } else {
+        IconSize::Small
+    }
+}
+
+/// The short name drawn under a rail icon: PhpStorm's title where there is one, else the panel's
+/// own tooltip without its " Panel" suffix, trimmed for the rail's width.
+pub fn zenith_rail_text(persistent_name: &str, tooltip: &str) -> String {
+    if let Some(title) = zenith_panel_title(persistent_name) {
+        return title.into();
+    }
+    match tooltip {
+        "Agent Review" => "Review",
+        "Remote Host" => "Remote",
+        "Next.js App Router" => "Next.js",
+        "WordPress Hooks" => "Hooks",
+        "Laravel Routes & Views" => "Laravel",
+        other => other.strip_suffix(" Panel").unwrap_or(other),
+    }
+    .into()
+}
+
+/// The label under a rail icon; `None` outside the rails or with `zenith.rails.labels` off.
+fn zenith_rail_label(
+    vertical: bool,
+    persistent_name: &str,
+    tooltip: &str,
+    active: bool,
+    cx: &App,
+) -> Option<impl IntoElement> {
+    if !vertical || !cx.try_global::<RailLabels>().is_some_and(|labels| labels.0) {
+        return None;
+    }
+    let selector = format!("zenith-rail-label-{persistent_name}");
+    // The active label is also bolder, so the state is not colour alone.
+    Some(
+        div()
+            .debug_selector(move || selector)
+            .w_full()
+            .flex()
+            .justify_center()
+            .overflow_hidden()
+            .child(
+                Label::new(zenith_rail_text(persistent_name, tooltip))
+                    .size(LabelSize::XSmall)
+                    .color(if active { Color::Default } else { Color::Muted })
+                    .when(active, |label| label.weight(gpui::FontWeight::SEMIBOLD))
+                    .single_line(),
+            ),
+    )
+}
+
 #[cfg(test)]
 mod zenith_tests {
     use gpui::{AppContext as _, EventEmitter, FocusHandle, Focusable, IntoElement, Render, px};
@@ -2302,7 +2393,10 @@ mod zenith_tests {
         cx.simulate_click(tab1.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, cx| {
-            assert_eq!(workspace.bottom_dock().read(cx).active_panel_index(), Some(1));
+            assert_eq!(
+                workspace.bottom_dock().read(cx).active_panel_index(),
+                Some(1)
+            );
         });
     }
 

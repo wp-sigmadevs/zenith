@@ -21619,7 +21619,7 @@ mod tests {
 pub use status_bar::ZenithStatusOrder;
 
 /// Zenith: width of the icon rails (board --w-rail).
-pub const RAIL_WIDTH: Pixels = px(40.);
+pub const RAIL_WIDTH: Pixels = px(60.);
 
 // Zenith: narrow windows (design board 55). Below 900 px an open side dock floats over the
 // editor; below 600 px it fills the window between the rails.

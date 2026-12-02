@@ -175,6 +175,11 @@ pub struct ZenithRailsSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
+
+    /// Whether each tool window icon in the rails has its name under it.
+    ///
+    /// Default: true
+    pub labels: Option<bool>,
 }
 
 /// Settings for Zenith's window chrome.
