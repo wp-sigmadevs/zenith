@@ -129,3 +129,9 @@ Every chunk gets fail-first tests. Security and performance reviews are required
 ## Fixes to the feedback doc
 - Item 7: the setting already exists as `zenith.open_project.window`; don't add `open_project_target`. The fix is: switcher recent rows go through `open_with_choice`.
 - Item 6: macOS supplies the list of open windows. Next/Previous reuse existing workspace actions.
+
+## Owner decisions (2026-12-02: "all as recommended")
+- 6: window tabs on by default; ⌥⌘\` and ⇧⌥⌘\` for next and previous project window.
+- 7: switcher recent rows ask where to open. An empty window opens there without asking.
+- 8: option **(b)**: a dark title bar in every theme, with the project name and branch text recoloured (2 more `title_bar.rs` hooks approved). The rail keeps one width when labels are off.
+- 12: deferred to UI-35 (see `UI-35-terminal.md`).
