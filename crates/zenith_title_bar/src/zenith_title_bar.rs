@@ -99,6 +99,9 @@ fn badge(initials: &str, color: Hsla) -> impl IntoElement + use<> {
         .child(SharedString::from(initials.to_string()))
 }
 
+/// Icon size of Zenith's title-bar buttons (search, run, rerun, settings).
+pub(crate) const BUTTON_ICON: IconSize = IconSize::Medium;
+
 /// Board: 340 × 28 search box (`--r-search` 7).
 const SEARCH_WIDTH: Pixels = px(340.);
 const SEARCH_HEIGHT: Pixels = px(28.);
@@ -131,7 +134,7 @@ pub fn middle(project: &Entity<Project>, window: &Window, cx: &App) -> AnyElemen
                     .debug_selector(|| "zenith-search-icon".into())
                     .child(
                         IconButton::new("zenith-search-everywhere-icon", IconName::MagnifyingGlass)
-                            .icon_size(IconSize::Small)
+                            .icon_size(BUTTON_ICON)
                             .tab_index(0isize)
                             .aria_label("Search Everywhere")
                             .tooltip(action_tooltip("Search Everywhere", action.boxed_clone()))
@@ -176,7 +179,7 @@ pub fn middle(project: &Entity<Project>, window: &Window, cx: &App) -> AnyElemen
         .child(div().w(px(4.)))
         .child(
             IconButton::new("zenith-settings", IconName::Settings)
-                .icon_size(IconSize::Small)
+                .icon_size(BUTTON_ICON)
                 .tab_index(0isize)
                 .tooltip(action_tooltip(
                     "Settings",
@@ -605,6 +608,16 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("zenith-search-icon").is_some());
         assert!(cx.debug_bounds("zenith-search-everywhere-box").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_title_bar_buttons_use_medium_icons(cx: &mut TestAppContext) {
+        let mut cx = setup_probe("/medium-icons", cx).await;
+        cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(600.)));
+        cx.run_until_parked();
+        let button = cx.debug_bounds("zenith-search-icon").expect("search icon");
+        // A Medium (16 px) icon in the button's 4 px padding; Small (14 px) is 22 px wide.
+        assert_eq!(button.size.width, gpui::px(24.));
     }
 
     #[gpui::test]

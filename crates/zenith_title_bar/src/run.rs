@@ -590,14 +590,16 @@ pub(crate) fn run_controls(
                         .icon_color(Color::Error),
                 ),
             )
-            .child(div().debug_selector(|| "zenith-rerun".into()).child(
-                run_button(
-                    "zenith-rerun",
-                    IconName::RotateCw,
-                    "Rerun",
-                    Box::new(RerunLast),
-                ),
-            ))
+            .child(
+                div()
+                    .debug_selector(|| "zenith-rerun".into())
+                    .child(run_button(
+                        "zenith-rerun",
+                        IconName::RotateCw,
+                        "Rerun",
+                        Box::new(RerunLast),
+                    )),
+            )
         })
 }
 
@@ -608,13 +610,12 @@ fn run_button(
     action: Box<dyn Action>,
 ) -> IconButton {
     IconButton::new(id, icon)
-        .icon_size(IconSize::Small)
+        .icon_size(crate::BUTTON_ICON)
         .tab_index(0isize)
         .aria_label(title)
         .tooltip(crate::action_tooltip(title, action.boxed_clone()))
         .on_click(crate::dispatch(action))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -676,10 +677,7 @@ mod tests {
     }
 
     /// A workspace window on `root` (one per test: the test key-value store is shared), with `crate::init` run before it opens.
-    async fn setup(
-        root: &str,
-        cx: &mut TestAppContext,
-    ) -> (Entity<Project>, VisualTestContext) {
+    async fn setup(root: &str, cx: &mut TestAppContext) -> (Entity<Project>, VisualTestContext) {
         let app_state = cx.update(|cx| {
             let app_state = AppState::test(cx);
             workspace::init(app_state.clone(), cx);
@@ -732,13 +730,19 @@ mod tests {
                 .expect("scenarios parse");
         });
         let model = model(&project, &mut cx);
-        model
-            .update(&mut cx, |model, cx| model.refresh(cx))
-            .await;
+        model.update(&mut cx, |model, cx| model.refresh(cx)).await;
         model.read_with(&cx, |model, _| {
-            let ids = model.configs().iter().map(RunConfig::id).collect::<Vec<_>>();
+            let ids = model
+                .configs()
+                .iter()
+                .map(RunConfig::id)
+                .collect::<Vec<_>>();
             assert_eq!(ids, ["task:Serve", "debug:Listen for Xdebug"]);
-            assert_eq!(model.label(), "Serve", "first configuration until one is picked");
+            assert_eq!(
+                model.label(),
+                "Serve",
+                "first configuration until one is picked"
+            );
         });
     }
 
