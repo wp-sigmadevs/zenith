@@ -1290,3 +1290,13 @@ nonminimal_bool = "allow"
 # this workspace on purpose.
 [workspace.metadata.dylint]
 libraries = [{ path = "tooling/lints" }]
+
+# Zenith: faster CI test-DMG profile (no debuginfo, no LTO); the release workflow's default for manual runs.
+[profile.release-dmg-test]
+inherits = "release"
+debug = false
+lto = false
+codegen-units = 16
+
+[profile.release-dmg-test.package]
+zed = { codegen-units = 16 }
