@@ -3162,6 +3162,36 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_find_in_files_says_searching_until_results_arrive(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(
+            serde_json::json!({ "a.php": "needle\n", "b.php": "hay\n" }),
+            cx,
+        )
+        .await;
+        let state = |cx: &mut VisualTestContext| {
+            modal.read_with(cx, |m, cx| (m.summary_text(cx), m.empty_text(cx)))
+        };
+        modal.update_in(cx, |m, window, cx| m.set_query("zzz", window, cx));
+        // Not yet parked: the search is still running.
+        assert_eq!(state(cx), ("Searching…".to_string(), "Searching…"));
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            ("0 matches in 0 files".to_string(), "No matches")
+        );
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        assert_eq!(
+            modal.read_with(cx, |m, cx| m.summary_text(cx)),
+            "Searching…"
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            modal.read_with(cx, |m, cx| m.summary_text(cx)),
+            "1 match in 1 file"
+        );
+    }
+
+    #[gpui::test]
     async fn test_find_in_files_preview_follows_selection(cx: &mut TestAppContext) {
         let (_, modal, cx) = open_find_in_files(
             serde_json::json!({

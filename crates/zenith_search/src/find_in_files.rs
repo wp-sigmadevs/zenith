@@ -214,6 +214,8 @@ pub struct FindInFilesModal {
     /// Enter sends the results to a project search tab instead of opening one hit.
     open_in_tab: bool,
     search: Task<()>,
+    /// A search is running: the header and an empty list say so instead of "No matches".
+    searching: bool,
     /// The card: dragging the header moves it, the corner grip resizes it.
     frame: Frame,
     /// The splitter, so the arrow keys can resize the preview.
@@ -374,6 +376,7 @@ impl FindInFilesModal {
             open_buffers: Vec::new(),
             open_in_tab: false,
             search: Task::ready(()),
+            searching: false,
             frame: Frame::with_replace_row(replace),
             splitter_focus: cx.focus_handle(),
             list: Rc::default(),
@@ -485,6 +488,7 @@ impl FindInFilesModal {
         let results = self
             .project
             .update(cx, |project, cx| project.search(built, cx));
+        self.searching = true;
         self.search = cx.spawn_in(window, async move |this, cx| {
             let _search = results.task_handle;
             let mut hits: Vec<Hit> = Vec::new();
@@ -527,6 +531,7 @@ impl FindInFilesModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.searching = false;
         self._syntax_watch = watch_syntax(&hits, cx);
         self.hits = hits;
         self.capped = capped;
@@ -897,10 +902,24 @@ impl FindInFilesModal {
         window.dispatch_action(Box::new(action), cx);
     }
 
+    /// What the list says while it has no rows.
+    pub(crate) fn empty_text(&self, cx: &App) -> &'static str {
+        if self.query.read(cx).text(cx).trim().is_empty() {
+            "Type search query to find in files"
+        } else if self.searching {
+            "Searching…"
+        } else {
+            "No matches"
+        }
+    }
+
     /// "4 matches in 1 file"; empty until something is searched for.
     fn summary(&self, cx: &App) -> String {
         if self.query.read(cx).text(cx).trim().is_empty() {
             return String::new();
+        }
+        if self.searching {
+            return "Searching…".to_string();
         }
         let matches = self.hits.iter().map(|hit| hit.matches.len()).sum();
         let mut files: Vec<&ProjectPath> = self.hits.iter().map(|hit| &hit.project_path).collect();
@@ -1532,15 +1551,10 @@ impl FindInFilesModal {
             .when(sized, |list| list.flex_1().min_h_0())
             .when(!sized, |list| list.h(px(ROW_HEIGHT * VISIBLE_ROWS)));
         if self.hits.is_empty() {
-            let text = if self.query.read(cx).text(cx).trim().is_empty() {
-                "Type search query to find in files"
-            } else {
-                "No matches"
-            };
             return list
                 .px_4()
                 .py_1()
-                .child(Label::new(text).color(Color::Muted))
+                .child(Label::new(self.empty_text(cx)).color(Color::Muted))
                 .into_any_element();
         }
         list.child(
