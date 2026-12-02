@@ -1166,3 +1166,53 @@ fn view_menu_minimap_follows_the_setting(cx: &mut TestAppContext) {
     assert_eq!(crate::minimap::next_show(true), ShowMinimap::Never);
     assert_eq!(crate::minimap::next_show(false), ShowMinimap::Always);
 }
+
+fn view_checked(menus: &[OwnedMenu], label: &str) -> Option<bool> {
+    menus
+        .iter()
+        .find(|menu| menu.name == "View")?
+        .items
+        .iter()
+        .find_map(|item| match item {
+            OwnedMenuItem::Action { name, checked, .. } if name == label => Some(*checked),
+            _ => None,
+        })
+}
+
+#[gpui::test]
+fn view_menu_sticky_items_follow_their_own_settings(cx: &mut TestAppContext) {
+    const LINES: &str = "Sticky Lines in Editor";
+    const FOLDERS: &str = "Sticky Folders in Project";
+    let checked = |cx: &mut gpui::App| {
+        let menus = cx.get_menus().expect("menus");
+        (view_checked(&menus, LINES), view_checked(&menus, FOLDERS))
+    };
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        crate::init(cx);
+        let menus = crate::app_menus(fake_upstream, cx);
+        cx.set_menus(menus);
+        // Zed's defaults: both on.
+        assert_eq!(checked(cx), (Some(true), Some(true)));
+    });
+    cx.update(|cx| {
+        // Turning the editor's off leaves the project's on...
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.editor.sticky_scroll.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
+    cx.update(|cx| assert_eq!(checked(cx), (Some(false), Some(true))));
+    cx.update(|cx| {
+        // ...and the other way round.
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.editor.sticky_scroll.get_or_insert_default().enabled = Some(true);
+                content.project_panel.get_or_insert_default().sticky_scroll = Some(false);
+            });
+        });
+    });
+    cx.update(|cx| assert_eq!(checked(cx), (Some(true), Some(false))));
+}

@@ -6,6 +6,7 @@ mod bar_items;
 mod editor_menu;
 mod flatten;
 mod minimap;
+mod sticky;
 mod tab_menu;
 #[cfg(test)]
 mod tests;
@@ -63,20 +64,21 @@ impl Global for UpstreamMenus {}
 pub fn init(cx: &mut App) {
     editor_menu::init(cx);
     minimap::init(cx);
+    sticky::init(cx);
     tab_menu::init(cx);
     cx.on_action(toggle_feature);
     for feature in FEATURES {
         (feature.register)(cx);
     }
     let mut shown = FeatureToggles::get_global(cx).clone();
-    let mut minimap_shown = minimap::is_shown(cx);
+    let mut view_shown = view_state(cx);
     cx.observe_global::<SettingsStore>(move |cx| {
         let now = FeatureToggles::get_global(cx).clone();
-        let minimap_now = minimap::is_shown(cx);
-        if now == shown && minimap_now == minimap_shown {
+        let view_now = view_state(cx);
+        if now == shown && view_now == view_shown {
             return;
         }
-        minimap_shown = minimap_now;
+        view_shown = view_now;
         // The notice follows the settings actually changing, so a failed write shows none.
         for feature in changed_restart_features(&shown.0, &now.0) {
             show_restart_notice(feature, cx);
@@ -90,6 +92,15 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+/// What the View menu's check marks show: minimap, sticky lines, sticky folders.
+fn view_state(cx: &App) -> (bool, bool, bool) {
+    (
+        minimap::is_shown(cx),
+        sticky::editor_on(cx),
+        sticky::project_on(cx),
+    )
+}
+
 /// Upstream's menus rearranged into PhpStorm's order, with the Tools menu added.
 pub fn app_menus(upstream: fn(&mut App) -> Vec<Menu>, cx: &mut App) -> Vec<Menu> {
     cx.set_global(UpstreamMenus(upstream));
@@ -101,7 +112,9 @@ fn menu_bar(upstream: fn(&mut App) -> Vec<Menu>, toggles: &[bool], cx: &mut App)
     let upstream = upstream(cx);
     let tools = tools_menu(toggles, |name| cx.build_action(name, None).ok());
     let mut extras = bar_items::resolve(cx);
-    extras.push(("View", vec![minimap::menu_item(cx)]));
+    let mut view = vec![minimap::menu_item(cx)];
+    view.extend(sticky::menu_items(cx));
+    extras.push(("View", view));
     let menus = app_menu::arrange(upstream, tools, extras);
     flatten::for_platform(menus, cfg!(target_os = "macos"))
 }
