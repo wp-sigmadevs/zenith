@@ -735,6 +735,44 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn project_row_time_and_remove_cells_have_fixed_widths(cx: &mut TestAppContext) {
+        let (_view, cx) =
+            projects_page(cx, vec![recent(1, "/code/crm"), recent(2, "/code/api")]).await;
+        let mut time_rights = Vec::new();
+        for (ix, [time_id, cell_id, button_id]) in [
+            ["zenith-welcome-time-0", "zenith-welcome-remove-0", "zenith-welcome-remove-button-0"],
+            ["zenith-welcome-time-1", "zenith-welcome-remove-1", "zenith-welcome-remove-button-1"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let time = cx
+                .debug_bounds(time_id)
+                .expect("time cell");
+            let cell = cx
+                .debug_bounds(cell_id)
+                .expect("remove cell");
+            let button = cx
+                .debug_bounds(button_id)
+                .expect("remove button");
+            assert_eq!(time.size.width, gpui::px(84.), "time cell, row {ix}");
+            assert_eq!(cell.size.width, gpui::px(24.), "remove cell, row {ix}");
+            assert!(
+                button.left() >= cell.left()
+                    && button.right() <= cell.right()
+                    && button.top() >= cell.top()
+                    && button.bottom() <= cell.bottom(),
+                "remove button {button:?} overflows its cell {cell:?}"
+            );
+            time_rights.push((time.right(), cell.left()));
+        }
+        assert_eq!(
+            time_rights[0], time_rights[1],
+            "columns line up across rows"
+        );
+    }
+
+    #[gpui::test]
     async fn empty_state_after_load(cx: &mut TestAppContext) {
         init_test(cx);
         let (workspace, cx) = workspace(cx).await;

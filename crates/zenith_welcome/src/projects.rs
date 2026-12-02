@@ -396,25 +396,48 @@ impl PickerDelegate for ProjectsDelegate {
                                 )
                                 .child(Label::new(branch).size(small).color(Color::Muted))
                         }))
-                        .child(Label::new(time).size(small).color(Color::Muted))
+                        .child(
+                            // Fixed width so the time column lines up from row to row.
+                            div()
+                                .w(px(84.))
+                                .flex_none()
+                                .text_right()
+                                .debug_selector(|| format!("zenith-welcome-time-{ix}"))
+                                .child(Label::new(time).size(small).color(Color::Muted)),
+                        )
                         .child(
                             div()
-                                .w(px(16.))
+                                .w(px(24.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .debug_selector(|| format!("zenith-welcome-remove-{ix}"))
                                 .child(
-                                    IconButton::new(("zenith-welcome-remove", ix), IconName::Close)
-                                        .icon_size(IconSize::Small)
-                                        .tooltip(Tooltip::text("Remove from list"))
-                                        .aria_label(format!("Remove {name} from list"))
-                                        // Always visible on the selected row.
-                                        .when(!selected, |button| {
-                                            button.visible_on_hover("zenith-welcome-row")
+                                    div()
+                                        .debug_selector(|| {
+                                            format!("zenith-welcome-remove-button-{ix}")
                                         })
-                                        .on_click(cx.listener(move |picker, _, window, cx| {
-                                            // The row itself opens the project.
-                                            cx.stop_propagation();
-                                            remove_project(picker, ix, window, cx);
-                                        })),
+                                        .child(
+                                            IconButton::new(
+                                                ("zenith-welcome-remove", ix),
+                                                IconName::Close,
+                                            )
+                                            .icon_size(IconSize::Small)
+                                            .tooltip(Tooltip::text("Remove from list"))
+                                            .aria_label(format!("Remove {name} from list"))
+                                            // Always visible on the selected row.
+                                            .when(!selected, |button| {
+                                                button.visible_on_hover("zenith-welcome-row")
+                                            })
+                                            .on_click(
+                                                cx.listener(move |picker, _, window, cx| {
+                                                    // The row itself opens the project.
+                                                    cx.stop_propagation();
+                                                    remove_project(picker, ix, window, cx);
+                                                }),
+                                            ),
+                                        ),
                                 ),
                         ),
                 ),
