@@ -3222,6 +3222,28 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_find_in_files_empty_list_is_centred_with_a_spinner_while_searching(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, modal, cx) =
+            open_find_in_files(serde_json::json!({ "a.php": "needle\n" }), cx).await;
+        let centred = |cx: &mut VisualTestContext| {
+            let list = cx.debug_bounds("zenith-find-results").expect("list");
+            let empty = cx.debug_bounds("zenith-find-empty").expect("empty state");
+            assert_eq!(empty.center(), list.center(), "empty state is centred");
+        };
+        modal.update_in(cx, |m, window, cx| m.set_query("zzz", window, cx));
+        // The search is still running: spinner beside "Searching…".
+        cx.simulate_resize(gpui::size(px(900.), px(700.)));
+        centred(cx);
+        assert!(cx.debug_bounds("zenith-find-spinner").is_some());
+        cx.run_until_parked();
+        cx.simulate_resize(gpui::size(px(901.), px(700.)));
+        centred(cx);
+        assert!(cx.debug_bounds("zenith-find-spinner").is_none());
+    }
+
+    #[gpui::test]
     async fn test_find_in_files_preview_follows_selection(cx: &mut TestAppContext) {
         let (_, modal, cx) = open_find_in_files(
             serde_json::json!({

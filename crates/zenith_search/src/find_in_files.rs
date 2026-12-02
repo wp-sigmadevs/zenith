@@ -29,9 +29,9 @@ use project::{
 use settings::SeedQuerySetting;
 use text::{Point, ToPoint as _};
 use ui::{
-    Button, ButtonSize, ButtonStyle, Checkbox, ContextMenu, IconButton, IconPosition, Label,
-    PopoverMenu, PopoverMenuHandle, ScrollAxes, Scrollbars, TintColor, Tooltip, WithScrollbar,
-    prelude::*,
+    Button, ButtonSize, ButtonStyle, Checkbox, CommonAnimationExt, ContextMenu, IconButton,
+    IconPosition, Label, PopoverMenu, PopoverMenuHandle, ScrollAxes, Scrollbars, TintColor,
+    Tooltip, WithScrollbar, prelude::*,
 };
 use util::paths::PathMatcher;
 use workspace::{
@@ -248,6 +248,9 @@ impl Focusable for FindInFilesModal {
         self.query.read(cx).focus_handle(cx)
     }
 }
+
+/// The empty list's text while a search runs; it also gets the spinner.
+const SEARCHING: &str = "Searching…";
 
 impl FindInFilesModal {
     pub fn open(
@@ -913,7 +916,7 @@ impl FindInFilesModal {
         if self.query.read(cx).text(cx).trim().is_empty() {
             "Type search query to find in files"
         } else if self.searching {
-            "Searching…"
+            SEARCHING
         } else {
             "No matches"
         }
@@ -1557,10 +1560,28 @@ impl FindInFilesModal {
             .when(sized, |list| list.flex_1().min_h_0())
             .when(!sized, |list| list.h(px(ROW_HEIGHT * VISIBLE_ROWS)));
         if self.hits.is_empty() {
+            // Centred in the list, like the preview's "No results to preview".
+            let text = self.empty_text(cx);
             return list
-                .px_4()
-                .py_1()
-                .child(Label::new(self.empty_text(cx)).color(Color::Muted))
+                .child(
+                    h_flex()
+                        .debug_selector(|| "zenith-find-empty".into())
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .when(text == SEARCHING, |this| {
+                            this.child(
+                                div().debug_selector(|| "zenith-find-spinner".into()).child(
+                                    Icon::new(IconName::LoadCircle)
+                                        .size(IconSize::Small)
+                                        .color(Color::Muted)
+                                        .with_rotate_animation(2),
+                                ),
+                            )
+                        })
+                        .child(Label::new(text).color(Color::Muted)),
+                )
                 .into_any_element();
         }
         list.child(
