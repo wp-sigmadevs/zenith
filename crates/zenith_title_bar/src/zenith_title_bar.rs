@@ -56,15 +56,8 @@ pub fn project_badge(project_name: &str, cx: &App) -> Option<impl IntoElement + 
     // The title bar shows `repo/subfolder` for a project opened in a repo subfolder: the repo
     // name is the project, as in the switcher's rows.
     let (initials, color) = switcher_rows::badge_for(&[badge_name(project_name)])?;
-    // Board: 22 px mark, then a 20 px badge.
-    let mark = zenith_ui::LogoMark::new(22.);
-    Some(
-        h_flex()
-            .flex_none()
-            .gap(px(8.))
-            .child(mark)
-            .child(badge(&initials, color)),
-    )
+    // No logo mark before the badge (owner, 2026-12-02: wasted space), unlike the board.
+    Some(badge(&initials, color))
 }
 
 /// The repo name of `repo/subfolder`: what the badge is made from.
@@ -380,13 +373,12 @@ mod tests {
     use gpui::{EntityId, TestAppContext};
 
     #[gpui::test]
-    fn test_badge_comes_with_the_mark_under_rails(cx: &mut TestAppContext) {
+    fn test_badge_shows_under_rails(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let store = settings::SettingsStore::test(cx);
             cx.set_global(store);
             cx.set_global(workspace::dock::RailsActive);
             cx.set_global(workspace::IslandsActive);
-            // The mark is part of the badge group: no badge without it, none without the setting.
             assert!(super::project_badge("lumen-gallery", cx).is_some());
         });
     }
