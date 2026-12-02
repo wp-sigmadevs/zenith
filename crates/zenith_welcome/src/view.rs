@@ -255,6 +255,9 @@ impl ZenithWelcome {
             ExtensionStatus::Installed(_) => false,
             _ => true,
         });
+        // A failure only means something while the extension is still not installed.
+        self.failed_installs
+            .retain(|id| matches!(status(id), ExtensionStatus::NotInstalled));
     }
 
     /// Install and Retry. No store (tests, or a build without extensions) means nothing to do.

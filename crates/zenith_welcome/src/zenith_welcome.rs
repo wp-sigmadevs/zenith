@@ -1173,6 +1173,15 @@ mod tests {
             view.reconcile_installs_with(|_| ExtensionStatus::Installed("1.0.0".into()));
         });
         assert_eq!(sets(cx), (false, false), "installed");
+
+        // A stale failure is dropped once the extension is no longer NotInstalled, so a later
+        // uninstall does not show "Install failed".
+        view.update(cx, |view, _| {
+            view.failed_installs.insert(twig.clone());
+            view.reconcile_installs_with(|_| ExtensionStatus::Installed("1.0.0".into()));
+            view.reconcile_installs_with(|_| ExtensionStatus::NotInstalled);
+        });
+        assert_eq!(sets(cx), (false, false), "stale failure dropped");
     }
 
     #[gpui::test]
