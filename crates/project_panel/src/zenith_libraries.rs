@@ -611,6 +611,64 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_child_repo_libraries_join_the_node(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/parent",
+            json!({
+                "plugin-a": composer_tree(),
+                "plugin-b": composer_tree(),
+                "notes": { "todo.txt": "" }
+            }),
+        )
+        .await;
+        let (panel, mut cx) = open_panel(cx, fs, &["/parent"]).await;
+        let cx = &mut cx;
+
+        let collapsed = names(&panel, cx);
+        assert!(
+            !collapsed.iter().any(|name| name == "vendor"),
+            "{collapsed:?}"
+        );
+        assert_eq!(
+            collapsed.last().map(String::as_str),
+            Some("External Libraries")
+        );
+
+        toggle_node(&panel, cx);
+        panel.update_in(cx, |panel, window, cx| {
+            let vendor = panel
+                .project
+                .read(cx)
+                .worktrees(cx)
+                .next()
+                .unwrap()
+                .read(cx)
+                .entry_for_path(RelPath::from_unix_str("plugin-a/vendor").unwrap())
+                .unwrap()
+                .id;
+            panel.toggle_expanded(vendor, window, cx);
+        });
+        cx.run_until_parked();
+        let expanded = rows(&panel, cx);
+        let section = expanded
+            .iter()
+            .position(|(name, _)| name == "External Libraries")
+            .unwrap();
+        assert_eq!(
+            expanded[section..section + 5].to_vec(),
+            vec![
+                ("External Libraries".to_string(), 0),
+                ("plugin-a: Composer Packages (read-only)".to_string(), 1),
+                ("autoload.php".to_string(), 2),
+                ("laravel".to_string(), 2),
+                ("plugin-b: Composer Packages (read-only)".to_string(), 1),
+            ],
+            "{expanded:?}"
+        );
+    }
+
+    #[gpui::test]
     async fn test_go_vendor_stays_in_the_tree(cx: &mut TestAppContext) {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(

@@ -126,23 +126,55 @@ const LIBRARY_TABLE: &[(&str, &[&str], &str, IconName)] = &[
     ),
 ];
 
-/// Finds library roots. `lookup` returns `(id, is_dir)` of the worktree-root-relative path.
-/// A folder only counts when its ecosystem's manifest is present, so a Go module's `vendor/`
-/// stays an ordinary folder.
+/// Most direct child folders of the opened folder that are searched for libraries.
+const MAX_CHILD_PROJECTS: usize = 64;
+
+fn is_library_folder(name: &str) -> bool {
+    LIBRARY_TABLE.iter().any(|(folder, ..)| *folder == name)
+}
+
+/// Finds library roots in the worktree root and in each of `children` (a parent folder holding
+/// project repos; see [`child_projects`]). `lookup` returns `(id, is_dir)` of the
+/// worktree-root-relative path. A folder only counts when its ecosystem's manifest is present
+/// next to it, so a Go module's `vendor/` stays an ordinary folder. A child's library is
+/// labelled with the child's name.
 pub fn detect(
     worktree_id: WorktreeId,
+    children: &[String],
     lookup: impl Fn(&str) -> Option<(ProjectEntryId, bool)>,
 ) -> Vec<DetectedLibrary> {
+    let mut found = detect_under(worktree_id, None, &lookup);
+    for child in children {
+        found.extend(detect_under(worktree_id, Some(child), &lookup));
+    }
+    found
+}
+
+/// [`detect`] for one project folder: the worktree root, or `child` below it.
+fn detect_under(
+    worktree_id: WorktreeId,
+    child: Option<&str>,
+    lookup: &impl Fn(&str) -> Option<(ProjectEntryId, bool)>,
+) -> Vec<DetectedLibrary> {
+    let at = |name: &str| match child {
+        Some(child) => format!("{child}/{name}"),
+        None => name.to_string(),
+    };
     LIBRARY_TABLE
         .iter()
-        .filter(|(_, manifests, _, _)| manifests.iter().any(|manifest| lookup(manifest).is_some()))
+        .filter(|(_, manifests, _, _)| {
+            manifests
+                .iter()
+                .any(|manifest| lookup(&at(manifest)).is_some())
+        })
         .filter_map(|&(folder, _, label, icon)| {
-            let (entry_id, is_dir) = lookup(folder)?;
-            let path = RelPath::from_unix_str(folder).ok()?;
+            let folder = at(folder);
+            let (entry_id, is_dir) = lookup(&folder)?;
+            let path = RelPath::from_unix_str(&folder).ok()?;
             is_dir.then(|| DetectedLibrary {
                 worktree_id,
                 path: path.into(),
-                label: SharedString::from(label),
+                label: child_label(child, label),
                 icon,
                 entry_id,
             })
@@ -150,9 +182,30 @@ pub fn detect(
         .collect()
 }
 
-/// Detects all external libraries in a worktree snapshot (Composer, npm, WordPress).
+fn child_label(child: Option<&str>, label: &str) -> SharedString {
+    match child {
+        Some(child) => SharedString::from(format!("{child}: {label}")),
+        None => SharedString::from(label.to_string()),
+    }
+}
+
+/// The direct child folders of the worktree root that may hold their own libraries: not hidden,
+/// not a library folder itself, at most [`MAX_CHILD_PROJECTS`], in path order.
+pub fn child_projects(snapshot: &WorktreeSnapshot) -> Vec<String> {
+    snapshot
+        .child_entries(RelPath::empty())
+        .filter(|entry| entry.is_dir())
+        .filter_map(|entry| entry.path.file_name())
+        .filter(|name| !name.starts_with('.') && !is_library_folder(name))
+        .take(MAX_CHILD_PROJECTS)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Detects all external libraries in a worktree snapshot (Composer, npm, WordPress): in the root
+/// and in its direct child folders.
 pub fn detect_libraries(snapshot: &WorktreeSnapshot) -> Vec<DetectedLibrary> {
-    detect(snapshot.id(), |path| {
+    detect(snapshot.id(), &child_projects(snapshot), |path| {
         let entry = snapshot.entry_for_path(RelPath::from_unix_str(path).ok()?)?;
         Some((entry.id, entry.is_dir()))
     })
@@ -165,11 +218,12 @@ pub fn is_under_library(libraries: &[DetectedLibrary], path: &RelPath) -> bool {
         .any(|library| path.starts_with(&library.path))
 }
 
-/// Could `path` be inside a library folder? Cheap pre-check before looking up manifests.
+/// Could `path` be inside a library folder: `vendor/...` or `<child>/vendor/...`? Cheap
+/// pre-check before looking up manifests.
 pub fn may_be_library_path(path: &RelPath) -> bool {
     path.components()
-        .next()
-        .is_some_and(|first| LIBRARY_TABLE.iter().any(|(folder, ..)| *folder == first))
+        .take(2)
+        .any(|component| is_library_folder(component))
 }
 
 /// How an entry shows up in the panel when the section is active.
@@ -190,34 +244,60 @@ pub fn row_kind(
     entry_id: ProjectEntryId,
     path: &RelPath,
 ) -> Option<RowKind> {
-    row_kind_with(snap.id(), entry_id, path, |path| {
-        let entry = snap.entry_for_path(RelPath::from_unix_str(path).ok()?)?;
-        Some((entry.id, entry.is_dir()))
-    })
+    row_kind_with(
+        snap.id(),
+        entry_id,
+        path,
+        |path| {
+            let entry = snap.entry_for_path(RelPath::from_unix_str(path).ok()?)?;
+            Some((entry.id, entry.is_dir()))
+        },
+        |child| child_projects(snap).iter().any(|listed| listed == child),
+    )
 }
 
-/// [`row_kind`] over a root-relative lookup returning `(id, is_dir)`.
+/// [`row_kind`] over a root-relative lookup returning `(id, is_dir)`; `is_child` says whether a
+/// folder is one of the worktree's [`child_projects`] (asked last: it is the costly part).
 fn row_kind_with(
     worktree_id: WorktreeId,
     entry_id: ProjectEntryId,
     path: &RelPath,
     lookup: impl Fn(&str) -> Option<(ProjectEntryId, bool)>,
+    is_child: impl Fn(&str) -> bool,
 ) -> Option<RowKind> {
     if entry_id == section_id(worktree_id) {
         return Some(RowKind::Section);
     }
-    let first = path.components().next()?;
-    let &(folder, manifests, label, icon) =
-        LIBRARY_TABLE.iter().find(|(folder, ..)| *folder == first)?;
-    if !manifests.iter().any(|manifest| lookup(manifest).is_some()) {
+    let mut parts = path.components();
+    let first = parts.next()?;
+    let (child, folder) = if is_library_folder(first) {
+        (None, first)
+    } else {
+        (
+            Some(first),
+            parts.next().filter(|name| is_library_folder(name))?,
+        )
+    };
+    let &(_, manifests, label, icon) = LIBRARY_TABLE.iter().find(|(name, ..)| *name == folder)?;
+    let at = |name: &str| match child {
+        Some(child) => format!("{child}/{name}"),
+        None => name.to_string(),
+    };
+    if !manifests
+        .iter()
+        .any(|manifest| lookup(&at(manifest)).is_some())
+    {
         return None;
     }
-    if !lookup(folder).is_some_and(|(_, is_dir)| is_dir) {
+    if !lookup(&at(folder)).is_some_and(|(_, is_dir)| is_dir) {
         return None;
     }
-    Some(if path.as_unix_str() == folder {
+    if child.is_some_and(|child| child.starts_with('.') || !is_child(child)) {
+        return None;
+    }
+    Some(if path.as_unix_str() == at(folder) {
         RowKind::Library {
-            label: SharedString::from(label),
+            label: child_label(child, label),
             icon,
         }
     } else {
@@ -384,12 +464,17 @@ mod tests {
 
     /// A fake worktree root: name -> is_dir.
     fn detect_in(files: &[(&str, bool)]) -> Vec<DetectedLibrary> {
+        detect_with_children(files, &[])
+    }
+
+    fn detect_with_children(files: &[(&str, bool)], children: &[&str]) -> Vec<DetectedLibrary> {
         let map: HashMap<&str, (ProjectEntryId, bool)> = files
             .iter()
             .enumerate()
             .map(|(ix, (name, is_dir))| (*name, (eid(ix as u64 + 1), *is_dir)))
             .collect();
-        detect(wt(1), |path| map.get(path).copied())
+        let children: Vec<String> = children.iter().map(|child| child.to_string()).collect();
+        detect(wt(1), &children, |path| map.get(path).copied())
     }
 
     #[test]
@@ -453,6 +538,69 @@ mod tests {
     }
 
     #[test]
+    fn test_detects_library_in_child_repo() {
+        let files = [
+            ("plugin-a", true),
+            ("plugin-a/composer.json", false),
+            ("plugin-a/vendor", true),
+            ("plugin-b", true),
+            ("plugin-b/package.json", false),
+            ("plugin-b/node_modules", true),
+            // No manifest next to it: not a library.
+            ("plugin-c/vendor", true),
+        ];
+        let found = detect_with_children(&files, &["plugin-a", "plugin-b", "plugin-c"]);
+        let found: Vec<_> = found
+            .iter()
+            .map(|library| (library.path.as_unix_str(), library.label.to_string()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("plugin-a/vendor", "plugin-a: Composer Packages".to_string()),
+                (
+                    "plugin-b/node_modules",
+                    "plugin-b: node_modules".to_string()
+                ),
+            ]
+        );
+        // The root's own libraries keep their plain label; without children nothing is found.
+        assert_eq!(
+            detect_with_children(&[("composer.json", false), ("vendor", true)], &["x"])[0].label,
+            "Composer Packages"
+        );
+        assert!(detect_in(&files).is_empty());
+    }
+
+    #[test]
+    fn test_row_kind_marks_child_vendor_rows() {
+        let files = [
+            ("plugin/composer.json", false),
+            ("plugin/vendor", true),
+            ("unlisted/composer.json", false),
+            ("unlisted/vendor", true),
+            (".hidden/composer.json", false),
+            (".hidden/vendor", true),
+        ];
+        assert_eq!(
+            kind_in(&files, 9, "plugin/vendor"),
+            Some(RowKind::Library {
+                label: "plugin: Composer Packages".into(),
+                icon: IconName::Box
+            })
+        );
+        assert_eq!(
+            kind_in(&files, 9, "plugin/vendor/a/b"),
+            Some(RowKind::Inside)
+        );
+        // Not a library row: the child's own sources, a folder past the child cap, a hidden one.
+        assert_eq!(kind_in(&files, 9, "plugin/src/vendor"), None);
+        assert_eq!(kind_in(&files, 9, "plugin/composer.json"), None);
+        assert_eq!(kind_in(&files, 9, "unlisted/vendor"), None);
+        assert_eq!(kind_in(&files, 9, ".hidden/vendor"), None);
+    }
+
+    #[test]
     fn test_hides_only_under_detected_roots() {
         let libraries = detect_in(&[("composer.json", false), ("vendor", true)]);
         assert!(is_under_library(&libraries, rel("vendor")));
@@ -473,9 +621,13 @@ mod tests {
             .enumerate()
             .map(|(ix, (name, is_dir))| (*name, (eid(ix as u64 + 1), *is_dir)))
             .collect();
-        row_kind_with(wt(1), eid(entry_id), rel(path), |path| {
-            map.get(path).copied()
-        })
+        row_kind_with(
+            wt(1),
+            eid(entry_id),
+            rel(path),
+            |path| map.get(path).copied(),
+            |child| child != "unlisted",
+        )
     }
 
     #[test]
@@ -556,7 +708,9 @@ mod tests {
     fn test_may_be_library_path() {
         assert!(may_be_library_path(rel("vendor/x")));
         assert!(may_be_library_path(rel("wp-admin")));
-        assert!(!may_be_library_path(rel("src/vendor")));
+        // A child project's library folder counts, a deeper one does not.
+        assert!(may_be_library_path(rel("src/vendor")));
+        assert!(!may_be_library_path(rel("src/app/vendor")));
         assert!(!may_be_library_path(rel("app")));
     }
 
@@ -585,6 +739,128 @@ mod tests {
             ..Default::default()
         });
         assert!(!ExternalLibrariesSettings::from_settings(&content).enabled);
+    }
+
+    /// A scanned worktree of `/parent`, a folder holding two repos (one of which ignores its
+    /// `vendor`) and a plain folder.
+    #[gpui::test]
+    async fn test_child_libraries_in_worktree(cx: &mut gpui::TestAppContext) {
+        use fs::FakeFs;
+        use serde_json::json;
+        use std::path::Path;
+
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+        });
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            "/parent",
+            json!({
+                "plugin-a": {
+                    "composer.json": "{}",
+                    "vendor": { "autoload.php": "" },
+                    "src": { "main.php": "" }
+                },
+                "plugin-b": {
+                    ".git": {},
+                    ".gitignore": "vendor\n",
+                    "composer.json": "{}",
+                    "vendor": { "autoload.php": "" }
+                },
+                "notes": { "todo.txt": "" },
+                ".hidden": { "composer.json": "{}", "vendor": {} }
+            }),
+        )
+        .await;
+        let tree = worktree::Worktree::local(
+            Path::new("/parent"),
+            true,
+            fs,
+            Default::default(),
+            true,
+            WorktreeId::from_proto(1),
+            &mut cx.to_async(),
+        )
+        .await
+        .unwrap();
+        cx.read(|cx| tree.read(cx).as_local().unwrap().scan_complete())
+            .await;
+        let snapshot = tree.read_with(cx, |tree, _| tree.snapshot());
+
+        assert_eq!(
+            child_projects(&snapshot),
+            ["notes", "plugin-a", "plugin-b"],
+            "hidden folders are skipped"
+        );
+        // plugin-b's vendor is gitignored; the snapshot still lists it, as a folder to load later.
+        let ignored = snapshot.entry_for_path(rel("plugin-b/vendor")).unwrap();
+        assert!(ignored.is_ignored && ignored.is_dir());
+
+        let libraries = detect_libraries(&snapshot);
+        let found: Vec<_> = libraries
+            .iter()
+            .map(|library| (library.path.as_unix_str(), library.label.to_string()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("plugin-a/vendor", "plugin-a: Composer Packages".to_string()),
+                ("plugin-b/vendor", "plugin-b: Composer Packages".to_string()),
+            ]
+        );
+
+        let entry = |path: &str| snapshot.entry_for_path(rel(path)).unwrap().id;
+        assert_eq!(
+            row_kind(&snapshot, entry("plugin-a/vendor"), rel("plugin-a/vendor")),
+            Some(RowKind::Library {
+                label: "plugin-a: Composer Packages".into(),
+                icon: IconName::Box
+            })
+        );
+        assert_eq!(
+            row_kind(
+                &snapshot,
+                entry("plugin-a/vendor/autoload.php"),
+                rel("plugin-a/vendor/autoload.php")
+            ),
+            Some(RowKind::Inside)
+        );
+        assert_eq!(
+            row_kind(
+                &snapshot,
+                entry("plugin-a/src/main.php"),
+                rel("plugin-a/src/main.php")
+            ),
+            None
+        );
+
+        // The child libraries leave the tree and form the section's rows.
+        let mut entries: Vec<GitEntry> = snapshot
+            .entries(true, 0)
+            .map(|entry| GitEntry {
+                entry: entry.clone(),
+                git_summary: GitSummary::default(),
+            })
+            .collect();
+        let rows = take_libraries(&snapshot, &[], &mut entries).unwrap();
+        let paths = |entries: &[GitEntry]| -> Vec<String> {
+            entries
+                .iter()
+                .map(|entry| entry.path.as_unix_str().to_string())
+                .collect()
+        };
+        assert_eq!(paths(&rows), ["plugin-a/vendor", "plugin-b/vendor"]);
+        let left = paths(&entries);
+        // A hidden folder is not a child project: its `vendor` stays where it is.
+        assert!(
+            !left
+                .iter()
+                .any(|path| path.starts_with("plugin-") && path.contains("vendor")),
+            "{left:?}"
+        );
+        assert!(left.contains(&".hidden/vendor".to_string()));
+        assert!(left.contains(&"plugin-a/src/main.php".to_string()));
     }
 
     #[gpui::test]
