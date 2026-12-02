@@ -4,10 +4,11 @@
 //! an installed extension's is.
 
 use anyhow::{Context as _, Result};
-use gpui::{App, AppContext as _, AssetSource};
+use gpui::{App, AppContext as _, AssetSource, Task};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 use theme::ThemeRegistry;
 use util::ResultExt as _;
@@ -60,9 +61,29 @@ pub fn init(cx: &mut App) {
             .update(cx, |bar, cx| bar.add_right_item(item, window, cx));
     })
     .detach();
-    let assets = cx.asset_source().clone();
+    install_icon_theme(
+        cx.asset_source().clone(),
+        paths::data_dir().join("icon_themes"),
+        cx,
+    )
+    .detach();
+}
+
+/// Installs the bundled icon theme under `base` and loads it, in the background, then
+/// re-applies the icon theme the settings name so open windows redraw with it.
+pub(crate) fn install_icon_theme(
+    assets: Arc<dyn AssetSource>,
+    base: PathBuf,
+    cx: &mut App,
+) -> Task<()> {
     let registry = ThemeRegistry::global(cx);
-    let base = paths::data_dir().join("icon_themes");
+    // Already installed (every launch after the first): load it now, before any window
+    // draws, so the tree never flashes the default icons while the background task runs.
+    if let Some(root) = installed_root(assets.as_ref(), &base) {
+        if load(&registry, &root).log_err().is_some() {
+            theme_settings::reload_icon_theme(cx);
+        }
+    }
     cx.spawn(async move |cx| {
         let loaded = cx
             .background_executor()
@@ -75,13 +96,10 @@ pub fn init(cx: &mut App) {
             cx.update(theme_settings::reload_icon_theme);
         }
     })
-    .detach();
 }
 
-/// Writes the bundled theme under `base/archipelago-icons-<version>` unless that
-/// version is already there, and returns its folder. Written to a temporary
-/// folder first and renamed, so a crash never leaves half a theme behind.
-pub fn install(assets: &dyn AssetSource, base: &Path) -> Result<PathBuf> {
+/// The folder the bundled theme version installs into, and that version.
+fn bundled_root(assets: &dyn AssetSource, base: &Path) -> Result<(PathBuf, String)> {
     let manifest = assets
         .load(&format!("{ICONS_PREFIX}extension.toml"))?
         .context("bundled icon theme missing")?;
@@ -90,14 +108,32 @@ pub fn install(assets: &dyn AssetSource, base: &Path) -> Result<PathBuf> {
         .find_map(|line| line.strip_prefix("version = "))
         .map(|version| version.trim_matches('"').to_string())
         .context("icon theme version")?;
-    let root = base.join(format!("archipelago-icons-{version}"));
+    Ok((base.join(format!("archipelago-icons-{version}")), version))
+}
+
+/// The installed folder of the bundled theme, if this version is already on disk.
+fn installed_root(assets: &dyn AssetSource, base: &Path) -> Option<PathBuf> {
+    let (root, _) = bundled_root(assets, base).log_err()?;
+    root.join(THEME_FILE).is_file().then_some(root)
+}
+
+/// Writes the bundled theme under `base/archipelago-icons-<version>` unless that
+/// version is already there, and returns its folder. Written to a temporary
+/// folder first and renamed, so a crash never leaves half a theme behind.
+pub fn install(assets: &dyn AssetSource, base: &Path) -> Result<PathBuf> {
+    let (root, version) = bundled_root(assets, base)?;
     if root.join(THEME_FILE).is_file() {
         return Ok(root);
     }
-    let temp = base.join(format!(".archipelago-icons-{version}-{}", std::process::id()));
+    let temp = base.join(format!(
+        ".archipelago-icons-{version}-{}",
+        std::process::id()
+    ));
     for path in assets.list(ICONS_PREFIX)? {
         let target = temp.join(&path[ICONS_PREFIX.len()..]);
-        let contents = assets.load(&path)?.with_context(|| format!("asset {path}"))?;
+        let contents = assets
+            .load(&path)?
+            .with_context(|| format!("asset {path}"))?;
         fs::create_dir_all(target.parent().context("asset path")?)?;
         fs::write(&target, contents)?;
     }
