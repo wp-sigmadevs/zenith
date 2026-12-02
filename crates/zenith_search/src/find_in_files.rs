@@ -498,6 +498,7 @@ impl FindInFilesModal {
             .project
             .update(cx, |project, cx| project.search(built, cx));
         self.searching = true;
+        cx.notify();
         self.search = cx.spawn_in(window, async move |this, cx| {
             let _search = results.task_handle;
             let mut hits: Vec<Hit> = Vec::new();
@@ -972,6 +973,11 @@ impl FindInFilesModal {
             self.refresh(window, cx);
         }
         cx.notify();
+    }
+
+    /// Puts the cursor in the search box (a rescope from outside the popup leaves focus elsewhere).
+    pub(crate) fn focus_query(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.query.read(cx).focus_handle(cx), cx);
     }
 
     /// The splitter pressed at `y`. Nothing changes until the pointer moves: a

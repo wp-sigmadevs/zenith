@@ -152,7 +152,8 @@ pub fn init(cx: &mut App) {
                 if let Some(modal) = workspace.active_modal::<find_in_files::FindInFilesModal>(cx) {
                     if modal.read(cx).is_replace() == action.replace {
                         modal.update(cx, |modal, cx| {
-                            modal.set_directory(&action.directory, window, cx)
+                            modal.set_directory(&action.directory, window, cx);
+                            modal.focus_query(window, cx);
                         });
                         return;
                     }
@@ -3573,6 +3574,53 @@ mod tests {
         assert!(!modal.read_with(cx, |m, _| m.is_replace()));
         assert!(modal.read_with(cx, |m, _| m.scope() == find_in_files::Scope::Directory));
         assert_eq!(modal.read_with(cx, |m, _| m.hit_labels()), ["a.php:1"]);
+    }
+
+    #[gpui::test]
+    async fn test_rescoping_a_pinned_popup_focuses_its_search_box_and_follows_the_new_directory(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, modal, cx) = open_find_in_files(
+            serde_json::json!({
+                "inc": { "a.php": "add_action();\n" },
+                "src": { "b.php": "add_action();\n" },
+            }),
+            cx,
+        )
+        .await;
+        cx.dispatch_action(TogglePinFindPopup);
+        modal.update_in(cx, |m, window, cx| m.set_query("add_action", window, cx));
+        for (directory, hit) in [("inc", "a.php:1"), ("src", "b.php:1")] {
+            // Focus sits outside the search box, as after a right-click in the Project panel.
+            modal.update_in(cx, |m, window, cx| m.focus_mask(window, cx));
+            assert!(!modal.update_in(cx, |m, window, cx| m.query_focused(window, cx)));
+            cx.dispatch_action(zed_actions::zenith_search::ReplaceInDirectory {
+                directory: directory.into(),
+                replace: false,
+            });
+            cx.run_until_parked();
+            assert!(workspace.read_with(cx, |w, cx| {
+                w.active_modal::<find_in_files::FindInFilesModal>(cx)
+                    .is_some()
+            }));
+            assert!(modal.update_in(cx, |m, window, cx| m.query_focused(window, cx)));
+            assert_eq!(modal.read_with(cx, |m, _| m.hit_labels()), [hit]);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_a_new_search_repaints_the_popup_so_it_shows_searching(cx: &mut TestAppContext) {
+        let (_, modal, cx) =
+            open_find_in_files(serde_json::json!({ "a.php": "add_action();\n" }), cx).await;
+        let repaints = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|_, cx| {
+            let repaints = repaints.clone();
+            cx.observe(&modal, move |_, _| repaints.set(repaints.get() + 1))
+                .detach();
+        });
+        // Typing starts the search; the results have not arrived yet.
+        modal.update_in(cx, |m, window, cx| m.set_query("add_action", window, cx));
+        assert!(repaints.get() > 0);
     }
 
     #[gpui::test]
