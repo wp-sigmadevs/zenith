@@ -104,14 +104,9 @@ pub(crate) fn render(
                         .child(BODY),
                 )
                 .child(bullets(m.zenith_has_legacy_settings(cx), cx))
-                .when_some(
-                    m.zenith_scope_label(cx).filter(|_| {
-                        !paths
-                            .iter()
-                            .any(|path| parent_is_broad(path, home.as_deref()))
-                    }),
-                    |d, label| d.child(scope_row(m, label, cx)),
-                )
+                .when_some(scope(m, home.as_deref(), cx), |d, (label, named)| {
+                    d.child(scope_row(m, label, named, cx))
+                })
                 .when_some(scope_error, |d, error| {
                     d.child(
                         div()
@@ -296,18 +291,37 @@ fn bullet(
         )
 }
 
+/// The checkbox row's text and whether it names the folders ticking the box trusts (`true`),
+/// or is upstream's generic sentence (`false`, only single files). `None` = no checkbox: nothing
+/// to widen, or one of the folders is too broad to offer (see `folder_is_broad`).
+fn scope(m: &SecurityModal, home: Option<&str>, cx: &App) -> Option<(SharedString, bool)> {
+    let folders = m.zenith_trust_scope_paths(cx);
+    if folders.iter().any(|folder| folder_is_broad(folder, home)) {
+        return None;
+    }
+    if m.zenith_is_single() {
+        return m.zenith_scope_label(cx).map(|label| (label, true));
+    }
+    if folders.is_empty() {
+        return m.zenith_scope_label(cx).map(|label| (label, false));
+    }
+    let names: Vec<&str> = folders.iter().map(|folder| folder.as_ref()).collect();
+    Some((names.join(", ").into(), true))
+}
+
 fn scope_row(
     m: &SecurityModal,
     label: SharedString,
+    named: bool,
     cx: &mut Context<SecurityModal>,
 ) -> impl IntoElement {
     let colors = cx.theme().colors();
     let on = m.zenith_trust_parents();
     let single = m.zenith_is_single();
-    let name: SharedString = if single {
-        format!("Trust all projects in {label}, parent folder").into()
-    } else {
-        label.clone()
+    let name: SharedString = match (named, single) {
+        (true, true) => format!("Trust all projects in {label}, parent folder").into(),
+        (true, false) => format!("Trust all projects in {label}").into(),
+        (false, _) => label.clone(),
     };
     h_flex()
         .id("zenith-trust-scope")
@@ -339,7 +353,7 @@ fn scope_row(
                     let on = m.zenith_trust_parents();
                     m.zenith_set_trust_parents(!on, window, cx)
                 }))
-                .when(single, |d| {
+                .when(named, |d| {
                     d.child(Label::new("Trust all projects in").size(LabelSize::Custom(T::FS_BASE)))
                         .child(
                             div()
@@ -348,33 +362,26 @@ fn scope_row(
                                 .child(label.clone()),
                         )
                 })
-                .when(!single, |d| {
+                .when(!named, |d| {
                     d.child(Label::new(label.clone()).size(LabelSize::Custom(T::FS_BASE)))
                 }),
         )
         .when(single, |d| d.child(Badge::new("Parent folder", Tone::Warn)))
 }
 
-/// Whether trusting the parent of this folder label would trust far too much: the home folder
-/// (`~`), the filesystem or a drive root, or a whole volume (`/Volumes/<name>`). The box is not
-/// offered then. Anything unparseable counts as broad (hiding the box is the safe side).
-fn parent_is_broad(path_label: &str, home: Option<&str>) -> bool {
-    let path = match path_label.rsplit_once(" (") {
-        Some((path, host)) if host.ends_with(')') => path,
-        _ => path_label,
-    };
-    let Some(cut) = path.rfind(['/', '\\']) else {
-        return true;
-    };
-    let parent = &path[..cut];
-    let drive_root = parent.len() == 2 && parent.ends_with(':');
-    let volume = parent
+/// Whether trusting this folder would trust far too much: the home folder (`~`), the filesystem
+/// or a drive root, or a whole volume (`/Volumes/<name>`). The box is not offered then.
+fn folder_is_broad(folder: &str, home: Option<&str>) -> bool {
+    // `~` shortening and drive roots leave trailing separators ("~/", "C:\").
+    let folder = folder.trim_end_matches(['/', '\\']);
+    let drive_root = matches!(folder.as_bytes(), [_, b':']);
+    let volume = folder
         .strip_prefix("/Volumes/")
         .is_some_and(|name| !name.contains('/'));
-    matches!(parent, "" | "~" | "/" | "/Volumes")
+    matches!(folder, "" | "~" | "/Volumes")
         || drive_root
         || volume
-        || home.is_some_and(|home| parent == home)
+        || home.is_some_and(|home| folder == home.trim_end_matches(['/', '\\']))
 }
 
 fn footer(cx: &mut Context<SecurityModal>) -> impl IntoElement {
@@ -828,29 +835,146 @@ mod tests {
     }
 
     #[test]
-    fn test_parent_is_broad() {
+    fn test_folder_is_broad() {
+        let home = Some("/Users/me");
         for broad in [
-            "/x",
-            "~/x",
+            "/",
             "~",
-            "/Volumes/disk/proj",
-            "/Volumes/x",
-            "C:\\proj",
-            "x",
-            "/x (user@host)",
-            "/Users/me/proj",
+            "~/",
+            "",
+            "/Volumes",
+            "/Volumes/disk",
+            "C:",
+            "C:\\",
+            "/Users/me",
         ] {
-            assert!(super::parent_is_broad(broad, Some("/Users/me")), "{broad}");
+            assert!(super::folder_is_broad(broad, home), "{broad}");
         }
         for fine in [
-            "/dl/shop",
-            "~/Sites/shop",
-            "/Volumes/disk/sub/proj",
-            "C:\\Users\\me\\proj",
-            "/dl/shop (user@host)",
-            "/Users/me/Sites/proj",
+            "/dl",
+            "~/Sites",
+            "/Volumes/disk/sub",
+            "C:\\Users\\me",
+            "/Users/me/Sites",
         ] {
-            assert!(!super::parent_is_broad(fine, Some("/Users/me")), "{fine}");
+            assert!(!super::folder_is_broad(fine, home), "{fine}");
         }
+    }
+
+    fn scope_text(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Option<(String, bool)> {
+        let m = modal(workspace, cx).expect("modal open");
+        m.read_with(cx, |m, cx| {
+            super::scope(m, None, cx).map(|(label, named)| (label.to_string(), named))
+        })
+    }
+
+    #[gpui::test]
+    async fn test_several_parents_are_all_named_once_in_order(cx: &mut TestAppContext) {
+        let (_, workspace, cx) = open(
+            &[path!("/sites/b"), path!("/dl/a"), path!("/dl/c")],
+            &[],
+            cx,
+        )
+        .await;
+        open_modal(&workspace, cx);
+        assert_eq!(
+            scope_text(&workspace, cx),
+            Some((format!("{}, {}", path!("/dl"), path!("/sites")), true))
+        );
+    }
+
+    #[gpui::test]
+    async fn test_the_same_parent_is_named_once(cx: &mut TestAppContext) {
+        let (_, workspace, cx) = open(&[path!("/dl/a"), path!("/dl/b")], &[], cx).await;
+        open_modal(&workspace, cx);
+        assert_eq!(
+            scope_text(&workspace, cx),
+            Some((path!("/dl").to_string(), true))
+        );
+    }
+
+    /// A single-file worktree adds no parent folder, so the box names none and trusts none (the
+    /// modal only lists files when no folder is restricted).
+    #[gpui::test]
+    async fn test_a_single_file_worktree_is_not_named(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(&[], &[path!("/dl2/other")], cx).await;
+        project
+            .read_with(cx, |project, _| project.fs().clone())
+            .as_fake()
+            .insert_file(path!("/dl2/only.php"), Vec::new())
+            .await;
+        add_worktree(&project, path!("/dl2/only.php"), cx).await;
+        open_modal(&workspace, cx);
+        let m = modal(&workspace, cx).expect("modal open");
+        let listed = m.read_with(cx, |m, cx| m.zenith_paths(cx));
+        assert_eq!(listed, [path!("/dl2")], "the file's folder is listed");
+        assert!(
+            m.read_with(cx, |m, cx| m.zenith_trust_scope_paths(cx))
+                .is_empty()
+        );
+        assert_eq!(
+            scope_text(&workspace, cx),
+            Some(("Trust all single files".to_string(), false))
+        );
+        m.update_in(cx, |m, window, cx| {
+            m.zenith_set_trust_parents(true, window, cx);
+            m.zenith_trust(cx);
+        });
+        cx.run_until_parked();
+        add_worktree(&project, path!("/dl2/other"), cx).await;
+        assert!(
+            restricted(&project, cx),
+            "the file's folder was not named, so not trusted"
+        );
+    }
+
+    /// The label cannot drift from what is trusted: every named folder is trusted, a sibling of
+    /// a folder that was not named is not.
+    #[gpui::test]
+    async fn test_every_named_folder_is_trusted_and_nothing_else(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(
+            &[path!("/dl/a"), path!("/sites/b")],
+            &[path!("/dl/c"), path!("/sites/d"), path!("/other/e")],
+            cx,
+        )
+        .await;
+        open_modal(&workspace, cx);
+        let (label, _) = scope_text(&workspace, cx).expect("checkbox");
+        assert_eq!(label, format!("{}, {}", path!("/dl"), path!("/sites")));
+        let m = modal(&workspace, cx).expect("modal open");
+        m.update_in(cx, |m, window, cx| {
+            m.zenith_set_trust_parents(true, window, cx);
+            m.zenith_trust(cx);
+        });
+        cx.run_until_parked();
+        add_worktree(&project, path!("/dl/c"), cx).await;
+        add_worktree(&project, path!("/sites/d"), cx).await;
+        assert!(!restricted(&project, cx), "both named folders are trusted");
+        add_worktree(&project, path!("/other/e"), cx).await;
+        assert!(
+            restricted(&project, cx),
+            "a folder that was not named is not"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_one_broad_folder_hides_the_checkbox_for_several_projects(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, workspace, cx) = open(&[path!("/dl/a"), path!("/Volumes/disk/p")], &[], cx).await;
+        open_modal(&workspace, cx);
+        assert!(!has_scope_row(cx));
+    }
+
+    #[gpui::test]
+    async fn test_the_home_folder_hides_the_checkbox_for_several_projects(cx: &mut TestAppContext) {
+        let home = std::env::home_dir().expect("home dir");
+        let in_home = format!("{}/zenith-trust-proj", home.display());
+        let (_, workspace, cx) = open(&[path!("/dl/a"), in_home.as_str()], &[], cx).await;
+        open_modal(&workspace, cx);
+        assert!(!has_scope_row(cx));
     }
 }

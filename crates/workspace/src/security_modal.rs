@@ -887,6 +887,23 @@ impl SecurityModal {
         self.build_trust_label(path_style)
             .map(|label| label.into_owned().into())
     }
+    /// The folders ticking the box trusts: the parent of every restricted project that is not a
+    /// single file (what `trust_and_dismiss` inserts), deduplicated, sorted, `~`-shortened.
+    pub fn zenith_trust_scope_paths(&self, cx: &App) -> Vec<SharedString> {
+        let path_style = self.path_style(cx);
+        let mut parents = self
+            .restricted_paths
+            .values()
+            .filter(|restricted_path| !restricted_path.is_file)
+            .filter_map(|restricted_path| path_style.parent(&restricted_path.abs_path))
+            .collect::<Vec<_>>();
+        parents.sort();
+        parents.dedup();
+        parents
+            .into_iter()
+            .map(|parent| self.shorten_path(parent, path_style).display().to_string().into())
+            .collect()
+    }
     pub fn zenith_is_single(&self) -> bool {
         self.single_trustable_path().is_some()
     }
