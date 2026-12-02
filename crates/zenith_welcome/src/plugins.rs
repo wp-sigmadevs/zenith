@@ -1,12 +1,18 @@
 //! Plugins page: the extensions zed-kit installs for PHP/web work, with their
 //! install state read from the extension store.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use extension_host::{ExtensionStatus, ExtensionStore};
-use gpui::{Action as _, App, IntoElement, TaskExt as _};
-use ui::{ListItem, ListItemSpacing, TintColor, prelude::*};
+use gpui::{Action as _, AnyElement, App, ClickEvent, FontWeight, IntoElement, Role, TaskExt as _};
+use ui::prelude::*;
 use zed_actions::Extensions;
+use zenith_ui::{Badge, FocusRingExt as _, Progress, Tone, ZButton, tokens};
+
+use crate::view::ZenithWelcome;
 
 /// Mirrors `auto_install_extensions` in zed-kit's `settings.global.jsonc`.
 pub const RECOMMENDED: &[(&str, &str, &str)] = &[
@@ -22,6 +28,8 @@ pub const RECOMMENDED: &[(&str, &str, &str)] = &[
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PluginAction {
     Install,
+    /// The last install attempt ended without the extension; offer Retry.
+    Failed,
     Busy(&'static str),
     Installed,
     /// Newer version on the extension server.
@@ -29,8 +37,13 @@ pub(crate) enum PluginAction {
 }
 
 /// `update` is the newest version the server offers, if any.
-pub(crate) fn plugin_action(status: &ExtensionStatus, update: Option<&Arc<str>>) -> PluginAction {
+pub(crate) fn plugin_action(
+    status: &ExtensionStatus,
+    update: Option<&Arc<str>>,
+    failed: bool,
+) -> PluginAction {
     match status {
+        ExtensionStatus::NotInstalled if failed => PluginAction::Failed,
         ExtensionStatus::NotInstalled => PluginAction::Install,
         ExtensionStatus::Installing => PluginAction::Busy("Installing…"),
         ExtensionStatus::Upgrading => PluginAction::Busy("Updating…"),
@@ -43,12 +56,22 @@ pub(crate) fn plugin_action(status: &ExtensionStatus, update: Option<&Arc<str>>)
 }
 
 /// `updates`: extension id → newer version, from `fetch_extensions_with_update_available`.
-pub fn render_plugins(updates: &HashMap<Arc<str>, Arc<str>>, cx: &mut App) -> impl IntoElement {
+/// `failed`: installs that ended without the extension (the row shows Retry).
+pub fn render_plugins(
+    updates: &HashMap<Arc<str>, Arc<str>>,
+    failed: &HashSet<Arc<str>>,
+    cx: &mut Context<ZenithWelcome>,
+) -> impl IntoElement {
     let store = ExtensionStore::try_global(cx);
+    let border = cx.theme().colors().border;
     v_flex()
-        .gap_2()
-        .max_w(rems(40.))
-        .child(Label::new("Recommended for PHP and web projects").color(Color::Muted))
+        .max_w(px(560.))
+        .child(
+            Label::new("Plugins")
+                .size(LabelSize::Custom(tokens::FS_DISPLAY))
+                .weight(FontWeight::SEMIBOLD),
+        )
+        .child(div().h(px(14.)))
         .children(
             RECOMMENDED
                 .iter()
@@ -58,31 +81,81 @@ pub fn render_plugins(updates: &HashMap<Arc<str>, Arc<str>>, cx: &mut App) -> im
                         .as_ref()
                         .map(|store| store.read(cx).extension_status(id))
                         .unwrap_or(ExtensionStatus::NotInstalled);
-                    let action = plugin_action(&status, updates.get(*id));
-                    ListItem::new(*id)
-                        .inset(true)
-                        .spacing(ListItemSpacing::Sparse)
+                    let action = plugin_action(&status, updates.get(*id), failed.contains(*id));
+                    let failed_row = action == PluginAction::Failed;
+                    let busy_label = match &action {
+                        PluginAction::Busy(label) => Some(*label),
+                        _ => None,
+                    };
+                    let (kind, control) = render_control(ix, id, name, action, cx);
+                    // Keyboard route to the Extensions page; `ListItem` is not a tab stop. The
+                    // row takes tab index 6 + 2 * ix, its button the next one.
+                    let open = move |window: &mut Window, cx: &mut App| {
+                        let action = Extensions {
+                            id: Some(id.to_string()),
+                            ..Default::default()
+                        };
+                        window.dispatch_action(action.boxed_clone(), cx);
+                    };
+                    div()
+                        .id(("plugin-row", ix))
+                        .tab_index(6 + 2 * ix as isize)
+                        .role(Role::Link)
+                        .aria_label(*name)
+                        .aria_description(*description)
+                        .focus_ring(tokens::R_CTL, cx)
+                        .cursor_pointer()
+                        .on_action(move |_: &menu::Confirm, window, cx| open(window, cx))
+                        .on_click(move |_, window, cx| open(window, cx))
                         .child(
-                            v_flex().child(Label::new(*name)).child(
-                                Label::new(*description)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            ),
+                            h_flex()
+                                .gap(px(12.))
+                                .py(px(10.))
+                                .border_b_1()
+                                .border_color(border)
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .size(px(32.))
+                                        .rounded(tokens::R_RAIL)
+                                        .bg(tokens::rgb(tokens::BG_FIELD))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(Icon::new(IconName::Blocks).color(Color::Muted)),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .child(
+                                            Label::new(*name)
+                                                .size(LabelSize::Custom(tokens::FS_BASE))
+                                                .weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .child(if failed_row {
+                                            Label::new("Install failed")
+                                                .size(LabelSize::Custom(tokens::FS_SMALL))
+                                                .color(Color::Error)
+                                        } else {
+                                            Label::new(busy_label.unwrap_or(*description))
+                                                .size(LabelSize::Custom(tokens::FS_SMALL))
+                                                .color(Color::Muted)
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("zenith-welcome-plugin-{kind}-{ix}")
+                                        })
+                                        .child(control),
+                                ),
                         )
-                        .end_slot(render_action_button(ix, id, name, action))
-                        .on_click(move |_, window, cx| {
-                            let action = Extensions {
-                                id: Some(id.to_string()),
-                                ..Default::default()
-                            };
-                            window.dispatch_action(action.boxed_clone(), cx);
-                        })
                 }),
         )
         .child(
-            h_flex().pt_2().child(
-                Button::new("browse-extensions", "Browse All Extensions")
-                    .tab_index(6 + RECOMMENDED.len() as isize)
+            h_flex().pt(px(14.)).child(
+                ZButton::secondary("browse-extensions", "Browse All Extensions")
+                    .tab_index(6 + 2 * RECOMMENDED.len() as isize)
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Extensions::default().boxed_clone(), cx)
                     }),
@@ -90,46 +163,69 @@ pub fn render_plugins(updates: &HashMap<Arc<str>, Arc<str>>, cx: &mut App) -> im
         )
 }
 
-fn render_action_button(
+/// The row's right-hand control and a short name for it (used by test selectors).
+fn render_control(
     ix: usize,
     id: &'static str,
     name: &'static str,
     action: PluginAction,
-) -> Button {
+    cx: &mut Context<ZenithWelcome>,
+) -> (&'static str, AnyElement) {
     let element_id = ("plugin-action", ix);
-    // After the nav (1 to 5); the Projects header buttons are not on this page.
-    let tab_index = 6 + ix as isize;
+    let tab_index = 7 + 2 * ix as isize;
+    // The row itself opens the Extensions page; a button click must not also do that.
+    let install = cx.listener(move |this, _: &ClickEvent, _, cx| {
+        cx.stop_propagation();
+        this.install(Arc::from(id), cx);
+    });
     match action {
-        // Same store calls as extensions_ui's extension card.
-        PluginAction::Install => Button::new(element_id, "Install")
-            .tab_index(tab_index)
-            .style(ButtonStyle::Tinted(TintColor::Accent))
-            .aria_label(format!("Install {name}"))
-            .on_click(move |_, _, cx| {
-                if let Some(store) = ExtensionStore::try_global(cx) {
-                    store.update(cx, |store, cx| {
-                        store.install_latest_extension(Arc::from(id), cx)
-                    });
-                }
-            }),
-        PluginAction::Update(version) => Button::new(element_id, "Update")
-            .tab_index(tab_index)
-            .style(ButtonStyle::Tinted(TintColor::Accent))
-            .aria_label(format!("Update {name} to {version}"))
-            .on_click(move |_, _, cx| {
-                if let Some(store) = ExtensionStore::try_global(cx) {
-                    store.update(cx, |store, cx| {
-                        store
-                            .upgrade_extension(Arc::from(id), version.clone(), cx)
-                            .detach_and_log_err(cx)
-                    });
-                }
-            }),
-        PluginAction::Busy(label) => Button::new(element_id, label).disabled(true),
-        PluginAction::Installed => Button::new(element_id, "Installed")
-            .start_icon(Icon::new(IconName::Check).size(IconSize::Small))
-            .aria_label(format!("{name} installed"))
-            .disabled(true),
+        PluginAction::Installed => (
+            "installed",
+            Badge::new("Installed", Tone::Ok).into_any_element(),
+        ),
+        PluginAction::Busy(label) => (
+            "progress",
+            div()
+                .w(px(96.))
+                .child(Progress::indeterminate(("plugin-progress", ix), label))
+                .into_any_element(),
+        ),
+        PluginAction::Install => (
+            "install",
+            ZButton::secondary(element_id, "Install")
+                .icon(IconName::Download)
+                .aria_label(format!("Install {name}"))
+                .tab_index(tab_index)
+                .on_click(install)
+                .into_any_element(),
+        ),
+        PluginAction::Failed => (
+            "retry",
+            ZButton::secondary(element_id, "Retry")
+                .icon(IconName::RotateCw)
+                .aria_label(format!("Retry installing {name}"))
+                .tab_index(tab_index)
+                .on_click(install)
+                .into_any_element(),
+        ),
+        // Same store call as extensions_ui's extension card.
+        PluginAction::Update(version) => (
+            "update",
+            ZButton::secondary(element_id, "Update")
+                .aria_label(format!("Update {name} to {version}"))
+                .tab_index(tab_index)
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(store) = ExtensionStore::try_global(cx) {
+                        store.update(cx, |store, cx| {
+                            store
+                                .upgrade_extension(Arc::from(id), version.clone(), cx)
+                                .detach_and_log_err(cx)
+                        });
+                    }
+                })
+                .into_any_element(),
+        ),
     }
 }
 
@@ -142,24 +238,28 @@ mod tests {
         let v1: Arc<str> = "1.0.0".into();
         let v2: Arc<str> = "1.1.0".into();
         assert_eq!(
-            plugin_action(&ExtensionStatus::NotInstalled, None),
+            plugin_action(&ExtensionStatus::NotInstalled, None, false),
             PluginAction::Install
         );
         assert_eq!(
-            plugin_action(&ExtensionStatus::Installed(v1.clone()), None),
+            plugin_action(&ExtensionStatus::Installed(v1.clone()), None, false),
             PluginAction::Installed
         );
         assert_eq!(
-            plugin_action(&ExtensionStatus::Installed(v1.clone()), Some(&v1)),
+            plugin_action(&ExtensionStatus::Installed(v1.clone()), Some(&v1), false),
             PluginAction::Installed
         );
         assert_eq!(
-            plugin_action(&ExtensionStatus::Installed(v1), Some(&v2)),
+            plugin_action(&ExtensionStatus::Installed(v1), Some(&v2), false),
             PluginAction::Update(v2)
         );
         assert!(matches!(
-            plugin_action(&ExtensionStatus::Installing, None),
+            plugin_action(&ExtensionStatus::Installing, None, false),
             PluginAction::Busy(_)
         ));
+        assert_eq!(
+            plugin_action(&ExtensionStatus::NotInstalled, None, true),
+            PluginAction::Failed
+        );
     }
 }

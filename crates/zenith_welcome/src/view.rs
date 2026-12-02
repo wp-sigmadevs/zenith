@@ -1,6 +1,10 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
-use extension_host::ExtensionStore;
+use extension_host::{ExtensionStatus, ExtensionStore};
 use fs::Fs;
 use gpui::{
     Action as _, AnyElement, App, AsyncWindowContext, Context, Entity, EntityId, FocusHandle,
@@ -99,6 +103,10 @@ pub struct ZenithWelcome {
     /// Extension id → newer version on the server; fetched when Plugins first shows.
     plugin_updates: HashMap<Arc<str>, Arc<str>>,
     plugin_updates_task: Option<Task<()>>,
+    /// Extensions whose Install or Retry was clicked and has not finished yet.
+    pub(crate) pending_installs: HashSet<Arc<str>>,
+    /// Installs that ended without the extension; the row offers Retry.
+    pub(crate) failed_installs: HashSet<Arc<str>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -136,7 +144,10 @@ impl ZenithWelcome {
         ];
         // Plugins shows install state; re-render when it changes.
         if let Some(store) = ExtensionStore::try_global(cx) {
-            _subscriptions.push(cx.observe(&store, |_, _, cx| cx.notify()));
+            _subscriptions.push(cx.observe(&store, |this, store, cx| {
+                this.reconcile_installs(store.read(cx));
+                cx.notify();
+            }));
         }
         let mut this = Self {
             workspace,
@@ -146,6 +157,8 @@ impl ZenithWelcome {
             projects,
             plugin_updates: HashMap::default(),
             plugin_updates_task: None,
+            pending_installs: HashSet::default(),
+            failed_installs: HashSet::default(),
             _subscriptions,
         };
         this.take_page_request(cx);
@@ -228,6 +241,38 @@ impl ZenithWelcome {
             })
             .log_err();
         }));
+    }
+
+    /// Settles `pending_installs` against the store: `Installed` is done, `NotInstalled`
+    /// failed, anything else is still running.
+    pub(crate) fn reconcile_installs_with(&mut self, status: impl Fn(&str) -> ExtensionStatus) {
+        let failed = &mut self.failed_installs;
+        self.pending_installs.retain(|id| match status(id) {
+            ExtensionStatus::NotInstalled => {
+                failed.insert(id.clone());
+                false
+            }
+            ExtensionStatus::Installed(_) => false,
+            _ => true,
+        });
+    }
+
+    /// Install and Retry. No store (tests, or a build without extensions) means nothing to do.
+    pub(crate) fn install(&mut self, id: Arc<str>, cx: &mut Context<Self>) {
+        let Some(store) = ExtensionStore::try_global(cx) else {
+            return;
+        };
+        self.failed_installs.remove(&id);
+        self.pending_installs.insert(id.clone());
+        store.update(cx, |store, cx| store.install_latest_extension(id, cx));
+        // `install_latest_extension` returns without a status change when it cannot build
+        // the download URL; settle that now instead of waiting for a store event.
+        self.reconcile_installs(store.read(cx));
+        cx.notify();
+    }
+
+    pub(crate) fn reconcile_installs(&mut self, store: &ExtensionStore) {
+        self.reconcile_installs_with(|id| store.extension_status(id));
     }
 
     fn shows_empty_state(&self, cx: &App) -> bool {
@@ -644,7 +689,8 @@ impl ZenithWelcome {
                 )
                 .into_any_element(),
             Page::Plugins => {
-                crate::plugins::render_plugins(&self.plugin_updates, cx).into_any_element()
+                crate::plugins::render_plugins(&self.plugin_updates, &self.failed_installs, cx)
+                    .into_any_element()
             }
             Page::Learn => crate::learn::render_learn(cx).into_any_element(),
         }

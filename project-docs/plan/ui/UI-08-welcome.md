@@ -688,3 +688,16 @@ Code wins over the plan text in these places:
 - The agent install tiles from the 8.1 carry-forward are gone (D4), so that item is moot.
 - The popup menus cannot be keyboard-driven in the test harness (PopoverMenu focuses the menu on a platform frame), so the dropdown choice is tested through the write functions, not by clicking menu entries. Owner check in the app: open the theme dropdown, pick a theme, the whole UI switches.
 - `Cargo.lock` gains one line (`vim_mode_setting` under `zenith_welcome`), unavoidable for the new dependency.
+
+## 15. Chunk 8.4 status (2026-12-03)
+
+Code wins over the plan text in these places:
+- `ZButton::aria_label` follows `ZCheckbox`: a private `accessible_name()` (override, else the label) feeds the rendered element; `aria_label_overrides_the_visible_label` pins it.
+- `reconcile_installs(&mut self, store: &ExtensionStore)` is a thin wrapper over `reconcile_installs_with(status: impl Fn(&str) -> ExtensionStatus)`. An `ExtensionStore` cannot be built in the welcome tests (it needs the HTTP client, the builder and the extension dir), so `failed_install_is_reported` drives the closure form with `NotInstalled`, `Installing` and `Installed`.
+- `render_plugins(updates, failed, cx: &mut Context<ZenithWelcome>)`: no `pending` parameter, the row state comes from the store status and `failed`; the buttons use `cx.listener` directly. Install, Retry and Update call `cx.stop_propagation()` so the row's own click (open the Extensions page) does not also fire.
+- `install` returns early without a store. It reconciles right after `install_latest_extension`, because that call returns without a status change (no event) when the download URL cannot be built; that case shows Retry at once instead of staying Install forever.
+- Keyboard (8.1 carry-forward): each row is a tab stop (`6 + 2 * ix`, `Role::Link`, Enter opens the extension), its button is `7 + 2 * ix`, Browse is `6 + 2 * RECOMMENDED.len()`.
+- Failed text is "Install failed" in `Color::Error` as in the spec (the board adds the reason, which the extension store does not give us). Retry's `aria_label` is "Retry installing <name>".
+- The page has the board's "Plugins" title (`FS_DISPLAY`, semibold); the old "Recommended for PHP and web projects" line is gone, as are the `ListItem` rows.
+- New selectors `zenith-welcome-plugin-{installed|progress|install|retry|update}-{ix}` on the control; `plugin_rows_show_install_and_retry` uses them. The Busy/progress and Installed rows are not drawn in a test (no `ExtensionStore` there): owner check in the app.
+- Owner check (Wi-Fi off): click Install on a plugin, the row shows the bar, then "Install failed" and Retry; Retry installs once Wi-Fi is back.

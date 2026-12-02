@@ -1135,6 +1135,66 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    async fn failed_install_is_reported(cx: &mut TestAppContext) {
+        use extension_host::ExtensionStatus;
+        init_test(cx);
+        let (_workspace, cx) = workspace(cx).await;
+        cx.dispatch_action(OpenOnboarding);
+        cx.run_until_parked();
+        let view = last_welcome(cx);
+        let twig: Arc<str> = "twig".into();
+        let sets = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                (
+                    view.pending_installs.contains("twig"),
+                    view.failed_installs.contains("twig"),
+                )
+            })
+        };
+
+        // No store entry: the status is NotInstalled, so the install failed.
+        view.update(cx, |view, _| {
+            view.pending_installs.insert(twig.clone());
+            view.reconcile_installs_with(|_| ExtensionStatus::NotInstalled);
+        });
+        assert_eq!(sets(cx), (false, true), "failed: no longer pending");
+
+        // Retry clears the failure; Installing keeps it pending.
+        view.update(cx, |view, _| {
+            view.failed_installs.remove("twig");
+            view.pending_installs.insert(twig.clone());
+            view.reconcile_installs_with(|_| ExtensionStatus::Installing);
+        });
+        assert_eq!(sets(cx), (true, false), "still running");
+
+        // Installed: done, not failed.
+        view.update(cx, |view, _| {
+            view.reconcile_installs_with(|_| ExtensionStatus::Installed("1.0.0".into()));
+        });
+        assert_eq!(sets(cx), (false, false), "installed");
+    }
+
+    #[gpui::test]
+    async fn plugin_rows_show_install_and_retry(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (_workspace, cx) = workspace(cx).await;
+        cx.dispatch_action(OpenOnboarding);
+        cx.run_until_parked();
+        let view = last_welcome(cx);
+        cx.dispatch_action(ShowPlugins);
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.failed_installs.insert("twig".into());
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // RECOMMENDED order: php, blade, twig, ...
+        assert!(cx.debug_bounds("zenith-welcome-plugin-install-0").is_some());
+        assert!(cx.debug_bounds("zenith-welcome-plugin-retry-2").is_some());
+        assert!(cx.debug_bounds("zenith-welcome-plugin-install-2").is_none());
+    }
+
     /// Plan 32 req. 4: none of upstream onboarding's telemetry toggles or events.
     #[test]
     fn no_telemetry_ids() {

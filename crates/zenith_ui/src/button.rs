@@ -74,6 +74,7 @@ type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub struct ZButton {
     id: ElementId,
     label: SharedString,
+    aria_label: Option<SharedString>,
     variant: ZButtonVariant,
     large: bool,
     icon: Option<IconName>,
@@ -94,6 +95,7 @@ impl ZButton {
         Self {
             id: id.into(),
             label: label.into(),
+            aria_label: None,
             variant,
             large: false,
             icon: None,
@@ -135,6 +137,18 @@ impl ZButton {
     fn set_icon_only(mut self) -> Self {
         self.icon_only = true;
         self
+    }
+
+    /// Accessible name when the visible label is not enough (seven "Install" buttons).
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    fn accessible_name(&self) -> SharedString {
+        self.aria_label
+            .clone()
+            .unwrap_or_else(|| self.label.clone())
     }
 
     /// 32 px height (`tokens::H_BTN_LG`) for dialog footers and primary actions.
@@ -266,11 +280,12 @@ impl RenderOnce for ZButton {
             });
 
         let on_click = self.on_click.clone();
+        let accessible_name = self.accessible_name();
         div()
             .id(self.id)
             .group(group)
             .role(Role::Button)
-            .aria_label(self.label.clone())
+            .aria_label(accessible_name)
             .when(self.disabled, |d| d.opacity(0.4))
             .when(!self.disabled, |d| {
                 d.tab_index(self.tab_index)
@@ -324,6 +339,14 @@ mod tests {
             }
             row
         }
+    }
+
+    #[test]
+    fn aria_label_overrides_the_visible_label() {
+        let plain = ZButton::secondary("install", "Install");
+        assert_eq!(plain.accessible_name(), "Install");
+        let named = ZButton::secondary("install", "Install").aria_label("Install PHP");
+        assert_eq!(named.accessible_name(), "Install PHP");
     }
 
     #[gpui::test]
