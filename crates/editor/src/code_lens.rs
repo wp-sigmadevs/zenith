@@ -630,6 +630,7 @@ fn group_lenses_by_row(
         })
         .into_iter()
         .sorted_by_key(|(row, _)| *row)
+        .filter(|(row, _)| !zenith_code_lens_hidden(snapshot, *row)) // Zenith
         .filter_map(|(row, entries)| {
             let position = entries.first()?.0;
             let items = entries.into_iter().map(|(_, item)| item).collect();
@@ -2379,6 +2380,21 @@ fn zenith_code_lens_title(title: SharedString) -> SharedString {
         .map_or(title.clone(), |(_, map_title, _)| map_title(title))
 }
 
+// Zenith: lets zenith_look drop the lens on rows it should not decorate (PHP built-ins like
+// `define()`). Unregistered, no row is hidden.
+type CodeLensHiddenFn = fn(&MultiBufferSnapshot, text::Point) -> bool;
+static CODE_LENS_HIDDEN: std::sync::OnceLock<CodeLensHiddenFn> = std::sync::OnceLock::new();
+pub fn set_code_lens_hidden(hidden: CodeLensHiddenFn) {
+    CODE_LENS_HIDDEN.set(hidden).ok();
+}
+
+/// The hook gets the start of the row the lens sits above.
+fn zenith_code_lens_hidden(snapshot: &MultiBufferSnapshot, row: MultiBufferRow) -> bool {
+    CODE_LENS_HIDDEN
+        .get()
+        .is_some_and(|hidden| hidden(snapshot, text::Point::new(row.0, 0)))
+}
+
 /// Nothing trails a lens that is still resolving, so the author does not
 /// render alone and shift when the titles arrive.
 fn zenith_code_lens_trailing(
@@ -2442,6 +2458,61 @@ mod zenith_style_tests {
             assert_eq!(calls(), 0, "hook must not run while the lens has no items");
             assert!(super::zenith_code_lens_trailing(true, anchor, &editor, cx).is_some());
             assert_eq!(calls(), 1);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_code_lens_hidden_rows_get_no_block(cx: &mut TestAppContext) {
+        // Registers a process-wide hook (nextest runs each test in its own process).
+        super::set_code_lens_hidden(|_, row_start| row_start.row == 0);
+        crate::editor_tests::init_test(cx, |_| {});
+        crate::editor_tests::update_test_editor_settings(cx, &|settings| {
+            settings.code_lens = Some(settings::CodeLens::On);
+        });
+        let mut cx = crate::test::editor_lsp_test_context::EditorLspTestContext::new_typescript(
+            lsp::ServerCapabilities {
+                code_lens_provider: Some(lsp::CodeLensOptions {
+                    resolve_provider: None,
+                }),
+                execute_command_provider: Some(lsp::ExecuteCommandOptions {
+                    commands: vec!["lens_cmd".to_string()],
+                    ..lsp::ExecuteCommandOptions::default()
+                }),
+                ..lsp::ServerCapabilities::default()
+            },
+            cx,
+        )
+        .await;
+        let lens = |row: u32| lsp::CodeLens {
+            range: lsp::Range::new(lsp::Position::new(row, 0), lsp::Position::new(row, 19)),
+            command: Some(lsp::Command {
+                title: "2 references".to_owned(),
+                command: "lens_cmd".to_owned(),
+                arguments: None,
+            }),
+            data: None,
+        };
+        let mut request = cx.set_request_handler::<lsp::request::CodeLensRequest, _, _>(
+            move |_, _, _| async move { Ok(Some(vec![lens(0), lens(1)])) },
+        );
+        cx.set_state("ˇfunction hello() {}\nfunction world() {}");
+        futures::StreamExt::next(&mut request)
+            .await
+            .expect("a code lens request");
+        cx.run_until_parked();
+
+        cx.editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let rows = editor
+                .code_lens
+                .as_ref()
+                .unwrap()
+                .blocks
+                .values()
+                .flatten()
+                .map(|block| multi_buffer::ToPoint::to_point(&block.anchor, &snapshot).row)
+                .collect::<Vec<_>>();
+            assert_eq!(rows, [1], "only the row the hook leaves alone gets a lens");
         });
     }
 }

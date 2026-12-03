@@ -1,14 +1,35 @@
 //! PhpStorm-style code lens (plan 44 #4): UI font, "N usages" and the author of the
 //! lens line after the lens, through the hooks in `editor::code_lens`.
 
-use editor::{Anchor, Editor, RowInfo, ToPoint as _};
+use editor::{Anchor, Editor, MultiBufferSnapshot, RowInfo, ToPoint as _};
 use gpui::{AnyElement, App, SharedString, TextStyle, WeakEntity};
 use settings::Settings as _;
+use text::Point;
 use theme_settings::ThemeSettings;
 use ui::prelude::*;
 
 pub fn init() {
     editor::set_code_lens_style(text_style, title, trailing);
+    editor::set_code_lens_hidden(is_builtin_call_row);
+}
+
+/// PHP `define(...)` rows get no lens: a built-in call, and its "N usages" is noise.
+fn is_builtin_call_row(snapshot: &MultiBufferSnapshot, row_start: Point) -> bool {
+    if !snapshot
+        .language_at(row_start)
+        .is_some_and(|language| language.name() == "PHP")
+    {
+        return false;
+    }
+    let head: String = snapshot
+        .chars_at(row_start)
+        .take_while(|c| *c != '\n')
+        .take(32)
+        .collect();
+    let call = head.trim_start().trim_start_matches('\\');
+    call.get(..6)
+        .is_some_and(|name| name.eq_ignore_ascii_case("define"))
+        && call[6..].trim_start().starts_with('(')
 }
 
 /// The UI font; the editor scales the size by 0.9 as it does for its own lens.
@@ -123,6 +144,41 @@ mod tests {
         ] {
             assert_eq!(title(input.into()), expected, "{input:?}");
         }
+    }
+
+    fn hidden_rows(language: &'static str, text: &str, cx: &mut TestAppContext) -> Vec<bool> {
+        let buffer = cx.new(|cx| {
+            let mut buffer = language::Buffer::local(text, cx);
+            buffer.set_language(
+                Some(Arc::new(language::Language::new(
+                    language::LanguageConfig {
+                        name: language.into(),
+                        ..Default::default()
+                    },
+                    None,
+                ))),
+                cx,
+            );
+            buffer
+        });
+        let buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+        cx.update(|cx| {
+            let snapshot = buffer.read(cx).snapshot(cx);
+            (0..text.lines().count() as u32)
+                .map(|row| is_builtin_call_row(&snapshot, Point::new(row, 0)))
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn test_php_define_rows_get_no_lens(cx: &mut TestAppContext) {
+        let php = "<?php\ndefine('A', 1);\n    \\DEFINE ( 'B', 2 );\nfunction define_x() {}\nconst C = 1;\n$defined = 1;\nundefine('D');";
+        assert_eq!(
+            hidden_rows("PHP", php, cx),
+            [false, true, true, false, false, false, false]
+        );
+        // Other languages keep their lens.
+        assert_eq!(hidden_rows("JavaScript", "define('A', 1);", cx), [false]);
     }
 
     #[gpui::test]
