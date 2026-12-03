@@ -29,6 +29,7 @@ pub fn apply_features_and_fallbacks(
     font: &mut FontKitFont,
     features: &FontFeatures,
     fallbacks: Option<&FontFallbacks>,
+    in_memory: &dyn Fn(&str) -> Option<CTFontDescriptor>,
 ) -> anyhow::Result<()> {
     unsafe {
         let mut keys = vec![kCTFontFeatureSettingsAttribute];
@@ -37,7 +38,7 @@ pub fn apply_features_and_fallbacks(
             && !fallbacks.fallback_list().is_empty()
         {
             keys.push(kCTFontCascadeListAttribute);
-            values.push(generate_fallback_array(fallbacks, font));
+            values.push(generate_fallback_array(fallbacks, font, in_memory));
         }
         let attrs = CFDictionaryCreate(
             kCFAllocatorDefault,
@@ -102,13 +103,23 @@ fn generate_feature_array(features: &FontFeatures) -> CFMutableArrayRef {
     }
 }
 
-fn generate_fallback_array(fallbacks: &FontFallbacks, font: &mut FontKitFont) -> CFMutableArrayRef {
+fn generate_fallback_array(
+    fallbacks: &FontFallbacks,
+    font: &mut FontKitFont,
+    in_memory: &dyn Fn(&str) -> Option<CTFontDescriptor>,
+) -> CFMutableArrayRef {
     unsafe {
         let symbolic_traits = font.native_font().symbolic_traits();
         let all_traits = font.native_font().all_traits();
 
         let fallback_array = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
         for user_fallback in fallbacks.fallback_list() {
+            // Bundled fonts are not registered with CoreText, so a cascade entry
+            // naming only their family never matches; hand CoreText the font itself.
+            if let Some(descriptor) = in_memory(user_fallback) {
+                CFArrayAppendValue(fallback_array, descriptor.as_concrete_TypeRef() as _);
+                continue;
+            }
             let name = CFString::from(user_fallback.as_str());
 
             let traits_keys = [kCTFontWeightTrait, kCTFontSlantTrait];

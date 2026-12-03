@@ -298,7 +298,10 @@ impl AppleTextSystemState {
         for font in family.fonts() {
             let mut font = font.load()?;
 
-            apply_features_and_fallbacks(&mut font, features, fallbacks)?;
+            let traits = font.native_font().symbolic_traits();
+            apply_features_and_fallbacks(&mut font, features, fallbacks, &|n| {
+                self.bundled_fallback_descriptor(n, traits)
+            })?;
             // This block contains a precautionary fix to guard against loading fonts
             // that might cause panics due to `.unwrap()`s up the chain.
             {
@@ -1061,5 +1064,114 @@ mod tests {
         let layout = fonts.layout_line(text, px(16.), font_runs);
         assert_eq!(layout.len, 0);
         assert!(layout.runs.is_empty());
+    }
+}
+
+// Zenith: cascade entries that name a bundled (in-memory) font; see `open_type.rs`.
+impl AppleTextSystemState {
+    /// Descriptor of the bundled face of family `name` that best matches `traits`
+    /// (the primary font's symbolic traits), so a bold primary cascades to the bold face.
+    fn bundled_fallback_descriptor(
+        &self,
+        name: &str,
+        traits: core_text::font_descriptor::CTFontSymbolicTraits,
+    ) -> Option<CTFontDescriptor> {
+        use core_text::font_descriptor::{kCTFontBoldTrait, kCTFontItalicTrait};
+        use font_kit::{family_name::FamilyName, properties::Properties};
+        let properties = Properties {
+            weight: if traits & kCTFontBoldTrait != 0 {
+                FontkitWeight::BOLD
+            } else {
+                FontkitWeight::NORMAL
+            },
+            style: if traits & kCTFontItalicTrait != 0 {
+                FontkitStyle::Italic
+            } else {
+                FontkitStyle::Normal
+            },
+            ..Properties::default()
+        };
+        let handle = self
+            .memory_source
+            .select_best_match(&[FamilyName::Title(name.into())], &properties)
+            .ok()?;
+        Some(handle.load().ok()?.native_font().copy_descriptor())
+    }
+}
+
+#[cfg(test)]
+mod zenith_tests {
+    use crate::AppleTextSystem;
+    use gpui::{FontFallbacks, FontRun, FontWeight, PlatformTextSystem, font, px};
+    use std::sync::Arc;
+
+    fn bundled() -> Vec<&'static [u8]> {
+        vec![
+            include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf"),
+            include_bytes!("../../../assets/fonts/lilex/Lilex-Bold.ttf"),
+            // Bold first: insertion order must not decide which face a fallback gets.
+            include_bytes!("../../../assets/fonts/jetbrains-mono/JetBrainsMono-Bold.ttf"),
+            include_bytes!("../../../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"),
+            include_bytes!(
+                "../../../assets/fonts/symbols-nerd-font/SymbolsNerdFontMono-Regular.ttf"
+            ),
+        ]
+    }
+
+    /// PostScript names of the fonts `ch` is shaped with when the primary `Lilex`
+    /// (at `weight`) has `fallback` as its only configured fallback.
+    fn shaped_with(owned: bool, weight: FontWeight, fallback: &str, ch: char) -> Vec<String> {
+        let fonts = AppleTextSystem::new();
+        fonts
+            .add_fonts(
+                bundled()
+                    .into_iter()
+                    .map(|b| if owned { b.to_vec().into() } else { b.into() })
+                    .collect(),
+            )
+            .unwrap();
+        let mut primary = font("Lilex");
+        primary.weight = weight;
+        primary.fallbacks = Some(FontFallbacks(Arc::new(vec![fallback.into()])));
+        let font_id = fonts.font_id(&primary).unwrap();
+        let text = ch.to_string();
+        let layout = fonts.layout_line(
+            &text,
+            px(16.),
+            &[FontRun {
+                font_id,
+                len: text.len(),
+            }],
+        );
+        let state = fonts.0.read();
+        layout
+            .runs
+            .iter()
+            .map(|run| state.postscript_names_by_font_id[&run.font_id].clone())
+            .collect()
+    }
+
+    #[test]
+    fn bundled_fallback_resolves_private_use_glyphs() {
+        // Bundled fonts live only in the in-memory source, so a cascade entry
+        // naming one by family must still reach it (Nerd Font icons). Debug builds
+        // load fonts as `Cow::Owned`, release builds as `Cow::Borrowed`.
+        for owned in [false, true] {
+            for ch in ['\u{f015}', '\u{f07b}', '\u{e73d}'] {
+                let names = shaped_with(owned, FontWeight::NORMAL, "Symbols Nerd Font Mono", ch);
+                assert_eq!(names, ["SymbolsNFM"], "owned={owned} U+{:04X}", ch as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn bundled_fallback_face_follows_primary_weight() {
+        // U+0232 is in JetBrains Mono but not in Lilex.
+        for owned in [false, true] {
+            let regular = shaped_with(owned, FontWeight::NORMAL, "JetBrains Mono", '\u{232}');
+            assert_eq!(regular, ["JetBrainsMono-Regular"], "owned={owned}");
+            let bold = shaped_with(owned, FontWeight::BOLD, "JetBrains Mono", '\u{232}');
+            assert_eq!(bold, ["JetBrainsMono-Bold"], "owned={owned}");
+        }
     }
 }
