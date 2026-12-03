@@ -1,8 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ElementId, FocusHandle, FontWeight, ParentElement, Pixels, Role, SharedString,
+    AnyElement, ElementId, FocusHandle, FontWeight, Hsla, ParentElement, Pixels, Role, SharedString,
 };
+use theme::Theme;
 use ui::prelude::*;
 
 use crate::{
@@ -170,43 +171,56 @@ impl ZBanner {
     }
 }
 
+/// `(background, border, icon, icon colour)` of a banner of this tone.
+pub(crate) fn banner_colors(tone: Tone, theme: &Theme) -> (Hsla, Hsla, IconName, Hsla) {
+    let c = theme.colors();
+    let s = theme.status();
+    let (bg, border, icon, icon_color) = match tone {
+        Tone::Info => (
+            s.info_background,
+            s.info_border,
+            IconName::Info,
+            c.icon_accent,
+        ),
+        Tone::Warn => (
+            s.warning_background,
+            s.warning_border,
+            IconName::Warning,
+            s.warning,
+        ),
+        Tone::Error => (
+            s.error_background,
+            s.error_border,
+            IconName::XCircle,
+            s.error,
+        ),
+        Tone::Ok => (s.success_background, s.success, IconName::Check, s.success),
+        Tone::Agent => (
+            tokens::agent_bg_for(theme),
+            tokens::agent_for(theme),
+            IconName::Sparkle,
+            tokens::agent_for(theme),
+        ),
+        Tone::Neutral => (
+            s.hint_background,
+            c.border_variant,
+            IconName::Info,
+            c.text_muted,
+        ),
+    };
+    // An icon needs 3:1 (WCAG 1.4.11). A dark theme keeps the theme's colour.
+    let icon_color = if theme.appearance().is_light() {
+        let wash = tokens::composite(bg, theme.colors().background);
+        tokens::readable_on_min(icon_color, wash, tokens::MIN_ICON_CONTRAST)
+    } else {
+        icon_color
+    };
+    (bg, border, icon, icon_color)
+}
+
 impl RenderOnce for ZBanner {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let c = cx.theme().colors();
-        let s = cx.theme().status();
-        let (bg, border, icon, icon_color) = match self.tone {
-            Tone::Info => (
-                s.info_background,
-                s.info_border,
-                IconName::Info,
-                c.icon_accent,
-            ),
-            Tone::Warn => (
-                s.warning_background,
-                s.warning_border,
-                IconName::Warning,
-                s.warning,
-            ),
-            Tone::Error => (
-                s.error_background,
-                s.error_border,
-                IconName::XCircle,
-                s.error,
-            ),
-            Tone::Ok => (s.success_background, s.success, IconName::Check, s.success),
-            Tone::Agent => (
-                tokens::rgba(tokens::AGENT_BG),
-                tokens::rgb(tokens::AGENT),
-                IconName::Sparkle,
-                tokens::rgb(tokens::AGENT),
-            ),
-            Tone::Neutral => (
-                s.hint_background,
-                c.border_variant,
-                IconName::Info,
-                c.text_muted,
-            ),
-        };
+        let (bg, border, icon, icon_color) = banner_colors(self.tone, cx.theme());
         let role = if matches!(self.tone, Tone::Warn | Tone::Error) {
             Role::Alert
         } else {

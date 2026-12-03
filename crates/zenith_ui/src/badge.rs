@@ -4,7 +4,7 @@ use gpui::{ClickEvent, ElementId, FontWeight, Hsla, Role, SharedString, Toggled}
 use theme::Theme;
 use ui::prelude::*;
 
-use crate::{FocusRingExt as _, motion, tokens};
+use crate::{FocusRingExt as _, motion, tokens, tokens::contrast};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Tone {
@@ -22,14 +22,15 @@ impl Tone {
     pub fn colors(self, theme: &Theme) -> (Hsla, Hsla) {
         let c = theme.colors();
         let s = theme.status();
-        match self {
+        let (bg, fg) = match self {
             Tone::Ok => (s.success_background, s.success),
             Tone::Error => (s.error_background, s.error),
             Tone::Warn => (s.warning_background, s.warning),
             Tone::Info => (s.info_background, c.text_accent),
-            Tone::Agent => (tokens::rgba(tokens::AGENT_BG), tokens::rgb(tokens::AGENT)),
+            Tone::Agent => (tokens::agent_bg_for(theme), tokens::agent_for(theme)),
             Tone::Neutral => (s.hint_background, c.text_muted),
-        }
+        };
+        (bg, tokens::readable_on_wash(theme, fg, bg))
     }
 
     /// Solid mark colour (dot, toast bar, progress fill).
@@ -41,7 +42,7 @@ impl Tone {
             Tone::Ok => s.success,
             Tone::Warn => s.warning,
             Tone::Error => s.error_border,
-            Tone::Agent => tokens::rgb(tokens::AGENT),
+            Tone::Agent => tokens::agent_for(theme),
             Tone::Neutral => c.text_muted,
         }
     }
@@ -189,25 +190,6 @@ pub fn count_text(count: usize) -> SharedString {
     } else {
         count.to_string().into()
     }
-}
-
-/// WCAG relative luminance of `colour`.
-fn luminance(colour: Hsla) -> f32 {
-    let rgb = gpui::Rgba::from(colour);
-    let linear = |c: f32| {
-        if c <= 0.03928 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
-}
-
-/// WCAG contrast ratio of two colours, 1.0..=21.0.
-fn contrast(a: Hsla, b: Hsla) -> f32 {
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// Black or white, whichever reads better on `bg` (at least 4.58:1 on any colour).

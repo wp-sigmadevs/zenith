@@ -9,6 +9,11 @@ pub(crate) fn popup_band(cx: &App) -> Hsla {
     cx.theme().colors().surface_background
 }
 
+/// The card's own background (`elevation_3`): what the result rows and icons are drawn on.
+pub(crate) fn popup_surface(cx: &App) -> Hsla {
+    cx.theme().colors().elevated_surface_background
+}
+
 /// Header and footer heights.
 pub(crate) const HEADER_HEIGHT: Rems = rems(2.75);
 pub(crate) const FOOTER_HEIGHT: Rems = rems(3.);

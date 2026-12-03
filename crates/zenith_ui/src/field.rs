@@ -272,17 +272,23 @@ impl InlineMessage {
     }
 }
 
+/// Icon and text colour of an inline message of this tone.
+pub(crate) fn inline_colors(tone: Tone, theme: &theme::Theme) -> (IconName, gpui::Hsla) {
+    let c = theme.colors();
+    let s = theme.status();
+    let (icon, color) = match tone {
+        Tone::Error => (IconName::XCircle, s.error),
+        Tone::Warn => (IconName::Warning, s.warning),
+        Tone::Ok => (IconName::Check, s.success),
+        Tone::Info | Tone::Neutral => (IconName::Info, c.text_accent),
+        Tone::Agent => (IconName::Info, tokens::agent_for(theme)),
+    };
+    (icon, tokens::readable_on(color, theme.colors().background))
+}
+
 impl RenderOnce for InlineMessage {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let c = cx.theme().colors();
-        let s = cx.theme().status();
-        let (icon, color) = match self.tone {
-            Tone::Error => (IconName::XCircle, s.error),
-            Tone::Warn => (IconName::Warning, s.warning),
-            Tone::Ok => (IconName::Check, s.success),
-            Tone::Info | Tone::Neutral => (IconName::Info, c.text_accent),
-            Tone::Agent => (IconName::Info, tokens::rgb(tokens::AGENT)),
-        };
+        let (icon, color) = inline_colors(self.tone, cx.theme());
         let is_alert = matches!(self.tone, Tone::Error | Tone::Warn);
 
         let row = h_flex()

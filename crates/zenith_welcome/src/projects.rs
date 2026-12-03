@@ -456,7 +456,7 @@ impl PickerDelegate for ProjectsDelegate {
                                         hit.positions.clone(),
                                     )
                                     .size(small)
-                                    .color(Color::Muted)
+                                    .color(crate::view::row_muted(cx))
                                     .buffer_font(cx)
                                     .single_line()
                                     .truncate(),
@@ -479,13 +479,13 @@ impl PickerDelegate for ProjectsDelegate {
                                 .child(
                                     Icon::new(IconName::GitBranch)
                                         .size(IconSize::XSmall)
-                                        .color(Color::Muted),
+                                        .color(crate::view::row_muted(cx)),
                                 )
                                 .child(
                                     div().max_w(px(Cells::BRANCH_LABEL_MAX)).child(
                                         Label::new(branch)
                                             .size(small)
-                                            .color(Color::Muted)
+                                            .color(crate::view::row_muted(cx))
                                             .single_line()
                                             .truncate(),
                                     ),
@@ -507,7 +507,7 @@ impl PickerDelegate for ProjectsDelegate {
                                     div().min_w_0().child(
                                         Label::new(host)
                                             .size(small)
-                                            .color(Color::Muted)
+                                            .color(crate::view::row_muted(cx))
                                             .single_line()
                                             .truncate(),
                                     )
@@ -519,7 +519,7 @@ impl PickerDelegate for ProjectsDelegate {
                                         .child(
                                             Label::new(time)
                                                 .size(small)
-                                                .color(Color::Muted)
+                                                .color(crate::view::row_muted(cx))
                                                 .single_line(),
                                         ),
                                 )

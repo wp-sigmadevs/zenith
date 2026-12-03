@@ -117,6 +117,76 @@ pub fn warn_soft(cx: &App) -> Hsla {
     }
 }
 
+/// WCAG relative luminance.
+fn luminance(color: Hsla) -> f32 {
+    let rgb = gpui::Rgba::from(color);
+    let linear = |c: f32| {
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+}
+
+/// WCAG contrast ratio of two opaque colours, 1.0..=21.0.
+pub fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `over` drawn on `under`, alpha composited.
+pub fn composite(over: Hsla, under: Hsla) -> Hsla {
+    let (o, u): (gpui::Rgba, gpui::Rgba) = (over.into(), under.into());
+    let mix = |a: f32, b: f32| a * o.a + b * (1. - o.a);
+    gpui::Rgba {
+        r: mix(o.r, u.r),
+        g: mix(o.g, u.g),
+        b: mix(o.b, u.b),
+        a: 1.,
+    }
+    .into()
+}
+
+/// WCAG AA for text (1.4.3).
+pub const MIN_TEXT_CONTRAST: f32 = 4.5;
+
+/// WCAG minimum for icons and other graphics (1.4.11).
+pub const MIN_ICON_CONTRAST: f32 = 3.0;
+
+/// `fg` as is when it reads on `wash` at 4.5:1, else the same hue darkened (on a light wash)
+/// or lightened (on a dark one) until it does.
+pub fn readable_on(fg: Hsla, wash: Hsla) -> Hsla {
+    readable_on_min(fg, wash, MIN_TEXT_CONTRAST)
+}
+
+/// [`readable_on`] for any minimum ratio (icons need only [`MIN_ICON_CONTRAST`]).
+pub fn readable_on_min(fg: Hsla, wash: Hsla, min: f32) -> Hsla {
+    let toward = if luminance(wash) > 0.18 { -0.01 } else { 0.01 };
+    let mut out = fg;
+    while contrast(out, wash) < min && (0.0..1.0).contains(&(out.l + toward)) {
+        out.l += toward;
+    }
+    out
+}
+
+/// Tone text `fg` drawn on `wash` (a translucent tint) over the theme's page background.
+pub fn readable_on_wash(theme: &Theme, fg: Hsla, wash: Hsla) -> Hsla {
+    readable_on(fg, composite(wash, theme.colors().background))
+}
+
+/// Agent tone wash.
+pub fn agent_bg_for(_theme: &Theme) -> Hsla {
+    rgba(AGENT_BG)
+}
+
+/// Agent tone text, icon and border colour: the mockup orange where it reads, a darker one
+/// of the same hue on a light theme.
+pub fn agent_for(theme: &Theme) -> Hsla {
+    readable_on_wash(theme, rgb(AGENT), agent_bg_for(theme))
+}
+
 /// Pressed ghost button: a white wash on dark, a black wash on light.
 pub fn active_ghost_for(theme: &Theme) -> Hsla {
     if theme.appearance().is_light() {

@@ -23774,6 +23774,7 @@ name = "zenith_search"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "assets",
  "command_palette",
  "command_palette_hooks",
  "db",

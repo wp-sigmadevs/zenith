@@ -36,6 +36,7 @@ zed_actions.workspace = true
 zenith_ui.workspace = true
 
 [dev-dependencies]
+assets.workspace = true
 editor = { workspace = true, features = ["test-support"] }
 file_finder.workspace = true
 futures.workspace = true

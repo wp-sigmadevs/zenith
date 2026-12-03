@@ -11,7 +11,7 @@ use fuzzy_nucleo::{
     MaxResults, PathMatchOptions, StringMatch, StringMatchCandidate, StringMatchOptions,
 };
 use gpui::{
-    Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Render,
+    Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Render,
     SharedString, Task, WeakEntity, Window, actions,
 };
 use language::SymbolKind;
@@ -39,7 +39,7 @@ mod popup;
 mod style;
 mod usages;
 use popup::{Frame, PopupKind};
-use style::popup_band;
+use style::{popup_band, popup_surface};
 use text::Point;
 use ui::{HighlightedLabel, ListItem, ListItemSpacing, TintColor, prelude::*};
 use util::{
@@ -51,6 +51,7 @@ use workspace::{
     ModalView, Workspace,
     notifications::{NotifyResultExt as _, NotifyTaskExt as _},
 };
+use zenith_ui::tokens::{MIN_ICON_CONTRAST, MIN_TEXT_CONTRAST, composite, readable_on_min, rgb};
 
 pub use zed_actions::zenith_search::{GoToFile, RecentFiles, Toggle};
 
@@ -298,21 +299,57 @@ struct ToolWindow {
     shortcut: String,
 }
 
-/// PhpStorm tints each tool window's icon; the ones Zenith has get the same hue.
-fn tool_window_color(name: &str) -> Color {
+/// On a light theme, `color` darkened until it reads at `min`:1 on the popup, on a hovered row
+/// and (when `picked`) on the picked row, as `ListItem` paints them. A dark theme keeps the hue.
+fn readable_in_popup(color: Hsla, min: f32, picked: bool, cx: &App) -> Hsla {
+    if !cx.theme().appearance().is_light() {
+        return color;
+    }
+    let colors = cx.theme().colors();
+    let popup = popup_surface(cx);
+    let picked = picked.then(|| composite(colors.ghost_element_selected, popup));
+    [
+        Some(popup),
+        Some(composite(colors.ghost_element_hover, popup)),
+        picked,
+    ]
+    .into_iter()
+    .flatten()
+    .fold(color, |color, wash| readable_on_min(color, wash, min))
+}
+
+/// PhpStorm tints each tool window's icon; the ones Zenith has get the same hue, adjusted on
+/// a light theme so it reads.
+fn tool_window_color(name: &str, cx: &App) -> Hsla {
     let hue = match name {
-        "Commit" => 0xe5a948,
-        "Project" => 0x4fb8c4,
-        "Git" | "Pull Requests" => 0x6c9cf0,
-        "Structure" | "Outline" => 0xe5c05a,
-        "Problems" => 0xe0705a,
-        "Terminal" => 0xb08ad8,
-        "Services" | "Run" => return Color::Success,
-        "TODO" => 0xc9a27a,
-        "Agents" | "Agent" => zenith_ui::tokens::AGENT,
-        _ => return Color::Muted,
+        "Commit" => rgb(0xe5a948),
+        "Project" => rgb(0x4fb8c4),
+        "Git" | "Pull Requests" => rgb(0x6c9cf0),
+        "Structure" | "Outline" => rgb(0xe5c05a),
+        "Problems" => rgb(0xe0705a),
+        "Terminal" => rgb(0xb08ad8),
+        "Services" | "Run" => cx.theme().status().success,
+        "TODO" => rgb(0xc9a27a),
+        "Agents" | "Agent" => rgb(zenith_ui::tokens::AGENT),
+        _ => cx.theme().colors().text_muted,
     };
-    Color::Custom(gpui::rgb(hue).into())
+    // Tool-window rows are hovered, never picked.
+    readable_in_popup(hue, MIN_ICON_CONTRAST, false, cx)
+}
+
+/// The split marker on the picked file row.
+fn split_icon_color(cx: &App) -> Hsla {
+    readable_in_popup(rgb(0x6c9cf0), MIN_ICON_CONTRAST, true, cx)
+}
+
+/// The muted icon beside a result (file type, command).
+fn row_icon_color(cx: &App) -> Hsla {
+    readable_in_popup(cx.theme().colors().text_muted, MIN_ICON_CONTRAST, true, cx)
+}
+
+/// The muted text of a result row (group label, path, snippet), resting, hovered or picked.
+fn row_text_color(cx: &App) -> Hsla {
+    readable_in_popup(cx.theme().colors().text_muted, MIN_TEXT_CONTRAST, true, cx)
 }
 
 /// Recent Files' left column of tool windows, in rems.
@@ -758,7 +795,7 @@ impl SearchEverywhere {
                             .start_slot(
                                 Icon::new(tool_window.icon)
                                     .size(IconSize::Small)
-                                    .color(tool_window_color(&tool_window.name)),
+                                    .color(Color::Custom(tool_window_color(&tool_window.name, cx))),
                             )
                             .child(Label::new(tool_window.name.clone()).truncate())
                             .when(!tool_window.shortcut.is_empty(), |item| {
@@ -1714,6 +1751,7 @@ impl PickerDelegate for SearchDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let search_match = self.matches.get(ix)?;
+        let muted = Color::Custom(row_text_color(cx));
         // PhpStorm labels each group once, on its first row.
         let kind = self.kind_label(search_match);
         let group_starts = starts_group(
@@ -1730,7 +1768,7 @@ impl PickerDelegate for SearchDelegate {
                 Some(
                     Label::new(kind.to_uppercase())
                         .size(LabelSize::XSmall)
-                        .color(Color::Muted)
+                        .color(muted)
                         .into_any_element(),
                 )
             } else if selected && matches!(search_match, SearchMatch::File { .. }) {
@@ -1738,7 +1776,7 @@ impl PickerDelegate for SearchDelegate {
                 Some(
                     Icon::new(IconName::ZenithColumns)
                         .size(IconSize::Small)
-                        .color(Color::Custom(gpui::rgb(0x6c9cf0).into()))
+                        .color(Color::Custom(split_icon_color(cx)))
                         .into_any_element(),
                 )
             } else {
@@ -1749,7 +1787,11 @@ impl PickerDelegate for SearchDelegate {
                 .file_icons
                 .then(|| FileIcons::get_icon(Path::new(path), cx))
                 .flatten()
-                .map(|icon| Icon::from_path(icon).color(Color::Muted).into_any_element())
+                .map(|icon| {
+                    Icon::from_path(icon)
+                        .color(Color::Custom(row_icon_color(cx)))
+                        .into_any_element()
+                })
         };
         let (icon, name, positions, detail) = match search_match {
             SearchMatch::Action(string_match) => {
@@ -1759,7 +1801,7 @@ impl PickerDelegate for SearchDelegate {
                     Some(
                         Icon::new(IconName::Command)
                             .size(IconSize::Small)
-                            .color(Color::Muted)
+                            .color(Color::Custom(row_icon_color(cx)))
                             .into_any_element(),
                     ),
                     command.name.clone(),
@@ -1822,7 +1864,7 @@ impl PickerDelegate for SearchDelegate {
             .children(detail.map(|detail| {
                 Label::new(detail)
                     .size(LabelSize::Small)
-                    .color(Color::Muted)
+                    .color(muted)
                     .truncate()
             }));
         // Recent Locations: the code line under each place. Every row gets the
@@ -1843,7 +1885,7 @@ impl PickerDelegate for SearchDelegate {
                             .child(
                                 Label::new(snippet)
                                     .size(LabelSize::Small)
-                                    .color(Color::Muted)
+                                    .color(muted)
                                     .buffer_font(cx)
                                     .truncate(),
                             ),
@@ -2007,6 +2049,147 @@ mod tests {
         assert_eq!(snippet("endless.php", 0, 1024).await, None);
         assert_eq!(snippet("pipe.php", 0, 1024).await, None);
         assert_eq!(snippet("missing.php", 0, 1024).await, None);
+    }
+
+    const TOOL_WINDOW_NAMES: [&str; 14] = [
+        "Commit",
+        "Project",
+        "Git",
+        "Pull Requests",
+        "Structure",
+        "Outline",
+        "Problems",
+        "Terminal",
+        "Services",
+        "Run",
+        "TODO",
+        "Agents",
+        "Agent",
+        "Anything else",
+    ];
+
+    fn load_themes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::All(Box::new(assets::Assets)), cx);
+        });
+    }
+
+    fn use_theme(name: &str, cx: &mut App) {
+        let theme = theme::ThemeRegistry::global(cx).get(name).unwrap();
+        theme::GlobalTheme::update_theme(cx, theme);
+    }
+
+    /// B4: in a light theme every icon tint drawn in the popup (tool-window hues, the split
+    /// marker, the muted icons beside results) reads at 3:1 (WCAG 1.4.11) as `ListItem` paints
+    /// the popup, a hovered row and the picked row, and the muted row text (group label,
+    /// detail, snippet) at 4.5:1. The search box's and title band's muted colour is the theme's.
+    #[gpui::test]
+    fn test_popup_icons_and_text_are_readable_in_a_light_theme(cx: &mut TestAppContext) {
+        use zenith_ui::tokens::contrast;
+        load_themes(cx);
+        let mut failures = Vec::new();
+        cx.update(|cx| {
+            use_theme("One Light", cx);
+            let colors = cx.theme().colors();
+            let popup = popup_surface(cx);
+            let hovered = composite(colors.ghost_element_hover, popup);
+            let selected = composite(colors.ghost_element_selected, popup);
+            let mut icons: Vec<(String, Hsla, Vec<Hsla>)> = TOOL_WINDOW_NAMES
+                .iter()
+                .map(|name| {
+                    (
+                        format!("{name} tool window"),
+                        tool_window_color(name, cx),
+                        vec![popup, hovered],
+                    )
+                })
+                .collect();
+            let rows = [popup, hovered, selected];
+            icons.push(("split marker".into(), split_icon_color(cx), rows.to_vec()));
+            icons.push(("row icon".into(), row_icon_color(cx), rows.to_vec()));
+            for (icon, color, washes) in icons {
+                for wash in washes {
+                    let ratio = contrast(color, wash);
+                    if ratio < 3. {
+                        failures.push(format!("{icon} on {wash:?} is {ratio:.2}:1"));
+                    }
+                }
+            }
+            for wash in rows {
+                let ratio = contrast(row_text_color(cx), wash);
+                if ratio < 4.5 {
+                    failures.push(format!("row text on {wash:?} is {ratio:.2}:1"));
+                }
+            }
+            for (surface, background) in [
+                ("band", popup_band(cx)),
+                ("search box", zenith_ui::tokens::bg_field(cx)),
+            ] {
+                let ratio = contrast(Color::Muted.color(cx), background);
+                if ratio < 4.5 {
+                    failures.push(format!("muted icon on {surface} is {ratio:.2}:1"));
+                }
+            }
+        });
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// `ListItem` paints `ghost_element_hover` and `ghost_element_selected`, so the helper
+    /// reads those, not `element_hover` and `element_selected`.
+    #[gpui::test]
+    fn test_popup_icons_follow_the_wash_list_items_paint(cx: &mut TestAppContext) {
+        use zenith_ui::tokens::contrast;
+        load_themes(cx);
+        cx.update(|cx| {
+            let mut theme = (*theme::ThemeRegistry::global(cx).get("One Light").unwrap()).clone();
+            theme.styles.colors.ghost_element_hover = gpui::hsla(0., 0., 0., 0.7);
+            theme.styles.colors.ghost_element_selected = gpui::hsla(0., 0., 0., 0.7);
+            theme::GlobalTheme::update_theme(cx, std::sync::Arc::new(theme));
+            let colors = cx.theme().colors();
+            let wash = composite(colors.ghost_element_hover, popup_surface(cx));
+            assert!(contrast(tool_window_color("Commit", cx), wash) >= 3.);
+            assert!(
+                contrast(
+                    split_icon_color(cx),
+                    composite(colors.ghost_element_selected, popup_surface(cx))
+                ) >= 3.
+            );
+            assert!(contrast(row_text_color(cx), wash) >= 4.5);
+        });
+    }
+
+    /// A dark theme keeps PhpStorm's tool-window hues and the theme's muted colour untouched.
+    #[gpui::test]
+    fn test_dark_popup_icons_keep_their_hues(cx: &mut TestAppContext) {
+        use zenith_ui::tokens::{AGENT, rgb};
+        load_themes(cx);
+        cx.update(|cx| {
+            use_theme("Zenith Dark", cx);
+            let muted = cx.theme().colors().text_muted;
+            for (name, hue) in [
+                ("Commit", rgb(0xe5a948)),
+                ("Project", rgb(0x4fb8c4)),
+                ("Git", rgb(0x6c9cf0)),
+                ("Pull Requests", rgb(0x6c9cf0)),
+                ("Structure", rgb(0xe5c05a)),
+                ("Outline", rgb(0xe5c05a)),
+                ("Problems", rgb(0xe0705a)),
+                ("Terminal", rgb(0xb08ad8)),
+                ("Services", cx.theme().status().success),
+                ("Run", cx.theme().status().success),
+                ("TODO", rgb(0xc9a27a)),
+                ("Agents", rgb(AGENT)),
+                ("Agent", rgb(AGENT)),
+                ("Anything else", muted),
+            ] {
+                assert_eq!(tool_window_color(name, cx), hue, "{name}");
+            }
+            assert_eq!(split_icon_color(cx), rgb(0x6c9cf0));
+            assert_eq!(row_icon_color(cx), muted);
+            assert_eq!(row_text_color(cx), muted);
+        });
     }
 
     fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {

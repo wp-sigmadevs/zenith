@@ -135,7 +135,7 @@ pub fn render_plugins(
                                         .child(if failed_row {
                                             Label::new("Install failed")
                                                 .size(LabelSize::Custom(tokens::FS_SMALL))
-                                                .color(Color::Error)
+                                                .color(crate::view::on_page(Color::Error, cx))
                                         } else {
                                             Label::new(busy_label.unwrap_or(*description))
                                                 .size(LabelSize::Custom(tokens::FS_SMALL))

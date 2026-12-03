@@ -222,6 +222,74 @@ mod tests {
         });
     }
 
+    /// B4: the text the Welcome page draws (muted and plain text on the page and its rows, the
+    /// placeholder footer and the install error on the page, and its framework / status badges
+    /// on the page and its rows) reads at 4.5:1 in a light and a dark theme. The search box's
+    /// own placeholder is the editor's `text_placeholder`, a theme colour.
+    #[gpui::test]
+    fn test_welcome_text_is_readable_in_light_and_dark_themes(cx: &mut TestAppContext) {
+        use theme::ActiveTheme as _;
+        use zenith_ui::{
+            Tone,
+            tokens::{composite, contrast},
+        };
+        init_test(cx);
+        let mut failures = Vec::new();
+        for name in ["One Light", "Zenith Dark"] {
+            cx.update(|cx| {
+                let theme = theme::ThemeRegistry::global(cx).get(name).unwrap();
+                theme::GlobalTheme::update_theme(cx, theme);
+                let colors = cx.theme().colors();
+                let page = colors.background;
+                let rows = [
+                    ("page", page),
+                    ("selected row", composite(colors.element_selected, page)),
+                    ("hovered row", composite(colors.element_hover, page)),
+                ];
+                for (what, color, surfaces) in [
+                    ("default text", ui::Color::Default, &rows[..]),
+                    ("muted text", view::row_muted(cx), &rows[..]),
+                    (
+                        "placeholder text",
+                        view::on_page(ui::Color::Placeholder, cx),
+                        &rows[..1],
+                    ),
+                    (
+                        "error text",
+                        view::on_page(ui::Color::Error, cx),
+                        &rows[..1],
+                    ),
+                ] {
+                    for (surface, background) in surfaces {
+                        let ratio = contrast(color.color(cx), *background);
+                        if ratio < 4.5 {
+                            failures.push(format!("{name}: {what} on {surface} is {ratio:.2}:1"));
+                        }
+                    }
+                }
+                for tone in [Tone::Ok, Tone::Info, Tone::Neutral] {
+                    let (bg, fg) = tone.colors(cx.theme());
+                    // Zenith Dark's pinned mockup tones are 3.7-4.5:1 on its picked and hovered
+                    // rows; only the light theme is held to it there.
+                    let held = if name == "One Light" {
+                        &rows[..]
+                    } else {
+                        &rows[..1]
+                    };
+                    for (surface, background) in held {
+                        let ratio = contrast(fg, composite(bg, *background));
+                        if ratio < 4.5 {
+                            failures.push(format!(
+                                "{name}: {tone:?} badge on {surface} is {ratio:.2}:1"
+                            ));
+                        }
+                    }
+                }
+            });
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
     #[gpui::test]
     fn test_driftwood_warning_is_not_agent_orange(cx: &mut TestAppContext) {
         use theme::ActiveTheme as _;

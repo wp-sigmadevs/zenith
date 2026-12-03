@@ -93,6 +93,28 @@ impl Page {
 pub(crate) struct PageRequest(pub Option<(EntityId, Page)>);
 impl Global for PageRequest {}
 
+/// Muted text on one of the page's rows, resting, hovered or picked: the theme's muted colour,
+/// nudged until it reads at 4.5:1 on each.
+pub(crate) fn row_muted(cx: &App) -> Color {
+    let colors = cx.theme().colors();
+    let page = colors.background;
+    let text = [
+        zenith_ui::tokens::composite(colors.element_hover, page),
+        zenith_ui::tokens::composite(colors.element_selected, page),
+    ]
+    .into_iter()
+    .fold(Color::Muted.color(cx), zenith_ui::tokens::readable_on);
+    Color::Custom(text)
+}
+
+/// A theme text colour (placeholder, error) nudged until it reads at 4.5:1 on the page.
+pub(crate) fn on_page(color: Color, cx: &App) -> Color {
+    Color::Custom(zenith_ui::tokens::readable_on(
+        color.color(cx),
+        cx.theme().colors().background,
+    ))
+}
+
 pub struct ZenithWelcome {
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
@@ -435,7 +457,7 @@ impl ZenithWelcome {
                         .child(Icon::new(icon).size(IconSize::Small).color(if selected {
                             Color::Default
                         } else {
-                            Color::Muted
+                            row_muted(cx)
                         }))
                         .child(
                             Label::new(label)
@@ -448,7 +470,7 @@ impl ZenithWelcome {
                                 .color(if selected {
                                     Color::Default
                                 } else {
-                                    Color::Muted
+                                    row_muted(cx)
                                 }),
                         )
                         .child(
@@ -696,14 +718,14 @@ impl ZenithWelcome {
                         .child(
                             Icon::new(IconName::Info)
                                 .size(IconSize::Custom(rems(14. / 16.)))
-                                .color(Color::Placeholder),
+                                .color(on_page(Color::Placeholder, cx)),
                         )
                         .child(
                             Label::new(
                                 "Framework badges come from files in the project root (artisan, wp-content, next.config.js). ↑ ↓ choose, ↵ open, ⇧⌫ remove from list.",
                             )
                             .size(LabelSize::Custom(zenith_ui::tokens::FS_SMALL))
-                            .color(Color::Placeholder),
+                            .color(on_page(Color::Placeholder, cx)),
                         ),
                 )
                 .into_any_element(),
