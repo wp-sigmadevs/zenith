@@ -989,6 +989,80 @@ mod tests {
             && inner.bottom() <= outer.bottom()
     }
 
+    // Owner: the table was capped at 34 rem, leaving the right of a wide window empty.
+    #[gpui::test]
+    async fn project_table_spans_the_content_column(cx: &mut TestAppContext) {
+        let (_view, cx) = projects_page_at(
+            cx,
+            vec![recent(1, "/code/crm"), recent(2, "/code/api")],
+            Some(px_size(1400., 900.)),
+        )
+        .await;
+        redraw(cx);
+        let header = cx.debug_bounds("zenith-welcome-header").expect("header");
+        let search = cx.debug_bounds("zenith-welcome-search").expect("search");
+        let row = cx.debug_bounds("zenith-welcome-row-0").expect("row");
+        for (what, right) in [("search field", search.right()), ("row", row.right())] {
+            assert!(
+                (header.right() - right).abs() <= gpui::px(4.),
+                "{what} right edge {right:?} is not at the header's {:?}",
+                header.right()
+            );
+        }
+    }
+
+    // Owner: in a narrow pane the badge and branch kept their width and pushed the name to "…".
+    #[gpui::test]
+    async fn narrow_rows_keep_the_name_and_drop_branch_badge_then_time(cx: &mut TestAppContext) {
+        let (view, cx) =
+            projects_page_at(cx, vec![recent(1, "/code/crm")], Some(px_size(1000., 700.))).await;
+        let picker = view.read_with(cx, |view, _| view.projects().clone());
+        picker.update(cx, |picker, _| {
+            picker.delegate.set_info(
+                [(
+                    PathBuf::from("/code/crm"),
+                    detect::ProjectInfo {
+                        framework: Some(detect::Framework::WordPress),
+                        branch: Some("feature/long-branch-name".into()),
+                    },
+                )]
+                .into(),
+            )
+        });
+        // (window width, branch, badge, time) with a 232 px nav and 56 px of page padding.
+        let steps = [
+            (1000., true, true, true),
+            (232. + 56. + 520., false, true, true),
+            (232. + 56. + 420., false, false, true),
+            (232. + 56. + 300., false, false, false),
+        ];
+        for (width, branch, badge, time) in steps {
+            cx.simulate_resize(px_size(width, 700.));
+            picker.update(cx, |_, cx| cx.notify());
+            redraw(cx);
+            let list = cx.debug_bounds("zenith-welcome-list").expect("list");
+            let at = format!("window {width} (list {:?})", list.size.width);
+            let name = cx.debug_bounds("zenith-welcome-name-0").expect("name");
+            assert!(
+                name.size.width >= gpui::px(110.),
+                "{at}: name column is only {:?} wide",
+                name.size.width
+            );
+            let drawn = |id: &str, cx: &mut VisualTestContext| bounds_of(id.into(), cx).is_some();
+            assert_eq!(drawn("zenith-welcome-branch-0", cx), branch, "{at}: branch");
+            assert_eq!(drawn("zenith-welcome-badge-0", cx), badge, "{at}: badge");
+            assert_eq!(drawn("zenith-welcome-time-0", cx), time, "{at}: time");
+            let row = cx.debug_bounds("zenith-welcome-row-0").expect("row");
+            let remove = cx
+                .debug_bounds("zenith-welcome-remove-0")
+                .expect("remove stays");
+            assert!(
+                inside(remove, row),
+                "{at}: remove {remove:?} outside {row:?}"
+            );
+        }
+    }
+
     // The owner's repro: "zenith, radius-bundles, easy-demo-importer" wrapped over three lines
     // and spilled into the next 56 px row. Measured in real window sizes, not 1920 px.
     #[gpui::test]

@@ -23,6 +23,39 @@ pub struct ProjectsDelegate {
     selected_index: usize,
     /// Set once the recent list has been read, so the empty state never flashes while it loads.
     loaded: bool,
+    /// Row width, handed over by the page; decides which row cells fit (see [`Cells`]).
+    width: Pixels,
+}
+
+/// Which optional row cells fit in a row of a given width. The name column keeps at least
+/// `NAME` px (the avatar, name and remove button always stay); cells drop out as the row
+/// narrows: branch first, then the framework badge, then the time.
+struct Cells {
+    time: bool,
+    badge: bool,
+    branch: bool,
+}
+
+impl Cells {
+    /// Padding, avatar, the two gaps around the name column and the remove cell.
+    const FIXED: f32 = 24. + 32. + 12. + 12. + 24.;
+    const NAME: f32 = 180.;
+    const TIME: f32 = 14. + 84.;
+    const BADGE: f32 = 14. + 90.;
+    const BRANCH: f32 = 14. + 14. + Self::BRANCH_LABEL_MAX;
+    const BRANCH_LABEL_MAX: f32 = 110.;
+
+    fn for_width(width: Pixels) -> Self {
+        let width = f32::from(width);
+        let time = Self::FIXED + Self::NAME + Self::TIME;
+        let badge = time + Self::BADGE;
+        let branch = badge + Self::BRANCH;
+        Self {
+            time: width >= time,
+            badge: width >= badge,
+            branch: width >= branch,
+        }
+    }
 }
 
 impl ProjectsDelegate {
@@ -34,7 +67,13 @@ impl ProjectsDelegate {
             matches: Vec::new(),
             selected_index: 0,
             loaded: false,
+            // Everything shows until the page has measured the list.
+            width: px(10_000.),
         }
+    }
+
+    pub fn set_width(&mut self, width: Pixels) {
+        self.width = width;
     }
 
     pub fn set_projects(&mut self, projects: Vec<RecentWorkspace>) {
@@ -286,6 +325,7 @@ impl PickerDelegate for ProjectsDelegate {
             div().pb(px(12.)).child(
                 h_flex()
                     .id("zenith-welcome-search")
+                    .debug_selector(|| "zenith-welcome-search".into())
                     .role(gpui::Role::Group)
                     .aria_label("Search projects")
                     .track_focus(&handle)
@@ -339,8 +379,11 @@ impl PickerDelegate for ProjectsDelegate {
             .first()
             .and_then(|root| self.info.get(root));
         let name = project_name(project);
-        let framework = info.and_then(|info| info.framework);
-        let branch = info.and_then(|info| info.branch.clone());
+        let cells = Cells::for_width(self.width);
+        let framework = info.and_then(|info| info.framework).filter(|_| cells.badge);
+        let branch = info
+            .and_then(|info| info.branch.clone())
+            .filter(|_| cells.branch);
         let mut time = relative_time(project.timestamp, Utc::now());
         // Only the host may be cut off in the fixed time cell; the time always shows.
         let host = match &project.location {
@@ -387,7 +430,7 @@ impl PickerDelegate for ProjectsDelegate {
                 .child(
                     v_flex()
                         .id(("zenith-welcome-text", ix))
-                        .min_w_0()
+                        .min_w(px(120.))
                         .flex_1()
                         .overflow_hidden()
                         // One line each, cut with an ellipsis; the tooltip has the full text.
@@ -423,18 +466,31 @@ impl PickerDelegate for ProjectsDelegate {
                     h_flex()
                         .gap(px(14.))
                         .flex_none()
-                        .children(framework.map(|f| zenith_ui::Badge::new(f.label(), f.tone())))
+                        .children(framework.map(|f| {
+                            div()
+                                .debug_selector(|| format!("zenith-welcome-badge-{ix}"))
+                                .child(zenith_ui::Badge::new(f.label(), f.tone()))
+                        }))
                         .children(branch.map(|branch| {
                             h_flex()
+                                .debug_selector(|| format!("zenith-welcome-branch-{ix}"))
                                 .gap(px(4.))
                                 .child(
                                     Icon::new(IconName::GitBranch)
                                         .size(IconSize::XSmall)
                                         .color(Color::Muted),
                                 )
-                                .child(Label::new(branch).size(small).color(Color::Muted))
+                                .child(
+                                    div().max_w(px(Cells::BRANCH_LABEL_MAX)).child(
+                                        Label::new(branch)
+                                            .size(small)
+                                            .color(Color::Muted)
+                                            .single_line()
+                                            .truncate(),
+                                    ),
+                                )
                         }))
-                        .child(
+                        .children(cells.time.then(|| {
                             // Fixed width so the time column lines up from row to row.
                             h_flex()
                                 .id(("zenith-welcome-time-cell", ix))
@@ -465,8 +521,8 @@ impl PickerDelegate for ProjectsDelegate {
                                                 .color(Color::Muted)
                                                 .single_line(),
                                         ),
-                                ),
-                        )
+                                )
+                        }))
                         .child(
                             div()
                                 .w(px(24.))

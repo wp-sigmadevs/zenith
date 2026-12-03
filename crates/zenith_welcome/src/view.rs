@@ -481,6 +481,7 @@ impl ZenithWelcome {
             .collect();
         v_flex()
             .w(px(232.))
+            .flex_none()
             .h_full()
             .py(px(14.))
             .px(px(8.))
@@ -616,13 +617,11 @@ impl ZenithWelcome {
             .child(
                 gpui::canvas(
                     move |bounds, window, cx| {
-                        let width = bounds
-                            .size
-                            .width
-                            .min(picker::DEFAULT_MODAL_WIDTH.to_pixels(window.rem_size()));
+                        let width = bounds.size.width;
                         window.defer(cx, move |_, cx| {
                             // A no-op (no notify, no frame) when the size is unchanged.
                             picker.update(cx, |picker, cx| {
+                                picker.delegate.set_width(width);
                                 picker.set_embedded_size((width, Some(bounds.size.height)), cx)
                             });
                         });
@@ -648,6 +647,7 @@ impl ZenithWelcome {
                 .size_full()
                 .child(
                     h_flex()
+                        .debug_selector(|| "zenith-welcome-header".into())
                         .mb(px(14.))
                         .gap(px(10.))
                         .child(
@@ -808,7 +808,10 @@ impl Render for ZenithWelcome {
             .child(
                 v_flex()
                     .id("zenith-welcome-page")
-                    .size_full()
+                    // Takes what the nav leaves; `size_full` made it as wide as the whole pane.
+                    .h_full()
+                    .flex_1()
+                    .min_w_0()
                     .py(px(20.))
                     .px(px(28.))
                     .overflow_y_scroll()
