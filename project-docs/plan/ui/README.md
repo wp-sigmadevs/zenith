@@ -45,3 +45,24 @@ Each plan ends with §10 Open questions (about 300 in total). Answer the ones fo
 - Not buildable as drawn: "Kept, Undo" after Keep in agent review (upstream ActionLog cannot undo a keep, UI-51); extension trust/verified/checksum (no registry support, UI-49); Accounts half of UI-52 (no plan 33 service).
 - Doc fix: `.claude/agents/gpui-ui-engineer.md` and plan 15 still say `zenith_core::ui`; the kit lives in `zenith_ui`.
 - Owner app feedback 2026-12-02 (12 items, screenshots, batches, status): [feedback/2026-12-02.md](feedback/2026-12-02.md).
+
+## Build status (code audit 2026-12-03, branch `ui/00-design-tokens` @ `c7d1df45d6`)
+
+Counted from code and git log, not plan status lines. Partial work counts as 0; gated chunks count in the total. **35 / 280 chunks built (12.5 %).**
+
+| Plans | Built / chunks | Notes |
+|---|---|---|
+| UI-00 tokens | 2/3 | 0.3 default theme still "Driftwood" |
+| UI-01 kit | 6/6 | |
+| UI-02 title bar | 4/5 | 2.5 optional 42 px bar not built |
+| UI-03 rails, islands | 4/5 | 3.5 gated |
+| UI-04 editor chrome | 3/4 | 4.4 gated breadcrumb row |
+| UI-05 status bar | 3/3 | |
+| UI-06 narrow layouts | 3/4 | 6.4 gated |
+| UI-07 menus | 3/4 | 7.3 monochrome icons gated |
+| UI-07b menu bar | 0/8 | planned 2026-12-03 |
+| UI-08 welcome | 6/6 | owner app check 2026-12-03 found layout bugs, fixed |
+| UI-09 trust | 1/5 | 9.1 only |
+| UI-10 to UI-27 | 0/94 | many features exist in the old look (search, PHP tools, templates, refactor, WordPress, Laravel); none rebuilt on the kit |
+| UI-28 to UI-54 | 0/128 | feature crates exist for Next.js, deploy, HTTP, TODO, scratches, local history, agent review (old look); database, test runner, profiler, run configs, rebase/merge, IDE server not built; UI-52 blocked |
+| UI-55, UI-56 | 0/14 | planned 2026-12-03 |
