@@ -24,8 +24,9 @@ Each plan's header lists its exact dependencies; this is the coarse order.
 | 3 | UI-21 to UI-35 | PHP, frameworks, panels (UI-24 needs UI-25 chunk 25.2) |
 | 4 | UI-36 → UI-37 to UI-40 | Git; UI-36 chunk 36.4 adds the `zenith_git` runner the others use |
 | 5 | UI-41 to UI-54 | T2 heavy (credentials, spawning, servers, untrusted parsing); UI-41 41.1 before UI-22 and UI-45 |
+| 6 (added 2026-12-03, owner requests) | UI-55 dialogs + toasts → UI-07b PhpStorm menu bar → UI-56 GitHub settings sync | UI-56 uses the UI-55 dialogs; UI-07b extends UI-07 |
 
-T2 plans or chunks (security review before merge): UI-09, 13.2-13.3, 19.2, 21.2, 22.2, 25.1, 25.5, 27 (3 chunks), 29, 30.3, 36-38, 40.1, 41-49, 51, 53, 54.
+T2 plans or chunks (security review before merge): UI-09, 13.2-13.3, 19.2, 21.2, 22.2, 25.1, 25.5, 27 (3 chunks), 29, 30.3, 36-38, 40.1, 41-49, 51, 53, 54, 55.2, 56.
 
 ## How to build one plan with agy or opencode
 1. Run a `lead-engineer` review of the plan (Opus); apply its MUST fixes to the plan.

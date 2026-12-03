@@ -325,3 +325,6 @@ Add the `Cargo.toml` row to `project-docs/plan/02-fork-architecture.md` when 56.
 | Q2 | Device flow needs a GitHub OAuth App with device flow enabled. Register "Zenith Settings Sync" under the `wp-sigmadevs` org and put its public client id in the source? (owner action; no secret needed) | **Yes, org-owned app**, callback URL unused, device flow on |
 | Q3 | UI-11's Zenith Settings pages are not built. Ship the sync section as a dialog (palette + status icon) now and embed the same view in the Settings page when UI-11 lands? | **Yes**: no wait on UI-11, one view reused |
 | Q4 | `tasks.json` and `debug.json` contain commands. Leave them out of sync in v1? | **Leave out**; revisit with a per-task confirm if asked |
+
+## Owner answers (2026-12-03, "go with your recommendation")
+Q1 `ring` · Q2 yes, the owner registers the "Zenith Settings Sync" OAuth App (device flow) under wp-sigmadevs; steps given at chunk 56.4 · Q3 yes, sync section as a dialog until UI-11 · Q4 leave `tasks.json` and `debug.json` out of sync.
