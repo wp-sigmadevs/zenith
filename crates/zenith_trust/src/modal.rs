@@ -284,16 +284,15 @@ fn bullet(
                         .text_color(colors.text)
                         .child(title),
                 )
-                .when_some(sub, |d, sub| {
-                    d.child(
-                        div()
-                            .font_buffer(cx)
-                            .text_size(T::FS_SMALL)
-                            .text_color(colors.text_muted)
-                            .child(sub),
-                    )
-                }),
+                .when_some(sub, |d, sub| d.child(bullet_sub(sub, cx))),
         )
+}
+
+fn bullet_sub(sub: &'static str, cx: &App) -> Div {
+    div()
+        .text_size(T::FS_SMALL)
+        .text_color(cx.theme().colors().text_muted)
+        .child(sub)
 }
 
 /// The checkbox row's text and whether it names the folders ticking the box trusts (`true`),
@@ -564,6 +563,17 @@ mod tests {
         let m = modal(&workspace, cx).expect("modal open");
         let paths = m.read_with(cx, |m, cx| m.zenith_paths(cx));
         assert_eq!(paths, [path!("/dl/shop")]);
+    }
+
+    #[gpui::test]
+    async fn test_bullet_sub_line_is_plain_text_not_mono(cx: &mut TestAppContext) {
+        use gpui::Styled as _;
+        let (_, _workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        let mut sub = cx.update(|_, cx| super::bullet_sub("sub", cx));
+        assert!(
+            sub.style().text.font_family.is_none(),
+            "board 14 sets the bullet sub-line in the UI font"
+        );
     }
 
     #[gpui::test]
