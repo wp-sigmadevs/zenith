@@ -600,6 +600,38 @@ impl ZenithWelcome {
             .into_any_element()
     }
 
+    /// The search field and list take the room between the header and the footer hint and
+    /// scroll inside it. A picker only takes a fixed height, so a canvas measures the room the
+    /// page left and hands it over (a frame later; the height never depends on the list's own).
+    fn render_project_list(&self) -> impl IntoElement {
+        let picker = self.projects.clone();
+        v_flex()
+            .debug_selector(|| "zenith-welcome-list".into())
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        let width = bounds
+                            .size
+                            .width
+                            .min(picker::DEFAULT_MODAL_WIDTH.to_pixels(window.rem_size()));
+                        picker.update(cx, |picker, cx| {
+                            picker.set_embedded_size((width, Some(bounds.size.height)), cx)
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .size_full()
+                .absolute()
+                .top_0()
+                .left_0(),
+            )
+            .child(self.projects.clone())
+    }
+
     fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {
         match self.page {
             Page::Projects if self.shows_empty_state(cx) => self.render_empty_state(),
@@ -645,12 +677,11 @@ impl ZenithWelcome {
                                 }),
                         ),
                 )
-                .child(self.projects.clone())
+                .child(self.render_project_list())
                 .child(
                     h_flex()
                         .debug_selector(|| "zenith-welcome-footer".into())
-                        // Board 13: margin-top auto, so the hint sits at the page bottom.
-                        .mt_auto()
+                        .flex_none()
                         .pt(px(12.))
                         .gap(px(8.))
                         .child(

@@ -357,6 +357,7 @@ impl PickerDelegate for ProjectsDelegate {
             h_flex()
                 .id(("zenith-welcome-project", ix))
                 .group("zenith-welcome-row")
+                .debug_selector(|| format!("zenith-welcome-row-{ix}"))
                 .h(px(56.))
                 .px(px(12.))
                 .gap(px(12.))
@@ -385,19 +386,37 @@ impl PickerDelegate for ProjectsDelegate {
                 )
                 .child(
                     v_flex()
+                        .id(("zenith-welcome-text", ix))
                         .min_w_0()
                         .flex_1()
+                        .overflow_hidden()
+                        // One line each, cut with an ellipsis; the tooltip has the full text.
+                        .tooltip(Tooltip::text(format!("{name}\n{}", hit.string)))
                         .child(
-                            Label::new(name.clone())
-                                .size(LabelSize::Custom(zenith_ui::tokens::FS_HEAD))
-                                .weight(gpui::FontWeight::SEMIBOLD),
+                            div()
+                                .debug_selector(|| format!("zenith-welcome-name-{ix}"))
+                                .child(
+                                    Label::new(name.clone())
+                                        .size(LabelSize::Custom(zenith_ui::tokens::FS_HEAD))
+                                        .weight(gpui::FontWeight::SEMIBOLD)
+                                        .single_line()
+                                        .truncate(),
+                                ),
                         )
                         .child(
-                            HighlightedLabel::new(hit.string.clone(), hit.positions.clone())
-                                .size(small)
-                                .color(Color::Muted)
-                                .buffer_font(cx)
-                                .truncate(),
+                            div()
+                                .debug_selector(|| format!("zenith-welcome-path-{ix}"))
+                                .child(
+                                    HighlightedLabel::new(
+                                        hit.string.clone(),
+                                        hit.positions.clone(),
+                                    )
+                                    .size(small)
+                                    .color(Color::Muted)
+                                    .buffer_font(cx)
+                                    .single_line()
+                                    .truncate(),
+                                ),
                         ),
                 )
                 .child(

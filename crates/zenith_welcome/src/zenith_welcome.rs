@@ -547,23 +547,44 @@ mod tests {
         });
     }
 
+    // Replaces `trust_all_sub_label_names_the_risk_on_one_line`, which assumed a 1920 px window
+    // (the long sub-label fit on one line only there). In a real window the sub-label wraps and
+    // the switch must stay at the right edge of the rows column, like every other row's control.
     #[gpui::test]
-    async fn trust_all_sub_label_names_the_risk_on_one_line(cx: &mut TestAppContext) {
+    async fn trust_all_switch_aligns_with_the_other_controls(cx: &mut TestAppContext) {
         init_test(cx);
         let (workspace, cx) = workspace(cx).await;
+        cx.simulate_resize(px_size(1000., 700.));
         cx.dispatch_action(OpenOnboarding);
         cx.run_until_parked();
         cx.update(|_, cx| view::request_page(workspace.entity_id(), Page::Customize, cx));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let trust = cx
-            .debug_bounds("zenith-welcome-sub-Trust all projects")
-            .expect("trust sub-label");
-        let agents = cx
-            .debug_bounds("zenith-welcome-sub-Agents")
-            .expect("agents sub-label");
-        // 643 px wide, so one line at this window's 1920 px; it wraps in a window under ~1000 px.
-        assert_eq!(trust.size.height, agents.size.height, "one line");
+        redraw(cx);
+        for (width, height) in REAL_SIZES {
+            cx.simulate_resize(px_size(width, height));
+            redraw(cx);
+            let at = format!("{width}x{height}");
+            let column = cx.debug_bounds("zenith-welcome-rows").expect("rows column");
+            let vim = cx.debug_bounds("zenith-welcome-vim").expect("vim switch");
+            let trust = cx
+                .debug_bounds("zenith-welcome-trust")
+                .expect("trust switch");
+            let sub = cx
+                .debug_bounds("zenith-welcome-sub-Trust all projects")
+                .expect("trust sub-label");
+            assert_eq!(
+                trust.right(),
+                vim.right(),
+                "{at}: trust switch {trust:?} is not at the vim switch's right edge {vim:?}"
+            );
+            assert!(
+                trust.right() <= column.right() && vim.right() <= column.right(),
+                "{at}: switches leave the rows column {column:?}"
+            );
+            assert!(
+                sub.left() >= column.left() && sub.right() <= trust.left(),
+                "{at}: sub-label {sub:?} runs outside the column or under the switch {trust:?}"
+            );
+        }
     }
 
     // The switches on the page are wired to the write functions: click them as a user would.
@@ -752,6 +773,16 @@ mod tests {
         cx: &mut TestAppContext,
         seed: Vec<workspace::RecentWorkspace>,
     ) -> (Entity<ZenithWelcome>, &mut VisualTestContext) {
+        projects_page_at(cx, seed, None).await
+    }
+
+    /// `projects_page` in a window of the given size (the default test window is 1920 px
+    /// wide, which hides every layout bug that only shows in a real, smaller window).
+    async fn projects_page_at(
+        cx: &mut TestAppContext,
+        seed: Vec<workspace::RecentWorkspace>,
+        size: Option<gpui::Size<gpui::Pixels>>,
+    ) -> (Entity<ZenithWelcome>, &mut VisualTestContext) {
         init_test(cx);
         // Real folders, so a click that wrongly opens one would be seen.
         let fs = FakeFs::new(cx.executor());
@@ -761,6 +792,9 @@ mod tests {
         )
         .await;
         let (_workspace, cx) = workspace_on(fs, cx).await;
+        if let Some(size) = size {
+            cx.simulate_resize(size);
+        }
         cx.dispatch_action(OpenOnboarding);
         cx.run_until_parked();
         let view = last_welcome(cx);
@@ -926,6 +960,149 @@ mod tests {
             viewport.height - footer.bottom() <= gpui::px(80.),
             "footer {footer:?} floats under the list in a {viewport:?} window"
         );
+    }
+
+    /// Window sizes a real user has: a laptop, a large display, and a short pane.
+    const REAL_SIZES: [(f32, f32); 3] = [(1000., 700.), (1400., 900.), (1000., 420.)];
+
+    fn px_size(width: f32, height: f32) -> gpui::Size<gpui::Pixels> {
+        gpui::size(gpui::px(width), gpui::px(height))
+    }
+
+    /// Bounds of a `format!`ed debug selector (they are `&'static str`; leaking is fine in a test).
+    fn bounds_of(id: String, cx: &mut VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
+        cx.debug_bounds(Box::leak(id.into_boxed_str()))
+    }
+
+    /// Draws until the layout settles: the project list learns its height from the first frame.
+    fn redraw(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    }
+
+    fn inside(inner: gpui::Bounds<gpui::Pixels>, outer: gpui::Bounds<gpui::Pixels>) -> bool {
+        inner.left() >= outer.left()
+            && inner.right() <= outer.right()
+            && inner.top() >= outer.top()
+            && inner.bottom() <= outer.bottom()
+    }
+
+    // The owner's repro: "zenith, radius-bundles, easy-demo-importer" wrapped over three lines
+    // and spilled into the next 56 px row. Measured in real window sizes, not 1920 px.
+    #[gpui::test]
+    async fn long_multi_root_project_text_stays_in_its_own_row(cx: &mut TestAppContext) {
+        let roots = [
+            "/code/zenith",
+            "/code/radius-bundles",
+            "/code/easy-demo-importer",
+        ];
+        let mut multi = recent(1, "/unused");
+        multi.paths = workspace::PathList::new(&roots);
+        multi.identity_paths = workspace::PathList::new(&roots);
+        let (_view, cx) = projects_page_at(
+            cx,
+            vec![multi, recent(2, "/code/crm"), recent(3, "/code/api")],
+            Some(px_size(1000., 700.)),
+        )
+        .await;
+        for (width, height) in REAL_SIZES {
+            cx.simulate_resize(px_size(width, height));
+            redraw(cx);
+            let short_name = bounds_of("zenith-welcome-name-1".into(), cx).expect("short name");
+            let short_path = bounds_of("zenith-welcome-path-1".into(), cx).expect("short path");
+            for ix in 0..2 {
+                let row = bounds_of(format!("zenith-welcome-row-{ix}"), cx).expect("row drawn");
+                let name = bounds_of(format!("zenith-welcome-name-{ix}"), cx).expect("name");
+                let path = bounds_of(format!("zenith-welcome-path-{ix}"), cx).expect("path");
+                let at = format!("{width}x{height} row {ix}");
+                assert_eq!(row.size.height, gpui::px(56.), "{at}: row height");
+                assert!(inside(name, row), "{at}: name {name:?} outside row {row:?}");
+                assert!(inside(path, row), "{at}: path {path:?} outside row {row:?}");
+                assert_eq!(
+                    name.size.height, short_name.size.height,
+                    "{at}: name is one line"
+                );
+                assert_eq!(
+                    path.size.height, short_path.size.height,
+                    "{at}: path is one line"
+                );
+            }
+            let first = bounds_of("zenith-welcome-row-0".into(), cx).expect("row 0");
+            let second = bounds_of("zenith-welcome-row-1".into(), cx).expect("row 1");
+            assert!(
+                first.bottom() <= second.top(),
+                "{width}x{height}: rows overlap"
+            );
+        }
+    }
+
+    // The owner's repro: in a short pane the last rows were cut off and could not be reached.
+    #[gpui::test]
+    async fn project_list_scrolls_and_footer_never_covers_a_row(cx: &mut TestAppContext) {
+        let projects: Vec<_> = (0..30)
+            .map(|ix| recent(ix + 1, &format!("/code/project-{ix:02}")))
+            .collect();
+        let (_view, cx) = projects_page_at(cx, projects, Some(px_size(1000., 420.))).await;
+        for (width, height) in REAL_SIZES {
+            cx.simulate_resize(px_size(width, height));
+            redraw(cx);
+            let at = format!("{width}x{height}");
+            let footer = cx.debug_bounds("zenith-welcome-footer").expect("footer");
+            let viewport = cx.update(|window, _| window.viewport_size());
+            assert!(
+                footer.bottom() <= viewport.height,
+                "{at}: footer {footer:?} is cut off"
+            );
+            let visible = |cx: &mut VisualTestContext| -> Vec<(usize, gpui::Bounds<gpui::Pixels>)> {
+                (0..30)
+                    .filter_map(|ix| {
+                        bounds_of(format!("zenith-welcome-row-{ix}"), cx).map(|row| (ix, row))
+                    })
+                    .collect()
+            };
+            // Rows are clipped to the list, so none can be under the footer as long as the list
+            // itself ends above it.
+            let list = cx.debug_bounds("zenith-welcome-list").expect("list area");
+            assert!(
+                list.bottom() <= footer.top(),
+                "{at}: footer {footer:?} overlaps the list {list:?}"
+            );
+            let rows = visible(cx);
+            assert!(!rows.is_empty(), "{at}: no row drawn");
+            let first = rows[0].1;
+            assert!(
+                rows.iter().any(|(_, row)| inside(*row, list)),
+                "{at}: not even one whole row fits in the list {list:?}"
+            );
+            // Wheel over the list: the last project must come into view above the footer.
+            for _ in 0..40 {
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: first.center(),
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-400.))),
+                    ..Default::default()
+                });
+                redraw(cx);
+            }
+            let footer = cx.debug_bounds("zenith-welcome-footer").expect("footer");
+            let last = bounds_of("zenith-welcome-row-29".into(), cx)
+                .unwrap_or_else(|| panic!("{at}: row 29 never became visible"));
+            let list = cx.debug_bounds("zenith-welcome-list").expect("list area");
+            assert!(
+                inside(last, list) && list.bottom() <= footer.top(),
+                "{at}: last row {last:?} is cut off by the list {list:?} or under the footer {footer:?}"
+            );
+            // Back to the top for the next size.
+            for _ in 0..40 {
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: last.center(),
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(400.))),
+                    ..Default::default()
+                });
+                redraw(cx);
+            }
+        }
     }
 
     #[gpui::test]

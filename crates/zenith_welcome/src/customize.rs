@@ -72,6 +72,7 @@ pub fn render_customize(cx: &mut App) -> impl IntoElement {
     let trust = ProjectSettings::get_global(cx).session.trust_all_worktrees;
 
     v_flex()
+        .debug_selector(|| "zenith-welcome-rows".into())
         .max_w(px(560.))
         .child(row(
             "Theme",
@@ -138,8 +139,10 @@ fn row(
         .border_b_1()
         .border_color(cx.theme().colors().border)
         .child(
+            // The text takes what the control leaves and wraps; the control keeps its size.
             v_flex()
                 .flex_1()
+                .min_w_0()
                 .child(
                     Label::new(title)
                         .size(LabelSize::Custom(tokens::FS_BASE))
@@ -155,7 +158,7 @@ fn row(
                         )
                 })),
         )
-        .child(control)
+        .child(div().flex_none().child(control))
 }
 
 fn dropdown(
