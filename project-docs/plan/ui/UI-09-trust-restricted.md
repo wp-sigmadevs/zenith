@@ -7,10 +7,21 @@
 | Depends on | UI-00 (0.1, 0.2), UI-01 (1.1 focus, 1.2 `ZButton`, 1.3 `Badge`, 1.4 `ZCheckbox`, 1.5 `InlineMessage`). UI-02 owns where the title-bar badge sits; this plan supplies the badge. |
 | Tier | **T2** (UI of a security gate: what the dialog says and which folders a click trusts). Opus plan = this file; gates; Opus review R1 full diff + `security-engineer` + `accessibility-engineer`; R2 fix diff only; cap 3. |
 | Size | M, 4 chunks (+1 optional), about 10 builder-hours |
-| Upstream lines | 5 sites: `security_modal.rs` 1 hook line + 1 appended block, `title_bar.rs` 1 line, root `Cargo.toml` 2 lines (new crate) |
+| Upstream lines | 6 sites with 9.3b (+ `trusted_worktrees.rs` appended block); 9.1-9.4 without 9.3b: 5 sites: `security_modal.rs` 1 hook line + 1 appended block, `title_bar.rs` 1 line, root `Cargo.toml` 2 lines (new crate) |
 | Crates | NEW `zenith_trust`; `zenith_title_bar` (existing); `zenith` umbrella (feature `trust`); upstream `workspace`, `title_bar` hooked |
 
 Verified against `~/GithubRepos/zenith`, branch `ui/00-design-tokens` (first pass `e18075c028`; re-verified 2026-12-02, see below). `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
+
+## 0. Verification (2026-12-03, Opus, chunks 9.2-9.4)
+
+Checked against `ui/00-design-tokens` HEAD `2d389a0e05` (working tree had a builder's uncommitted edits; line numbers below are HEAD's). 9.1 is built (see the 9.1 status section at the end); 9.2-9.4 not started.
+
+Resolved / wrong:
+
+- RIGHT: `trusted_worktrees.rs` `try_get_global` :152, `has_restricted_worktrees` :157, event :232-235 (`Trusted`/`Restricted(WeakEntity<WorktreeStore>, HashSet<PathTrust>)`), parent trust in `can_trust` :603-614, saved parents join a new store :773-775; `title_bar.rs:349` anchor and `:732-770`; `run.rs` 351-359, 371, 517, 611; `popover_menu.rs:12-14,182`; `window.rs:739`; `app.rs:1451`; `page_data.rs:333`; `OpenSettingsAt` `zed_actions/src/lib.rs:149`; kit `ZButton::{ghost,primary,secondary,danger,icon_only}`, `Badge::new(label, Tone)`, `FocusRingExt::focus_ring`; `menu` still only a dev-dependency of `zenith_title_bar`.
+- WRONG, fixed: `show_worktree_trust_security_modal` is `workspace.rs:9502` (not 9500). 9.2/9.3 coloured warning text with `T::rgb(T::WARN_SOFT_2)`, a dark-only constant (unreadable on One Light); now `T::warn_soft(cx)` (`tokens.rs:133`, `#6b4500` on light). 9.2 dismiss hid the banner only in the clicked pane; now every pane observes `DismissedBanners`. 9.4 named two actions; `RerunLast` also goes through `launch`, and its `Rerun`/`Spawn` fallbacks must be behind the gate too. 9.4 tooltip needs a `run_button` override (it always used `action_tooltip`). 9.1's test setup loads `JustBase` (no One Light, no Zenith Dark): the matrix needs `LoadThemes::All(assets)`.
+- NEW (owner option A, 2026-12-03): "Trusted via <parent>" + Revoke. There is no upstream API to read which folder covers a project or to revoke one folder (only clear-all + restart), and saving runs only on `Trusted`. 9.3 is split: 9.3a as before; 9.3b adds 1 upstream site (`trusted_worktrees.rs` appended block) and grows the `security_modal.rs` block; Revoke saves, then restarts. §10 Q8.
+- Every chunk now has fail-first literal test tables and a 2-theme × 3-size matrix (see "Theme and size matrix" under §5). Tiers: 9.2, 9.3a, 9.3b, 9.4 all T2 (plan tier; 9.3b and 9.4 change what runs or what is trusted).
 
 ## Verification 2026-12-02 (Opus)
 
@@ -55,7 +66,7 @@ Decoration: editor content, project tree, the "AS" project badge.
 | Element | Status | Where | Gap |
 |---|---|---|---|
 | Trust logic (restricted worktrees, trust, persist, inherit) | BUILT (upstream) | `crates/project/src/trusted_worktrees.rs:57` (`init`), `:157` (`has_restricted_worktrees`), `:232-237` (`TrustedWorktreesEvent`), `:297` (`trust`); saved to the app DB on `Trusted` (`crates/workspace/src/workspace.rs:1799-1811`) | none, reuse |
-| Modal open / toggle | BUILT (upstream) | `workspace.rs:9500` (`show_worktree_trust_security_modal`), `:9590-9642`; action `ToggleWorktreeSecurity` `workspace.rs:494`, key `ctrl-cmd-s` (`assets/keymaps/default-macos.json:44`) | none |
+| Modal open / toggle | BUILT (upstream) | `workspace.rs:9502` (`show_worktree_trust_security_modal`), `:9590-9642`; action `ToggleWorktreeSecurity` `workspace.rs:494`, key `ctrl-cmd-s` (`assets/keymaps/default-macos.json:44`) | none |
 | Modal look | PARTIAL (fork edit of an upstream file) | `crates/workspace/src/security_modal.rs:98-323` (`AlertModal`, title "Trust and Open Project?", warning icon, path list, muted text, `ListBulletItem` × 3, checkbox + editable scope `InputField`, Subtle + Tinted buttons). Fork commits `60cd0d790a`, `29310dc5d1` changed 115 lines here | Board layout, bullets, wording, checkbox row with badge, Learn more, kit buttons |
 | Enter = trust | BUILT | `security_modal.rs:126-128` | keep |
 | ⌃⌘S = stay | BUILT | `security_modal.rs:129-131` | keep |
@@ -75,7 +86,7 @@ Decoration: editor content, project tree, the "AS" project badge.
 
 - **D1. Keep upstream's `SecurityModal` entity and logic; replace only its render, from a fork crate.** The workspace finds the modal by type (`active_modal::<SecurityModal>`, `workspace.rs:9509,9559,9606`), so swapping the type would need many hooks. Instead: one hook line at the top of `SecurityModal::render` calls a renderer stored in a global, and a block appended at the end of `security_modal.rs` adds `pub` accessors (same module, so they can read private fields and call private methods). The fork crate `zenith_trust` registers the renderer. Rejected: keep editing upstream's render (115 lines already, merge pain, plan 44 "move upstream lines into zenith crates"); rejected: a new modal type (5+ hooks in `workspace.rs`, hot code).
 - **D2. New crate `zenith_trust`** (GPL-3.0-or-later) for the renderer, banner and status item. Not `zenith_local_settings_trust`: `project` depends on it (`crates/project/Cargo.toml`), so it cannot depend on `workspace` (cycle). Costs 2 root `Cargo.toml` lines.
-- **D3. Badge + popover + chip live in `zenith_title_bar`** (new module `restricted.rs`), because upstream `title_bar` already depends on it (`title_bar.rs:356,377,869`). One-line hook at `title_bar.rs:349`. The popover calls `Workspace::show_worktree_trust_security_modal(true, ..)` (`workspace.rs:9500`) on its `WeakEntity<Workspace>`, like upstream's badge does (`title_bar.rs:752-758`).
+- **D3. Badge + popover + chip live in `zenith_title_bar`** (new module `restricted.rs`), because upstream `title_bar` already depends on it (`title_bar.rs:356,377,869`). One-line hook at `title_bar.rs:349`. The popover calls `Workspace::show_worktree_trust_security_modal(true, ..)` (`workspace.rs:9502`) on its `WeakEntity<Workspace>`, like upstream's badge does (`title_bar.rs:752-758`).
 - **D4. No editable scope field.** The board shows a static "Trust all projects in ~/Downloads". Upstream prefills its hidden `trust_path_input` with the parent folder (`security_modal.rs:359-368`, only in `new`) and validates it on trust (`:425-446`), so trusting with the checkbox ticked trusts exactly the parent, as the board says, but only if the input is refilled when the box is ticked (live bug: `refresh_restricted_paths`, `:511`, `:531-539`, does not refill it, so the box can trust a different parent than the label shows; chunk 9.1 fixes it). If validation ever fails (`zenith_scope_error`), the error shows as an `InlineMessage` under the checkbox row and the modal stays open.
 - **D5. Bullet wording must be true.** Bullets 1-3 are the owner-approved text (Q4) with one rule: the builder may not add a claim. Bullet 3 sub-label adds ".zed/settings.json" when `has_legacy_settings` (keeps the fork's legacy notice, `security_modal.rs:786-792`). The security reviewer checks each bullet against code (tasks: `json.rs:103-123`, `run.rs:351-358`; LSP: `project/src/lsp_store.rs`; settings: `project/src/project_settings.rs`; agent: `agent/src/agent.rs`).
 - **D6. Initial focus = the dialog root**, which already handles Enter → trust. The ring appears on Trust after the first Tab. Reason: `ZButton` has no external `FocusHandle`; the root has `Role::AlertDialog` and a label, which is the WAI-ARIA pattern. Rejected: a hidden extra focus handle (fragile). Q5 for the owner.
@@ -97,10 +108,10 @@ Decoration: editor content, project tree, the "AS" project badge.
 | Checkbox row | `h_flex()` + `ZCheckbox` + `Label` + `Badge::new("Parent folder", Tone::Warn)` | bg `c.border` | `rounded(T::R_CARD)`, p 10 12 |
 | Buttons | `ZButton::secondary("zenith-trust-stay", "Stay in Restricted Mode").large().key_hint("⌃⌘S")`, `ZButton::primary("zenith-trust-continue", "Trust and Continue").icon_path("icons/zenith_shield_check.svg").large().key_hint("↵")` (shield-check on the primary button, board 14; the svg is `assets/icons/zenith_shield_check.svg`, since `IconName` has no shield; `ZButton::icon_path` takes an embedded svg path; 2026-12-03) | kit | 32 |
 | Scope error | `InlineMessage::new(Tone::Error, text)` | kit | kit |
-| Badge (title bar) | `h_flex().id("zenith-restricted-badge")` in `PopoverMenu` trigger | bg `s.warning_background`, border `s.warning_border`, text `T::WARN_SOFT_2` | h `px(26.)`, `rounded(T::R_BADGE)`, px 8, gap 6 |
+| Badge (title bar) | `h_flex().id("zenith-restricted-badge")` in `PopoverMenu` trigger | bg `s.warning_background`, border `s.warning_border`, text `T::warn_soft(cx)` | h `px(26.)`, `rounded(T::R_BADGE)`, px 8, gap 6 |
 | Popover | `RestrictedPopover` (`ManagedView`, `crates/gpui/src/window.rs:739`) | bg `c.background`, `T::shadow_pop()` | w `px(340.)`, p 12 14, `rounded(T::R_POPOVER)` |
 | Trusted chip | `h_flex()` + `Icon::new(IconName::Check)` + `Label("Trusted")` | `s.success` | `FS_SMALL` |
-| Banner | toolbar item, `h_flex()` | bg `s.warning_background`, bottom 1 px `s.warning_border`, bold `T::WARN_SOFT_2` | `min_h(px(36.))`, py 6, px 12 |
+| Banner | toolbar item, `h_flex()` | bg `s.warning_background`, bottom 1 px `s.warning_border`, bold `T::warn_soft(cx)` | `min_h(px(36.))`, py 6, px 12 |
 | Status item | `Badge::new("Restricted", Tone::Warn)` | kit | kit |
 
 ## 5. Build chunks
@@ -258,59 +269,164 @@ Fork rule: README.md must start with the `> [!IMPORTANT]` review line; add it if
 - Reviewers: Opus code review (T2), `security-engineer` (bullet truth, fail-closed Esc, trust scope), `accessibility-engineer`.
 - Done when: opening an untrusted folder shows the board modal; Enter trusts; Esc leaves it restricted.
 
-### Chunk 9.2 — Inline banner and status item
+### Theme and size matrix (every chunk 9.2 to 9.4)
 
-- Files: NEW `crates/zenith_trust/src/banner.rs`, `crates/zenith_trust/src/status.rs`; EDIT `zenith_trust.rs` (`mod banner; mod status;`, call `banner::init(cx); status::init(cx);` in `init`).
+Each chunk adds one `#[gpui::test]` named `test_<chunk item>_theme_and_size_matrix` that loops over 2 themes × 3 window sizes and is written before the code (it must fail first). Setup as 9.1 but load the bundled themes: `theme_settings::init(theme::LoadThemes::All(Box::new(assets::Assets)), cx)` (9.1 uses `JustBase`, which has neither theme; pattern `crates/zenith_ui/src/theme_tests.rs:5-11,97-100`), activate with `theme::GlobalTheme::update_theme(cx, ThemeRegistry::global(cx).get(name).unwrap())`, resize with `cx.simulate_resize(size(px(w), px(h)))` then draw (pattern `crates/zenith_deploy/src/dialog.rs:3723-3730`).
+
+- Themes: `"One Light"`, `"Zenith Dark"`. Sizes: 1000×700, 1400×900, 1000×420.
+- Colours come from the active theme only: `s.warning_background`, `s.warning_border`, `s.success`, `T::warn_soft(cx)` (light-aware, `tokens.rs:133`), `T::bg_field(cx)`, `Tone::colors(theme)`. Never `T::rgb(T::WARN_SOFT_2)` or `T::rgb(T::BG_FIELD)` (dark-only constants; the One Light row below fails with them). Each chunk puts its colours in one small `fn …_colours(cx: &App)` that render uses and the test asserts.
+- Literal expected colours (from `assets/themes/one/one.json`, `assets/themes/zenith/zenith.json`, `crates/zenith_ui/src/tokens.rs:47,107`):
+
+| Value | One Light | Zenith Dark |
+|---|---|---|
+| `s.warning_background` (banner, badge bg) | `#faf2e6ff` | `#3d3420ff` |
+| `s.warning_border` (banner bottom, badge border) | `#f4e7d1ff` | `#6b5a28ff` |
+| `T::warn_soft(cx)` (bold "Restricted Mode.", badge text, lock icon) | `#6b4500ff` | `#ffb866ff` |
+| `s.success` (Trusted chip icon) | `#669f59ff` | `#7cbf92ff` |
+| `c.background` (popover bg) | `#dcdcddff` | `#2b2d30ff` |
+
+### Chunk 9.2 — Inline banner and status item (T2: shows security state; a banner that says "trusted" when it is not is a security bug)
+
+- Files: NEW `crates/zenith_trust/src/banner.rs`, `crates/zenith_trust/src/status.rs`; EDIT `zenith_trust.rs` (`mod banner; mod status;`, call `banner::init(cx); status::init(cx);` in `init`), `crates/zenith_trust/Cargo.toml` (`[dependencies]` add `collections`, `project`, `workspace` is already there; `[dev-dependencies]` `assets` is already there).
 - Steps:
-  1. `banner.rs`: copy the wiring of `crates/zenith_external_libraries/src/banner.rs:18-49` (`observe_new::<Workspace>`, attach to every pane and to `PaneAdded`). Item:
+  1. `banner.rs`: copy the wiring of `crates/zenith_external_libraries/src/banner.rs:18-49` (`observe_new::<Workspace>`, attach to every pane and on `workspace::Event::PaneAdded`, `workspace.rs:1563`). Item:
      ```rust
      pub struct RestrictedBanner {
          workspace: WeakEntity<Workspace>,
          worktree_store: WeakEntity<project::worktree_store::WorktreeStore>,
          has_item: bool,
-         _subscription: Option<gpui::Subscription>,
+         _subscriptions: Vec<gpui::Subscription>,
      }
      /// Projects whose banner the user closed this session (the badge stays).
      #[derive(Default)]
      struct DismissedBanners(collections::HashSet<gpui::EntityId>);
      impl gpui::Global for DismissedBanners {}
      ```
-     `new`: subscribe to `TrustedWorktrees::try_get_global(cx)` with `cx.subscribe(&store, |this, _, _: &TrustedWorktreesEvent, cx| cx.emit(ToolbarItemEvent::ChangeLocation(this.location(cx))))`. `fn location(&self, cx: &App) -> ToolbarItemLocation`: `Secondary` when `has_item`, the store is restricted (`TrustedWorktrees::has_restricted_worktrees(&store, cx)`, `trusted_worktrees.rs:157`) and the store id is not in `DismissedBanners`; else `Hidden`. `set_active_pane_item` sets `has_item = active_pane_item.is_some()` and returns `self.location(cx)`. Add `collections.workspace = true`.
-  2. Render: `h_flex().id("zenith-restricted-banner").role(Role::Status).aria_label("Restricted Mode. Tasks, language servers and project settings are turned off until you trust this project.").w_full().min_h(px(36.)).py(px(6.)).px(px(12.)).gap(px(10.)).bg(s.warning_background).border_b_1().border_color(s.warning_border)` with: `Icon::new(IconName::Lock).color(Color::Custom(T::rgb(T::WARN_SOFT_2)))`, `Label("Restricted Mode.").weight(FontWeight::SEMIBOLD).color(Color::Custom(T::rgb(T::WARN_SOFT_2)))`, `Label("Tasks, language servers and project settings are turned off until you trust this project.")`, spacer, `ZButton::ghost("zenith-banner-trust", "Trust Project…")` → `workspace.update(cx, |w, cx| w.show_worktree_trust_security_modal(true, window, cx))`, `ZButton::icon_only("zenith-banner-dismiss", IconName::Close, "Dismiss banner (the badge stays)", ZButtonVariant::Ghost)` → insert the store id into `DismissedBanners`, then `cx.emit(ToolbarItemEvent::ChangeLocation(ToolbarItemLocation::Hidden))`. (The kit's `on_click` gives `&mut App`; to reach `self` use `cx.listener` from the render's `Context<Self>`.)
-  3. `status.rs`: `observe_new::<Workspace>` + `status_bar().update(cx, |bar, cx| bar.add_left_item(item, window, cx))` (pattern `zenith_agent_review/src/status.rs:27-34`). `RestrictedStatus { worktree_store, _subscription }` subscribes to the same event with `cx.notify()`. `StatusItemView::set_active_pane_item` does nothing. Render: when restricted, `div().id("zenith-restricted-status").role(Role::Status).aria_label("Restricted Mode: this project is not trusted").child(Badge::new("Restricted", Tone::Warn))`; else `div()`.
-- Tests: `test_banner_hidden_after_trust` (location `Secondary` with an item, then trust → `Hidden`), `test_banner_dismiss_keeps_restricted` (dismiss → `Hidden` and `has_restricted_worktrees` still true), `test_status_shows_only_when_restricted` (debug selector present before trust, absent after; draw between).
+     `new`: (a) when `TrustedWorktrees::try_get_global(cx)` (`trusted_worktrees.rs:152`) is `Some(store)`, `cx.subscribe(&store, |this, _, _: &TrustedWorktreesEvent, cx| cx.emit(ToolbarItemEvent::ChangeLocation(this.location(cx))))` (event enum `trusted_worktrees.rs:232-235`, both variants); (b) `cx.observe_global::<DismissedBanners>(|this, cx| cx.emit(ToolbarItemEvent::ChangeLocation(this.location(cx))))` so a dismiss in one pane hides the banner in every pane of that project (fix 2026-12-03: emitting only from the clicked banner left the other panes' banners up). `fn location(&self, cx: &App) -> ToolbarItemLocation` (`toolbar.rs:57`): `Secondary` when `has_item`, the store is restricted (`TrustedWorktrees::has_restricted_worktrees(&store, cx)`, `trusted_worktrees.rs:157`) and the store id is not in `DismissedBanners`; else `Hidden`. `set_active_pane_item` sets `has_item = active_pane_item.is_some()` and returns `self.location(cx)`.
+  2. Render: `h_flex().id("zenith-restricted-banner").debug_selector(|| "zenith-restricted-banner".into()).role(Role::Status).aria_label("Restricted Mode. Tasks, language servers and project settings are turned off until you trust this project.").w_full().min_h(px(36.)).py(px(6.)).px(px(12.)).gap(px(10.)).bg(s.warning_background).border_b_1().border_color(s.warning_border)` with: `Icon::new(IconName::Lock).color(Color::Custom(T::warn_soft(cx)))`, `Label::new("Restricted Mode.").weight(FontWeight::SEMIBOLD).color(Color::Custom(T::warn_soft(cx)))`, `Label::new("Tasks, language servers and project settings are turned off until you trust this project.")` (wraps; never truncated at 1000 px), spacer, `ZButton::ghost("zenith-banner-trust", "Trust Project…")` → `workspace.update(cx, |w, cx| w.show_worktree_trust_security_modal(true, window, cx))` (`workspace.rs:9502`), `ZButton::icon_only("zenith-banner-dismiss", IconName::Close, "Dismiss banner (the badge stays)", ZButtonVariant::Ghost)` (`button.rs:131`) → `cx.update_default_global::<DismissedBanners, _>(|d, _| { d.0.insert(store_id); })`. The kit's `on_click` gives `&mut App`; to reach `self` use `cx.listener` from the render's `Context<Self>`. The Trust button only opens the modal; it never trusts (R1).
+  3. `status.rs`: `observe_new::<Workspace>` + `workspace.status_bar().update(cx, |bar, cx| bar.add_left_item(item, window, cx))` (pattern `crates/zenith_agent_review/src/status.rs:27-34`). `RestrictedStatus { worktree_store, _subscription }` subscribes to the same event with `cx.notify()`. `StatusItemView::set_active_pane_item` does nothing. Render: when restricted, `div().id("zenith-restricted-status").debug_selector(..).role(Role::Status).aria_label("Restricted Mode: this project is not trusted").child(Badge::new("Restricted", Tone::Warn))` (`badge.rs:161`); else `div()`.
+- Tests (each fails before the code; literal values):
+
+| Test | Setup | Expected |
+|---|---|---|
+| `test_banner_hidden_after_trust` | restricted `/dl/shop`, an open item | location `Secondary`; after `zenith_trust` → `Hidden` |
+| `test_banner_dismiss_keeps_restricted` | as above, click dismiss | location `Hidden`; `has_restricted_worktrees == true` |
+| `test_banner_dismiss_hides_every_pane` | two panes, dismiss in pane 1 | pane 2 banner location `Hidden` |
+| `test_banner_comes_back_in_a_new_project` | dismiss in project A, open restricted project B | B's banner `Secondary` |
+| `test_status_shows_only_when_restricted` | restricted, draw | `debug_bounds("zenith-restricted-status")` `Some`; after trust + draw → `None` |
+| `test_banner_colours` | each theme | `(bg, border, text)` = literal table rows 1-3 |
+| `test_banner_theme_and_size_matrix` | 2 themes × 3 sizes, restricted | banner bounds `Some`, `height >= 36`, `right <= viewport.width`; status badge bounds `Some` and inside the viewport |
+
+- Gate: `cargo nextest run -p zenith_trust`; clippy `-p zenith_trust`.
 - Commit: `feat(zenith_trust): Restricted Mode banner and status item`
-- Reviewers: `code-reviewer`, `accessibility-engineer`.
+- Reviewers (T2): Opus R1 full diff, `accessibility-engineer`.
 
-### Chunk 9.3 — Title-bar badge, popover, trusted chip
+### Chunk 9.3 — Title-bar badge, popover, trusted chip, "Trusted via" with Revoke (T2: Revoke changes stored trust)
 
-- Files: NEW `crates/zenith_title_bar/src/restricted.rs`; EDIT `crates/zenith_title_bar/src/zenith_title_bar.rs` (`mod restricted; pub use restricted::restricted_badge;` and init call), `crates/zenith_title_bar/Cargo.toml` (`zenith_ui.workspace = true` if missing; `menu.workspace = true` must be in `[dependencies]`, today it is only in `[dev-dependencies]`), upstream `crates/title_bar/src/title_bar.rs` (1 line).
+Owner decision 2026-12-03 (option A): when a project is trusted because a parent folder is trusted (parent trust covers children: `can_trust`, `trusted_worktrees.rs:603-614`; saved parent paths join every new store at `:773-775`), the badge slot shows "Trusted via <parent>" with a Revoke button. Split into 9.3a (badge, popover, chip; no upstream beyond `title_bar.rs`) and 9.3b (Trusted via + Revoke; 1 more upstream site). Build 9.3a first; 9.3b waits for the owner's word on §10 Q8.
+
+#### 9.3a — badge, popover, 4 s Trusted chip
+
+- Files: NEW `crates/zenith_title_bar/src/restricted.rs`; EDIT `crates/zenith_title_bar/src/zenith_title_bar.rs` (`mod restricted; pub use restricted::restricted_badge;` and `restricted::init(cx)` in `init`, `zenith_title_bar.rs:25`), `crates/zenith_title_bar/Cargo.toml` (`menu.workspace = true` into `[dependencies]`: today it is only in `[dev-dependencies]`; `zenith_ui`, `project`, `workspace`, `zed_actions` are already there), upstream `crates/title_bar/src/title_bar.rs` (1 line).
 - Steps:
-  1. Upstream hook, `title_bar.rs` anchor (unique): `                        .children(self.render_restricted_mode(cx))` → replace with
+  1. Upstream hook, `title_bar.rs:349` anchor (unique): `                        .children(self.render_restricted_mode(cx))` → replace with
      ```rust
                              .children(zenith_title_bar::restricted_badge(&self.project, &self.workspace, cx).or_else(|| self.render_restricted_mode(cx)))
      ```
+     (`self.project: Entity<Project>` `:220`, `self.workspace: WeakEntity<Workspace>` `:223`; upstream badge `:732-770`.)
   2. `restricted.rs`:
      ```rust
      pub fn restricted_badge(project: &Entity<Project>, workspace: &WeakEntity<Workspace>, cx: &mut App) -> Option<AnyElement>
      ```
-     - Returns `None` when `!ZenithTitleBarSettings::get_global(cx).enabled` (upstream badge then renders).
-     - Restricted (`TrustedWorktrees::has_restricted_worktrees(&project.read(cx).worktree_store(), cx)`): `PopoverMenu::new("zenith-restricted-popover").trigger(RestrictedTrigger).menu(move |window, cx| Some(cx.new(|cx| RestrictedPopover::new(workspace.clone(), window, cx)))).anchor(gpui::Anchor::TopRight)`. `RestrictedTrigger` is a small `#[derive(IntoElement)]` struct implementing `Clickable` and `Toggleable` (required by `PopoverMenu::trigger`, `crates/ui/src/components/popover_menu.rs:12-14,182`), rendering the §4 badge with `Role::Button`, `aria_label("Restricted Mode")`, `aria_expanded(open)`, `tab_index(0)`, `.focus_ring(T::R_BADGE, cx)`, tooltip `Tooltip::text("This project is not trusted")`, and `on_action(menu::Confirm)` → click (UI-01 D5).
-     - Not restricted but trusted less than 4 s ago (`RecentlyTrusted` global, below): ghost chip `h_flex().id("zenith-trusted-chip").role(Role::Status).aria_label("Project trusted")` + `Icon::new(IconName::Check).color(Color::Success)` + `Label("Trusted")`.
-     - Else `None`.
-  3. `RestrictedPopover` (`Focusable + EventEmitter<DismissEvent> + Render`): width 340, §1 content; × marks `Icon::new(IconName::Close).size(IconSize::XSmall).color(Color::Error)`; `ZButton::primary("zenith-restricted-trust", "Trust Project…")` → `workspace.update(cx, |w, cx| w.show_worktree_trust_security_modal(true, window, cx))` then `cx.emit(DismissEvent)`; `ZButton::secondary("zenith-restricted-manage", "Manage trust")` → `window.dispatch_action(Box::new(zed_actions::OpenSettingsAt { path: "session.trust_all_projects".into(), target: None }), cx)` (json path `settings_ui/src/page_data.rs:333`). `on_action(menu::Cancel)` → `DismissEvent`. Root `key_context(zenith_ui::DIALOG_CONTEXT)` + `tab_group()` + the two focus actions so Tab moves between the buttons. Focus the popover handle in `new` (`window.focus(&handle, cx)`).
-  4. `RecentlyTrusted(HashMap<EntityId, Instant>)` global in `restricted.rs`. In `zenith_title_bar::init` add `restricted::init(cx)`: `cx.observe_new(|_: &mut Workspace, _, cx| restricted::subscribe_once(cx)).detach();` where `subscribe_once` (guarded by a `Subscribed` marker global) does `cx.subscribe(&TrustedWorktrees::try_get_global(cx)?, |_, event, cx| if let TrustedWorktreesEvent::Trusted(store, _) = event { record(store.entity_id(), cx); cx.spawn(async move |cx| { cx.background_executor().timer(Duration::from_secs(4)).await; cx.update(|cx| cx.refresh_windows()).ok(); }).detach(); }).detach();` (`App::refresh_windows` `crates/gpui/src/app.rs:1451`). Keep `const TRUSTED_CHIP: Duration = Duration::from_secs(4);`.
-- Tests (`zenith_title_bar`): `test_badge_none_when_trusted` (trusted project → `restricted_badge(..)` is `None` after 4 s simulated with `cx.executor().advance_clock(Duration::from_secs(5))`); `test_badge_some_when_restricted`; `test_trusted_chip_window` (trust → chip `Some` immediately, `None` after advancing 5 s); `test_popover_trust_opens_modal` (call the popover's trust handler → workspace has an active `SecurityModal`).
+     - `None` when `!ZenithTitleBarSettings::get_global(cx).enabled` (`zenith_title_bar.rs:32`; upstream badge then renders).
+     - Restricted (`TrustedWorktrees::has_restricted_worktrees(&project.read(cx).worktree_store(), cx)`): `PopoverMenu::new("zenith-restricted-popover").trigger(RestrictedTrigger { .. }).menu(move |window, cx| Some(cx.new(|cx| RestrictedPopover::new(workspace.clone(), window, cx)))).anchor(gpui::Anchor::TopRight)`. `RestrictedTrigger` is a small `#[derive(IntoElement)]` struct implementing `Clickable` and `Toggleable` (`PopoverTrigger` = `IntoElement + Clickable + Toggleable + 'static`, `crates/ui/src/components/popover_menu.rs:12-14`, `trigger` `:182`), rendering the §4 badge (bg `s.warning_background`, border `s.warning_border`, text and lock icon `T::warn_soft(cx)`) with `.debug_selector(|| "zenith-restricted-badge".into())`, `Role::Button`, `aria_label("Restricted Mode")`, `aria_expanded(open)` (`div.rs:1447`), `tab_index(0)`, `.focus_ring(T::R_BADGE, cx)` (`zenith_ui::FocusRingExt`, `focus.rs:44-47`: import the trait), tooltip `Tooltip::text("This project is not trusted")`, and `on_action(menu::Confirm)` → click.
+     - Else trusted less than 4 s ago (`RecentlyTrusted`, step 4): chip `h_flex().id("zenith-trusted-chip").role(Role::Status).aria_label("Project trusted")` + `Icon::new(IconName::Check).color(Color::Success)` + `Label::new("Trusted")`.
+     - Else (9.3b) trusted via a parent: the via chip. Else `None`.
+  3. `RestrictedPopover` (`ManagedView` = `Focusable + EventEmitter<DismissEvent> + Render`, `crates/gpui/src/window.rs:739`): width 340, bg `c.background`, `T::shadow_pop()`, `rounded(T::R_POPOVER)`, §1 content; × marks `Icon::new(IconName::Close).size(IconSize::XSmall).color(Color::Error)`; `ZButton::primary("zenith-restricted-trust", "Trust Project…")` → `workspace.update(cx, |w, cx| w.show_worktree_trust_security_modal(true, window, cx))` (`workspace.rs:9502`) then `cx.emit(DismissEvent)`; `ZButton::secondary("zenith-restricted-manage", "Manage trust")` → `window.dispatch_action(Box::new(zed_actions::OpenSettingsAt { path: "session.trust_all_projects".into(), target: None }), cx)` (`zed_actions/src/lib.rs:149`; json path `settings_ui/src/page_data.rs:333`). `on_action(menu::Cancel)` → `DismissEvent`. Root `key_context(zenith_ui::DIALOG_CONTEXT)` + `tab_group()` + the two focus actions (9.1 deviation: on the focused root). Focus the popover handle in `new` (`window.focus(&handle, cx)`). The popover never trusts (R1).
+  4. `RecentlyTrusted(HashMap<EntityId, Instant>)` global keyed by the worktree store's entity id. `restricted::init(cx)`: `cx.observe_new(|_: &mut Workspace, _, cx| restricted::subscribe_once(cx)).detach();` where `subscribe_once` (guarded by a `Subscribed` marker global) does `cx.subscribe(&TrustedWorktrees::try_get_global(cx)?, |_, event, cx| if let TrustedWorktreesEvent::Trusted(store, _) = event { record(store.entity_id(), cx); cx.spawn(async move |cx| { cx.background_executor().timer(TRUSTED_CHIP).await; cx.update(|cx| cx.refresh_windows()).ok(); }).detach(); }).detach();` (`Trusted(WeakEntity<WorktreeStore>, HashSet<PathTrust>)` `trusted_worktrees.rs:233`; `App::refresh_windows` `crates/gpui/src/app.rs:1451`). `const TRUSTED_CHIP: Duration = Duration::from_secs(4);`.
+- Tests (`zenith_title_bar`, literal values, each fails first):
+
+| Test | Setup | Expected |
+|---|---|---|
+| `test_badge_some_when_restricted` | restricted `/dl/shop` | `restricted_badge(..)` `Some`; draw → `debug_bounds("zenith-restricted-badge")` `Some` |
+| `test_badge_none_when_trusted` | trust, `advance_clock(5 s)` | `None` |
+| `test_badge_none_when_title_bar_disabled` | `zenith.title_bar.enabled = false`, restricted | `None` (upstream badge renders) |
+| `test_trusted_chip_window` | trust | chip `Some` at once; `None` after `advance_clock(5 s)` |
+| `test_popover_trust_opens_modal` | click `zenith-restricted-trust` | active `SecurityModal`; `has_restricted_worktrees == true` (popover did not trust) |
+| `test_popover_escape_closes` | open popover, `escape` | popover gone, still restricted |
+| `test_restricted_colours` | each theme | badge `(bg, border, text)` and popover bg = literal table rows 1-3, 5; chip icon = row 4 |
+| `test_badge_theme_and_size_matrix` | 2 themes × 3 sizes | badge bounds `Some`, `right <= viewport.width`; open popover: bounds width 340, `bottom <= viewport.height` (1000×420 included) |
+
 - Gate: `cargo nextest run -p zenith_title_bar -p title_bar`; clippy `-p zenith_title_bar`.
 - Commit: `feat(zenith_title_bar): Restricted Mode badge with popover and trusted chip`
-- Reviewers: `code-reviewer`, `accessibility-engineer`.
+- Reviewers (T2): Opus R1, `security-engineer` (no click path trusts), `accessibility-engineer`.
 
-### Chunk 9.4 — Run and Debug open the trust modal when restricted
+#### 9.3b — "Trusted via <parent>" chip and Revoke (owner option A)
+
+Verified facts (2026-12-03): the trust store has no read or revoke API for one folder. `trusted_paths` and `db_trusted_paths` are private (`trusted_worktrees.rs:174-183`); the only removal is `clear_trusted_paths` (`:551`, everything, "requires restart") behind `ClearTrustedWorktrees` (`workspace.rs:8668-8681`, clears the DB then `reload`). Saving happens only on `Trusted` events (`workspace.rs:1795-1815`) through `schedule_serialization` (`trusted_worktrees.rs:707`), and `save_trusted_worktrees` replaces the whole table (`persistence.rs:2653`, `pub(crate)`). The serialized set is the union of every store's `trusted_paths` plus `db_trusted_paths` (`:716-750`), so a revoke must remove the folder from every store on that host AND from `db_trusted_paths`, or it comes back on the next save or restart (fail-open). Language servers and loaded settings do not stop when trust is removed (`restrict`, `:441`, only marks; upstream restarts for this), so Revoke restarts Zenith.
+
+- Files: upstream `crates/project/src/trusted_worktrees.rs` (NEW appended block, 1 site), upstream `crates/workspace/src/security_modal.rs` (grow the existing appended block), `crates/zenith_title_bar/src/restricted.rs`.
+- Steps:
+  1. Append to `trusted_worktrees.rs` (after the last item):
+     ```rust
+     // ---- Zenith (UI-09 9.3b): which trusted folder covers a project; revoke one folder. ----
+     impl TrustedWorktreesStore {
+         /// Outermost trusted folder STRICTLY above a visible folder worktree of this store
+         /// (same `path_style.starts_with` test as `can_trust`). `None` when `trust_all_worktrees` is on.
+         pub fn zenith_trusted_via(&self, worktree_store: &Entity<WorktreeStore>, cx: &App) -> Option<PathBuf>;
+         /// Removes `folder` and every trust entry at or under it (AbsPath, and Worktree ids whose
+         /// path is at or under it) from every store with the same host, and from
+         /// `db_trusted_paths[host]`; then runs `can_trust` on each visible worktree of those stores
+         /// so they are restricted again and `Restricted` is emitted.
+         pub fn zenith_revoke(&mut self, worktree_store: &Entity<WorktreeStore>, folder: &Path, cx: &mut Context<Self>);
+     }
+     ```
+     Paths are compared component-wise (`/dl2/x` is not under `/dl`). Sort candidates with `PathBuf` order so the outermost wins.
+  2. In the `security_modal.rs` appended block add
+     ```rust
+     /// Revoke `folder` on this store's host, save the trust table now (not throttled), then restart.
+     pub fn zenith_revoke_trust(worktree_store: Entity<WorktreeStore>, folder: PathBuf, cx: &mut App) -> Task<anyhow::Result<()>>
+     ```
+     It calls `zenith_revoke`, then `schedule_serialization` with a closure that runs `WorkspaceDb::global(cx).save_trusted_worktrees(paths)` and signals a `oneshot` when done; awaits it; on `Ok` calls `crate::reload(cx)` (`workspace.rs:12446`); on `Err` returns it (caller shows "Could not save. Trust for <folder> returns after a restart." as an error toast and does not restart). Never calls `trust`.
+  3. `restricted.rs`: in `restricted_badge`, after the 4 s chip branch: `zenith_trusted_via` is `Some(folder)` → a neutral chip trigger (`.debug_selector(|| "zenith-trusted-via".into())`, `Role::Button`, `aria_label("Trusted via <folder>")`, text `Trusted via <folder>` in `c.text_muted`, check icon `s.success`, `focus_ring`) opening `TrustedViaPopover` (340 wide, same shell as step 3): "Trusted via <folder>" (semibold), "Every project in <folder> is trusted, so this one is too." (muted), `ZButton::danger("zenith-trust-revoke", "Revoke…")`, `ZButton::secondary("zenith-trust-manage", "Manage trust")`. Revoke → `window.prompt(PromptLevel::Warning, "Revoke trust for <folder>?", Some("Every project in this folder opens in Restricted Mode. Zenith restarts to turn project features off."), &["Revoke and Restart", "Cancel"], cx)`; only "Revoke and Restart" calls `zenith_revoke_trust`. `<folder>`: local paths shorten the home prefix to `~`; remote paths stay absolute (R5).
+- Tests (literal paths; each fails first):
+
+| Test | Setup | Expected |
+|---|---|---|
+| `test_trusted_via_parent` | trust `/dl/shop` with the parent box ticked, add worktree `/dl/other` | `zenith_trusted_via == Some("/dl")`; chip label `"Trusted via /dl"` |
+| `test_no_via_when_trusted_directly` | trust `/dl/shop`, box off | `zenith_trusted_via == None`; badge `None` after 5 s |
+| `test_via_is_component_wise` | trusted parent `/dl`, worktree `/dl2/x` | `/dl2/x` restricted; `zenith_trusted_via == None` |
+| `test_via_none_when_trust_all` | `session.trust_all_projects = true` | `None` |
+| `test_revoke_restricts_and_saves` | trusted `/dl` + `/work/p`, revoke `/dl` | `has_restricted_worktrees == true`; `fetch_trusted_worktrees()` paths == `{"/work/p"}` |
+| `test_revoke_removes_children_trusted_directly` | `/dl/shop` trusted directly and via `/dl`, revoke `/dl` | `/dl/shop` restricted; DB has no path under `/dl` |
+| `test_revoke_all_stores_same_host` | two projects under `/dl`, revoke from one | both restricted; next `Trusted` save (trust `/x/y`) writes `{"/x/y"}` only |
+| `test_revoke_cancel_changes_nothing` | prompt → "Cancel" | still trusted; DB unchanged |
+| `test_trusted_via_theme_and_size_matrix` | 2 themes × 3 sizes | chip bounds `Some`, `right <= viewport.width`; popover `bottom <= viewport.height`; chip icon = literal row 4 |
+
+- Gate: `cargo nextest run -p project -E 'test(trusted)' -p workspace -E 'test(security) + test(zenith)' -p zenith_title_bar`; clippy `-p zenith_title_bar`; `cargo check -p zenith`.
+- Commit: `feat(zenith_title_bar): Trusted via <folder> chip with Revoke`
+- Reviewers (T2): Opus plan check of this sub-chunk, Opus R1 full diff, `security-engineer` (revoke completeness: no path under the folder survives in memory or DB on any store of the host; save before restart), `accessibility-engineer`.
+
+### Chunk 9.4 — Run, Debug and Rerun open the trust modal when restricted (T2: gates running project code)
 
 - Files: EDIT `crates/zenith_title_bar/src/run.rs`. Fork code only.
-- Steps: in `launch` (`run.rs:371`), first compute `let restricted = TrustedWorktrees::has_restricted_worktrees(&workspace.project().read(cx).worktree_store(), cx);`. When `restricted`, call `workspace.show_worktree_trust_security_modal(true, window, cx)` and return before any `start`. In `run_controls` (`run.rs:517`) keep the buttons enabled and set `.tooltip(Tooltip::text(if debug { "Debug is off in Restricted Mode. Trust the project to enable it." } else { "Run is off in Restricted Mode. Trust the project to enable it." }))` when restricted. Both actions (`RunSelected`, `DebugSelected`, registered at `run.rs:351-358`) go through `launch`.
-- Tests: `test_run_selected_opens_trust_modal_when_restricted` and `test_debug_selected_opens_trust_modal_when_restricted`: restricted project, dispatch the action, assert an active `SecurityModal` and that no run started; trusted project: no modal.
+- Steps:
+  1. At the top of `launch` (`run.rs:371`), before `RunModel::for_project`, `model.refresh` and the `Rerun`/`Spawn` fallbacks (`:393-396`): `if TrustedWorktrees::has_restricted_worktrees(&workspace.project().read(cx).worktree_store(), cx) { workspace.show_worktree_trust_security_modal(true, window, cx); return; }`. All three actions go through `launch`: `RunSelected`, `DebugSelected`, `RerunLast` (`run.rs:351-359`). `StopRun` stays ungated.
+  2. `run_controls(project, compact, cx)` (`run.rs:517`) computes `restricted` the same way. `run_button` (`:611`) gains a `tooltip: Option<&'static str>` override (else `crate::action_tooltip(title, ..)` as today) and a `.debug_selector(|| id.into())`; when restricted pass `"Run is off in Restricted Mode. Trust the project to enable it."` for `zenith-run` and `"Debug is off in Restricted Mode. Trust the project to enable it."` for `zenith-debug`. Buttons stay enabled (the click opens the modal).
+- Tests (literal; each fails first):
+
+| Test | Setup | Expected |
+|---|---|---|
+| `test_run_selected_opens_trust_modal_when_restricted` | restricted, dispatch `RunSelected` | active `SecurityModal`; `RunModel::is_running == false` |
+| `test_debug_selected_opens_trust_modal_when_restricted` | restricted, `DebugSelected` | same |
+| `test_rerun_last_opens_trust_modal_when_restricted` | restricted, `RerunLast` | same; no `Spawn` modal |
+| `test_run_selected_runs_when_trusted` | trusted | no `SecurityModal` |
+| `test_run_tooltip_when_restricted` | restricted / trusted | tooltip text literal above / `"Run"` |
+| `test_run_gate_theme_and_size_matrix` | 2 themes × 3 sizes, restricted | `debug_bounds("zenith-run")` and `("zenith-debug")` `Some`, inside the viewport; click `zenith-run` → active `SecurityModal` |
+
+- Gate: `cargo nextest run -p zenith_title_bar`; clippy `-p zenith_title_bar`.
 - Commit: `feat(zenith_title_bar): Run and Debug open the trust prompt in Restricted Mode`
+- Reviewers (T2): Opus R1, `security-engineer` (every launch path gated, fallback dispatches included).
 
 ### Chunk 9.5 (optional, owner Q1) — Shrink the upstream diff in `security_modal.rs`
 
@@ -321,12 +437,13 @@ Fork rule: README.md must start with the `> [!IMPORTANT]` review line; add it if
 | File | Anchor | Inserted | Why not in a fork crate |
 |---|---|---|---|
 | `crates/workspace/src/security_modal.rs` | after the `restricted_paths.is_empty()` early return in `render` | 1 statement: call `SecurityModalRenderer` if set | The modal type is found by type in `workspace.rs`; its render is the only seam |
-| `crates/workspace/src/security_modal.rs` | end of file | appended block: `SecurityModalRenderer` global + `zenith_*` accessors (~60 lines) | Private fields and methods are only reachable from the same module |
+| `crates/workspace/src/security_modal.rs` | end of file | appended block: `SecurityModalRenderer` global + `zenith_*` accessors (104 lines as built) + 9.3b `zenith_revoke_trust` | Private fields and methods are only reachable from the same module |
+| `crates/project/src/trusted_worktrees.rs` (9.3b) | end of file | appended `impl TrustedWorktreesStore { zenith_trusted_via, zenith_revoke }` | `trusted_paths` / `db_trusted_paths` are private; no per-folder read or revoke exists |
 | `crates/title_bar/src/title_bar.rs` | `.children(self.render_restricted_mode(cx))` (line 349) | replaced by `zenith_title_bar::restricted_badge(..).or_else(..)` | Badge sits inside upstream's title-bar section |
 | `Cargo.toml` (root) | `members`, after `"crates/zenith_todo",` | `"crates/zenith_trust",` | new crate |
 | `Cargo.toml` (root) | `[workspace.dependencies]`, after `zenith_todo = …` | `zenith_trust = { path = "crates/zenith_trust" }` | new crate |
 
-Total: 5 sites (the appended block counts as one). Upstream-PR candidate (plan 16 A2): a generic `SecurityModal` render override.
+Total: 5 sites (the appended block counts as one); 6 with 9.3b. Upstream-PR candidate (plan 16 A2): a generic `SecurityModal` render override.
 
 ## 7. Visual acceptance
 
@@ -384,6 +501,7 @@ screenshots the owner must take (§7 items for this chunk).
 5. **ANSWERED: accept.** **Initial focus** on the dialog root (Enter trusts) instead of a ring on Trust and Continue (D6). Recommendation: accept.
 6. **ANSWERED: keep upstream's position.** **Badge position**: upstream puts it at the left after the app menu; the board shows it at the right before Run. Recommendation: UI-02 decides the title-bar layout; this plan keeps upstream's position.
 7. **Status text**: board windows show plain "Restricted Mode", the states card shows an amber "Restricted" badge. Recommendation: the badge (more visible, not colour alone because it has text).
+8. **9.3b upstream cost** (owner option A, 2026-12-03): "Trusted via" + Revoke needs one more upstream site (appended block in `trusted_worktrees.rs`, ~50 lines) and a Revoke that restarts Zenith (language servers and loaded settings do not stop otherwise). Revoke also untrusts projects inside the folder that were trusted on their own (fail-closed). Recommendation: accept both; build 9.3a first.
 
 ## Chunk 9.1 status + deviations (2026-12-03)
 
