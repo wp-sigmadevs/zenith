@@ -265,6 +265,7 @@ Gates per §5, unpiped, report exit codes.
 ## 10. Open questions
 - **Q-a. cmd-D for "Don't Save"** (native NSAlert has it)? Recommendation: no in v1; add later via a `PromptButton` role, not label matching.
 - **Q-b. 55.2 dialog width:** keep 560 px for short prompts (board 14) or a narrower 440 px "alert" width? Recommendation: 560, one dialog width.
+- **Answered 2026-12-03 (owner "go with your rec"):** Q-a no cmd-D in v1 (later via a `PromptButton` role); Q-b 560 px.
 
 ## 11. Not verified / doc fixes
 - Not verified: gpui observer call order (test pins it), `update_user_settings`/`theme_settings::set_theme` signatures, whether a prompt in a background window brings it forward.
