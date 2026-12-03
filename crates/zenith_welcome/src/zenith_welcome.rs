@@ -547,6 +547,25 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    async fn trust_all_sub_label_names_the_risk_on_one_line(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = workspace(cx).await;
+        cx.dispatch_action(OpenOnboarding);
+        cx.run_until_parked();
+        cx.update(|_, cx| view::request_page(workspace.entity_id(), Page::Customize, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let trust = cx
+            .debug_bounds("zenith-welcome-sub-Trust all projects")
+            .expect("trust sub-label");
+        let agents = cx
+            .debug_bounds("zenith-welcome-sub-Agents")
+            .expect("agents sub-label");
+        // 643 px wide, so one line at this window's 1920 px; it wraps in a window under ~1000 px.
+        assert_eq!(trust.size.height, agents.size.height, "one line");
+    }
+
     // The switches on the page are wired to the write functions: click them as a user would.
     #[gpui::test]
     async fn customize_switches_are_wired_to_settings(cx: &mut TestAppContext) {

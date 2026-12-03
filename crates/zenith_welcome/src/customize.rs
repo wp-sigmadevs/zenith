@@ -15,6 +15,8 @@ use zenith_ui::{Badge, Select, Tone, ZButton, tokens};
 /// Upstream lists Claude and Codex first; the Agents row reads the first one.
 const PRIMARY_AGENTS: usize = 2;
 
+const TRUST_ALL_SUB: &str = "Skips the trust prompt for every folder; projects can then run language servers, tasks and MCP servers";
+
 /// One dropdown entry: label, whether it is the current value, what choosing it does.
 type Choice = (SharedString, bool, Rc<dyn Fn(&mut App)>);
 
@@ -103,11 +105,11 @@ pub fn render_customize(cx: &mut App) -> impl IntoElement {
         ))
         .child(row(
             "Trust all projects",
-            Some("Skips the trust prompt for every folder".into()),
+            Some(TRUST_ALL_SUB.into()),
             toggle(
                 "zenith-welcome-trust",
                 "Trust all projects",
-                Some("Skips the trust prompt for every folder"),
+                Some(TRUST_ALL_SUB),
                 trust,
                 11,
                 set_trust_all,
@@ -144,9 +146,13 @@ fn row(
                         .weight(FontWeight::SEMIBOLD),
                 )
                 .children(sub.map(|sub| {
-                    Label::new(sub)
-                        .size(LabelSize::Custom(tokens::FS_SMALL))
-                        .color(Color::Muted)
+                    div()
+                        .debug_selector(|| format!("zenith-welcome-sub-{title}"))
+                        .child(
+                            Label::new(sub)
+                                .size(LabelSize::Custom(tokens::FS_SMALL))
+                                .color(Color::Muted),
+                        )
                 })),
         )
         .child(control)
@@ -296,6 +302,14 @@ const KEYMAPS: [(&str, IconName, BaseKeymap); 8] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trust_all_sub_label_names_what_projects_can_then_run() {
+        assert_eq!(
+            TRUST_ALL_SUB,
+            "Skips the trust prompt for every folder; projects can then run language servers, tasks and MCP servers"
+        );
+    }
 
     #[test]
     fn claude_and_codex_lead_the_agent_list() {
