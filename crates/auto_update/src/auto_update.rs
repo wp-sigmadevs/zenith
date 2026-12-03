@@ -308,6 +308,9 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
 }
 
 pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
+    if zenith_updates_blocked() {
+        return zenith_updates_notice(window, cx);
+    }
     if let Some(message) = option_env!("ZED_UPDATE_EXPLANATION")
         .map(ToOwned::to_owned)
         .or_else(|| env::var("ZED_UPDATE_EXPLANATION").ok())
@@ -343,6 +346,9 @@ pub fn check(_: &Check, window: &mut Window, cx: &mut App) {
 }
 
 pub fn release_notes_url(cx: &mut App) -> Option<String> {
+    if zenith_updates_blocked() {
+        return None;
+    }
     let release_channel = ReleaseChannel::try_global(cx)?;
     let url = match release_channel {
         ReleaseChannel::Stable | ReleaseChannel::Preview => {
@@ -519,6 +525,9 @@ impl AutoUpdater {
     }
 
     pub fn poll(&mut self, check_type: UpdateCheckType, cx: &mut Context<Self>) {
+        if zenith_updates_blocked() {
+            return;
+        }
         if check_type.is_manual() {
             self.dismissed_status = None;
         }
@@ -738,6 +747,10 @@ impl AutoUpdater {
     }
 
     async fn update(this: Entity<Self>, cx: &mut AsyncApp) -> Result<()> {
+        anyhow::ensure!(
+            !zenith_updates_blocked(),
+            "upstream updates are off in Zenith"
+        );
         let (client, installed_version, previous_status, release_channel) =
             this.read_with(cx, |this, cx| {
                 (
@@ -1354,6 +1367,23 @@ pub async fn finalize_auto_update_on_quit() {
             _ = cmd.status().await;
         }
     }
+}
+
+// Zenith: upstream's updater asks Zed's servers and would copy Zed's build over Zenith.app, so no
+// check, download or install may start. Updates will come from GitHub Releases (plan UI-13).
+// Off only for this crate's own unit tests, which exercise upstream's state machine.
+pub fn zenith_updates_blocked() -> bool {
+    !cfg!(test)
+}
+
+pub fn zenith_updates_notice(window: &mut Window, cx: &mut App) {
+    drop(window.prompt(
+        gpui::PromptLevel::Info,
+        "Check for Updates",
+        Some("Updates come from GitHub Releases \u{2014} coming soon."),
+        &["OK"],
+        cx,
+    ));
 }
 
 #[cfg(test)]

@@ -91,6 +91,9 @@ fn view_release_notes_locally(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    if auto_update::zenith_updates_blocked() {
+        return auto_update::zenith_updates_notice(window, cx);
+    } // Zenith: no request to Zed's release-notes API
     let release_channel = ReleaseChannel::global(cx);
 
     if matches!(

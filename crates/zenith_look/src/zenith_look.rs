@@ -156,3 +156,5 @@ pub fn load(registry: &ThemeRegistry, root: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod upstream_updater_tests;

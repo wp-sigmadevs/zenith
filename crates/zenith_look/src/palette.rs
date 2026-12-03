@@ -9,6 +9,8 @@ use std::any::TypeId;
 
 fn hide(cx: &mut App) {
     CommandPaletteFilter::update_global(cx, |filter, _| {
+        // Upstream's updater would fetch Zed's build (UI-13 13.3); its handlers are no-ops too.
+        filter.hide_namespace("auto_update");
         filter.hide_action_types(&[
             TypeId::of::<zed_actions::GetMerch>(),
             TypeId::of::<zed_actions::OpenDocs>(),
