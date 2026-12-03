@@ -59,3 +59,6 @@ Board paths: v3 = `project-docs/mockups/claude-design-v3/`, orig = `project-docs
 | UI-52 | Accounts and MCP | 50 | 33 | A |
 | UI-53 | PhpStorm migration | 51 | 31 | A |
 | UI-54 | IDE server | 62 | 06 | A |
+| UI-07b | PhpStorm menu bar | orig menus | 07 | A |
+| UI-55 | Dialogs and toasts | 14, 53 | 18 | A |
+| UI-56 | GitHub settings sync | 50 (reuses UI-52 block) | 33 | A |
