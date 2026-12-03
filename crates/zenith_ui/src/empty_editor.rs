@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui::{Action, ElementId, FontWeight, Role, SharedString};
+use gpui::{Action, ElementId, Entity, FontWeight, Role, SharedString, canvas};
 use ui::{Icon, IconName, IconSize, prelude::*};
 
 use crate::{FocusRingExt as _, KeyCaps, LogoMark, keycaps::keystroke_glyphs, tokens as T};
@@ -18,6 +18,7 @@ pub struct HintRow {
 #[derive(IntoElement)]
 pub struct EmptyEditor {
     no_project: bool,
+    hints: bool,
     rows: Vec<HintRow>,
 }
 
@@ -25,8 +26,16 @@ impl EmptyEditor {
     pub fn new(rows: Vec<HintRow>) -> Self {
         Self {
             no_project: false,
+            hints: true,
             rows,
         }
+    }
+
+    /// Whether the hint rows and the drop tip may be drawn (`zenith.empty_editor.hints`).
+    /// Even when on, they are left out of a pane too short to fit them.
+    pub fn hints(mut self, hints: bool) -> Self {
+        self.hints = hints;
+        self
     }
 
     /// `"No project open"`; the caller leaves Go to File out of `rows`.
@@ -76,10 +85,12 @@ impl RenderOnce for EmptyEditor {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = cx.theme().colors();
         let hover_bg = colors.element_hover;
-        v_flex()
-            .size_full()
+        let measured = window.use_state(cx, |_, _| Measured::default());
+        let show_hints = self.hints && measured.read(cx).fits();
+        let content = v_flex()
+            .relative()
+            .flex_shrink_0()
             .items_center()
-            .justify_center()
             .gap(px(22.))
             .child(LogoMark::new(56.))
             .child(
@@ -93,7 +104,7 @@ impl RenderOnce for EmptyEditor {
                     .weight(FontWeight::SEMIBOLD),
                 ),
             )
-            .child(
+            .children(show_hints.then(|| {
                 v_flex()
                     .id("zenith-empty-hint-list")
                     .w(px(420.))
@@ -144,10 +155,11 @@ impl RenderOnce for EmptyEditor {
                                 ),
                             )
                             .child(KeyCaps::new(keys))
-                    })),
-            )
-            .child(
+                    }))
+            }))
+            .children(show_hints.then(|| {
                 h_flex()
+                    .debug_selector(|| "zenith-empty-drop-tip".into())
                     .gap(px(6.))
                     .child(
                         Icon::new(IconName::Info)
@@ -158,9 +170,71 @@ impl RenderOnce for EmptyEditor {
                         Label::new("Drop a file here to open it")
                             .size(LabelSize::Custom(T::FS_SMALL))
                             .color(Color::Placeholder),
-                    ),
-            )
+                    )
+            }))
+            // The full height (title and hints) is only measured while the hints are drawn,
+            // so a pane that later grows knows how much room they need.
+            .when(show_hints, |this| {
+                this.child(measure(measured.clone(), Measure::Content))
+            });
+
+        v_flex()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .items_center()
+            .justify_center()
+            .child(measure(measured, Measure::Pane))
+            .child(content)
     }
+}
+
+/// What a pane of this size has shown so far: its own height and the height of the whole
+/// content (title and hints) the last time the hints were drawn.
+#[derive(Default)]
+struct Measured {
+    pane: Pixels,
+    content: Pixels,
+}
+
+impl Measured {
+    /// Nothing is known on the first frame, so the hints start out drawn; a measurement
+    /// that shows they do not fit hides them a frame later.
+    fn fits(&self) -> bool {
+        self.pane == px(0.) || self.content == px(0.) || self.pane >= self.content
+    }
+}
+
+enum Measure {
+    Pane,
+    Content,
+}
+
+/// An invisible element that fills its parent and reports the parent's height. The report
+/// is deferred out of the draw: a notify during a draw schedules no frame, so the pane
+/// would keep its old hints until something else redrew it.
+fn measure(measured: Entity<Measured>, what: Measure) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let height = bounds.size.height;
+            let measured = measured.clone();
+            window.defer(cx, move |_, cx| {
+                measured.update(cx, |measured, cx| {
+                    let slot = match what {
+                        Measure::Pane => &mut measured.pane,
+                        Measure::Content => &mut measured.content,
+                    };
+                    if *slot != height {
+                        *slot = height;
+                        cx.notify();
+                    }
+                });
+            });
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 #[cfg(test)]
@@ -308,6 +382,96 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("zenith-empty-title").is_some());
+    }
+
+    /// An empty pane of a given height (board 12: panes squeezed between an editor and a
+    /// terminal), with the hints on or off.
+    struct PaneProbe {
+        height: Pixels,
+        hints: bool,
+    }
+
+    impl Render for PaneProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .h(self.height)
+                .w(px(600.))
+                .child(EmptyEditor::new(sample_rows()).hints(self.hints))
+        }
+    }
+
+    /// The pane measures itself after a draw and hands the result over outside it: draw,
+    /// let the deferred update run, draw again.
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn pane(
+        height: f32,
+        hints: bool,
+        cx: &mut gpui::TestAppContext,
+    ) -> &mut gpui::VisualTestContext {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| PaneProbe {
+            height: px(height),
+            hints,
+        });
+        settle(cx);
+        cx
+    }
+
+    #[gpui::test]
+    fn test_tall_pane_draws_the_hints(cx: &mut gpui::TestAppContext) {
+        let cx = pane(700., true, cx);
+        assert!(cx.debug_bounds("zenith-empty-hint-0").is_some());
+        assert!(cx.debug_bounds("zenith-empty-drop-tip").is_some());
+        assert!(cx.debug_bounds("zenith-empty-title").is_some());
+    }
+
+    #[gpui::test]
+    fn test_short_pane_draws_no_hints(cx: &mut gpui::TestAppContext) {
+        let cx = pane(200., true, cx);
+        for hint in [
+            "zenith-empty-hint-0",
+            "zenith-empty-hint-1",
+            "zenith-empty-hint-2",
+            "zenith-empty-hint-3",
+        ] {
+            assert!(
+                cx.debug_bounds(hint).is_none(),
+                "{hint} drawn in a pane that cannot fit it"
+            );
+        }
+        assert!(cx.debug_bounds("zenith-empty-drop-tip").is_none());
+        assert!(cx.debug_bounds("zenith-empty-title").is_some());
+    }
+
+    #[gpui::test]
+    fn test_hints_setting_off_draws_no_hints(cx: &mut gpui::TestAppContext) {
+        let cx = pane(700., false, cx);
+        assert!(cx.debug_bounds("zenith-empty-hint-0").is_none());
+        assert!(cx.debug_bounds("zenith-empty-drop-tip").is_none());
+        assert!(cx.debug_bounds("zenith-empty-title").is_some());
+    }
+
+    /// The pane grows again (the user drags the terminal down): the hints come back.
+    #[gpui::test]
+    fn test_hints_return_when_the_pane_grows(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (view, cx) = cx.add_window_view(|_, _| PaneProbe {
+            height: px(200.),
+            hints: true,
+        });
+        settle(cx);
+        assert!(cx.debug_bounds("zenith-empty-hint-0").is_none());
+        view.update(cx, |view, cx| {
+            view.height = px(700.);
+            cx.notify();
+        });
+        settle(cx);
+        assert!(cx.debug_bounds("zenith-empty-hint-0").is_some());
     }
 
     #[test]

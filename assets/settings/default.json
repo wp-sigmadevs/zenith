@@ -3083,6 +3083,13 @@
       "enabled": true,
     },
 
+    // Empty editor pane.
+    "empty_editor": {
+      // List Search Everywhere, Go to File, Recent Files and Open Project with a "drop a
+      // file" tip. A pane too short to fit them never shows them.
+      "hints": true,
+    },
+
     // WordPress Hooks tool window: hooks and listeners of a WordPress project.
     "wordpress": {
       "enabled": true,

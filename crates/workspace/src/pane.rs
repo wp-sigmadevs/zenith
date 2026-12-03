@@ -4651,7 +4651,7 @@ impl Render for Pane {
                             if !self.should_display_welcome_page {
                                 placeholder
                             } else if has_worktrees {
-                                placeholder.child(zenith_empty_editor())
+                                placeholder.child(zenith_empty_editor(cx))
                             } else {
                                 if self.welcome_page.is_none() {
                                     let workspace = self.workspace.clone();
@@ -9994,7 +9994,15 @@ fn zenith_active_tab_line(cx: &App) -> gpui::Div {
 }
 
 /// Zenith: the hint rows shown in an empty editor while a project is open.
-fn zenith_empty_editor() -> zenith_ui::EmptyEditor {
+fn zenith_empty_editor(cx: &App) -> zenith_ui::EmptyEditor {
+    // `zenith.empty_editor.hints`; a pane too short for the hints leaves them out regardless.
+    let hints = cx
+        .global::<SettingsStore>()
+        .merged_settings()
+        .zenith
+        .as_ref()
+        .and_then(|zenith| zenith.empty_editor.as_ref()?.hints)
+        .unwrap_or(true);
     let mac = cfg!(target_os = "macos");
     let glyphs = |keys: &[&'static str]| {
         keys.iter()
@@ -10043,6 +10051,7 @@ fn zenith_empty_editor() -> zenith_ui::EmptyEditor {
             &["Ctrl", "O"],
         ),
     ])
+    .hints(hints)
 }
 
 /// What a replacement tab menu needs to know about the tab that was right-clicked.
@@ -10261,7 +10270,8 @@ mod zenith_tests {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
         });
         let fs = FakeFs::new(cx.executor());
-        fs.insert_tree("/root", serde_json::json!({ "a.php": "" })).await;
+        fs.insert_tree("/root", serde_json::json!({ "a.php": "" }))
+            .await;
         let project = Project::test(fs, ["/root".as_ref()], cx).await;
         let (_workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));

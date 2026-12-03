@@ -58,6 +58,18 @@ pub struct ZenithSettingsContent {
     pub inspection_widget: Option<ZenithInspectionWidgetSettingsContent>,
     /// Settings for opening a project from the file dialog.
     pub open_project: Option<ZenithOpenProjectSettingsContent>,
+    /// Settings for the empty editor pane.
+    pub empty_editor: Option<ZenithEmptyEditorSettingsContent>,
+}
+
+/// Settings for the empty editor pane.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct ZenithEmptyEditorSettingsContent {
+    /// Whether an empty editor pane lists Search Everywhere, Go to File, Recent Files and Open
+    /// Project with a "drop a file" tip. They are always left out of a pane too short to fit them.
+    ///
+    /// Default: true
+    pub hints: Option<bool>,
 }
 
 /// Settings for opening a project from the file dialog.
