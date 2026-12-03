@@ -13,7 +13,24 @@ pub fn init() {
     editor::set_code_lens_hidden(is_builtin_call_row);
 }
 
-/// PHP `define(...)` rows get no lens: a built-in call, and its "N usages" is noise.
+/// Keywords that can sit right before a `(` without being a function call.
+const NOT_CALLS: [&str; 12] = [
+    "function", "fn", "if", "elseif", "while", "for", "foreach", "switch", "catch", "match",
+    "array", "list",
+];
+/// Language constructs that take no parentheses but are statements, not declarations.
+const CONSTRUCTS: [&str; 6] = [
+    "include",
+    "include_once",
+    "require",
+    "require_once",
+    "echo",
+    "print",
+];
+
+/// PHP rows that are a call statement (`define(...)`, `add_action(...)`, `require_once ...`) get
+/// no lens: the "N usages" of a built-in or API function is noise. Declarations (`function`,
+/// `class`, `const`, methods with modifiers) and assignments (`$x = foo();`) keep theirs.
 fn is_builtin_call_row(snapshot: &MultiBufferSnapshot, row_start: Point) -> bool {
     if !snapshot
         .language_at(row_start)
@@ -24,12 +41,18 @@ fn is_builtin_call_row(snapshot: &MultiBufferSnapshot, row_start: Point) -> bool
     let head: String = snapshot
         .chars_at(row_start)
         .take_while(|c| *c != '\n')
-        .take(32)
+        .take(160)
         .collect();
-    let call = head.trim_start().trim_start_matches('\\');
-    call.get(..6)
-        .is_some_and(|name| name.eq_ignore_ascii_case("define"))
-        && call[6..].trim_start().starts_with('(')
+    let head = head.trim_start().trim_start_matches('\\');
+    let name_end = head
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\\'))
+        .unwrap_or(head.len());
+    let (name, rest) = head.split_at(name_end);
+    if !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+        return false;
+    }
+    let is_one_of = |words: &[&str]| words.iter().any(|word| name.eq_ignore_ascii_case(word));
+    is_one_of(&CONSTRUCTS) || (rest.trim_start().starts_with('(') && !is_one_of(&NOT_CALLS))
 }
 
 /// The UI font; the editor scales the size by 0.9 as it does for its own lens.
@@ -175,10 +198,51 @@ mod tests {
         let php = "<?php\ndefine('A', 1);\n    \\DEFINE ( 'B', 2 );\nfunction define_x() {}\nconst C = 1;\n$defined = 1;\nundefine('D');";
         assert_eq!(
             hidden_rows("PHP", php, cx),
-            [false, true, true, false, false, false, false]
+            // `undefine('D')` is a call too now (was "not define" when only define() was hidden).
+            [false, true, true, false, false, false, true]
         );
         // Other languages keep their lens.
         assert_eq!(hidden_rows("JavaScript", "define('A', 1);", cx), [false]);
+    }
+
+    // Owner: no lens above any call of a PHP built-in (or plugin API) function, only above
+    // declarations.
+    #[gpui::test]
+    fn test_php_call_statements_get_no_lens_but_declarations_do(cx: &mut TestAppContext) {
+        let table = [
+            ("define('X', 1);", true),
+            ("\\define('X',1);", true),
+            ("add_action('init', 'f');", true),
+            ("  \\WP\\add_action ( 'init', 'f' );", true),
+            ("ini_set('display_errors', '1');", true),
+            ("require_once __DIR__ . '/a.php';", true),
+            ("include 'b.php';", true),
+            ("function foo() {", false),
+            ("public static function bar()", false),
+            ("abstract protected function baz();", false),
+            ("final class A {", false),
+            ("class A {", false),
+            ("interface I {", false),
+            ("trait T {", false),
+            ("enum E: string {", false),
+            ("const X = 1;", false),
+            ("$x = foo();", false),
+            ("Foo::bar();", false),
+            ("function () {", false),
+            ("if ($a) {", false),
+            ("requirements_met();", true),
+            ("required_thing = 1;", false),
+        ];
+        let text = table.map(|(row, _)| row).join("\n");
+        let hidden = hidden_rows("PHP", &text, cx);
+        for ((row, expected), got) in table.into_iter().zip(hidden) {
+            assert_eq!(got, expected, "{row:?}");
+        }
+        // Other languages keep their lens.
+        assert_eq!(
+            hidden_rows("JavaScript", "add_action('init');", cx),
+            [false]
+        );
     }
 
     #[gpui::test]
