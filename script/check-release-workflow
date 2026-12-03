@@ -38,5 +38,9 @@ awk '
   END { exit bad }
 ' "$wf" || rc=1
 
+# 6. a tag ref always builds the full `release` profile, and only a tag PUSH can publish
+grep -Fq "ZENITH_CARGO_PROFILE: \${{ github.ref_type == 'tag' && 'release' ||" "$wf" || bad "profile not forced to release on tag refs"
+grep -Fq "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/zenith-v')" "$wf" || bad "release job not gated to tag push events"
+
 [[ $rc -eq 0 ]] && echo "check-release-workflow: OK ($wf)"
 exit $rc

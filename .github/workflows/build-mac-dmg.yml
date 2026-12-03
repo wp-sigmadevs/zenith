@@ -1,13 +1,21 @@
 # Build the Zenith macOS DMG (Apple Silicon) and publish it as a draft release on tags `zenith-v*`.
 #
+# Triggers:
+#  - tag `zenith-v*`: full `release` profile build, then a draft release
+#  - manual run (workflow_dispatch): `profile` input picks `release-dmg-test` (default, faster, no LTO or debuginfo)
+#    or `release`; builds and uploads an artifact only
+#  - weekly schedule (Mon 03:17 UTC): cache warm-up build of the `release` profile; no artifact, no release
+#  - only runs on `main` and `develop` write the cargo cache; other refs read it
+#
 # Safety properties (checked by script/check-release-workflow):
-#  - triggers: tags `zenith-v*` and manual runs only; no PR-triggered runs, never upstream `v*` tags
+#  - triggers: tag push `zenith-v*` (release), manual runs (artifact only) and a weekly schedule (cache warm-up);
+#    no PR-triggered runs, never upstream `v*` tags; a manual run on a tag ref still builds `release` and never publishes
 #  - top-level `permissions: contents: read`; only the `release` job can write
 #  - every third-party action is pinned to a full commit SHA
 #  - no secrets and no PAT: the release uses the job's GITHUB_TOKEN in this same repository
 #  - untrusted/ref-derived values reach shell only through `env:`, never `${{ }}` inside `run:`
 #  - the build is ad-hoc signed, NOT notarised (no Apple Developer account)
-#  - workflow_dispatch builds and uploads an artifact only; publishing needs a tag
+#  - workflow_dispatch builds and uploads an artifact only; publishing needs a tag PUSH (the release job checks the event)
 #  - the release is created as a DRAFT: the owner reviews it and clicks Publish by hand
 #  - owner setup (repo Settings, not in this file): a tag ruleset restricting who can create `zenith-v*` tags
 #    (a tag push is what triggers a release); no `release` environment is used
@@ -15,9 +23,19 @@ name: Build macOS DMG
 
 on:
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Cargo profile for the DMG build
+        type: choice
+        options:
+          - release-dmg-test
+          - release
+        default: release-dmg-test
   push:
     tags:
       - "zenith-v*"
+  schedule:
+    - cron: "17 3 * * 1"
 
 permissions:
   contents: read
@@ -30,6 +48,9 @@ jobs:
   build-dmg:
     runs-on: macos-15
     timeout-minutes: 240
+    env:
+      ZENITH_CARGO_PROFILE: ${{ github.ref_type == 'tag' && 'release' || inputs.profile || 'release' }}
+      ZENITH_SKIP_REMOTE_SERVER: "1"
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -76,6 +97,8 @@ jobs:
         with:
           cache-bin: false
           cache-on-failure: true
+          key: ${{ env.ZENITH_CARGO_PROFILE }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
 
       - name: Select Xcode with macOS SDK 26
         # script/bundle-mac refuses SDKs older than 26; macos-15 defaults to an older Xcode.
@@ -85,11 +108,20 @@ jobs:
           [[ -n "$xcode" ]] || { echo "no Xcode 26 on this runner" >&2; exit 1; }
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
 
-      - name: Install cargo-about and cargo-bundle
-        run: |
-          cargo install cargo-about --version 0.8.2 --locked
-          # The version script/bundle-mac expects ("cargo-bundle v0.6.1-zed"), pinned to a commit.
-          cargo install cargo-bundle --git https://github.com/zed-industries/cargo-bundle.git --rev 2be2669972dff3ddd4daf89a2cb29d2d06cad7c7 --locked
+      - name: Install cargo-about
+        run: cargo install cargo-about --version 0.8.2 --locked
+
+      - name: Cache cargo-bundle binary
+        id: bundle-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/bin/cargo-bundle
+          key: cargo-bundle-2be2669972dff3ddd4daf89a2cb29d2d06cad7c7-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
+
+      - name: Install cargo-bundle
+        if: steps.bundle-cache.outputs.cache-hit != 'true'
+        # The version script/bundle-mac expects ("cargo-bundle v0.6.1-zed"), pinned to a commit.
+        run: cargo install cargo-bundle --git https://github.com/zed-industries/cargo-bundle.git --rev 2be2669972dff3ddd4daf89a2cb29d2d06cad7c7 --locked
 
       - name: Check cargo-bundle is the pinned fork build
         # script/bundle-mac reinstalls an unpinned branch when this string differs; fail instead.
@@ -126,7 +158,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          src=target/aarch64-apple-darwin/release/Zenith-aarch64.dmg
+          src="target/aarch64-apple-darwin/${ZENITH_CARGO_PROFILE}/Zenith-aarch64.dmg"
           [[ -f "$src" ]] || { echo "missing $src" >&2; exit 1; }
           mkdir -p dist
           dmg="dist/Zenith-${VERSION}-aarch64.dmg"
@@ -136,6 +168,7 @@ jobs:
           cat "$dmg.sha256"
 
       - name: Upload DMG artifact
+        if: github.event_name != 'schedule'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Zenith-aarch64-dmg
@@ -145,7 +178,7 @@ jobs:
   release:
     # Only this job can write to the repository (contents: write).
     needs: build-dmg
-    if: startsWith(github.ref, 'refs/tags/zenith-v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/zenith-v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

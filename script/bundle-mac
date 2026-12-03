@@ -7,6 +7,12 @@ build_flag="--release"
 zed_features=""
 remote_server_features=""
 target_dir="release"
+# Zenith: CI may build a cheaper cargo profile (e.g. release-dmg-test) instead of release.
+if [[ -n "${ZENITH_CARGO_PROFILE:-}" && "$ZENITH_CARGO_PROFILE" != "release" ]]; then
+    [[ "$ZENITH_CARGO_PROFILE" =~ ^release-[a-z0-9-]+$ ]] || { echo "invalid ZENITH_CARGO_PROFILE: $ZENITH_CARGO_PROFILE" >&2; exit 1; }
+    build_flag="--profile $ZENITH_CARGO_PROFILE"
+    target_dir="$ZENITH_CARGO_PROFILE"
+fi
 open_result=false
 local_install=false
 can_code_sign=false
@@ -106,7 +112,7 @@ script/generate-licenses
 rustup target add $target_triple
 
 echo "Compiling zed binaries"
-if [[ "$target_dir" = "release" ]]; then
+if [[ "$target_dir" != "debug" ]]; then
     cargo --config .cargo/bundle-config.toml rustc ${build_flag} ${zed_features} --package zed --bin zed --target $target_triple -- -C 'link-arg=-Wl,-unexported_symbol,__R*'
     cargo --config .cargo/bundle-config.toml build ${build_flag} --package cli --target $target_triple
 else
@@ -114,7 +120,7 @@ else
 fi
 # Build remote_server in separate invocation to prevent feature unification from other crates
 # from influencing dynamic libraries required by it.
-cargo --config .cargo/bundle-config.toml build ${build_flag} ${remote_server_features} --package remote_server --target $target_triple
+[[ "${ZENITH_SKIP_REMOTE_SERVER:-}" = "1" ]] || cargo --config .cargo/bundle-config.toml build ${build_flag} ${remote_server_features} --package remote_server --target $target_triple
 
 echo "Creating application bundle"
 pushd crates/zed
@@ -352,7 +358,7 @@ function extract_debug_symbols() {
         cat target/dsymutil.log
         exit 1
     fi
-    if ! dsymutil --flat "target/${target_triple}/${target_dir}/remote-server" 2> target/dsymutil.log; then
+    if [[ "${ZENITH_SKIP_REMOTE_SERVER:-}" != "1" ]] && ! dsymutil --flat "target/${target_triple}/${target_dir}/remote-server" 2> target/dsymutil.log; then
         echo "dsymutil failed"
         cat target/dsymutil.log
         exit 1
@@ -390,11 +396,11 @@ upload_debug_symbols
 # Sentry receives the extracted zed.dwarf, not the binary, so debug symbols
 # must be extracted before the binaries are stripped below. The .dwarf files
 # also keep symbols recoverable when the sentry upload is skipped.
-if [[ "$target_dir" == "release" && "$local_install" != true ]]; then
+if [[ "$target_dir" != "debug" && "$local_install" != true ]]; then
     extract_debug_symbols
     strip -x "target/${target_triple}/${target_dir}/zed"
     strip -x "target/${target_triple}/${target_dir}/cli"
-    strip -x "target/${target_triple}/${target_dir}/remote-server"
+    [[ "${ZENITH_SKIP_REMOTE_SERVER:-}" = "1" ]] || strip -x "target/${target_triple}/${target_dir}/remote-server"
 fi
 
 cp target/${target_triple}/${target_dir}/zed "${app_path}/Contents/MacOS/zed"
@@ -406,5 +412,7 @@ if [[ -n "${ZENITH_PHPANTOM_BIN:-}" ]]; then
 fi
 sign_app_binaries
 
-sign_binary "target/$target_triple/release/remote-server"
-gzip -f --stdout --best target/$target_triple/release/remote-server > target/zed-remote-server-macos-$arch_suffix.gz
+if [[ "${ZENITH_SKIP_REMOTE_SERVER:-}" != "1" ]]; then
+sign_binary "target/$target_triple/${target_dir}/remote-server"
+gzip -f --stdout --best target/$target_triple/${target_dir}/remote-server > target/zed-remote-server-macos-$arch_suffix.gz
+fi
