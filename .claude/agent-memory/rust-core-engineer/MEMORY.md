@@ -11,3 +11,4 @@
 - [deploy C2 facts](deploy-c2-facts.md) — sabotage trap needs absolute path, upload_target binding, test-sabotage isolation
 - [deploy C6 facts](deploy-c6-facts.md) — confirmation_matches/RECONFIRM design, edit_servers vs by_hand, connect_gate, nextest filter trap
 - [round 2 semantic token facts](round2-semantic-token-facts.md) — all-fail Err, debounce cfg!(test), cache, .env redaction grammar, zsh prompt hardening, bundle-mac/verify traps, -p unification
+- [worktree write block](worktree-write-block.md) — Edit/Write in sibling worktrees blocked by abs-path hook; ask for additionalRoots; nerd font facts
