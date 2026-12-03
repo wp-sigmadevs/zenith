@@ -274,9 +274,10 @@ pub fn shadow_float() -> Vec<BoxShadow> {
     shadow(18., 48., 0x00000099)
 }
 
-/// `--shadow-dialog` 0 24px 64px rgba(0,0,0,.6)
+/// `--shadow-dialog`, softer than the board's 0 24px 64px rgba(0,0,0,.6) (owner, 2026-12-03):
+/// 0 12px 32px rgba(0,0,0,.35).
 pub fn shadow_dialog() -> Vec<BoxShadow> {
-    shadow(24., 64., 0x00000099)
+    shadow(12., 32., 0x00000059)
 }
 
 /// `--shadow-dialog-lg` 0 24px 70px rgba(0,0,0,.6)
@@ -319,6 +320,18 @@ mod tests {
         assert_eq!(H_ROW, rems(1.5));
         assert_eq!(H_TITLEBAR, rems(2.625));
         assert_eq!(FS_BASE, rems(0.8125));
+    }
+
+    /// The dialog shadow is subtle: lighter than the float shadow in offset, blur and alpha.
+    #[test]
+    fn test_shadow_dialog_is_subtle() {
+        let (dialog, float) = (shadow_dialog(), shadow_float());
+        assert_eq!(dialog.len(), 1);
+        assert_eq!(dialog[0].offset.y, px(12.));
+        assert_eq!(dialog[0].blur_radius, px(32.));
+        assert!((dialog[0].color.a - 0.35).abs() < 0.005);
+        assert!(dialog[0].color.a < float[0].color.a);
+        assert!(dialog[0].blur_radius < float[0].blur_radius);
     }
 
     #[test]

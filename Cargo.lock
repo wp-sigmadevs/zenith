@@ -23703,6 +23703,7 @@ dependencies = [
 name = "zenith_rails"
 version = "0.1.0"
 dependencies = [
+ "assets",
  "editor",
  "gpui",
  "project",
@@ -23711,6 +23712,7 @@ dependencies = [
  "theme_settings",
  "ui",
  "workspace",
+ "zenith_ui",
 ]
 
 [[package]]

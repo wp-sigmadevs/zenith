@@ -261,8 +261,9 @@ mod tests {
     async fn open_window(cx: &mut TestAppContext, with_rails: bool) -> gpui::VisualTestContext {
         let app_state = cx.update(|cx| {
             let app_state = AppState::test(cx);
+            cx.set_test_assets(assets::Assets);
             AppState::set_global(app_state.clone(), cx);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            theme_settings::init(theme::LoadThemes::All(Box::new(assets::Assets)), cx);
             workspace::init(app_state.clone(), cx);
             editor::init(cx);
             if with_rails {
@@ -368,6 +369,105 @@ mod tests {
             });
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn toggle_left_dock(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            let multi = window.root::<MultiWorkspace>().flatten().unwrap();
+            let ws = multi.read(cx).workspace().clone();
+            ws.update(cx, |workspace, cx| {
+                workspace.toggle_dock(DockPosition::Left, window, cx)
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// What the open tool window's rail item paints: the wash quad behind it and the colour
+    /// of its icon sprite (the sprite inside the item's bounds).
+    fn painted_item(cx: &mut gpui::VisualTestContext) -> Option<(gpui::Hsla, gpui::Hsla)> {
+        let item = cx.debug_bounds("zenith-rail-selected-TestPanel")?;
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let inside = |bounds: gpui::Bounds<gpui::ScaledPixels>| {
+                let origin = bounds.origin.map(|p| gpui::px(p.0 / scale));
+                item.contains(&origin)
+            };
+            let wash = window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| {
+                    let b = quad.bounds;
+                    (b.size.width.0 / scale - f32::from(item.size.width)).abs() < 1.
+                        && (b.size.height.0 / scale - f32::from(item.size.height)).abs() < 1.
+                        && inside(b)
+                })?
+                .background
+                .as_solid()?;
+            let icon = window
+                .painted_monochrome_sprites()
+                .into_iter()
+                .find(|sprite| inside(sprite.bounds))?
+                .color;
+            Some((wash, icon))
+        })
+    }
+
+    /// The open tool window's rail item paints the theme's selection wash and its accent icon;
+    /// closed, nothing of the kind is drawn.
+    #[gpui::test]
+    async fn test_the_open_tool_windows_rail_item_paints_a_wash_and_icon(cx: &mut TestAppContext) {
+        let cx = &mut open_with_panel(cx, None).await;
+        // One Light: the accent icon is darkened there, so a missing call shows.
+        cx.update(|window, cx| {
+            let theme = theme::ThemeRegistry::global(cx).get("One Light").unwrap();
+            theme::GlobalTheme::update_theme(cx, theme);
+            window.refresh();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        if painted_item(cx).is_none() {
+            toggle_left_dock(cx);
+        }
+        let rail = cx.debug_bounds("zenith-left-rail").expect("left rail");
+        let item = cx
+            .debug_bounds("zenith-rail-selected-TestPanel")
+            .expect("open dock: item has a wash");
+        assert!(rail.contains(&item.origin) && item.right() <= rail.right());
+        let (wash, icon) = painted_item(cx).expect("wash quad and icon sprite are painted");
+        cx.update(|_, cx| {
+            assert_eq!(wash, workspace::dock::zenith_rail_selected_bg(cx));
+            assert_eq!(icon, workspace::dock::zenith_rail_selected_icon(cx));
+            assert_ne!(
+                icon,
+                cx.theme().colors().text_accent,
+                "darkened in a light theme"
+            );
+        });
+        toggle_left_dock(cx);
+        assert!(cx.debug_bounds("zenith-rail-selected-TestPanel").is_none());
+        assert!(painted_item(cx).is_none(), "closed dock: no wash");
+    }
+
+    /// In One Light and Zenith Dark the wash is a real colour, not the rail's own.
+    #[gpui::test]
+    async fn test_rail_wash_differs_from_the_rail_in_light_and_dark(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::All(Box::new(assets::Assets)), cx);
+            for name in ["One Light", "Zenith Dark"] {
+                let theme = theme::ThemeRegistry::global(cx).get(name).unwrap();
+                theme::GlobalTheme::update_theme(cx, theme);
+                let wash = workspace::dock::zenith_rail_selected_bg(cx);
+                let rail = cx.theme().colors().title_bar_background;
+                assert!(wash.a > 0., "{name}: wash is transparent");
+                assert_ne!(wash, rail, "{name}: wash equals the rail");
+                // The open item's icon reads on the wash (3:1, WCAG 1.4.11).
+                let icon = workspace::dock::zenith_rail_selected_icon(cx);
+                let ratio =
+                    zenith_ui::tokens::contrast(icon, zenith_ui::tokens::composite(wash, rail));
+                assert!(ratio >= 3., "{name}: icon on wash is {ratio:.2}:1");
+            }
+        });
     }
 
     #[gpui::test]

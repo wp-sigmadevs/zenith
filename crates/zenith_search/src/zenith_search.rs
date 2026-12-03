@@ -347,6 +347,18 @@ fn row_icon_color(cx: &App) -> Hsla {
     readable_in_popup(cx.theme().colors().text_muted, MIN_ICON_CONTRAST, true, cx)
 }
 
+/// How far the chip extends past the icon, on every side.
+const CHIP_PAD: Pixels = px(2.);
+
+/// Icon-theme file icons are images in their own colours (`Icon::from_path` for a path outside
+/// `icons/` ignores `.color`), so no tint can make them read on the picked row. On a light theme
+/// they sit on a chip of the popup's own colour, where they read as on any resting row.
+fn file_icon_chip(icon_path: &str, cx: &App) -> Option<Hsla> {
+    // Built-in `icons/…` SVGs honour the tint; only an icon theme's images need a chip.
+    (cx.theme().appearance().is_light() && !icon_path.starts_with("icons/"))
+        .then(|| popup_surface(cx))
+}
+
 /// The muted text of a result row (group label, path, snippet), resting, hovered or picked.
 fn row_text_color(cx: &App) -> Hsla {
     readable_in_popup(cx.theme().colors().text_muted, MIN_TEXT_CONTRAST, true, cx)
@@ -1532,6 +1544,12 @@ impl PickerDelegate for SearchDelegate {
         self.selected_ix = ix;
     }
 
+    /// The picked row keeps its highlight while another row is hovered (the row's own hover
+    /// wash shows the pointer); a click or the keyboard moves the pick.
+    fn select_on_hover(&self) -> bool {
+        false
+    }
+
     fn update_matches(
         &mut self,
         query: String,
@@ -1788,9 +1806,21 @@ impl PickerDelegate for SearchDelegate {
                 .then(|| FileIcons::get_icon(Path::new(path), cx))
                 .flatten()
                 .map(|icon| {
-                    Icon::from_path(icon)
-                        .color(Color::Custom(row_icon_color(cx)))
-                        .into_any_element()
+                    let chip = file_icon_chip(&icon, cx);
+                    let icon = Icon::from_path(icon).color(Color::Custom(row_icon_color(cx)));
+                    match chip {
+                        None => icon.into_any_element(),
+                        // The padding is cancelled by an equal negative margin: same layout.
+                        Some(bg) => h_flex()
+                            .debug_selector(|| "zenith-file-icon-chip".into())
+                            .flex_none()
+                            .m(-CHIP_PAD)
+                            .p(CHIP_PAD)
+                            .rounded_sm()
+                            .bg(bg)
+                            .child(icon)
+                            .into_any_element(),
+                    }
                 })
         };
         let (icon, name, positions, detail) = match search_match {
@@ -1854,6 +1884,7 @@ impl PickerDelegate for SearchDelegate {
             }
         };
         let title = h_flex()
+            .debug_selector(|| "zenith-row-title".into())
             .gap_2()
             .min_w_0()
             .child(
@@ -2136,6 +2167,22 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    /// The file icon's image keeps its own colours, so on a light theme it is drawn on a chip of
+    /// the popup's colour (readable on the picked and hovered rows); a dark theme gets none.
+    #[gpui::test]
+    fn test_file_icon_chip_only_on_light_themes(cx: &mut TestAppContext) {
+        load_themes(cx);
+        cx.update(|cx| {
+            use_theme("One Light", cx);
+            let image = path!("/icon_theme/css.svg");
+            assert_eq!(file_icon_chip(image, cx), Some(popup_surface(cx)));
+            // A built-in SVG honours the tint, so it needs none.
+            assert_eq!(file_icon_chip("icons/file_icons/css.svg", cx), None);
+            use_theme("Zenith Dark", cx);
+            assert_eq!(file_icon_chip(image, cx), None);
+        });
+    }
+
     /// `ListItem` paints `ghost_element_hover` and `ghost_element_selected`, so the helper
     /// reads those, not `element_hover` and `element_selected`.
     #[gpui::test]
@@ -2321,6 +2368,144 @@ mod tests {
             };
             assert_eq!(first.string, "editor: backspace");
         });
+    }
+
+    /// A theme-icon file row is drawn (the chip wraps it) in a light theme.
+    #[gpui::test]
+    async fn test_file_row_icon_sits_on_a_chip_in_a_light_theme(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "tokens.css": "" }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        // An icon theme's own image: an absolute path, not a built-in `icons/` SVG.
+        cx.update(|_, cx| {
+            let none = || theme::DirectoryIcons {
+                collapsed: None,
+                expanded: None,
+            };
+            let icons = theme::IconTheme {
+                id: "test".into(),
+                name: "Test".into(),
+                appearance: theme::Appearance::Light,
+                directory_icons: none(),
+                named_directory_icons: Default::default(),
+                chevron_icons: theme::ChevronIcons {
+                    collapsed: None,
+                    expanded: None,
+                },
+                file_stems: Default::default(),
+                file_suffixes: [("css".to_string(), "css".to_string())]
+                    .into_iter()
+                    .collect(),
+                file_icons: [(
+                    "css".to_string(),
+                    theme::IconDefinition {
+                        path: path!("/icon_theme/css.svg").into(),
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            };
+            theme::GlobalTheme::update_icon_theme(cx, Arc::new(icons));
+        });
+        cx.update(|_, cx| {
+            let mut light = (*cx.theme().clone()).clone();
+            light.appearance = theme::Appearance::Light;
+            theme::GlobalTheme::update_theme(cx, Arc::new(light));
+        });
+        open_on(Tab::Files, &workspace, cx);
+        cx.simulate_input("tokens");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-file-icon-chip").is_some());
+        let light_title = cx.debug_bounds("zenith-row-title").expect("row title");
+        // A dark theme draws the icon bare, and the row text does not move.
+        cx.update(|window, cx| {
+            let mut dark = (*cx.theme().clone()).clone();
+            dark.appearance = theme::Appearance::Dark;
+            theme::GlobalTheme::update_theme(cx, Arc::new(dark));
+            window.refresh();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("zenith-file-icon-chip").is_none());
+        let dark_title = cx.debug_bounds("zenith-row-title").expect("row title");
+        assert_eq!(light_title.origin, dark_title.origin);
+    }
+
+    /// A click on a row picks and opens it (the pick no longer follows the pointer).
+    #[gpui::test]
+    async fn test_clicking_a_row_opens_it(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "tokens.css": "" }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        open_on(Tab::Files, &workspace, cx);
+        cx.simulate_input("tokens");
+        cx.run_until_parked();
+        let row = cx.debug_bounds("zenith-row-title").expect("row title");
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+            let opened = workspace
+                .active_item(cx)
+                .and_then(|item| item.project_path(cx))
+                .expect("the clicked file is open");
+            assert_eq!(opened.path.as_unix_str(), "tokens.css");
+        });
+    }
+
+    /// Hovering a result row never moves the pick: the picked row keeps its highlight and the
+    /// hovered one gets its own (lighter) wash. A click still picks.
+    #[gpui::test]
+    async fn test_hovering_a_row_does_not_move_the_pick(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "a.rs": "", "b.rs": "", "c.rs": "", "d.rs": "" }),
+            )
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        open_on(Tab::Files, &workspace, cx);
+        cx.simulate_input(".rs");
+        cx.run_until_parked();
+        let picker = open_picker(&workspace, cx);
+        picker.read_with(cx, |picker, _| {
+            assert!(picker.delegate.matches.len() >= 4);
+            assert_eq!(picker.delegate.selected_ix, 0);
+        });
+        let header = cx
+            .debug_bounds("zenith-search-field")
+            .expect("search field");
+        let footer = cx.debug_bounds("zenith-popup-footer").expect("footer");
+        let x = header.center().x;
+        let mut y = header.bottom();
+        while y < footer.top() {
+            cx.simulate_mouse_move(gpui::point(x, y), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            picker.read_with(cx, |picker, _| assert_eq!(picker.delegate.selected_ix, 0));
+            y += px(4.);
+        }
     }
 
     #[gpui::test]

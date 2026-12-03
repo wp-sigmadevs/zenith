@@ -2266,6 +2266,14 @@ impl App {
         self.platform.set_activation_policy(policy);
     }
 
+    /// Gives a test app a real source of assets, so SVG icons paint.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_test_assets(&mut self, asset_source: impl AssetSource) {
+        let asset_source = Arc::new(asset_source);
+        self.asset_source = asset_source.clone();
+        self.svg_renderer = SvgRenderer::new(asset_source);
+    }
+
     /// Returns the SVG renderer used by the application.
     pub fn svg_renderer(&self) -> SvgRenderer {
         self.svg_renderer.clone()

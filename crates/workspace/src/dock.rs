@@ -1567,6 +1567,9 @@ impl Render for PanelButtons {
                                 .icon_size(zenith_rail_icon_size(vertical))
                                 .toggle_state(is_active_button)
                                 .tab_index(0isize)
+                                .when(vertical && is_active_button, |this| {
+                                    zenith_rail_selected_button(this, cx)
+                                })
                                 .when(vertical, |this| {
                                     this.size(ButtonSize::Medium).width(px(30.))
                                 })
@@ -1586,6 +1589,9 @@ impl Render for PanelButtons {
 
                             div()
                                 .id(SharedString::from(format!("zenith-drag-{name}")))
+                                .when(vertical && is_active_button, |this| {
+                                    zenith_rail_wash(this, name, cx)
+                                })
                                 .when(vertical, |this| {
                                     this.w_full()
                                         .flex()
@@ -2224,6 +2230,36 @@ fn zenith_rail_icon_size(vertical: bool) -> IconSize {
     } else {
         IconSize::Small
     }
+}
+
+/// The wash behind the open tool window's rail item: the theme's selection colour, as the
+/// project panel paints its selected row.
+pub fn zenith_rail_selected_bg(cx: &App) -> gpui::Hsla {
+    cx.theme().colors().ghost_element_selected
+}
+
+/// The open item's icon: the accent, darkened in a light theme until it reads on the wash (3:1).
+pub fn zenith_rail_selected_icon(cx: &App) -> gpui::Hsla {
+    use zenith_ui::tokens::{MIN_ICON_CONTRAST, composite, readable_on_min};
+    let colors = cx.theme().colors();
+    let wash = composite(zenith_rail_selected_bg(cx), colors.title_bar_background);
+    readable_on_min(colors.text_accent, wash, MIN_ICON_CONTRAST)
+}
+
+/// The open item's icon button: its icon in [`zenith_rail_selected_icon`]'s colour.
+fn zenith_rail_selected_button(button: IconButton, cx: &App) -> IconButton {
+    button.selected_icon_color(Color::Custom(zenith_rail_selected_icon(cx)))
+}
+
+/// The open item's wash: [`zenith_rail_selected_bg`] behind its icon and label.
+fn zenith_rail_wash(
+    item: gpui::Stateful<gpui::Div>,
+    name: &'static str,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    item.debug_selector(move || format!("zenith-rail-selected-{name}"))
+        .rounded_md()
+        .bg(zenith_rail_selected_bg(cx))
 }
 
 /// The short name drawn under a rail icon: PhpStorm's title where there is one, else the panel's
