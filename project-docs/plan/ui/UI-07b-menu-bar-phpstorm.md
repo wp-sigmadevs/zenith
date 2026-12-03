@@ -1,0 +1,275 @@
+# UI-07b: Menu bar in PhpStorm shape (nested submenus)
+
+| | |
+|---|---|
+| Boards | none (native macOS menu bar). Reference: PhpStorm 2025.x macOS main menu, from memory; *verify* marks unsure items |
+| Feature plan | plan 44 item 14 (bar order + Tools menu, BUILT); UI-07 (branding, context menus) |
+| Owner request | 2026-12-03 "organize the full top menu with nested submenus like PhpStorm" |
+| Depends on | none. B5 touches `bar_items.rs` `run()`, which UI-48 (run configurations) also changes |
+| Tier | T1 (B8: T1 + security note) |
+| Size | M: 6 chunks + 2 gated |
+| Upstream lines | 0 new (hooks exist: `crates/zed/src/main.rs:861`, `crates/zed/src/zed.rs:2351`). Gated: B8 +1 in `crates/zed/build.rs`; B6 fallback: 1 changed in `crates/gpui_macos/src/platform.rs:351` |
+| Crates | `zenith_menus` (all chunks), `zenith` (tests) |
+
+Code @ `8b6e3345f8`. Paths are relative to the repo root. Written by lead-engineer (Opus), 2026-12-03; open questions in §10 are not answered yet.
+
+## 1. Today (verified in code)
+
+- Bar pipeline: `zenith::app_menus` (`crates/zenith/src/zenith.rs:88-97`, `brand::rebrand_menus` on both feature branches) → `zenith_menus::app_menus` (`crates/zenith_menus/src/zenith_menus.rs:105-120`) → `app_menu::arrange` (`app_menu.rs:39-126`). Steps: upstream menus are moved into `BAR` order (`:7`); `DROP` (`:14`); Edit→Code moves (`CODE`, `:28`, `:85-99`); Zenith extras lead their menus (`bar_items.rs:176-200`); Tools is replaced (`tools.rs:401-445`); then `flatten::for_platform` (`flatten.rs:12`).
+- Submenus today: Zenith › Settings, View › Editor Layout (upstream); Code › Code Completion, Folding, Inspect Code; Refactor › Extract / Introduce; Git › Branches, Uncommitted Changes, Current File; Tools › one per feature + IDE Features. Flat: File, Edit (+ upstream Selection), View, Navigate (upstream Go), Run, Window, Help.
+- Specs: `editor_menu.rs:21-75` `Spec::{Item, Menu, Separator}`, resolved by action name. An unresolved item is skipped and an empty submenu is dropped. Submenus hold items only (no separators). Depth ≤ 1 is enforced by `tests.rs:1040`.
+- Name test: `crates/zenith/src/zenith.rs:166-182` `every_menu_action_name_resolves` over `bar_action_names()` + tools + editor menu, with `linked()` per feature.
+- macOS: submenus nest recursively (`crates/gpui_macos/src/platform.rs:442-457`). The shortcut glyph is the earliest binding for the action whose context matches Workspace>Pane>Editor (`:349-370`, earlier bindings win on purpose, zed#23621). Only single-keystroke bindings get a glyph (`:385-430`). `bindings_for_action` compares the action value (`crates/gpui/src/keymap.rs:95-109`), so an item built with other args than the keymap shows no glyph. Items with no handler in focus are greyed (`crates/gpui/src/platform/app_menu.rs:341`).
+- Keymaps: `base_keymap` "JetBrains" (`assets/settings/default.json:39`) + `assets/keymaps/zenith.json`; the default keymap loads first.
+- Off macOS: `flatten.rs` turns each submenu into "Sub: item" rows.
+
+## 2. Target menus and mapping
+
+Status: **have** = already in the bar there; **move** = in the bar elsewhere or upstream-flat, goes here; **add** = action exists, not in the bar yet. "Missing" rows are left out (§4). Labels follow PhpStorm. Shortcut glyphs come from the keymap; the ones shown are PhpStorm's.
+
+### Zenith (app menu)
+| PhpStorm | Zenith action | Status |
+|---|---|---|
+| About Zenith | `zed_actions::About` | have |
+| Settings… ⌘, | `zed_actions::OpenSettings` | move (out of Settings ›) |
+| Settings Files › (Settings File, Project Settings, Project Settings File, Default Settings, Keymap, Keymap File, Default Key Bindings) | upstream Settings › items | have, renamed (Q2) |
+| Extensions… | `zed_actions::Extensions` | have |
+| Services ›, Hide, Hide Others, Show All, Quit | upstream | have |
+
+### File
+| PhpStorm | Zenith action | Status |
+|---|---|---|
+| New › Project… | `zenith_welcome::NewProject` | add |
+| New › File | `workspace::NewFile` | move |
+| New › Scratch File ⇧⌘N | `zenith_scratches::NewScratchFile` | add |
+| New › PHP Class… | `zenith_templates::NewPhpClass` | add |
+| New › From Template… (PhpStorm New… ⌘N) | `zenith_templates::NewFromTemplate` | add |
+| New › Window | `workspace::NewWindow` | move |
+| Open… | `workspace::Open` | have |
+| Open Recent › | live list (B7, Q1); until then "Open Recent…" `zed_actions::OpenRecent` | have/gated |
+| Remote Development… | `zed_actions::OpenRemote` | have, relabel |
+| Add Folder to Project… | `workspace::AddFolderToProject` | have |
+| Close Project | `workspace::CloseProject` | have |
+| Local History › Show History, Recover Deleted Files… | `zenith_local_history::ShowFileHistory`, `RecoverDeletedFiles` | add (Tools group stays, Q3) |
+| Save All ⌘S; Save; Save As… | `workspace::SaveAll`, `Save`, `SaveAs` (upstream items, args kept) | have |
+
+### Edit
+| PhpStorm | Zenith action | Status |
+|---|---|---|
+| Undo, Redo, Cut, Copy, Paste | upstream os_action items | have |
+| Copy Path/Reference… › Absolute Path, Path From Content Root, File Name, Permalink to Line | `workspace::CopyPath` *verify*, `pane::CopyRelativePath` *verify ns*, `editor::CopyFileName`, `editor::CopyPermalinkToLine` | add/move |
+| Copy and Trim | `editor::CopyAndTrim` | have |
+| Find › Find… ⌘F | `buffer_search::Deploy` (upstream item, args kept) | move |
+| Find › Replace… ⌘R | `buffer_search::DeployReplace` | add |
+| Find › Find Next / Find Previous | `search::SelectNextMatch` / `SelectPreviousMatch` *verify* | add |
+| Find › Select All Occurrences ⌃⌘G | `editor::SelectAllMatches` | move |
+| Find › Add Selection for Next Occurrence ⌃G | `editor::SelectNext` (upstream, args kept) | move |
+| Find › Unselect Occurrence ⌃⇧G | `editor::UndoSelection` *verify semantics* | add |
+| Find › Find in Files… ⇧⌘F | `zenith_search::FindInFiles`, fallback upstream `workspace::DeploySearch` | move (alternate) |
+| Find › Replace in Files… ⇧⌘R | `zenith_search::ReplaceInFiles` | add |
+| Find › Find Usages ⌥F7 | `editor::FindAllReferences` | move |
+| Find › Show Usages ⌥⌘F7 | `zenith_search::ShowUsages` | add |
+| Select All; Extend Selection ⌥↑; Shrink Selection ⌥↓ | `editor::SelectAll`, `SelectLargerSyntaxNode`, `SelectSmallerSyntaxNode` | move |
+| Multiple Carets › (*verify*: PhpStorm keeps these in Find Action) Add Caret Above/Below, Add Carets to Line Ends, Select Next/Previous Sibling | `editor::AddSelectionAbove/Below` (upstream args), `editor::SplitSelectionIntoLines`, `SelectNextSyntaxNode`, `SelectPreviousSyntaxNode` | move/add |
+| Join Lines ⌃⇧J | `editor::JoinLines` | add |
+| Fill Paragraph | `editor::Rewrap` | add |
+| Duplicate Line or Selection ⌘D | `editor::DuplicateLineDown` | move, relabel |
+| Sort Lines; Reverse Lines | `editor::SortLinesCaseSensitive`, `editor::ReverseLines` | add |
+| Toggle Case ⇧⌘U | `editor::ToggleCase` *verify behaviour* | add |
+| Emoji & Symbols | `editor::ShowCharacterPalette` | add |
+
+### View
+| PhpStorm | Zenith action | Status |
+|---|---|---|
+| Tool Windows › Project ⌘1 | `project_panel::ToggleFocus` | move |
+| Tool Windows › Bookmarks ⌘2 | `editor::ViewBookmarks` *verify what it opens* | add |
+| Tool Windows › Debug ⌘5 | `debug_panel::ToggleFocus` | move |
+| Tool Windows › Problems ⌘6 | `zenith_problems::ToggleFocus`, fallback `diagnostics::Deploy` | move (alternate) |
+| Tool Windows › Structure ⌘7 | `outline_panel::ToggleFocus` | move |
+| Tool Windows › Git ⌘9 | `git_panel::ToggleFocus` (Git › Git Tool Window removed) | move |
+| Tool Windows › Terminal ⌥F12 | `terminal_panel::Toggle` | move |
+| Tool Windows › TODO, Scratches, Remote Host, WordPress Hooks, Laravel, Next.js, Agent Review | `zenith_todo::ToggleFocus`, `zenith_scratches::ToggleFocus`, `zenith_deploy::ToggleFocus`, `zenith_wordpress::ToggleWpHooksPanel`, `zenith_laravel::ToggleLaravelPanel`, `zenith_nextjs::ToggleNextJsPanel`, `zenith_agent_review::ToggleFocus` | add |
+| Tool Windows › Agent (AI on only) | `assistant::ToggleFocus` (upstream conditional item) | move |
+| Appearance › Enter Full Screen ⌃⌘F | `zed::ToggleFullScreen` | add |
+| Appearance › Centered Layout (PhpStorm Distraction-Free; not equal) | `workspace::ToggleCenteredLayout` | add |
+| Appearance › Zoom In / Zoom Out / Reset Zoom / Reset All Zoom | upstream zoom items (args kept) | move |
+| Appearance › Navigation Bar ✓, Tool Window Bars ✓, Islands ✓ | `zenith_features::ToggleNavbar`, `ToggleToolWindowRails`, `ToggleIslands`, checked from `FeatureToggles` | add |
+| Appearance › Minimap ✓, Sticky Lines ✓, Sticky Folders ✓ | `zenith_menus::ToggleMinimap`, `ToggleStickyLinesInEditor`, `ToggleStickyFoldersInProject` | move |
+| Appearance › Quick Switch Theme…, Icon Theme… | `theme_selector::Toggle`, `icon_theme_selector::Toggle` (upstream items) | move |
+| Quick Documentation F1 | `editor::Hover` | add |
+| Parameter Info ⌘P | `editor::ShowSignatureHelp` (leaves Code › Code Completion) | move |
+| Recent Files ⌘E; Recent Locations ⇧⌘E | `zenith_search::RecentFiles`, `RecentLocations` | add |
+| Compare with Clipboard | `editor::DiffClipboardWithSelection` | add |
+| Active Editor › Soft-Wrap, Show Line Numbers, Show Indent Guides, Show Inlay Hints (no check marks, D5) | `editor::ToggleSoftWrap`, `ToggleLineNumbers`, `ToggleIndentGuides`, `ToggleInlayHints` | add |
+
+### Navigate
+| PhpStorm | Zenith action | Status |
+|---|---|---|
+| Back ⌘[; Forward ⌘] | `workspace::GoBack`, `GoForward` | have |
+| Last Edit Location ⇧⌘⌫; Next Edit Location | `editor::GoToPreviousChange`, `GoToNextChange` *verify* | add |
+| Bookmarks › Toggle Bookmark F3, Toggle Bookmark with Label… ⌥F3, Edit Bookmark…, Next Bookmark, Previous Bookmark, Show All Bookmarks ⌘F3 | `editor::ToggleBookmark`, `ToggleBookmarkWithLabel` *verify args*, `EditBookmark`, `GoToNextBookmark`, `GoToPreviousBookmark`, `ViewBookmarks` | add |
+| Search Everywhere ⇧⇧ (*verify* PhpStorm location) | `zenith_search::Toggle` | add |
+| Class… ⌘O | `zenith_search::GoToClass` | add |
+| File… ⇧⌘O | `zenith_search::GoToFile`, fallback `workspace::ToggleFileFinder` | move (alternate) |
+| Symbol… ⌥⌘O | `zenith_search::GoToSymbol`, fallback `project_symbols::Toggle` *verify* | add |
+| Line:Column… ⌘L | `editor::ToggleGoToLine` | move |
+| Declaration or Usages ⌘B; Declaration | `editor::GoToDefinition`, `GoToDeclaration` | move |
+| Implementation(s) ⌥⌘B | `editor::GoToImplementation` | add |
+| Type Declaration ⌃⇧B | `editor::GoToTypeDefinition` | move |
+| File Structure ⌘F12 | `outline::ToggleOutline` | move, relabel |
+| Call Hierarchy › Incoming Calls, Outgoing Calls | `call_hierarchy::ShowIncomingCalls`, `ShowOutgoingCalls` | move |
+| Next Highlighted Error F2; Previous ⇧F2 | `editor::GoToDiagnostic`, `GoToPreviousDiagnostic` | move |
+| Select in Project View | `pane::RevealInProjectPanel` *verify ns/args* | add |
+| Reveal in Finder | `zed_actions::RevealInFileManager` *verify name* | add |
+| Jump to Navigation Bar ⌘↑ | the `JumpToNavigationBar` action bound in zenith.json *verify namespace* | add |
+
+### Code
+Keep `bar_items.rs:29-78` as is, except Parameter Info moves to View.
+
+### Refactor
+Keep `bar_items.rs:80-96` as is.
+
+### Run
+| PhpStorm | Zenith action | Status |
+|---|---|---|
+| Run ⌃R; Debug ⌃D | `zenith_run::RunSelected`, `DebugSelected` | have |
+| Run… ⌃⌥R | `zed_actions::Spawn::ViaModal` (upstream "Spawn Task", args kept) | move, relabel |
+| Debug… ⌃⌥D | `debugger_ui::Start` (upstream "Start Debugger") | move, relabel |
+| Rerun; Stop ⌘F2 | `zenith_run::RerunLast`, `StopRun` | have |
+| Edit Configurations › tasks.json…, debug.json… | `zed_actions::OpenProjectTasks`, `OpenProjectDebugTasks` | move |
+| Debugging Actions › Resume Program, Pause Program, Step Over F8, Step Into F7, Step Out ⇧F8, Run to Cursor ⌥F9, Evaluate Selection, Restart Debug Session, Stop Debug Session | upstream Continue/StepOver/StepInto/StepOut items; `debugger::Pause`, `Restart`, `Stop` *verify ns*; `editor::RunToCursor`; `editor::EvaluateSelectedText` | move/add |
+| Breakpoints › Toggle Line Breakpoint ⌘F8, Toggle Breakpoint Enabled, Edit Breakpoint…, Remove All Breakpoints, View Breakpoints… ⇧⌘F8 | `editor::ToggleBreakpoint`, `ToggleEnableBreakpoint` *verify ns*, `EditLogBreakpoint`, `debugger::ClearAllBreakpoints`, `FocusBreakpointList` *verify ns* | move/add |
+| Run Scratch File; Run HTTP Request; Run All HTTP Requests | have | have |
+
+### Tools
+Unchanged (plan 44 item 14, `tools.rs`).
+
+### Git
+Keep `bar_items.rs:101-148`, with two changes:
+- New **GitHub ›** submenu: Create Pull Request (`git::CreatePullRequest`, moved out of Branches ›), Open on GitHub (`editor::OpenPermalinkToLine`), Copy Link (`editor::CopyPermalinkToLine`, moved out of Current File ›).
+- Remove Git Tool Window (it is now under View › Tool Windows).
+
+### Window
+| PhpStorm | Zenith action | Status |
+|---|---|---|
+| Minimize ⌘M; Zoom | upstream | have |
+| Editor Tabs › Select Next Tab, Select Previous Tab | `pane::ActivateNextItem`, `ActivatePreviousItem` *verify* | add |
+| Editor Tabs › Pin Tab | `pane::TogglePinTab` | add |
+| Editor Tabs › Close Tab ⌘W | `workspace::CloseActiveItem` (upstream "Close Editor", args kept) | move |
+| Editor Tabs › Close Other Tabs, Close All Tabs, Close Unmodified Tabs | `pane::CloseOtherItems`, `CloseAllItems`, `CloseCleanItems` | add |
+| Editor Tabs › Reopen Closed Tab ⇧⌘T | `pane::ReopenClosedItem` | add |
+| Editor Tabs › Split Right/Down/Left/Up | upstream Editor Layout items | move |
+| Editor Tabs › Unsplit All | `pane::JoinAll` | add |
+| Editor Tabs › Maximize Editor | `workspace::ToggleZoom` *verify ns* | add |
+| Active Tool Window › Hide Active Tool Window, Hide All Tool Windows ⇧⌘F12, Left Dock, Right Dock, Bottom Dock | `workspace::CloseActiveDock`, `ToggleAllDocks`, `ToggleLeftDock`, `ToggleRightDock`, `ToggleBottomDock` | move/add |
+| Next/Previous Project Window; Merge All Project Windows | have | have |
+| Close Window | `workspace::CloseWindow` | move from File |
+
+### Help
+| PhpStorm | Zenith action | Status |
+|---|---|---|
+| Find Action… ⇧⌘A | `command_palette::Toggle` | have |
+| Welcome Screen | `onboarding::ShowWelcome` | have |
+| Keyboard Shortcuts | `zed_actions::OpenKeymap` | add |
+| Diagnostic Tools › View Telemetry Log, Show Log, Toggle GPUI Inspector (dev builds) | `zed_actions::OpenTelemetryLog`, `zed::OpenLog` *verify*, `dev::ToggleInspector` | move/add |
+| Licenses | `zed_actions::OpenLicenses` | have |
+
+## 3. Decisions
+
+- **D1.** Keep the spec architecture. File, Edit, View, Navigate, Help, the app menu and the Run/Window additions become `Spec` lists in `bar_items.rs`. No new crate. 0 new upstream lines.
+- **D2. Claim pool.** A spec item whose action name equals an upstream item's takes that upstream item itself and relabels it, and the upstream copy is removed. Taking the item keeps its exact args, so the keymap glyph matches, and it covers actions `build_action(name, None)` cannot build the same way (`Spawn::ViaModal`, `Save { save_intent: None }`). This generalises `CODE` (`app_menu.rs:28,85-99`), which is then deleted. Upstream items no spec claims stay after the Zenith items in their menu, so an upstream sync never loses an item (`tests.rs:213`).
+- **D3. Alternates.** One table `ALTERNATES: &[(&str, &str)]` (Zenith action, upstream twin). If the Zenith action resolves, the twin is dropped; otherwise the twin takes the slot.
+- **D4. Separators in submenus** via a `SEP` sentinel in `Spec::Menu` item lists; `tidy` also cleans submenus. Rejected: a recursive `Spec::Menu(Vec<Spec>)`, because it also changes the editor context menu. Depth stays 1 (`tests.rs:1040` unchanged).
+- **D5. Check marks** only for settings-backed toggles the crate already reads (FeatureToggles, minimap, sticky). Per-editor toggles get none, because the bar is app-global and only rebuilds on settings change (`zenith_menus.rs:75-92`).
+- **D6.** Tools stays as is. An action may appear in its Tools feature group and in its PhpStorm place (Q3). Every other action appears once.
+- **D7.** No glyph code of our own; macOS draws glyphs from the keymap. Chords show none (platform limit). The B6 audit catches glyphs that the JetBrains/zenith keymaps shadow.
+- **D8.** Linux/Windows keep `flatten.rs`; more submenus mean more "Find: …" rows there. Accepted.
+- **D9. App-menu name.** macOS titles the app menu from the bundle (CFBundleName), not from `Menu.name`. Bundles say Zenith (`crates/zed/Cargo.toml:292-322`). `cargo run` starts the unbundled `zed` binary (`Cargo.toml:58-59`), so the menu says "zed". Options:
+  - (a) Accept it as dev-only. Recommended.
+  - (b) B8: embed a dev Info.plist in debug builds (CFBundleName "Zenith Dev", no CFBundleIdentifier) with one `cargo:rustc-link-arg-bin=zed=-Wl,-sectcreate,__TEXT,__info_plist,<file>` line in `crates/zed/build.rs`. *Unverified* that AppKit uses it for the menu title.
+  - (c) Rename the binary. Rejected: the scripts, the CLI and the bundler expect `zed`.
+
+## 4. Missing (left out of the menu, never shown as dead items)
+
+- **File:** Reload All from Disk; Invalidate Caches…; Repair IDE; Manage IDE Settings ›; New Projects Setup ›; File Properties ›; Export ›; Print…; Power Save Mode; Check for Updates (updater points at Zed, plan 13/18).
+- **Edit:** Paste from History…; Paste as Plain Text; Macros ›; Column Selection Mode; Complete Current Statement; Convert Indents ›; Search/Replace Structurally; Find Usages in File; Highlight Usages in File.
+- **View:** Tool Windows › Find, Run, Services, Commit, Database (UI-44), Notifications, Composer/npm (UI-29); Toolbar; Status Bar; Status Bar Widgets ›; Presentation, Distraction-Free, Zen and Compact modes; Quick Definition; Quick Type Definition; Expression Type; Context Info; Recently Changed Files; Recent Changes; Compare With… (project-panel only).
+- **Navigate:** Super Method; Test; Related Symbol; Type Hierarchy; Method Hierarchy; File Path; Next/Previous Method; Custom Folding.
+- **Code:** Generate…; Override/Implement Methods; Unwrap/Remove…; Save as Live Template…; Type-Matching Completion; Rearrange Code; Move Statement Up/Down; Code Cleanup.
+- **Refactor:** Inline…; Copy File…; Pull Members Up / Push Members Down; Extract Constant/Field/Parameter/Interface; Make Static.
+- **Run:** Attach to Process…; Edit Configurations dialog (UI-48); Start Listening for PHP Debug Connections; Web Server Debug Validation; Profile/Coverage (UI-47).
+- **Tools:** Tasks & Contexts; Start SSH Session…; Run Command…; IDE Scripting Console.
+- **Git:** Merge…; Rebase… (UI-38); New Branch…; New Tag…; Reset HEAD…; Show Git Log (UI-40); Manage Remotes…; Shelve ›.
+- **Window:** Store/Restore Layout; Layouts ›; Notifications ›; Background Tasks ›; tool-window view modes.
+- **Help:** Help (docs); Learn IDE Features; Tip of the Day; What's New; Submit a Bug Report…/Feedback… (no Zenith URL action yet); memory/VM options.
+
+## 5. Build chunks
+
+Gates (run unpiped, check exit codes; target dir per HANDOFF machine setup):
+```
+export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer
+df -h ~            # stop if less than 30 GiB free
+cargo check -p zenith
+cargo nextest run -p zenith_menus -p zenith
+cargo clippy -p zenith_menus -p zenith --tests -- -D warnings
+```
+
+- **B1. Claim pool (D2).** Fail-first test `spec_claims_upstream_item_with_its_args`: a test action carrying a value; after `arrange` it appears once, in the spec slot, with the spec label and its original value (`partial_eq`). Delete `CODE`. If `tests.rs:958 upstream_items_the_bar_items_repeat_stay_single_and_keep_their_place` contradicts D2, stop and report; do not edit the test. Files: `app_menu.rs`, `bar_items.rs`, `tests.rs`.
+- **B2. Submenu separators + alternates (D3, D4).** Tests: `submenu_separators_are_tidied`, `alternate_prefers_zenith_then_upstream`. Files: `editor_menu.rs` (`entries`), `bar_items.rs`, `app_menu.rs` (`tidy` into submenus).
+- **B3. File + Edit specs.** Extend `tests.rs:841 bar_items_follow_phpstorm_order` with literal label lists for both menus and their submenus. Add new crate prefixes to `linked()` in `crates/zenith/src/zenith.rs:131`.
+- **B4. View + Navigate specs.** Same tests.
+- **B5. Run, Window, Help, app menu.** New test `each_action_appears_once_outside_tools`: walk the tree and collect action names.
+- **B6. Glyph audit** (`crates/zenith` test). Load the default macOS, JetBrains and zenith keymaps (loader *unverified*: check `settings::KeymapFile`). For each bar action, pick the binding the way `platform.rs:349-370` does; assert those keystrokes, in the Workspace>Pane>Editor context, dispatch to the same action (`Keymap::bindings_for_input` *verify*). Fix failures by building the item with the keymap's args; remaining failures go to Q5.
+- **B7 (gated Q1). Open Recent › live list.** ≤ 10 recent projects + "Manage Projects…", read off the main thread (`workspace` persistence *verify*). New action `zenith_menus::OpenRecentProject { path }`. Rebuild the bar after each project open. Test: the list → items, cap 10.
+- **B8 (gated Q4). Dev app name.** New `crates/zenith/resources/dev-Info.plist` + 1 line in `crates/zed/build.rs`, guarded to the debug profile. Owner check: `cargo run`, the app menu reads "Zenith Dev".
+
+## 6. Upstream hooks
+
+| File | Line | Why | Status |
+|---|---|---|---|
+| `crates/zed/src/main.rs` | `:861` `zenith::app_menus(app_menus, cx)` | bar swap | exists |
+| `crates/zed/src/zed.rs` | `:2351` same | bar rebuild | exists |
+| `crates/zed/build.rs` | appended 1 line | dev plist (B8) | gated |
+| `crates/gpui_macos/src/platform.rs` | `:351` prefer the last matching binding | glyph fix (Q5) | gated, upstream-PR candidate |
+
+New: 0/5; worst case 2/5.
+
+## 7. Visual acceptance (bundled Zenith Dev, macOS)
+
+- [ ] Each menu matches §2 order; submenus open with →; no item reads "Zed" except "Zed Agent".
+- [ ] With an editor focused, no item is permanently grey except debugger items while not debugging.
+- [ ] Glyphs: Find in Files ⇧⌘F, Recent Files ⌘E, Go to Class ⌘O, Line:Column ⌘L, Toggle Bookmark F3; pressing each runs the same item.
+- [ ] Appearance › Navigation Bar check mark follows Tools › IDE Features.
+- [ ] VoiceOver reads each submenu name and item with its shortcut.
+
+## 8. Risks
+
+- Glyph shadowing (B6). Upstream moving an item to new args drops its glyph silently (B6 catches it).
+- Linux/Windows rows get longer (D8).
+- B7 rebuilds the menu on the main thread after each project open; keep the list read in `background_spawn`.
+- B8 gives the dev binary a bundle identity; leaving out CFBundleIdentifier avoids sharing keychain/TCC state with the bundled app (*verify*).
+
+## 9. Builder prompt
+
+```
+You are a Rust/GPUI engineer on Zenith (Zed fork). Branch ui/00-design-tokens (main clone).
+Plan: project-docs/plan/ui/UI-07b-menu-bar-phpstorm.md. Do chunk B<n> only.
+Rules: code in crates/zenith_menus (tests also crates/zenith). No upstream file edits. Fail-first test per chunk. Every action name marked *verify* must resolve in every_menu_action_name_resolves; if it does not, drop the row and report it. Never delete, skip or weaken a test. Never push.
+Gates: §5, unpiped, report exit codes.
+```
+
+## 10. Open questions for the owner
+
+1. **Open Recent ›** as a live list (B7) or keep the "Open Recent…" dialog? Recommendation: B7.
+2. **App menu:** one "Settings… ⌘," item + "Settings Files ›" for the JSON files? Recommendation: yes.
+3. **Duplicates:** Local History, tool windows and HTTP both in their Tools feature group and in their PhpStorm place? Recommendation: yes.
+4. **Dev `cargo run` app menu says "zed".** Recommendation: accept; do B8 only if you run unbundled builds daily.
+5. **Glyphs B6 cannot fix with args:** one upstream line in `gpui_macos` (prefer the last binding, against upstream's choice in zed#23621), or list them? Recommendation: run B6 first, decide with the list.
+
+## 11. Doc fixes found while planning (not applied yet)
+
+- `UI-07-menus.md` §2 and chunk 7.1: `brand::rebrand_menus` already wraps both branches (`crates/zenith/src/zenith.rs:88-97`), so 7.1 is BUILT.
+- `UI-07-menus.md` §9: the "Plan:" path points at a scratchpad; it should be `project-docs/plan/ui/UI-07-menus.md`.
+- `02-fork-architecture.md:26` still says the app-menu swap is planned; it is built (`main.rs:861`, `zed.rs:2351`).
+- `fork-findings.md:200`: `zed.rs:2343` should be `:2351`.
+- `project-docs/plan/ui/README.md` build order: add UI-07b.
