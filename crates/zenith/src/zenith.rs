@@ -16,10 +16,11 @@ pub use workspace::prompt_for_open_path_and_open;
 #[cfg(feature = "welcome")]
 pub use zenith_welcome::open_choice::prompt_for_open_path_and_open;
 
-/// Shows the startup card; call right after `release_channel::init`.
+/// Shows the startup card unless `zenith.splash.enabled` is false; call right after
+/// `release_channel::init`.
 pub fn show_splash(cx: &mut App) {
     #[cfg(feature = "splash")]
-    zenith_splash::show(cx);
+    zenith_splash::show_if_enabled(cx);
     #[cfg(not(feature = "splash"))]
     let _ = cx;
 }

@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use gpui::{
     Animation, AnimationExt as _, AnyWindowHandle, App, Bounds, Context, FontWeight, Global,
     IntoElement, ParentElement, PathBuilder, Pixels, Render, Styled, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, canvas, div, hsla,
-    bounce, ease_in_out, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb, size,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, bounce, canvas, div,
+    ease_in_out, hsla, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb,
+    size,
 };
 use release_channel::{AppVersion, ReleaseChannel};
 use workspace::Workspace;
@@ -23,6 +24,31 @@ const MIN_SHOWN: Duration = Duration::from_millis(1500);
 struct Splash(AnyWindowHandle, Instant);
 
 impl Global for Splash {}
+
+/// `zenith.splash.enabled` in the settings text; on when it is missing or the text cannot be read.
+/// Field errors elsewhere in the file do not count (the parse keeps what it could read).
+pub fn enabled_in(text: &str) -> bool {
+    use settings_content::RootUserSettings as _;
+    let (content, _) = settings_content::SettingsContent::parse_json(text);
+    content
+        .and_then(|content| content.zenith)
+        .and_then(|zenith| zenith.splash)
+        .and_then(|splash| splash.enabled)
+        .unwrap_or(true)
+}
+
+/// [`show`], unless the user's settings file turns the card off. The settings store is not
+/// loaded yet when the card opens, so this reads the file itself (one small synchronous read).
+pub fn show_if_enabled(cx: &mut App) {
+    let text = std::fs::read_to_string(paths::settings_file()).unwrap_or_default();
+    show_if_enabled_in(&text, cx);
+}
+
+fn show_if_enabled_in(settings_text: &str, cx: &mut App) {
+    if enabled_in(settings_text) {
+        show(cx);
+    }
+}
 
 /// Shows the card and arranges for it to close with the first workspace window.
 pub fn show(cx: &mut App) {
@@ -270,6 +296,47 @@ fn paint_scene(bounds: Bounds<Pixels>, window: &mut Window) {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[test]
+    fn test_enabled_in_reads_zenith_splash_enabled() {
+        for (text, expected) in [
+            (r#"{ "zenith": { "splash": { "enabled": true } } }"#, true),
+            (r#"{ "zenith": { "splash": { "enabled": false } } }"#, false),
+            // Comments and trailing commas are fine in a settings file.
+            (
+                "{\n // off\n \"zenith\": { \"splash\": { \"enabled\": false, }, },\n}",
+                false,
+            ),
+            // An unrelated bad value elsewhere must not bring the card back.
+            (
+                r#"{ "tab_size": "x", "zenith": { "splash": { "enabled": false } } }"#,
+                false,
+            ),
+            // Missing at any level: on.
+            (r#"{ "zenith": { "splash": {} } }"#, true),
+            (r#"{ "zenith": {} }"#, true),
+            (r#"{}"#, true),
+            // Unreadable: on.
+            ("", true),
+            (r#"{ "zenith": { "splash": { "enabled": false }"#, true),
+            ("not json", true),
+            (r#"{ "zenith": { "splash": { "enabled": "no" } } }"#, true),
+        ] {
+            assert_eq!(enabled_in(text), expected, "{text:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn test_disabled_in_settings_opens_no_splash_window(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            release_channel::init(semver::Version::new(0, 1, 0), cx);
+            show_if_enabled_in(r#"{ "zenith": { "splash": { "enabled": false } } }"#, cx);
+            assert_eq!(cx.windows().len(), 0);
+            show_if_enabled_in("{}", cx);
+            assert_eq!(cx.windows().len(), 1);
+            close(cx);
+        });
+    }
 
     #[gpui::test]
     fn test_splash_shows_then_closes(cx: &mut TestAppContext) {

@@ -23805,8 +23805,10 @@ name = "zenith_splash"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "paths",
  "release_channel",
  "semver",
+ "settings_content",
  "workspace",
 ]
 

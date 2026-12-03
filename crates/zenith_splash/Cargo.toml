@@ -14,7 +14,9 @@ doctest = false
 
 [dependencies]
 gpui.workspace = true
+paths.workspace = true
 release_channel.workspace = true
+settings_content.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]

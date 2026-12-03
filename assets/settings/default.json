@@ -2983,6 +2983,10 @@
   },
   // Zenith-only features.
   "zenith": {
+    // The startup splash card. Applies on the next start.
+    "splash": {
+      "enabled": true,
+    },
     "welcome": {
       // Whether to show the Zenith welcome screen instead of the
       // upstream onboarding and welcome pages.

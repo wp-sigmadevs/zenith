@@ -60,6 +60,18 @@ pub struct ZenithSettingsContent {
     pub open_project: Option<ZenithOpenProjectSettingsContent>,
     /// Settings for the empty editor pane.
     pub empty_editor: Option<ZenithEmptyEditorSettingsContent>,
+    /// Settings for the startup splash card.
+    pub splash: Option<ZenithSplashSettingsContent>,
+}
+
+/// Settings for the startup splash card.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct ZenithSplashSettingsContent {
+    /// Whether the splash card shows while Zenith starts. Read from the settings file before
+    /// the app's settings load, so a change applies on the next start.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
 }
 
 /// Settings for the empty editor pane.
