@@ -144,6 +144,7 @@ pub fn middle(project: &Entity<Project>, window: &Window, cx: &App) -> AnyElemen
     let viewport = window.viewport_size().width;
     let centred = viewport >= CENTRED_SEARCH_MIN_WIDTH;
     h_flex()
+        .items_center()
         .gap(px(2.))
         // Like upstream's left group: a click here must not start a window drag.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -192,6 +193,8 @@ fn search_box(action: Box<dyn gpui::Action>, cx: &App) -> impl IntoElement + use
     let colors = cx.theme().colors();
     ButtonLike::new("zenith-search-everywhere")
         .style(ButtonStyle::Transparent)
+        // ButtonLike is 22 px by default; a 28 px box inside it would overflow 3 px each way.
+        .height(SEARCH_HEIGHT.into())
         .tab_index(0isize)
         .child(
             h_flex()
@@ -596,6 +599,66 @@ mod tests {
             .expect("run config rendered");
         assert_ne!(search.origin.x, gpui::px(330.));
         assert!(search.right() <= run.left());
+    }
+
+    /// `middle` in a row built like the platform title bar: full width, `platform_title_bar_height`.
+    struct BarProbe(gpui::Entity<project::Project>);
+
+    impl gpui::Render for BarProbe {
+        fn render(
+            &mut self,
+            window: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+            ui::h_flex()
+                .debug_selector(|| "test-title-bar".into())
+                .w_full()
+                .h(ui::utils::platform_title_bar_height(window))
+                .child(super::middle(&self.0, window, cx))
+        }
+    }
+
+    #[gpui::test]
+    async fn test_search_box_sits_inside_the_bar_with_equal_gaps(cx: &mut TestAppContext) {
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            workspace::init(app_state.clone(), cx);
+            crate::init(cx);
+            app_state
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/search-gaps", serde_json::json!({ "index.php": "" }))
+            .await;
+        let project = project::Project::test(
+            app_state.fs.clone(),
+            [std::path::Path::new("/search-gaps")],
+            cx,
+        )
+        .await;
+        let window = cx.add_window(|_, _| BarProbe(project.clone()));
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        // 1000 wide draws the box in the row, 1400 wide anchors it at the window centre.
+        for (width, height) in [(1000., 700.), (1400., 900.)] {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+            cx.run_until_parked();
+            let bar = cx.debug_bounds("test-title-bar").expect("bar rendered");
+            let search = cx
+                .debug_bounds("zenith-search-everywhere-box")
+                .expect("search box rendered");
+            assert_eq!(search.size.height, gpui::px(28.), "at {width}");
+            assert!(
+                search.top() >= bar.top() && search.bottom() <= bar.bottom(),
+                "box {search:?} outside bar {bar:?} at {width}"
+            );
+            let (above, below) = (search.top() - bar.top(), bar.bottom() - search.bottom());
+            assert!(
+                (above - below).abs() <= gpui::px(1.),
+                "gaps {above:?} / {below:?} at {width}"
+            );
+        }
     }
 
     #[gpui::test]
