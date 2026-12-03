@@ -273,3 +273,6 @@ Gates: §5, unpiped, report exit codes.
 - `02-fork-architecture.md:26` still says the app-menu swap is planned; it is built (`main.rs:861`, `zed.rs:2351`).
 - `fork-findings.md:200`: `zed.rs:2343` should be `:2351`.
 - `project-docs/plan/ui/README.md` build order: add UI-07b.
+
+## 12. Owner answers (2026-12-03, "all go" on the recommendations)
+Q1 B7 live Open Recent list · Q2 yes · Q3 yes · Q4 accept "zed" in dev builds (no B8) · Q5 run B6 first, decide with the list.

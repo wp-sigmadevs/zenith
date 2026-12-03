@@ -178,3 +178,6 @@ Gates per §5, unpiped, report exit codes.
 ## 11. Not verified / doc fixes
 - Not verified: observer call order, `PromptHandle::with_view`, `Button` default style Subtle, `VisualTestContext::debug_bounds`, `IconName::Download`/`Folder`, the `zenith_look` lib file name.
 - Doc fixes: `plan/ui/README.md` add UI-55; `ID-MAP.md` UI-55 row (boards 14, 53); UI-18 drop D2.4, `zenith_notify` uses `MessageNotification::zenith`; UI-01 `ToastCard` differs from `g9.css:159-162` (fix or retire).
+
+## 12. Owner answers (2026-12-03)
+Q1 yes (Zenith dialogs replace native alerts by default) · Q2 yes, (a) 3 hook lines, drop UI-18 D2.4 · Q3 keep 448 px · Q4 yes (frame now, layouts in their own plans).
