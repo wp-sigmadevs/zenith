@@ -1,4 +1,4 @@
-use gpui::{Action, FontWeight, KeybindingKeystroke, SharedString, Window};
+use gpui::{Action, FocusHandle, FontWeight, KeybindingKeystroke, SharedString, Window};
 use ui::prelude::*;
 
 use crate::tokens;
@@ -116,8 +116,23 @@ impl KeyCaps {
     }
 
     /// The action's highest-precedence binding in the focused context (first chord only).
+    ///
+    /// Only sees bindings with no context: while a view renders, the window's context stack
+    /// is empty. For an action bound under a context (`ZenithWelcome`), use `for_action_in`.
     pub fn for_action(action: &dyn Action, window: &Window) -> Option<Self> {
         let binding = window.highest_precedence_binding_for_action(action)?;
+        let first = binding.keystrokes().first()?;
+        Some(Self::new(keystroke_glyphs(first)))
+    }
+
+    /// Like `for_action`, but in the context stack of `focus` (the handle of an element
+    /// under the context the binding lives in), as `KeyBinding::for_action_in` does.
+    pub fn for_action_in(
+        action: &dyn Action,
+        focus: &FocusHandle,
+        window: &Window,
+    ) -> Option<Self> {
+        let binding = window.highest_precedence_binding_for_action_in(action, focus)?;
         let first = binding.keystrokes().first()?;
         Some(Self::new(keystroke_glyphs(first)))
     }
@@ -140,15 +155,13 @@ mod tests {
 
     #[test]
     fn test_glyphs_follow_apple_order() {
-        let k =
-            KeybindingKeystroke::from_keystroke(gpui::Keystroke::parse("cmd-shift-f").unwrap());
+        let k = KeybindingKeystroke::from_keystroke(gpui::Keystroke::parse("cmd-shift-f").unwrap());
         assert_eq!(
             keystroke_glyphs(&k),
             vec![SharedString::from("⇧"), "⌘".into(), "F".into()]
         );
-        let k = KeybindingKeystroke::from_keystroke(
-            gpui::Keystroke::parse("ctrl-alt-enter").unwrap(),
-        );
+        let k =
+            KeybindingKeystroke::from_keystroke(gpui::Keystroke::parse("ctrl-alt-enter").unwrap());
         assert_eq!(
             keystroke_glyphs(&k),
             vec![SharedString::from("⌃"), "⌥".into(), "↩".into()]
