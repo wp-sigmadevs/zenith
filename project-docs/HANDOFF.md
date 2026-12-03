@@ -190,4 +190,4 @@ cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
   - CI stamps `ZENITH_VERSION` and `ZED_UPDATE_EXPLANATION`.
 - Plans verified or written today: UI-07b, UI-09 9.2-9.4 (9.3b "Trusted via" needs a 6th upstream site + restart, owner Qs open), UI-13 (GitHub Releases updates, owner answers recorded), UI-55, UI-56 (security review: 5 MUST fixed in plan), plan 06 / UI-54 IDE server (owner Qs open).
 - Queue: `project-docs/plan/ui/feedback/2026-12-03.md` (terminal Nerd Font fallback, UI-13 13.1/13.2, light-theme pass 2, 13.6 remote server asset, "Update" label, ignore hanging upstream test, then UI-55 → UI-07b → UI-56).
-- Details: `fork-findings.md` 2026-12-03 (work machine).
+- Details: `fork-findings.md` 2026-12-03 (work machine). Next two home days: `project-docs/plan/ui/feedback/2026-12-04-home-next-steps.md`.
