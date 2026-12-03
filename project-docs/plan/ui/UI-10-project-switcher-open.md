@@ -4,13 +4,34 @@
 |---|---|
 | Boards | v3 `g1-shell/15-project-switcher-and-open.html` + `.png` |
 | Feature plan | project-docs/plan/32-welcome-screen.md; project-docs/plan/44-phpstorm-parity-round1.md (B switcher, C open choice, R9) |
-| Depends on | UI-00, UI-01 (all kit chunks), UI-08 chunk 8.2 (`zenith_ui::avatar`, `Framework::NextJs`). UI-02 owns the title-bar button that opens the switcher. |
+| Depends on | UI-00, UI-01 (all kit chunks), UI-08 chunk 8.2 (`zenith_ui::avatar`, `Framework::NextJs`), UI-55 chunks 55.1 (`AlertDialog`, `ZButton::track_focus`) and 55.6 (Open Project dialog on `AlertDialog`). UI-02 owns the title-bar button that opens the switcher. |
 | Tier | T1 (UI; the in-app dialog reads directories the user types, through the existing `DirectoryLister`; no process, no write) |
-| Size | L, 5 chunks (+1 needing the owner), about 16 builder-hours |
+| Size | L, 5 chunks (10.3 shrunk; 10.5 split into 10.5a/10.5b; +1 needing the owner), about 14 builder-hours |
 | Upstream lines | 0 (chunk 10.6, if approved, changes one default in `assets/settings/default.json`) |
 | Crates | `zenith_title_bar` (switcher), `zenith_welcome` (open choice, new `open_dialog`), `assets/keymaps/zenith.json` |
 
-Verified against `~/GithubRepos/zenith`, branch `ui/00-design-tokens` (first pass `e18075c028`; re-verified 2026-12-02, see below). `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
+Verified against the repo, branch `ui/00-design-tokens` (first pass `e18075c028`; re-verified 2026-12-02 and 2026-12-03 @ `73e36ee49f`, see §0). `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
+
+## 0. Verification (2026-12-03) @ 73e36ee49f
+
+Planner re-check against code at `73e36ee49f` (branch `ui/00-design-tokens`). Corrections applied to the body below; where a body line still shows an older number, this section wins.
+
+| # | Correction | Evidence |
+|---|---|---|
+| 1 | 10.3 shrinks: depends on UI-55 55.1 and 55.6. It only adds the `ChooseNewWindow` action, the ⌘↵ binding, the ⌘↵ key hint on New Window and the Attach note, on 55.6's `AlertDialog` frame (focus via `ZButton::track_focus` from 55.1). Its own container and checkbox steps are dropped. | UI-55 |
+| 2 | Section headers are in `entries` at `switcher_rows.rs:58-64` (not `:125-150`). Row arm in `render_match` `project_switcher.rs:747-798`; `badge` fn `zenith_title_bar.rs:80`. | grep |
+| 3 | Header renames change expected values in `test_entries_drop_open_projects_from_recent` (`switcher_rows.rs:146`, `:148`) and `test_entries_without_recent_or_open_have_no_empty_header` (`:159`, `:164`). `project_switcher.rs` tests also hold the old strings (`:1001`, `:1003`, `:1222`, `:1274`). | grep |
+| 4 | `empty_editor::binding_glyphs` (`empty_editor.rs:49`) returns `Option<Vec<SharedString>>`; `ZButton::key_hint` (`button.rs:177`) takes `impl Into<SharedString>`. Footer code uses `.when_some(keys, \|b, k\| b.key_hint(k.iter().map(\|s\| s.as_ref()).collect::<String>()))`. The highest-precedence note is deleted: `window.highest_precedence_binding_for_action` is what `binding_glyphs` calls (`:50`). | `empty_editor.rs:49-52` |
+| 5 | `ZButton` is not `Clickable`/`Toggleable` (no impl in `button.rs`, only `RenderOnce` `:212`), so the More trigger is `ui::IconButton`. | grep |
+| 6 | `actions_seen` (`project_switcher.rs:951`) records Open, Clone, OpenRemote, OpenRecent but not `workspace::NewWindow`: add an `on_action` listener for it. | `:951-967` |
+| 7 | Filter field bg is `T::bg_field(cx)` (`tokens.rs:107`; `bg_field_for(&Theme)` `:99`). Copy the use at `zenith_welcome/src/projects.rs:337` (*verify*: the planner cited `:316`; `:337` is the only `bg_field` use in that file at this sha). | grep |
+| 8 | `detect` is `pub async fn detect(fs: &dyn Fs, root: &Path)` at `detect.rs:64`; `ProjectInfo.framework` `:60` (older text says `detect.rs:54`, `:49-52`). | grep |
+| 9 | `TextField` has only `search()` (`field.rs:36`): add `TextField::icon(IconName)` in `zenith_ui` for the path-field folder icon. `ErasedEditor::subscribe` (`ui_input.rs:29`) callback is `FnMut(ErasedEditorEvent, &mut Window, &mut App)`: capture a `WeakEntity` of the dialog, not `&mut Context`. | `field.rs`, `ui_input.rs` |
+| 10 | The Open dialog must fit 1000x420: list is `.flex_1().min_h(px(72.)).max_h(px(284.))`, the footer stays visible (not a fixed `h(px(284.))`). | design |
+| 11 | Added tests: switcher width 640 and its right edge <= viewport width; rows 44 px; footer Open button inside the window at 1000x420; Open dialog 560 wide; every colour fn that takes `&Theme` returns different values in light and dark. | see §5 |
+| 12 | Steps: Brief A = 10.1, 10.2, 10.3 (shrunk), after B13 and B18. Brief B = 10.4, 10.5a (view, states, `TextField::icon`), 10.5b (actions, keymap, install). 10.6 stays parked (owner Q3). | home queue B39 |
+
+Test matrix, every chunk: sizes 1000x700, 1400x900, 1000x420, each in One Light and Zenith Dark, themes loaded with `theme::LoadThemes::All(Box::new(assets::Assets))` (see `zenith_ui/src/test_support.rs:69`). There is no Zenith Light theme yet. Fail-first (sabotage the fix, the test must fail).
 
 ## Verification 2026-12-02 (Opus)
 
@@ -57,18 +78,18 @@ Decoration: the background editor, sample names, branches.
 | Element | Status | Where | Gap |
 |---|---|---|---|
 | Switcher popover from the title bar + keyboard toggle | BUILT | `crates/zenith_title_bar/src/project_switcher.rs:121-151` (`project_switcher`, replaces `RecentProjects::popover`), `:44-76` (`ToggleProjectSwitcher` as a modal), binding `secondary-alt-shift-k` (`assets/keymaps/zenith.json:38`) | Board key ⌃⌘P (Q2) |
-| Switcher list, filter, open/recent sections, activate, cmd-enter new window, remote rows | BUILT | `project_switcher.rs:292-801`; sections from `switcher_rows.rs:125-150` (`entries`: Open, Clone, "Open Projects", "Recent Projects") | Labels "Windows" / "Recent projects"; Open / Clone move to the footer |
+| Switcher list, filter, open/recent sections, activate, cmd-enter new window, remote rows | BUILT | `project_switcher.rs:292-801`; sections from `switcher_rows.rs:58-64` (`entries`: Open, Clone, "Open Projects", "Recent Projects") | Labels "Windows" / "Recent projects"; Open / Clone move to the footer |
 | Switcher width | PARTIAL | `project_switcher.rs:170` `initial_width(rems(20.))` (320 px) | 640 px |
 | Filter field | PARTIAL | upstream picker editor; placeholder "Search projects…" `:599-601` | "Filter projects", field fill, keycap |
-| Row look | PARTIAL | `~:744-794` (row arm in `render_match`, line drift) (`ListItem`, 20 px badge `zenith_title_bar.rs:83`, 3 lines: name, path, branch) | 44 px two-line row, 24 px avatar, badge + branch at the right; window rows: "This window" / "Switch to window" |
-| Framework badge in rows | MISSING | `ProjectInfo.framework` is already loaded (`project_switcher.rs:301`, `detect.rs:49-52`) but not drawn | add |
+| Row look | PARTIAL | `:747-798` (row arm in `render_match`) (`ListItem`, 20 px badge `zenith_title_bar.rs:80`, 3 lines: name, path, branch) | 44 px two-line row, 24 px avatar, badge + branch at the right; window rows: "This window" / "Switch to window" |
+| Framework badge in rows | MISSING | `ProjectInfo.framework` is already loaded (`project_switcher.rs:301`, `detect.rs:60`) but not drawn | add |
 | Footer buttons | MISSING (rows instead) | rows `Entry::Open`, `Entry::Clone` (`:727-728`), `Entry::OpenRemote`, `Entry::More` (`:729-730`) | footer via `PickerDelegate::render_footer` (`crates/picker/src/picker.rs:409`) |
-| "Open in…" choice prompt | PARTIAL | `crates/zenith_welcome/src/open_choice/dialog.rs:16-223` (This Window default focus, New Window, Attach, Cancel, Don't ask again, Tab cycling, `ZenithOpenProject` context) | Kit buttons, key hints, ⌘↵ = New Window, help line |
+| "Open in…" choice prompt | PARTIAL | `crates/zenith_welcome/src/open_choice/dialog.rs:16-223` (This Window default focus, New Window, Attach, Cancel, Don't ask again, Tab cycling, `ZenithOpenProject` context) | `ChooseNewWindow` + ⌘↵ binding + key hint + Attach note on UI-55 55.6's `AlertDialog` frame (10.3) |
 | Open → choice routing | BUILT | `open_choice.rs:117-215` (`prompt_for_open_path_and_open`, `decide`, `route`) | none |
 | Recent row → choice | BUILT (`d675cd5864`) | Enter on a recent row goes through `open_with_choice` (`open_choice.rs:157`); an empty window opens without asking; ⌘↵ opens a new window. Tests `:1144`, `:1158`, `:1173`, `:1199` | none (Q4 done) |
 | In-app Open Project dialog | MISSING | macOS uses the system panel (`use_system_path_prompts: true`, `assets/settings/default.json:307`); the in-app prompt is upstream's picker `crates/open_path_prompt/src/open_path_prompt.rs:333-361`, installed per workspace with `Workspace::set_prompt_for_open_path` (`crates/workspace/src/workspace.rs:3528`), called by `prompt_for_open_path` when the lister is remote or the setting is off (`:3558-3575`) | new dialog, installed the same way (0 upstream lines) |
 | Directory listing | BUILT (upstream API) | `project::DirectoryLister::list_directory` (`crates/project/src/project.rs:1146`, local and remote), `DirectoryItem { path, is_dir }` (`:1025`), `path_style` (`:1173`), `resolve_tilde` (`:1101`), `default_query` (`:1109`) | reuse |
-| Project detection | BUILT | `zenith_welcome::detect::detect(fs, root)` (`detect.rs:54`) | reuse for the first row (local only) |
+| Project detection | BUILT | `zenith_welcome::detect::detect(fs, root)` (`pub async fn`, `detect.rs:64`) | reuse for the first row (local only) |
 
 ## 3. Decisions
 
@@ -93,9 +114,9 @@ Decoration: the background editor, sample names, branches.
 | Framework badge | `Badge::new(f.label(), Tone::Neutral)` | kit | kit |
 | Footer | `render_footer` → `h_flex().px(px(14.)).py(px(8.)).gap(px(10.)).border_t_1().border_color(c.border_variant)` | | |
 | Footer buttons | `ZButton::secondary(..).large().key_hint(..)`, `ZButton::icon_only("zenith-switcher-more", IconName::Ellipsis, "More", ZButtonVariant::Ghost)` in `PopoverMenu` | kit | 32 |
-| Open dialog frame | `DialogFrame::new("zenith-open-dialog", title, &focus)` (UI-01 1.6) with `.w(px(740.))` override not available: use `DialogFrame` as is (width rule min(560, viewport−32)) | kit | see Q5 |
-| Path field | `TextField` (UI-01 1.5) with `IconName::Folder`, `.set_error(..)` | kit | `T::H_INPUT` 26 (board 32; kit wins) |
-| Folder list | `uniform_list("zenith-open-dialog-list", count, ..)` in `div().h(px(284.)).rounded(T::R_CARD).bg(c.editor_background)` | rows `c.element_selected` | row `T::H_ROW` 24 |
+| Open dialog frame | UI-55 55.6's `AlertDialog` frame; before it lands `DialogFrame::new("zenith-open-dialog", title, &focus)` (UI-01 1.6) with `.w(px(740.))` override not available: use `DialogFrame` as is (width rule min(560, viewport−32)) | kit | see Q5 |
+| Path field | `TextField` (UI-01 1.5) with `IconName::Folder` (new `TextField::icon`, 10.5a), `.set_error(..)` | kit | `T::H_INPUT` 26 (board 32; kit wins) |
+| Folder list | `uniform_list("zenith-open-dialog-list", count, ..)` in `div().flex_1().min_h(px(72.)).max_h(px(284.)).rounded(T::R_CARD).bg(c.editor_background)` (shrinks at short heights) | rows `c.element_selected` | row `T::H_ROW` 24 |
 | Skeleton rows | `Skeleton::new(("zenith-open-skel", i), px(widths[i]), px(10.))` | kit | widths 120, 170, 90, 150, 130 |
 | Status line | `InlineMessage::new(Tone::Ok \| Tone::Error, text)` | kit | kit |
 | Empty / not allowed | `EmptyState::new(IconName::Folder \| IconName::Lock, title).description(..)` | kit | kit |
@@ -106,24 +127,26 @@ Decoration: the background editor, sample names, branches.
 
 Gate preamble (exact):
 ```
-export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zenith/target
+# home machine: no DEVELOPER_DIR
+export CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/Users/srafiz/GithubProjects/zenith/target
+# work machine: keep the old values (DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer, the work clone's own target dir)
 df -h ~        # stop if less than 30 GiB free
 cargo check -p zenith
 cargo nextest run -p <crates named in the chunk>
 cargo clippy -p <same crates> --tests -- -D warnings
 ```
-Fork rule: README.md must start with the `> [!IMPORTANT]` review line; never remove it. Test settings init: `let store = SettingsStore::test(cx); cx.set_global(store);` (ERRATA 1). Key-press tests that expect a click send a key-up too (ERRATA 3).
+Branch every chunk from `ui/00-design-tokens`. Plan path: `project-docs/plan/ui/UI-10-project-switcher-open.md`. Tests run the matrix of §0 (3 sizes x One Light and Zenith Dark). Fork rule: README.md must start with the `> [!IMPORTANT]` review line; never remove it. Test settings init: `let store = SettingsStore::test(cx); cx.set_global(store);` (ERRATA 1). Key-press tests that expect a click send a key-up too (ERRATA 3).
 
 ### Chunk 10.1 — Switcher rows, sections, filter field, width
 
 - Crates: `zenith_title_bar`. Files: `crates/zenith_title_bar/src/project_switcher.rs`, `crates/zenith_title_bar/src/switcher_rows.rs`.
 - Steps:
-  1. `switcher_rows.rs` `entries` (`:125-150`): rename headers `"Open Projects"` → `"Windows"` and `"Recent Projects"` → `"Recent projects"`. Do not touch Open/Clone here (10.2).
+  1. `switcher_rows.rs` `entries` (`:58-64`): rename headers `"Open Projects"` → `"Windows"` and `"Recent Projects"` → `"Recent projects"`. Do not touch Open/Clone here (10.2).
   2. `project_switcher.rs:170` `initial_width(rems(20.))` → `initial_width(rems(40.))` (`initial_width` takes `Rems`; `initial_width(px(640.))` does not compile, `crates/picker/src/shape.rs:41`).
-  3. `placeholder_text` (`:599-601`) → `"Filter projects".into()`. Add `render_editor` to `impl PickerDelegate for SwitcherDelegate` exactly like UI-08 chunk 8.1 step 6 but `h(px(30.))`, outer padding `py(px(6.)).px(px(10.))`, and a trailing `div().ml_auto().children(zenith_ui::KeyCaps::for_action(&ToggleProjectSwitcher, window))`. Add `ui_input.workspace = true`.
+  3. `placeholder_text` (`:599-601`) → `"Filter projects".into()`. Add `render_editor` to `impl PickerDelegate for SwitcherDelegate` exactly like UI-08 chunk 8.1 step 6 but `h(px(30.))`, field bg `T::bg_field(cx)` (copy `zenith_welcome/src/projects.rs:337`), outer padding `py(px(6.)).px(px(10.))`, and a trailing `div().ml_auto().children(zenith_ui::KeyCaps::for_action(&ToggleProjectSwitcher, window))`. Add `ui_input.workspace = true`.
   4. Add to `Row` (`:309-317`) `framework: Option<zenith_welcome::detect::Framework>` and `this_window: Option<bool>` (`Some(true)` for an open row in the current window, `Some(false)` for another window, `None` for recent). Fill `framework` in `row()` from `self.info` like `branch` (`:470-473`). `this_window`: add `current: Option<AnyWindowHandle>` to `SwitcherDelegate` set in `new` from `window.window_handle()` (pass it from `zenith()`); for `Entry::OpenProject(_, target)` compare `target.window.into() == current`.
-  5. Rewrite the `Entry::OpenProject(..) | Entry::Recent(_)` arm of `render_match` (`~:744-794` (row arm in `render_match`, line drift)) as the §4 row: avatar 24, `v_flex` with name (`LabelSize::Custom(T::FS_BASE)`, `FontWeight::SEMIBOLD` from gpui) and, for `Entry::Recent`, the path (mono via `.buffer_font(cx)`, `T::FS_SMALL`, muted, truncate); right meta `h_flex().ml_auto().gap(px(8.))`: `this_window == Some(true)` → `zenith_ui::Badge::new("This window", zenith_ui::Tone::Ok)`; `Some(false)` → `Label("Switch to window")` muted; recent → framework `Badge` (Neutral) + branch label. Keep `.aria_label(row.label)`, `Role::ListItem` and the `aria_active_descendant` call (move them onto the `h_flex().id(row_id)`); return `.into_any_element()`. Header arm: §4 section header, keep `Role::Heading`.
-- Tests (in `project_switcher.rs` tests): update `rows()` helper expectations for the renamed headers (`"# Open Projects"` → `"# Windows"`, `"# Recent Projects"` → `"# Recent projects"`, literal strings) in every test that lists them (`test_arrows_skip_headers`, `test_group_row_keeps_the_last_active_workspace`, others found by `grep -n "Open Projects\|Recent Projects" crates/zenith_title_bar/src`). New: `test_current_window_row_is_marked` (open the switcher in a window with one project: the row's `this_window == Some(true)`; expose `fn row_meta(&self, ix) -> Option<bool>` under `#[cfg(test)]`).
+  5. Rewrite the `Entry::OpenProject(..) | Entry::Recent(_)` arm of `render_match` (`:747-798`, row arm in `render_match`) as the §4 row: avatar 24, `v_flex` with name (`LabelSize::Custom(T::FS_BASE)`, `FontWeight::SEMIBOLD` from gpui) and, for `Entry::Recent`, the path (mono via `.buffer_font(cx)`, `T::FS_SMALL`, muted, truncate); right meta `h_flex().ml_auto().gap(px(8.))`: `this_window == Some(true)` → `zenith_ui::Badge::new("This window", zenith_ui::Tone::Ok)`; `Some(false)` → `Label("Switch to window")` muted; recent → framework `Badge` (Neutral) + branch label. Keep `.aria_label(row.label)`, `Role::ListItem` and the `aria_active_descendant` call (move them onto the `h_flex().id(row_id)`); return `.into_any_element()`. Header arm: §4 section header, keep `Role::Heading`.
+- Tests (in `project_switcher.rs` tests): also update the expected values in `switcher_rows.rs` `test_entries_drop_open_projects_from_recent` (`:146`, `:148`) and `test_entries_without_recent_or_open_have_no_empty_header` (`:159`, `:164`). Update `rows()` helper expectations for the renamed headers (`"# Open Projects"` → `"# Windows"`, `"# Recent Projects"` → `"# Recent projects"`, literal strings) in every test that lists them (`test_arrows_skip_headers`, `test_group_row_keeps_the_last_active_workspace`, others found by `grep -n "Open Projects\|Recent Projects" crates/zenith_title_bar/src`). Add layout tests per §0 item 11 (switcher width 640 and right edge <= viewport width, rows 44 px) in the 3x2 matrix. New: `test_current_window_row_is_marked` (open the switcher in a window with one project: the row's `this_window == Some(true)`; expose `fn row_meta(&self, ix) -> Option<bool>` under `#[cfg(test)]`).
 - Commit: `feat(zenith_title_bar): board 15 switcher rows, sections and filter field`
 
 ### Chunk 10.2 — Switcher footer (Open, New Window, Clone, More)
@@ -137,9 +160,9 @@ Fork rule: README.md must start with the `> [!IMPORTANT]` review line; never rem
      fn render_footer(&self, window: &mut Window, cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
          let colors = cx.theme().colors();
          let button = |id: &'static str, label: &'static str, action: Box<dyn gpui::Action>, tab: isize, cx: &mut Context<Picker<Self>>| {
-             let keys = zenith_ui::empty_editor::binding_glyphs(action.as_ref(), window); // `keycaps::keystroke_text_for` does not exist; `empty_editor.rs:40`
+             let keys = zenith_ui::empty_editor::binding_glyphs(action.as_ref(), window); // returns Option<Vec<SharedString>>, `empty_editor.rs:49`
              zenith_ui::ZButton::secondary(id, label).large().tab_index(tab)
-                 .when_some(keys, |b, k| b.key_hint(k))
+                 .when_some(keys, |b, k| b.key_hint(k.iter().map(|s| s.as_ref()).collect::<String>()))
                  .on_click(cx.listener(move |picker, _, window, cx| picker.delegate.dispatch(action.boxed_clone(), window, cx)))
          };
          Some(h_flex().px(px(14.)).py(px(8.)).gap(px(10.)).mt(px(6.))
@@ -152,21 +175,21 @@ Fork rule: README.md must start with the `> [!IMPORTANT]` review line; never rem
              .into_any_element())
      }
      ```
-     Note: `ZButton::key_hint` takes a string. The kit exposes `keycaps::keystroke_glyphs` (UI-01 cheat sheet); build the hint with `window.highest_precedence_binding_for_action(action)` (grep its exact name in `crates/gpui/src/window.rs`; it is what `KeyBinding::for_action` uses in `crates/ui/src/components/keybinding.rs`) mapped through `keystroke_glyphs`. If neither exists as described, pass no key hint and list it in the report. The hint text is "⌘↵" (the code's secondary confirm), not the board's "⌥↵" (Q2).
-     `more_menu`: `PopoverMenu::new("zenith-switcher-more").trigger(ZButton::icon_only("zenith-switcher-more-t", IconName::Ellipsis, "More", ZButtonVariant::Ghost).tab_index(4))` — if `ZButton` is not `Clickable + Toggleable` (needed by `PopoverMenu::trigger`), use `ui::IconButton::new("zenith-switcher-more-t", IconName::Ellipsis).tooltip(Tooltip::text("More"))` instead — `.menu(|window, cx| Some(ContextMenu::build(window, cx, |m, _, _| m.action("Open Remote…", zed_actions::OpenRemote::default().boxed_clone()).action("All Recent Projects…", zed_actions::OpenRecent::default().boxed_clone()))))` (`ContextMenu::action` exists in `crates/ui/src/components/context_menu.rs`; grep `pub fn action(` to confirm the argument order).
+     Note: `ZButton::key_hint` takes `impl Into<SharedString>`; `binding_glyphs` returns `Option<Vec<SharedString>>`, so the glyphs are concatenated as above. The hint text is "⌘↵" (the code's secondary confirm), not the board's "⌥↵" (Q2).
+     `more_menu`: `ZButton` is not `Clickable + Toggleable` (needed by `PopoverMenu::trigger`), so the trigger is `PopoverMenu::new("zenith-switcher-more").trigger(ui::IconButton::new("zenith-switcher-more-t", IconName::Ellipsis).tooltip(Tooltip::text("More")))` — `.menu(|window, cx| Some(ContextMenu::build(window, cx, |m, _, _| m.action("Open Remote…", zed_actions::OpenRemote::default().boxed_clone()).action("All Recent Projects…", zed_actions::OpenRecent::default().boxed_clone()))))` (`ContextMenu::action` exists in `crates/ui/src/components/context_menu.rs`; grep `pub fn action(` to confirm the argument order).
   4. Keyboard: in `ProjectSwitcher::render` (`:106-118`) add `.key_context(zenith_ui::DIALOG_CONTEXT).tab_group()` and the two kit focus actions (`zenith_ui::move_focus(&picker_focus, ..)`) on the Zenith body `div`.
-- Tests: replace `test_first_two_rows_dispatch_open_and_clone` with `test_footer_buttons_dispatch_open_new_window_and_clone` (same `actions_seen` helper, `:951`): call the footer handlers via `picker.delegate.dispatch(..)` for each of the three actions and assert the recorded list `["workspace::Open", "workspace::NewWindow", "git::Clone"]` (literal; match the helper's recorded names). Replace `test_footer_rows_dispatch_remote_and_recent` with `test_more_menu_dispatches_remote_and_recent` the same way. Update `test_arrows_skip_headers` and `test_search_drops_action_rows_and_empty_sections` expectations: rows no longer contain "Open…"/"Clone" (literal new lists). Add `test_tab_from_filter_reaches_open_button`: open switcher, `simulate_keystrokes("tab")`, the focused element is the Open button (give it `.debug_selector(|| "zenith-switcher-open".into())` and assert via `window.focused(cx)` belonging to it; if gpui cannot tell, assert `picker.focus_handle(cx).is_focused(window) == false` after Tab). Q1 answered: replacing these tests is approved (equal or stronger). The rewrites keep the Enter / ⌘↵ tests at `:1144`, `:1158`, `:1173` and `:1199`. These replacements keep or raise the number of asserts; list each replaced test in the report (Q1).
+- Tests: replace `test_first_two_rows_dispatch_open_and_clone` with `test_footer_buttons_dispatch_open_new_window_and_clone` (same `actions_seen` helper, `:951`; add an `on_action` listener there for `workspace::NewWindow` recording `"workspace::NewWindow"`, it is missing today): call the footer handlers via `picker.delegate.dispatch(..)` for each of the three actions and assert the recorded list `["workspace::Open", "workspace::NewWindow", "git::Clone"]` (literal; match the helper's recorded names). Replace `test_footer_rows_dispatch_remote_and_recent` with `test_more_menu_dispatches_remote_and_recent` the same way. Update `test_arrows_skip_headers` and `test_search_drops_action_rows_and_empty_sections` expectations: rows no longer contain "Open…"/"Clone" (literal new lists). Add the footer layout test: at 1000x420 the Open button's bounds lie inside the window (3x2 matrix). Add `test_tab_from_filter_reaches_open_button`: open switcher, `simulate_keystrokes("tab")`, the focused element is the Open button (give it `.debug_selector(|| "zenith-switcher-open".into())` and assert via `window.focused(cx)` belonging to it; if gpui cannot tell, assert `picker.focus_handle(cx).is_focused(window) == false` after Tab). Q1 answered: replacing these tests is approved (equal or stronger). The rewrites keep the Enter / ⌘↵ tests at `:1144`, `:1158`, `:1173` and `:1199`. These replacements keep or raise the number of asserts; list each replaced test in the report (Q1).
 - Commit: `feat(zenith_title_bar): switcher footer with Open, New Window, Clone and More`
 
-### Chunk 10.3 — "Open in…" choice prompt on the kit
+### Chunk 10.3 — "Open in…" choice prompt: ⌘↵ and hints (shrunk; needs UI-55 55.1 and 55.6)
 
 - Crates: `zenith_welcome`; files `crates/zenith_welcome/src/open_choice.rs`, `open_choice/dialog.rs`, `assets/keymaps/zenith.json`.
 - Steps:
   1. Add action `ChooseNewWindow` to the `actions!(zenith_open_project, [...])` block (`open_choice.rs:21-31`) with doc `/// Opens the folder in a new window (⌘↵ in the Open Project prompt).`. Handle it on the dialog root: `.on_action(cx.listener(|this, _: &ChooseNewWindow, window, cx| this.choose(Choice::NewWindow, window, cx)))`.
   2. `zenith.json` `ZenithOpenProject` block (`:103-110`): add `"cmd-enter": "zenith_open_project::ChooseNewWindow"`.
-  3. Render (`dialog.rs:115-222`): replace upstream `Button`s with `ZButton::primary("zenith-open-this", "This Window").key_hint("↵")` (`ZButton` has no `track_focus`: wrap it, `div().track_focus(&self.default_focus).child(..)`, and keep `tab_index(1)` on the wrapper), `ZButton::secondary("zenith-open-new", "New Window").key_hint("⌘↵")`, `ZButton::secondary("zenith-open-attach", "Attach")`, `ZButton::ghost("zenith-open-cancel", "Cancel")`. Keep all tooltips, `tab_index` values and `debug_selector`s (tests use them, `open_choice/tests.rs`). Replace the `Checkbox` with `ZCheckbox::new("zenith-open-remember-box", self.remember.into()).label("Don't ask again").tab_index(5)` and drop the outer clickable `h_flex` (the kit checkbox is focusable and has its role); keep `debug_selector("zenith-open-remember")` on a wrapper div. Add the note `Label::new("Attach adds the folder to this window's project tree.").size(LabelSize::Custom(T::FS_SMALL)).color(Color::Muted)`. Title `Label` "Open “name” (path) in:" stays (`body()`). Container: `.bg(c.background).rounded(T::R_MODAL).border_1().border_color(c.border_variant).shadow(T::shadow_dialog())`, `p(px(16.)).gap(px(12.))`, width `rems(32.)` unchanged.
-- Tests (`open_choice/tests.rs`): all existing tests must pass unchanged; add `test_cmd_enter_chooses_new_window` (open the dialog with a project already open, `simulate_keystrokes("cmd-enter")` with the binding added through `cx.bind_keys` in the test, assert a second window exists: copy the window-count helper used in that file).
-- Commit: `feat(zenith_welcome): Open Project choice prompt on the Zenith kit with ⌘↵ for New Window`
+  3. Render (`dialog.rs`), on 55.6's `AlertDialog` frame (UI-55): add the `⌘↵` key hint to New Window (`ZButton::secondary("zenith-open-new", "New Window").key_hint("⌘↵")`), keep the This Window focus through `ZButton::track_focus` (UI-55 55.1; no wrapper div), and add the note `Label::new("Attach adds the folder to this window's project tree.").size(LabelSize::Custom(T::FS_SMALL)).color(Color::Muted)`. Keep all tooltips, `tab_index` values and `debug_selector`s (tests use them, `open_choice/tests.rs`). The container, `ZCheckbox` and button-kit steps that were here are dropped: 55.6 owns the frame and the checkbox.
+- Tests (`open_choice/tests.rs`): all existing tests must pass unchanged; add the 3x2 matrix of §0 for the dialog (buttons and note inside the window at 1000x420); add `test_cmd_enter_chooses_new_window` (open the dialog with a project already open, `simulate_keystrokes("cmd-enter")` with the binding added through `cx.bind_keys` in the test, assert a second window exists: copy the window-count helper used in that file).
+- Commit: `feat(zenith_welcome): Open Project choice prompt with ⌘↵ for New Window and key hints`
 
 ### Chunk 10.4 — In-app Open Project dialog: model
 
@@ -194,7 +217,9 @@ Fork rule: README.md must start with the `> [!IMPORTANT]` review line; never rem
 - Tests: `split_query` cases (copied upstream cases + `("~/Sites/", ("~/Sites/", ""))`); `filter_folders` (hidden `.git` excluded unless `show_hidden`; files excluded; `"la"` matches `"laravel-crm"` and `"Lark"`); `parent_query("~/Sites/larkspur-shop", Unix) == "~/Sites/"`, `parent_query("/", Unix) == "/"`; `classify` with `anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied))` → `Some(Denied)`, with `NotFound` → `Some(Missing)`.
 - Commit: `feat(zenith_welcome): path model for the in-app Open Project dialog`
 
-### Chunk 10.5 — In-app Open Project dialog: view and install
+### Chunk 10.5 — In-app Open Project dialog: view and install (split: 10.5a view, states and `TextField::icon`; 10.5b actions, keymap and install)
+
+Built on UI-55 55.6's `AlertDialog` frame. 10.5a = steps 1-4 (+ `TextField::icon(IconName)` in `zenith_ui`: `field.rs:36` has only `search()`); 10.5b = steps 5-7 and tests 1-6. `editor().subscribe` callbacks get `&mut App` (`ui_input.rs:29`): capture a `WeakEntity` of the dialog and update it from the callback. The list box is `.flex_1().min_h(px(72.)).max_h(px(284.))` so the footer stays visible at 1000x420. Extra tests in the 3x2 matrix of §0: dialog 560 wide, footer Open button inside the window at 1000x420, colour fns that take `&Theme` differ light vs dark.
 
 - Files: NEW `crates/zenith_welcome/src/open_dialog/view.rs`; EDIT `open_dialog.rs`, `zenith_welcome.rs` (`init`), `assets/keymaps/zenith.json`.
 - Steps:
@@ -258,10 +283,10 @@ Owner, app on Zenith Dark, next to `15-project-switcher-and-open.png`:
 ## 9. Builder prompt (paste-ready)
 
 ```
-You are a Rust/GPUI implementer (gpui-ui-engineer) on Zenith, a Zed fork. Repo: /Users/radiustheme/GithubRepos/zenith.
-Create branch ui/10-project-switcher-open from ui/00-design-tokens (after UI-00, UI-01 and UI-08 chunk 8.2 are merged).
-Follow ONLY project-docs/plan/ui/UI-10-project-switcher-open.md.
-Do chunk 10.1 now; repeat this prompt for 10.2 .. 10.5, one chunk per session. Q1 is answered (10.2 may rewrite the tests); 10.6 follows the Q3 answer (system panel kept until the owner tries 10.5).
+You are a Rust/GPUI implementer (gpui-ui-engineer) on Zenith, a Zed fork. Repo: the clone you are in (home: /Users/srafiz/GithubProjects/zenith).
+Create branch ui/10-project-switcher-open from ui/00-design-tokens (after UI-00, UI-01, UI-08 chunk 8.2 and UI-55 55.1 and 55.6 are merged).
+Follow ONLY project-docs/plan/ui/UI-10-project-switcher-open.md (read its §0 first).
+Do chunk 10.1 now; repeat this prompt per chunk. Brief A = 10.1, 10.2, 10.3 (after B13 and B18); Brief B = 10.4, 10.5a, 10.5b. Q1 is answered (10.2 may rewrite the tests); 10.6 follows the Q3 answer (system panel kept until the owner tries 10.5).
 Fork rules:
 - Code only in crates/zenith_title_bar, crates/zenith_welcome and assets/keymaps/zenith.json (GPL-3.0-or-later crates).
 - No upstream file edits (picker, workspace, open_path_prompt, project, default keymaps). assets/settings/default.json only in chunk 10.6.
@@ -270,8 +295,9 @@ Fork rules:
 - Never delete or weaken a test; a test the plan rewrites gets the plan's literal values and at least as many asserts. Never push.
 - If an API in the plan does not compile or a grep in the plan finds nothing, stop and report the exact error; do not guess.
 Gates (run unpiped, report each exit code):
-export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zenith/target
+export CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/Users/srafiz/GithubProjects/zenith/target   (home; no DEVELOPER_DIR. Work machine: keep its DEVELOPER_DIR and target dir)
 df -h ~   (stop if < 30 GiB free)
+Tests: 1000x700, 1400x900, 1000x420 x {One Light, Zenith Dark}, LoadThemes::All(Box::new(assets::Assets)); no Zenith Light yet.
 cargo check -p zenith (after every commit) ; cargo nextest run -p <chunk crates> ; cargo clippy -p <chunk crates> --tests -- -D warnings
 Commit with the chunk's exact message (git commit --only <paths>).
 Report: first line DONE|PARTIAL|BLOCKED; files changed; each gate with exit code; tests added, replaced (old name → new name) and which fail without the change;
@@ -285,3 +311,6 @@ screenshots the owner must take (§7 items for this chunk).
 3. **Replace the macOS Open panel** with the in-app dialog by default (chunk 10.6, also changes Save As to the in-app prompt). Recommendation: build 10.5 first, try it with `"use_system_path_prompts": false`, then decide. ANSWERED: keep the system file panel until the owner tries 10.5 with `use_system_path_prompts` false.
 4. **DONE 2026-12-02 (`d675cd5864`).** Recent rows and the choice prompt: Enter on a recent row goes through `open_with_choice`, an empty window opens without asking, ⌘↵ opens a new window. 10.2 must keep the tests at `:1144`, `:1158`, `:1173`, `:1199`.
 5. **Dialog width**: board 740 px; kit `DialogFrame` caps at 560. Recommendation: accept 560 (the list is folder names; long paths truncate). ANSWERED: 560 px.
+6. **Who owns the Open-in frame.** UI-55 55.6 builds the Open Project dialog on `AlertDialog`; 10.3 only adds the ⌘↵ action/binding, the key hint and the Attach note. Recommendation: Yes.
+7. **Folder list height.** The board's 284 px list shrinks to 72-284 px at short windows (1000x420) so the footer stays visible. Recommendation: Yes.
+8. **`TextField::icon(IconName)`** added to the kit (`field.rs:36` has only `search()`) for the path field's folder icon. Recommendation: Yes.

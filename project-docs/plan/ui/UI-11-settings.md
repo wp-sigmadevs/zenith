@@ -4,13 +4,30 @@
 |---|---|
 | Boards | v3 `g1-shell/16-settings.html` + `.png` |
 | Feature plan | project-docs/plan/29-settings-ui.md (F11); project-docs/plan/44-phpstorm-parity-round1.md (pinned-tabs row, ligatures row) |
-| Depends on | UI-00, UI-01 (`Badge`, `Tone`, tokens). UI-09 (Restricted Mode wording only). |
+| Depends on | UI-00, UI-01 (`Badge`, `Tone`, tokens). UI-09 (Restricted Mode wording only). Chunk 11.5: UI-56 56.5 (B37). |
 | Tier | T1 (UI; writes the user's settings file through upstream's existing writer) |
-| Size | M, 3 chunks (+1 needing the owner), about 9 builder-hours |
+| Size | M, 4 chunks (11.1-11.3, 11.5; +1 needing the owner), about 10 builder-hours |
 | Upstream lines | 5 sites, about 10 lines in `crates/settings_ui` (2 `mod` lines, 1 init line, 1 delegating statement, 3 page lines in `page_data.rs`, 1 Cargo.toml line); new fork files inside that crate, precedent `crates/project_panel/src/zenith_libraries.rs`, `crates/editor/src/hover_popover/zenith_card.rs` |
 | Crates | `settings_ui` (fork files `zenith_pages.rs`, `zenith_style.rs`), `settings_content` (fork file `zenith.rs`) |
 
-Verified against `~/GithubRepos/zed`, branch `develop` @ `e18075c028`. `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
+Verified against the repo, branch `ui/00-design-tokens` @ `73e36ee49f` (first pass `e18075c028`; see §0). `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
+
+## 0. Verification (2026-12-03) @ 73e36ee49f
+
+Planner re-check against code at `73e36ee49f` (branch `ui/00-design-tokens`). Corrections applied below; where a body line still shows an older number, this section wins.
+
+| # | Correction | Evidence |
+|---|---|---|
+| 1 | Line drift in `crates/settings_content/src/zenith.rs`: `ZenithOpenProjectWindow` derive `:98`, enum `:100`; `ZenithTodoScope` derive `:362`, enum `:364`; `ZenithLocalHistorySettingsContent` `:375`. | grep |
+| 2 | The file has 29 public types, not 26 (`grep -c "^pub \(struct\|enum\)"` = 29). | grep |
+| 3 | Missing rows added to 11.1: `templates.enabled` (`:191`), `rails.labels` (`:206`), `empty_editor.hints` (`:84`), `splash.enabled` (`:74`). | `zenith.rs` |
+| 4 | Test 11.1-2: `zenith.local_history.enabled` defaults to `true` (`assets/settings/default.json:3026`), so assert `item.field.file_set_in(SettingsUiFile::User, cx).0 == SettingsFile::Default`. | default.json |
+| 5 | Test 11.3: no `Tone` fallback needed; `Tone` derives `Clone, Copy, Debug, PartialEq, Eq, Default` (`badge.rs:9`). | grep |
+| 6 | New chunk 11.5 (blocked by B37 / UI-56 56.5): a `SettingsPageItem::ActionLink` in the Tools page titled "Settings Sync"; on click it builds `cx.build_action("zenith_settings_sync::Open", None)` and dispatches it to `settings_window.original_window`, copying the `ActionLink` at `page_data.rs:1695-1711`. No crate dependency, no upstream line. | `page_data.rs:1695` |
+| 7 | The colour fn `settings_row` lives in `zenith_ui` (`settings_ui` has no `assets` dev-dependency, `Cargo.toml:77-85`), so light/dark tests of it run there. | Cargo.toml |
+| 8 | Steps: Brief A = 11.1-11.3; Brief B = 11.5 (+ 11.4 only on the owner's "go"). | home queue B40 |
+
+Test matrix, every chunk: sizes 1000x700, 1400x900, 1000x420, each in One Light and Zenith Dark, themes loaded with `theme::LoadThemes::All(Box::new(assets::Assets))`. There is no Zenith Light theme yet. Fail-first.
 
 ## 1. Target (what the board shows)
 
@@ -47,8 +64,8 @@ The upstream settings editor already does most of what the board asks; it opens 
 | String list control (chips + Add) | MISSING | no renderer for `Vec<String>` | add in `zenith_pages.rs` |
 | Pinned tabs in a separate row | BUILT | `page_data.rs:4906-4925` "Pinned Tabs Layout" `tab_bar.show_pinned_tabs_in_separate_row` | none |
 | Enable font ligatures toggle | MISSING | "Font Features" is `.unimplemented()` `page_data.rs:1062-1078`; default sets `"calt": true, "liga": true` (`assets/settings/default.json:49-55`) | derived bool field |
-| Zenith settings pages | MISSING | 26 `zenith.*` structs in `crates/settings_content/src/zenith.rs` (root `SettingsContent.zenith` `settings_content.rs:326`, so user scope only) and none in `settings_data` | 3 new pages |
-| `zenith.local_history.exclude` (board's chips row) | MISSING (no such setting) | `ZenithLocalHistorySettingsContent` `zenith.rs:346-367` has `enabled`, `retention_days`, `max_db_size_mb`, `max_file_size_kb`, `snapshot_external_changes` | OUT here (UI-34 owns local history); chips shown on `zenith.todo.patterns` and `zenith.external_libraries.paths` |
+| Zenith settings pages | MISSING | 29 `zenith.*` types (structs and enums) in `crates/settings_content/src/zenith.rs` (root `SettingsContent.zenith` `settings_content.rs:326`, so user scope only) and none in `settings_data` | 3 new pages |
+| `zenith.local_history.exclude` (board's chips row) | MISSING (no such setting) | `ZenithLocalHistorySettingsContent` `zenith.rs:375` has `enabled`, `retention_days`, `max_db_size_mb`, `max_file_size_kb`, `snapshot_external_changes` | OUT here (UI-34 owns local history); chips shown on `zenith.todo.patterns` and `zenith.external_libraries.paths` |
 | Number range validation message | MISSING | number field clamps through `NumberFieldType::min_value/max_value` (`components/number_field.rs:28-39`) | OUT (Q4) |
 | Settings as a center tab, opened with ⌘⌥, | MISSING (different by design) | `cmd-,` → `zed::OpenSettings` (window) `default-macos.json:1615`; `cmd-alt-,` → `zed::OpenSettingsFile` `:35` | Q1 |
 
@@ -79,20 +96,22 @@ The upstream settings editor already does most of what the board asks; it opens 
 
 Gate preamble (exact):
 ```
-export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zed/target
+# home machine: no DEVELOPER_DIR
+export CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/Users/srafiz/GithubProjects/zenith/target
+# work machine: keep the old values (DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer, the work clone's own target dir)
 df -h ~        # stop if less than 30 GiB free
 cargo check -p zenith
 cargo nextest run -p <crates named in the chunk>
 cargo clippy -p <same crates> --tests -- -D warnings
 ```
-Fork rules: README.md must start with the `> [!IMPORTANT]` review line; never remove it. Upstream lines only where this plan says. Test settings init: `let store = SettingsStore::test(cx); cx.set_global(store);` (ERRATA 1). `FontWeight` comes from `gpui` (ERRATA 5).
+Branch every chunk from `ui/00-design-tokens`. Plan path: `project-docs/plan/ui/UI-11-settings.md`. Tests run the matrix of §0. Fork rules: README.md must start with the `> [!IMPORTANT]` review line; never remove it. Upstream lines only where this plan says. Test settings init: `let store = SettingsStore::test(cx); cx.set_global(store);` (ERRATA 1). `FontWeight` comes from `gpui` (ERRATA 5).
 
 ### Chunk 11.1 — Zenith pages (Interface, Tools, Frameworks)
 
 - Crates: `settings_content`, `settings_ui`.
 - Files: EDIT `crates/settings_content/src/zenith.rs` (fork file); NEW `crates/settings_ui/src/zenith_pages.rs`; EDIT `crates/settings_ui/src/settings_ui.rs` (1 line), `crates/settings_ui/src/page_data.rs` (3 lines).
 - Steps:
-  1. `zenith.rs`: add `strum::VariantArray, strum::VariantNames` to the derives of `ZenithOpenProjectWindow` (`:73-76`) and `ZenithTodoScope` (`:333-336`), exactly as `ShowCloseButton` does (`crates/settings_content/src/workspace.rs:268-281`). `strum` is already a dependency (`crates/settings_content/Cargo.toml:31`).
+  1. `zenith.rs`: add `strum::VariantArray, strum::VariantNames` to the derives of `ZenithOpenProjectWindow` (`:98`) and `ZenithTodoScope` (`:362`), exactly as `ShowCloseButton` does (`crates/settings_content/src/workspace.rs:268-281`). `strum` is already a dependency (`crates/settings_content/Cargo.toml:31`).
   2. `settings_ui.rs`: after the existing `mod` lines at the top add `mod zenith_pages;` (one line; D1).
   3. `page_data.rs` `settings_data` (`:65-83`): after `languages_and_tools_page(cx),` (`:71`) add `crate::zenith_pages::interface_page(),`, `crate::zenith_pages::tools_page(),`, `crate::zenith_pages::frameworks_page(),`.
   4. `zenith_pages.rs` (GPL-3.0-or-later header comment as other fork files): `use crate::{SettingsPage, SettingsPageItem, SettingItem, SettingField, USER};` and three functions returning `SettingsPage { title, items: Box::new([...]) }`. Write one helper macro to avoid 40 copies of the same 20 lines:
@@ -118,14 +137,14 @@ Fork rules: README.md must start with the `> [!IMPORTANT]` review line; never re
      }
      ```
      Rows (title — description from the field's doc comment in `zenith.rs`, shortened to one sentence; key):
-     - Interface: header "Title Bar": "Zenith title bar" `title_bar.enabled`. "Editor Look": `look.enabled`. "Islands": "Rounded panels" `ui.islands`. "Tool Window Rails": `rails.enabled`. "Navigation Bar": `navbar.enabled`. "Menus": "Zenith editor menu" `editor_menu.enabled`, "Zenith tab menu" `tab_menu.enabled`. "Inspection Widget": `inspection_widget.enabled`. "Hover Card": `hover_card.enabled`. "Search Everywhere": `search.enabled`. "Welcome": `welcome.enabled`. "Open Project": "Open folders in" `open_project.window` (dropdown). Fonts and ligatures row comes in 11.2.
+     - Interface: header "Title Bar": "Zenith title bar" `title_bar.enabled`. "Editor Look": `look.enabled`. "Islands": "Rounded panels" `ui.islands`. "Tool Window Rails": `rails.enabled`, "Rail labels" `rails.labels`. "Templates": `templates.enabled`. "Empty Editor": "Show hints" `empty_editor.hints`. "Splash": `splash.enabled`. "Navigation Bar": `navbar.enabled`. "Menus": "Zenith editor menu" `editor_menu.enabled`, "Zenith tab menu" `tab_menu.enabled`. "Inspection Widget": `inspection_widget.enabled`. "Hover Card": `hover_card.enabled`. "Search Everywhere": `search.enabled`. "Welcome": `welcome.enabled`. "Open Project": "Open folders in" `open_project.window` (dropdown). Fonts and ligatures row comes in 11.2.
      - Tools: "Local History": `enabled`, `retention_days` ("Keep history for", days), `max_db_size_mb`, `max_file_size_kb`, `snapshot_external_changes`. "Scratches": `enabled`, `directory` (text), `use_project_cwd`, `project_panel_node`; `runners` is a map: row with `.unimplemented()` (opens JSON, as upstream does). "Inspections": `enabled`, `phpcs`, `phpstan`, `run_on_save`, `max_parallel`. "TODO": `enabled`, `highlight`, `scope` (dropdown), `dock` (dropdown, `DockPosition` already registered), `patterns` (chips, 11.2; until then `.unimplemented()`). "Deployment": `deploy.enabled`, `deploy.dock`. "PHP": "PHP binary" `php_tools.php_binary` (text). "External Libraries": `enabled`, `paths` (chips, 11.2; `.unimplemented()` until then). "Agent Review": `agent_review.enabled`.
      - Frameworks: "WordPress" `wordpress.enabled`, "Laravel" `laravel.enabled`, "Next.js" `nextjs.enabled`.
      Every `$path` is `"zenith.<group>.<field>"`.
   5. In `zenith_pages.rs` add `pub(crate) fn init_renderers(cx: &mut App)` that registers the two Zenith enums: `cx.default_global::<crate::SettingFieldRenderer>().add_basic_renderer::<settings::ZenithOpenProjectWindow>(crate::render_dropdown).add_basic_renderer::<settings::ZenithTodoScope>(crate::render_dropdown);` and call it from `settings_ui.rs` `init` right after `init_renderers(cx);` (`:451`, one line). (Child modules see the crate root's private items.)
 - Tests (in `zenith_pages.rs`, `#[cfg(test)] mod tests`):
   1. `test_zenith_paths_are_unique_and_prefixed`: collect `json_path()` of every `SettingItem` in the three pages; assert each starts with `"zenith."` and the count of unique paths equals the item count. Also assert the three page titles `["Interface", "Tools", "Frameworks"]`.
-  2. `test_zenith_item_reads_user_value` (`#[gpui::test] fn (cx: &mut gpui::App)`): `let store = SettingsStore::test(cx); cx.set_global(store);` then `cx.update_global(|s: &mut SettingsStore, cx| { s.set_user_settings(r#"{"zenith":{"local_history":{"retention_days":30}}}"#, cx); });` Find the item whose path is `"zenith.local_history.retention_days"` and assert `item.field.file_set_in(SettingsUiFile::User, cx) == (settings::SettingsFile::User, true)`; the item for `"zenith.local_history.enabled"` gives `.1 == true` only from defaults if `default.json` sets it, else `(SettingsFile::Default, false)`: assert whichever `assets/settings/default.json` implies (grep `"local_history"` there and write the literal).
+  2. `test_zenith_item_reads_user_value` (`#[gpui::test] fn (cx: &mut gpui::App)`): `let store = SettingsStore::test(cx); cx.set_global(store);` then `cx.update_global(|s: &mut SettingsStore, cx| { s.set_user_settings(r#"{"zenith":{"local_history":{"retention_days":30}}}"#, cx); });` Find the item whose path is `"zenith.local_history.retention_days"` and assert `item.field.file_set_in(SettingsUiFile::User, cx) == (settings::SettingsFile::User, true)`; the item for `"zenith.local_history.enabled"` defaults to `true` (`assets/settings/default.json:3026`): assert `.0 == SettingsFile::Default`.
   3. `test_every_zenith_type_has_a_renderer`: for every item, `cx.default_global::<SettingFieldRenderer>()` after `crate::init_renderers(cx); init_renderers(cx);` contains `item.field.type_id()` (`AnySettingField::type_id`, `settings_ui.rs:203`). This catches a field rendered as nothing.
 - Commit: `feat(settings_ui): Zenith settings pages (Interface, Tools, Frameworks)`
 
@@ -168,10 +187,17 @@ Fork rules: README.md must start with the `> [!IMPORTANT]` review line; never re
   1. `zenith_style.rs`: `pub(crate) fn row_badges(modified: bool, in_project: bool, modified_in: Option<&str>) -> Vec<(&'static str, zenith_ui::Tone)>` returning in order: `("Modified", Info)` if `modified`; `("Project", Warn)` if `modified && in_project`; `("Using user value", Neutral)` if `modified_in == Some("User")`. Then `pub(crate) fn item_layout(settings_window: &SettingsWindow, title, description, control, reset_fn, modified_in: Option<String>, json_path, sub_field, cx) -> Stateful<Div>` with the same signature as `render_settings_item_layout` (`settings_ui.rs:1413-1423`). Layout per §4: left `v_flex` (title row with badges; when `modified_in` is `Some(x)` and `x != "User"` add upstream's muted `format!("Modified in {x}")`), description, mono `json_path` (when `Some` and `!sub_field`); right `h_flex().gap(px(8.)).flex_none()` with the control, then the reset `IconButton` (copy `settings_ui.rs:1443-1454` exactly, including `aria_label("Reset to Default")`). Keep upstream's trailing `render_settings_item_link` call when `settings_window.sub_page_stack.is_empty()` (`:1465-1473`). `in_project = matches!(settings_window.current_file, SettingsUiFile::Project(_))`. Use `h_flex().id(title)` first (ERRATA 2) as upstream does.
   2. `settings_ui.rs`: `mod zenith_style;` next to `mod zenith_pages;`; first statement of `render_settings_item_layout`: `return zenith_style::item_layout(settings_window, title, description, control, reset_fn, modified_in, json_path, sub_field, cx);`. Upstream's body below stays (dead code is not allowed by clippy: if clippy flags `unreachable_code`, instead rename upstream's function body to nothing and make the whole function a one-line call: report which).
   3. Theme: the accent border reads `cx.theme().colors().text_accent`.
-- Tests (in `zenith_style.rs`): `row_badges(true, false, None) == vec![("Modified", Tone::Info)]`; `row_badges(true, true, None) == vec![("Modified", Tone::Info), ("Project", Tone::Warn)]`; `row_badges(false, false, Some("User")) == vec![("Using user value", Tone::Neutral)]`; `row_badges(false, false, Some("larkspur-shop")) == vec![]`. `Tone` needs `PartialEq, Debug` (UI-01 derives them; if not, compare labels only and report).
+- Tests (in `zenith_style.rs`): `row_badges(true, false, None) == vec![("Modified", Tone::Info)]`; `row_badges(true, true, None) == vec![("Modified", Tone::Info), ("Project", Tone::Warn)]`; `row_badges(false, false, Some("User")) == vec![("Using user value", Tone::Neutral)]`; `row_badges(false, false, Some("larkspur-shop")) == vec![]`. `Tone` derives `PartialEq, Debug` (`badge.rs:9`); compare the tones directly, no fallback. The colour fn `settings_row` lives in `zenith_ui` (`settings_ui` has no `assets` dev-dependency); test it there: light and dark values differ.
 - Existing settings_ui tests must all pass unchanged (`cargo nextest run -p settings_ui`).
 - Commit: `feat(settings_ui): board 16 setting rows with Modified and Project badges`
 - Reviewers: `code-reviewer`, `accessibility-engineer` (badges are text labels inside the row; the row stays unlabeled by design, see the comment at `settings_ui.rs:1424-1427`).
+
+### Chunk 11.5 — "Settings Sync" link (blocked by B37 / UI-56 56.5)
+
+- Files: `crates/settings_ui/src/zenith_pages.rs` only. No crate dependency, no upstream line.
+- Steps: in `tools_page()` add a `SectionHeader("Settings Sync")` and a `SettingsPageItem::ActionLink(ActionLink { title: "Settings Sync".into(), description: Some(..), button_text: "Open Settings Sync".into(), on_click, files: USER })`. `on_click` copies the closure at `page_data.rs:1695-1711`, but dispatches `cx.build_action("zenith_settings_sync::Open", None)` (an action name string, so `settings_ui` does not depend on the sync crate) to `settings_window.original_window`, then activates it and `window.remove_window()`. If the action is not registered (`build_action` errs) do nothing and `log::warn!`.
+- Tests: the Tools page contains an `ActionLink` titled "Settings Sync"; clicking it with no `original_window` does not panic; matrix of §0.
+- Commit: `feat(settings_ui): Settings Sync link in the Tools page`
 
 ### Chunk 11.4 — Settings shortcut (only on the owner's "go", Q1)
 
@@ -212,10 +238,10 @@ Owner, app on Zenith Dark, next to `16-settings.png`:
 ## 9. Builder prompt (paste-ready)
 
 ```
-You are a Rust/GPUI implementer (gpui-ui-engineer) on Zenith, a Zed fork. Repo: /Users/radiustheme/GithubRepos/zed.
-Create branch ui/11-settings from develop (after UI-00 and UI-01 are merged).
-Follow ONLY /private/tmp/claude-501/-Users-radiustheme-GithubRepos-zenith/a39798fb-dce7-41b3-a77c-6b4f64884a39/scratchpad/ui-plans/UI-11-settings.md.
-Do chunk 11.1 now; repeat this prompt for 11.2 and 11.3, one chunk per session. Do not do 11.4.
+You are a Rust/GPUI implementer (gpui-ui-engineer) on Zenith, a Zed fork. Repo: the clone you are in (home: /Users/srafiz/GithubProjects/zenith).
+Create branch ui/11-settings from ui/00-design-tokens (after UI-00 and UI-01 are merged).
+Follow ONLY project-docs/plan/ui/UI-11-settings.md (read its §0 first).
+Do chunk 11.1 now; repeat this prompt for 11.2 and 11.3 (Brief A), one chunk per session. 11.5 is Brief B (after B37). Do not do 11.4 unless the owner says go.
 Fork rules:
 - New code only in crates/settings_ui/src/zenith_pages.rs, crates/settings_ui/src/zenith_style.rs and crates/settings_content/src/zenith.rs.
 - Upstream lines ONLY the 5 sites in §6 of the plan; nothing else in settings_ui.rs, page_data.rs or Cargo.toml.
@@ -224,8 +250,9 @@ Fork rules:
 - Never delete, skip or weaken a test. Never push.
 - If an API in the plan does not compile, stop and report the exact error; do not guess.
 Gates (run unpiped, report each exit code):
-export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zed/target
+export CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/Users/srafiz/GithubProjects/zenith/target   (home; no DEVELOPER_DIR. Work machine: keep its DEVELOPER_DIR and target dir)
 df -h ~   (stop if < 30 GiB free)
+Tests: 1000x700, 1400x900, 1000x420 x {One Light, Zenith Dark}, LoadThemes::All(Box::new(assets::Assets)); no Zenith Light yet.
 cargo check -p zenith ; cargo nextest run -p settings_ui -p settings_content ; cargo clippy -p settings_ui -p settings_content --tests -- -D warnings
 Commit with the chunk's exact message (git commit --only <paths>).
 Report: first line DONE|PARTIAL|BLOCKED; files changed; upstream lines added (file:line); each gate with exit code; tests added and which fail without the change; screenshots the owner must take (§7 items for this chunk).
@@ -239,3 +266,7 @@ Report: first line DONE|PARTIAL|BLOCKED; files changed; upstream lines added (fi
 4. **Validation message** ("Must be between 6 and 72. Not saved."): upstream clamps silently. Recommendation: skip.
 5. **"Default: on" hint** after switches: needs the effective value in the layout. Recommendation: skip; the Modified badge carries the same information.
 6. **`zenith.local_history.exclude`** on the board does not exist. Recommendation: leave to UI-34 (Local History); the chips control here works for any string list.
+7. **Settings Sync entry.** Show it as an `ActionLink` row in the Tools page that opens UI-56's own view, not as an embedded view (chunk 11.5). Recommendation: ActionLink.
+8. **Rows for newer settings.** Add rows for `templates.enabled`, `rails.labels`, `empty_editor.hints` and `splash.enabled` (chunk 11.1). Recommendation: Yes.
+
+Recommended answers to Q1-Q6 (still open): Q1 keep the settings window; Q2 no nav restyle now; Q3 skip search highlight; Q4 skip validation text; Q5 skip "Default: on"; Q6 leave `local_history.exclude` to UI-34.

@@ -22,11 +22,11 @@ Work straight down the build track. Never idle the planning track: while a build
 ## Build track (one builder at a time, in order; max 3 items per builder brief)
 | # | Item | Tier | Blocked by |
 |---|---|---|---|
-| B1 | Beta draft: add release-notes line "Remote development over SSH downloads Zed's remote server; Zenith's own comes in a later release." | me | CI success |
-| B2 | "Update Zed" → "Update" (`zeta.rs` ~675) | T1 | — |
-| B3 | `#[ignore = "Zenith never starts Zed's updater; block tested in zenith_look::upstream_updater_tests"]` on `auto_update::tests::test_auto_update_downloads` (owner approved) | T1 | — |
-| B4 | Light-theme pass 2: badge agent/err tones, surface AGENT colours, Welcome amber, search icon colour — contrast ≥ 4.5:1 in One Light | T1 | — |
-| B5 | Terminal Nerd Font fallback: Symbols Nerd Font Mono v3.5.1 (`NerdFontsSymbolsOnly.zip` sha256 `fdca3682534f6f65e1ccb2345b0362ccf67d9b8eca7c8025330946e93e2473bc`, MIT) in `assets/fonts/` + default `terminal.font_fallbacks` | T1 | — |
+| B1 | **DONE (published).** Beta draft: add release-notes line "Remote development over SSH downloads Zed's remote server; Zenith's own comes in a later release." | me | CI success |
+| B2 | **DONE (`73e36ee49f`).** "Update Zed" → "Update" (`zeta.rs` ~675) | T1 | — |
+| B3 | **DONE (`73e36ee49f`).** `#[ignore = "Zenith never starts Zed's updater; block tested in zenith_look::upstream_updater_tests"]` on `auto_update::tests::test_auto_update_downloads` (owner approved) | T1 | — |
+| B4 | **IN PROGRESS.** Light-theme pass 2: badge agent/err tones, surface AGENT colours, Welcome amber, search icon colour — contrast ≥ 4.5:1 in One Light | T1 | — |
+| B5 | **DONE (`73e36ee49f`).** Terminal Nerd Font fallback: Symbols Nerd Font Mono v3.5.1 (`NerdFontsSymbolsOnly.zip` sha256 `fdca3682534f6f65e1ccb2345b0362ccf67d9b8eca7c8025330946e93e2473bc`, MIT) in `assets/fonts/` + default `terminal.font_fallbacks` | T1 | — |
 | B6 | Beta QA fixes from O1 (highest first) | T1/T2 | O1 |
 | B7 | UI-13 13.1 `zenith_about` + About window, reads `ZENITH_VERSION` ("dev" fallback) | T1 | — |
 | B8 | UI-13 13.2 release-feed + checksum parsers | T2 | — |
@@ -60,8 +60,9 @@ Work straight down the build track. Never idle the planning track: while a build
 | B36 | **Release** after owner QA | owner "push" | — |
 | B37 | UI-56 56.5-56.7 runtime, UI (dialog), extensions list | T2 | B35 |
 | B38 | Plan 06 06.4-06.7 status item, consent, diagnostics/openFile, openDiff on Accept | T2 | B31 |
-| B39 | UI-10 project switcher / open (after P1 verification) | per plan | P1 |
-| B40 | UI-11 settings pages (sync section moves in) | per plan | P1 |
+| B39 | UI-10 project switcher / open (P1 done 2026-12-03; plan §0 lists the corrections). Brief A 10.1-10.3, Brief B 10.4-10.5b | per plan | B13, B18 |
+| B40a | UI-11 settings pages 11.1-11.3 (P1 done) | per plan | — |
+| B40b | UI-11 11.5 "Settings Sync" ActionLink in the Tools page | per plan | B37 (UI-56 56.5) |
 
 ## Planning track (Opus, docs only, beside the builder)
 | # | Item |
