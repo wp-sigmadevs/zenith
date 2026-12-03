@@ -115,6 +115,10 @@ jobs:
           TERM: xterm
           # Skip upstream's Terms of Service click-through and its unpinned npm install.
           ZENITH_SKIP_DMG_LICENSE: "1"
+          # UI-13 13.4: validated semver from the version step; read at compile time by zenith_about.
+          ZENITH_VERSION: ${{ steps.version.outputs.version }}
+          # Compiled into auto_update (option_env!): upstream never polls Zed's server and its Check shows this text.
+          ZED_UPDATE_EXPLANATION: "Use Zenith > Check for Updates…"
         run: ./script/bundle-mac aarch64-apple-darwin
 
       - name: Name, verify and checksum the DMG
