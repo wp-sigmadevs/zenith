@@ -1,81 +1,197 @@
-# 06 — Zed as IDE/MCP Server for External Agents
+# 06 — Zenith as IDE/MCP Server for External Agents
+
+## 0. Verification / plan update (2026-12-03)
+
+Trigger: owner, 2026-12-03: "Claude Code can't see the open file" when `claude` runs in Zenith's terminal. Cause: nothing in the fork serves Claude Code's IDE protocol (verified below). The UI build plan is `ui/UI-54-ide-server.md` (9 chunks); it put the Claude Code adapter last (54.8). This section re-orders the work so the owner's problem is fixed by chunk 06.3, and records the protocol facts. UI-54 stays the source for code shapes, file lists and the S1-S11 security steps; where this section and UI-54 disagree, this section wins.
+
+### 0.1 How Claude Code finds an IDE
+
+| Fact | Status | Source |
+|---|---|---|
+| IDE writes `~/.claude/ide/<port>.lock`; with `CLAUDE_CONFIG_DIR` set (non-empty) it is `$CLAUDE_CONFIG_DIR/ide/<port>.lock` | VERIFIED (official doc) | code.claude.com/docs/en/ide-integrations ("If `CLAUDE_CONFIG_DIR` is set, the lock file is written to `$CLAUDE_CONFIG_DIR/ide/` instead"); claudecode.nvim README |
+| Lock file `0600` in a `0700` directory; fresh random token per activation | VERIFIED (official doc) | same page |
+| CLI sends the token as header `X-Claude-Code-Ide-Authorization` (compare header names case-insensitively) | VERIFIED (official doc) | same page |
+| Server binds `127.0.0.1`, random port 10000-65535 | VERIFIED (official doc, VS Code) | same page |
+| Lock JSON: `pid`, `workspaceFolders` (abs paths), `ideName`, `transport: "ws"`, `authToken` (32 lower hex) | VERIFIED (reverse-engineered) | coder/claudecode.nvim PROTOCOL.md, read 2026-12-03 |
+| Transport: WebSocket, JSON-RPC 2.0, MCP `2025-03-26`; after `initialize` the CLI sends notification `ide_connected` (with its pid) | VERIFIED (reverse-engineered) | PROTOCOL.md |
+| The CLI adds "current selection + active file path" to every prompt (transcript line `⧉ Selected N lines from <file>`) | VERIFIED (official doc) | ide-integrations page |
+| That context arrives by IDE→CLI notification `selection_changed` `{text, filePath, fileUrl, selection:{start:{line,character}, end:{line,character}, isEmpty}}`, 0-based, end exclusive, `character` in UTF-16 units (VS Code) | VERIFIED (reverse-engineered) | PROTOCOL.md |
+| Auto-connect in the IDE's own terminal: the IDE sets `CLAUDE_CODE_SSE_PORT=<port>` and `ENABLE_IDE_INTEGRATION=true` in the terminal env; the CLI connects to the lock file with that port | VERIFIED that the env is set (README/PROTOCOL); its exact effect is UNVERIFIED (not in the official doc) | PROTOCOL.md, claudecode.nvim README |
+| Without the env: `/ide` (or `claude --ide`) lists lock files and the user picks one | VERIFIED (README: "`claude --ide`, or ... `/ide`") | claudecode.nvim README |
+| `/ide` only lists lock files whose `workspaceFolders` contain the CLI's cwd, and whose `pid` is alive | UNVERIFIED (no source states it) | — ⇒ chunk 06.2 manual gate |
+| Tool names and shapes (`getCurrentSelection`, `getLatestSelection`, `getOpenEditors` ⇒ `{tabs:[{uri,isActive,label,languageId,isDirty}]}`, `getWorkspaceFolders` ⇒ `{success,folders:[{name,uri,path}],rootPath}`, `getDiagnostics(uri?)`, `openFile(filePath,preview,startText,endText,selectToEndOfLine,makeFrontmost)`, `openDiff(old_file_path,new_file_path,new_file_contents,tab_name)` blocking ⇒ `FILE_SAVED`/`DIFF_REJECTED`, `checkDocumentDirty`, `saveDocument`, `close_tab` ⇒ `TAB_CLOSED`, `closeAllDiffTabs` ⇒ `CLOSED_<n>_DIFF_TABS`, `executeCode` Jupyter only) | VERIFIED (reverse-engineered) | PROTOCOL.md. `getDiagnostics` takes `uri` (a `file://` URI), not a path; `openFile` takes text anchors, not line numbers — UI-54 Decision 9 corrected below |
+
+Gemini CLI and Codex: not researched in this pass. Codex speaks plain MCP (chunk 06.8 covers it). Gemini CLI has its own IDE companion protocol (from memory, UNVERIFIED) — separate plan item, not in v1.
+
+### 0.2 What upstream Zed already ships (checked in this tree, 2026-12-03)
+
+| Thing | Status | Where |
+|---|---|---|
+| Claude Code IDE server / lock file / `selection_changed` | MISSING. `rg -i 'claude/ide\|CLAUDE_CODE_SSE_PORT\|x-claude-code-ide'` over `crates/` finds nothing | — |
+| Claude Code inside Zed | Exists, other direction: Agent Panel hosts agents over ACP (`crates/agent_servers`, `acp_thread`). Not used by `claude` in a terminal | — |
+| MCP server helper | `crates/context_server/src/listener.rs` (Unix socket, no auth). Do not use; reuse `context_server::types` only (UI-54 §2) | — |
+| WS accept / loopback listener patterns, deps | `async-tungstenite = "0.33"` (root `Cargo.toml:631`), `tiny_http = "0.12"` (`:1011`), `hex` (`:721`), `rand 0.9` (`:936`); no `rmcp` | root `Cargo.toml` |
+| Terminal env | `insert_zed_terminal_env` sets `TERM_PROGRAM=zed`, `ZED_TERM=true` (`crates/terminal/src/terminal.rs:649-658`); per-project env merged at `crates/project/src/terminals.rs:137,406,579` (`env.extend(settings.env)`). No per-window hook | chunk 06.9 |
+| Editor events | `EditorEvent::SelectionsChanged` (`editor/src/editor.rs:12817`), `workspace::Event::ActiveItemChanged` (`workspace.rs:1568`), `Workspace::active_item_as` (`:4528`) | chunk 06.3 |
+
+### 0.3 Security (T2) — additions to UI-54 S1-S11
+
+- S1 stands: literal `127.0.0.1`. Background: the VS Code extension once shipped a WebSocket without auth that websites could reach (CVE-2025-52882, from memory) — every gate row below is a test.
+- S4 gains a Host check: WebSocket handshake ⇒ `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (else 403), any `Origin` ⇒ 403, token by `ct_eq` (else 401), header name matched case-insensitively, `max_message_size = 1 MiB`.
+- S5 directory: `claude_ide_dir()` honours `CLAUDE_CONFIG_DIR` (non-empty) else `~/.claude/ide`; create with 0700; refuse a symlinked dir or target; temp file `create_new` + 0600 + rename.
+- S6 applies to `selection_changed` too: no notification and no text for a file outside the visible worktrees or matching `private_files`.
+- `enabled` defaults to **false** (UI-54 Q1). Turning it on is the user's consent for read-only context (06.2-06.3). The first-connection consent prompt (06.5) lands before any write tool (06.7).
+- `openDiff` never writes without the user's Accept in Zenith (S7).
+
+### 0.4 Chunks (replaces UI-54 §5 order; one commit and one review round each)
+
+Gates per chunk as UI-54 §5 (`cargo check -p zenith`, `cargo nextest run -p zenith_ide_server`, `cargo clippy -p zenith_ide_server --tests -- -D warnings`; hang = fail). Every test below is written first and must fail before the code exists. Tier T2: Opus R1 + `security-engineer` on every chunk.
+
+**06.1 — crate, settings, token, lock file** (= UI-54 54.1 with fixes). No socket.
+
+| Test | Input | Expected |
+|---|---|---|
+| `settings_defaults` | no user settings | `IdeServerSettings { enabled: false, port: 0, claude_code_lockfile: true }` |
+| `token_is_32_lower_hex_and_unique` | two `new_token()` | both len 32, chars `0-9a-f`, differ |
+| `ct_eq_cases` | `abc/abc`, `abc/abd`, `abc/abcd`, `""/""` | true, false, false, true |
+| `ide_dir_from_env` | pure `ide_dir_from(config_dir: Option<&OsStr>, home: &Path)`: `None`, `Some("")`, `Some("/cfg")` with home `/h` | `/h/.claude/ide`, `/h/.claude/ide`, `/cfg/ide` |
+| `lockfile_is_0600_and_named_by_port` | tempdir, port 51724 | `51724.lock` mode `0o600`, dir `0o700`, JSON `ideName == "Zenith"`, `transport == "ws"`, keys `pid`, `workspaceFolders`, `authToken` |
+| `lockfile_refuses_symlinked_dir` | `ide` is a symlink | `Err`, nothing written in the link target |
+| `remove_lockfile_ignores_symlink` | `1.lock` symlink to a real file | real file still exists |
+
+**06.2 — WebSocket listener, handshake gate, JSON-RPC core, per-window lifecycle** (UI-54 54.8 step 1 + 54.2 `rpc.rs` + 54.4 lifecycle, without UI). `tools/list` returns `[]`.
+
+| Test | Input | Expected |
+|---|---|---|
+| `ws_gate` (pure `check(head, port, token)`) | no token header | `Unauthorized` (401) |
+| | token wrong, same length | `Unauthorized` |
+| | right token, `Origin: http://evil.com` | `Forbidden` (403) |
+| | right token, `Host: evil.com:<port>` | `Forbidden` |
+| | right token, no `Host` | `Forbidden` |
+| | right token, `Host: 127.0.0.1:<port>` / `localhost:<port>` | `Ok` / `Ok` |
+| | header spelled `X-Claude-Code-Ide-Authorization` | `Ok` |
+| `rpc_initialize` | `protocolVersion "2025-03-26"` / `"1999-01-01"` | result echoes `"2025-03-26"` both times; `serverInfo.name == "zenith"`; `capabilities.tools == {}` |
+| `rpc_notifications_get_no_reply` | `ide_connected`, `notifications/initialized` | `None` |
+| `rpc_errors` | `ping` / `nope` / frame `not json{` | `{}` / `-32601` / `-32700` whose message does not contain `not json` |
+| `ws_end_to_end` (real loopback, 5 s timeout) | bad token / right token + `initialize` | handshake fails with 401 / reply with `serverInfo.name == "zenith"` |
+| `ws_oversize_frame_closes` | 1 MiB + 1 byte text frame | connection closed, server still accepts a new client |
+| `lifecycle_follows_setting` (`#[gpui::test]`) | enable ⇒ disable | lock file `<port>.lock` exists with port ≥ 1024 and `workspaceFolders == ["/dir"]` ⇒ file gone and connect refused |
+| `lifecycle_two_windows` | two local workspaces | two lock files, different ports |
+| `lifecycle_remote_project_has_no_server` | remote project | no lock file |
+| `lifecycle_release_removes_lockfile` | drop the workspace | lock file gone |
+
+Manual merge gate (owner, running app, decides the UNVERIFIED rows of 0.1): `"zenith": {"ide_server": {"enabled": true}}`; `ls -l ~/.claude/ide` shows `-rw-------`; `claude` in a Zenith terminal at the project root ⇒ `/ide` lists "Zenith" ⇒ select ⇒ `/status` shows it connected. Repeat from a subfolder and from a folder outside the project; record what `/ide` lists in fork-findings. If `/ide` does not list Zenith, stop and debug before 06.3.
+
+**06.3 — `selection_changed` + read tools** (fixes the owner's problem). Tools: `getCurrentSelection`, `getLatestSelection`, `getOpenEditors`, `getWorkspaceFolders`; path guard = UI-54 54.2 `paths_guard::resolve`. Broadcast to every connected client on `ActiveItemChanged` and `SelectionsChanged`, debounced 100 ms trailing (one timer `Task` per server, replaced on each event). Positions via `PointUtf16`. `languageId` = language name lowercased, `"plaintext"` when none.
+
+| Test | Input | Expected |
+|---|---|---|
+| `notify_selection` | `/dir/a.php` row 1 `hello world`, select cols 0..5 | one notification `{"text":"hello","filePath":"/dir/a.php","fileUrl":"file:///dir/a.php","selection":{"start":{"line":1,"character":0},"end":{"line":1,"character":5},"isEmpty":false}}` |
+| `notify_cursor_only` | cursor at 1:3 | `text ""`, `isEmpty true`, start == end == `{1,3}` |
+| `notify_utf16` | row 0 `é😀x`, select `x` | start `{0,3}`, end `{0,4}` |
+| `notify_debounced` | 10 selection changes inside 50 ms, then `advance_clock(150 ms)` | exactly 1 notification, last selection |
+| `notify_skips_private` | activate `/dir/.env` | no notification; `getCurrentSelection` ⇒ `{"success":false,"message":"path is private"}` |
+| `notify_skips_outside` | open `/other/x.txt` (not a worktree) | no notification; `getCurrentSelection` ⇒ `{"success":false,"message":"path is outside the project"}` |
+| `current_selection_no_editor` | no editor | `{"success":false,"message":"No active editor found"}` |
+| `latest_selection` | before any selection / after selecting in `a.php` then focusing a non-editor item | `{"success":false,"message":"No selection available"}` / the `a.php` selection |
+| `open_editors` | `a.php` active clean, `b.php` dirty, `.env` open | `tabs == [{"uri":"file:///dir/a.php","isActive":true,"label":"a.php","languageId":"php","isDirty":false},{"uri":"file:///dir/b.php","isActive":false,"label":"b.php","languageId":"php","isDirty":true}]` (`.env` omitted) |
+| `workspace_folders` | worktree `/dir` | `{"success":true,"folders":[{"name":"dir","uri":"file:///dir","path":"/dir"}],"rootPath":"/dir"}` |
+| `tools_list_names` | `tools/list` | sorted names `["getCurrentSelection","getLatestSelection","getOpenEditors","getWorkspaceFolders"]` |
+
+Manual gate (owner): select 3 lines in Zenith, ask Claude "what did I select?" ⇒ transcript shows `⧉ Selected 3 lines from a.php`.
+
+**06.4 — status bar item + call log** (UI-54 54.4 step 2; S9). UI: tests run in "One Light" and "Zenith Dark" (activate helper as `zenith_ui/src/theme_tests.rs:97`).
+
+| Test | Input | Expected |
+|---|---|---|
+| `status_text_cases` | Off / listening no clients / pending / connected Claude Code / error | `None` / `("IDE :52814 listening", Muted)` / `("IDE: approve Claude Code", Warning)` / `("IDE: Claude Code", Muted)` / `("IDE server error", Error)` |
+| `status_item_renders_light_and_dark` | each state × both themes, `VisualTestContext` | no panic; Warning label colour == `cx.theme().status().warning`, Error == `.error` in each theme |
+| `log_is_capped_at_200` | 205 entries | len 200, newest first |
+| `log_never_holds_token_or_text` | call with selection text `SECRET` and token `t0k` | no entry string contains `SECRET` or `t0k` |
+
+**06.5 — consent prompt** (= UI-54 54.5; tests there, plus `consent_modal_renders_light_and_dark` with focus ring on `Allow once` in both themes, and `esc_denies`).
+
+**06.6 — `getDiagnostics` + `openFile`** (UI-54 54.6 subset, Claude shapes). Rows: `getDiagnostics` with `uri "file:///dir/a.php"` ⇒ `[{"uri":"file:///dir/a.php","diagnostics":[{"message":"m","severity":"Error","range":{...},"source":"fake"}]}]`; `uri` of `.env` ⇒ error `path is private`; `uri "file:///dir/../etc/passwd"` ⇒ error `path must not contain ..`; no `uri` ⇒ only files inside worktrees; `openFile {"filePath":"/dir/a.php","startText":"foo","makeFrontmost":true}` ⇒ text `Opened file: /dir/a.php`, active editor `a.php`, selection on the first `foo`; `openFile` `/etc/hosts` ⇒ error `path is outside the project`, nothing opened. (Severity strings: confirm VS Code's casing against PROTOCOL.md in the chunk.)
+
+**06.7 — `openDiff` with approval** (= UI-54 54.7 + `close_tab`, `closeAllDiffTabs`, `checkDocumentDirty`, `saveDocument` per 0.1). Requires 06.5 merged. Extra rows: same `tab_name` twice replaces the first diff (first call returns `DIFF_REJECTED`); client disconnect ⇒ its diff tabs close, file unchanged; diff item renders in both themes.
+
+**06.8 — generic MCP over HTTP + navigation tools + IDE Server page** (= UI-54 54.3, 54.6 LSP tools, 54.9). For Codex and other MCP clients. Page tests in both themes.
+
+**06.9 — auto-connect env in Zenith terminals** (optional; upstream hook). Set `CLAUDE_CODE_SSE_PORT=<this window's port>` and `ENABLE_IDE_INTEGRATION=true` in terminals of a project whose window runs the server. Needs a hook where `crates/project/src/terminals.rs` builds env (3 sites) and a new dependency from `project` on a tiny fork crate holding a `Global` map project → port. Rows: server on ⇒ env has both vars with the live port; server off ⇒ neither; remote project ⇒ neither. See Q2.
+
+### 0.5 Upstream lines
+
+06.1: 2 (root `Cargo.toml`, UI-54 §6). 06.2-06.8: 0. 06.9: about 4 (one line per env site in `project/src/terminals.rs` + one `project/Cargo.toml` dep) — only if Q2 says yes.
+
+### 0.6 Open questions (owner)
+
+1. Consent prompt after read-only 06.3 rather than before? Recommendation: yes — `enabled` is off by default and the token file is user-only; the prompt lands before any write tool.
+2. Auto-connect env (06.9, ~4 upstream lines) or `/ide` by hand? Recommendation: ship 06.2-06.3 first; build 06.9 only if typing `/ide` once per session annoys you.
+3. Gemini CLI's own IDE protocol: separate plan item after 06.8? Recommendation: yes; Codex is covered by 06.8.
 
 ## Goal
 
-Let external CLI agents (Claude Code, Codex, Gemini CLI) *drive Zed* the way Claude Code drives PhpStorm/WebStorm today via their MCP servers: read open files, selection, diagnostics, symbols; open files; show diffs for approval.
+Let external CLI agents (Claude Code, Codex, Gemini CLI) *drive Zenith* the way Claude Code drives PhpStorm/WebStorm today via their MCP servers: read open files, selection, diagnostics, symbols; open files; show diffs for approval.
 
-Note: Zed already *hosts* agents (Agent Panel, ACP). This feature is the reverse direction: Zed *serves* context to agents running in a terminal.
+Note: Zenith already *hosts* agents (Agent Panel, ACP). This feature is the reverse direction: Zenith *serves* context to agents running in a terminal.
 
 ## Parity checklist (vs JetBrains MCP server / Claude Code IDE integration)
 
-- [ ] Current file + selection + open tabs (must)
-- [ ] Diagnostics for file/project (must)
-- [ ] Open file at line (must)
-- [ ] Show proposed edit as diff, user accepts/rejects in Zed (must)
-- [ ] Find symbol / references / definition via LSP (must)
+- [ ] Current file + selection + open tabs (must) — 06.3
+- [ ] Diagnostics for file/project (must) — 06.6
+- [ ] Open file at line (must) — 06.6
+- [ ] Show proposed edit as diff, user accepts/rejects in Zenith (must) — 06.7
+- [ ] Find symbol / references / definition via LSP (must) — 06.8
 - [ ] Run task / run configuration (later)
 - [ ] Search in project (later; agents usually grep)
-- [ ] Execute terminal command in Zed terminal (later)
+- [ ] Execute terminal command in Zenith terminal (later)
 - [ ] Local history query (after 05) (later)
 
 ## Two protocol targets
 
-1. **Generic MCP server** (streamable HTTP or SSE on localhost) for any MCP client (`claude mcp add zed http://127.0.0.1:<port>/mcp`).
-2. **Claude Code IDE integration**: Claude Code discovers IDEs through lockfiles in `~/.claude/ide/` and connects over a local WebSocket speaking MCP; provides `openDiff`, `getDiagnostics`, selection notifications (*verify current protocol from Claude Code source/docs and existing VS Code/JetBrains extension behaviour before building*).
+1. **Claude Code IDE integration** (first, 06.1-06.7): lock file in `~/.claude/ide/` (or `$CLAUDE_CONFIG_DIR/ide/`), local WebSocket speaking MCP, token header, `selection_changed` notifications, `openDiff` etc. Facts and their sources: §0.1.
+2. **Generic MCP server** (06.8): streamable HTTP on 127.0.0.1 for any MCP client (`claude mcp add --transport http zenith http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <token>"`).
 
-Build 1 first; add 2 as an adapter over the same tool implementations.
+Both share one JSON-RPC core and one set of tool implementations; the Claude Code names map onto them (UI-54 Decision 9, corrected in §0.1).
 
 ## Architecture
 
-- Crate `zenith_ide_server`: starts on workspace open, binds `127.0.0.1` random port, auth token in lockfile/env (never listen on 0.0.0.0).
-- MCP tools implemented as async fns with access to `Workspace`/`Project` entities via a handle on the main thread (`cx.spawn` + `update`).
-- Rust MCP: use the `rmcp` crate if already in Zed's dependency tree or acceptable; otherwise minimal JSON-RPC (Zed has `context_server` client code to reuse types, *verify*).
-- Diff approval: open a diff `Item` (reuse agent-panel diff review UI if reusable); result returned to the tool call (accept/reject + final text).
-- One server per window; lockfile includes workspace folders so the agent picks the right window.
+- Crate `zenith_ide_server`: one server per local workspace window when `zenith.ide_server.enabled`; binds literal `127.0.0.1`, random port; token in the 0600 lock file (never listen on 0.0.0.0).
+- Tools run on the main thread via `AsyncApp` + `WeakEntity<Workspace>`; network threads never touch entities.
+- MCP: no `rmcp` in the tree; minimal JSON-RPC reusing `context_server::types` (verified, UI-54 §2).
+- Diff approval: `FileDiffView` wrapped in a Zenith Item with Accept/Reject (UI-54 54.7).
+- Lock file `workspaceFolders` = visible worktree abs paths so the agent picks the right window.
 
 ## Tools
 
-| Tool | Returns |
-|---|---|
-| `get_active_editor` | path, language, selection ranges, selected text |
-| `get_open_files` | list |
-| `get_diagnostics(path?)` | LSP diagnostics |
-| `open_file(path, line?)` | ok |
-| `open_diff(path, new_content)` | accepted/rejected + content |
-| `find_definition/references(path, line, col)` | locations |
-| `workspace_symbols(query)` | symbols |
-| `run_task(label)` | exit code + output tail |
+See §0.1 (Claude Code names) and UI-54 Decision 9 (generic names: `get_active_editor`, `get_open_files`, `get_diagnostics`, `open_file`, `open_diff`, `find_definition`, `find_references`, `workspace_symbols`, `get_workspace_folders`). `run_task` / terminal: not in v1 (UI-54 Q4).
 
 ## Settings
 
 ```json
-"zenith": { "ide_server": { "enabled": true, "port": 0, "claude_code_lockfile": true } }
+"zenith": { "ide_server": { "enabled": false, "port": 0, "claude_code_lockfile": true } }
 ```
+
+`enabled` defaults to `false` (opt-in socket). `port` is the generic HTTP port (06.8); the WebSocket port is always random.
 
 ## Security
 
-- Localhost only, per-session random token, lockfile mode 0600.
-- `run_task` / terminal tools off by default (setting).
-- Log every tool call to an "IDE Server" log view.
+UI-54 S1-S11 plus §0.3. Localhost only, per-start random token, lock file 0600 in a 0700 dir, Host/Origin checks, path guard incl. private files, `openDiff` only on Accept, consent prompt before write tools, every call logged without contents or token.
 
 ## Milestones
 
-1. Server skeleton + `get_active_editor`, `get_open_files`, `open_file`.
-2. Diagnostics + LSP navigation tools.
-3. `open_diff` with approval UI.
-4. Claude Code lockfile adapter; test with `claude` in Zed terminal → `/ide`.
-5. Optional tools behind settings.
+§0.4 chunks 06.1-06.9.
 
 ## Tests
 
-- Tool unit tests against `FakeFs` project.
-- Integration: spawn server, call via MCP client test harness.
+Literal tables per chunk in §0.4; UI chunks render in "One Light" and "Zenith Dark".
 
 ## Risks
 
-- Claude Code IDE protocol undocumented/changing: keep adapter thin.
+- Claude Code IDE protocol is only partly documented (§0.1 UNVERIFIED rows): keep the adapter thin; the 06.2 manual `/ide` check is a merge gate.
 - Main-thread access from server threads: all workspace access via gpui async context.
+- Selection spam: debounce 100 ms; never send private or out-of-project text.
 
 ## Effort
 
-2–3 weeks.
+2-3 weeks total; 06.1-06.3 (owner's problem) about 4-5 builder-days.
