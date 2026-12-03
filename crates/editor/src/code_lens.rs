@@ -692,6 +692,10 @@ fn build_code_lens_renderer(line: CodeLensLine, editor: WeakEntity<Editor>) -> R
             children.push(
                 div()
                     .id(ElementId::from(i))
+                    .debug_selector({
+                        let title = title.clone();
+                        move || format!("zenith-code-lens-{title}")
+                    }) // Zenith
                     .font(font.clone())
                     .text_size(font_size)
                     .text_color(code_lens_color)
@@ -755,9 +759,20 @@ fn build_code_lens_renderer(line: CodeLensLine, editor: WeakEntity<Editor>) -> R
         }
 
         let has_items = !children.is_empty(); // Zenith
+        // Zenith: a column is an `m`'s advance; `cx.em_width` is its (narrower) ink width, which
+        // left the lens short of the code by a growing fraction of a column per indent step.
+        let editor_text = &cx.editor_style.text;
+        let column_width = cx
+            .window
+            .text_system()
+            .em_advance(
+                cx.window.text_system().resolve_font(&editor_text.font()),
+                editor_text.font_size.to_pixels(cx.window.rem_size()),
+            )
+            .unwrap_or(cx.em_width);
         div()
             .id(cx.block_id)
-            .pl(cx.em_width * (line.indent_column as f32))
+            .pl(column_width * (line.indent_column as f32))
             .h_full()
             .flex()
             .flex_row()
@@ -813,6 +828,71 @@ mod tests {
         });
         // Default tab size is 4: a tab advances to the next stop, spaces count one each.
         assert_eq!(widths, vec![4, 4, 6, 4, 0]);
+    }
+
+    // Zenith: the lens starts at the column of the line's first non-blank character.
+    #[gpui::test]
+    async fn test_code_lens_starts_at_the_first_character_column(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        update_test_editor_settings(cx, &|settings| {
+            settings.code_lens = Some(CodeLens::On);
+        });
+        let mut cx = EditorLspTestContext::new_typescript(
+            lsp::ServerCapabilities {
+                code_lens_provider: Some(lsp::CodeLensOptions {
+                    resolve_provider: None,
+                }),
+                execute_command_provider: Some(lsp::ExecuteCommandOptions {
+                    commands: vec!["lens_cmd".to_string()],
+                    ..lsp::ExecuteCommandOptions::default()
+                }),
+                ..lsp::ServerCapabilities::default()
+            },
+            cx,
+        )
+        .await;
+        let lens = |row: u32, title: &str| lsp::CodeLens {
+            range: lsp::Range::new(lsp::Position::new(row, 0), lsp::Position::new(row, 3)),
+            command: Some(lsp::Command {
+                title: title.to_owned(),
+                command: "lens_cmd".to_owned(),
+                arguments: None,
+            }),
+            data: None,
+        };
+        let mut code_lens_request = cx.set_request_handler::<lsp::request::CodeLensRequest, _, _>(
+            move |_, _, _| async move {
+                Ok(Some(vec![
+                    lens(1, "four spaces"),
+                    lens(2, "two tabs"),
+                    lens(3, "eight spaces"),
+                ]))
+            },
+        );
+        cx.set_state("ˇclass A {\n    foo() {}\n\t\tbar() {}\n        baz() {}\n}");
+        assert!(code_lens_request.next().await.is_some());
+        cx.run_until_parked();
+
+        // (buffer row, buffer column of the first non-blank character, lens title)
+        for (row, column, title) in [
+            (1, 4, "four spaces"),
+            (2, 2, "two tabs"),
+            (3, 8, "eight spaces"),
+        ] {
+            let display_point = cx.update_editor(|editor, window, cx| {
+                editor
+                    .snapshot(window, cx)
+                    .display_snapshot
+                    .point_to_display_point(Point::new(row, column), text::Bias::Left)
+            });
+            let selector: &'static str = format!("zenith-code-lens-{title}").leak();
+            let lens_x = cx.debug_bounds(&selector).expect("lens rendered").origin.x;
+            let char_x = cx.pixel_position_for(display_point).x;
+            assert!(
+                (lens_x - char_x).abs() <= gpui::px(1.),
+                "{title}: lens at {lens_x:?}, first character at {char_x:?}"
+            );
+        }
     }
 
     #[gpui::test]
