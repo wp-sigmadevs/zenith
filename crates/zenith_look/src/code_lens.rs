@@ -194,11 +194,11 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_php_define_rows_get_no_lens(cx: &mut TestAppContext) {
+    fn test_php_call_statement_rows_get_no_lens(cx: &mut TestAppContext) {
         let php = "<?php\ndefine('A', 1);\n    \\DEFINE ( 'B', 2 );\nfunction define_x() {}\nconst C = 1;\n$defined = 1;\nundefine('D');";
         assert_eq!(
             hidden_rows("PHP", php, cx),
-            // `undefine('D')` is a call too now (was "not define" when only define() was hidden).
+            // `undefine('D')` is a call statement like `define('A', 1)`.
             [false, true, true, false, false, false, true]
         );
         // Other languages keep their lens.
@@ -232,6 +232,17 @@ mod tests {
             ("if ($a) {", false),
             ("requirements_met();", true),
             ("required_thing = 1;", false),
+            // Control-flow and closure keywords take parentheses but are not calls.
+            ("elseif ($a) {", false),
+            ("catch (Exception $e) {", false),
+            ("foreach ($xs as $x) {", false),
+            ("while ($a) {", false),
+            ("switch ($a) {", false),
+            ("match ($a) {", false),
+            ("fn ($x) => $x;", false),
+            ("for ($i = 0; $i < 3; $i++) {", false),
+            // Not ASCII, not a keyword: a call, hidden, and slicing the head must not panic.
+            ("é_fn('x');", true),
         ];
         let text = table.map(|(row, _)| row).join("\n");
         let hidden = hidden_rows("PHP", &text, cx);

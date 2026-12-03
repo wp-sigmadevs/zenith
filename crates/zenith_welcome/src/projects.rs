@@ -27,9 +27,10 @@ pub struct ProjectsDelegate {
     width: Pixels,
 }
 
-/// Which optional row cells fit in a row of a given width. The name column keeps at least
-/// `NAME` px (the avatar, name and remove button always stay); cells drop out as the row
-/// narrows: branch first, then the framework badge, then the time.
+/// Which optional row cells fit in a row of a given width. A cell is drawn only while the name
+/// column would still get `NAME` px (180); the name text itself can shrink to its 120 px `min_w`
+/// (the avatar, name and remove button always stay). Cells drop out as the row narrows: branch
+/// first, then the framework badge, then the time.
 struct Cells {
     time: bool,
     badge: bool,
