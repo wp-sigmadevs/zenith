@@ -1428,6 +1428,7 @@ mod tests {
         });
     }
 
+    #[ignore = "Zenith never starts Zed's updater; block tested in zenith_look::upstream_updater_tests"]
     #[gpui::test]
     async fn test_auto_update_downloads(cx: &mut TestAppContext) {
         cx.background_executor.allow_parking();

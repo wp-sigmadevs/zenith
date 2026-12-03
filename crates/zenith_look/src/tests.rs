@@ -459,3 +459,19 @@ async fn test_an_installed_icon_theme_applies_without_waiting(cx: &mut gpui::Tes
         task
     });
 }
+
+#[test]
+fn test_terminal_defaults_to_the_bundled_nerd_symbols_font() {
+    let font = bundled()
+        .load("fonts/symbols-nerd-font/SymbolsNerdFontMono-Regular.ttf")
+        .unwrap()
+        .expect("Nerd symbols font is bundled");
+    assert!(font.len() > 1000);
+    let defaults = settings::default_settings();
+    assert!(
+        defaults
+            .lines()
+            .any(|l| l.trim() == r#""font_fallbacks": ["Symbols Nerd Font Mono"],"#),
+        "terminal.font_fallbacks must default to the bundled symbols font"
+    );
+}

@@ -2288,6 +2288,8 @@
     // the terminal will default to matching the buffer's font fallbacks.
     // This will be merged with the platform's default font fallbacks
     // "font_fallbacks": ["FiraCode Nerd Fonts"],
+    // Zenith: bundled Nerd Font symbols so prompt/TUI icons render without a patched font.
+    "font_fallbacks": ["Symbols Nerd Font Mono"],
     // Zenith: ligatures on in the terminal (Zed's fallback disables them when unset).
     "font_features": { "calt": true, "liga": true },
     // The weight of the editor font in standard CSS units from 100 to 900.
