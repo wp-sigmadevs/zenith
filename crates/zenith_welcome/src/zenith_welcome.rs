@@ -1105,6 +1105,43 @@ mod tests {
         }
     }
 
+    // A notify during a draw schedules no frame, so a list height handed over while drawing
+    // stayed stale after a resize until the mouse moved. `redraw()` (three hand-made draws)
+    // hides that, so this draws once, lets only background work run, and then requires that a
+    // frame was asked for (the picker was notified outside the draw) and that the next frame
+    // gives the list the whole area.
+    #[gpui::test]
+    async fn list_height_follows_a_resize_without_another_redraw(cx: &mut TestAppContext) {
+        let projects: Vec<_> = (0..30)
+            .map(|ix| recent(ix + 1, &format!("/code/project-{ix:02}")))
+            .collect();
+        let (view, cx) = projects_page_at(cx, projects, Some(px_size(1000., 700.))).await;
+        redraw(cx);
+        let picker = view.read_with(cx, |view, _| view.projects().clone());
+        let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = notified.clone();
+        cx.update(|_, cx| {
+            cx.observe(&picker, move |_, _| counter.set(counter.get() + 1))
+                .detach()
+        });
+        cx.simulate_resize(px_size(1000., 420.));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert!(
+            notified.get() > 0,
+            "the new list height was applied during the draw: no frame is scheduled for it"
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let list = cx.debug_bounds("zenith-welcome-list").expect("list area");
+        let picker = cx
+            .debug_bounds("zenith-welcome-picker")
+            .expect("picker area");
+        assert_eq!(
+            picker.size.height, list.size.height,
+            "the list keeps its old height after the resize"
+        );
+    }
+
     #[gpui::test]
     async fn nav_items_show_their_cmd_number_keycaps(cx: &mut TestAppContext) {
         let (_view, cx) = welcome_with_keys(cx).await;

@@ -603,6 +603,8 @@ impl ZenithWelcome {
     /// The search field and list take the room between the header and the footer hint and
     /// scroll inside it. A picker only takes a fixed height, so a canvas measures the room the
     /// page left and hands it over (a frame later; the height never depends on the list's own).
+    /// The hand-over is deferred out of the draw: a notify during a draw schedules no frame,
+    /// so the new height would wait for an unrelated redraw (a mouse move).
     fn render_project_list(&self) -> impl IntoElement {
         let picker = self.projects.clone();
         v_flex()
@@ -618,8 +620,11 @@ impl ZenithWelcome {
                             .size
                             .width
                             .min(picker::DEFAULT_MODAL_WIDTH.to_pixels(window.rem_size()));
-                        picker.update(cx, |picker, cx| {
-                            picker.set_embedded_size((width, Some(bounds.size.height)), cx)
+                        window.defer(cx, move |_, cx| {
+                            // A no-op (no notify, no frame) when the size is unchanged.
+                            picker.update(cx, |picker, cx| {
+                                picker.set_embedded_size((width, Some(bounds.size.height)), cx)
+                            });
                         });
                     },
                     |_, _, _, _| {},
@@ -629,7 +634,11 @@ impl ZenithWelcome {
                 .top_0()
                 .left_0(),
             )
-            .child(self.projects.clone())
+            .child(
+                div()
+                    .debug_selector(|| "zenith-welcome-picker".into())
+                    .child(self.projects.clone()),
+            )
     }
 
     fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {
