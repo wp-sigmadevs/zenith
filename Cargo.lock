@@ -23950,6 +23950,7 @@ dependencies = [
  "paths",
  "picker",
  "project",
+ "remote",
  "serde_json",
  "settings",
  "theme",

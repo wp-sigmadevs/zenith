@@ -864,6 +864,74 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn remote_time_label_stays_on_one_line(cx: &mut TestAppContext) {
+        let mut remote = recent(2, "/srv/site");
+        remote.location = workspace::SerializedWorkspaceLocation::Remote(
+            remote::RemoteConnectionOptions::Ssh(remote::SshConnectionOptions {
+                host: "build-server-01.internal.example.com".to_string().into(),
+                ..Default::default()
+            }),
+        );
+        let (_view, cx) = projects_page(cx, vec![recent(1, "/code/crm"), remote]).await;
+        let local = cx
+            .debug_bounds("zenith-welcome-time-0")
+            .expect("local time");
+        let remote = cx
+            .debug_bounds("zenith-welcome-time-1")
+            .expect("remote time");
+        assert_eq!(remote.size.width, gpui::px(84.));
+        assert_eq!(
+            remote.size.height, local.size.height,
+            "the remote label (host and time) wraps onto a second line"
+        );
+    }
+
+    #[gpui::test]
+    async fn footer_hint_is_pinned_to_the_bottom_of_the_page(cx: &mut TestAppContext) {
+        let (_view, cx) = projects_page(cx, vec![recent(1, "/code/crm")]).await;
+        let footer = cx.debug_bounds("zenith-welcome-footer").expect("footer");
+        let viewport = cx.update(|window, _| window.viewport_size());
+        // 20 px of page padding plus the workspace chrome under the page (47 px in this window);
+        // unpinned, the footer sits at y ~ 195 in a 1080 px window.
+        assert!(
+            viewport.height - footer.bottom() <= gpui::px(80.),
+            "footer {footer:?} floats under the list in a {viewport:?} window"
+        );
+    }
+
+    #[gpui::test]
+    async fn nav_items_show_their_cmd_number_keycaps(cx: &mut TestAppContext) {
+        let (_view, cx) = welcome_with_keys(cx).await;
+        for id in [
+            "zenith-welcome-nav-keycap-Projects",
+            "zenith-welcome-nav-keycap-Customize",
+            "zenith-welcome-nav-keycap-Plugins",
+            "zenith-welcome-nav-keycap-Learn",
+        ] {
+            assert!(
+                cx.debug_bounds(id)
+                    .is_some_and(|b| b.size.width > gpui::px(0.)),
+                "{id}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn search_field_shows_the_cmd_f_keycap(cx: &mut TestAppContext) {
+        let (view, cx) = welcome_with_keys(cx).await;
+        seed_projects(&view, vec![recent(1, "/code/crm")], cx);
+        // Re-shows the page: the empty state is not redrawn on its own when the list fills.
+        cx.dispatch_action(ShowProjects);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let field = cx
+            .debug_bounds("zenith-welcome-search-keycap")
+            .expect("the field shows the ⌘F keycap");
+        assert!(field.size.width > gpui::px(0.));
+    }
+
+    #[gpui::test]
     async fn empty_state_after_load(cx: &mut TestAppContext) {
         init_test(cx);
         let (workspace, cx) = workspace(cx).await;

@@ -391,7 +391,7 @@ impl ZenithWelcome {
                     focus: FocusHandle,
                     window: &mut Window,
                     cx: &App| {
-            let keys = zenith_ui::KeyCaps::for_action(action.as_ref(), window);
+            let keys = zenith_ui::KeyCaps::for_action_in(action.as_ref(), &focus, window);
             // `focus_ring` sets its own padding and margin (focus.rs): id, role,
             // tab_index and focus_ring go on this outer element; the 34 px row is its child.
             div()
@@ -451,7 +451,12 @@ impl ZenithWelcome {
                                     Color::Muted
                                 }),
                         )
-                        .child(div().ml_auto().children(keys)),
+                        .child(
+                            div()
+                                .ml_auto()
+                                .debug_selector(|| format!("zenith-welcome-nav-keycap-{id}"))
+                                .children(keys),
+                        ),
                 )
         };
         let pages: Vec<_> = Page::ALL
@@ -643,11 +648,14 @@ impl ZenithWelcome {
                 .child(self.projects.clone())
                 .child(
                     h_flex()
+                        .debug_selector(|| "zenith-welcome-footer".into())
+                        // Board 13: margin-top auto, so the hint sits at the page bottom.
+                        .mt_auto()
                         .pt(px(12.))
-                        .gap(px(6.))
+                        .gap(px(8.))
                         .child(
                             Icon::new(IconName::Info)
-                                .size(IconSize::XSmall)
+                                .size(IconSize::Custom(rems(14. / 16.)))
                                 .color(Color::Placeholder),
                         )
                         .child(

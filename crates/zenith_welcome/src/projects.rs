@@ -305,7 +305,20 @@ impl PickerDelegate for ProjectsDelegate {
                             .size(IconSize::Small)
                             .color(Color::Muted),
                     )
-                    .child(div().flex_1().child(editor.render(window, cx))),
+                    .child(div().flex_1().child(editor.render(window, cx)))
+                    // ⌘F, from the keymap (none shown if the user unbound it).
+                    .children(
+                        zenith_ui::KeyCaps::for_action_in(
+                            &crate::view::FocusProjectSearch,
+                            &handle,
+                            window,
+                        )
+                        .map(|keys| {
+                            div()
+                                .debug_selector(|| "zenith-welcome-search-keycap".into())
+                                .child(keys)
+                        }),
+                    ),
             ),
         )
     }
@@ -401,9 +414,16 @@ impl PickerDelegate for ProjectsDelegate {
                             div()
                                 .w(px(84.))
                                 .flex_none()
+                                .overflow_hidden()
                                 .text_right()
                                 .debug_selector(|| format!("zenith-welcome-time-{ix}"))
-                                .child(Label::new(time).size(small).color(Color::Muted)),
+                                .child(
+                                    Label::new(time)
+                                        .size(small)
+                                        .color(Color::Muted)
+                                        .single_line()
+                                        .truncate(),
+                                ),
                         )
                         .child(
                             div()
