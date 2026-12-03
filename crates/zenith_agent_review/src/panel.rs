@@ -20,7 +20,7 @@ use workspace::{
     dock::{DockPosition, Panel, PanelEvent},
     notifications::DetachAndPromptErr as _,
 };
-use zenith_title_bar::AGENT_ORANGE;
+use zenith_title_bar::{AGENT_ORANGE, agent_text};
 
 use crate::{
     AgentReview, AgentReviewSettings, RevertTurn, ReviewStatus, ToggleFocus, keep_all, keep_file,
@@ -537,7 +537,10 @@ impl AgentReviewPanel {
         let Some(row) = self.rows.get(ix) else {
             return div().into_any_element();
         };
+        // The wash keeps the pinned orange; icon and text on it follow the theme. The icon
+        // takes the text tone: a selected row is darker than the page, where 3:1 is not met.
         let orange: Hsla = gpui::rgb(AGENT_ORANGE).into();
+        let text_tone = agent_text(cx);
         let thread_id = row.thread().entity_id();
         let key = row.key();
         let item = |id: String| {
@@ -581,7 +584,7 @@ impl AgentReviewPanel {
                 .start_slot(
                     Icon::new(IconName::FileDiff)
                         .size(IconSize::Small)
-                        .color(Color::Custom(orange)),
+                        .color(Color::Custom(text_tone)),
                 )
                 .child(
                     Label::new(title.clone())
@@ -600,7 +603,7 @@ impl AgentReviewPanel {
                                 .child(
                                     Label::new(status_word(*status))
                                         .size(LabelSize::XSmall)
-                                        .color(Color::Custom(orange)),
+                                        .color(Color::Custom(text_tone)),
                                 ),
                         )
                         .child(

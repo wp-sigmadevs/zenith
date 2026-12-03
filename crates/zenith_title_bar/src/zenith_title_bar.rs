@@ -228,6 +228,18 @@ fn search_box(action: Box<dyn gpui::Action>, cx: &App) -> impl IntoElement + use
 /// Plan 34: orange marks anything an agent did; nothing else in the UI uses it.
 pub const AGENT_ORANGE: u32 = zenith_ui::tokens::AGENT;
 
+/// Agent orange as text on its wash; darker on a light theme, as it is 1.7:1 in One Light.
+pub fn agent_text(cx: &App) -> Hsla {
+    T::agent_for(cx.theme())
+}
+
+/// Agent orange as an icon or mark on its wash (3:1 is enough, WCAG 1.4.11).
+pub fn agent_icon(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    let wash = T::composite(T::agent_bg_for(theme), theme.colors().background);
+    T::readable_on_min(gpui::rgb(AGENT_ORANGE).into(), wash, T::MIN_ICON_CONTRAST)
+}
+
 /// Agent activity of one project, as the title-bar chip shows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AgentCounts {
@@ -298,6 +310,7 @@ fn agent_chip(project: &Entity<Project>, compact: bool, cx: &App) -> impl IntoEl
     let counts = AgentChip::counts(project.entity_id(), cx);
     let (text, badge) = agent_chip_label(counts);
     let orange: Hsla = gpui::rgb(AGENT_ORANGE).into();
+    let (text_tone, icon_tone) = (agent_text(cx), agent_icon(cx));
     let show_icon = !compact || badge.is_none();
     let show_text = !compact;
     // Board: 26 px pill, rgba(255,122,61,.14), 12 px / 500 orange text; with a badge the
@@ -318,7 +331,7 @@ fn agent_chip(project: &Entity<Project>, compact: bool, cx: &App) -> impl IntoEl
                     this.child(
                         Icon::new(IconName::ZenithBot)
                             .size(IconSize::XSmall)
-                            .color(Color::Custom(orange)),
+                            .color(Color::Custom(icon_tone)),
                     )
                 })
                 .when(show_text, |this| {
@@ -326,7 +339,7 @@ fn agent_chip(project: &Entity<Project>, compact: bool, cx: &App) -> impl IntoEl
                         div()
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(orange)
+                            .text_color(text_tone)
                             .child(text),
                     )
                 })
@@ -369,7 +382,7 @@ fn dispatch(action: Box<dyn Action>) -> impl Fn(&gpui::ClickEvent, &mut Window, 
 #[cfg(test)]
 mod tests {
     use super::{AgentChip, AgentCounts, agent_chip_aria_label, agent_chip_label, badge_name};
-    use gpui::{EntityId, TestAppContext};
+    use gpui::{EntityId, Hsla, TestAppContext};
 
     #[gpui::test]
     fn test_badge_shows_under_rails(cx: &mut TestAppContext) {
@@ -715,5 +728,92 @@ mod tests {
             });
         });
         assert!(!cx.update(|window, cx| super::compact(window, cx)));
+    }
+
+    fn activate(cx: &mut gpui::App, name: &str) {
+        let theme = theme::ThemeRegistry::global(cx)
+            .get(name)
+            .expect("theme bundled");
+        theme::GlobalTheme::update_theme(cx, theme);
+    }
+
+    fn init_themes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::All(Box::new(assets::Assets)), cx);
+        });
+    }
+
+    /// Agent text, icons and marks sit on the 14% orange wash over a bar, status bar or panel;
+    /// in One Light the raw orange was 1.7:1 there (B4b).
+    #[gpui::test]
+    fn test_agent_tone_is_readable_in_a_light_theme(cx: &mut TestAppContext) {
+        use theme::ActiveTheme as _;
+        use zenith_ui::tokens::{MIN_ICON_CONTRAST, MIN_TEXT_CONTRAST, composite, contrast};
+        init_themes(cx);
+        cx.update(|cx| {
+            activate(cx, "One Light");
+            let colors = cx.theme().colors();
+            let wash: Hsla = gpui::rgb(super::AGENT_ORANGE).into();
+            let wash = wash.opacity(0.14);
+            let (text, icon) = (super::agent_text(cx), super::agent_icon(cx));
+            let mut failures = Vec::new();
+            for (what, tone, surface, min) in [
+                (
+                    "chip text",
+                    text,
+                    composite(wash, colors.title_bar_background),
+                    MIN_TEXT_CONTRAST,
+                ),
+                (
+                    "chip icon",
+                    icon,
+                    composite(wash, colors.title_bar_background),
+                    MIN_ICON_CONTRAST,
+                ),
+                (
+                    "status bar text",
+                    text,
+                    colors.status_bar_background,
+                    MIN_TEXT_CONTRAST,
+                ),
+                (
+                    "panel row icon",
+                    text,
+                    colors.panel_background,
+                    MIN_ICON_CONTRAST,
+                ),
+                (
+                    "panel row icon, selected",
+                    text,
+                    composite(colors.ghost_element_selected, colors.panel_background),
+                    MIN_ICON_CONTRAST,
+                ),
+                (
+                    "panel status word",
+                    text,
+                    composite(wash, colors.panel_background),
+                    MIN_TEXT_CONTRAST,
+                ),
+            ] {
+                let ratio = contrast(tone, surface);
+                if ratio < min {
+                    failures.push(format!("{what} is {ratio:.2}:1, needs {min}"));
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+        });
+    }
+
+    #[gpui::test]
+    fn test_dark_agent_tone_is_the_pinned_orange(cx: &mut TestAppContext) {
+        init_themes(cx);
+        cx.update(|cx| {
+            activate(cx, "Zenith Dark");
+            let pinned: Hsla = gpui::rgb(zenith_ui::tokens::AGENT).into();
+            assert_eq!(super::agent_text(cx), pinned);
+            assert_eq!(super::agent_icon(cx), pinned);
+        });
     }
 }

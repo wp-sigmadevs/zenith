@@ -1,10 +1,10 @@
 //! Status-bar line for the most urgent agent thread of the workspace's project, and the
 //! title-bar chip counts.
 
-use gpui::{Action as _, AppContext as _, EntityId, Hsla, Subscription, WeakEntity};
+use gpui::{Action as _, AppContext as _, EntityId, Subscription, WeakEntity};
 use ui::{ButtonLike, Tooltip, prelude::*};
 use workspace::{HideStatusItem, StatusItemView, Workspace, item::ItemHandle};
-use zenith_title_bar::{AGENT_ORANGE, AgentChip, AgentCounts};
+use zenith_title_bar::{AgentChip, AgentCounts, agent_text};
 
 use crate::{AgentReview, AgentReviewEvent, ReviewStatus, ToggleFocus};
 
@@ -104,7 +104,7 @@ impl Render for AgentStatus {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let text = AgentReview::global(cx)
             .and_then(|review| status_text(review.read(cx), self.project_id));
-        let orange: Hsla = gpui::rgb(AGENT_ORANGE).into();
+        let orange = agent_text(cx);
         div()
             .debug_selector(|| "zenith-agent-status".into())
             .when_some(text, |this, text| {
