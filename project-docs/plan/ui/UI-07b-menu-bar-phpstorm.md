@@ -31,6 +31,7 @@ Status: **have** = already in the bar there; **move** = in the bar elsewhere or 
 | PhpStorm | Zenith action | Status |
 |---|---|---|
 | About Zenith | `zed_actions::About` | have |
+| Check for Updates… | `zenith_about::CheckForUpdates` | new (UI-13 13.3) |
 | Settings… ⌘, | `zed_actions::OpenSettings` | move (out of Settings ›) |
 | Settings Files › (Settings File, Project Settings, Project Settings File, Default Settings, Keymap, Keymap File, Default Key Bindings) | upstream Settings › items | have, renamed (Q2) |
 | Extensions… | `zed_actions::Extensions` | have |
@@ -191,7 +192,7 @@ Keep `bar_items.rs:101-148`, with two changes:
 
 ## 4. Missing (left out of the menu, never shown as dead items)
 
-- **File:** Reload All from Disk; Invalidate Caches…; Repair IDE; Manage IDE Settings ›; New Projects Setup ›; File Properties ›; Export ›; Print…; Power Save Mode; Check for Updates (updater points at Zed, plan 13/18).
+- **File:** Reload All from Disk; Invalidate Caches…; Repair IDE; Manage IDE Settings ›; New Projects Setup ›; File Properties ›; Export ›; Print…; Power Save Mode.
 - **Edit:** Paste from History…; Paste as Plain Text; Macros ›; Column Selection Mode; Complete Current Statement; Convert Indents ›; Search/Replace Structurally; Find Usages in File; Highlight Usages in File.
 - **View:** Tool Windows › Find, Run, Services, Commit, Database (UI-44), Notifications, Composer/npm (UI-29); Toolbar; Status Bar; Status Bar Widgets ›; Presentation, Distraction-Free, Zen and Compact modes; Quick Definition; Quick Type Definition; Expression Type; Context Info; Recently Changed Files; Recent Changes; Compare With… (project-panel only).
 - **Navigate:** Super Method; Test; Related Symbol; Type Hierarchy; Method Hierarchy; File Path; Next/Previous Method; Custom Folding.

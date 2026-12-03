@@ -33,6 +33,7 @@ Verified 2026-12-03 against `~/GithubRepos/zenith` @ `13e42749d4` (branch `ui/00
 - **O2.** Verify every download by Apple code signature / notarisation **and** a SHA-256 checksum file published with the release. Releases are not signed yet: ship the checksum check now, keep the signature check gated until signing exists.
 - **O3.** Only stable `zenith-v*` tags. Pre-releases only when the user turns on a "beta updates" setting.
 - **O4.** A "Check for Updates…" item in the Zenith app menu. UI-13 owns the action; UI-07b places it (§6).
+- **O5 (answers to §10, 2026-12-03, owner "go with your recommendations").** Q1 background checks **on** by default (≤1 request per 4 h; setting turns it off). Q2 "stable" = the **tag** semver suffix, workflow pre-release flag left alone. Q3 **allow** one-click install now with checksum + `codesign --verify`; Team-ID/notarisation check turns on when CI sets `ZENITH_TEAM_ID`.
 
 ## 1. Target (what the board shows)
 
@@ -313,7 +314,7 @@ Commit with the chunk's exact message (git commit --only <paths>).
 Report: first line DONE|PARTIAL|BLOCKED; files changed; each gate with exit code; tests added and their red run; screenshots the owner must take (§7 items for this chunk).
 ```
 
-## 10. Open questions for the owner (max 3)
+## 10. Open questions for the owner (answered 2026-12-03, see O5)
 
 1. **Background checks on by default?** `zenith.updates.check_automatically` default true sends one request to api.github.com (IP + "Zenith/<version>") at most every 4 h. Recommendation: **on** (O1 needs it to show a notice); the setting turns it off.
 2. **What counts as "stable"?** The workflow marks every `0.*` release as a GitHub pre-release (V8). The plan uses the tag instead: `zenith-v0.1.1` is stable, `zenith-v0.1.1-alpha.2` is a pre-release. All tags so far are `-alpha`, so nobody gets an update until `zenith-v0.1.0` exists unless they turn on beta updates. Recommendation: **use the tag** (as planned) and leave the workflow's flag alone.
