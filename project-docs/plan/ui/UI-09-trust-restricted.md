@@ -95,7 +95,7 @@ Decoration: editor content, project tree, the "AS" project badge.
 | Bullet | `h_flex().items_start()` + 22 px tile + `v_flex` | tile `T::BG_FIELD`, icon `T::WARN_SOFT_2` | gap 10 |
 | Bullet icons | `IconName::PlayOutlined`, `IconName::Settings`, `IconName::Lock` | | 14 |
 | Checkbox row | `h_flex()` + `ZCheckbox` + `Label` + `Badge::new("Parent folder", Tone::Warn)` | bg `c.border` | `rounded(T::R_CARD)`, p 10 12 |
-| Buttons | `ZButton::secondary("zenith-trust-stay", "Stay in Restricted Mode").large().key_hint("⌃⌘S")`, `ZButton::primary("zenith-trust-continue", "Trust and Continue").large().key_hint("↵")` | kit | 32 |
+| Buttons | `ZButton::secondary("zenith-trust-stay", "Stay in Restricted Mode").large().key_hint("⌃⌘S")`, `ZButton::primary("zenith-trust-continue", "Trust and Continue").icon_path("icons/zenith_shield_check.svg").large().key_hint("↵")` (shield-check on the primary button, board 14; the svg is `assets/icons/zenith_shield_check.svg`, since `IconName` has no shield; `ZButton::icon_path` takes an embedded svg path; 2026-12-03) | kit | 32 |
 | Scope error | `InlineMessage::new(Tone::Error, text)` | kit | kit |
 | Badge (title bar) | `h_flex().id("zenith-restricted-badge")` in `PopoverMenu` trigger | bg `s.warning_background`, border `s.warning_border`, text `T::WARN_SOFT_2` | h `px(26.)`, `rounded(T::R_BADGE)`, px 8, gap 6 |
 | Popover | `RestrictedPopover` (`ManagedView`, `crates/gpui/src/window.rs:739`) | bg `c.background`, `T::shadow_pop()` | w `px(340.)`, p 12 14, `rounded(T::R_POPOVER)` |
