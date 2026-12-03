@@ -3061,9 +3061,6 @@
     // Title bar additions: project badge, search box, run controls, agent chip.
     "title_bar": {
       "enabled": true,
-      // A dark title bar and rails in light themes too. Off until the title bar is
-      // rebuilt from the mockup: upstream title-bar items stay dark-on-dark (owner, 2026-12-02).
-      "dark": false,
     },
 
     // Editor look: icon theme, hint pills, AI bulb actions, hover card, indent status item

@@ -1565,10 +1565,6 @@ impl Render for PanelButtons {
                                 vertical.then(|| (action.boxed_clone(), focus_handle.clone()));
                             let button = IconButton::new((name, is_active_button as u64), icon)
                                 .icon_size(zenith_rail_icon_size(vertical))
-                                .when_some(
-                                    zenith_rail_icon_color(vertical, is_active_button, cx),
-                                    |this, c| this.icon_color(c),
-                                )
                                 .toggle_state(is_active_button)
                                 .tab_index(0isize)
                                 .when(vertical, |this| {
@@ -2258,26 +2254,6 @@ pub fn zenith_rail_text(persistent_name: &str, tooltip: &str) -> String {
 /// capitals, which gives 9. Estimated, not measured on screen.
 pub const ZENITH_RAIL_LABEL_MAX: usize = 9;
 
-/// On a light theme's dark rail the text colours of the theme would be dark on dark: the label
-/// takes the light ones.
-fn zenith_rail_text_color(active: bool, cx: &App) -> Color {
-    match zenith_ui::tokens::on_dark_bar(cx) {
-        Some(light) if active => Color::Custom(light),
-        Some(_) => Color::Custom(zenith_ui::tokens::rgb(zenith_ui::tokens::ON_DARK_MUTED)),
-        None if active => Color::Default,
-        None => Color::Muted,
-    }
-}
-
-/// A rail icon's colour on that dark rail. The active icon sits on the theme's own selected
-/// background, so it keeps the theme's colour.
-fn zenith_rail_icon_color(vertical: bool, active: bool, cx: &App) -> Option<Color> {
-    if !vertical || active {
-        return None;
-    }
-    zenith_ui::tokens::on_dark_bar(cx).map(Color::Custom)
-}
-
 /// The label under a rail icon; `None` outside the rails or with `zenith.rails.labels` off.
 fn zenith_rail_label(
     vertical: bool,
@@ -2301,7 +2277,7 @@ fn zenith_rail_label(
             .child(
                 Label::new(zenith_rail_text(persistent_name, tooltip))
                     .size(LabelSize::XSmall)
-                    .color(zenith_rail_text_color(active, cx))
+                    .color(if active { Color::Default } else { Color::Muted })
                     .when(active, |label| label.weight(gpui::FontWeight::SEMIBOLD))
                     .single_line(),
             ),
@@ -2320,38 +2296,6 @@ mod zenith_tests {
             Some("Structure")
         );
         assert_eq!(super::zenith_panel_title("Git Panel"), None);
-    }
-
-    #[gpui::test]
-    fn test_rail_text_is_light_on_the_dark_bar(cx: &mut gpui::TestAppContext) {
-        use zenith_ui::tokens::{ON_DARK_MUTED, ON_DARK_TEXT, TITLE_BAR_DARK, rgb};
-        cx.update(|cx| {
-            let store = settings::SettingsStore::test(cx);
-            cx.set_global(store);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-            assert_eq!(super::zenith_rail_text_color(false, cx), ui::Color::Muted);
-            assert_eq!(super::zenith_rail_icon_color(true, false, cx), None);
-
-            let mut theme = (**theme::GlobalTheme::theme(cx)).clone();
-            theme.styles.colors.title_bar_background = rgb(TITLE_BAR_DARK);
-            theme::GlobalTheme::update_theme(cx, std::sync::Arc::new(theme));
-            assert_eq!(
-                super::zenith_rail_text_color(false, cx),
-                ui::Color::Custom(rgb(ON_DARK_MUTED))
-            );
-            assert_eq!(
-                super::zenith_rail_text_color(true, cx),
-                ui::Color::Custom(rgb(ON_DARK_TEXT))
-            );
-            assert_eq!(
-                super::zenith_rail_icon_color(true, false, cx),
-                Some(ui::Color::Custom(rgb(ON_DARK_TEXT)))
-            );
-            // The active icon sits on the theme's selected background and keeps its colour.
-            assert_eq!(super::zenith_rail_icon_color(true, true, cx), None);
-            // The status bar's copies of the buttons are not on the rail.
-            assert_eq!(super::zenith_rail_icon_color(false, false, cx), None);
-        });
     }
 
     #[test]

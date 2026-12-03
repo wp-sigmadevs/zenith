@@ -9314,7 +9314,6 @@ impl Workspace {
             .child({
                 let islands = cx.has_global::<IslandsActive>();
                 let island_border = cx.theme().colors().border;
-                let island_bg = zenith_ui::tokens::empty_island_bg(cx);
                 let center = self.center.render(
                     self.zoomed.as_ref(),
                     self.maximized_pane.as_ref(),
@@ -9325,7 +9324,6 @@ impl Workspace {
                 if islands {
                     div()
                         .debug_selector(|| "zenith-center-island".into())
-                        .when_some(island_bg, |d, bg| d.bg(bg))
                         .size_full()
                         .rounded(px(10.))
                         .overflow_hidden()

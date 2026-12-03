@@ -206,9 +206,6 @@ fn overflow_button(docks: &[Entity<Dock>], window: &Window, cx: &App) -> Option<
                     .trigger_with_tooltip(
                         IconButton::new("zenith-rail-overflow-button", IconName::Ellipsis)
                             .icon_size(IconSize::Small)
-                            .when_some(zenith_ui::tokens::on_dark_bar(cx), |this, c| {
-                                this.icon_color(Color::Custom(c))
-                            })
                             .size(ButtonSize::Medium)
                             .width(px(30.))
                             .tab_index(0isize)

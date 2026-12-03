@@ -16,7 +16,6 @@ use workspace::Workspace;
 
 mod bulb;
 mod code_lens;
-mod dark_bar;
 mod hints;
 mod hover_card;
 mod indent;
@@ -47,8 +46,6 @@ impl settings::Settings for LookSettings {
 pub fn init(cx: &mut App) {
     // Branding hiding is fork-wide, not part of the optional look.
     palette::init(cx);
-    // Its own setting (`zenith.title_bar.dark`), not part of the optional look.
-    dark_bar::init(cx);
     if !<LookSettings as settings::Settings>::get_global(cx).enabled {
         return;
     }

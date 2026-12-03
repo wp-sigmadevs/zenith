@@ -23522,7 +23522,6 @@ dependencies = [
  "util",
  "workspace",
  "zed_actions",
- "zenith_ui",
 ]
 
 [[package]]
@@ -23706,7 +23705,6 @@ dependencies = [
  "theme_settings",
  "ui",
  "workspace",
- "zenith_ui",
 ]
 
 [[package]]

@@ -894,10 +894,7 @@ impl TitleBar {
                     })
                     .when_some(zenith_title_bar::chevron(cx), |this, i| this.end_icon(i))
                     .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                    .when(!is_project_selected, |s| s.color(Color::Muted))
-                    .when_some(zenith_title_bar::on_dark_bar(cx), |s, c| {
-                        s.color(Color::Custom(c))
-                    }),
+                    .when(!is_project_selected, |s| s.color(Color::Muted)),
                 move |_window, cx| {
                     Tooltip::for_action("Recent Projects", &zed_actions::OpenRecent::default(), cx)
                 },
@@ -950,10 +947,7 @@ impl TitleBar {
                     })
                     .when_some(zenith_title_bar::chevron(cx), |this, i| this.end_icon(i))
                     .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                    .when(!is_project_selected, |s| s.color(Color::Muted))
-                    .when_some(zenith_title_bar::on_dark_bar(cx), |s, c| {
-                        s.color(Color::Custom(c))
-                    }),
+                    .when(!is_project_selected, |s| s.color(Color::Muted)),
                 move |_window, cx| {
                     Tooltip::for_action("Recent Projects", &zed_actions::OpenRecent::default(), cx)
                 },
@@ -1091,9 +1085,6 @@ impl TitleBar {
                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                         .label_size(LabelSize::Small)
                         .color(Color::Muted)
-                        .when_some(zenith_title_bar::on_dark_bar(cx), |s, c| {
-                            s.color(Color::Custom(c))
-                        })
                         .tab_index(0isize)
                         .start_icon(
                             Icon::new(branch_icon)

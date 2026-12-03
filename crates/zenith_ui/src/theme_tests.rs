@@ -129,44 +129,53 @@ fn test_dark_theme_tokens_keep_their_mockup_colours(cx: &mut TestAppContext) {
         cx.update(|cx| {
             activate(cx, name);
             assert_eq!(crate::tokens::bg_field(cx), c(crate::tokens::BG_FIELD));
-            assert_eq!(crate::tokens::bar_field(cx), c(crate::tokens::BG_FIELD));
             assert_eq!(crate::tokens::warn_soft(cx), c(crate::tokens::WARN_SOFT_2));
             assert_eq!(
                 crate::tokens::active_ghost_for(cx.theme()),
                 ca(crate::tokens::ACTIVE_GHOST)
             );
-            assert_eq!(
-                crate::tokens::empty_island_bg(cx),
-                None,
-                "{name}: island untouched"
-            );
         });
     }
 }
 
+/// `over` drawn on `under`, alpha composited (hover washes are translucent).
+fn composite(over: Hsla, under: Hsla) -> Hsla {
+    let (o, u): (gpui::Rgba, gpui::Rgba) = (over.into(), under.into());
+    let mix = |a: f32, b: f32| a * o.a + b * (1. - o.a);
+    gpui::Rgba {
+        r: mix(o.r, u.r),
+        g: mix(o.g, u.g),
+        b: mix(o.b, u.b),
+        a: 1.,
+    }
+    .into()
+}
+
+/// With the dark-bar override gone the title bar follows the theme, so the text and the search
+/// box on it must stay readable in a light and a dark theme (the project name, resting and hovered).
 #[gpui::test]
-fn test_empty_island_is_light_under_the_forced_dark_bar(cx: &mut TestAppContext) {
+fn test_title_bar_controls_are_readable_in_light_and_dark_themes(cx: &mut TestAppContext) {
     init(cx);
-    cx.update(|cx| {
-        activate(cx, "One Light");
-        assert_eq!(
-            crate::tokens::empty_island_bg(cx),
-            None,
-            "the theme's own bar needs no help"
-        );
-        let mut dark_bar = (*cx.theme().clone()).clone();
-        dark_bar.styles.colors.title_bar_background = c(crate::tokens::TITLE_BAR_DARK);
-        theme::GlobalTheme::update_theme(cx, std::sync::Arc::new(dark_bar));
-        let bg = crate::tokens::empty_island_bg(cx).expect("island gets its own background");
-        assert!(luminance(bg) > 0.5);
-        assert!(
-            contrast(cx.theme().colors().text, bg) >= 4.5,
-            "No file is open title"
-        );
-        assert_eq!(
-            crate::tokens::bar_field(cx),
-            c(crate::tokens::BG_FIELD),
-            "a search box on the dark bar stays dark"
-        );
-    });
+    for name in ["One Light", "Zenith Dark"] {
+        cx.update(|cx| {
+            activate(cx, name);
+            let colors = cx.theme().colors();
+            let bar = colors.title_bar_background;
+            let hover = composite(colors.ghost_element_hover, bar);
+            for (what, text, background) in [
+                ("project name", colors.text_muted, bar),
+                ("project name hovered", colors.text_muted, hover),
+                ("project name selected", colors.text, bar),
+                ("project name selected, hovered", colors.text, hover),
+                (
+                    "search placeholder",
+                    colors.text_muted,
+                    crate::tokens::bg_field(cx),
+                ),
+            ] {
+                let ratio = contrast(text, background);
+                assert!(ratio >= 4.5, "{name}: {what} is {ratio:.2}:1");
+            }
+        });
+    }
 }
