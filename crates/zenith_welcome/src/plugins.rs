@@ -118,7 +118,7 @@ pub fn render_plugins(
                                         .flex_none()
                                         .size(px(32.))
                                         .rounded(tokens::R_RAIL)
-                                        .bg(tokens::rgb(tokens::BG_FIELD))
+                                        .bg(tokens::bg_field(cx))
                                         .flex()
                                         .items_center()
                                         .justify_center()

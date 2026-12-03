@@ -401,7 +401,7 @@ impl EmptyState {
 }
 
 impl RenderOnce for EmptyState {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         v_flex()
             .items_center()
             .justify_center()
@@ -412,7 +412,7 @@ impl RenderOnce for EmptyState {
                     .justify_center()
                     .size(px(40.))
                     .rounded(tokens::R_ISLAND)
-                    .bg(tokens::rgb(tokens::BG_FIELD))
+                    .bg(tokens::bg_field(cx))
                     .child(
                         Icon::new(self.icon)
                             .size(IconSize::Custom(rems(22. / 16.)))

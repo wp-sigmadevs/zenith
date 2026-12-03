@@ -76,7 +76,7 @@ impl RenderOnce for ZCheckbox {
         let (bg, border) = if checked {
             (tokens::rgb(tokens::PRIMARY), tokens::rgb(tokens::PRIMARY))
         } else {
-            (tokens::rgb(tokens::BG_FIELD), c.text_placeholder)
+            (tokens::bg_field(cx), c.text_placeholder)
         };
         let icon = match self.state {
             ToggleState::Selected => Some(IconName::Check),
@@ -194,7 +194,7 @@ impl RenderOnce for ZRadio {
             .size(px(16.))
             .rounded_full()
             .border_1()
-            .bg(tokens::rgb(tokens::BG_FIELD))
+            .bg(tokens::bg_field(cx))
             .border_color(border)
             .when(self.selected, |d| {
                 d.child(

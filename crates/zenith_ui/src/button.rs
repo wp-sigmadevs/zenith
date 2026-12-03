@@ -52,7 +52,7 @@ pub(crate) fn colours(variant: ZButtonVariant, theme: &Theme) -> ButtonColours {
             border: transparent,
             hover_bg: c.ghost_element_hover,
             hover_border: transparent,
-            active_bg: tokens::rgba(tokens::ACTIVE_GHOST),
+            active_bg: tokens::active_ghost_for(theme),
             fg: c.text,
             icon: c.text,
         },

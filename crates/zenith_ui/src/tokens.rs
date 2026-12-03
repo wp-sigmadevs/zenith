@@ -3,7 +3,7 @@
 
 use gpui::{App, BoxShadow, Hsla, Pixels, Rems, px, rems};
 use std::time::Duration;
-use theme::ActiveTheme as _;
+use theme::{ActiveTheme as _, Theme};
 
 /// `0xRRGGBB` → colour.
 pub fn rgb(hex: u32) -> Hsla {
@@ -95,6 +95,62 @@ pub const ON_DARK_MUTED: u32 = 0xa4a8b0;
 /// bar; `None` when the bar is the theme's own. Read from the theme, so it never goes stale.
 pub fn on_dark_bar(cx: &App) -> Option<Hsla> {
     (cx.theme().colors().title_bar_background == rgb(TITLE_BAR_DARK)).then(|| rgb(ON_DARK_TEXT))
+}
+
+// ---- Tokens that differ between a dark and a light theme ----
+//
+// The dark values above are the mockup's (UI-00 §4.1). Each pair below keeps the dark value
+// byte for byte and gives a light theme a colour from its own palette, so a light theme never
+// shows a dark field or a pale-on-white label.
+
+/// Warning text on a light theme's background (the soft amber is only readable on dark).
+pub const WARN_ON_LIGHT: u32 = 0x6b4500;
+
+/// Input and checkbox background: the mockup's field grey, or the editor background in a light
+/// theme.
+pub fn bg_field_for(theme: &Theme) -> Hsla {
+    if theme.appearance().is_light() {
+        theme.colors().editor_background
+    } else {
+        rgb(BG_FIELD)
+    }
+}
+
+pub fn bg_field(cx: &App) -> Hsla {
+    bg_field_for(cx.theme())
+}
+
+/// A field sitting on the title bar: dark when the bar is the forced dark one, else as any field.
+pub fn bar_field(cx: &App) -> Hsla {
+    if on_dark_bar(cx).is_some() {
+        rgb(BG_FIELD)
+    } else {
+        bg_field(cx)
+    }
+}
+
+/// Warning text drawn on a panel or modal background.
+pub fn warn_soft(cx: &App) -> Hsla {
+    if cx.theme().appearance().is_light() {
+        rgb(WARN_ON_LIGHT)
+    } else {
+        rgb(WARN_SOFT_2)
+    }
+}
+
+/// Pressed ghost button: a white wash on dark, a black wash on light.
+pub fn active_ghost_for(theme: &Theme) -> Hsla {
+    if theme.appearance().is_light() {
+        rgba(0x00000024)
+    } else {
+        rgba(ACTIVE_GHOST)
+    }
+}
+
+/// What the centre island shows behind an empty pane. A light theme given the dark bar would
+/// otherwise show the bar's dark colour behind dark text; `None` leaves the island as it was.
+pub fn empty_island_bg(cx: &App) -> Option<Hsla> {
+    on_dark_bar(cx).map(|_| cx.theme().colors().editor_background)
 }
 
 // ---- Radii (Pixels) ----
@@ -200,11 +256,7 @@ pub fn is_high_contrast(cx: &App) -> bool {
 
 /// 2 px, or 3 px under high contrast (tokens.css `prefers-contrast:more`).
 pub fn focus_ring_width(cx: &App) -> Pixels {
-    if is_high_contrast(cx) {
-        px(3.)
-    } else {
-        px(2.)
-    }
+    if is_high_contrast(cx) { px(3.) } else { px(2.) }
 }
 
 #[cfg(test)]

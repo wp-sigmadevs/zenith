@@ -95,7 +95,7 @@ impl Render for TextField {
             .px(px(8.))
             .gap(px(6.))
             .rounded(tokens::R_CTL)
-            .bg(tokens::rgb(tokens::BG_FIELD))
+            .bg(tokens::bg_field(cx))
             .border_1()
             .border_color(c.border_variant)
             .when(!is_focused && !has_error, |d| {
@@ -165,10 +165,7 @@ impl Select {
 }
 
 impl Clickable for Select {
-    fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(handler));
         self
     }
@@ -197,7 +194,7 @@ impl RenderOnce for Select {
             .gap(px(8.))
             .justify_between()
             .rounded(tokens::R_CTL)
-            .bg(tokens::rgb(tokens::BG_FIELD))
+            .bg(tokens::bg_field(cx))
             .border_1()
             .border_color(if self.open {
                 c.border_focused
@@ -292,7 +289,11 @@ impl RenderOnce for InlineMessage {
             .id(SharedString::from(format!("inline-msg-{}", self.text)))
             .gap(px(4.))
             .when(is_alert, |d| d.role(Role::Alert))
-            .child(Icon::new(icon).size(IconSize::XSmall).color(Color::Custom(color)))
+            .child(
+                Icon::new(icon)
+                    .size(IconSize::XSmall)
+                    .color(Color::Custom(color)),
+            )
             .child(
                 Label::new(self.text)
                     .size(LabelSize::Custom(tokens::FS_SMALL))

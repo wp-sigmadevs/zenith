@@ -203,7 +203,7 @@ fn search_box(action: Box<dyn gpui::Action>, cx: &App) -> impl IntoElement + use
                 .pr(px(8.))
                 .gap(px(8.))
                 .rounded(T::R_SEARCH)
-                .bg(T::rgb(T::BG_FIELD))
+                .bg(T::bar_field(cx))
                 .child(
                     Icon::new(IconName::MagnifyingGlass)
                         .size(IconSize::Small)

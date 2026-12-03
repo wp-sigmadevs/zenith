@@ -333,7 +333,7 @@ impl PickerDelegate for ProjectsDelegate {
                     .px(px(10.))
                     .gap(px(8.))
                     .rounded(zenith_ui::tokens::R_SEARCH)
-                    .bg(zenith_ui::tokens::rgb(zenith_ui::tokens::BG_FIELD))
+                    .bg(zenith_ui::tokens::bg_field(cx))
                     .border_1()
                     .border_color(if focused {
                         colors.border_focused

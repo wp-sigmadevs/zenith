@@ -32,7 +32,7 @@ impl Settings for DarkBarSettings {
         Self {
             dark: title_bar
                 .and_then(|title_bar| title_bar.dark)
-                .unwrap_or(true),
+                .unwrap_or(false),
         }
     }
 }

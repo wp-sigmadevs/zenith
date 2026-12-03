@@ -133,7 +133,7 @@ fn header(
     cx: &App,
 ) -> impl IntoElement {
     let colors = cx.theme().colors();
-    let warn = Color::Custom(T::rgb(T::WARN_SOFT_2));
+    let warn = Color::Custom(T::warn_soft(cx));
     let scrollable = paths.len() > VISIBLE_PATH_ROWS;
     let rows = paths.len();
     let (down, up) = (list_scroll.clone(), list_scroll.clone());
@@ -200,7 +200,7 @@ fn header(
                                 .py(px(3.))
                                 .gap(px(6.))
                                 .rounded(T::R_BADGE)
-                                .bg(T::rgb(T::BG_FIELD))
+                                .bg(T::bg_field(cx))
                                 .child(
                                     Icon::new(IconName::Folder)
                                         .size(IconSize::XSmall)
@@ -269,11 +269,11 @@ fn bullet(
                 .size(px(22.))
                 .justify_center()
                 .rounded(T::R_CTL)
-                .bg(T::rgb(T::BG_FIELD))
+                .bg(T::bg_field(cx))
                 .child(
                     Icon::new(icon)
                         .size(IconSize::Small)
-                        .color(Color::Custom(T::rgb(T::WARN_SOFT_2))),
+                        .color(Color::Custom(T::warn_soft(cx))),
                 ),
         )
         .child(
