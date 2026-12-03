@@ -884,6 +884,16 @@ mod tests {
             remote.size.height, local.size.height,
             "the remote label (host and time) wraps onto a second line"
         );
+        // Only the host is cut off: the time text stays fully inside the cell.
+        let text = cx
+            .debug_bounds("zenith-welcome-time-text-1")
+            .expect("the time is drawn apart from the host");
+        assert!(
+            text.size.width > gpui::px(0.)
+                && text.left() >= remote.left()
+                && text.right() <= remote.right(),
+            "time {text:?} is cut off or pushed out of its cell {remote:?}"
+        );
     }
 
     #[gpui::test]

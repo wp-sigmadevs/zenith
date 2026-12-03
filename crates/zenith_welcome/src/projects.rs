@@ -342,8 +342,14 @@ impl PickerDelegate for ProjectsDelegate {
         let framework = info.and_then(|info| info.framework);
         let branch = info.and_then(|info| info.branch.clone());
         let mut time = relative_time(project.timestamp, Utc::now());
-        if let SerializedWorkspaceLocation::Remote(options) = &project.location {
-            time = format!("{} · {time}", options.display_name());
+        // Only the host may be cut off in the fixed time cell; the time always shows.
+        let host = match &project.location {
+            SerializedWorkspaceLocation::Remote(options) => Some(options.display_name()),
+            _ => None,
+        };
+        let time_tooltip = host.as_ref().map(|host| format!("{host} · {time}"));
+        if host.is_some() {
+            time = format!(" · {time}");
         }
         let (letters, fill) = project_badge(project);
         let small = LabelSize::Custom(zenith_ui::tokens::FS_SMALL);
@@ -411,18 +417,35 @@ impl PickerDelegate for ProjectsDelegate {
                         }))
                         .child(
                             // Fixed width so the time column lines up from row to row.
-                            div()
+                            h_flex()
+                                .id(("zenith-welcome-time-cell", ix))
                                 .w(px(84.))
                                 .flex_none()
                                 .overflow_hidden()
-                                .text_right()
+                                .justify_end()
                                 .debug_selector(|| format!("zenith-welcome-time-{ix}"))
+                                .when_some(time_tooltip, |cell, full| {
+                                    cell.tooltip(Tooltip::text(full))
+                                })
+                                .children(host.map(|host| {
+                                    div().min_w_0().child(
+                                        Label::new(host)
+                                            .size(small)
+                                            .color(Color::Muted)
+                                            .single_line()
+                                            .truncate(),
+                                    )
+                                }))
                                 .child(
-                                    Label::new(time)
-                                        .size(small)
-                                        .color(Color::Muted)
-                                        .single_line()
-                                        .truncate(),
+                                    div()
+                                        .flex_none()
+                                        .debug_selector(|| format!("zenith-welcome-time-text-{ix}"))
+                                        .child(
+                                            Label::new(time)
+                                                .size(small)
+                                                .color(Color::Muted)
+                                                .single_line(),
+                                        ),
                                 ),
                         )
                         .child(
