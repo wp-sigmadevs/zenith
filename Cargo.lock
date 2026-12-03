@@ -23899,6 +23899,7 @@ dependencies = [
 name = "zenith_trust"
 version = "0.1.0"
 dependencies = [
+ "assets",
  "editor",
  "fs",
  "gpui",

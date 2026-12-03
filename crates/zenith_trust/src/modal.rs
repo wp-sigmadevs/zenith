@@ -450,6 +450,7 @@ fn footer(home: Option<String>, cx: &mut Context<SecurityModal>) -> impl IntoEle
         )
         .child(
             ZButton::primary("zenith-trust-continue", "Trust and Continue")
+                .icon_path("icons/zenith_shield_check.svg")
                 .large()
                 .key_hint("↵")
                 .tab_index(4)
@@ -573,6 +574,31 @@ mod tests {
         assert!(
             sub.style().text.font_family.is_none(),
             "board 14 sets the bullet sub-line in the UI font"
+        );
+    }
+
+    #[test]
+    fn test_shield_icon_is_embedded() {
+        use gpui::AssetSource as _;
+        let svg = assets::Assets
+            .load("icons/zenith_shield_check.svg")
+            .expect("load")
+            .expect("icons/zenith_shield_check.svg is embedded");
+        assert!(std::str::from_utf8(&svg).unwrap().contains("M12 3 5 6v6"));
+    }
+
+    #[gpui::test]
+    async fn test_trust_button_shows_the_shield_icon(cx: &mut TestAppContext) {
+        let (_, workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        open_modal(&workspace, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let icon = cx
+            .debug_bounds("zenith-trust-continue-icon")
+            .expect("Trust and Continue has the shield icon");
+        assert!(icon.size.width > px(0.), "{icon:?}");
+        assert!(
+            cx.debug_bounds("zenith-trust-stay-icon").is_none(),
+            "Stay has no icon"
         );
     }
 
