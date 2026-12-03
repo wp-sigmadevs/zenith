@@ -175,3 +175,19 @@ cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
 - `ui/00-design-tokens` @ `224f5a0a87`, pushed: UI-08 Welcome complete (8.1-8.5) and UI-09 chunk 9.1 (board trust dialog via `zenith_trust`, security-reviewed over 3 Opus rounds). `ui/08-welcome`, `ui/09-trust-restricted` and the phpantom branch are deleted. `develop` is behind (no UI-08/09).
 - Next: owner running-app check of UI-08 and the 9.1 modal; then UI-09 chunks 9.2 (banner + status), 9.3 (title-bar badge + popover), 9.4 (Run gating), UI-10. Open decisions: 8.3 Trust sub-label wording, remote-home trust gap accessor, deferred feedback items (`project-docs/plan/ui/feedback/2026-12-02*.md`).
 - Details: `fork-findings.md` 2026-12-03; plan status in `UI-08-welcome.md` §12-§16 and `UI-09-trust-restricted.md`.
+
+## 2026-12-03 status (work machine)
+- **Released `zenith-v0.2.0-beta.1`**: `main` = `develop` = `ui/00-design-tokens` = `8e762bfe4a`, pushed. CI run `47091202291` builds the DMG as a draft release; the owner publishes it. The beta shows version 1.32.0 (owner accepted; About window 13.1 not built). Release-notes line to add: remote dev over SSH downloads Zed's remote server.
+- Built today, from owner app checks:
+  - Welcome: one-line names, list scroll, full-width table, narrow rows.
+  - Trust: shield icon and sub-label.
+  - Title-bar click keeps focus.
+  - Lens: none on PHP call statements, and aligned to the code column.
+  - Empty-pane hints setting; splash setting.
+  - Light-theme tokens; search box inside the bar.
+  - Dark title bar REMOVED (owner).
+  - Upstream Zed updater neutralised (Opus security review: ship).
+  - CI stamps `ZENITH_VERSION` and `ZED_UPDATE_EXPLANATION`.
+- Plans verified or written today: UI-07b, UI-09 9.2-9.4 (9.3b "Trusted via" needs a 6th upstream site + restart, owner Qs open), UI-13 (GitHub Releases updates, owner answers recorded), UI-55, UI-56 (security review: 5 MUST fixed in plan), plan 06 / UI-54 IDE server (owner Qs open).
+- Queue: `project-docs/plan/ui/feedback/2026-12-03.md` (terminal Nerd Font fallback, UI-13 13.1/13.2, light-theme pass 2, 13.6 remote server asset, "Update" label, ignore hanging upstream test, then UI-55 → UI-07b → UI-56).
+- Details: `fork-findings.md` 2026-12-03 (work machine).

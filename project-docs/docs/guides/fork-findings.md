@@ -476,3 +476,21 @@ Weak spots: only `zenith_splash` (1 test), `zenith_agent_review` (12 tests for 2
 - **Stale builds from backups**: restoring a file with `cp file.bak file` (or `mv`) after a fail-first edit can leave it with an mtime cargo considers already built, so tests run the old code. Restore by rewriting the file (python/sed) or `touch` it afterwards.
 - **`cargo sweep` frees nothing here**: `target/debug` now holds `build/<crate>/…` (new build-dir layout, no `deps/`), which sweep does not read ("Cleaned nothing" at 57 GiB). Disk fell 41 → 19 GiB over a day of workspace/editor test builds and 5 app builds.
 - **The dev binary hands off to a running instance** ("zed is already running"), including the installed `/Applications/Zenith.app`. Before an app check, confirm with `ps -axo pid,lstart,comm | grep MacOS/zed\|debug/zed` that the running process is `target/debug/zed` and started after the build.
+
+### 2026-12-03 (work machine): beta 0.2.0-beta.1, updater, light theme
+- **Upstream updater, two layers.**
+  - `.cargo/config.toml` `[env] ZED_UPDATE_EXPLANATION` (since `9359dfe882`) is compiled in via `option_env!`, so `auto_update::init` never starts polling. CI also sets it; a CI value wins, because `[env]` has no `force`.
+  - `f0fe42798a` adds `zenith_updates_blocked()` (`!cfg!(test)`) guards in `check`, `poll`, `update`, `release_notes_url` and `auto_update_ui::view_release_notes_locally`, and hides the `auto_update` palette namespace.
+  - Still open: remote dev's `get_release_asset` downloads Zed's remote server from Zed's cloud (UI-13 13.6). The edit-prediction "Update Zed" link (`zeta.rs` ~675).
+- **Pre-existing hang:** `auto_update::tests::test_auto_update_downloads` spins forever, because the config `[env]` line stops polling, so status never leaves Idle. The owner approved `#[ignore]` with a reason (queued).
+- **Code lens column:** upstream pads the lens with `cx.em_width` (ink width of `m`), but columns use the advance width. Use `em_advance` from the editor text style (`1f09ff9446`).
+- **Light themes:** Zenith tokens without a theme key (`BG_FIELD`, `WARN_SOFT_2`, `ACTIVE_GHOST`) drew dark fields. Token fns now resolve from `cx.theme()` (`dedf4ee3b3`). Badge agent/err tones and Welcome amber are still fixed colours (unchecked contrast).
+- **Search box clip:** `ButtonLike` defaults to 22 px, so a 28 px box overflowed the bar. Set `.height()` explicitly (`de4ce0350e`).
+- **Splash setting:** `zenith::show_splash` runs before `settings::init` (`main.rs:497` vs `:502`), so `zenith_splash` reads `paths::settings_file()` itself with the lenient parser.
+- **Disk:**
+  - `target/debug/build/<crate>/<hash>/` keeps every old hash: 83 GiB, up to 30 hashes per crate.
+  - Deleting all but the newest 2 hashes per crate (list: `for c in */; do ls -t "$c" | tail -n +3; done`) freed 67.5 GiB. Cargo rebuilt only what was needed.
+  - `cargo sweep` does not see this layout.
+- **Shells and gates:** zsh passes `$pk` as ONE argument (`-p "a -p b"`, invalid package name). Build `-p` lists as bash arrays in a script. `workspace pane::tests::property_test::single_pane_navigation` times out at 60 s under the full parallel gate and passes alone in 17 s.
+- **Supercharger:** a git worktree outside the project root (`../zenith-<topic>`) is read-only for agents (abs-path guard). Parallel builders need `.supercharger.json` `additionalRoots` (owner, not set).
+- **Repo:** `develop` tracks old `.claude/handoff-*.md` files, so an untracked handoff with the same name blocks `git checkout develop`. Merge develop into the working branch and fast-forward develop/main by push instead.
