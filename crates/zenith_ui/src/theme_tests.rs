@@ -213,9 +213,9 @@ fn test_tone_text_is_readable_in_light_and_dark_themes(cx: &mut TestAppContext) 
                     let (bg, fg) = tone.colors(cx.theme());
                     let (banner_bg, _, _, icon) = crate::surface::banner_colors(tone, cx.theme());
                     let (_, inline) = crate::field::inline_colors(tone, cx.theme());
-                    // Zenith Dark's pinned mockup tones are 3.9-4.2:1 as badge text and banner
-                    // icons on its lighter popup surface; only the light theme is held to 4.5
-                    // there. Inline messages are held to it everywhere, bar the gap noted below.
+                    // Known gaps on Zenith Dark's lighter popup surface (pinned mockup colours,
+                    // an owner decision): badge text >= 3.9:1 (4.5 elsewhere) and the Info banner
+                    // icon is 2.86:1 (3 elsewhere). The floors below stop them dropping further.
                     let pinned_dark_popup =
                         name == "Zenith Dark" && surface_name == "elevated surface";
                     for (what, text, wash, min) in [
@@ -223,14 +223,14 @@ fn test_tone_text_is_readable_in_light_and_dark_themes(cx: &mut TestAppContext) 
                             "badge",
                             fg,
                             composite(bg, surface),
-                            if pinned_dark_popup { 0. } else { 4.5 },
+                            if pinned_dark_popup { 3.9 } else { 4.5 },
                         ),
                         // An icon needs 3:1 (WCAG 1.4.11), text 4.5:1.
                         (
                             "banner icon",
                             icon,
                             composite(banner_bg, surface),
-                            if pinned_dark_popup { 0. } else { 3. },
+                            if pinned_dark_popup { 2.8 } else { 3. },
                         ),
                         (
                             "inline message",
@@ -238,7 +238,11 @@ fn test_tone_text_is_readable_in_light_and_dark_themes(cx: &mut TestAppContext) 
                             surface,
                             // Known gap, not hidden: pinned error #ff7b72 on Zenith Dark's popup
                             // surface is 4.45:1 (4.5 needed). A pinned colour, so it stays.
-                            if pinned_dark_popup { 4.4 } else { 4.5 },
+                            if pinned_dark_popup && tone == crate::Tone::Error {
+                                4.4
+                            } else {
+                                4.5
+                            },
                         ),
                     ] {
                         let ratio = contrast(text, wash);
