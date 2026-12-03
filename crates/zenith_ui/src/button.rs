@@ -78,6 +78,8 @@ pub struct ZButton {
     variant: ZButtonVariant,
     large: bool,
     icon: Option<IconName>,
+    /// An embedded `icons/*.svg` path, for icons that are not an `IconName`.
+    icon_path: Option<SharedString>,
     icon_only: bool,
     key_hint: Option<SharedString>,
     disabled: bool,
@@ -99,6 +101,7 @@ impl ZButton {
             variant,
             large: false,
             icon: None,
+            icon_path: None,
             icon_only: false,
             key_hint: None,
             disabled: false,
@@ -160,6 +163,13 @@ impl ZButton {
     /// Leading icon.
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Leading icon from an embedded svg (`"icons/zenith_shield_check.svg"`); drawn after
+    /// `icon` if both are set.
+    pub fn icon_path(mut self, path: impl Into<SharedString>) -> Self {
+        self.icon_path = Some(path.into());
         self
     }
 
@@ -246,6 +256,16 @@ impl RenderOnce for ZButton {
                     Icon::new(i)
                         .size(IconSize::Small)
                         .color(Color::Custom(icon_fg)),
+                )
+            })
+            .when_some(self.icon_path.clone(), |d, path| {
+                let id = self.id.clone();
+                d.child(
+                    div().debug_selector(|| format!("{id}-icon")).child(
+                        Icon::from_path(path)
+                            .size(IconSize::Small)
+                            .color(Color::Custom(icon_fg)),
+                    ),
                 )
             })
             .when(!self.icon_only, |d| {
