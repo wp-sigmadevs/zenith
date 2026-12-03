@@ -274,10 +274,13 @@ pub fn shadow_float() -> Vec<BoxShadow> {
     shadow(18., 48., 0x00000099)
 }
 
-/// `--shadow-dialog`, softer than the board's 0 24px 64px rgba(0,0,0,.6) (owner, 2026-12-03):
-/// 0 12px 32px rgba(0,0,0,.35).
+/// `--shadow-dialog`: tight, non-spreading, so no big blur edge shows over the dimmed
+/// backdrop (owner, 2026-12-04): 0 1px 2px rgba(0,0,0,.3), 0 4px 12px rgba(0,0,0,.25). The
+/// dialog's 1px border stays its main edge.
 pub fn shadow_dialog() -> Vec<BoxShadow> {
-    shadow(12., 32., 0x00000059)
+    let mut layers = shadow(1., 2., 0x0000004d);
+    layers.extend(shadow(4., 12., 0x00000040));
+    layers
 }
 
 /// `--shadow-dialog-lg` 0 24px 70px rgba(0,0,0,.6)
@@ -322,16 +325,22 @@ mod tests {
         assert_eq!(FS_BASE, rems(0.8125));
     }
 
-    /// The dialog shadow is subtle: lighter than the float shadow in offset, blur and alpha.
+    /// The dialog shadow is tight: two small layers, none reaching more than 40 px past the
+    /// dialog (offset + 3 x blur), far less than the float shadow.
     #[test]
-    fn test_shadow_dialog_is_subtle() {
+    fn test_shadow_dialog_is_tight() {
         let (dialog, float) = (shadow_dialog(), shadow_float());
-        assert_eq!(dialog.len(), 1);
-        assert_eq!(dialog[0].offset.y, px(12.));
-        assert_eq!(dialog[0].blur_radius, px(32.));
-        assert!((dialog[0].color.a - 0.35).abs() < 0.005);
-        assert!(dialog[0].color.a < float[0].color.a);
-        assert!(dialog[0].blur_radius < float[0].blur_radius);
+        assert_eq!(dialog.len(), 2);
+        assert_eq!(dialog[0].offset.y, px(1.));
+        assert_eq!(dialog[0].blur_radius, px(2.));
+        assert_eq!(dialog[1].offset.y, px(4.));
+        assert_eq!(dialog[1].blur_radius, px(12.));
+        for layer in &dialog {
+            assert!(layer.color.a <= 0.3 + 0.005);
+            assert_eq!(layer.spread_radius, px(0.));
+            assert!(layer.offset.y + layer.blur_radius * 3. <= px(40.));
+        }
+        assert!(float[0].offset.y + float[0].blur_radius * 3. > px(100.));
     }
 
     #[test]

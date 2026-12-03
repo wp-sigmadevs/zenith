@@ -269,8 +269,9 @@ Fork rule: any source edit ⇒ README.md must start with the `> [!IMPORTANT]` re
      pub fn shadow_pop() -> Vec<BoxShadow> { shadow(12., 36., 0x00000080) }
      /// `--shadow-float` 0 18px 48px rgba(0,0,0,.6)
      pub fn shadow_float() -> Vec<BoxShadow> { shadow(18., 48., 0x00000099) }
-     /// `--shadow-dialog`: board 0 24px 64px rgba(0,0,0,.6), softened by the owner 2026-12-03
-     pub fn shadow_dialog() -> Vec<BoxShadow> { shadow(12., 32., 0x00000059) }
+     /// `--shadow-dialog`: board 0 24px 64px rgba(0,0,0,.6), replaced 2026-12-04 by two tight layers
+     /// 0 1px 2px rgba(0,0,0,.3), 0 4px 12px rgba(0,0,0,.25)
+     pub fn shadow_dialog() -> Vec<BoxShadow> { /* two `shadow(..)` layers */ }
      /// `--shadow-dialog-lg` 0 24px 70px rgba(0,0,0,.6)
      pub fn shadow_dialog_lg() -> Vec<BoxShadow> { shadow(24., 70., 0x00000099) }
      /// `--shadow-menu` 0 12px 32px rgba(0,0,0,.5)

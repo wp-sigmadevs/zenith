@@ -253,7 +253,7 @@ fn drop_zone(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{Pixels, TestAppContext};
     use project::Project;
     use std::{cell::Cell, rc::Rc};
     use workspace::{AppState, MultiWorkspace};
@@ -445,6 +445,109 @@ mod tests {
         toggle_left_dock(cx);
         assert!(cx.debug_bounds("zenith-rail-selected-TestPanel").is_none());
         assert!(painted_item(cx).is_none(), "closed dock: no wash");
+    }
+
+    /// The open item's wash contains its icon and label with padding, in light and dark, at
+    /// the real rail width; hovering the item adds no second layer (the button's own hover
+    /// fill); and opening the dock moves nothing else (the label keeps its place).
+    #[gpui::test]
+    async fn test_the_open_items_wash_contains_icon_and_label(cx: &mut TestAppContext) {
+        let cx = &mut open_with_panel(cx, None).await;
+        let label_id = "zenith-rail-label-TestPanel";
+        let item_id = "zenith-rail-selected-TestPanel";
+        // Closed first: where the label sits without a wash.
+        if cx.debug_bounds(item_id).is_some() {
+            toggle_left_dock(cx);
+        }
+        let closed_label = cx.debug_bounds(label_id).expect("label");
+        toggle_left_dock(cx);
+        for name in ["One Light", "Zenith Dark"] {
+            cx.update(|window, cx| {
+                let theme = theme::ThemeRegistry::global(cx).get(name).unwrap();
+                theme::GlobalTheme::update_theme(cx, theme);
+                window.refresh();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let rail = cx.debug_bounds("zenith-left-rail").expect("left rail");
+            assert_eq!(rail.size.width, workspace::RAIL_WIDTH, "{name}");
+            let item = cx.debug_bounds(item_id).expect("open: wash");
+            let label = cx.debug_bounds(label_id).expect("label");
+            let within = |outer: &gpui::Bounds<Pixels>, inner: &gpui::Bounds<Pixels>| {
+                inner.left() >= outer.left()
+                    && inner.top() >= outer.top()
+                    && inner.right() <= outer.right()
+                    && inner.bottom() <= outer.bottom()
+            };
+            assert!(within(&item, &label), "{name}: label outside the wash");
+            // The wash is inside the rail, and the label has room above and below.
+            assert!(within(&rail, &item), "{name}: wash leaves the rail");
+            assert!(
+                item.size.width >= workspace::RAIL_WIDTH - px(4.) - px(0.5),
+                "{name}"
+            );
+            assert!(
+                label.bottom() + px(3.) <= item.bottom(),
+                "{name}: label is tight"
+            );
+            assert_eq!(label.center(), closed_label.center(), "{name}: label moved");
+            // The icon sprite sits inside the wash, with padding to its top.
+            let (icon, hover) = cx.update(|window, cx| {
+                let scale = window.scale_factor();
+                let to_px = |b: gpui::Bounds<gpui::ScaledPixels>| gpui::Bounds {
+                    origin: b.origin.map(|p| gpui::px(p.0 / scale)),
+                    size: b.size.map(|p| gpui::px(p.0 / scale)),
+                };
+                let icon = window
+                    .painted_monochrome_sprites()
+                    .into_iter()
+                    .map(|sprite| to_px(sprite.bounds))
+                    .find(|b| item.contains(&b.origin))
+                    .expect("icon sprite");
+                (icon, workspace::dock::zenith_rail_hover_fill(cx))
+            });
+            assert!(within(&item, &icon), "{name}: icon outside the wash");
+            assert!(icon.top() >= item.top() + px(2.), "{name}: icon is tight");
+            // Pointer on the icon: no quad inside the wash paints the button's hover fill.
+            cx.simulate_mouse_move(icon.center(), None, gpui::Modifiers::none());
+            cx.update(|window, _| window.refresh());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let doubled = cx.update(|window, _| {
+                let scale = window.scale_factor();
+                window.painted_quads().into_iter().any(|quad| {
+                    let origin = quad.bounds.origin.map(|p| gpui::px(p.0 / scale));
+                    item.contains(&origin) && quad.background.as_solid() == Some(hover)
+                })
+            });
+            assert!(!doubled, "{name}: hover paints a second layer");
+            cx.simulate_mouse_move(
+                gpui::point(px(500.), px(500.)),
+                None,
+                gpui::Modifiers::none(),
+            );
+        }
+
+        // Keyboard focus on the open item's button still draws the focus border.
+        cx.simulate_keystrokes("shift");
+        let focus_border = cx.update(|_, cx| cx.theme().colors().border_focused);
+        let item = cx.debug_bounds(item_id).expect("open: wash");
+        let mut focused = false;
+        for _ in 0..12 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            focused = cx.update(|window, _| {
+                let scale = window.scale_factor();
+                window.painted_quads().into_iter().any(|quad| {
+                    let origin = quad.bounds.origin.map(|p| gpui::px(p.0 / scale));
+                    item.contains(&origin)
+                        && quad.border_color == focus_border
+                        && quad.border_widths.top.0 > 0.
+                })
+            });
+            if focused {
+                break;
+            }
+        }
+        assert!(focused, "the open item shows no keyboard focus border");
     }
 
     /// In One Light and Zenith Dark the wash is a real colour, not the rail's own.

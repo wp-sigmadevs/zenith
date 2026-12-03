@@ -1589,9 +1589,6 @@ impl Render for PanelButtons {
 
                             div()
                                 .id(SharedString::from(format!("zenith-drag-{name}")))
-                                .when(vertical && is_active_button, |this| {
-                                    zenith_rail_wash(this, name, cx)
-                                })
                                 .when(vertical, |this| {
                                     this.w_full()
                                         .flex()
@@ -1600,6 +1597,9 @@ impl Render for PanelButtons {
                                         .on_drag(dragged.clone(), |dragged, _, _, cx| {
                                             cx.new(|_| dragged.clone())
                                         })
+                                })
+                                .when(vertical && is_active_button, |this| {
+                                    zenith_rail_wash(this, name, cx)
                                 })
                                 .when_some(rail_press, |this, (action, focus_handle)| {
                                     this.on_click(move |_, window, cx| {
@@ -2238,6 +2238,11 @@ pub fn zenith_rail_selected_bg(cx: &App) -> gpui::Hsla {
     cx.theme().colors().ghost_element_selected
 }
 
+/// The fill a rail button paints under the pointer.
+pub fn zenith_rail_hover_fill(cx: &App) -> gpui::Hsla {
+    cx.theme().colors().ghost_element_hover
+}
+
 /// The open item's icon: the accent, darkened in a light theme until it reads on the wash (3:1).
 pub fn zenith_rail_selected_icon(cx: &App) -> gpui::Hsla {
     use zenith_ui::tokens::{MIN_ICON_CONTRAST, composite, readable_on_min};
@@ -2246,18 +2251,41 @@ pub fn zenith_rail_selected_icon(cx: &App) -> gpui::Hsla {
     readable_on_min(colors.text_accent, wash, MIN_ICON_CONTRAST)
 }
 
-/// The open item's icon button: its icon in [`zenith_rail_selected_icon`]'s colour.
+/// The open item's icon button: its icon in [`zenith_rail_selected_icon`]'s colour, and no
+/// hover fill of its own, so the wash stays one layer under the pointer. The outlined style
+/// (transparent border) keeps the keyboard focus border, which a Transparent button would lose:
+/// a non-outlined button shows focus as its hover fill.
 fn zenith_rail_selected_button(button: IconButton, cx: &App) -> IconButton {
-    button.selected_icon_color(Color::Custom(zenith_rail_selected_icon(cx)))
+    button
+        .style(ButtonStyle::OutlinedCustom(gpui::transparent_black()))
+        .hover_background(gpui::transparent_black())
+        .selected_icon_color(Color::Custom(zenith_rail_selected_icon(cx)))
 }
 
-/// The open item's wash: [`zenith_rail_selected_bg`] behind its icon and label.
+/// Padding of the open item's wash above its icon (the rail's own top padding: the first item
+/// must not leave the rail) and below its label, in px.
+const ZENITH_RAIL_WASH_PAD_TOP: f32 = 2.;
+const ZENITH_RAIL_WASH_PAD_BOTTOM: f32 = 4.;
+
+/// The open item's wash: [`zenith_rail_selected_bg`] behind its icon and label. It is as wide as
+/// the rail less 2 px a side (a label can use that much: [`ZENITH_RAIL_LABEL_MAX`]) and padded
+/// above and below (those padding strips are not part of the button, so a right-click there does
+/// nothing; accepted); negative margins keep the item's layout box, so nothing else moves.
 fn zenith_rail_wash(
     item: gpui::Stateful<gpui::Div>,
     name: &'static str,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
+    let (top, bottom) = (
+        px(ZENITH_RAIL_WASH_PAD_TOP),
+        px(ZENITH_RAIL_WASH_PAD_BOTTOM),
+    );
     item.debug_selector(move || format!("zenith-rail-selected-{name}"))
+        .w(crate::RAIL_WIDTH - px(4.))
+        .pt(top)
+        .pb(bottom)
+        .mt(-top)
+        .mb(-bottom)
         .rounded_md()
         .bg(zenith_rail_selected_bg(cx))
 }
