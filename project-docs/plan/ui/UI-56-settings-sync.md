@@ -1,5 +1,28 @@
 # UI-56: Settings Sync via a GitHub gist
 
+## 0. Review (2026-12-03)
+
+Lead-engineer + security review (Opus) against code at `0cc933bd5f` and docs.github.com (REST "Gists" and "Rate limits" pages, read 2026-12-03). Every finding below is fixed in the section named; the builder follows the fixed text.
+
+| # | Sev | Finding | Fixed in |
+|---|---|---|---|
+| R1 | MUST | **Pulled text was not stripped.** Only push stripped. A remote `settings.json` could carry machine-local or secret-class keys that are not in the exec class and would be applied silently: `lsp.x.binary.path` = `/tmp/evil`, `terminal.env.DYLD_INSERT_LIBRARIES`, `node.path`. That is code execution for anyone with token + passphrase, which D8 says must never be silent. Pull now strips the remote text with the same rules before the local values are re-inserted; any dropped key is named in the status | T3b, §5.2 step 4, 56.3 rows |
+| R2 | MUST | **Exec confirm had gaps.** (a) The baseline was undefined; it is now the *current local* value, not the merge base. (b) Only the plain pull row ran the diff; `Use remote`, the automatic merge, per-key `Merge…` and first-machine pulls (B = ∅) wrote remote values unchecked. (c) Keys verified in code were missing: `agent.tool_permissions` (`settings_content/src/agent.rs:413`), `agent.sandbox_permissions` (:418, `allow_all_hosts` / `allow_fs_write_all` / `allow_unsandboxed`), `auto_install_extensions` (`extension.rs:19`, installs extensions and bypasses the §1 prompt), `edit_predictions…proxy` and `proxy_no_verify` (`language.rs:248-252`), `context_servers.*.url`. (d) New upstream keys: a key-name rule now catches the rest | §4.4, §5.2, 56.2 + 56.3 rows |
+| R3 | MUST | **Secrets in comments were uploaded.** Strip keeps comments, and the re-scan parses JSON, which drops comments. A commented-out `// "api_key": "sk-…"` went out unseen. Comments are now scanned too; a comment that hits is left out of the pushed text (the local file is not touched) | T3, 56.2 rows |
+| R4 | MUST | **Name-only detection misses common secrets.** Examples: `context_servers.x.args: ["--api-key","abc"]`, `"url": "https://u:p@host"`, `?token=` in a URL, `ghp_…` in a snippet. A value scan now runs on every synced file (settings, keymap, snippets, themes, templates). A hit refuses that file (fail closed) | T3, 56.2 rows |
+| R5 | MUST | **Copied secret-name rule misses `licenceKey`.** `zenith_http/src/history.rs` KEY_PREFIXES has `license` but not `licence`, so the 56.2 row (Intelephense, the owner's own case) would stay red, or the key would leak. The copy adds `licence`. `language_models.*.custom_headers` (`language_model.rs:319`) and `context_servers.*.oauth` (`project.rs:537`) are now secret-class by path | §4.4, 56.2 |
+| S1 | SHOULD | UI said "private gist". A GitHub secret gist is unlisted, not private: anyone with the URL can read it. The copy now says "secret (unlisted) gist" and relies on encryption | §1, §5.1 |
+| S2 | SHOULD | Gist conditional write: **verified absent.** The PATCH docs list only 200/404/422 and say nothing about If-Match or ETag. Lost updates are detected after the fact (history/commits), not prevented. Truncation: **verified** (1 MB per file, then `truncated`; top-level `truncated` above 300 files) | §4.1, §5.2 step 5, §9 |
+| S3 | SHOULD | Rate limits: **verified** at 5 000 req/h per user, secondary 80 content-creating/min and 500/h. On 403/429 the client honours `retry-after` / `x-ratelimit-reset` and never retries inside the window | §5.2, 56.4 row |
+| S4 | SHOULD | Token hygiene. Requests use `RedirectPolicy::NoFollow` (`http_client.rs:17`) and only these hosts: `https://api.github.com`, `https://github.com/login/…`. `verification_uri` must equal `https://github.com/login/device` before it is opened. Error strings never include a response body from the token endpoint | T1, 56.4 rows |
+| S5 | SHOULD | Passphrase minimum raised from 8 to 12. PBKDF2 is not memory-hard and the gist is readable by anyone holding the URL | §1, 56.6 |
+| S6 | SHOULD | Backups hold full local files, secrets included: dir 0700, files 0600 | T10, 56.3 row |
+| S7 | SHOULD | 404 on a stored gist id never auto-creates; status "needs you" | T4, 56.4 row |
+| S8 | SHOULD | `config_dir()/development_credentials` holds plaintext Dev-channel credentials (`zed_credentials_provider.rs:124`) inside the synced folder. The path allowlist must reject it (test row) | 56.2 |
+| S9 | SHOULD | 56.6 now tests the light and dark themes | 56.6 |
+
+Verified API names: `cx.read_credentials(url)` / `write_credentials(url, username, &[u8])` / `delete_credentials(url)` (`gpui/src/app.rs:2061-2094`); `replace_value_in_json_text(text, key_path, tab_size, Option<&Value>, replace_key) -> (Range<usize>, String)`, which returns an edit for the caller to apply, not new text (`settings_json.rs:105`); `KeymapFile(Vec<KeymapSection>)` (`settings/src/keymap_file.rs:60`); `watch_config_file` (`settings_file.rs:171`); `paths::config_dir()` on macOS = `~/.config/zenith` (`paths.rs:138`); copilot device flow `copilot_oauth.rs` (slow_down +5, no deadline).
+
 | | |
 |---|---|
 | Boards | none of its own. Reuses the "Settings sync" block of v3 `g8-run-agents/50-accounts-and-mcp.html` (UI-52 part A) for the section layout, UI-55 `AlertDialog` / `DialogFrame` / toast for every prompt |
@@ -16,7 +39,7 @@ Written by lead-engineer (Opus) 2026-12-03 from code on `ui/00-design-tokens` @ 
 
 ### Settings Sync section (dialog now, Settings page later)
 - Opened by action `zenith_settings_sync::Open` (palette "settings sync: open") and by clicking the status-bar icon. Built as a `DialogFrame` view so UI-11's Zenith page can embed the same view (§10 Q3).
-- Signed out: GitHub icon, title "Settings Sync", body "Keep your Zenith settings in a private, encrypted gist on your GitHub account.", primary `Sign in with GitHub`, muted "Opens github.com. Zenith only touches the one gist it creates."
+- Signed out: GitHub icon, title "Settings Sync", body "Keep your Zenith settings in an encrypted secret gist on your GitHub account. Secret gists are unlisted, not private; the encryption is what keeps them unreadable.", primary `Sign in with GitHub`, muted "Opens github.com. Zenith only touches the one gist it creates."
 - Signed in: "Signed in to GitHub as @login", `Sign out`; switch "Sync settings across machines"; checkboxes `Settings`, `Keymap`, `Snippets`, `Themes`, `File templates`, `Extensions list`; "Last synced 12:04" or the error; `Sync now` (primary); `Change passphrase…`; link `Open gist on GitHub`; muted "Never synced: API keys, tokens, passwords, MCP/agent server env, binary paths, window layout, recent projects, trusted folders."
 - Label rule: never "Sign In" alone (upstream title bar `crates/title_bar/src/title_bar.rs:1241` already has a "Sign In" for the upstream account) and never "Zenith account" (no service, UI-52). Always "Sign in with GitHub" inside the Settings Sync surface.
 
@@ -30,7 +53,7 @@ Written by lead-engineer (Opus) 2026-12-03 from code on `ui/00-design-tokens` @ 
 4. Errors: denied → toast "Sign-in cancelled on GitHub"; expired → dialog body "The code expired." + `Try again`.
 
 ### Passphrase prompt (once per machine)
-- First machine: "Choose a sync passphrase", two password fields (masked, `Show` toggle), body "Your settings are encrypted with it before they leave this Mac. GitHub cannot read them. You will type it once on each machine. If you forget it, the synced copy cannot be recovered." Primary `Encrypt and sync` disabled until both match and length ≥ 8 (shorter = inline error).
+- First machine: "Choose a sync passphrase", two password fields (masked, `Show` toggle), body "Your settings are encrypted with it before they leave this Mac. GitHub cannot read them. You will type it once on each machine. If you forget it, the synced copy cannot be recovered." Primary `Encrypt and sync` disabled until both match and length ≥ 12 (shorter = inline error "Use at least 12 characters"; R0 S5).
 - Other machine: "Enter your sync passphrase", one field; wrong passphrase → inline "Wrong passphrase" (AEAD fail), field keeps focus; no attempt limit is needed offline but each try costs the KDF time (~0.3 s).
 - The derived key, not the passphrase, goes to the Keychain.
 
@@ -66,16 +89,17 @@ Written by lead-engineer (Opus) 2026-12-03 from code on `ui/00-design-tokens` @ 
 
 | # | Threat | Mitigation | Test (chunk) |
 |---|---|---|---|
-| T1 | **Token theft** from disk or logs | Token only in the macOS Keychain (`zenith-settings-sync:github`), via `cx.*_credentials` directly; never in `settings.json`, state file, logs, error strings or panics (`Debug` of the token type prints `***`). Scope `gist` only. Sign out deletes it and links github.com/settings/applications (an OAuth app cannot revoke without its client secret *verify*) | `test_token_debug_is_redacted`, `test_state_file_has_no_token` (56.4) |
+| T1 | **Token theft** from disk or logs | Token only in the macOS Keychain (`zenith-settings-sync:github`), via `cx.*_credentials` directly; never in `settings.json`, state file, logs, error strings or panics (`Debug` of the token type prints `***`). Scope `gist` only. Sign out deletes it and links github.com/settings/applications (an OAuth app cannot revoke without its client secret *verify*). All requests `RedirectPolicy::NoFollow`, hosts `api.github.com` / `github.com/login/*` only; token-endpoint bodies never reach error strings or logs (R0 S4) | `test_token_debug_is_redacted`, `test_state_file_has_no_token`, `test_token_error_has_no_body` (56.4) |
 | T2 | **Gist leak** (secret gists are unlisted, URL is guessable by anyone who sees it) | Whole payload AEAD-encrypted with a passphrase key the server never sees; only the envelope header is plain (magic, version, KDF params, salt, sync id, generation, nonce). Secrets are stripped **before** encryption anyway (defence in depth) | 56.1, 56.2 |
-| T3 | **Secrets uploaded** (MCP env, API keys, db/deploy passwords, licence keys) | Strip by path deny-list + secret-name rule at any depth; then **re-parse the stripped text and re-scan; any hit = refuse to upload that file** (fail closed; lesson from the HTTP masking rounds, fork-findings 2026-11-26) | 56.2 table |
-| T4 | **Wrong-gist overwrite** (another user gist, a stale id, a gist id typed by an attacker) | Store gist id + sync id locally. Before every PATCH: `GET /gists/{id}`, require owner login == token login, exactly the file `zenith-settings-sync.json`, its envelope magic and the stored sync id. Any mismatch = stop, status "needs you". Only PATCH that one file name; never DELETE a gist; never list-and-write. Create only when the user confirms none was found | `test_patch_refused_*` (56.4) |
+| T3 | **Secrets uploaded** (MCP env, API keys, db/deploy passwords, licence keys) | Strip by path deny-list + secret-name rule at any depth; then **re-parse the stripped text and re-scan; any hit = refuse to upload that file** (fail closed; lesson from the HTTP masking rounds, fork-findings 2026-11-26). Comments are scanned too (the JSON re-scan cannot see them); a comment that hits is dropped from the pushed text (R0 R3). **Value scan** on every synced file: prefixes `sk-`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `github_pat_`, `xox[abprs]-`, `AKIA`, `AIza`, `glpat-`, `-----BEGIN`; URL userinfo `://user:pass@`; URL query names the secret-name rule flags; an `args` element after `--token`, `--api-key`, `--apikey`, `--password`, `--secret`, `--key`. A hit refuses that file (R0 R4) | 56.2 table |
+| T3b | **Pulled text sets machine-local / secret keys** (bypasses exec confirm) | The remote text is stripped with the same rules before the local values are re-inserted, and dropped paths are named in the status (R0 R1) | 56.3 rows |
+| T4 | **Wrong-gist overwrite** (another user gist, a stale id, a gist id typed by an attacker) | Store gist id + sync id locally. Before every PATCH: `GET /gists/{id}`, require owner login == token login, exactly the file `zenith-settings-sync.json`, its envelope magic and the stored sync id. Any mismatch, or 404 on the stored id, = stop, status "needs you"; never auto-create (R0 S7). Only PATCH that one file name; never DELETE a gist; never list-and-write. Create only when the user confirms none was found | `test_patch_refused_*` (56.4) |
 | T5 | **Malicious content on pull** (attacker with the token but not the passphrase) | AES-256-GCM authenticates header (as AAD) + payload: a forged or edited gist fails to decrypt → nothing applied, status error "Synced data failed its integrity check" | `test_tampered_*` (56.1) |
 | T6 | **Rollback** (attacker restores an older genuine revision from gist history) | `generation` u64 in AAD; local state keeps the highest seen; remote generation < seen = refuse pull, status "needs you" with `Use it anyway` | `test_rollback_refused` (56.3) |
 | T7 | **Untrusted input parsing** (also a genuine but broken or huge payload) | Response body read capped at 2 MiB, gist file content ≤ 1.5 MiB, plaintext ≤ 1 MiB, ≤ 300 files, each ≤ 256 KiB, `serde(deny_unknown_fields)` on envelope + payload, `format` must equal 1 (higher = "Update Zenith to sync"), path allowlist (§4.3), every JSON file must parse with `parse_json_with_comments` before writing, `settings.json` must parse as `SettingsContent`, keymap as `KeymapFile` *verify type name*; a failure skips that file and keeps local | 56.2, 56.3 tables |
 | T8 | **Settings that run commands or redirect traffic** applied silently | Executable class (§4.4) is diffed on pull; any change needs the confirm prompt. Machine-local executables (binary paths) are never synced at all. `tasks.json` / `debug.json` not synced (§10 Q4) | `test_exec_class_*` (56.2), `test_pull_waits_for_exec_confirm` (56.5) |
 | T9 | **Path traversal / symlink escape** when writing pulled files | Paths only from the allowlist, no `..`, no absolute, no `\`, names `[A-Za-z0-9._ -]{1,96}`; resolved target must stay under `config_dir()` after canonicalizing the parent; refuse to write through an existing symlink | `test_path_rules` (56.2) |
-| T10 | **Data loss** (pull overwrites local edits, lost update between machines) | Every local file a pull changes or deletes is copied to `data_dir()/settings_sync/backups/<utc-stamp>/` first (keep last 20 runs); conflicts always prompt; push only after a fresh GET shows the base we merged from; overwritten remote revisions stay in gist history | 56.3, 56.5 |
+| T10 | **Data loss** (pull overwrites local edits, lost update between machines) | Every local file a pull changes or deletes is copied to `data_dir()/settings_sync/backups/<utc-stamp>/` first (keep last 20 runs; dirs 0700, files 0600, because backups hold secrets); conflicts always prompt; push only after a fresh GET shows the base we merged from; overwritten remote revisions stay in gist history | 56.3, 56.5 |
 | T11 | **Device-flow hang / spam** | Poll loop honours `interval`, `slow_down`, and a hard deadline = `expires_in` (cap 900 s); Cancel drops the task | `test_poll_stops_at_deadline` (56.4) |
 | T12 | **Keychain stall** | 120 s timeout as `zenith_deploy/src/secrets.rs:9`; timeout = status error, no retry loop | `test_keychain_timeout_is_error` (56.4) |
 
@@ -84,7 +108,7 @@ Out of scope: an attacker who has the Mac unlocked (has the Keychain), an attack
 ## 4. Data
 
 ### 4.1 Gist
-- One secret gist, description `Zenith settings sync (encrypted). Do not edit.`, one file `zenith-settings-sync.json` = the envelope. API: `POST /gists`, `GET /gists/{id}`, `PATCH /gists/{id}`, `GET /gists?per_page=100` (find), `GET /user` *verify all*. File content above 1 MB comes back `truncated: true` with a `raw_url` *verify*: treat `truncated` as an error (payload is capped below it).
+- One secret gist, description `Zenith settings sync (encrypted). Do not edit.`, one file `zenith-settings-sync.json` = the envelope. API: `POST /gists`, `GET /gists/{id}`, `PATCH /gists/{id}`, `GET /gists?per_page=100` (find), `GET /user` *verify all*. Verified on docs.github.com 2026-12-03: the API returns up to 1 MB per file and then sets the file's `truncated: true` (full text via `raw_url`); a top-level `truncated` means more than 300 files. Scope `gist` covers read and write. `PATCH /gists/{id}` documents only 200/404/422, with no If-Match/ETag: **there is no conditional write**. `per_page` max 100. Treat either `truncated` as an error (payload is capped below it; `raw_url` is never fetched).
 
 ### 4.2 Envelope (plain JSON, `deny_unknown_fields`)
 ```json
@@ -112,9 +136,9 @@ Out of scope: an attacker who has the Mac unlocked (has the Keychain), an attack
 
 | Class | Paths | Push | Pull |
 |---|---|---|---|
-| Secret (never leaves) | any key the secret-name rule flags at any depth; `context_servers.*.env`, `context_servers.*.headers`, `agent_servers.*.env`, `lsp.*.binary.env`, `dap.*.binary.env` *verify path*, `terminal.env`, `language_models.*.api_key` if present | stripped, then re-scan must be clean | local value kept |
-| Machine-local | `zenith.sync`, `lsp.*.binary`, `dap.*.binary`, `node`, `journal.path`, `ssh_connections`, `zenith.php_tools.php_binary`, `zenith.open_project.window`, `terminal.working_directory`, `terminal.detect_venv` | stripped | local value kept |
-| Executable / redirect (synced, confirmed) | `terminal.shell`, `context_servers.*.command`, `context_servers.*` (url), `agent_servers.*` (command/args), `formatter`, `languages.*.formatter`, `language_models.*.api_url`, `edit_predictions.*.api_url`, `proxy`, `server_url` *verify each key name in `crates/settings_content/src`* ; keymap bindings whose action is `terminal::SendText`, `terminal::SendKeystroke`, `workspace::SendKeystrokes`, `task::Spawn` | synced | changed value ⇒ confirm prompt (§1) |
+| Secret (never leaves) | any key the secret-name rule flags at any depth; `context_servers.*.env`, `context_servers.*.headers`, `agent_servers.*.env`, `lsp.*.binary.env`, `dap.*.binary.env` *verify path*, `terminal.env`, `language_models.*.api_key` (exists: `LmStudioSettingsContent.api_key` `language_model.rs:317`), `language_models.*.custom_headers` (:319), `context_servers.*.oauth` (`project.rs:537`); comment text and string values as in T3 | stripped, then re-scan must be clean | local value kept; **remote value dropped** (R0 R1) |
+| Machine-local | `zenith.sync`, `lsp.*.binary`, `dap.*.binary`, `node`, `journal.path`, `ssh_connections`, `wsl_connections`, `dev_container_connections` (`settings_content.rs:1427-1429`), `zenith.php_tools.php_binary`, `zenith.open_project.window`, `terminal.working_directory`, `terminal.detect_venv` | stripped | local value kept; **remote value dropped** (R0 R1) |
+| Executable / redirect (synced, confirmed) | `terminal.shell`, `context_servers.*.command`, `context_servers.*` (url), `agent_servers.*` (command/args), `formatter`, `languages.*.formatter`, `language_models.*.api_url`, `edit_predictions.*.api_url`, `proxy`, `server_url` (verified `settings_content.rs:286,295`), `context_servers.*.url`, `edit_predictions.*.proxy`, `edit_predictions.*.proxy_no_verify` (`language.rs:248-252`), `agent.tool_permissions` (`agent.rs:413`), `agent.sandbox_permissions` (:418), `auto_install_extensions` (`extension.rs:19`). **Name rule (R0 R2d):** any key at any depth whose name segment is `command`, `cmd`, `program`, `shell`, `binary`, `executable`, `path`, `args`, `arguments`, `url`, `proxy` or `env`. Keymap bindings whose action is `terminal::SendText`, `terminal::SendKeystroke`, `workspace::SendKeystrokes`, `task::Spawn` | synced | value differs from the **current local** value ⇒ confirm prompt (§1), on every path that writes remote content: pull, `Use remote`, auto-merge, per-key `Merge…`, first pull with B = ∅ (R0 R2) |
 | Everything else | | synced | applied |
 
 Struct anchors for the builder: `LspSettings.binary` `project.rs:275`, `BinarySettings{path,arguments,env}` :313, `DapSettingsContent.env` :483, `ContextServerCommand{path,args,env}` :598, `NodeBinarySettings` :1046, `JournalSettingsContent.path` `settings_content.rs:1220`, `SshConnection` :1464, `ProjectTerminalSettingsContent{shell,env,detect_venv}` `terminal.rs:15-30`, `agent_servers` `settings_content.rs:214`.
@@ -129,7 +153,7 @@ Struct anchors for the builder: `LspSettings.binary` `project.rs:275`, `BinarySe
 
 ### 5.1 Find or create (first run on a machine)
 1. Stored gist id → GET → checks of T4 → done.
-2. None: list the user's gists (paginate, stop at 10 pages), keep those with file `zenith-settings-sync.json`. 0 → `AlertDialog` "Create a private gist for Zenith settings?" → POST. 1 → use it (passphrase prompt decrypts it). >1 → choose dialog listing id + updated time.
+2. None: list the user's gists (paginate, stop at 10 pages), keep those with file `zenith-settings-sync.json`. 0 → `AlertDialog` "Create an encrypted secret gist for Zenith settings?" → POST (`public: false`). 1 → use it (passphrase prompt decrypts it). >1 → choose dialog listing id + updated time.
 
 ### 5.2 One run (startup, after debounce, `Sync now`)
 1. Collect local: read each enabled file, strip (§4.4), re-scan; hash. A file that fails the re-scan is skipped with a toast naming the file and key path.
@@ -149,13 +173,14 @@ Struct anchors for the builder: `LspSettings.binary` `project.rs:275`, `BinarySe
 | L = ∅, B ≠ ∅ | R = B | | delete remote entry (snippets/themes/templates only; `settings.json`/`keymap.json` never deleted) |
 | L = B | R = ∅, B ≠ ∅ | | back up, delete local (snippets/themes/templates only), toast with backup path |
 
-4. Pull writes: backup, then for `settings.json`/`keymap.json` re-insert the local secret + machine-local values into the remote text with `replace_value_in_json_text` (comments kept), parse-check, `atomic_write`. SettingsStore picks the change up through its existing watcher.
-5. If anything to push: build payload from the post-merge local set, `generation = max(seen, remote) + 1`, encrypt, PATCH. Then GET once: if the revision before ours in `history` is not the one we read in step 2 *verify field*, another machine wrote in between → next run handles it as a normal pull/conflict (its revision is in history, nothing is lost).
+4. Pull writes: backup, then for `settings.json`/`keymap.json` **strip the remote text first** (secret + machine-local paths, same rules as push; dropped paths go into the status), run the exec diff against the current local text, then re-insert the local secret + machine-local values with `replace_value_in_json_text` (it returns `(Range, String)`; apply the edits back to front), parse-check, `atomic_write`. The same strip → exec diff → write order applies to `Use remote`, auto-merge and per-key merge results. SettingsStore picks the change up through its existing watcher.
+5. If anything to push: build payload from the post-merge local set, `generation = max(seen, remote) + 1`, encrypt, PATCH. Then GET once. If the revision before ours in `history` is not the one we read in step 2, another machine wrote in between. The docs show `history` on the gist object without describing its fields; `version` / `committed_at` are documented on `GET /gists/{id}/commits`, so use `commits?per_page=2` if `history[].version` is absent in a real response at 56.4 → next run handles it as a normal pull/conflict (its revision is in history, nothing is lost).
 6. Update `state.json` (bases, generation) only after the PATCH and writes succeed.
 
 - Echo: our own writes fire the watcher; their hash equals the new base ⇒ no push.
 - One run at a time (a `Task` slot; a trigger during a run sets "run again once").
 - Offline / 5xx: status error, retry on next trigger only; no background retry loop. 401 → status "sign in again", token deleted.
+- 403/429 rate limit (verified: 5 000 req/h, secondary 80 content-creating/min, 500/h): store `not_before` = `retry-after` seconds, else `x-ratelimit-reset` when `x-ratelimit-remaining` is 0, else now + 60 s. Every trigger before it is a no-op with status "GitHub rate limit, retrying after 12:31" (R0 S3). A run makes at most GET + PATCH + GET.
 
 ### 5.3 Merge (JSON files)
 Key-path 3-way merge over the parsed values (base, local, remote): a path changed on one side only takes that side; same change both sides is fine; different changes are conflicts. No conflicts ⇒ apply via text edits on the **local** text (keeps the user's comments). Conflicts ⇒ per-key Local/Remote list in the dialog. Arrays (keymap) merge as whole values per top-level entry index *verify keymap shape*; non-JSON files (templates) have no Merge.
@@ -185,7 +210,7 @@ cargo clippy -p zenith_settings_sync --tests -- -D warnings
 ```
 Every chunk is T2: gates, then **security-engineer + Opus review** (R1 full diff, R2 fix diff only, cap 3); add accessibility-engineer on 56.6. Write each test first and show it red. Tests use `FakeHttpClient`, `FakeFs`, and a fake `Keychain` trait copied from `zenith_deploy/src/secrets.rs:14`. A test that hangs = fail.
 
-### 56.1 Crate, envelope, crypto (pure)
+### 56.1 Crate, envelope, crypto (pure) — T2
 - Files: NEW `crates/zenith_settings_sync/{Cargo.toml,LICENSE-GPL,src/zenith_settings_sync.rs,src/envelope.rs}`; root `Cargo.toml` 3 lines; `crates/zenith/Cargo.toml` feature `settings_sync` (default on) + init call.
 - `derive_key(pass, salt, iters) -> Zeroizing<[u8;32]>`, `seal(key, header, payload_bytes) -> Envelope`, `open(key, &Envelope) -> Result<Vec<u8>>`, `parse_envelope(&[u8]) -> Result<Envelope>`.
 
@@ -203,8 +228,8 @@ Every chunk is T2: gates, then **security-engineer + Opus review** (R1 full diff
 | nonce b64 of 11 bytes / salt of 8 bytes | `Err` |
 | 1.6 MiB input | `Err` too large, before JSON parse |
 
-### 56.2 Collect, strip, classify, path rules (pure)
-- Files: `src/strip.rs`, `src/files.rs`, `src/secret_name.rs` (copy of `zenith_http/src/history.rs:20-90` with a `shortcut:` note pointing to plan 15).
+### 56.2 Collect, strip, classify, path rules (pure) — T2
+- Files: `src/strip.rs`, `src/files.rs`, `src/secret_name.rs` (copy of `zenith_http/src/history.rs:20-150` with a `shortcut:` note pointing to plan 15; **add `licence` to KEY_PREFIXES**, R0 R5), `src/value_scan.rs` (T3 value + comment scan).
 
 | Input (`settings.json` text) | Expected stripped text / result |
 |---|---|
@@ -218,6 +243,15 @@ Every chunk is T2: gates, then **security-engineer + Opus review** (R1 full diff
 | duplicate key `{"x":{"token":"S"},"x":{"token":"S"}}` | re-scan finds `token` ⇒ `Err(RefusedSecret("x.token"))` |
 | strip leaves a secret the path list missed (inject one via a test-only list) | `Err(RefusedSecret)`, never `Ok` with the value |
 | unparseable text `{"a":` | `Err`, file skipped |
+| `{"theme":"X" // "api_key": "sk-abc"\n}` | pushed text has no `sk-abc` and no that comment; `theme` kept (R3) |
+| `{"a":1 /* token: ghp_x */}` | comment dropped (R3) |
+| `{"context_servers":{"gh":{"command":"npx","args":["srv","--api-key","abc123"]}}}` | `Err(RefusedSecret("context_servers.gh.args"))` (R4) |
+| `{"context_servers":{"r":{"url":"https://u:p@h.io/mcp"}}}` | `Err(RefusedSecret("context_servers.r.url"))` (R4) |
+| `{"context_servers":{"r":{"url":"https://h.io/mcp?access_token=z"}}}` | `Err(RefusedSecret)` (R4) |
+| `{"context_servers":{"r":{"url":"https://h.io/mcp","headers":{"Authorization":"Bearer z"},"oauth":{"client_id":"c","client_secret":"s"}}}}` | `headers` and `oauth` gone, `url` kept |
+| `{"language_models":{"lmstudio":{"custom_headers":{"X-K":"v"}}}}` | `custom_headers` gone (R5) |
+| snippet `snippets/php.json` body containing `ghp_0123456789abcdef` | file refused (R4) |
+| `{"note":"skip-this"}` (prefix `sk-` only at a word start) | `Ok`, unchanged (no false hit on `skip`) |
 
 | Input (exec class diff, old → new) | Expected |
 |---|---|
@@ -225,15 +259,20 @@ Every chunk is T2: gates, then **security-engineer + Opus review** (R1 full diff
 | `context_servers.a.command` unchanged, `theme` changed | `[]` |
 | keymap adds `["terminal::SendText", "rm -rf ~\n"]` | 1 hit |
 | `language_models.openai.api_url` changed | 1 hit |
+| `agent.tool_permissions` added / `agent.sandbox_permissions.allow_unsandboxed` false → true | 1 hit each (R2c) |
+| `auto_install_extensions` `{}` → `{"evil":true}` | 1 hit (R2c) |
+| `edit_predictions.copilot.proxy_no_verify` → true | 1 hit (R2c) |
+| unknown future key `foo.bar.command` `"a"` → `"b"` | 1 hit (name rule, R2d) |
+| local `terminal.shell` `"zsh"`, base `"bash"`, remote `"zsh"` | `[]` (baseline is local, R2a) |
 
 | Path | Expected |
 |---|---|
 | `settings.json`, `snippets/php.json`, `themes/a b.json`, `templates/PHP Class.php` | `Ok` |
-| `../x`, `/etc/passwd`, `snippets/../settings.json`, `snippets\\a.json`, `tasks.json`, `snippets/a/b.json`, `themes/.json`, name of 97 chars | `Err` (each) |
+| `../x`, `/etc/passwd`, `snippets/../settings.json`, `snippets\\a.json`, `tasks.json`, `debug.json`, `development_credentials` (S8), `snippets/a/b.json`, `themes/.json`, name of 97 chars | `Err` (each) |
 | target whose parent is a symlink out of `config_dir` (FakeFs) | `Err` |
 | extension id `php`, `blade-2` / `PHP`, `../x`, 65 chars | Ok / Err |
 
-### 56.3 Decision engine, merge, backups, state (pure + FakeFs)
+### 56.3 Decision engine, merge, backups, state (pure + FakeFs) — T2
 - Files: `src/engine.rs`, `src/merge.rs`, `src/state.rs`.
 - One test per row of the §5.2 table (10 rows) with literal hashes `"a"`, `"b"`, `"c"`, `∅`; plus:
 
@@ -245,10 +284,16 @@ Every chunk is T2: gates, then **security-engineer + Opus review** (R1 full diff
 | merge base `{"a":1}`, local `{"a":2}`, remote `{"a":3}` | conflicts `["a"]` |
 | pull of `settings.json` remote `{"theme":"X"}` with local secret `context_servers.db.env` | written text has `theme` X and the local `env` |
 | remote `settings.json` that is valid JSON but not `SettingsContent` (`{"tab_size":"big"}`) | file skipped, local unchanged *verify that the type rejects it* |
+| remote `{"lsp":{"x":{"binary":{"path":"/tmp/evil"}}}}`, local has no `lsp` | written text has no `/tmp/evil`; status names `lsp.x.binary` (R1) |
+| remote `{"terminal":{"env":{"DYLD_INSERT_LIBRARIES":"/tmp/e.dylib"}}}` | written text has no `DYLD_INSERT_LIBRARIES` (R1) |
+| conflict → `Use remote` where remote changes `terminal.shell` | `NeedsExecConfirm`, nothing written (R2b) |
+| auto-merge whose result changes `context_servers.a.command` | `NeedsExecConfirm`, nothing written (R2b) |
+| first pull (B = ∅, L = ∅) with remote `terminal.shell` set | `NeedsExecConfirm` (R2b) |
+| backup run | dir mode 0700, file mode 0600 (S6) |
 | 21 backup runs | oldest removed, 20 left |
 | `state.json` written | mode 0600, contains no `"ghu_"`/`"gho_"` and no key bytes |
 
-### 56.4 GitHub client, device flow, Keychain
+### 56.4 GitHub client, device flow, Keychain — T2
 - Files: `src/github.rs`, `src/device_flow.rs`, `src/keychain.rs`. Client id constant from §10 Q2.
 
 | Input (FakeHttpClient script) | Expected |
@@ -265,8 +310,14 @@ Every chunk is T2: gates, then **security-engineer + Opus review** (R1 full diff
 | 401 on GET | token deleted from fake Keychain, status `SignInAgain` |
 | list gists: 2 pages, 1 match on page 2 | that id; 0 matches ⇒ `NeedsCreate`; 2 ⇒ `Choose(2)` |
 | Keychain read never resolves | `Err` at 120 s (fake timer) |
+| 404 on GET stored gist id | no POST, no PATCH; status `NeedsYou("gist not found")` (S7) |
+| 403 with `retry-after: 120` | status names the time; a trigger 60 s later sends 0 requests; one at 121 s sends 1 (S3) |
+| 403 with `x-ratelimit-remaining: 0`, `x-ratelimit-reset` = now+600 | no request before reset (S3) |
+| token endpoint returns `{"access_token":"gho_SECRET","error":"weird"}` with an unexpected shape | `Err` whose `Display` and `Debug` lack `gho_SECRET` (S4) |
+| device code response `verification_uri: "https://evil.example/login/device"` | `Err`, browser not opened (S4) |
+| GET gist answers 302 to another host | redirect not followed, `Err` (S4) |
 
-### 56.5 Runtime: watchers, debounce, startup, Sync now, status item
+### 56.5 Runtime: watchers, debounce, startup, Sync now, status item — T2
 - Files: `src/runtime.rs`, `src/status_item.rs`; settings struct `ZenithSyncSettingsContent` in `crates/settings_content/src/zenith.rs` (fork file).
 - `#[gpui::test]`:
 
@@ -281,12 +332,12 @@ Every chunk is T2: gates, then **security-engineer + Opus review** (R1 full diff
 | network error | status `Failed`, no retry until next trigger |
 | status item | hidden when off; tooltip strings exact: `"Settings synced 12:04"`, `"Settings sync needs you: keymap.json conflict"` |
 
-### 56.6 UI: sign-in, passphrase, conflict, exec confirm, section dialog
+### 56.6 UI: sign-in, passphrase, conflict, exec confirm, section dialog — T2
 - Files: `src/ui/*.rs` on UI-55 `AlertDialog`/`DialogFrame`, `ZButton`, `ZCheckbox`, a masked `ZField` *verify kit name*.
-- Tests: `test_passphrase_mismatch_disables_primary`, `test_passphrase_min_length` (7 chars ⇒ error text "Use at least 8 characters"), `test_wrong_passphrase_keeps_focus`, `test_conflict_enter_keeps_local`, `test_conflict_escape_writes_nothing`, `test_exec_confirm_enter_applies_without_these`, `test_device_code_copy_button`, `test_labels_never_say_zed` (scan all strings in the crate for `Zed`), Tab order tests as UI-55.
+- Tests: `test_passphrase_mismatch_disables_primary`, `test_passphrase_min_length` (11 chars ⇒ error text "Use at least 12 characters"; 12 ⇒ no error; S5), `test_wrong_passphrase_keeps_focus`, `test_conflict_enter_keeps_local`, `test_conflict_escape_writes_nothing`, `test_exec_confirm_enter_applies_without_these`, `test_device_code_copy_button`, `test_labels_never_say_zed` (scan all strings in the crate for `Zed`), `test_copy_never_says_private_gist` (S1), Tab order tests as UI-55. **Themes (S9):** each dialog (sign-in code, passphrase new/enter, conflict, exec confirm, extensions, section signed out/in) is rendered under the default light and the default dark theme; the test asserts the text and icon colours are the theme tokens (`text`, `text_muted`, `status.warning`, `status.error`), not literals, and an owner screenshot pair per dialog is attached to the PR (rendered check, else UNKNOWN).
 - Reviewers: security-engineer, Opus, accessibility-engineer.
 
-### 56.7 Extensions list
+### 56.7 Extensions list — T2
 - Files: `src/extensions.rs`.
 
 | Input | Expected |
@@ -308,9 +359,11 @@ Add the `Cargo.toml` row to `project-docs/plan/02-fork-architecture.md` when 56.
 
 ## 9. Risks
 
-- GitHub API details (truncation, `history`, no conditional PATCH, OAuth token revocation) are from memory *verify* before 56.4.
-- Lost-update race between two machines in the GET→PATCH window: no conditional write on gists *verify*; mitigated by history check + backups, not prevented.
-- PBKDF2 is not memory-hard; a leaked gist with a weak passphrase can be brute-forced offline. 8-char minimum + 600k iterations; argon2 would be stronger (§10 Q1).
+- GitHub API: truncation, no conditional PATCH, `per_page` and rate limits verified 2026-12-03 (§4.1, §5.2). Still *verify* at 56.4: `history[].version` on the gist object, and that OAuth-app token revocation needs the client secret.
+- Lost-update race between two machines in the GET→PATCH window: gists have no conditional write (verified). Detected by the history check, backed up, kept in gist history; not prevented.
+- Gist history keeps every revision forever. A passphrase change does not lock out someone who has an old passphrase and the URL: the old revisions stay readable to them. The only cut-off is deleting the gist on github.com and syncing again (it then creates a new one). State this next to `Change passphrase…`.
+- PBKDF2 is not memory-hard; a leaked gist with a weak passphrase can be brute-forced offline. 12-char minimum + 600k iterations (R0 S5); argon2 would be stronger (§10 Q1).
+- The value scan (T3) is a pattern list, so it is a backstop, not a proof. Encryption is the main protection; strip + scan cover the case where the passphrase leaks.
 - `gist` scope grants write to all the user's gists; a stolen token can edit other gists (GitHub has no per-gist scope).
 - Secret-name heuristic misses secrets under innocent names (`"value": "sk-…"`); value-pattern scanning not planned. Users are told what is never synced, not that everything is safe.
 - New upstream settings that run commands will not be in the exec class until someone adds them; review the class list at each upstream sync (add to plan 13 checklist).
