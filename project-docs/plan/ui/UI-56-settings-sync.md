@@ -374,7 +374,7 @@ Add the `Cargo.toml` row to `project-docs/plan/02-fork-architecture.md` when 56.
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q1 | Crypto dependency: add `ring` as a direct workspace dep (already compiled into Zenith through rustls; PBKDF2 + AES-GCM), or add two new crates `argon2` + `aes-gcm` for a memory-hard KDF? | **`ring`**: no new code in the app, one `Cargo.toml` line; 600k-iteration PBKDF2 with an 8-char minimum |
+| Q1 | Crypto dependency: add `ring` as a direct workspace dep (already compiled into Zenith through rustls; PBKDF2 + AES-GCM), or add two new crates `argon2` + `aes-gcm` for a memory-hard KDF? | **`ring`**: no new code in the app, one `Cargo.toml` line; 600k-iteration PBKDF2 with a 12-char minimum (raised from 8 by review S5) |
 | Q2 | Device flow needs a GitHub OAuth App with device flow enabled. Register "Zenith Settings Sync" under the `wp-sigmadevs` org and put its public client id in the source? (owner action; no secret needed) | **Yes, org-owned app**, callback URL unused, device flow on |
 | Q3 | UI-11's Zenith Settings pages are not built. Ship the sync section as a dialog (palette + status icon) now and embed the same view in the Settings page when UI-11 lands? | **Yes**: no wait on UI-11, one view reused |
 | Q4 | `tasks.json` and `debug.json` contain commands. Leave them out of sync in v1? | **Leave out**; revisit with a per-task confirm if asked |
