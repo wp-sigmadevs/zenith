@@ -10209,6 +10209,8 @@ impl Render for Workspace {
                     div()
                         .id("titlebar-region")
                         .track_focus(&self.titlebar_focus_handle)
+                        // Zenith: a click on empty title bar keeps focus in the editor.
+                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                         .tab_group()
                         .role(gpui::Role::Toolbar)
                         .aria_label("Title bar")
@@ -13431,6 +13433,78 @@ mod tests {
                     .is_focused(window)
             );
             assert!(panel.read(cx).focus_handle(cx).contains_focused(window, cx));
+        });
+    }
+
+    struct SizedTitleBarItem {
+        focus_handle: FocusHandle,
+        clicks: Rc<RefCell<usize>>,
+    }
+
+    impl Focusable for SizedTitleBarItem {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for SizedTitleBarItem {
+        // A non-focusable, sized child: clicking it is a click on "empty" title bar.
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            div()
+                .id("sized-title-bar-item")
+                // Like the platform title bar's double-click-to-zoom handler.
+                .on_click(move |_, _, _| *clicks.borrow_mut() += 1)
+                .debug_selector(|| "sized-title-bar-item".into())
+                .w(px(200.))
+                .h(px(30.))
+        }
+    }
+
+    #[gpui::test]
+    async fn test_clicking_empty_title_bar_keeps_editor_focus(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let item = cx.new(|cx| TestItem::new(cx));
+        let clicks = Rc::new(RefCell::new(0));
+        let title_bar = cx.new(|cx| SizedTitleBarItem {
+            focus_handle: cx.focus_handle(),
+            clicks: clicks.clone(),
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+            workspace.set_titlebar_item(title_bar.into(), window, cx);
+        });
+        item.update_in(cx, |item, window, cx| {
+            window.focus(&item.focus_handle(cx), cx)
+        });
+        cx.run_until_parked();
+
+        let bounds = cx
+            .debug_bounds("sized-title-bar-item")
+            .expect("title bar item should be rendered");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+
+        assert_eq!(
+            *clicks.borrow(),
+            1,
+            "title bar click handlers (double-click to zoom) must still fire"
+        );
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert!(
+                item.read(cx).focus_handle(cx).is_focused(window),
+                "clicking the title bar must not steal focus from the editor"
+            );
+            assert!(!workspace.titlebar_focus_handle.contains_focused(window, cx));
+
+            // Keyboard region navigation can still land on the title bar.
+            window.focus(&workspace.titlebar_focus_handle, cx);
+            assert!(workspace.titlebar_focus_handle.contains_focused(window, cx));
         });
     }
 
