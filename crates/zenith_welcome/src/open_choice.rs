@@ -285,7 +285,8 @@ pub(crate) async fn apply(
             }
         }
         Choice::NewWindow => {
-            let Ok(app_state) = workspace.read_with(cx, |workspace, _| workspace.app_state().clone())
+            let Ok(app_state) =
+                workspace.read_with(cx, |workspace, _| workspace.app_state().clone())
             else {
                 return;
             };
