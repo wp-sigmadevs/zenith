@@ -21,6 +21,7 @@ mod hints;
 mod hover_card;
 mod indent;
 mod palette;
+mod toasts;
 pub use indent::{IndentIndicator, indent_label};
 
 pub const ICONS_PREFIX: &str = "icon_themes/archipelago-icons/";
@@ -54,6 +55,7 @@ pub fn init(cx: &mut App) {
     hints::init(cx);
     code_lens::init();
     dialogs::init(cx);
+    toasts::init(cx);
     hover_card::init(cx);
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         let Some(window) = window else { return };

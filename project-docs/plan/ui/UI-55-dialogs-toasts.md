@@ -32,7 +32,7 @@ Still *verify* at build time: observer order (pinned by a test), `SettingsStore:
 ## 1. Target
 
 - **Dialog (board 14 look):** width `dialog_width()` (560 px, clamped to the viewport minus 32), max height viewport minus 32 with the message scrolling, bg `c.background`, radius `T::R_MODAL` 12, 1 px `c.border_variant`, `T::shadow_dialog()`. Header: padding 22 24 6, gap 14, a 40 px tile (radius `T::R_ISLAND`, bg = `Tone::colors(theme).0`) with the tone icon in `.1`, and the title in `T::FS_TITLE` (16) SEMIBOLD. Message: padding 10 24 4, `T::FS_BASE`, `c.text_muted`. Extra rows go under the message at px 24. Footer: margin-top 8, padding 18 24 20, gap 10, buttons right-aligned and `.large()`, the default button `ZButton::primary` with key hint "↵", the others `ZButton::secondary`.
-- **Toast (board 53 `.toast`):** bg `c.background`, 1 px `c.border_variant`, radius `T::R_CARD` 8, `T::shadow_pop()`, padding 10 10 10 12. A 3 px strip at the left edge, 8 px from top and bottom, radius `T::R_HAIR`, coloured `Tone::mark`. Lead icon in the tone colour. Bold title, muted small message. The first action is a real button (Outlined); the second keeps upstream's default (Subtle, reads as ghost). Width = upstream column 448 px (owner Q3).
+- **Toast (board 53 `.toast`):** bg `c.background`, 1 px `c.border_variant`, radius `T::R_CARD` 8, `T::shadow_pop()`, padding 10 10 10 12. A 3 px strip at the left edge, flush against the left inner edge of the border, 8 px from its inner edge at top and bottom (9 px from the card's outer edge, board g9.css:160), radius `T::R_HAIR`, coloured `Tone::mark`. Lead icon in the tone colour. Bold title, muted small message. The first action is a real button (Outlined); the second keeps upstream's default (Subtle, reads as ghost). Width = upstream column 448 px (owner Q3).
 - **Colours:** only `cx.theme()` (colors/status) and `Tone::colors/mark`; `Tone::Agent` (fixed `tokens::AGENT`) is never used here. Both a light and a dark theme must render with readable contrast.
 
 ## 2. Today (inventory)
@@ -177,7 +177,7 @@ Test harness (all chunks):
   pub(crate) fn zenith_toast_frame(el: gpui::Stateful<gpui::Div>, tone: Option<Color>, cx: &App) -> gpui::Stateful<gpui::Div> {
       match cx.try_global::<ZenithToastChrome>() { Some(c) => (c.frame)(el, tone, cx), None => el.elevation_3(cx) }
   }
-  pub(crate) fn zenith_primary_button_style(style: Option<ButtonStyle>, cx: &App) -> Option<ButtonStyle> {
+  pub(crate) fn zenith_primary_style(style: Option<ButtonStyle>, cx: &App) -> Option<ButtonStyle> {
       style.or_else(|| cx.try_global::<ZenithToastChrome>().map(|c| c.primary_button))
   }
   impl simple_message_notification::MessageNotification {
@@ -192,19 +192,21 @@ Test harness (all chunks):
       }
   }
   ```
-- Hook lines (each ends `// Zenith UI-55`): `:1238` MessageNotification `.elevation_3(cx)` → `.map(|this| super::zenith_toast_frame(this, self.content_icon_color, cx))`; `:353` LanguageServerPrompt → `.map(|this| zenith_toast_frame(this, Some(color), cx))`; `:1106` primary `.when_some(self.button_style, ..)` → `.when_some(super::zenith_primary_button_style(self.button_style, cx), |button, style| button.style(style))`.
-- `zenith_look/src/toasts.rs`: `init` sets `ZenithToastChrome { frame, primary_button: ButtonStyle::Outlined }`; `frame` = `relative()`, bg, R_CARD, border_variant, shadow_pop, padding 10 10 10 12 + absolute 3 px strip (`debug_selector("zenith-toast-strip")`, left 0, top/bottom 8, R_HAIR, `tone_of(color).mark`). `tone_of`: Error→Error, Warning→Warn, Success→Ok, else Info. `pub(crate) fn toast_colors(color: Option<Color>, theme) -> (bg, border, strip)`.
+- Hook lines (each ends `// Zenith UI-55`): `:1238` MessageNotification `.elevation_3(cx)` → `.map(|this| super::zenith_toast_frame(this, self.content_icon_color, cx))`; `:353` LanguageServerPrompt → `.map(|this| zenith_lsp_frame(this, Some(color), cx))` (`zenith_lsp_frame` = the chrome frame, then `.p_0()`, because the prompt's inner column has its own `p_3`); `:1106` primary `.when_some(self.button_style, ..)` → `.map(|b| super::zenith_primary(b, self.button_style, cx))` (`zenith_primary` applies `zenith_primary_style`; one line so rustfmt does not wrap the hook).
+- `zenith_look/src/toasts.rs`: `init` sets `ZenithToastChrome { frame, primary_button: ButtonStyle::Outlined }`; `frame` = `relative()`, bg, R_CARD, border_variant, shadow_pop, padding 10 10 10 12 + absolute 3 px strip (`debug_selector("zenith-toast-strip")`, left 0, top/bottom 8 from the border's inner edge, R_HAIR, `tone_of(color).mark`). `tone_of`: Error→Error, Warning→Warn, Success→Ok, else Info. `pub(crate) fn toast_colors(color: Option<Color>, theme) -> (bg, border, strip)`.
 
 | Test | Setup | Expected |
 |---|---|---|
-| `test_primary_style_none_without_chrome` (workspace block) | no global | `zenith_primary_button_style(None, cx) == None` |
+| `test_primary_style_none_without_chrome` (workspace block) | no global | `zenith_primary_style(None, cx) == None` |
 | `test_primary_style_outlined_with_chrome` | global set | `Some(ButtonStyle::Outlined)`; explicit `Some(Filled)` stays `Filled` |
 | `test_tone_of` | Error, Warning, Success, Muted, None | Error, Warn, Ok, Info, Info |
-| `test_toast_has_strip` (fails without hook :1238) | `show_notification(MessageNotification::zenith("Set up WordPress tools?", ..))` | `debug_bounds("zenith-toast-strip")` width 3.0, top = card top + 8 |
+| `test_toast_has_strip` (fails without hook :1238) | `show_notification(MessageNotification::zenith("Set up WordPress tools?", ..))` | `debug_bounds("zenith-toast-strip")` width 3.0, x = card x + 1, top = card top + 9, bottom = card bottom − 9 (8 px from the inner edge of the 1 px border) |
 | `test_lsp_prompt_has_strip` (fails without hook :353) | a `LanguageServerPrompt` Warning | strip present |
+| `test_lsp_prompt_keeps_upstream_padding` (fails without `.p_0()` in `zenith_lsp_frame`) | the same prompt under a bare `elevation_3` chrome, then under the real chrome | card height and width equal (a doubled padding adds 20 px) |
 | `test_toast_size_at_real_windows` | REAL_SIZES × {LIGHT, DARK} | card width 448.0 (column `w_112`), right edge = window w − 12, bottom ≤ h − 12, inside the window |
 | `test_toast_colors_follow_theme` | `toast_colors(Some(Color::Warning), theme)` LIGHT, DARK | bg == `colors().background`, border == `border_variant`, strip == `status().warning`; LIGHT.bg != DARK.bg |
 
+- The primary-button hook (:1106) has no automated test: a button's style cannot be read from a rendered element. Only `zenith_primary_style` is tested; the hook is covered by the manual check in §7 (WordPress banner: "Install" outlined).
 - Gate: `cargo nextest run -p workspace notifications -p zenith_look`, clippy, `git diff --numstat develop -- crates/workspace` (3 changed lines + the block). Two commits (hooks; toasts.rs). Reviewer: code-reviewer (hook budget).
 
 ### 55.5 Zenith notices use `MessageNotification::zenith`
@@ -243,8 +245,8 @@ Test harness (all chunks):
 |---|---|---|---|
 | `assets/settings/default.json:312` | `"use_system_prompts": true,` | `false` | The default lives there |
 | `crates/workspace/src/notifications.rs:1238` | MessageNotification `.elevation_3(cx)` | `.map(zenith_toast_frame)` | Frame drawn inside upstream's render |
-| same `:353` | LanguageServerPrompt `.elevation_3(cx)` | `.map(zenith_toast_frame)` | Same |
-| same `:1106` | primary `.when_some(self.button_style, ..)` | `zenith_primary_button_style` | Default button style is private to the render |
+| same `:353` | LanguageServerPrompt `.elevation_3(cx)` | `.map(zenith_lsp_frame)` (chrome frame, then `.p_0()`: the prompt's inner column already has `p_3`) | Same |
+| same `:1106` | primary `.when_some(self.button_style, ..)` | `.map(|b| super::zenith_primary(b, self.button_style, cx))` (one line) | Default button style is private to the render |
 | same, end of file | appended block (~50 lines) | global, 2 fns, `MessageNotification::zenith`, tests | Needs crate-visible types |
 
 Total 4 lines + 1 block. UI-18 D2.4 (`workspace.rs:7236`) is dropped (owner §12 Q2).

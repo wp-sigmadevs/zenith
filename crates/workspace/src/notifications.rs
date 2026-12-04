@@ -350,7 +350,7 @@ impl Render for LanguageServerPrompt {
             .occlude()
             .w_full()
             .max_h(vh(0.8, window))
-            .elevation_3(cx)
+            .map(|this| zenith_lsp_frame(this, Some(color), cx)) // Zenith UI-55
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
@@ -1103,7 +1103,7 @@ pub mod simple_message_notification {
                 .gap_1()
                 .children(self.primary_message.iter().map(|message| {
                     Button::new(("notification-primary", cx.entity_id()), message.clone())
-                        .when_some(self.button_style, |button, style| button.style(style))
+                        .map(|b| super::zenith_primary(b, self.button_style, cx)) // Zenith UI-55
                         .label_size(LabelSize::Small)
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(on_click) = this.primary_on_click.as_ref() {
@@ -1235,7 +1235,7 @@ pub mod simple_message_notification {
                         })
                         .p_3()
                         .gap_2()
-                        .elevation_3(cx)
+                        .map(|this| super::zenith_toast_frame(this, self.content_icon_color, cx)) // Zenith UI-55
                         .child(
                             h_flex()
                                 .gap_4()
@@ -2130,5 +2130,101 @@ mod tests {
         });
         cx.run_until_parked();
         id
+    }
+}
+
+// ---- Zenith (UI-55): toast chrome. Set by `zenith_look`; without it upstream's look stays. ----
+pub struct ZenithToastChrome {
+    pub frame: fn(gpui::Stateful<gpui::Div>, Option<Color>, &App) -> gpui::Stateful<gpui::Div>,
+    pub primary_button: ButtonStyle,
+}
+
+impl gpui::Global for ZenithToastChrome {}
+
+pub(crate) fn zenith_toast_frame(
+    el: gpui::Stateful<gpui::Div>,
+    tone: Option<Color>,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    match cx.try_global::<ZenithToastChrome>() {
+        Some(chrome) => (chrome.frame)(el, tone, cx),
+        None => el.elevation_3(cx),
+    }
+}
+
+/// The language-server prompt's inner column already has `p_3`, so the chrome's own padding goes.
+pub(crate) fn zenith_lsp_frame(
+    el: gpui::Stateful<gpui::Div>,
+    tone: Option<Color>,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    match cx.try_global::<ZenithToastChrome>() {
+        Some(chrome) => (chrome.frame)(el, tone, cx).p_0(),
+        None => el.elevation_3(cx),
+    }
+}
+
+pub(crate) fn zenith_primary_style(style: Option<ButtonStyle>, cx: &App) -> Option<ButtonStyle> {
+    style.or_else(|| {
+        cx.try_global::<ZenithToastChrome>()
+            .map(|chrome| chrome.primary_button)
+    })
+}
+
+/// A notification's primary button: the explicit style, else the chrome's, else upstream's.
+pub(crate) fn zenith_primary(button: Button, style: Option<ButtonStyle>, cx: &App) -> Button {
+    match zenith_primary_style(style, cx) {
+        Some(style) => button.style(style),
+        None => button,
+    }
+}
+
+impl simple_message_notification::MessageNotification {
+    /// Zenith toast body: tone icon, bold title, muted message.
+    pub fn zenith(
+        title: impl Into<SharedString>,
+        message: Option<SharedString>,
+        icon: IconName,
+        color: Color,
+        cx: &mut App,
+    ) -> Self {
+        let title = title.into();
+        Self::new_from_builder(cx, move |_, _| {
+            v_flex()
+                .gap_1()
+                .child(Label::new(title.clone()).weight(gpui::FontWeight::SEMIBOLD))
+                .when_some(message.clone(), |this, message| {
+                    this.child(
+                        Label::new(message)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                })
+                .into_any_element()
+        })
+        .content_icon(icon, color)
+    }
+}
+
+#[cfg(test)]
+mod zenith_toast_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn test_primary_style_none_without_chrome(cx: &mut App) {
+        assert_eq!(zenith_primary_style(None, cx), None);
+    }
+
+    #[gpui::test]
+    fn test_primary_style_outlined_with_chrome(cx: &mut App) {
+        cx.set_global(ZenithToastChrome {
+            frame: |el, _, cx| el.elevation_3(cx),
+            primary_button: ButtonStyle::Outlined,
+        });
+        assert_eq!(zenith_primary_style(None, cx), Some(ButtonStyle::Outlined));
+        assert_eq!(
+            zenith_primary_style(Some(ButtonStyle::Filled), cx),
+            Some(ButtonStyle::Filled)
+        );
     }
 }
