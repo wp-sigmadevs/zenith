@@ -153,7 +153,7 @@ else
 fi
 
 # Stamp the Zenith release version into Info.plist (before any signing). The updater's version gate
-# (zenith_about install) reads CFBundleShortVersionString and, once a Team ID is set, refuses a mismatch with the release.
+# (zenith_about install) reads CFBundleShortVersionString and refuses a mismatch with the release.
 if [[ -n "${ZENITH_VERSION:-}" ]]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $ZENITH_VERSION" "${app_path}/Contents/Info.plist"
     echo "Stamped Info.plist version $ZENITH_VERSION"

@@ -285,7 +285,7 @@ Fork rules: README.md starts with the `> [!IMPORTANT]` review line; never remove
 8. Order: size equals `dmg_size`, SHA-256 matches, only then `hdiutil attach`. Hash, verify and install the same file in the 0700 `InstallerDir`; no re-download; no path or name from the JSON.
 9. Downgrade guard again right before install, on the same `Release` that built the URL.
 10. D9 verifies `<mnt>/Zenith.app` but `install_release_macos` rsyncs `<tmp>/Zenith/<running_app_filename>/`: verify the exact directory rsync copies, or refuse when the running app is not `Zenith.app`.
-11. With `TEAM_ID` on: the mounted app's version must equal `release.version` (blocks a genuine old DMG uploaded under a higher tag).
+11. Always (with or without `TEAM_ID`): the mounted app's version must equal `release.version` (blocks a genuine old DMG uploaded under a higher tag).
 12. Redirects on assets: enforce https on every hop if the API exposes it, else document under R7.
 13. Set a Zenith User-Agent on asset requests (`Client::global` sends `Zed/<version>`).
 14. CI tag regex (`build-mac-dmg.yml:71`) allows `alpha.01`, which semver rejects (release published but never offered): tighten in 13.4.
@@ -346,5 +346,5 @@ Report: first line DONE|PARTIAL|BLOCKED; files changed; each gate with exit code
 
 - No upstream edit: `crates/auto_update` has zero diff. `zenith_about::install` owns download (own client, streaming cap, exact CDN hosts, one https hop), single read-only `hdiutil attach`, verify and `rsync` from that same mount through a fake-able `Runner`, then detach (RAII force-detach on drop). Nothing is added to the plan 02 hook ledger.
 - Signed builds: `codesign --verify --deep --strict -R=...leaf[subject.OU] = "<TEAM>"` plus `spctl`; Team ID must be 10 alphanumerics.
-- Version gate (§6b-11) runs whenever `ZENITH_TEAM_ID` is set, but `script/bundle-mac` does not stamp the version. Stamp it BEFORE setting `ZENITH_TEAM_ID` in CI (13.4), or every signed update fails.
+- Version gate (§6b-11) runs on every install (it was Team-ID-only until 2026-12-04). `script/bundle-mac` stamps `CFBundleShortVersionString` from `ZENITH_VERSION` (13.4), so a stamped CI build passes; an unstamped bundle never installs (dev build).
 - Open follow-ups: writability pre-check before download (R5), timeout for `detach_now`, multi-volume images not rejected.

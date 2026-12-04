@@ -6,8 +6,8 @@
 //! 1. the downgrade guard and the app-name check, before any request;
 //! 2. the `.sha256` (capped at `MAX_SUM + 1`), then the DMG (stopped at `dmg_size + 1` bytes);
 //! 3. the size equals `dmg_size`, then the SHA-256 matches: only then is anything mounted;
-//! 4. the file is mounted ONCE, read-only, and `<mount>/Zenith.app` must be signed (and, with a
-//!    Team ID baked in, signed by it, accepted by Gatekeeper and the announced version);
+//! 4. the file is mounted ONCE, read-only, and `<mount>/Zenith.app` must be signed and carry the
+//!    announced version (and, with a Team ID baked in, be signed by it and accepted by Gatekeeper);
 //! 5. the guard again, then `rsync` copies from that same mount: what was checked is what is
 //!    copied, with no second mount for the image to change under;
 //! 6. the mount is detached on every path, by a guard if the task is dropped.
@@ -582,8 +582,8 @@ impl Job {
 
     /// D9, on the mounted `<mount>/Zenith.app`. Always: a real directory (not a link) that
     /// `codesign --verify --deep --strict` accepts. With a Team ID baked in, `codesign` also
-    /// requires the signature to be Apple-anchored with that Team ID, Gatekeeper accepts the
-    /// app, and its version is the announced one.
+    /// requires the signature to be Apple-anchored with that Team ID and Gatekeeper accepts the
+    /// app. Always: the app's version is the announced one.
     async fn check_app(&self, app: &Path) -> Result<(), Reason> {
         // Not a link: `codesign` would follow it out of the image.
         let is_dir = std::fs::symlink_metadata(app).is_ok_and(|meta| meta.file_type().is_dir());
@@ -602,25 +602,23 @@ impl Job {
         }
         args.push(app.as_os_str().to_owned());
         self.ok_args(CODESIGN, &args, SHORT, failure).await?;
-        if self.team_id.is_none() {
-            return Ok(());
+        if self.team_id.is_some() {
+            self.ok(
+                SPCTL,
+                &[
+                    "--assess".as_ref(),
+                    "--type".as_ref(),
+                    "execute".as_ref(),
+                    app.as_os_str(),
+                ],
+                SHORT,
+                Reason::Gatekeeper,
+            )
+            .await?;
         }
-
-        self.ok(
-            SPCTL,
-            &[
-                "--assess".as_ref(),
-                "--type".as_ref(),
-                "execute".as_ref(),
-                app.as_os_str(),
-            ],
-            SHORT,
-            Reason::Gatekeeper,
-        )
-        .await?;
         // `script/bundle-mac` stamps the release version into Info.plist; see UI-13 plan section
-        // 6b, item 11. A genuine older DMG uploaded under a newer tag is signed too, so compare
-        // the version. Runs only when a Team ID is compiled in (earlier return for ad-hoc builds).
+        // 6b, item 11. A genuine older DMG uploaded under a newer tag passes the signature
+        // checks too, so compare the version, with or without a Team ID.
         let plist = app.join("Contents/Info.plist");
         let version = self
             .ok(
@@ -798,6 +796,8 @@ pub(crate) mod tests {
         pub(crate) attach_args: Mutex<Vec<Vec<String>>>,
         /// The full argv of `codesign --verify`.
         pub(crate) codesign_args: Mutex<Vec<String>>,
+        /// The full argv of the `PlistBuddy` version read.
+        pub(crate) plist_args: Mutex<Vec<String>>,
         /// The full argv of every `rsync`.
         pub(crate) rsync_args: Mutex<Vec<Vec<String>>>,
         pub(crate) dir: Mutex<Option<PathBuf>>,
@@ -902,10 +902,13 @@ pub(crate) mod tests {
                     (Some(name), _) if name == "spctl" => {
                         ("spctl", Self::exit(self.setup.spctl, "", ""))
                     }
-                    (Some(name), _) if name == "PlistBuddy" => (
-                        "version",
-                        Self::exit(0, &format!("{}\n", self.setup.plist_version), ""),
-                    ),
+                    (Some(name), _) if name == "PlistBuddy" => {
+                        *self.plist_args.lock() = args.clone();
+                        (
+                            "version",
+                            Self::exit(0, &format!("{}\n", self.setup.plist_version), ""),
+                        )
+                    }
                     (Some(name), _) if name == "rsync" => {
                         self.rsync_args.lock().push(args.clone());
                         (
@@ -980,7 +983,7 @@ pub(crate) mod tests {
         // One mount, checked and copied from, then detached; spctl never (no Team ID).
         assert_eq!(
             ran.fake.calls(),
-            ["attach", "codesign-verify", "rsync", "detach"]
+            ["attach", "codesign-verify", "version", "rsync", "detach"]
         );
         let dir = ran.fake.dir.lock().clone().unwrap();
         let attaches = ran.fake.attach_args.lock().clone();
@@ -1017,6 +1020,15 @@ pub(crate) mod tests {
         assert_eq!(
             ran.fake.codesign_args.lock().last().map(String::as_str),
             Some(&*format!("{mount}/Zenith.app"))
+        );
+        // And so did the version read: the plist of the app that rsync copies.
+        assert_eq!(
+            *ran.fake.plist_args.lock(),
+            [
+                "-c".to_string(),
+                "Print :CFBundleShortVersionString".into(),
+                format!("{mount}/Zenith.app/Contents/Info.plist"),
+            ]
         );
         // Only the two URLs Zenith builds, each with Zenith's own User-Agent, redirects off.
         assert_eq!(ran.net.requests(), 2);
@@ -1263,6 +1275,18 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn test_old_ad_hoc_dmg_under_a_new_tag_is_refused(cx: &mut TestAppContext) {
+        let fake = Fake::with(Setup {
+            plist_version: "0.1.0",
+            ..Setup::default()
+        });
+        let ran = run_default(cx, fake, None, site).await;
+        assert_eq!(ran.result, Err(Reason::Version));
+        assert!(!ran.fake.calls().contains(&"rsync"));
+        assert_eq!(ran.fake.calls().last(), Some(&"detach"));
+    }
+
+    #[gpui::test]
     async fn test_old_dmg_under_a_new_tag_is_refused(cx: &mut TestAppContext) {
         let fake = Fake::with(Setup {
             plist_version: "0.1.0",
@@ -1437,7 +1461,7 @@ pub(crate) mod tests {
         // The mount is released after a failed copy, too.
         assert_eq!(
             ran.fake.calls(),
-            ["attach", "codesign-verify", "rsync", "detach"]
+            ["attach", "codesign-verify", "version", "rsync", "detach"]
         );
         assert_eq!(
             Reason::CopyFailed.message(),
