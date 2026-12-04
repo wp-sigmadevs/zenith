@@ -277,7 +277,7 @@ Fork rules: README.md starts with the `> [!IMPORTANT]` review line; never remove
 2. API call with redirects off; any 3xx is an error.
 3. Re-check the cached pick (`zenith-updates-latest`) on read with the same rules as `pick` (empty build metadata, `beta || pre.is_empty()`, size `1..=MAX_DMG`). Clear the ETag and cached pick when `zenith.updates.beta` changes (else a 304 re-offers a cached beta after the user turned beta off, breaking O3).
 4. `x-ratelimit-reset`: saturating arithmetic, clamp 24 h.
-5. CI stamps non-tag builds `0.0.0-dev.<sha7>` (valid semver): decide in 13.3 whether that counts as DevBuild.
+5. CI stamps non-tag builds `0.0.0-dev.g<sha7>` (valid semver): decide in 13.3 whether that counts as DevBuild.
 
 13.5 (download and install):
 6. `.sha256` is its own request capped with `take(MAX_SUM + 1)`; call `parse_sum(body, &release.dmg_name())` (the DMG name, not the `.sha256` name).

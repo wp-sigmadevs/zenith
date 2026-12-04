@@ -32,7 +32,7 @@ gpui::actions!(
 );
 
 /// The running version as a release, or `None` for a development build: `"dev"`, anything that
-/// is not semver, and CI's non-tag builds `0.0.0-dev.<sha7>`. Those have nothing to compare.
+/// is not semver, and CI's non-tag builds `0.0.0-dev.g<sha7>`. Those have nothing to compare.
 pub(crate) fn release_version(version: &str) -> Option<semver::Version> {
     semver::Version::parse(version)
         .ok()
@@ -103,6 +103,7 @@ mod tests {
             "",
             "not-semver",
             "0.0.0-dev.7f63d1b",
+            "0.0.0-dev.g0123456",
             "0.1.0-dev.1",
             "1.2.3-devel",
         ] {

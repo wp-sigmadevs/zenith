@@ -68,13 +68,14 @@ jobs:
           set -euo pipefail
           if [[ "$REF_TYPE" = "tag" ]]; then
             version="${REF_NAME#zenith-v}"
-            semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+            id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+            semver="^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-${id}(\.${id})*)?\$"
             if [[ "$REF_NAME" != zenith-v* || ! "$version" =~ $semver ]]; then
               echo "Tag '$REF_NAME' is not zenith-v<semver>" >&2
               exit 1
             fi
           else
-            version="0.0.0-dev.${SHA:0:7}"
+            version="0.0.0-dev.g${SHA:0:7}"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -147,7 +148,7 @@ jobs:
           TERM: xterm
           # Skip upstream's Terms of Service click-through and its unpinned npm install.
           ZENITH_SKIP_DMG_LICENSE: "1"
-          # UI-13 13.4: validated semver from the version step; zenith_about (13.1, not built yet) will read it at compile time.
+          # UI-13 13.4: validated semver from the version step; zenith_about reads it at compile time and bundle-mac stamps it into Info.plist.
           ZENITH_VERSION: ${{ steps.version.outputs.version }}
           # Compiled into auto_update (option_env!): upstream never starts polling Zed's server. Second layer next to the
           # zenith_updates_blocked() guards; this value wins over .cargo/config.toml [env] (no `force` there).

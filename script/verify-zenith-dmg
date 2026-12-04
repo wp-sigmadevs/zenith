@@ -72,7 +72,7 @@ echo "bundle id=$bundle_id version=$short_ver name=$bundle_name exe=$exe_name"
 case "$bundle_id" in *dev.zed.*|*industries.zed*) fail "bundle id looks like upstream: $bundle_id";; esac
 leak_check "$app"
 if [[ -n "$expected_ver" && "$short_ver" != "$expected_ver" ]]; then
-    echo "verify-zenith-dmg: WARNING: app version $short_ver differs from release version $expected_ver" >&2
+    fail "app version $short_ver differs from release version $expected_ver"
 fi
 
 codesign --verify --deep --strict --verbose=2 "$app"

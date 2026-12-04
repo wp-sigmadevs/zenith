@@ -618,9 +618,9 @@ impl Job {
             Reason::Gatekeeper,
         )
         .await?;
-        // Dormant until `script/bundle-mac` stamps the release version into Info.plist (the
-        // bundle carries the app's own version today); see UI-13 plan section 6b, item 11. A
-        // genuine older DMG uploaded under a newer tag is signed too, so compare the version.
+        // `script/bundle-mac` stamps the release version into Info.plist; see UI-13 plan section
+        // 6b, item 11. A genuine older DMG uploaded under a newer tag is signed too, so compare
+        // the version. Runs only when a Team ID is compiled in (earlier return for ad-hoc builds).
         let plist = app.join("Contents/Info.plist");
         let version = self
             .ok(
