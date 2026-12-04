@@ -127,7 +127,7 @@ Fork rules: README.md starts with the `> [!IMPORTANT]` review line; never remove
 | 2 | `version_info` | `("0.1.0-alpha.1", Some("7f63d1bae6"), "1.32.0", "15.4")` | `"Zenith 0.1.0-alpha.1\nBuild: 7f63d1bae6\nBased on Zed 1.32.0\nmacOS 15.4"` |
 | 3 | `test_about_action_opens_zenith_window` | upstream-style listener `cx.on_action(\|_: &zed_actions::About, _\| panic!("upstream"))` registered first, then `zenith_about::init`; dispatch `About` | one window, root downcasts to `AboutWindow`, no panic |
 | 4 | `test_escape_closes` | open, `simulate_keystrokes("escape")` | window count −1 |
-| 5 | `test_tab_order` | focus on Check; Tab ×3 | licences → Copy → Close (`is_focused` each) |
+| 5 | `test_tab_order` | focus on Check; Tab ×3 | licences → Copy → Close (Enter on each focused control; `ZButton` has no `track_focus`, so no `is_focused`; built 2026-12-04, also covered with a build hash: check, licences, copy, close, hash button) |
 | 6 | `test_dev_build_card` | version `"dev"` | card text `"Update checks need a release build."`, Check button disabled |
 
 - Commit: `feat(zenith_about): About Zenith window with version, build and licences`

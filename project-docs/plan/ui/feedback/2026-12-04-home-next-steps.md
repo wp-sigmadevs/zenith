@@ -28,7 +28,7 @@ Work straight down the build track. Never idle the planning track: while a build
 | B4 | **IN PROGRESS.** Light-theme pass 2: badge agent/err tones, surface AGENT colours, Welcome amber, search icon colour — contrast ≥ 4.5:1 in One Light | T1 | — |
 | B5 | **DONE (`73e36ee49f`).** Terminal Nerd Font fallback: Symbols Nerd Font Mono v3.5.1 (`NerdFontsSymbolsOnly.zip` sha256 `fdca3682534f6f65e1ccb2345b0362ccf67d9b8eca7c8025330946e93e2473bc`, MIT) in `assets/fonts/` + default `terminal.font_fallbacks` | T1 | — |
 | B6 | Beta QA fixes from O1 (highest first) | T1/T2 | O1 |
-| B7 | UI-13 13.1 `zenith_about` + About window, reads `ZENITH_VERSION` ("dev" fallback) | T1 | — |
+| B7 | UI-13 13.1 `zenith_about` + About window, reads `ZENITH_VERSION` ("dev" fallback) | T1 | — | **done in code, not seen in app** |
 | B8 | UI-13 13.2 release-feed + checksum parsers | T2 | — |
 | B9 | UI-13 13.3 GitHub check every 4 h + "Check for Updates…" + "Update available" notice | T2 | B8 |
 | B10 | UI-13 13.5 download → size + SHA-256 + `codesign --verify` → install → restart; downgrade blocked | T2 | B9 |

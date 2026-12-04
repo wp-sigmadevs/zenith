@@ -252,6 +252,7 @@ members = [
     "crates/zed_credentials_provider",
     "crates/zed_env_vars",
     "crates/zenith",
+    "crates/zenith_about",
     "crates/zenith_agent_review",
     "crates/zenith_deploy",
     "crates/zenith_external_libraries",
@@ -557,6 +558,7 @@ zed_actions = { path = "crates/zed_actions" }
 zed_credentials_provider = { path = "crates/zed_credentials_provider" }
 zed_env_vars = { path = "crates/zed_env_vars" }
 zenith = { path = "crates/zenith", default-features = false }
+zenith_about = { path = "crates/zenith_about" }
 zenith_agent_review = { path = "crates/zenith_agent_review" }
 zenith_deploy = { path = "crates/zenith_deploy" }
 zenith_external_libraries = { path = "crates/zenith_external_libraries" }

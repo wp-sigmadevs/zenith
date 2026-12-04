@@ -81,6 +81,7 @@ zenith_wordpress = { workspace = true, optional = true }
 zenith_postfix = { workspace = true, optional = true }
 zenith_http = { workspace = true, optional = true }
 zenith_refactor = { workspace = true, optional = true }
+zenith_about.workspace = true
 zenith_title_bar.workspace = true
 zenith_ui.workspace = true
 

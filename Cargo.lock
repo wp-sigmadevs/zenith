@@ -23222,6 +23222,7 @@ dependencies = [
  "theme",
  "util",
  "workspace",
+ "zenith_about",
  "zenith_agent_review",
  "zenith_deploy",
  "zenith_external_libraries",
@@ -23250,6 +23251,24 @@ dependencies = [
  "zenith_ui",
  "zenith_welcome",
  "zenith_wordpress",
+]
+
+[[package]]
+name = "zenith_about"
+version = "0.1.0"
+dependencies = [
+ "client",
+ "gpui",
+ "menu",
+ "release_channel",
+ "semver",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "zed_actions",
+ "zenith_ui",
 ]
 
 [[package]]
