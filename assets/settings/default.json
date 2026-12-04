@@ -3128,6 +3128,14 @@
       // Run in the project's root folder instead of the scratches folder.
       "use_project_cwd": true,
     },
+    // Update checks against GitHub Releases. Nothing installs without a click.
+    "updates": {
+      // Check in the background: 60 s after launch, then every 4 hours. "Check for Updates"
+      // always works.
+      "check_automatically": true,
+      // Also offer pre-release versions (tags such as zenith-v0.2.0-beta.1).
+      "beta": false,
+    },
   },
   // The server to connect to. If the environment variable
   // ZED_SERVER_URL is set, it will override this setting.

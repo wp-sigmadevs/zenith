@@ -1,6 +1,8 @@
 //! About Zenith (UI-13). Chunk 13.1: the window, the version stamp and the licences link.
-//! No network and no update checks yet; the Check button is inert until 13.3.
+//! 13.3 adds the update check (`check`), its schedule (`schedule`) and the settings.
 
+mod check;
+mod schedule;
 mod window;
 
 pub mod feed;
@@ -23,6 +25,14 @@ gpui::actions!(
         CheckForUpdates
     ]
 );
+
+/// The running version as a release, or `None` for a development build: `"dev"`, anything that
+/// is not semver, and CI's non-tag builds `0.0.0-dev.<sha7>`. Those have nothing to compare.
+pub(crate) fn release_version(version: &str) -> Option<semver::Version> {
+    semver::Version::parse(version)
+        .ok()
+        .filter(|v| !v.pre.as_str().starts_with("dev"))
+}
 
 /// `"Alpha"` or `"Beta"` for a pre-release of that kind, `None` for a stable release, a dev
 /// build or any other string.
@@ -52,8 +62,12 @@ pub fn init(cx: &mut App) {
         window::open(cx);
         cx.stop_propagation();
     });
-    // 13.3 turns this into a real check; until then it only brings About to the front.
-    cx.on_action(|_: &CheckForUpdates, cx| window::open(cx));
+    check::Updater::global_or_init(ZENITH_VERSION, cx);
+    cx.on_action(|_: &CheckForUpdates, cx| {
+        window::open(cx);
+        let updater = check::Updater::global_or_init(ZENITH_VERSION, cx);
+        updater.update(cx, |updater, cx| updater.check_manual(cx));
+    });
 }
 
 #[cfg(test)]
@@ -66,6 +80,27 @@ mod tests {
         assert_eq!(release_tag_label("0.2.0-beta.3"), Some("Beta"));
         assert_eq!(release_tag_label("1.0.0"), None);
         assert_eq!(release_tag_label("dev"), None);
+    }
+
+    #[test]
+    fn test_dev_builds_are_not_releases() {
+        for version in [
+            "dev",
+            "",
+            "not-semver",
+            "0.0.0-dev.7f63d1b",
+            "0.1.0-dev.1",
+            "1.2.3-devel",
+        ] {
+            assert_eq!(release_version(version), None, "{version}");
+        }
+        for version in ["0.1.0", "0.1.0-alpha.1", "0.2.0-beta.3", "1.0.0-rc.1"] {
+            assert_eq!(
+                release_version(version),
+                semver::Version::parse(version).ok(),
+                "{version}"
+            );
+        }
     }
 
     #[test]

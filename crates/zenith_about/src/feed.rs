@@ -3,7 +3,7 @@
 //! URLs are always built from constants, never taken from the JSON.
 
 use anyhow::{Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const FEED_URL: &str = "https://api.github.com/repos/wp-sigmadevs/zenith/releases?per_page=20";
 pub const RELEASES_PAGE: &str = "https://github.com/wp-sigmadevs/zenith/releases";
@@ -94,7 +94,7 @@ fn candidate(raw: RawRelease, beta: bool) -> Option<Release> {
         return None;
     }
     let version = semver::Version::parse(raw.tag_name.strip_prefix(TAG_PREFIX)?).ok()?;
-    if !version.build.is_empty() || (!beta && !version.pre.is_empty()) {
+    if !eligible(&version, beta) {
         return None;
     }
     let release = Release {
@@ -106,7 +106,7 @@ fn candidate(raw: RawRelease, beta: bool) -> Option<Release> {
     let mut dmgs = raw.assets.iter().filter(|a| a.name == dmg_name);
     let dmg = dmgs.next()?;
     // Two DMG assets with one name are ambiguous: skip the release.
-    if dmgs.next().is_some() || !(1..=MAX_DMG).contains(&dmg.size) {
+    if dmgs.next().is_some() || !size_ok(dmg.size) {
         return None;
     }
     if !raw.assets.iter().any(|a| a.name == sum_name) {
@@ -116,6 +116,16 @@ fn candidate(raw: RawRelease, beta: bool) -> Option<Release> {
         dmg_size: dmg.size,
         ..release
     })
+}
+
+/// The rules for a version, shared by [`pick`] and [`parse_cached`]: no build metadata, and a
+/// pre-release only with `beta`.
+fn eligible(version: &semver::Version, beta: bool) -> bool {
+    version.build.is_empty() && (beta || version.pre.is_empty())
+}
+
+fn size_ok(size: u64) -> bool {
+    (1..=MAX_DMG).contains(&size)
 }
 
 /// `Available` iff `best` is strictly newer than `current` (full semver ordering).
@@ -159,6 +169,44 @@ fn nibble(c: u8) -> Result<u8> {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct Cached {
+    version: String,
+    dmg_size: u64,
+    beta: bool,
+}
+
+/// What `zenith-updates-latest` stores: `{"version":"0.1.1","dmg_size":48123456,"beta":false}`.
+/// `beta` is the setting the pick was made under.
+pub fn cache_json(release: &Release, beta: bool) -> String {
+    serde_json::to_string(&Cached {
+        version: release.version.to_string(),
+        dmg_size: release.dmg_size,
+        beta,
+    })
+    .unwrap_or_default()
+}
+
+/// Reads [`cache_json`] back under the same rules as [`pick`]: no build metadata, a pre-release
+/// only with `beta`, a DMG size in `1..=MAX_DMG`, and the same `beta` it was made under. The
+/// store is not trusted either.
+pub fn parse_cached(json: &str, beta: bool) -> Option<Release> {
+    if json.len() > MAX_SUM {
+        return None;
+    }
+    let cached: Cached = serde_json::from_str(json).ok()?;
+    // A pick made under the other setting says nothing about this one: the feed answer behind
+    // its ETag was filtered differently.
+    if cached.beta != beta {
+        return None;
+    }
+    let version = semver::Version::parse(&cached.version).ok()?;
+    (eligible(&version, beta) && size_ok(cached.dmg_size)).then_some(Release {
+        version,
+        dmg_size: cached.dmg_size,
+    })
+}
+
 /// Decimal megabytes, rounded to the nearest, at least "1 MB".
 pub fn size_label(bytes: u64) -> String {
     let mb = bytes / 1_000_000 + u64::from(bytes % 1_000_000 >= 500_000);
@@ -199,6 +247,58 @@ mod tests {
             version: v(version),
             dmg_size: 48123456,
         })
+    }
+
+    #[test]
+    fn test_cached_pick_roundtrips() {
+        let release = Release {
+            version: v("0.1.1"),
+            dmg_size: 48123456,
+        };
+        assert_eq!(
+            cache_json(&release, false),
+            r#"{"version":"0.1.1","dmg_size":48123456,"beta":false}"#
+        );
+        assert_eq!(
+            parse_cached(&cache_json(&release, false), false),
+            Some(release)
+        );
+    }
+
+    #[test]
+    fn test_cached_pick_is_revalidated_like_pick() {
+        // The stored flag is the setting it was made under, so it matches `beta` here.
+        let json = |version: &str, size: u64, beta: bool| {
+            format!(r#"{{"version":"{version}","dmg_size":{size},"beta":{beta}}}"#)
+        };
+        // A pre-release only counts with beta on.
+        assert_eq!(parse_cached(&json("0.2.0-beta.1", 5, false), false), None);
+        assert!(parse_cached(&json("0.2.0-beta.1", 5, true), true).is_some());
+        // Build metadata, a bad size, a bad version and junk never count.
+        assert_eq!(parse_cached(&json("0.2.0+build.1", 5, true), true), None);
+        assert_eq!(parse_cached(&json("0.2.0", 0, true), true), None);
+        assert_eq!(parse_cached(&json("0.2.0", MAX_DMG + 1, true), true), None);
+        assert!(parse_cached(&json("0.2.0", MAX_DMG, true), true).is_some());
+        assert_eq!(parse_cached(&json("zenith-v0.2.0", 5, true), true), None);
+        assert_eq!(parse_cached("not json", true), None);
+        assert_eq!(parse_cached(&"x".repeat(MAX_SUM + 1), true), None);
+    }
+
+    #[test]
+    fn test_cached_pick_made_under_another_beta_setting_is_dropped() {
+        let stable = Release {
+            version: v("0.1.1"),
+            dmg_size: 5,
+        };
+        // A stable pick is still eligible with beta on, but the feed answer behind its ETag was
+        // filtered for stable only: it may hide a newer beta.
+        assert_eq!(parse_cached(&cache_json(&stable, false), true), None);
+        assert_eq!(parse_cached(&cache_json(&stable, true), false), None);
+        // A cache written before the flag existed is not trusted either.
+        assert_eq!(
+            parse_cached(r#"{"version":"0.1.1","dmg_size":5}"#, false),
+            None
+        );
     }
 
     #[test]

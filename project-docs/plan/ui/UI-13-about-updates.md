@@ -207,7 +207,7 @@ Fork rules: README.md starts with the `> [!IMPORTANT]` review line; never remove
 | 4 | `test_rate_limited` | reply 403 + `x-ratelimit-reset` = now+600 | manual text "GitHub is limiting requests. Try again later. Nothing was changed."; `due(..)` = 600 s |
 | 5 | `test_offline_manual` | handler returns `Err(anyhow!("connection refused"))` | "You appear to be offline. Nothing was changed." |
 | 6 | `test_offline_background_silent` | same, background | no toast, no Failed card, state unchanged |
-| 7 | `test_schedule_4h` | last check now−1 h; advance 3 h 59 min | 0 requests; advance 1 min more → 1 request |
+| 7 | `test_schedule_4h` | last check now−1 h (next due 4 h after it, so in 3 h); advance 2 h 59 min | 0 requests; advance 2 min more (3 h 01) → 1 request; then the next at 7 h (built 2026-12-04) |
 | 8 | `test_disabled_setting` | `check_automatically: false`; advance 24 h | 0 requests; manual action → 1 request |
 | 9 | `test_toast_once_per_version` | two background checks return 0.1.1 | exactly 1 toast |
 | 10 | `test_dev_build_no_request` | version `"dev"`; handler panics | manual action → `DevBuild`, no panic |

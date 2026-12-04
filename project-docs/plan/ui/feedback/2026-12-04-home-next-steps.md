@@ -30,7 +30,7 @@ Work straight down the build track. Never idle the planning track: while a build
 | B6 | Beta QA fixes from O1 (highest first) | T1/T2 | O1 |
 | B7 | UI-13 13.1 `zenith_about` + About window, reads `ZENITH_VERSION` ("dev" fallback) | T1 | — | **done in code, not seen in app** |
 | B8 | UI-13 13.2 release-feed + checksum parsers | T2 | — | **done in code** (pure parsers, Opus + security reviewed; security reqs in UI-13 §6b) |
-| B9 | UI-13 13.3 GitHub check every 4 h + "Check for Updates…" + "Update available" notice | T2 | B8 |
+| B9 | UI-13 13.3 GitHub check every 4 h + "Check for Updates…" + "Update available" notice | T2 | B8 | **done in code, not seen in app** (Opus x3 rounds, security, a11y; Install button is "Open release page" until B10) |
 | B10 | UI-13 13.5 download → size + SHA-256 + `codesign --verify` → install → restart; downgrade blocked | T2 | B9 |
 | B11 | UI-13 13.6 CI publishes `zenith-remote-server`; remote dev downloads it from GitHub Releases, not Zed | T2 (CI) | owner "go" on CI edit |
 | B12 | **Release `zenith-v0.2.0-beta.2`** (or plain `0.2.0` after O1 QA passes) | owner "push" | B7-B10 |

@@ -62,6 +62,22 @@ pub struct ZenithSettingsContent {
     pub empty_editor: Option<ZenithEmptyEditorSettingsContent>,
     /// Settings for the startup splash card.
     pub splash: Option<ZenithSplashSettingsContent>,
+    /// Settings for update checks.
+    pub updates: Option<ZenithUpdatesSettingsContent>,
+}
+
+/// Settings for update checks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct ZenithUpdatesSettingsContent {
+    /// Whether Zenith checks GitHub Releases in the background (60 seconds after launch, then
+    /// every 4 hours). "Check for Updates" always works.
+    ///
+    /// Default: true
+    pub check_automatically: Option<bool>,
+    /// Whether pre-release versions are offered too.
+    ///
+    /// Default: false
+    pub beta: Option<bool>,
 }
 
 /// Settings for the startup splash card.

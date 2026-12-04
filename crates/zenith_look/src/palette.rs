@@ -55,6 +55,8 @@ mod tests {
                 assert!(filter.is_hidden(&feedback::OpenZedRepo));
                 assert!(filter.is_hidden(&zed_actions::feedback::EmailZed));
                 assert!(filter.is_hidden(&zed_actions::OpenZedPredictOnboarding));
+                // UI-13 13.3: upstream's updater would fetch Zed's build.
+                assert!(filter.is_hidden(&auto_update::Check));
                 assert!(!filter.is_hidden(&zed_actions::feedback::FileBugReport));
             });
         };

@@ -1,0 +1,1276 @@
+//! UI-13 chunk 13.3: the update check. One `Updater` per app owns the state the About window
+//! draws, the cached pick, the schedule and the "toast once per version" memory. The only
+//! network call is `GET FEED_URL`; every byte that comes back is untrusted (plan §6b).
+
+use std::{
+    collections::HashSet,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use client::Client;
+use db::kvp::KeyValueStore;
+use futures::{AsyncReadExt as _, FutureExt as _, select_biased};
+use gpui::{
+    App, AppContext as _, BackgroundExecutor, Context, DismissEvent, Entity, Global, Subscription,
+    Task,
+};
+use http_client::{
+    AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Request, StatusCode,
+};
+use settings::{RegisterSetting, Settings, SettingsStore};
+use util::ResultExt as _;
+use workspace::notifications::{
+    NotificationId, show_app_notification, simple_message_notification::MessageNotification,
+};
+
+use crate::feed::{self, Release};
+use crate::schedule;
+
+const KEY_LAST_CHECK: &str = "zenith-updates-last-check";
+const KEY_ETAG: &str = "zenith-updates-etag";
+const KEY_LATEST: &str = "zenith-updates-latest";
+/// The whole request, response body included.
+const TIMEOUT: Duration = Duration::from_secs(15);
+/// The longest single sleep of the schedule.
+const MAX_SLEEP: Duration = Duration::from_secs(15 * 60);
+/// An ETag longer than this is not stored or sent.
+const MAX_ETAG: usize = 256;
+
+/// `zenith.updates`.
+#[derive(Clone, Copy, RegisterSetting)]
+pub struct UpdateSettings {
+    pub check_automatically: bool,
+    pub beta: bool,
+}
+
+impl Settings for UpdateSettings {
+    fn from_settings(content: &settings::SettingsContent) -> Self {
+        let updates = content
+            .zenith
+            .as_ref()
+            .and_then(|zenith| zenith.updates.as_ref());
+        Self {
+            check_automatically: updates
+                .and_then(|updates| updates.check_automatically)
+                .unwrap_or(true),
+            beta: updates.and_then(|updates| updates.beta).unwrap_or(false),
+        }
+    }
+}
+
+/// Why a check failed. The About card says which, in words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Failed {
+    /// Connection error, timeout or a body that never finished.
+    Offline,
+    Limited,
+    /// Any other status (redirects included), a bad body or a missing cache.
+    Unexpected,
+}
+
+impl Failed {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Failed::Offline => "You appear to be offline. Nothing was changed.",
+            Failed::Limited => "GitHub is limiting requests. Try again later. Nothing was changed.",
+            Failed::Unexpected => "GitHub answered with something unexpected. Nothing was changed.",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum Fetched {
+    Body {
+        body: Vec<u8>,
+        etag: Option<String>,
+    },
+    NotModified,
+    /// `reset` is the raw `x-ratelimit-reset` (unix seconds), not yet clamped.
+    RateLimited {
+        reset: Option<u64>,
+    },
+}
+
+/// `GET FEED_URL`. Redirects are not followed and any 3xx is an error; the body is capped at
+/// `MAX_BODY + 1` bytes while it is read; `TIMEOUT` covers the body too.
+pub(crate) async fn fetch(
+    http: Arc<dyn HttpClient>,
+    version: &str,
+    etag: Option<&str>,
+    executor: &BackgroundExecutor,
+) -> Result<Fetched, Failed> {
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(feed::FEED_URL)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", format!("Zenith/{version}"))
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .follow_redirects(RedirectPolicy::NoFollow)
+        .when_some(etag.filter(|e| valid_etag(e)), |request, etag| {
+            request.header("If-None-Match", etag)
+        })
+        .body(AsyncBody::empty())
+        .map_err(|error| {
+            log::warn!("update check: bad request: {error}");
+            Failed::Unexpected
+        })?;
+    let exchange = async {
+        let response = http.send(request).await.map_err(|error| {
+            log::warn!("update check: request failed: {error:#}");
+            Failed::Offline
+        })?;
+        let status = response.status();
+        match status {
+            StatusCode::NOT_MODIFIED => return Ok(Fetched::NotModified),
+            StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS => {
+                let reset = response
+                    .headers()
+                    .get("x-ratelimit-reset")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.trim().parse::<u64>().ok());
+                return Ok(Fetched::RateLimited { reset });
+            }
+            StatusCode::OK => {}
+            // Every 3xx lands here: redirects are never followed.
+            _ => {
+                log::warn!("update check: GitHub answered {status}");
+                return Err(Failed::Unexpected);
+            }
+        }
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .filter(|etag| valid_etag(etag))
+            .map(str::to_string);
+        let mut body = Vec::new();
+        response
+            .into_body()
+            .take(feed::MAX_BODY as u64 + 1)
+            .read_to_end(&mut body)
+            .await
+            .map_err(|error| {
+                log::warn!("update check: reading the answer failed: {error}");
+                Failed::Offline
+            })?;
+        if body.len() > feed::MAX_BODY {
+            log::warn!(
+                "update check: the answer is larger than {} bytes",
+                feed::MAX_BODY
+            );
+            return Err(Failed::Unexpected);
+        }
+        Ok(Fetched::Body { body, etag })
+    };
+    select_biased! {
+        result = exchange.fuse() => result,
+        _ = executor.timer(TIMEOUT).fuse() => {
+            log::warn!("update check: timed out");
+            Err(Failed::Offline)
+        }
+    }
+}
+
+/// An ETag we are willing to store and send back: short, visible ASCII.
+fn valid_etag(etag: &str) -> bool {
+    !etag.is_empty()
+        && etag.len() <= MAX_ETAG
+        && etag.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateState {
+    Idle {
+        last: Option<u64>,
+    },
+    /// No release version is stamped in: nothing to compare against.
+    DevBuild,
+    Checking,
+    UpToDate {
+        at: u64,
+    },
+    Available(Release),
+    Failed(Failed),
+}
+
+pub struct Updater {
+    pub(crate) version: &'static str,
+    /// `None` for a development build.
+    current: Option<semver::Version>,
+    /// Tests inject one; otherwise the app's client is used.
+    http: Option<Arc<dyn HttpClient>>,
+    pub(crate) state: UpdateState,
+    /// The last pick, already through the same rules as `feed::pick`.
+    cached: Option<Release>,
+    etag: Option<String>,
+    last_check: Option<u64>,
+    last_attempt: Option<u64>,
+    /// Absolute unix seconds, already clamped.
+    rate_limited_until: Option<u64>,
+    toasted: HashSet<semver::Version>,
+    beta: bool,
+    auto: bool,
+    /// `Some` only in tests: a fake unix time at `started` that moves with the executor's clock.
+    /// Otherwise the wall clock, which keeps counting while the Mac sleeps (the executor's does
+    /// not).
+    epoch: Option<u64>,
+    started: Instant,
+    executor: BackgroundExecutor,
+    /// The check in flight; dropping it cancels the request.
+    pub(crate) task: Option<Task<()>>,
+    schedule: Option<Task<()>>,
+    #[cfg(test)]
+    pub(crate) ticks: usize,
+    _settings: Subscription,
+}
+
+/// Id of the "update available" toast, one per version.
+pub(crate) struct UpdateAvailable;
+
+struct GlobalUpdater(Entity<Updater>);
+
+impl Global for GlobalUpdater {}
+
+impl Updater {
+    pub(crate) fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalUpdater>().map(|g| g.0.clone())
+    }
+
+    /// The app's updater, made on first use with the real clock and the app's HTTP client.
+    pub(crate) fn global_or_init(version: &'static str, cx: &mut App) -> Entity<Self> {
+        match Self::try_global(cx) {
+            Some(updater) => updater,
+            None => Self::init(version, None, None, cx),
+        }
+    }
+
+    /// `epoch`: tests pass a fake unix time that moves with the executor clock; `None` is the
+    /// wall clock. `http`: `None` uses the app's client.
+    pub(crate) fn init(
+        version: &'static str,
+        http: Option<Arc<dyn HttpClient>>,
+        epoch: Option<u64>,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let updater = cx.new(|cx| Self::new(version, http, epoch, cx));
+        cx.set_global(GlobalUpdater(updater.clone()));
+        updater
+    }
+
+    fn new(
+        version: &'static str,
+        http: Option<Arc<dyn HttpClient>>,
+        epoch: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let settings = UpdateSettings::get_global(cx);
+        let mut this = Self {
+            version,
+            current: crate::release_version(version),
+            http,
+            state: UpdateState::DevBuild,
+            cached: None,
+            etag: None,
+            last_check: None,
+            last_attempt: None,
+            rate_limited_until: None,
+            toasted: HashSet::new(),
+            beta: settings.beta,
+            auto: settings.check_automatically,
+            epoch,
+            started: cx.background_executor().now(),
+            executor: cx.background_executor().clone(),
+            task: None,
+            schedule: None,
+            #[cfg(test)]
+            ticks: 0,
+            _settings: cx.observe_global::<SettingsStore>(Self::settings_changed),
+        };
+        this.load(cx);
+        this.start_schedule(cx);
+        this
+    }
+
+    /// Reads the three keys. The cached pick goes through the rules of `pick` again; without a
+    /// valid pick the ETag is dropped too, or a 304 would have nothing to answer with.
+    fn load(&mut self, cx: &App) {
+        self.state = if self.current.is_some() {
+            UpdateState::Idle { last: None }
+        } else {
+            UpdateState::DevBuild
+        };
+        let db = KeyValueStore::global(cx);
+        let read = |key| db.read_kvp(key).log_err().flatten();
+        self.last_check = read(KEY_LAST_CHECK).and_then(|value| value.parse().ok());
+        self.last_attempt = self.last_check;
+        self.cached = read(KEY_LATEST).and_then(|json| feed::parse_cached(&json, self.beta));
+        self.etag = read(KEY_ETAG).filter(|etag| valid_etag(etag) && self.cached.is_some());
+        if let UpdateState::Idle { last } = &mut self.state {
+            *last = self.last_check;
+        }
+    }
+
+    fn persist(&self, key: &'static str, value: Option<String>, cx: &App) {
+        let db = KeyValueStore::global(cx);
+        db::write_and_log(cx, move || async move {
+            match value {
+                Some(value) => db.write_kvp(key.to_string(), value).await,
+                None => db.delete_kvp(key.to_string()).await,
+            }
+        });
+    }
+
+    /// The pick and its ETag, in an order a crash cannot turn into a new ETag over an old pick:
+    /// the ETag goes first when it is removed and last when it is written.
+    fn persist_pick(&self, latest: Option<String>, etag: Option<String>, cx: &App) {
+        let db = KeyValueStore::global(cx);
+        db::write_and_log(cx, move || async move {
+            if etag.is_none() {
+                db.delete_kvp(KEY_ETAG.to_string()).await?;
+            }
+            match latest {
+                Some(latest) => db.write_kvp(KEY_LATEST.to_string(), latest).await?,
+                None => db.delete_kvp(KEY_LATEST.to_string()).await?,
+            }
+            if let Some(etag) = etag {
+                db.write_kvp(KEY_ETAG.to_string(), etag).await?;
+            }
+            Ok(())
+        });
+    }
+
+    pub(crate) fn now(&self) -> u64 {
+        match self.epoch {
+            Some(epoch) => {
+                epoch.saturating_add(self.executor.now().duration_since(self.started).as_secs())
+            }
+            None => unix_now(),
+        }
+    }
+
+    /// The Check button, the palette action and the toast's link: always allowed.
+    pub(crate) fn check_manual(&mut self, cx: &mut Context<Self>) {
+        self.start_check(true, cx);
+    }
+
+    fn start_check(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if self.current.is_none() {
+            if manual {
+                self.state = UpdateState::DevBuild;
+                cx.notify();
+            }
+            return;
+        }
+        if manual {
+            if self.state == UpdateState::Checking {
+                return;
+            }
+            self.state = UpdateState::Checking;
+        } else if self.task.is_some() {
+            return;
+        }
+        let http = self
+            .http
+            .clone()
+            .unwrap_or_else(|| Client::global(cx).http_client());
+        let (version, etag, executor) = (self.version, self.etag.clone(), self.executor.clone());
+        self.last_attempt = Some(self.now());
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let result = fetch(http, version, etag.as_deref(), &executor).await;
+            this.update(cx, |this, cx| this.finish(manual, result, cx))
+                .ok();
+        }));
+        cx.notify();
+    }
+
+    fn finish(&mut self, manual: bool, result: Result<Fetched, Failed>, cx: &mut Context<Self>) {
+        self.task = None;
+        let now = self.now();
+        match result {
+            Ok(Fetched::Body { body, etag }) => match feed::pick(&body, self.beta) {
+                Ok(best) => {
+                    // An ETag only helps while there is a pick to answer a 304 with.
+                    self.etag = etag.filter(|_| best.is_some());
+                    self.cached = best;
+                    let latest = self.cached.as_ref().map(|r| feed::cache_json(r, self.beta));
+                    self.persist_pick(latest, self.etag.clone(), cx);
+                    self.succeeded(manual, now, cx);
+                }
+                Err(error) => {
+                    log::warn!("update check: unusable answer: {error:#}");
+                    self.failed(manual, Failed::Unexpected, cx);
+                }
+            },
+            Ok(Fetched::NotModified) if self.cached.is_some() => self.succeeded(manual, now, cx),
+            Ok(Fetched::NotModified) => {
+                // Nothing to reuse: forget the ETag so the next check gets a full answer.
+                self.etag = None;
+                self.persist_pick(None, None, cx);
+                self.failed(manual, Failed::Unexpected, cx);
+            }
+            Ok(Fetched::RateLimited { reset }) => {
+                self.rate_limited_until = reset.map(|reset| schedule::clamp_reset(now, reset));
+                self.failed(manual, Failed::Limited, cx);
+            }
+            Err(failed) => self.failed(manual, failed, cx),
+        }
+    }
+
+    fn succeeded(&mut self, manual: bool, now: u64, cx: &mut Context<Self>) {
+        self.last_check = Some(now);
+        self.rate_limited_until = None;
+        self.persist(KEY_LAST_CHECK, Some(now.to_string()), cx);
+        // Always through `outcome`: a pick says nothing about the running version.
+        let Some(current) = self.current.clone() else {
+            return;
+        };
+        self.state = match feed::outcome(self.cached.clone(), &current) {
+            feed::Outcome::UpToDate => UpdateState::UpToDate { at: now },
+            feed::Outcome::Available(release) => {
+                // Only a background check toasts: a manual one is watched in About.
+                if self.toasted.insert(release.version.clone()) && !manual {
+                    show_toast(&release, cx);
+                }
+                UpdateState::Available(release)
+            }
+        };
+        cx.notify();
+    }
+
+    /// A background failure is only logged (`fetch` did); a manual one fills the Failed card.
+    fn failed(&mut self, manual: bool, failed: Failed, cx: &mut Context<Self>) {
+        log::warn!("update check failed: {failed:?} (manual: {manual})");
+        if manual {
+            self.state = UpdateState::Failed(failed);
+            cx.notify();
+        }
+    }
+
+    /// Cancel while checking: drops the request.
+    pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.state == UpdateState::Checking {
+            self.task = None;
+            self.state = UpdateState::Idle {
+                last: self.last_check,
+            };
+            cx.notify();
+        }
+    }
+
+    /// Later: the card goes back to idle.
+    pub(crate) fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.state, UpdateState::Available(_)) {
+            self.state = UpdateState::Idle {
+                last: self.last_check,
+            };
+            cx.notify();
+        }
+    }
+
+    /// First check 60 s after launch (later if the last one is recent), then every 4 h. No
+    /// task at all while the setting is off or this is a development build.
+    fn start_schedule(&mut self, cx: &mut Context<Self>) {
+        self.schedule = None;
+        if !self.auto || self.current.is_none() {
+            return;
+        }
+        let first = schedule::INITIAL_DELAY.max(schedule::due(
+            self.now(),
+            self.last_attempt,
+            self.rate_limited_until,
+        ));
+        self.schedule = Some(cx.spawn(async move |this, cx| {
+            let mut wait = first;
+            loop {
+                // Short sleeps only: the executor's timer stops while the Mac sleeps, so a long
+                // one would miss the wall-clock time `tick` checks against.
+                cx.background_executor().timer(wait.min(MAX_SLEEP)).await;
+                let Ok(next) = this.update(cx, |this, cx| this.tick(cx)) else {
+                    return;
+                };
+                wait = next;
+            }
+        }));
+    }
+
+    /// Runs the background check when one is due; returns how long to sleep next.
+    fn tick(&mut self, cx: &mut Context<Self>) -> Duration {
+        #[cfg(test)]
+        {
+            self.ticks += 1;
+        }
+        let now = self.now();
+        let wait = schedule::due(now, self.last_attempt, self.rate_limited_until);
+        if !wait.is_zero() {
+            return wait;
+        }
+        self.start_check(false, cx);
+        // A check already in flight made `start_check` skip; it still counts as this slot's.
+        self.last_attempt = Some(now);
+        schedule::due(now, Some(now), self.rate_limited_until)
+    }
+
+    fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        let settings = *UpdateSettings::get_global(cx);
+        if settings.beta != self.beta {
+            // The cached pick and its ETag belong to the old setting: a 304 would re-offer a
+            // beta the user turned off (or hide one just turned on).
+            self.beta = settings.beta;
+            self.etag = None;
+            self.cached = None;
+            self.task = None;
+            self.persist_pick(None, None, cx);
+            if self.current.is_some() {
+                self.state = UpdateState::Idle {
+                    last: self.last_check,
+                };
+            }
+            cx.notify();
+        }
+        if settings.check_automatically != self.auto {
+            self.auto = settings.check_automatically;
+            self.start_schedule(cx);
+        }
+    }
+}
+
+/// "Zenith 0.1.1 is available", with Open release page, Release notes and the close button as
+/// Later. 13.5 replaces Open release page with Install and Restart.
+fn show_toast(release: &Release, cx: &mut App) {
+    let version = release.version.to_string();
+    let notes = release.notes_url();
+    show_app_notification(
+        NotificationId::composite::<UpdateAvailable>(version.clone()),
+        cx,
+        move |cx| {
+            let (version, notes) = (version.clone(), notes.clone());
+            cx.new(|cx| {
+                MessageNotification::new(format!("Zenith {version} is available"), cx)
+                    .primary_message("Open release page")
+                    .primary_on_click({
+                        let notes = notes.clone();
+                        move |_, cx| {
+                            cx.open_url(&notes);
+                            cx.emit(DismissEvent);
+                        }
+                    })
+                    .secondary_message("Release notes")
+                    .secondary_on_click(move |_, cx| {
+                        cx.open_url(&notes);
+                        cx.emit(DismissEvent);
+                    })
+                    .show_suppress_button(false)
+            })
+        },
+    );
+}
+
+pub(crate) fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use db::AppDatabase;
+    use gpui::{BorrowAppContext as _, TestAppContext};
+    use http_client::{AsyncBody, FakeHttpClient, Response};
+    use parking_lot::Mutex;
+
+    use super::*;
+
+    /// Unix seconds at launch in every test.
+    pub(crate) const T0: u64 = 1_800_000_000;
+    pub(crate) const HOUR: Duration = Duration::from_secs(3600);
+
+    fn a2(ver: &str) -> String {
+        format!(
+            r#"[{{"name":"Zenith-{ver}-aarch64.dmg","size":48123456}},{{"name":"Zenith-{ver}-aarch64.dmg.sha256","size":92}}]"#
+        )
+    }
+
+    /// A feed with one release per version.
+    pub(crate) fn feed_of(versions: &[&str]) -> Vec<u8> {
+        let entries: Vec<String> = versions
+            .iter()
+            .map(|v| format!(r#"{{"tag_name":"zenith-v{v}","assets":{}}}"#, a2(v)))
+            .collect();
+        format!("[{}]", entries.join(",")).into_bytes()
+    }
+
+    pub(crate) enum Reply {
+        Status {
+            status: u16,
+            headers: Vec<(&'static str, String)>,
+            body: Vec<u8>,
+        },
+        /// Headers arrive, the body never ends.
+        BodyNeverEnds,
+        /// A body that never stops.
+        EndlessBody,
+        Error(&'static str),
+        /// No answer at all.
+        Pending,
+    }
+
+    pub(crate) fn ok(body: Vec<u8>) -> Reply {
+        Reply::Status {
+            status: 200,
+            headers: vec![],
+            body,
+        }
+    }
+
+    pub(crate) fn status(status: u16, headers: Vec<(&'static str, String)>) -> Reply {
+        Reply::Status {
+            status,
+            headers,
+            body: vec![],
+        }
+    }
+
+    pub(crate) struct Seen {
+        pub(crate) method: Method,
+        pub(crate) uri: String,
+        pub(crate) headers: Vec<(String, String)>,
+        pub(crate) redirect: Option<RedirectPolicy>,
+    }
+
+    impl Seen {
+        pub(crate) fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.as_str())
+        }
+    }
+
+    struct Pending;
+
+    impl futures::AsyncRead for Pending {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut [u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    #[derive(Clone)]
+    pub(crate) struct Net {
+        seen: Arc<Mutex<Vec<Seen>>>,
+        count: Arc<AtomicUsize>,
+    }
+
+    impl Net {
+        pub(crate) fn requests(&self) -> usize {
+            self.count.load(Ordering::SeqCst)
+        }
+
+        pub(crate) fn nth<R>(&self, n: usize, f: impl FnOnce(&Seen) -> R) -> R {
+            f(&self.seen.lock()[n])
+        }
+    }
+
+    pub(crate) fn client(
+        replies: impl Fn(usize) -> Reply + Send + Sync + 'static,
+    ) -> (Arc<dyn HttpClient>, Net) {
+        let net = Net {
+            seen: Arc::default(),
+            count: Arc::default(),
+        };
+        let recorder = net.clone();
+        let http = FakeHttpClient::create(move |req| {
+            let n = recorder.count.fetch_add(1, Ordering::SeqCst);
+            recorder.seen.lock().push(Seen {
+                method: req.method().clone(),
+                uri: req.uri().to_string(),
+                headers: req
+                    .headers()
+                    .iter()
+                    .map(|(n, v)| (n.to_string(), v.to_str().unwrap_or("?").to_string()))
+                    .collect(),
+                redirect: req.extensions().get::<RedirectPolicy>().cloned(),
+            });
+            let reply = replies(n);
+            async move {
+                match reply {
+                    Reply::Error(message) => Err(anyhow::anyhow!(message)),
+                    Reply::Pending => futures::future::pending().await,
+                    Reply::BodyNeverEnds => Ok(Response::builder()
+                        .status(200)
+                        .body(AsyncBody::from_reader(Pending))
+                        .unwrap()),
+                    Reply::EndlessBody => Ok(Response::builder()
+                        .status(200)
+                        .body(AsyncBody::from_reader(futures::io::repeat(b' ')))
+                        .unwrap()),
+                    Reply::Status {
+                        status,
+                        headers,
+                        body,
+                    } => {
+                        let mut response = Response::builder().status(status);
+                        for (name, value) in headers {
+                            response = response.header(name, value);
+                        }
+                        Ok(response.body(AsyncBody::from(body)).unwrap())
+                    }
+                }
+            }
+        });
+        (http, net)
+    }
+
+    fn set_updates(cx: &mut TestAppContext, auto: bool, beta: bool) {
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.zenith = Some(settings::ZenithSettingsContent {
+                        updates: Some(settings::ZenithUpdatesSettingsContent {
+                            check_automatically: Some(auto),
+                            beta: Some(beta),
+                        }),
+                        ..Default::default()
+                    });
+                });
+            });
+        });
+    }
+
+    /// A fresh store and database; `kvp` is written before the updater starts.
+    pub(crate) fn app(cx: &mut TestAppContext, auto: bool, beta: bool, kvp: &[(&str, String)]) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            cx.set_global(AppDatabase::test_new());
+            let db = KeyValueStore::global(cx);
+            for (key, value) in kvp {
+                gpui::block_on(db.write_kvp(key.to_string(), value.clone())).unwrap();
+            }
+        });
+        set_updates(cx, auto, beta);
+    }
+
+    pub(crate) fn start(
+        cx: &mut TestAppContext,
+        version: &'static str,
+        replies: impl Fn(usize) -> Reply + Send + Sync + 'static,
+    ) -> (Entity<Updater>, Net) {
+        let (http, net) = client(replies);
+        let updater = cx.update(|cx| Updater::init(version, Some(http), Some(T0), cx));
+        (updater, net)
+    }
+
+    fn manual(updater: &Entity<Updater>, cx: &mut TestAppContext) {
+        updater.update(cx, |u, cx| u.check_manual(cx));
+        cx.run_until_parked();
+    }
+
+    fn state(updater: &Entity<Updater>, cx: &TestAppContext) -> UpdateState {
+        updater.read_with(cx, |u, _| u.state.clone())
+    }
+
+    fn release(version: &str) -> Release {
+        Release {
+            version: semver::Version::parse(version).unwrap(),
+            dmg_size: 48123456,
+        }
+    }
+
+    fn read_kvp(cx: &mut TestAppContext, key: &str) -> Option<String> {
+        cx.update(|cx| KeyValueStore::global(cx).read_kvp(key).unwrap())
+    }
+
+    #[gpui::test]
+    fn test_request_shape(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        let (updater, net) = start(cx, "0.1.0", |_| ok(feed_of(&["0.1.1"])));
+        manual(&updater, cx);
+        assert_eq!(net.requests(), 1);
+        net.nth(0, |r| {
+            assert_eq!(r.method, Method::GET);
+            assert_eq!(r.uri, feed::FEED_URL);
+            assert_eq!(r.header("user-agent"), Some("Zenith/0.1.0"));
+            assert_eq!(r.header("accept"), Some("application/vnd.github+json"));
+            assert_eq!(r.header("x-github-api-version"), Some("2022-11-28"));
+            assert_eq!(r.header("if-none-match"), None);
+            assert_eq!(r.redirect, Some(RedirectPolicy::NoFollow));
+        });
+        assert_eq!(
+            state(&updater, cx),
+            UpdateState::Available(release("0.1.1"))
+        );
+    }
+
+    #[gpui::test]
+    fn test_etag_roundtrip(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        let (updater, net) = start(cx, "0.1.0", |n| match n {
+            0 => Reply::Status {
+                status: 200,
+                headers: vec![("etag", r#"W/"abc""#.into())],
+                body: feed_of(&["0.1.1"]),
+            },
+            _ => status(304, vec![]),
+        });
+        manual(&updater, cx);
+        manual(&updater, cx);
+        assert_eq!(net.requests(), 2);
+        net.nth(1, |r| {
+            assert_eq!(r.header("if-none-match"), Some(r#"W/"abc""#))
+        });
+        assert_eq!(
+            state(&updater, cx),
+            UpdateState::Available(release("0.1.1"))
+        );
+    }
+
+    #[gpui::test]
+    fn test_redirect_is_error(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        let (updater, net) = start(cx, "0.1.0", |_| {
+            status(302, vec![("location", "https://evil.example/".into())])
+        });
+        manual(&updater, cx);
+        assert_eq!(net.requests(), 1, "the redirect is not followed");
+        assert_eq!(state(&updater, cx), UpdateState::Failed(Failed::Unexpected));
+    }
+
+    #[gpui::test]
+    fn test_rate_limited(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        let (updater, _) = start(cx, "0.1.0", |_| {
+            status(403, vec![("x-ratelimit-reset", (T0 + 600).to_string())])
+        });
+        manual(&updater, cx);
+        let UpdateState::Failed(failed) = state(&updater, cx) else {
+            panic!("expected Failed");
+        };
+        assert_eq!(
+            failed.message(),
+            "GitHub is limiting requests. Try again later. Nothing was changed."
+        );
+        updater.read_with(cx, |u, _| assert_eq!(u.rate_limited_until, Some(T0 + 600)));
+    }
+
+    #[gpui::test]
+    fn test_huge_or_junk_reset_is_clamped_without_panic(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        let (updater, _) = start(cx, "0.1.0", |n| {
+            let reset = if n == 0 {
+                u64::MAX.to_string()
+            } else {
+                "99999999999999999999999999".to_string()
+            };
+            status(429, vec![("x-ratelimit-reset", reset)])
+        });
+        manual(&updater, cx);
+        updater.read_with(cx, |u, _| {
+            assert_eq!(u.rate_limited_until, Some(T0 + 24 * 3600));
+        });
+        manual(&updater, cx);
+        updater.read_with(cx, |u, _| assert_eq!(u.rate_limited_until, None));
+        assert_eq!(state(&updater, cx), UpdateState::Failed(Failed::Limited));
+    }
+
+    #[gpui::test]
+    fn test_background_checks_wait_for_the_rate_limit_reset(cx: &mut TestAppContext) {
+        app(cx, true, false, &[]);
+        let (_updater, net) = start(cx, "0.1.0", |_| {
+            status(
+                429,
+                vec![("x-ratelimit-reset", (T0 + 10 * 3600).to_string())],
+            )
+        });
+        // Launch + 61 s: the first check; it is limited until T0 + 10 h.
+        cx.executor().advance_clock(Duration::from_secs(61));
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 1);
+        cx.executor()
+            .advance_clock(HOUR * 9 + Duration::from_secs(50 * 60));
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 1, "still inside the limit");
+        cx.executor().advance_clock(Duration::from_secs(15 * 60));
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 2);
+    }
+
+    #[gpui::test]
+    fn test_offline_manual(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        let (updater, _) = start(cx, "0.1.0", |_| Reply::Error("connection refused"));
+        manual(&updater, cx);
+        let UpdateState::Failed(failed) = state(&updater, cx) else {
+            panic!("expected Failed");
+        };
+        assert_eq!(
+            failed.message(),
+            "You appear to be offline. Nothing was changed."
+        );
+    }
+
+    #[gpui::test]
+    fn test_unexpected_status_manual(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        let (updater, _) = start(cx, "0.1.0", |_| status(500, vec![]));
+        manual(&updater, cx);
+        let UpdateState::Failed(failed) = state(&updater, cx) else {
+            panic!("expected Failed");
+        };
+        assert_eq!(
+            failed.message(),
+            "GitHub answered with something unexpected. Nothing was changed."
+        );
+    }
+
+    #[gpui::test]
+    fn test_offline_background_silent(cx: &mut TestAppContext) {
+        app(cx, true, false, &[]);
+        let (updater, net) = start(cx, "0.1.0", |_| Reply::Error("connection refused"));
+        cx.executor().advance_clock(Duration::from_secs(61));
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 1);
+        assert_eq!(state(&updater, cx), UpdateState::Idle { last: None });
+        updater.read_with(cx, |u, _| assert!(u.task.is_none()));
+    }
+
+    #[gpui::test]
+    fn test_first_background_check_is_60_seconds_after_launch(cx: &mut TestAppContext) {
+        app(cx, true, false, &[]);
+        let (_updater, net) = start(cx, "0.1.0", |_| ok(feed_of(&["0.1.0"])));
+        cx.executor().advance_clock(Duration::from_secs(59));
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 0);
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 1);
+    }
+
+    #[gpui::test]
+    fn test_schedule_4h(cx: &mut TestAppContext) {
+        // Checked an hour ago: the next background check is 4 h after that one.
+        app(
+            cx,
+            true,
+            false,
+            &[(KEY_LAST_CHECK, (T0 - 3600).to_string())],
+        );
+        let (_updater, net) = start(cx, "0.1.0", |_| ok(feed_of(&["0.1.0"])));
+        cx.executor()
+            .advance_clock(HOUR * 2 + Duration::from_secs(59 * 60));
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 0);
+        cx.executor().advance_clock(Duration::from_secs(2 * 60));
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 1);
+        // Then every 4 h from that check (now at 3 h 01 min; the next is due at 7 h).
+        cx.executor()
+            .advance_clock(HOUR * 3 + Duration::from_secs(58 * 60));
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 1);
+        cx.executor().advance_clock(Duration::from_secs(2 * 60));
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 2);
+    }
+
+    #[gpui::test]
+    fn test_a_long_wait_is_split_so_a_sleeping_mac_catches_up(cx: &mut TestAppContext) {
+        // Checked an hour ago: due in 3 h. The executor's timer stops while the Mac sleeps, so
+        // the wait is cut into short ones, each re-reading the wall clock.
+        app(
+            cx,
+            true,
+            false,
+            &[(KEY_LAST_CHECK, (T0 - 3600).to_string())],
+        );
+        let (updater, net) = start(cx, "0.1.0", |_| ok(feed_of(&["0.1.0"])));
+        cx.executor()
+            .advance_clock(Duration::from_secs(15 * 60 + 1));
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 0, "not due yet");
+        updater.read_with(cx, |u, _| assert_eq!(u.ticks, 1, "woke after 15 min"));
+        cx.executor()
+            .advance_clock(HOUR * 2 + Duration::from_secs(40 * 60));
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 0, "still 5 min short");
+        updater.read_with(cx, |u, _| assert!(u.ticks >= 10, "{}", u.ticks));
+        cx.executor().advance_clock(Duration::from_secs(5 * 60));
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 1, "the tick at due time sends it");
+    }
+
+    #[gpui::test]
+    fn test_disabled_setting(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        let (updater, net) = start(cx, "0.1.0", |_| ok(feed_of(&["0.1.0"])));
+        cx.executor().advance_clock(HOUR * 24);
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 0);
+        manual(&updater, cx);
+        assert_eq!(net.requests(), 1);
+    }
+
+    #[gpui::test]
+    fn test_turning_the_setting_on_starts_the_schedule(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        let (_updater, net) = start(cx, "0.1.0", |_| ok(feed_of(&["0.1.0"])));
+        cx.executor().advance_clock(HOUR);
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 0);
+        set_updates(cx, true, false);
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(61));
+        cx.run_until_parked();
+        assert_eq!(net.requests(), 1);
+    }
+
+    #[gpui::test]
+    fn test_dev_build_no_request(cx: &mut TestAppContext) {
+        for version in ["dev", "0.0.0-dev.7f63d1b", "garbage"] {
+            app(cx, true, false, &[]);
+            let (updater, net) = start(cx, version, |_| panic!("a dev build must not ask GitHub"));
+            manual(&updater, cx);
+            cx.executor().advance_clock(HOUR * 24);
+            cx.run_until_parked();
+            assert_eq!(state(&updater, cx), UpdateState::DevBuild, "{version}");
+            assert_eq!(net.requests(), 0, "{version}");
+        }
+    }
+
+    #[gpui::test]
+    fn test_cancel_drops_request(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        let (updater, net) = start(cx, "0.1.0", |_| Reply::Pending);
+        manual(&updater, cx);
+        assert_eq!(state(&updater, cx), UpdateState::Checking);
+        updater.read_with(cx, |u, _| assert!(u.task.is_some()));
+        updater.update(cx, |u, cx| u.cancel(cx));
+        cx.run_until_parked();
+        assert_eq!(state(&updater, cx), UpdateState::Idle { last: None });
+        updater.read_with(cx, |u, _| assert!(u.task.is_none()));
+        assert_eq!(net.requests(), 1);
+    }
+
+    #[gpui::test]
+    fn test_timeout_covers_the_body_read(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        let (updater, _) = start(cx, "0.1.0", |_| Reply::BodyNeverEnds);
+        manual(&updater, cx);
+        assert_eq!(state(&updater, cx), UpdateState::Checking);
+        cx.executor().advance_clock(Duration::from_secs(14));
+        cx.run_until_parked();
+        assert_eq!(state(&updater, cx), UpdateState::Checking);
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(state(&updater, cx), UpdateState::Failed(Failed::Offline));
+    }
+
+    #[gpui::test]
+    fn test_the_body_is_capped_while_it_is_read(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        // An endless body must end in an error, not in memory or a hang.
+        let (updater, _) = start(cx, "0.1.0", |_| Reply::EndlessBody);
+        manual(&updater, cx);
+        assert_eq!(state(&updater, cx), UpdateState::Failed(Failed::Unexpected));
+    }
+
+    #[gpui::test]
+    fn test_a_pick_is_always_compared_with_the_running_version(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        // The feed's best is 0.1.1, older than what runs.
+        let (updater, _) = start(cx, "0.3.0", |_| ok(feed_of(&["0.1.1"])));
+        manual(&updater, cx);
+        assert_eq!(state(&updater, cx), UpdateState::UpToDate { at: T0 });
+    }
+
+    #[gpui::test]
+    fn test_success_is_persisted(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        cx.executor().allow_parking();
+        let (updater, _) = start(cx, "0.1.0", |_| Reply::Status {
+            status: 200,
+            headers: vec![("etag", r#""abc""#.into())],
+            body: feed_of(&["0.1.1"]),
+        });
+        manual(&updater, cx);
+        assert_eq!(read_kvp(cx, KEY_LAST_CHECK), Some(T0.to_string()));
+        assert_eq!(read_kvp(cx, KEY_ETAG), Some(r#""abc""#.into()));
+        assert_eq!(
+            read_kvp(cx, KEY_LATEST),
+            Some(r#"{"version":"0.1.1","dmg_size":48123456,"beta":false}"#.into())
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_stored_pick_and_etag_answer_a_304(cx: &mut TestAppContext) {
+        app(
+            cx,
+            false,
+            false,
+            &[
+                (KEY_ETAG, r#""abc""#.into()),
+                (
+                    KEY_LATEST,
+                    r#"{"version":"0.1.1","dmg_size":48123456,"beta":false}"#.into(),
+                ),
+            ],
+        );
+        let (updater, net) = start(cx, "0.1.0", |_| status(304, vec![]));
+        manual(&updater, cx);
+        net.nth(0, |r| {
+            assert_eq!(r.header("if-none-match"), Some(r#""abc""#))
+        });
+        assert_eq!(
+            state(&updater, cx),
+            UpdateState::Available(release("0.1.1"))
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_stored_beta_pick_is_dropped_when_beta_is_off(cx: &mut TestAppContext) {
+        app(
+            cx,
+            false,
+            false,
+            &[
+                (KEY_ETAG, r#""abc""#.into()),
+                (
+                    KEY_LATEST,
+                    r#"{"version":"0.2.0-beta.1","dmg_size":48123456,"beta":true}"#.into(),
+                ),
+            ],
+        );
+        // A server that wrongly says "not modified" must not bring the beta back.
+        let (updater, net) = start(cx, "0.1.0", |_| status(304, vec![]));
+        manual(&updater, cx);
+        net.nth(0, |r| assert_eq!(r.header("if-none-match"), None));
+        assert_eq!(state(&updater, cx), UpdateState::Failed(Failed::Unexpected));
+    }
+
+    #[gpui::test]
+    fn test_a_stored_stable_pick_and_etag_are_dropped_when_beta_is_on(cx: &mut TestAppContext) {
+        // Stored under beta=false, loaded with beta=true: the feed answer behind that ETag was
+        // filtered for stable only, so it must not answer a 304 now (O3 across a restart).
+        app(
+            cx,
+            false,
+            true,
+            &[
+                (KEY_ETAG, r#""abc""#.into()),
+                (
+                    KEY_LATEST,
+                    r#"{"version":"0.1.1","dmg_size":48123456,"beta":false}"#.into(),
+                ),
+            ],
+        );
+        let (updater, net) = start(cx, "0.1.0", |_| ok(feed_of(&["0.2.0-beta.1"])));
+        manual(&updater, cx);
+        net.nth(0, |r| assert_eq!(r.header("if-none-match"), None));
+        assert_eq!(
+            state(&updater, cx),
+            UpdateState::Available(release("0.2.0-beta.1"))
+        );
+    }
+
+    #[gpui::test]
+    fn test_the_production_clock_is_the_wall_clock(cx: &mut TestAppContext) {
+        // The executor's clock stops while the Mac sleeps; stamps must not follow it.
+        app(cx, false, false, &[]);
+        let (http, _) = client(|_| ok(feed_of(&["0.1.0"])));
+        let updater = cx.update(|cx| Updater::init("0.1.0", Some(http), None, cx));
+        let before = updater.read_with(cx, |u, _| u.now());
+        assert!(before.abs_diff(unix_now()) < 5);
+        cx.executor().advance_clock(HOUR * 24);
+        cx.run_until_parked();
+        let after = updater.read_with(cx, |u, _| u.now());
+        assert!(after.abs_diff(before) < 60, "{before} -> {after}");
+    }
+
+    #[gpui::test]
+    fn test_turning_beta_off_clears_the_etag_and_the_cached_pick(cx: &mut TestAppContext) {
+        app(cx, false, true, &[]);
+        cx.executor().allow_parking();
+        let (updater, net) = start(cx, "0.1.0", |n| match n {
+            0 => Reply::Status {
+                status: 200,
+                headers: vec![("etag", r#""beta""#.into())],
+                body: feed_of(&["0.2.0-beta.1"]),
+            },
+            // A stale server: it would answer 304 to the old ETag.
+            _ => status(304, vec![]),
+        });
+        manual(&updater, cx);
+        assert_eq!(
+            state(&updater, cx),
+            UpdateState::Available(release("0.2.0-beta.1"))
+        );
+        assert!(read_kvp(cx, KEY_ETAG).is_some());
+
+        set_updates(cx, false, false);
+        cx.run_until_parked();
+        assert_eq!(state(&updater, cx), UpdateState::Idle { last: Some(T0) });
+        assert_eq!(read_kvp(cx, KEY_ETAG), None);
+        assert_eq!(read_kvp(cx, KEY_LATEST), None);
+
+        manual(&updater, cx);
+        net.nth(1, |r| assert_eq!(r.header("if-none-match"), None));
+        assert_eq!(state(&updater, cx), UpdateState::Failed(Failed::Unexpected));
+    }
+
+    #[gpui::test]
+    fn test_turning_beta_on_while_checking_cancels_the_check(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        let (updater, _) = start(cx, "0.1.0", |_| Reply::Pending);
+        manual(&updater, cx);
+        set_updates(cx, false, true);
+        cx.run_until_parked();
+        assert_eq!(state(&updater, cx), UpdateState::Idle { last: None });
+        updater.read_with(cx, |u, _| assert!(u.task.is_none()));
+    }
+
+    #[gpui::test]
+    async fn test_toast_once_per_version(cx: &mut TestAppContext) {
+        use workspace::{AppState, MultiWorkspace, Workspace};
+        // A version no other test uses: the app's notification list is process-wide.
+        const NEW: &str = "7.7.7";
+        let id = workspace::notifications::NotificationId::composite::<crate::check::UpdateAvailable>(
+            NEW,
+        );
+        app(cx, true, false, &[]);
+        let (updater, net) = start(cx, "0.1.0", |_| ok(feed_of(&[NEW])));
+        let app_state = cx.update(AppState::test);
+        cx.update(|cx| workspace::init(app_state.clone(), cx));
+        let project = project::Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi, vcx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi.read_with(vcx, |multi, _| multi.workspace().clone());
+        let has_toast = |cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |w: &Workspace, _| w.has_notification(&id))
+        };
+
+        vcx.executor().advance_clock(Duration::from_secs(61));
+        vcx.run_until_parked();
+        assert_eq!(net.requests(), 1);
+        assert!(has_toast(vcx), "the first sighting toasts");
+
+        // "Later": dismissed. The same version is not shown again this session.
+        workspace.update(vcx, |w, cx| w.dismiss_notification(&id, cx));
+        vcx.run_until_parked();
+        assert!(!has_toast(vcx));
+        vcx.executor()
+            .advance_clock(HOUR * 4 + Duration::from_secs(5));
+        vcx.run_until_parked();
+        assert_eq!(net.requests(), 2);
+        assert_eq!(
+            updater.read_with(vcx, |u, _| u.state.clone()),
+            UpdateState::Available(release(NEW))
+        );
+        assert!(!has_toast(vcx), "one toast per version per session");
+    }
+}
