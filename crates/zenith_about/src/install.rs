@@ -79,6 +79,9 @@ pub(crate) enum Step {
 pub(crate) enum Reason {
     NotNewer,
     NotZenithApp,
+    /// The app sits where the copy cannot write: a read-only disk image, a translocated copy,
+    /// a folder the user does not own.
+    ReadOnlyApp,
     Offline,
     /// A status, redirect or host that is not the asset hop GitHub is known to use.
     Unexpected,
@@ -105,6 +108,10 @@ impl Reason {
             Reason::NotNewer => ("This update is not newer than the installed version.", true),
             Reason::NotZenithApp => (
                 "Zenith is not installed as Zenith.app, so it cannot update itself.",
+                true,
+            ),
+            Reason::ReadOnlyApp => (
+                "Zenith cannot write to where it is installed. Move it to your Applications folder, or update it as the user who installed it.",
                 true,
             ),
             Reason::Offline => ("You appear to be offline.", true),
@@ -160,8 +167,12 @@ pub(crate) trait Runner: Send + Sync {
         program: &'a str,
         args: &'a [OsString],
     ) -> BoxFuture<'a, anyhow::Result<Output>>;
-    /// `hdiutil detach -force <mount>`, blocking and best effort: for a destructor.
-    fn detach_now(&self, mount: &Path);
+    /// Whether the copy can write into the running app.
+    fn app_writable(&self, app: &Path) -> bool;
+    /// `hdiutil detach -force <mount>`, best effort, for a destructor: returns at once and
+    /// never takes longer than `SHORT` in the background. Once the image is gone, `dir` (the
+    /// install's temp dir, which holds the mount) is removed.
+    fn detach_now(&self, mount: &Path, dir: &Path);
 }
 
 struct SystemRunner {
@@ -206,24 +217,82 @@ impl Runner for SystemRunner {
         .boxed()
     }
 
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "runs from a destructor, where nothing can be awaited"
-    )]
-    fn detach_now(&self, mount: &Path) {
-        let result = util::command::new_std_command(HDIUTIL)
-            .args(["detach", "-force"])
-            .arg(mount)
-            .output();
-        match result {
-            Ok(output) if output.status.success() => {}
-            Ok(output) => log::warn!(
-                "update install: detaching {mount:?} failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ),
-            Err(error) => log::warn!("update install: detaching {mount:?} failed: {error}"),
-        }
+    fn app_writable(&self, app: &Path) -> bool {
+        writable(app)
     }
+
+    fn detach_now(&self, mount: &Path, dir: &Path) {
+        let mut command = util::command::new_std_command(HDIUTIL);
+        command.args(["detach", "-force"]).arg(mount);
+        detach_in_background(command, SHORT, Some(dir.to_path_buf()));
+    }
+}
+
+/// Runs the detach on its own thread, so a destructor (on any thread, the UI's included) never
+/// waits for `hdiutil`. A child that outlives `limit` is killed; one that fails has its error
+/// output logged. After a good detach `then_remove` (the temp dir) is removed, since the guard
+/// may have beaten the dir's own cleanup to it; after a failed one it stays, mount and all.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a thread of its own: nothing else waits for it"
+)]
+fn detach_in_background(
+    mut command: std::process::Command,
+    limit: Duration,
+    then_remove: Option<PathBuf>,
+) {
+    use std::process::Stdio;
+    command.stdout(Stdio::null()).stderr(Stdio::piped());
+    let spawned = std::thread::Builder::new()
+        .name("zenith-detach".into())
+        .spawn(move || {
+            let mut child = match command.spawn() {
+                Ok(child) => child,
+                Err(error) => return log::warn!("update install: detach did not start: {error}"),
+            };
+            let deadline = std::time::Instant::now() + limit;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) if status.success() => break,
+                    Ok(Some(status)) => {
+                        let mut stderr = String::new();
+                        if let Some(mut pipe) = child.stderr.take() {
+                            pipe.read_to_string(&mut stderr).ok();
+                        }
+                        return log::warn!("update install: detach failed: {status}: {stderr}");
+                    }
+                    Ok(None) if std::time::Instant::now() >= deadline => {
+                        log::warn!("update install: detach timed out");
+                        child.kill().ok();
+                        child.wait().ok();
+                        return;
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                    Err(error) => return log::warn!("update install: detach: {error}"),
+                }
+            }
+            if let Some(dir) = then_remove {
+                std::fs::remove_dir_all(dir).ok();
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("update install: no thread for the detach: {error}");
+    }
+}
+
+/// Can the copy write into this app? Not from a translocated copy (Gatekeeper runs an app
+/// that was never moved from a read-only randomised path), not from a read-only volume, not
+/// where this user has no write permission.
+pub(crate) fn writable(app: &Path) -> bool {
+    use rustix::fs::{Access, StatVfsMountFlags, access, statvfs};
+    if app
+        .components()
+        .any(|c| c.as_os_str() == "AppTranslocation")
+    {
+        return false;
+    }
+    access(app, Access::WRITE_OK).is_ok()
+        && statvfs(app).is_ok_and(|vfs| !vfs.f_flag.contains(StatVfsMountFlags::RDONLY))
 }
 
 /// The attached image. If the install future is dropped while this is armed (a cancel, the app
@@ -231,6 +300,8 @@ impl Runner for SystemRunner {
 struct Mounted {
     runner: Arc<dyn Runner>,
     mount: Option<PathBuf>,
+    /// The install's temp dir, which holds the mount.
+    dir: PathBuf,
 }
 
 impl Mounted {
@@ -242,7 +313,7 @@ impl Mounted {
 impl Drop for Mounted {
     fn drop(&mut self) {
         if let Some(mount) = self.mount.take() {
-            self.runner.detach_now(&mount);
+            self.runner.detach_now(&mount, &self.dir);
         }
     }
 }
@@ -283,6 +354,13 @@ pub(crate) struct Job {
 impl Job {
     pub(crate) async fn run(self) -> Result<(), Reason> {
         guard(&self.release, &self.current)?;
+        // Embedded in a requirement later: only what a Team ID can look like.
+        if let Some(team) = self.team_id
+            && (team.len() != 10 || !team.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            log::warn!("update install: the baked-in Team ID is not valid");
+            return Err(Reason::Team);
+        }
         let app = self.runner.app_path().map_err(|error| {
             log::warn!("update install: no app path: {error:#}");
             Reason::NotZenithApp
@@ -290,7 +368,13 @@ impl Job {
         if app.file_name() != Some(OsStr::new(APP_NAME)) {
             return Err(Reason::NotZenithApp);
         }
-        // Declared before `mounted`, so the mount is detached before the dir is removed.
+        // Before any request: a download that cannot be installed is wasted, and a copy into a
+        // read-only place fails half way.
+        if !self.runner.app_writable(&app) {
+            return Err(Reason::ReadOnlyApp);
+        }
+        // Declared before `mounted`. On the normal path the mount is detached before the dir
+        // goes. On drop the guard only starts the detach thread, which removes the dir after.
         let dir = self.runner.new_dir().await.map_err(disk)?;
         let dmg = dir.path().join("Zenith.dmg");
 
@@ -312,6 +396,7 @@ impl Job {
         let mut mounted = Mounted {
             runner: self.runner.clone(),
             mount: Some(mount.clone()),
+            dir: dir.path().to_path_buf(),
         };
         self.attach(&dmg, &mount, &mut mounted).await?;
 
@@ -509,11 +594,6 @@ impl Job {
         let mut args = os(&["--verify".as_ref(), "--deep".as_ref(), "--strict".as_ref()]);
         let mut failure = Reason::Signature;
         if let Some(team) = self.team_id {
-            // Embedded in a requirement: only what a Team ID can look like.
-            if team.len() != 10 || !team.bytes().all(|b| b.is_ascii_alphanumeric()) {
-                log::warn!("update install: the baked-in Team ID is not valid");
-                return Err(Reason::Team);
-            }
             args.push(
                 format!("-R=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"")
                     .into(),
@@ -687,6 +767,8 @@ pub(crate) mod tests {
         pub(crate) install_ok: bool,
         /// The call (by tag) that never returns.
         pub(crate) hang: Option<&'static str>,
+        /// Whether the running app can be written to.
+        pub(crate) writable: bool,
     }
 
     impl Default for Setup {
@@ -701,6 +783,7 @@ pub(crate) mod tests {
                 plist_version: "0.1.1",
                 install_ok: true,
                 hang: None,
+                writable: true,
             }
         }
     }
@@ -718,6 +801,8 @@ pub(crate) mod tests {
         /// The full argv of every `rsync`.
         pub(crate) rsync_args: Mutex<Vec<Vec<String>>>,
         pub(crate) dir: Mutex<Option<PathBuf>>,
+        /// The temp dir the guard was told to clean up after the detach.
+        pub(crate) detach_dir: Mutex<Option<PathBuf>>,
     }
 
     impl Fake {
@@ -759,8 +844,13 @@ pub(crate) mod tests {
             .boxed()
         }
 
-        fn detach_now(&self, mount: &Path) {
+        fn app_writable(&self, _app: &Path) -> bool {
+            self.setup.writable
+        }
+
+        fn detach_now(&self, mount: &Path, dir: &Path) {
             self.calls.lock().push("detach-drop");
+            *self.detach_dir.lock() = Some(dir.to_path_buf());
             std::fs::remove_dir_all(mount).ok();
         }
 
@@ -1059,14 +1149,105 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn test_a_read_only_app_is_refused_before_any_request(cx: &mut TestAppContext) {
+        let fake = Fake::with(Setup {
+            writable: false,
+            ..Setup::default()
+        });
+        let ran = run_default(cx, fake, None, |_| panic!("no request")).await;
+        assert_eq!(ran.result, Err(Reason::ReadOnlyApp));
+        assert_eq!(ran.net.requests(), 0);
+        assert!(ran.fake.dir.lock().is_none());
+        assert_eq!(ran.fake.calls(), Vec::<&str>::new());
+        let text = Reason::ReadOnlyApp.message();
+        assert!(text.ends_with(" Nothing was changed."), "{text}");
+        assert!(
+            text.contains("Move it to your Applications folder"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn test_where_an_app_can_be_updated() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = private_dir().unwrap();
+        // A translocated copy, by path alone: the directory is there and writable.
+        let moved = dir.path().join("AppTranslocation/ABC/d/Zenith.app");
+        std::fs::create_dir_all(&moved).unwrap();
+        assert!(!writable(&moved));
+        // A directory the user can write to, and one they cannot.
+        let app = dir.path().join("Zenith.app");
+        std::fs::create_dir(&app).unwrap();
+        assert!(writable(&app));
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(!writable(&app));
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!writable(&dir.path().join("missing.app")));
+    }
+
+    #[test]
+    fn test_a_detach_never_waits_and_is_killed_when_it_hangs() {
+        use std::time::Instant;
+        let dir = private_dir().unwrap();
+        let sh = |script: &str| {
+            let mut command = util::command::new_std_command("/bin/sh");
+            command.arg("-c").arg(script);
+            command
+        };
+        // Returns at once even though the command takes a second.
+        let (slow, killed) = (dir.path().join("slow"), dir.path().join("killed"));
+        let started = Instant::now();
+        detach_in_background(
+            sh(&format!("sleep 1; touch '{}'", killed.display())),
+            Duration::from_millis(150),
+            None,
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "{:?}",
+            started.elapsed()
+        );
+        // A good one finishes its work and then removes the dir it is told to.
+        let gone = dir.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        detach_in_background(
+            sh(&format!("touch '{}'", slow.display())),
+            Duration::from_secs(10),
+            Some(gone.clone()),
+        );
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(slow.exists(), "a detach that ends in time ran");
+        assert!(!gone.exists(), "and the dir is removed after it");
+        // The hung one was killed at its limit, before it could finish.
+        assert!(!killed.exists(), "killed after the limit");
+    }
+
+    #[test]
+    fn test_a_failed_detach_keeps_the_dir_because_the_image_may_still_be_mounted() {
+        let dir = private_dir().unwrap();
+        let keep = dir.path().join("keep");
+        std::fs::create_dir(&keep).unwrap();
+        let mut command = util::command::new_std_command("/bin/sh");
+        command.arg("-c").arg("echo busy >&2; exit 1");
+        detach_in_background(command, Duration::from_secs(10), Some(keep.clone()));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            keep.exists(),
+            "removing it would try to delete into the mount"
+        );
+    }
+
+    #[gpui::test]
     async fn test_a_team_id_that_is_not_a_team_id_is_not_put_in_a_requirement(
         cx: &mut TestAppContext,
     ) {
         for team in ["", "ABC", "ABCDE1234\"", "ABCDE12345 or anchor apple"] {
             let ran = run_default(cx, healthy(), Some(team), site).await;
             assert_eq!(ran.result, Err(Reason::Team), "{team:?}");
-            assert!(!ran.fake.calls().contains(&"codesign-verify"), "{team:?}");
-            assert_eq!(ran.fake.calls().last(), Some(&"detach"), "{team:?}");
+            // Refused up front: no request, no temp dir, no process.
+            assert_eq!(ran.net.requests(), 0, "{team:?}");
+            assert!(ran.fake.dir.lock().is_none(), "{team:?}");
+            assert_eq!(ran.fake.calls(), Vec::<&str>::new(), "{team:?}");
         }
     }
 
@@ -1360,11 +1541,14 @@ pub(crate) mod tests {
         let task = spawn_job(cx, None, fake.clone()).await;
         let mount = fake.dir.lock().clone().unwrap().join("verify");
         assert!(mount.exists());
+        let dir = fake.dir.lock().clone().unwrap();
         // Cancel, or the app quitting.
         drop(task);
         cx.run_until_parked();
         assert_eq!(fake.calls(), ["attach", "codesign-verify", "detach-drop"]);
         assert!(!mount.exists());
+        // The guard hands over the temp dir itself; nothing is derived from the mount path.
+        assert_eq!(fake.detach_dir.lock().clone(), Some(dir));
         // A normal install never needs the guard.
         let ran = run_default(cx, healthy(), None, site).await;
         assert!(!ran.fake.calls().contains(&"detach-drop"));

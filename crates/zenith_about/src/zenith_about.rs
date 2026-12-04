@@ -73,7 +73,9 @@ pub fn init(cx: &mut App) {
         let updater = check::Updater::global_or_init(ZENITH_VERSION, cx);
         updater.update(cx, |updater, cx| updater.check_manual(cx));
     });
-    // The same calls as the card's buttons; each does nothing unless there is something to do.
+    // Always opens About, so the card (and the progress) is on screen. Only an offered or failed
+    // update starts an install, through the same call as the card's button; otherwise nothing more
+    // happens. Restart does nothing unless an update is installed.
     cx.on_action(|_: &InstallUpdate, cx| {
         window::open(cx);
         let updater = check::Updater::global_or_init(ZENITH_VERSION, cx);

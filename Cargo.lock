@@ -23268,6 +23268,7 @@ dependencies = [
  "parking_lot",
  "project",
  "release_channel",
+ "rustix",
  "semver",
  "serde",
  "serde_json",
