@@ -308,6 +308,12 @@ mod tests {
 
     /// Settings, themes and the real base and Zenith keymaps; `use_system_prompts` is false.
     fn init_app(cx: &mut TestAppContext, with_ui_prompt: bool) {
+        init_app_defaults(cx, with_ui_prompt);
+        set_system_prompts(cx, false);
+    }
+
+    /// As `init_app`, but `use_system_prompts` is whatever `default.json` says.
+    fn init_app_defaults(cx: &mut TestAppContext, with_ui_prompt: bool) {
         cx.update(|cx| {
             let store = SettingsStore::test(cx);
             cx.set_global(store);
@@ -322,7 +328,7 @@ mod tests {
             }
             init(cx);
         });
-        set_system_prompts(cx, false);
+        cx.run_until_parked();
     }
 
     fn set_system_prompts(cx: &mut TestAppContext, on: bool) {
@@ -687,6 +693,26 @@ mod tests {
             cx.simulate_keystrokes("escape");
         }
         assert_ne!(backgrounds[0], backgrounds[1]);
+    }
+
+    #[gpui::test]
+    async fn test_default_settings_use_zenith_prompts(cx: &mut TestAppContext) {
+        init_app_defaults(cx, true);
+        assert!(!cx.update(|cx| WorkspaceSettings::get_global(cx).use_system_prompts));
+        let mut hosts = Vec::new();
+        for (theme, appearance) in [(LIGHT, Appearance::Light), (DARK, Appearance::Dark)] {
+            let (host, cx) = cx.add_window_view(|_, cx| Host {
+                editor: cx.focus_handle(),
+            });
+            hosts.push(host);
+            cx.simulate_resize(size(px(1000.), px(700.)));
+            set_theme(cx, theme, appearance);
+            let _rx = prompt(cx, Some("x.php"), &save_buttons());
+            assert!(shown(cx), "{theme}");
+            assert!(cx.update(|window, _| window.has_active_prompt()), "{theme}");
+            assert!(!cx.has_pending_prompt(), "{theme}");
+            cx.simulate_keystrokes("escape");
+        }
     }
 
     #[gpui::test]
