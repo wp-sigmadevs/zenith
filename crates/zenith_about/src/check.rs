@@ -10,7 +10,7 @@ use std::{
 
 use client::Client;
 use db::kvp::KeyValueStore;
-use futures::{AsyncReadExt as _, FutureExt as _, select_biased};
+use futures::{AsyncReadExt as _, FutureExt as _, StreamExt as _, select_biased};
 use gpui::{
     App, AppContext as _, BackgroundExecutor, Context, DismissEvent, Entity, Global, Subscription,
     Task,
@@ -21,10 +21,12 @@ use http_client::{
 use settings::{RegisterSetting, Settings, SettingsStore};
 use util::ResultExt as _;
 use workspace::notifications::{
-    NotificationId, show_app_notification, simple_message_notification::MessageNotification,
+    NotificationId, dismiss_app_notification, show_app_notification,
+    simple_message_notification::MessageNotification,
 };
 
 use crate::feed::{self, Release};
+use crate::install::{self, Job, Reason, Runner, Step};
 use crate::schedule;
 
 const KEY_LAST_CHECK: &str = "zenith-updates-last-check";
@@ -192,6 +194,24 @@ pub(crate) enum UpdateState {
     },
     Available(Release),
     Failed(Failed),
+    /// 13.5: the download, the checks and the copy into the running app.
+    Installing {
+        release: Release,
+        step: Step,
+    },
+    /// Installed; the running app is still the old one until the restart.
+    Ready(semver::Version),
+    InstallFailed {
+        release: Release,
+        reason: Reason,
+    },
+}
+
+impl UpdateState {
+    /// An install is running or done: nothing else may replace this state.
+    fn is_install(&self) -> bool {
+        matches!(self, Self::Installing { .. } | Self::Ready(_))
+    }
 }
 
 pub struct Updater {
@@ -219,6 +239,11 @@ pub struct Updater {
     executor: BackgroundExecutor,
     /// The check in flight; dropping it cancels the request.
     pub(crate) task: Option<Task<()>>,
+    /// The install in flight; dropping it cancels the download and removes the temp dir.
+    pub(crate) install: Option<Task<()>>,
+    /// Tests inject one; otherwise the system's `hdiutil`, `codesign` and upstream's installer.
+    runner: Option<Arc<dyn Runner>>,
+    pub(crate) team_id: Option<&'static str>,
     schedule: Option<Task<()>>,
     #[cfg(test)]
     pub(crate) ticks: usize,
@@ -282,6 +307,9 @@ impl Updater {
             started: cx.background_executor().now(),
             executor: cx.background_executor().clone(),
             task: None,
+            install: None,
+            runner: None,
+            team_id: install::TEAM_ID,
             schedule: None,
             #[cfg(test)]
             ticks: 0,
@@ -355,6 +383,10 @@ impl Updater {
     }
 
     fn start_check(&mut self, manual: bool, cx: &mut Context<Self>) {
+        // An install in progress, or one waiting for its restart, keeps the card.
+        if self.state.is_install() {
+            return;
+        }
         if self.current.is_none() {
             if manual {
                 self.state = UpdateState::DevBuild;
@@ -425,6 +457,9 @@ impl Updater {
         let Some(current) = self.current.clone() else {
             return;
         };
+        if self.state.is_install() {
+            return;
+        }
         self.state = match feed::outcome(self.cached.clone(), &current) {
             feed::Outcome::UpToDate => UpdateState::UpToDate { at: now },
             feed::Outcome::Available(release) => {
@@ -441,7 +476,7 @@ impl Updater {
     /// A background failure is only logged (`fetch` did); a manual one fills the Failed card.
     fn failed(&mut self, manual: bool, failed: Failed, cx: &mut Context<Self>) {
         log::warn!("update check failed: {failed:?} (manual: {manual})");
-        if manual {
+        if manual && !self.state.is_install() {
             self.state = UpdateState::Failed(failed);
             cx.notify();
         }
@@ -464,6 +499,120 @@ impl Updater {
             self.state = UpdateState::Idle {
                 last: self.last_check,
             };
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_runner(&mut self, runner: Arc<dyn Runner>, team_id: Option<&'static str>) {
+        self.runner = Some(runner);
+        self.team_id = team_id;
+    }
+
+    /// Install and Restart, from the card's button, the `InstallUpdate` action and the toast:
+    /// installs what is on offer (also after a failed attempt). Nothing else starts one.
+    pub(crate) fn install_available(&mut self, cx: &mut Context<Self>) {
+        let release = match &self.state {
+            UpdateState::Available(release) | UpdateState::InstallFailed { release, .. } => {
+                release.clone()
+            }
+            _ => return,
+        };
+        self.start_install(release, cx);
+    }
+
+    /// Install and Restart: only ever from a click (the card or the toast). A second click while
+    /// one install runs, or after it finished, does nothing.
+    pub(crate) fn start_install(&mut self, release: Release, cx: &mut Context<Self>) {
+        let Some(current) = self.current.clone() else {
+            return;
+        };
+        if self.install.is_some() || self.state.is_install() {
+            return;
+        }
+        // A check in flight would only fight over the card.
+        self.task = None;
+        let (progress, steps) = futures::channel::mpsc::unbounded();
+        let job = Job {
+            runner: self
+                .runner
+                .clone()
+                .unwrap_or_else(|| install::system_runner(cx.app_path().ok())),
+            http: self
+                .http
+                .clone()
+                .unwrap_or_else(|| Client::global(cx).http_client()),
+            release: release.clone(),
+            current,
+            version: self.version,
+            team_id: self.team_id,
+            executor: self.executor.clone(),
+            progress,
+        };
+        dismiss_app_notification(
+            &NotificationId::composite::<UpdateAvailable>(release.version.to_string()),
+            cx,
+        );
+        self.state = UpdateState::Installing {
+            release: release.clone(),
+            step: Step::Downloading(0),
+        };
+        self.install = Some(cx.spawn(async move |this, cx| {
+            let mut work = cx.background_spawn(job.run()).fuse();
+            let mut steps = steps.fuse();
+            let result = loop {
+                select_biased! {
+                    step = steps.select_next_some() => {
+                        this.update(cx, |this, cx| this.set_step(step, cx)).ok();
+                    }
+                    result = work => break result,
+                }
+            };
+            this.update(cx, |this, cx| this.finish_install(release, result, cx))
+                .ok();
+        }));
+        cx.notify();
+    }
+
+    pub(crate) fn set_step(&mut self, new: Step, cx: &mut Context<Self>) {
+        if let UpdateState::Installing { step, .. } = &mut self.state
+            && *step != new
+        {
+            *step = new;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn finish_install(
+        &mut self,
+        release: Release,
+        result: Result<(), Reason>,
+        cx: &mut Context<Self>,
+    ) {
+        self.install = None;
+        match result {
+            Ok(()) => {
+                show_installed_toast(&release.version, cx);
+                self.state = UpdateState::Ready(release.version);
+            }
+            Err(reason) => {
+                log::warn!("update install failed: {reason:?}");
+                self.state = UpdateState::InstallFailed { release, reason };
+            }
+        }
+        cx.notify();
+    }
+
+    /// Cancel is offered only while downloading: nothing has been touched yet.
+    pub(crate) fn cancel_install(&mut self, cx: &mut Context<Self>) {
+        if let UpdateState::Installing {
+            release,
+            step: Step::Downloading(_),
+        } = &self.state
+        {
+            self.state = UpdateState::Available(release.clone());
+            // Dropping the task drops the download and with it the temp dir.
+            self.install = None;
             cx.notify();
         }
     }
@@ -515,13 +664,19 @@ impl Updater {
         let settings = *UpdateSettings::get_global(cx);
         if settings.beta != self.beta {
             // The cached pick and its ETag belong to the old setting: a 304 would re-offer a
-            // beta the user turned off (or hide one just turned on).
+            // beta the user turned off (or hide one just turned on). The toast offers it too.
             self.beta = settings.beta;
+            for version in &self.toasted {
+                dismiss_app_notification(
+                    &NotificationId::composite::<UpdateAvailable>(version.to_string()),
+                    cx,
+                );
+            }
             self.etag = None;
             self.cached = None;
             self.task = None;
             self.persist_pick(None, None, cx);
-            if self.current.is_some() {
+            if self.current.is_some() && !self.state.is_install() {
                 self.state = UpdateState::Idle {
                     last: self.last_check,
                 };
@@ -535,23 +690,24 @@ impl Updater {
     }
 }
 
-/// "Zenith 0.1.1 is available", with Open release page, Release notes and the close button as
-/// Later. 13.5 replaces Open release page with Install and Restart.
+/// "Zenith 0.1.1 is available", with Install and Restart, Release notes and the close button as
+/// Later. Install and Restart opens About, where the progress shows, and starts the install.
 fn show_toast(release: &Release, cx: &mut App) {
+    let release = release.clone();
     let version = release.version.to_string();
     let notes = release.notes_url();
     show_app_notification(
         NotificationId::composite::<UpdateAvailable>(version.clone()),
         cx,
         move |cx| {
-            let (version, notes) = (version.clone(), notes.clone());
+            let (version, notes, release) = (version.clone(), notes.clone(), release.clone());
             cx.new(|cx| {
                 MessageNotification::new(format!("Zenith {version} is available"), cx)
-                    .primary_message("Open release page")
+                    .primary_message("Install and Restart")
                     .primary_on_click({
-                        let notes = notes.clone();
+                        let release = release.clone();
                         move |_, cx| {
-                            cx.open_url(&notes);
+                            install_from_toast(&release, cx);
                             cx.emit(DismissEvent);
                         }
                     })
@@ -564,6 +720,57 @@ fn show_toast(release: &Release, cx: &mut App) {
             })
         },
     );
+}
+
+/// Restart Now, from the card, the `RestartToUpdate` action and the toast: only once an update
+/// is installed. `workspace::reload` asks about unsaved work; if the user declines, the state
+/// stays Ready.
+pub(crate) fn restart_now(cx: &mut App) {
+    let ready = Updater::try_global(cx)
+        .is_some_and(|updater| matches!(updater.read(cx).state, UpdateState::Ready(_)));
+    if ready {
+        workspace::reload(cx);
+    }
+}
+
+/// The toast's Install and Restart: About opens so the progress shows, and the install starts.
+pub(crate) fn install_from_toast(release: &Release, cx: &mut App) {
+    crate::window::open(cx);
+    if let Some(updater) = Updater::try_global(cx) {
+        updater.update(cx, |updater, cx| updater.start_install(release.clone(), cx));
+    }
+}
+
+/// Id of the "installed, restart now?" toast, one per version.
+pub(crate) struct UpdateInstalled;
+
+/// "Zenith 0.1.1 is installed. Restart now?" with Restart Now and Later. Restart Now goes
+/// through `workspace::reload`, which asks about unsaved work; if the user declines, About keeps
+/// offering Restart Now.
+fn show_installed_toast(version: &semver::Version, cx: &mut App) {
+    let version = version.to_string();
+    show_app_notification(
+        NotificationId::composite::<UpdateInstalled>(version.clone()),
+        cx,
+        move |cx| {
+            let version = version.clone();
+            cx.new(|cx| {
+                MessageNotification::new(installed_text(&version), cx)
+                    .primary_message("Restart Now")
+                    .primary_on_click(|_, cx| {
+                        cx.emit(DismissEvent);
+                        restart_now(cx);
+                    })
+                    .secondary_message("Later")
+                    .secondary_on_click(|_, cx| cx.emit(DismissEvent))
+                    .show_suppress_button(false)
+            })
+        },
+    );
+}
+
+pub(crate) fn installed_text(version: &str) -> String {
+    format!("Zenith {version} is installed. Restart now?")
 }
 
 pub(crate) fn unix_now() -> u64 {
@@ -615,6 +822,8 @@ pub(crate) mod tests {
         Error(&'static str),
         /// No answer at all.
         Pending,
+        /// A body of `b'x'` that never stops, counting the bytes asked of it.
+        Counting(Arc<AtomicUsize>),
     }
 
     pub(crate) fn ok(body: Vec<u8>) -> Reply {
@@ -658,6 +867,20 @@ pub(crate) mod tests {
             _: &mut [u8],
         ) -> std::task::Poll<std::io::Result<usize>> {
             std::task::Poll::Pending
+        }
+    }
+
+    struct Counting(Arc<AtomicUsize>);
+
+    impl futures::AsyncRead for Counting {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &mut [u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            self.0.fetch_add(buf.len(), Ordering::SeqCst);
+            buf.fill(b'x');
+            std::task::Poll::Ready(Ok(buf.len()))
         }
     }
 
@@ -705,6 +928,10 @@ pub(crate) mod tests {
                     Reply::BodyNeverEnds => Ok(Response::builder()
                         .status(200)
                         .body(AsyncBody::from_reader(Pending))
+                        .unwrap()),
+                    Reply::Counting(asked) => Ok(Response::builder()
+                        .status(200)
+                        .body(AsyncBody::from_reader(Counting(asked)))
                         .unwrap()),
                     Reply::EndlessBody => Ok(Response::builder()
                         .status(200)
@@ -1272,5 +1499,75 @@ pub(crate) mod tests {
             UpdateState::Available(release(NEW))
         );
         assert!(!has_toast(vcx), "one toast per version per session");
+    }
+
+    #[gpui::test]
+    async fn test_installed_toast_after_an_install(cx: &mut TestAppContext) {
+        use workspace::{AppState, MultiWorkspace, Workspace};
+        const NEW: &str = "7.7.8";
+        let id = NotificationId::composite::<UpdateInstalled>(NEW);
+        app(cx, false, false, &[]);
+        let (updater, _) = start(cx, "0.1.0", |_| Reply::Pending);
+        let app_state = cx.update(AppState::test);
+        cx.update(|cx| workspace::init(app_state.clone(), cx));
+        let project = project::Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi, vcx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi.read_with(vcx, |multi, _| multi.workspace().clone());
+        let has_toast = |cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |w: &Workspace, _| w.has_notification(&id))
+        };
+        assert!(!has_toast(vcx));
+        updater.update(vcx, |u, cx| {
+            u.finish_install(release(NEW), Ok(()), cx);
+        });
+        vcx.run_until_parked();
+        assert!(has_toast(vcx));
+        assert_eq!(
+            installed_text(NEW),
+            "Zenith 7.7.8 is installed. Restart now?"
+        );
+        assert_eq!(
+            state(&updater, cx),
+            UpdateState::Ready(semver::Version::parse(NEW).unwrap())
+        );
+    }
+
+    #[gpui::test]
+    async fn test_turning_beta_off_takes_the_update_toast_away(cx: &mut TestAppContext) {
+        use workspace::{AppState, MultiWorkspace, Workspace};
+        const NEW: &str = "7.7.9";
+        let id = NotificationId::composite::<UpdateAvailable>(NEW);
+        app(cx, true, true, &[]);
+        let (_updater, _) = start(cx, "0.1.0", |_| ok(feed_of(&[NEW])));
+        let app_state = cx.update(AppState::test);
+        cx.update(|cx| workspace::init(app_state.clone(), cx));
+        let project = project::Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi, vcx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi.read_with(vcx, |multi, _| multi.workspace().clone());
+        let has_toast = |cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |w: &Workspace, _| w.has_notification(&id))
+        };
+        vcx.executor().advance_clock(Duration::from_secs(61));
+        vcx.run_until_parked();
+        assert!(has_toast(vcx), "the beta is offered");
+
+        // The offer was a beta: with beta off the toast's Install button must not stay.
+        vcx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.zenith = Some(settings::ZenithSettingsContent {
+                        updates: Some(settings::ZenithUpdatesSettingsContent {
+                            check_automatically: Some(true),
+                            beta: Some(false),
+                        }),
+                        ..Default::default()
+                    });
+                });
+            });
+        });
+        vcx.run_until_parked();
+        assert!(!has_toast(vcx));
     }
 }

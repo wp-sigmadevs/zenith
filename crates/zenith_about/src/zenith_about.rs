@@ -2,6 +2,7 @@
 //! 13.3 adds the update check (`check`), its schedule (`schedule`) and the settings.
 
 mod check;
+mod install;
 mod schedule;
 mod window;
 
@@ -22,7 +23,11 @@ gpui::actions!(
     zenith_about,
     [
         /// Checks GitHub Releases for a newer Zenith.
-        CheckForUpdates
+        CheckForUpdates,
+        /// Downloads and installs the available Zenith update.
+        InstallUpdate,
+        /// Restarts Zenith to finish installing the update.
+        RestartToUpdate
     ]
 );
 
@@ -68,6 +73,13 @@ pub fn init(cx: &mut App) {
         let updater = check::Updater::global_or_init(ZENITH_VERSION, cx);
         updater.update(cx, |updater, cx| updater.check_manual(cx));
     });
+    // The same calls as the card's buttons; each does nothing unless there is something to do.
+    cx.on_action(|_: &InstallUpdate, cx| {
+        window::open(cx);
+        let updater = check::Updater::global_or_init(ZENITH_VERSION, cx);
+        updater.update(cx, |updater, cx| updater.install_available(cx));
+    });
+    cx.on_action(|_: &RestartToUpdate, cx| check::restart_now(cx));
 }
 
 #[cfg(test)]

@@ -1,6 +1,5 @@
 //! The About window. Board: `61-about-and-updates`. The update card draws what the `Updater`
-//! says: idle, development build, checking, up to date, available and failed. Installing and
-//! Ready arrive with 13.5.
+//! says: idle, development build, checking, up to date, available, installing, ready and failed.
 
 use std::{sync::Arc, time::Duration};
 
@@ -13,13 +12,15 @@ use release_channel::{AppCommitSha, AppVersion, ReleaseChannel};
 use ui::{Color, prelude::*};
 use util::ResultExt as _;
 use zenith_ui::{
-    Badge, DIALOG_CONTEXT, FocusNextControl, FocusPreviousControl, Spinner, Tone, ZButton,
-    ZButtonVariant, move_focus, tokens as T,
+    Badge, DIALOG_CONTEXT, FocusNextControl, FocusPreviousControl, FocusRingExt as _, Progress,
+    Spinner, Tone, ZButton, ZButtonVariant, move_focus, tokens as T,
 };
 
 use crate::{
     check::{UpdateState, Updater},
-    feed, release_tag_label, version_info,
+    feed,
+    install::Step,
+    release_tag_label, version_info,
 };
 
 const NO_CHECKS: &str = "Update checks need a release build.";
@@ -27,6 +28,20 @@ const CREDIT: &str = "Built on Zed by Zed Industries. Not affiliated with Zed In
 const TAGLINE: &str = "A fast native editor for PHP, JavaScript, WordPress and Laravel work.";
 /// How long Copy Version Info reads "Copied".
 const COPIED_FOR: Duration = Duration::from_secs(2);
+
+/// What the card's button row looked like: a change may remove the focused button.
+type CardKind = (std::mem::Discriminant<UpdateState>, bool);
+
+fn card_kind(state: &UpdateState) -> CardKind {
+    let cancel = matches!(
+        state,
+        UpdateState::Installing {
+            step: Step::Downloading(_),
+            ..
+        }
+    );
+    (std::mem::discriminant(state), cancel)
+}
 
 pub struct AboutWindow {
     focus: FocusHandle,
@@ -44,8 +59,8 @@ pub struct AboutWindow {
     reset_sha_copied: Option<Task<()>>,
     /// Tracks the card's button row, so a change that removes the focused button is noticed.
     card_focus: FocusHandle,
-    /// The kind of state the card last drew.
-    last_kind: std::mem::Discriminant<UpdateState>,
+    /// The kind of state the card last drew, and whether it had a Cancel button.
+    last_kind: CardKind,
     /// Tab stops between the root and Check, taken once after the first frame.
     focus_steps: Option<usize>,
 }
@@ -62,16 +77,17 @@ impl AboutWindow {
         // Steps to the card's button: Close, the build-hash copy button when there is one, then the
         // button. A disabled one is no tab stop, so a dev build stops on Close.
         let focus_steps = Self::steps_to_card(dev, sha.is_some());
-        let last_kind = std::mem::discriminant(&updater.read(cx).state);
+        let last_kind = card_kind(&updater.read(cx).state);
         Self {
             focus: cx.focus_handle(),
             version,
             _updater: cx.observe_in(&updater, window, |this, _, window, cx| {
                 // A change of state may remove the focused button (Later, Release notes, Open
-                // release page). Walk focus back to the card's main button, or Esc, Tab and Enter
-                // die. A notify that leaves the state alone (a silent background check) keeps the
-                // user's place.
-                let kind = std::mem::discriminant(this.state(cx));
+                // release page, Cancel). Walk focus back to the card's main button, or Esc, Tab
+                // and Enter die. Only focus that was in the card moves: a user who tabbed away
+                // while the install ran is not pulled back, even by Restart Now. A notify that
+                // leaves the state alone (a silent background check) keeps the user's place.
+                let kind = card_kind(this.state(cx));
                 let changed = std::mem::replace(&mut this.last_kind, kind) != kind;
                 if changed && this.card_focus.contains_focused(window, cx) {
                     let dev = *this.state(cx) == UpdateState::DevBuild;
@@ -128,6 +144,13 @@ impl AboutWindow {
                 format!("Zenith {} is available", release.version).into()
             }
             UpdateState::Failed(_) => "Could not check for updates".into(),
+            UpdateState::Installing { step, .. } => match step {
+                Step::Downloading(percent) => format!("Downloading {percent} %").into(),
+                Step::Verifying => "Verifying".into(),
+                Step::Installing => "Installing".into(),
+            },
+            UpdateState::Ready(version) => format!("Zenith {version} is installed").into(),
+            UpdateState::InstallFailed { .. } => "Could not install the update".into(),
         }
     }
 
@@ -145,16 +168,33 @@ impl AboutWindow {
                 .into(),
             ),
             UpdateState::Failed(failed) => Some(failed.message().into()),
+            UpdateState::Installing { release, step } => Some(
+                match step {
+                    Step::Downloading(_) => {
+                        format!("Zenith {} from GitHub Releases", release.version)
+                    }
+                    Step::Verifying => "Checking the download".to_string(),
+                    Step::Installing if self.updater.read(cx).team_id.is_some() => {
+                        "Verified by checksum and signature".to_string()
+                    }
+                    Step::Installing => {
+                        "Verified by checksum (this build is not notarised)".to_string()
+                    }
+                }
+                .into(),
+            ),
+            UpdateState::Ready(_) => Some("Restart Zenith to use it.".into()),
+            UpdateState::InstallFailed { reason, .. } => Some(reason.message().into()),
             UpdateState::Idle { .. } | UpdateState::DevBuild => None,
         }
     }
 
     fn primary_label(state: &UpdateState) -> &'static str {
         match state {
-            UpdateState::Checking => "Cancel",
-            // 13.5 replaces this with Install and Restart.
-            UpdateState::Available(_) => "Open release page",
-            UpdateState::Failed(_) => "Try Again",
+            UpdateState::Checking | UpdateState::Installing { .. } => "Cancel",
+            UpdateState::Available(_) => "Install and Restart",
+            UpdateState::Ready(_) => "Restart Now",
+            UpdateState::Failed(_) | UpdateState::InstallFailed { .. } => "Try Again",
             UpdateState::Idle { .. } | UpdateState::UpToDate { .. } | UpdateState::DevBuild => {
                 "Check for Updates"
             }
@@ -225,8 +265,21 @@ impl AboutWindow {
         let Some(steps) = self.focus_steps.take() else {
             return;
         };
-        let root = self.focus.clone();
+        // Verifying and Installing have no button: park focus on the card itself, so Enter
+        // does nothing and Esc still closes. Tab moves on to the next control from there.
+        let parked = matches!(
+            self.state(cx),
+            UpdateState::Installing {
+                step: Step::Verifying | Step::Installing,
+                ..
+            }
+        );
+        let (root, card) = (self.focus.clone(), self.card_focus.clone());
         window.defer(cx, move |window, cx| {
+            if parked {
+                card.focus(window, cx);
+                return;
+            }
             root.focus(window, cx);
             for _ in 0..steps {
                 window.focus_next(cx);
@@ -305,7 +358,10 @@ impl Render for AboutWindow {
             );
 
         let s = cx.theme().status();
-        let failed = matches!(state, UpdateState::Failed(_));
+        let failed = matches!(
+            state,
+            UpdateState::Failed(_) | UpdateState::InstallFailed { .. }
+        );
         // Status is an icon and a sentence, never colour alone.
         let status_icon = match &state {
             UpdateState::Checking => Spinner::new("Checking for updates")
@@ -317,8 +373,17 @@ impl Render for AboutWindow {
             UpdateState::Available(_) => Icon::new(IconName::BoltFilled)
                 .color(Color::Accent)
                 .into_any_element(),
-            UpdateState::Failed(_) => Icon::new(IconName::XCircle)
-                .color(Color::Error)
+            UpdateState::Failed(_) | UpdateState::InstallFailed { .. } => {
+                Icon::new(IconName::XCircle)
+                    .color(Color::Error)
+                    .into_any_element()
+            }
+            // Static: the bar carries the progress, and nothing animates for a screen reader.
+            UpdateState::Installing { .. } => Icon::new(IconName::Download)
+                .color(Color::Accent)
+                .into_any_element(),
+            UpdateState::Ready(_) => Icon::new(IconName::Check)
+                .color(Color::Success)
                 .into_any_element(),
             UpdateState::Idle { .. } | UpdateState::DevBuild => Icon::new(IconName::Info)
                 .color(Color::Muted)
@@ -331,27 +396,54 @@ impl Render for AboutWindow {
         let label = Self::primary_label(&state);
         let check =
             cx.listener(|this, _, _, cx| this.updater.update(cx, |u, cx| u.check_manual(cx)));
+        // `None` while verifying and installing: nothing may be pressed, and the focus moves on.
         let primary = match &state {
-            UpdateState::Checking => ZButton::secondary("zenith-about-primary", label).on_click(
-                cx.listener(|this, _, _, cx| this.updater.update(cx, |u, cx| u.cancel(cx))),
-            ),
-            UpdateState::Available(release) => {
-                // 13.5 replaces this with Install and Restart.
-                let notes = release.notes_url();
-                ZButton::primary("zenith-about-primary", label)
-                    .on_click(move |_, _, cx| cx.open_url(&notes))
+            UpdateState::Checking => {
+                Some(ZButton::secondary("zenith-about-primary", label).on_click(
+                    cx.listener(|this, _, _, cx| this.updater.update(cx, |u, cx| u.cancel(cx))),
+                ))
             }
-            UpdateState::Failed(_) => ZButton::secondary("zenith-about-primary", label)
-                .icon(IconName::RotateCw)
-                .on_click(check),
-            UpdateState::Idle { .. } | UpdateState::UpToDate { .. } | UpdateState::DevBuild => {
+            UpdateState::Installing {
+                step: Step::Downloading(_),
+                ..
+            } => Some(ZButton::secondary("zenith-about-primary", label).on_click(
+                cx.listener(|this, _, _, cx| this.updater.update(cx, |u, cx| u.cancel_install(cx))),
+            )),
+            UpdateState::Installing { .. } => None,
+            UpdateState::Available(_) => Some(
+                ZButton::primary("zenith-about-primary", label)
+                    // The installer drives macOS tools.
+                    .disabled(!cfg!(target_os = "macos"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.updater.update(cx, |u, cx| u.install_available(cx))
+                    })),
+            ),
+            UpdateState::Ready(_) => Some(
+                ZButton::primary("zenith-about-primary", label)
+                    .on_click(|_, _, cx| crate::check::restart_now(cx)),
+            ),
+            UpdateState::InstallFailed { .. } => Some(
                 ZButton::secondary("zenith-about-primary", label)
                     .icon(IconName::RotateCw)
-                    .disabled(!self.check_enabled(cx))
-                    .on_click(check)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.updater.update(cx, |u, cx| u.install_available(cx))
+                    })),
+            ),
+            UpdateState::Failed(_) => Some(
+                ZButton::secondary("zenith-about-primary", label)
+                    .icon(IconName::RotateCw)
+                    .on_click(check),
+            ),
+            UpdateState::Idle { .. } | UpdateState::UpToDate { .. } | UpdateState::DevBuild => {
+                Some(
+                    ZButton::secondary("zenith-about-primary", label)
+                        .icon(IconName::RotateCw)
+                        .disabled(!self.check_enabled(cx))
+                        .on_click(check),
+                )
             }
         }
-        .tab_index(1);
+        .map(|button| button.tab_index(1));
 
         let extras = match &state {
             UpdateState::Available(release) => {
@@ -368,7 +460,15 @@ impl Render for AboutWindow {
                         .on_click(move |_, _, cx| cx.open_url(&notes)),
                 ]
             }
-            UpdateState::Failed(_) => vec![
+            // The update is installed; Later only closes About. Restart Now stays on offer when
+            // About is opened again.
+            UpdateState::Ready(_) => vec![
+                ZButton::ghost("zenith-about-later", "Later")
+                    .aria_label("Later, close About")
+                    .tab_index(2)
+                    .on_click(|_, window, _| window.remove_window()),
+            ],
+            UpdateState::Failed(_) | UpdateState::InstallFailed { .. } => vec![
                 ZButton::ghost("zenith-about-release-page", "Open release page")
                     .tab_index(2)
                     .on_click(|_, _, cx| cx.open_url(feed::RELEASES_PAGE)),
@@ -376,14 +476,33 @@ impl Render for AboutWindow {
             _ => vec![],
         };
 
-        let announcement = match self.card_detail(cx) {
-            Some(detail) => format!("{}. {detail}", self.card_text(cx)),
-            None => self.card_text(cx).to_string(),
+        let progress = match &state {
+            UpdateState::Installing {
+                step: Step::Downloading(percent),
+                ..
+            } => Some(
+                Progress::new(
+                    "zenith-about-progress",
+                    f32::from(*percent) / 100.,
+                    "Downloading the update",
+                )
+                .into_any_element(),
+            ),
+            UpdateState::Installing { step, .. } => Some(
+                Progress::indeterminate(
+                    "zenith-about-progress",
+                    if *step == Step::Verifying {
+                        "Verifying the update"
+                    } else {
+                        "Installing the update"
+                    },
+                )
+                .into_any_element(),
+            ),
+            _ => None,
         };
+        let announcement = announcement(&state, &self.card_text(cx), self.card_detail(cx));
         let card = h_flex()
-            .id("zenith-about-update")
-            .role(Role::Status)
-            .aria_label(announcement)
             .gap(px(10.))
             .py(px(12.))
             .px(px(14.))
@@ -404,16 +523,24 @@ impl Render for AboutWindow {
                     .child(Label::new(self.card_text(cx)).weight(FontWeight::MEDIUM))
                     .when_some(self.card_detail(cx), |col, detail| {
                         col.child(Label::new(detail).size(LabelSize::Small))
-                    }),
+                    })
+                    .when_some(progress, |col, bar| col.child(bar)),
             )
             .child(
                 h_flex()
-                    .track_focus(&self.card_focus)
                     .gap(px(6.))
                     .flex_none()
-                    .child(primary)
+                    .children(primary)
                     .children(extras),
             );
+        // The card is one focusable status region: focus parks here while no button is on it.
+        let card = div()
+            .id("zenith-about-update")
+            .role(Role::Status)
+            .aria_label(announcement)
+            .track_focus(&self.card_focus)
+            .focus_ring(T::R_CARD, cx)
+            .child(card);
 
         let licences = ZButton::ghost("zenith-about-licences", "Open source licences")
             .tab_index(3)
@@ -484,6 +611,22 @@ impl Render for AboutWindow {
             )
             .child(div().flex_1())
             .child(footer)
+    }
+}
+
+/// What a screen reader says for the card. The percent is on the bar; reading it out on every
+/// change would be noise.
+fn announcement(state: &UpdateState, text: &str, detail: Option<SharedString>) -> String {
+    match (state, detail) {
+        (
+            UpdateState::Installing {
+                step: Step::Downloading(_),
+                ..
+            },
+            Some(detail),
+        ) => format!("Downloading the update. {detail}"),
+        (_, Some(detail)) => format!("{text}. {detail}"),
+        (_, None) => text.to_string(),
     }
 }
 
@@ -573,6 +716,10 @@ mod tests {
     use crate::{
         CheckForUpdates,
         check::tests::{Net, Reply, feed_of, ok, start},
+        install::{
+            Reason,
+            tests::{Fake, Setup, release as rel, sum_for},
+        },
     };
 
     const RELEASE: &str = "0.1.0-alpha.1";
@@ -934,15 +1081,33 @@ mod tests {
     }
 
     #[test]
-    fn test_available_card_opens_the_release_page_until_13_5() {
+    fn test_the_card_buttons_read_install_and_restart() {
         let release = crate::feed::Release {
             version: semver::Version::new(0, 1, 1),
             dmg_size: 5,
         };
-        // 13.5 replaces this with Install and Restart.
+        let label = |state| AboutWindow::primary_label(&state);
         assert_eq!(
-            AboutWindow::primary_label(&UpdateState::Available(release)),
-            "Open release page"
+            label(UpdateState::Available(release.clone())),
+            "Install and Restart"
+        );
+        assert_eq!(
+            label(UpdateState::Ready(release.version.clone())),
+            "Restart Now"
+        );
+        assert_eq!(
+            label(UpdateState::Installing {
+                release: release.clone(),
+                step: Step::Downloading(1)
+            }),
+            "Cancel"
+        );
+        assert_eq!(
+            label(UpdateState::InstallFailed {
+                release,
+                reason: Reason::BadSum
+            }),
+            "Try Again"
         );
     }
 
@@ -1039,5 +1204,445 @@ mod tests {
         vcx.run_until_parked();
         assert!(!copied(&vcx));
         assert_eq!(label(&vcx), "Copy build hash");
+    }
+
+    const DMG: &[u8] = b"zenith";
+
+    /// The healthy site: the checksum of `DMG`, then `DMG` itself.
+    fn site(n: usize) -> Reply {
+        match n {
+            0 => ok(sum_for(DMG, "0.1.1")),
+            _ => ok(DMG.to_vec()),
+        }
+    }
+
+    /// An About window whose updater has found 0.1.1 and installs through a fake system.
+    fn available(
+        replies: impl Fn(usize) -> Reply + Send + Sync + 'static,
+        cx: &mut TestAppContext,
+    ) -> (
+        VisualTestContext,
+        WindowHandle<AboutWindow>,
+        Net,
+        Entity<Updater>,
+        Arc<Fake>,
+    ) {
+        let (mut vcx, window, net, updater) = open_with_fake_github("0.1.0", replies, cx);
+        let fake = Fake::with(Setup::default());
+        updater.update(&mut vcx, |u, cx| {
+            u.use_runner(fake.clone(), None);
+            u.state = UpdateState::Available(rel("0.1.1", 6));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        (vcx, window, net, updater, fake)
+    }
+
+    fn state(updater: &Entity<Updater>, cx: &VisualTestContext) -> UpdateState {
+        updater.read_with(cx, |u, _| u.state.clone())
+    }
+
+    #[gpui::test]
+    fn test_install_and_restart_by_keyboard(cx: &mut TestAppContext) {
+        let (mut vcx, window, net, updater, fake) = available(site, cx);
+        assert_eq!(card(window, &vcx).0, "Zenith 0.1.1 is available");
+        let mut restart = cx.expect_restart();
+
+        // Enter on the focused Install and Restart: the whole install runs and ends Ready.
+        vcx.simulate_keystrokes("enter");
+        assert_eq!(
+            state(&updater, &vcx),
+            UpdateState::Ready("0.1.1".parse().unwrap())
+        );
+        assert_eq!(
+            card(window, &vcx),
+            (
+                "Zenith 0.1.1 is installed".into(),
+                Some("Restart Zenith to use it.".into())
+            )
+        );
+        assert_eq!(net.requests(), 2);
+        assert_eq!(fake.calls().last(), Some(&"detach"));
+        assert_eq!(fake.rsyncs(), 1);
+        // The restart is the user's: nothing asked for it yet.
+        assert!(matches!(restart.try_recv(), Ok(None)));
+
+        // Restart Now has the focus: Enter reloads (workspace::reload asks about unsaved work).
+        vcx.simulate_keystrokes("enter");
+        assert!(matches!(restart.try_recv(), Ok(Some(_))), "Restart Now");
+        // The click itself does not change the state: Ready stays until the app is gone, so a
+        // restart the user declines at the unsaved-work prompt leaves Restart Now on offer.
+        assert!(matches!(state(&updater, &vcx), UpdateState::Ready(_)));
+    }
+
+    #[gpui::test]
+    fn test_ready_survives_closing_and_reopening_about(cx: &mut TestAppContext) {
+        let (mut vcx, _, _, updater, _) = available(site, cx);
+        vcx.simulate_keystrokes("enter");
+        assert!(matches!(state(&updater, &vcx), UpdateState::Ready(_)));
+
+        // Later (the next Tab stop) closes the window and keeps the state.
+        vcx.simulate_keystrokes("tab enter");
+        assert_eq!(cx.windows().len(), 0);
+        assert!(matches!(state(&updater, &vcx), UpdateState::Ready(_)));
+
+        let mut restart = cx.expect_restart();
+        let window = cx.update(|cx| open_with("0.1.0", cx)).expect("About opens");
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        assert_eq!(card(window, &vcx).0, "Zenith 0.1.1 is installed");
+        // Restart Now has the focus in a window opened onto Ready, too.
+        vcx.simulate_keystrokes("enter");
+        assert!(matches!(restart.try_recv(), Ok(Some(_))));
+    }
+
+    #[gpui::test]
+    fn test_cancel_while_downloading_goes_back_to_available(cx: &mut TestAppContext) {
+        let (mut vcx, window, _, updater, fake) = available(
+            |n| match n {
+                0 => ok(sum_for(DMG, "0.1.1")),
+                _ => Reply::BodyNeverEnds,
+            },
+            cx,
+        );
+        vcx.simulate_keystrokes("enter");
+        assert_eq!(card(window, &vcx).0, "Downloading 0 %");
+        let dir = fake.dir.lock().clone().expect("the temp dir was made");
+        assert!(dir.exists());
+
+        // Cancel has the focus where Install and Restart was.
+        vcx.simulate_keystrokes("enter");
+        assert_eq!(card(window, &vcx).0, "Zenith 0.1.1 is available");
+        assert!(!dir.exists(), "the temp dir is removed");
+        updater.read_with(&vcx, |u, _| assert!(u.install.is_none()));
+        assert_eq!(fake.calls(), Vec::<&str>::new());
+    }
+
+    #[gpui::test]
+    fn test_a_double_click_starts_one_install(cx: &mut TestAppContext) {
+        let (mut vcx, _, net, updater, fake) = available(site, cx);
+        updater.update(&mut vcx, |u, cx| {
+            let release = rel("0.1.1", 6);
+            u.start_install(release.clone(), cx);
+            u.start_install(release, cx);
+        });
+        vcx.run_until_parked();
+        // One checksum request, one DMG request, one install.
+        assert_eq!(net.requests(), 2);
+        assert_eq!(fake.rsyncs(), 1);
+        // And a click after the install does not start another.
+        updater.update(&mut vcx, |u, cx| u.start_install(rel("0.1.1", 6), cx));
+        vcx.run_until_parked();
+        assert_eq!(net.requests(), 2);
+    }
+
+    /// The licences link counts its Enter presses; nothing else in these tests opens it.
+    fn count_licences(vcx: &mut VisualTestContext) -> Rc<Cell<usize>> {
+        let licences = Rc::new(Cell::new(0));
+        let counter = licences.clone();
+        vcx.update(|_, cx| {
+            cx.on_action(move |_: &zed_actions::OpenLicenses, _| counter.set(counter.get() + 1));
+        });
+        licences
+    }
+
+    fn never_ending_download(n: usize) -> Reply {
+        match n {
+            0 => ok(sum_for(DMG, "0.1.1")),
+            _ => Reply::BodyNeverEnds,
+        }
+    }
+
+    #[gpui::test]
+    fn test_focus_parks_on_the_card_when_cancel_goes_away(cx: &mut TestAppContext) {
+        let (mut vcx, window, _, updater, _) = available(never_ending_download, cx);
+        let licences = count_licences(&mut vcx);
+        vcx.simulate_keystrokes("enter");
+        assert_eq!(card(window, &vcx).0, "Downloading 0 %");
+
+        // Verifying: Cancel is gone. Focus is parked on the card, not on the next control:
+        // Enter must not open the licences, which would be a surprise mid-install.
+        updater.update(&mut vcx, |u, cx| u.set_step(Step::Verifying, cx));
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("enter");
+        assert_eq!(licences.get(), 0, "Enter on the parked card does nothing");
+        assert_eq!(cx.windows().len(), 1);
+        // And focus is not lost: Tab leads on to a real control.
+        vcx.simulate_keystrokes("tab enter");
+        assert_eq!(
+            licences.get(),
+            1,
+            "Tab from the card reaches the licences link"
+        );
+    }
+
+    #[gpui::test]
+    fn test_ready_takes_focus_only_from_the_card(cx: &mut TestAppContext) {
+        let (mut vcx, _, _, updater, _) = available(never_ending_download, cx);
+        let mut restart = cx.expect_restart();
+        vcx.simulate_keystrokes("enter");
+        updater.update(&mut vcx, |u, cx| u.set_step(Step::Verifying, cx));
+        vcx.run_until_parked();
+
+        // Focus was on the card: Restart Now gets it.
+        updater.update(&mut vcx, |u, cx| {
+            u.finish_install(rel("0.1.1", 6), Ok(()), cx)
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("enter");
+        assert!(matches!(restart.try_recv(), Ok(Some(_))));
+    }
+
+    #[gpui::test]
+    fn test_ready_does_not_steal_focus_from_a_user_who_tabbed_away(cx: &mut TestAppContext) {
+        let (mut vcx, _, _, updater, _) = available(never_ending_download, cx);
+        let licences = count_licences(&mut vcx);
+        let mut restart = cx.expect_restart();
+        // Downloading, Cancel focused; Tab moves on to the licences link.
+        vcx.simulate_keystrokes("enter tab");
+        updater.update(&mut vcx, |u, cx| {
+            u.finish_install(rel("0.1.1", 6), Ok(()), cx)
+        });
+        vcx.run_until_parked();
+        // Enter still presses what the user had focused, not Restart Now.
+        vcx.simulate_keystrokes("enter");
+        assert_eq!(licences.get(), 1);
+        assert!(matches!(restart.try_recv(), Ok(None)), "no restart");
+    }
+
+    #[gpui::test]
+    fn test_escape_still_closes_while_verifying(cx: &mut TestAppContext) {
+        let (mut vcx, _, _, updater, _) = available(
+            |n| match n {
+                0 => ok(sum_for(DMG, "0.1.1")),
+                _ => Reply::BodyNeverEnds,
+            },
+            cx,
+        );
+        vcx.simulate_keystrokes("enter");
+        updater.update(&mut vcx, |u, cx| u.set_step(Step::Verifying, cx));
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("escape");
+        assert_eq!(cx.windows().len(), 0);
+        // Closing About does not cancel the install.
+        updater.read_with(&vcx, |u, _| assert!(u.install.is_some()));
+    }
+
+    #[gpui::test]
+    fn test_a_failed_install_says_why_and_try_again_retries(cx: &mut TestAppContext) {
+        let (mut vcx, window, net, updater, _) = available(
+            |n| match n {
+                0 => ok(b"zz  Zenith-0.1.1-aarch64.dmg\n".to_vec()),
+                1 => ok(sum_for(DMG, "0.1.1")),
+                _ => ok(DMG.to_vec()),
+            },
+            cx,
+        );
+        vcx.simulate_keystrokes("enter");
+        assert_eq!(
+            card(window, &vcx),
+            (
+                "Could not install the update".into(),
+                Some("The checksum file for this update is not valid. Nothing was changed.".into())
+            )
+        );
+        assert_eq!(net.requests(), 1);
+        vcx.simulate_keystrokes("enter");
+        assert!(matches!(state(&updater, &vcx), UpdateState::Ready(_)));
+        assert_eq!(net.requests(), 3);
+    }
+
+    #[gpui::test]
+    fn test_a_failed_copy_card_says_reinstall(cx: &mut TestAppContext) {
+        let (mut vcx, window, _, updater, _) = available(site, cx);
+        updater.update(&mut vcx, |u, cx| {
+            u.finish_install(rel("0.1.1", 6), Err(Reason::CopyFailed), cx)
+        });
+        vcx.run_until_parked();
+        assert_eq!(
+            card(window, &vcx),
+            (
+                "Could not install the update".into(),
+                Some(
+                    "The update could not be copied into Zenith.app. Reinstall from the release page."
+                        .into()
+                )
+            )
+        );
+    }
+
+    #[gpui::test]
+    fn test_the_card_names_each_install_step(cx: &mut TestAppContext) {
+        let (mut vcx, window, _, updater, _) = available(site, cx);
+        let release = rel("0.1.1", 6);
+        let show = |step, team, vcx: &mut VisualTestContext| {
+            updater.update(vcx, |u, cx| {
+                u.team_id = team;
+                u.state = UpdateState::Installing {
+                    release: release.clone(),
+                    step,
+                };
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            card(window, vcx)
+        };
+        assert_eq!(
+            show(Step::Downloading(37), None, &mut vcx),
+            (
+                "Downloading 37 %".into(),
+                Some("Zenith 0.1.1 from GitHub Releases".into())
+            )
+        );
+        assert_eq!(
+            show(Step::Verifying, None, &mut vcx),
+            ("Verifying".into(), Some("Checking the download".into()))
+        );
+        assert_eq!(
+            show(Step::Installing, None, &mut vcx),
+            (
+                "Installing".into(),
+                Some("Verified by checksum (this build is not notarised)".into())
+            )
+        );
+        assert_eq!(
+            show(Step::Installing, Some("ABCDE12345"), &mut vcx).1,
+            Some("Verified by checksum and signature".into())
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_check_never_replaces_an_install(cx: &mut TestAppContext) {
+        let (mut vcx, window, net, updater, _) = available(site, cx);
+        for installing in [
+            UpdateState::Installing {
+                release: rel("0.1.1", 6),
+                step: Step::Verifying,
+            },
+            UpdateState::Ready("0.1.1".parse().unwrap()),
+        ] {
+            updater.update(&mut vcx, |u, cx| {
+                u.state = installing.clone();
+                cx.notify();
+            });
+            updater.update(&mut vcx, |u, cx| u.check_manual(cx));
+            vcx.run_until_parked();
+            assert_eq!(state(&updater, &vcx), installing);
+        }
+        assert_eq!(net.requests(), 0);
+        assert_eq!(card(window, &vcx).0, "Zenith 0.1.1 is installed");
+    }
+
+    #[gpui::test]
+    fn test_finding_an_update_never_installs_it(cx: &mut TestAppContext) {
+        let (mut vcx, _, net, updater) = open_with_fake_github_auto(
+            "0.1.0",
+            |n| match n {
+                0 => ok(feed_of(&["0.1.1"])),
+                _ => panic!("only the feed is requested"),
+            },
+            true,
+            cx,
+        );
+        let fake = Fake::with(Setup::default());
+        updater.update(&mut vcx, |u, _| u.use_runner(fake.clone(), None));
+        vcx.executor().advance_clock(Duration::from_secs(61));
+        vcx.run_until_parked();
+        assert!(matches!(state(&updater, &vcx), UpdateState::Available(_)));
+        assert_eq!(net.requests(), 1);
+        assert_eq!(fake.calls(), Vec::<&str>::new());
+        assert!(fake.dir.lock().is_none());
+    }
+
+    #[gpui::test]
+    fn test_the_toast_button_opens_about_and_installs(cx: &mut TestAppContext) {
+        setup(cx);
+        let (updater, _) = crate::check::tests::start(cx, "0.1.0", site);
+        let fake = Fake::with(Setup::default());
+        updater.update(cx, |u, _| u.use_runner(fake.clone(), None));
+        assert_eq!(cx.windows().len(), 0);
+        cx.update(|cx| crate::check::install_from_toast(&rel("0.1.1", 6), cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1, "About opened to show the progress");
+        assert_eq!(fake.calls().last(), Some(&"detach"));
+        assert_eq!(fake.rsyncs(), 1);
+        updater.read_with(cx, |u, _| assert!(matches!(u.state, UpdateState::Ready(_))));
+    }
+
+    #[gpui::test]
+    fn test_cancel_is_ignored_once_the_download_is_done(cx: &mut TestAppContext) {
+        let (mut vcx, _, _, updater, _) = available(
+            |n| match n {
+                0 => ok(sum_for(DMG, "0.1.1")),
+                _ => Reply::BodyNeverEnds,
+            },
+            cx,
+        );
+        vcx.simulate_keystrokes("enter");
+        updater.update(&mut vcx, |u, cx| u.set_step(Step::Verifying, cx));
+        updater.update(&mut vcx, |u, cx| u.cancel_install(cx));
+        vcx.run_until_parked();
+        assert!(matches!(
+            state(&updater, &vcx),
+            UpdateState::Installing {
+                step: Step::Verifying,
+                ..
+            }
+        ));
+        updater.read_with(&vcx, |u, _| assert!(u.install.is_some()));
+    }
+
+    #[gpui::test]
+    fn test_the_install_and_restart_actions_do_what_the_buttons_do(cx: &mut TestAppContext) {
+        let (vcx, window, net, updater, fake) = available(site, cx);
+        let mut restart = cx.expect_restart();
+        // Nothing is installed yet: Restart does nothing.
+        cx.update(|cx| cx.dispatch_action(&crate::RestartToUpdate));
+        cx.run_until_parked();
+        assert!(matches!(restart.try_recv(), Ok(None)));
+
+        cx.update(|cx| cx.dispatch_action(&crate::InstallUpdate));
+        cx.run_until_parked();
+        assert!(matches!(state(&updater, &vcx), UpdateState::Ready(_)));
+        assert_eq!(net.requests(), 2);
+        assert_eq!(fake.rsyncs(), 1);
+        assert_eq!(card(window, &vcx).0, "Zenith 0.1.1 is installed");
+
+        // A second Install does nothing; Restart reloads.
+        cx.update(|cx| cx.dispatch_action(&crate::InstallUpdate));
+        cx.run_until_parked();
+        assert_eq!(fake.rsyncs(), 1);
+        cx.update(|cx| cx.dispatch_action(&crate::RestartToUpdate));
+        cx.run_until_parked();
+        assert!(matches!(restart.try_recv(), Ok(Some(_))));
+    }
+
+    #[test]
+    fn test_the_announcement_leaves_the_percent_to_the_bar() {
+        let release = rel("0.1.1", 6);
+        let installing = |step| UpdateState::Installing {
+            release: release.clone(),
+            step,
+        };
+        let say = |state: UpdateState, text: &str, detail: Option<&str>| {
+            announcement(&state, text, detail.map(Into::into))
+        };
+        assert_eq!(
+            say(
+                installing(Step::Downloading(37)),
+                "Downloading 37 %",
+                Some("Zenith 0.1.1 from GitHub Releases")
+            ),
+            "Downloading the update. Zenith 0.1.1 from GitHub Releases"
+        );
+        assert_eq!(
+            say(
+                installing(Step::Verifying),
+                "Verifying",
+                Some("Checking the download")
+            ),
+            "Verifying. Checking the download"
+        );
+        assert_eq!(say(UpdateState::DevBuild, "Text", None), "Text");
     }
 }
