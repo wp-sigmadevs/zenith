@@ -142,6 +142,191 @@ fn dialog_animation_id(id: &ElementId) -> ElementId {
     (id.clone(), "dialog-in").into()
 }
 
+/// The tone's icon on an `AlertDialog` tile (UI-55 §4).
+pub fn alert_icon(tone: Tone) -> IconName {
+    match tone {
+        Tone::Warn => IconName::Warning,
+        Tone::Error => IconName::XCircle,
+        Tone::Ok => IconName::Check,
+        Tone::Info | Tone::Neutral | Tone::Agent => IconName::Info,
+    }
+}
+
+/// The theme colours of an `AlertDialog`.
+pub struct AlertColors {
+    pub tile_bg: Hsla,
+    pub icon: Hsla,
+    pub bg: Hsla,
+    pub border: Hsla,
+    pub message: Hsla,
+}
+
+pub fn alert_colors(tone: Tone, theme: &Theme) -> AlertColors {
+    let (tile_bg, icon) = tone.colors(theme);
+    let c = theme.colors();
+    AlertColors {
+        tile_bg,
+        icon,
+        bg: c.background,
+        border: c.border_variant,
+        message: c.text_muted,
+    }
+}
+
+/// The board 14 dialog frame (bg, `R_MODAL`, border, shadow) for form dialogs that keep
+/// their own layout.
+pub fn dialog_surface<E: Styled>(el: E, cx: &App) -> E {
+    let c = cx.theme().colors();
+    el.bg(c.background)
+        .rounded(tokens::R_MODAL)
+        .border_1()
+        .border_color(c.border_variant)
+        .shadow(tokens::shadow_dialog())
+}
+
+/// Board 14 confirm dialog: tone tile, title, message, extra rows, right-aligned footer.
+/// Like `DialogFrame`, it tracks `focus` itself; the host must not track it too.
+#[derive(IntoElement)]
+pub struct AlertDialog {
+    id: ElementId,
+    tone: Tone,
+    icon: Option<IconName>,
+    title: SharedString,
+    message: Option<SharedString>,
+    focus: FocusHandle,
+    body: Vec<AnyElement>,
+    footer: Vec<AnyElement>,
+}
+
+impl AlertDialog {
+    pub fn new(
+        id: impl Into<ElementId>,
+        tone: Tone,
+        title: impl Into<SharedString>,
+        focus: &FocusHandle,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            tone,
+            icon: None,
+            title: title.into(),
+            message: None,
+            focus: focus.clone(),
+            body: Vec::new(),
+            footer: Vec::new(),
+        }
+    }
+
+    /// Overrides the tone's icon.
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn message(mut self, message: impl Into<SharedString>) -> Self {
+        self.message = Some(message.into());
+        self
+    }
+
+    /// Add a right-aligned footer item (typically `ZButton::...().large()`).
+    pub fn footer(mut self, child: impl IntoElement) -> Self {
+        self.footer.push(child.into_any_element());
+        self
+    }
+}
+
+/// Rows added with `.child(..)` go between the message and the footer.
+impl ParentElement for AlertDialog {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.body.extend(elements);
+    }
+}
+
+impl RenderOnce for AlertDialog {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = alert_colors(self.tone, cx.theme());
+        let width = dialog_width(window.viewport_size().width, window.rem_size());
+        let max_height = (window.viewport_size().height - px(32.)).max(px(0.));
+        let focus_next = self.focus.clone();
+        let focus_prev = self.focus.clone();
+        let icon = self.icon.unwrap_or_else(|| alert_icon(self.tone));
+
+        let header = h_flex()
+            .flex_none()
+            .items_start()
+            .gap(px(14.))
+            .pt(px(22.))
+            .px(px(24.))
+            .pb(px(6.))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .size(px(40.))
+                    .justify_center()
+                    .rounded(tokens::R_ISLAND)
+                    .bg(colors.tile_bg)
+                    .child(Icon::new(icon).color(Color::Custom(colors.icon))),
+            )
+            .child(
+                v_flex().min_w_0().flex_1().child(
+                    Label::new(self.title.clone())
+                        .size(LabelSize::Custom(tokens::FS_TITLE))
+                        .weight(FontWeight::SEMIBOLD),
+                ),
+            );
+
+        let footer = h_flex()
+            .flex_none()
+            .mt(px(8.))
+            .pt(px(18.))
+            .px(px(24.))
+            .pb(px(20.))
+            .gap(px(10.))
+            .child(div().flex_1())
+            .children(self.footer);
+
+        let frame = v_flex()
+            .id(self.id.clone())
+            .debug_selector(|| "zenith-alert-dialog".into())
+            .key_context(DIALOG_CONTEXT)
+            .track_focus(&self.focus)
+            .tab_group()
+            .role(Role::AlertDialog)
+            .aria_label(self.title)
+            .when_some(self.message.clone(), |d, m| d.aria_description(m))
+            .w(width)
+            .max_h(max_height)
+            .bg(colors.bg)
+            .rounded(tokens::R_MODAL)
+            .border_1()
+            .border_color(colors.border)
+            .shadow(tokens::shadow_dialog())
+            .on_action(move |_: &FocusNextControl, w, cx| move_focus(&focus_next, true, w, cx))
+            .on_action(move |_: &FocusPreviousControl, w, cx| move_focus(&focus_prev, false, w, cx))
+            .child(header)
+            .when_some(self.message, |d, message| {
+                d.child(
+                    div()
+                        .id((self.id.clone(), "message"))
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(24.))
+                        .pt(px(10.))
+                        .pb(px(4.))
+                        .text_size(tokens::FS_BASE)
+                        .text_color(colors.message)
+                        .child(message),
+                )
+            })
+            .when(!self.body.is_empty(), |d| {
+                d.child(v_flex().flex_none().px(px(24.)).children(self.body))
+            })
+            .child(footer);
+
+        motion::dialog_in(frame, dialog_animation_id(&self.id))
+    }
+}
+
 #[derive(IntoElement)]
 pub struct ZBanner {
     tone: Tone,
@@ -584,5 +769,189 @@ mod tests {
             assert_eq!(p.btn_clicks[2].get(), 1);
             assert_eq!(p.root_confirm.get(), 0);
         });
+    }
+    fn theme_named(cx: &App, name: &str) -> std::sync::Arc<Theme> {
+        theme::ThemeRegistry::global(cx)
+            .get(name)
+            .unwrap_or_else(|_| panic!("{name} bundled"))
+    }
+
+    const LIGHT: &str = "One Light";
+    const DARK: &str = "Zenith Dark";
+
+    #[test]
+    fn test_alert_icon_per_tone() {
+        assert_eq!(alert_icon(Tone::Info), IconName::Info);
+        assert_eq!(alert_icon(Tone::Warn), IconName::Warning);
+        assert_eq!(alert_icon(Tone::Error), IconName::XCircle);
+        assert_eq!(alert_icon(Tone::Ok), IconName::Check);
+        assert_eq!(alert_icon(Tone::Neutral), IconName::Info);
+    }
+
+    #[gpui::test]
+    fn test_alert_colors_follow_theme(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            let [light, dark] = [LIGHT, DARK].map(|n| theme_named(cx, n));
+            for theme in [&light, &dark] {
+                let a = alert_colors(Tone::Warn, theme);
+                assert_eq!(a.bg, theme.colors().background);
+                assert_eq!(a.tile_bg, theme.status().warning_background);
+                assert_eq!(a.border, theme.colors().border_variant);
+            }
+            for theme in [&light, &dark] {
+                let a = alert_colors(Tone::Warn, theme);
+                assert!(tokens::contrast(a.message, a.bg) >= 4.5);
+            }
+            assert_ne!(
+                alert_colors(Tone::Warn, &light).bg,
+                alert_colors(Tone::Warn, &dark).bg
+            );
+        });
+    }
+
+    struct AlertProbe {
+        focus: FocusHandle,
+        outside: FocusHandle,
+        /// The host's own handle for the Discard button (plan 55.6 passes a plain `cx.focus_handle()`).
+        default: FocusHandle,
+        lines: usize,
+        btn_clicks: [Rc<Cell<usize>>; 3],
+    }
+
+    impl AlertProbe {
+        fn new(lines: usize, cx: &mut Context<Self>) -> Self {
+            Self {
+                focus: cx.focus_handle(),
+                outside: cx.focus_handle().tab_stop(true),
+                default: cx.focus_handle(),
+                lines,
+                btn_clicks: Default::default(),
+            }
+        }
+    }
+
+    impl Render for AlertProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let [b0, b1, b2] = self.btn_clicks.clone();
+            let message = (1..=self.lines)
+                .map(|i| format!("Line {i} of the message"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            div()
+                .child(
+                    AlertDialog::new("probe", Tone::Warn, "Discard changes?", &self.focus)
+                        .message(message)
+                        .child(
+                            ZButton::secondary("b0", "Row")
+                                .on_click(move |_, _, _| b0.set(b0.get() + 1)),
+                        )
+                        .footer(
+                            ZButton::secondary("b1", "Cancel")
+                                .large()
+                                .on_click(move |_, _, _| b1.set(b1.get() + 1)),
+                        )
+                        .footer(
+                            div().debug_selector(|| "probe-footer-button".into()).child(
+                                ZButton::primary("b2", "Discard")
+                                    .track_focus(&self.default)
+                                    .large()
+                                    .key_hint("\u{21b5}")
+                                    .on_click(move |_, _, _| b2.set(b2.get() + 1)),
+                            ),
+                        ),
+                )
+                .child(div().id("outside").track_focus(&self.outside).tab_index(0))
+        }
+    }
+
+    #[gpui::test]
+    fn test_alert_dialog_size_at_real_windows(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, cx| AlertProbe::new(3, cx));
+        for name in [LIGHT, DARK] {
+            cx.update(|_, app| {
+                let theme = theme_named(app, name);
+                theme::GlobalTheme::update_theme(app, theme);
+            });
+            for (w, h) in [(1000., 700.), (1400., 900.), (1000., 420.)] {
+                cx.simulate_resize(gpui::size(px(w), px(h)));
+                cx.run_until_parked();
+                let b = cx
+                    .debug_bounds("zenith-alert-dialog")
+                    .expect("dialog rendered");
+                assert_eq!(b.size.width, px(560.), "{name} {w}x{h}");
+                assert!(b.size.height <= px(h - 32.), "{name} {w}x{h}: {:?}", b.size);
+                let window =
+                    gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(w), px(h)));
+                assert!(window.contains(&b.origin) && window.contains(&b.bottom_right()));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn test_alert_dialog_long_message_fits_1000x420(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, cx| AlertProbe::new(60, cx));
+        cx.simulate_resize(gpui::size(px(1000.), px(420.)));
+        cx.run_until_parked();
+        let dialog = cx
+            .debug_bounds("zenith-alert-dialog")
+            .expect("dialog rendered");
+        assert!(dialog.size.height <= px(388.), "{:?}", dialog.size);
+        let window =
+            gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(1000.), px(420.)));
+        let button = cx
+            .debug_bounds("probe-footer-button")
+            .expect("footer button rendered");
+        assert!(window.contains(&button.origin) && window.contains(&button.bottom_right()));
+        assert!(window.contains(&dialog.bottom_right()));
+    }
+
+    #[gpui::test]
+    fn test_tracked_default_button_stays_a_tab_stop(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (view, cx) = cx.add_window_view(|_, cx| AlertProbe::new(3, cx));
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            view.read(app).focus.clone().focus(window, app);
+            for _ in 0..3 {
+                window.focus_next(app);
+            }
+        });
+        cx.update(|window, app| assert!(view.read(app).default.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn test_alert_dialog_tab_wraps(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (view, cx) = cx.add_window_view(|_, cx| AlertProbe::new(3, cx));
+        cx.run_until_parked();
+
+        cx.update(|window, app| {
+            let d = view.read(app).focus.clone();
+            d.focus(window, app);
+            window.focus_next(app);
+            window.focus_next(app);
+            window.focus_next(app);
+        });
+        cx.run_until_parked();
+
+        // Tab from the last button wraps to the first, never out to the control beside it.
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, app| assert!(!view.read(app).outside.is_focused(window)));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.update(|_, app| assert_eq!(view.read(app).btn_clicks[0].get(), 1));
+
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, app| assert!(!view.read(app).outside.is_focused(window)));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.update(|_, app| assert_eq!(view.read(app).btn_clicks[2].get(), 1));
     }
 }

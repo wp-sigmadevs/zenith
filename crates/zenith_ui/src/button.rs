@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gpui::{ClickEvent, ElementId, FontWeight, Hsla, Role, SharedString};
+use gpui::{ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, Role, SharedString};
 use theme::Theme;
 use ui::{Tooltip, prelude::*};
 
@@ -85,6 +85,7 @@ pub struct ZButton {
     disabled: bool,
     error: bool,
     tab_index: isize,
+    focus: Option<FocusHandle>,
     on_click: Option<OnClick>,
 }
 
@@ -107,6 +108,7 @@ impl ZButton {
             disabled: false,
             error: false,
             tab_index: 0,
+            focus: None,
             on_click: None,
         }
     }
@@ -191,6 +193,15 @@ impl ZButton {
 
     pub fn tab_index(mut self, index: isize) -> Self {
         self.tab_index = index;
+        self
+    }
+
+    /// Track `handle` on the button, so the host can focus it (a dialog's default button).
+    /// A disabled button does not track it: never focus the handle of a disabled button.
+    /// Tab order comes from `ZButton::tab_index`, not from the handle: the button stamps its own
+    /// tab index and tab stop onto the handle each render.
+    pub fn track_focus(mut self, handle: &FocusHandle) -> Self {
+        self.focus = Some(handle.clone());
         self
     }
 
@@ -301,6 +312,7 @@ impl RenderOnce for ZButton {
 
         let on_click = self.on_click.clone();
         let accessible_name = self.accessible_name();
+        let focus = self.focus.clone();
         div()
             .id(self.id)
             .group(group)
@@ -308,7 +320,11 @@ impl RenderOnce for ZButton {
             .aria_label(accessible_name)
             .when(self.disabled, |d| d.opacity(0.4))
             .when(!self.disabled, |d| {
-                d.tab_index(self.tab_index)
+                d.when_some(focus, |d, handle| {
+                    // gpui applies the div's tab settings only to a handle it made itself.
+                    d.track_focus(&handle.tab_index(self.tab_index).tab_stop(true))
+                })
+                    .tab_index(self.tab_index)
                     .focus_ring(tokens::R_CTL, cx)
                     .cursor_pointer()
                     .when_some(on_click.clone(), |d, f| {
@@ -457,5 +473,36 @@ mod tests {
                 gpui::Rgba::from(tokens::rgb(0x2b2d30))
             );
         });
+    }
+
+    struct TrackHost {
+        handle: FocusHandle,
+        count: Rc<Cell<usize>>,
+    }
+
+    impl Render for TrackHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let c = self.count.clone();
+            ZButton::primary("track", "Track")
+                .track_focus(&self.handle)
+                .on_click(move |_, _, _| c.set(c.get() + 1))
+        }
+    }
+
+    #[gpui::test]
+    fn test_zbutton_track_focus(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let count = Rc::new(Cell::new(0));
+        let (view, cx) = cx.add_window_view(|_, cx| TrackHost {
+            handle: cx.focus_handle(),
+            count: count.clone(),
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| view.read(app).handle.clone().focus(window, app));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(count.get(), 1);
     }
 }

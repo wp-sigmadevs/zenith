@@ -25,13 +25,14 @@ pub use button::{ZButton, ZButtonVariant};
 pub use choice::{Segmented, ZCheckbox, ZRadio, ZTab};
 pub use empty_editor::{EmptyEditor, HintRow};
 pub use field::{InlineMessage, Select, TextField, field};
-pub use focus::{
-    DIALOG_CONTEXT, FocusNextControl, FocusPreviousControl, FocusRingExt, move_focus,
-};
+pub use focus::{DIALOG_CONTEXT, FocusNextControl, FocusPreviousControl, FocusRingExt, move_focus};
 pub use keycaps::{KeyCap, KeyCaps};
 pub use logo::LogoMark;
 pub use progress::{Progress, Skeleton, Spinner};
-pub use surface::{DialogFrame, EmptyState, ToastCard, ZBanner};
+pub use surface::{
+    AlertColors, AlertDialog, DialogFrame, EmptyState, ToastCard, ZBanner, alert_colors,
+    alert_icon, dialog_surface,
+};
 pub use tool_window::{ToolWindowHeader, ToolWindowTab, ToolWindowTabs};
 
 /// Called from `zenith::init`. `zed.rs` unwraps `zenith.json`, which binds this
