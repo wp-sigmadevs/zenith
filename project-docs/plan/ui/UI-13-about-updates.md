@@ -341,3 +341,10 @@ Report: first line DONE|PARTIAL|BLOCKED; files changed; each gate with exit code
 1. **Background checks on by default?** `zenith.updates.check_automatically` default true sends one request to api.github.com (IP + "Zenith/<version>") at most every 4 h. Recommendation: **on** (O1 needs it to show a notice); the setting turns it off.
 2. **What counts as "stable"?** The workflow marks every `0.*` release as a GitHub pre-release (V8). The plan uses the tag instead: `zenith-v0.1.1` is stable, `zenith-v0.1.1-alpha.2` is a pre-release. All tags so far are `-alpha`, so nobody gets an update until `zenith-v0.1.0` exists unless they turn on beta updates. Recommendation: **use the tag** (as planned) and leave the workflow's flag alone.
 3. **Install before signing exists?** O2 asks for signature and checksum; signing is not set up. Recommendation: **allow one-click install with checksum + `codesign --verify` now** (no weaker than a manual download, R2), with the Team-ID/notarisation check switching on automatically when CI sets `ZENITH_TEAM_ID`. Alternative: until then "Install and Restart" opens the release page instead.
+
+## 13.5 as built (supersedes §13.5 steps 2/3/6, §6 auto_update hook, test 6/11, R7, R9)
+
+- No upstream edit: `crates/auto_update` has zero diff. `zenith_about::install` owns download (own client, streaming cap, exact CDN hosts, one https hop), single read-only `hdiutil attach`, verify and `rsync` from that same mount through a fake-able `Runner`, then detach (RAII force-detach on drop). Nothing is added to the plan 02 hook ledger.
+- Signed builds: `codesign --verify --deep --strict -R=...leaf[subject.OU] = "<TEAM>"` plus `spctl`; Team ID must be 10 alphanumerics.
+- Version gate (§6b-11) runs whenever `ZENITH_TEAM_ID` is set, but `script/bundle-mac` does not stamp the version. Stamp it BEFORE setting `ZENITH_TEAM_ID` in CI (13.4), or every signed update fails.
+- Open follow-ups: writability pre-check before download (R5), timeout for `detach_now`, multi-volume images not rejected.
