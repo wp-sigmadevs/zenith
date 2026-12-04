@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ElementId, FocusHandle, FontWeight, Hsla, ParentElement, Pixels, Role, SharedString,
+    AnyElement, ElementId, FocusHandle, FontWeight, Hsla, ParentElement, Pixels, Role, ScrollHandle,
+    SharedString,
 };
 use theme::Theme;
 use ui::prelude::*;
@@ -193,6 +194,7 @@ pub struct AlertDialog {
     icon: Option<IconName>,
     title: SharedString,
     message: Option<SharedString>,
+    scroll: Option<ScrollHandle>,
     focus: FocusHandle,
     body: Vec<AnyElement>,
     footer: Vec<AnyElement>,
@@ -211,6 +213,7 @@ impl AlertDialog {
             icon: None,
             title: title.into(),
             message: None,
+            scroll: None,
             focus: focus.clone(),
             body: Vec::new(),
             footer: Vec::new(),
@@ -225,6 +228,12 @@ impl AlertDialog {
 
     pub fn message(mut self, message: impl Into<SharedString>) -> Self {
         self.message = Some(message.into());
+        self
+    }
+
+    /// Tracks the scrolling message region, so the host can scroll a long message from the keyboard.
+    pub fn scroll_handle(mut self, handle: &ScrollHandle) -> Self {
+        self.scroll = Some(handle.clone());
         self
     }
 
@@ -250,6 +259,7 @@ impl RenderOnce for AlertDialog {
         let focus_next = self.focus.clone();
         let focus_prev = self.focus.clone();
         let icon = self.icon.unwrap_or_else(|| alert_icon(self.tone));
+        let scroll = self.scroll.clone();
 
         let header = h_flex()
             .flex_none()
@@ -310,6 +320,7 @@ impl RenderOnce for AlertDialog {
                         .id((self.id.clone(), "message"))
                         .min_h_0()
                         .overflow_y_scroll()
+                        .when_some(scroll, |d, handle| d.track_scroll(&handle))
                         .px(px(24.))
                         .pt(px(10.))
                         .pb(px(4.))

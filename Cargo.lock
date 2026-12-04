@@ -23549,6 +23549,7 @@ dependencies = [
  "language",
  "lsp",
  "markdown",
+ "menu",
  "paths",
  "project",
  "release_channel",
@@ -23560,9 +23561,11 @@ dependencies = [
  "theme",
  "theme_settings",
  "ui",
+ "ui_prompt",
  "util",
  "workspace",
  "zed_actions",
+ "zenith_ui",
 ]
 
 [[package]]

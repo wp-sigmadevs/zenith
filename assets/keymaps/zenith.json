@@ -362,4 +362,21 @@
       "shift-backspace": "zenith_welcome::RemoveRecentProject",
     },
   },
+  {
+    // Zenith's in-window prompts (Save changes, delete, quit). ⌘. answers Cancel, as in the macOS
+    // alert; the prompt does nothing when it has no Cancel answer, so ⌘. never picks another one.
+    // The base keymap's Left/Right/h/l step the buttons of ui_prompt's card; here they would only
+    // scroll the detail text (Up/Down/Home/End do that), so Left and Right move focus between the
+    // buttons and h and l are released.
+    "context": "Prompt",
+    "unbind": {
+      "h": "menu::SelectPrevious",
+      "l": "menu::SelectNext",
+    },
+    "bindings": {
+      "cmd-.": "menu::Cancel",
+      "left": "zenith_ui::FocusPreviousControl",
+      "right": "zenith_ui::FocusNextControl",
+    },
+  },
 ]
