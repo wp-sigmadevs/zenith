@@ -158,7 +158,7 @@ Fork rules: README.md starts with the `> [!IMPORTANT]` review line; never remove
   pub enum Outcome { UpToDate, Available(Release) }
 
   /// `body` is untrusted. Never panics; unknown fields ignored; bad entries skipped.
-  pub fn pick(body: &[u8], current: &semver::Version, beta: bool) -> anyhow::Result<Option<Release>>; // highest eligible candidate
+  pub fn pick(body: &[u8], beta: bool) -> anyhow::Result<Option<Release>>; // highest eligible candidate
   pub fn outcome(best: Option<Release>, current: &semver::Version) -> Outcome; // Available iff best.version > *current
   /// Parses `shasum -a 256` output for exactly `expected_name`; returns the 32-byte digest.
   pub fn parse_sum(body: &[u8], expected_name: &str) -> anyhow::Result<[u8; 32]>;
@@ -267,6 +267,28 @@ Fork rules: README.md starts with the `> [!IMPORTANT]` review line; never remove
   - Record both in `project-docs/plan/02-fork-architecture.md` "Approved upstream hooks" when 13.5 is built (not before; the ledger lists built hooks).
 - Fork files: listed in the header table. `assets/settings/default.json` change ⇒ run the touched crates' tests (CLAUDE.md fork reflex).
 - **UI-07b (owner of the menu bar) must**: add a row to "Zenith (app menu)" right after "About Zenith": `Check for Updates… | zenith_about::CheckForUpdates | add`; and remove "Check for Updates (updater points at Zed, plan 13/18)" from §4 "Missing / File". Until UI-07b builds that, 13.3 leaves the menu alone (the palette action works). Upstream's `auto_update::Check` stays in `DROP` (`crates/zenith_menus/src/app_menu.rs:15`).
+
+## 6b. Security requirements for 13.3 and 13.5 (security review of 13.2, 2026-12-04)
+
+`pick` ignores the running version: always pass its result through `outcome()`.
+
+13.3 (fetch and check):
+1. Cap the body while reading (`take(MAX_BODY + 1)`); the 15 s timeout covers reading the body too.
+2. API call with redirects off; any 3xx is an error.
+3. Re-check the cached pick (`zenith-updates-latest`) on read with the same rules as `pick` (empty build metadata, `beta || pre.is_empty()`, size `1..=MAX_DMG`). Clear the ETag and cached pick when `zenith.updates.beta` changes (else a 304 re-offers a cached beta after the user turned beta off, breaking O3).
+4. `x-ratelimit-reset`: saturating arithmetic, clamp 24 h.
+5. CI stamps non-tag builds `0.0.0-dev.<sha7>` (valid semver): decide in 13.3 whether that counts as DevBuild.
+
+13.5 (download and install):
+6. `.sha256` is its own request capped with `take(MAX_SUM + 1)`; call `parse_sum(body, &release.dmg_name())` (the DMG name, not the `.sha256` name).
+7. Upstream `download_release` has no size cap: stop as soon as bytes exceed `release.dmg_size`.
+8. Order: size equals `dmg_size`, SHA-256 matches, only then `hdiutil attach`. Hash, verify and install the same file in the 0700 `InstallerDir`; no re-download; no path or name from the JSON.
+9. Downgrade guard again right before install, on the same `Release` that built the URL.
+10. D9 verifies `<mnt>/Zenith.app` but `install_release_macos` rsyncs `<tmp>/Zenith/<running_app_filename>/`: verify the exact directory rsync copies, or refuse when the running app is not `Zenith.app`.
+11. With `TEAM_ID` on: the mounted app's version must equal `release.version` (blocks a genuine old DMG uploaded under a higher tag).
+12. Redirects on assets: enforce https on every hop if the API exposes it, else document under R7.
+13. Set a Zenith User-Agent on asset requests (`Client::global` sends `Zed/<version>`).
+14. CI tag regex (`build-mac-dmg.yml:71`) allows `alpha.01`, which semver rejects (release published but never offered): tighten in 13.4.
 
 ## 7. Visual acceptance (owner, Zenith Dark, next to `61-about-and-updates.png`)
 

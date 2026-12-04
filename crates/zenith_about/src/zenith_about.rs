@@ -3,6 +3,8 @@
 
 mod window;
 
+pub mod feed;
+
 pub use window::AboutWindow;
 
 use gpui::App;

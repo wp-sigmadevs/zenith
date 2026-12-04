@@ -23257,11 +23257,14 @@ dependencies = [
 name = "zenith_about"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "client",
  "gpui",
  "menu",
  "release_channel",
  "semver",
+ "serde",
+ "serde_json",
  "settings",
  "theme",
  "theme_settings",
