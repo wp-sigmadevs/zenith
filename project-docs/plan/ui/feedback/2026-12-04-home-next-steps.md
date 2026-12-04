@@ -32,7 +32,8 @@ Work straight down the build track. Never idle the planning track: while a build
 | B8 | UI-13 13.2 release-feed + checksum parsers | T2 | — | **done in code** (pure parsers, Opus + security reviewed; security reqs in UI-13 §6b) |
 | B9 | UI-13 13.3 GitHub check every 4 h + "Check for Updates…" + "Update available" notice | T2 | B8 | **done in code, not seen in app** (Opus x3 rounds, security, a11y; Install button is "Open release page" until B10) |
 | B10 | UI-13 13.5 download → size + SHA-256 + `codesign --verify` → install → restart; downgrade blocked | T2 | B9 | **done in code, not seen in app** (`0adbf0bbda`; Opus + security + a11y round 1, Opus round 2 no MUST). Follow-ups: writability pre-check before download, `detach_now` timeout, version gate needs bundle-mac version stamp before `ZENITH_TEAM_ID` is set |
-| B11 | UI-13 13.6 CI publishes `zenith-remote-server`; remote dev downloads it from GitHub Releases, not Zed | T2 (CI) | owner "go" on CI edit |
+| B11a | UI-13 13.4 release stamps (tag regex, Info.plist version, ad-hoc version gate): **done in code 2026-12-04** (`a4d4e62aab`, `c4cca9e74c`); never run in a real CI/bundle build | T2 (CI) | done |
+| B11b | UI-13 13.6 CI publishes `zenith-remote-server`; remote dev downloads it from GitHub Releases, not Zed | T2 (CI) | owner "go" on CI edit |
 | B12 | **Release `zenith-v0.2.0-beta.2`** (or plain `0.2.0` after O1 QA passes) | owner "push" | B7-B10 |
 | B13 | UI-55 55.1 kit: `AlertDialog`, `alert_icon`, `alert_colors`, `dialog_surface`, `ZButton::track_focus` | T1 | — |
 | B14 | UI-55 55.2 Zenith prompt renderer replaces native alerts (560 px, no cmd-D) | T2 | B13 |

@@ -53,5 +53,8 @@ expect_phpantom fail "$t/arch.app"
 grep -Fxq 'phpantom_check "$app" "$exe_name"' "$v" || { echo "FAIL: full verify path does not call phpantom_check"; exit 1; }
 # shellcheck disable=SC2016  # same: literal text of the call
 grep -Fxq 'leak_check "$app"' "$v" || { echo "FAIL: full verify path does not call leak_check"; exit 1; }
-n=$((n + 2))
+# A version mismatch must fail the release build, never just warn.
+# shellcheck disable=SC2016  # literal text of the call
+grep -Fxq '    fail "app version $short_ver differs from release version $expected_ver"' "$v" || { echo "FAIL: version mismatch no longer fails"; exit 1; }
+n=$((n + 3))
 echo "test-verify-zenith-dmg: OK ($n cases)"
