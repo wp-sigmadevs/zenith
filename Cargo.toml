@@ -274,6 +274,7 @@ members = [
     "crates/zenith_refactor",
     "crates/zenith_scratches",
     "crates/zenith_search",
+    "crates/zenith_settings_sync",
     "crates/zenith_splash",
     "crates/zenith_templates",
     "crates/zenith_title_bar",
@@ -580,6 +581,7 @@ zenith_rails = { path = "crates/zenith_rails" }
 zenith_refactor = { path = "crates/zenith_refactor" }
 zenith_scratches = { path = "crates/zenith_scratches" }
 zenith_search = { path = "crates/zenith_search" }
+zenith_settings_sync = { path = "crates/zenith_settings_sync" }
 zenith_splash = { path = "crates/zenith_splash" }
 zenith_templates = { path = "crates/zenith_templates" }
 zenith_title_bar = { path = "crates/zenith_title_bar" }
@@ -939,6 +941,7 @@ rand = { version = "0.9", default-features = false, features = ["std", "std_rng"
 raw-window-handle = "0.6"
 rayon = "1.8"
 regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
+ring = "0.17"
 # WARNING: If you change this, you must also publish a new version of zed-reqwest to crates.io
 reqwest = { git = "https://github.com/zed-industries/reqwest.git", rev = "33bc764aa15ff7b200bf7c93bd96e24878d53e14", default-features = false, features = [
     "http2",

@@ -13,7 +13,7 @@ path = "src/zenith.rs"
 doctest = false
 
 [features]
-default = ["welcome", "search", "rails", "php", "inspections", "look", "todo", "splash", "markdown", "problems", "folds", "templates", "scratches", "local_history", "wordpress", "laravel", "external_libraries", "nextjs", "postfix", "http", "refactor", "agent_review", "navbar", "deploy", "menus", "trust"]
+default = ["welcome", "search", "rails", "php", "inspections", "look", "todo", "splash", "markdown", "problems", "folds", "templates", "scratches", "local_history", "wordpress", "laravel", "external_libraries", "nextjs", "postfix", "http", "refactor", "agent_review", "navbar", "deploy", "menus", "trust", "settings_sync"]
 welcome = ["dep:zenith_welcome"]
 search = ["dep:zenith_search"]
 rails = ["dep:zenith_rails"]
@@ -40,6 +40,7 @@ navbar = ["dep:zenith_navbar"]
 deploy = ["dep:zenith_deploy"]
 menus = ["dep:zenith_menus"]
 trust = ["dep:zenith_trust"]
+settings_sync = ["dep:zenith_settings_sync"]
 
 [dependencies]
 diagnostics.workspace = true
@@ -72,6 +73,7 @@ zenith_problems = { workspace = true, optional = true }
 zenith_rails = { workspace = true, optional = true }
 zenith_scratches = { workspace = true, optional = true }
 zenith_search = { workspace = true, optional = true }
+zenith_settings_sync = { workspace = true, optional = true }
 zenith_splash = { workspace = true, optional = true }
 zenith_templates = { workspace = true, optional = true }
 zenith_todo = { workspace = true, optional = true }

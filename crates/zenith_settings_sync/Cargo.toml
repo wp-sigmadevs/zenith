@@ -1,0 +1,21 @@
+[package]
+name = "zenith_settings_sync"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/zenith_settings_sync.rs"
+doctest = false
+
+[dependencies]
+base64.workspace = true
+ring.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
