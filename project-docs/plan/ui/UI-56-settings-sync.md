@@ -277,6 +277,27 @@ Built (56.1, 2026-12-04), differences from the plan text above: `derive_key` and
 | target whose parent is a symlink out of `config_dir` (FakeFs) | `Err` |
 | extension id `php`, `blade-2` / `PHP`, `../x`, 65 chars | Ok / Err |
 
+Built (56.2, 2026-12-04; review round 1 applied), differences from the plan text above:
+- Files added: `src/jsonc.rs` (a span-keeping JSON-with-comments reader: depth 64, 256 KiB, errors carry line and column only) and `src/classify.rs` (`exec_changes`, `keymap_exec_changes`). Duplicate keys refuse the file as `DuplicateKey` (row 248 still gives `Err`, with a different variant). Entry points: `strip_settings`, `check_json_file`, `check_template`, `prepare_for_push(path, text)`; `ensure_within(config_dir, resolved_parent)` is the pure half of the symlink row.
+- Parser agreement: `/*/` is refused (`Malformed`). serde_json_lenient 0.2.4 `de.rs:329-336` reads the `*` of `/*` as the `*` of `*/`, so there `/*/` closes at once and a key after it is live, while a naive reader hides it.
+- Every path rule (secret, machine-local, exec) is also applied after dropping a leading override key (`dev`, `nightly`, `preview`, `stable`, `macos`, `linux`, `windows`) and under `profiles.<name>.settings`, repeatedly (`macos.terminal.env`, `profiles.p.settings.macos.zenith.sync`).
+- Secret path fix: `dap.*.env` (not `dap.*.binary.env`); `dap.*.binary` is machine-local.
+- New executable-class rows (§4.4): `agent.always_allow_tool_actions`, `agent.profiles.*.always_allow_tool_actions`, `session.trust_all_worktrees`, `prettier.plugins`, `languages.*.prettier.plugins`, `zenith.scratches.runners` (the whole array counts); the name rule is widened with `paths commands urls bin exe exec script scripts runner runners plugin plugins hook hooks interpreter runtime`; keymap actions are widened with `agent::AllowAlways`, `agent::AllowOnce`, `agent::AuthorizeToolCall`.
+- Args scan (T3): a flag named like a secret (`--github-token`), `NAME=value` elements with a secret name (a `-e` argument followed by an `API_KEY=…` element), and a header flag (`--header`, `--headers`, `-h`) followed by a secret header line.
+- Error paths: a key that holds a token prefix is shown as `<key>` in `RefusedSecret`, `DuplicateKey`, `Dropped` and `ExecChange` paths; other keys are reduced to `[A-Za-z0-9_-.*[]]`, 120 chars.
+
+Open items from the 56.2 review (not built):
+- `templates/<name>` assumes a flat file, but templates may be folders (`zenith_templates/src/template.rs` *verify*): `check_path` needs the real layout before 56.3 collects them.
+- `ExecChange.local/remote` text is shown in the confirm prompt: bidi and zero-width characters need escaping there, and a value longer than 200 characters is shown as its first 100 and last 100 with a `[N chars hidden]` mark, so 56.6 needs a "show full value" view before the user can approve one that was cut (UI side, 56.6).
+- Contract for 56.3: `exec_changes(local, remote)` takes the STRIPPED local text and the stripped remote text (the baseline is the current local value after the same strip, R0 R2a); passing the raw local file would show secret and machine-local keys as differences.
+- Keymap: `action::Sequence` (expanded by Zed, nestable, `keymap_file.rs` `ActionSequence::build_sequence`) is dangerous whatever it holds, so a harmless sequence is also confirmed (fail closed); its inner actions are searched to depth 8 and the first dangerous one that is not itself a sequence is named in the prompt (`[terminal::SendText] …`).
+- The head-and-tail cut in `shown` applies to every exec value, not only keymap actions: a payload placed in the hidden middle of a long settings value (a `shell`, `command` or `args` string) is not visible in the prompt, so 56.6 must offer the full value before approval.
+- `shown` does not escape format characters (RLO and other bidi controls, zero-width characters); 56.6 must escape them when it renders the value.
+- `task::Rerun`, `editor::SpawnNearestTask` and `debugger::Start` are not in `DANGEROUS_ACTIONS`. That matters only if `tasks.json` / `debug.json` ever sync (today they do not, §10 Q4); add them with that change.
+- `classify::walk` is O(n^2) in the number of keys per object (linear `find`); fine at 256 KiB, use a map if profiling says otherwise.
+- Value-scan prefixes: more providers (Stripe `sk_live_`, npm `npm_`, Slack `xapp-`, Azure, PEM variants) can be added; the list is plan T3 only.
+- The FakeFs symlink row (a target whose parent is a symlink out of `config_dir`) and `Fs`-based collection belong to 56.3.
+
 ### 56.3 Decision engine, merge, backups, state (pure + FakeFs) — T2
 - Files: `src/engine.rs`, `src/merge.rs`, `src/state.rs`.
 - One test per row of the §5.2 table (10 rows) with literal hashes `"a"`, `"b"`, `"c"`, `∅`; plus:
