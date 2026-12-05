@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ElementId, FocusHandle, FontWeight, Hsla, ParentElement, Pixels, Role, ScrollHandle,
-    SharedString,
+    AnyElement, ElementId, FocusHandle, FontWeight, Hsla, ParentElement, Pixels, Role,
+    ScrollHandle, SharedString,
 };
 use theme::Theme;
 use ui::prelude::*;
@@ -201,6 +201,7 @@ pub struct AlertDialog {
     title: SharedString,
     message: Option<SharedString>,
     scroll: Option<ScrollHandle>,
+    wide: bool,
     focus: FocusHandle,
     body: Vec<AnyElement>,
     footer: Vec<AnyElement>,
@@ -220,10 +221,18 @@ impl AlertDialog {
             title: title.into(),
             message: None,
             scroll: None,
+            wide: false,
             focus: focus.clone(),
             body: Vec::new(),
             footer: Vec::new(),
         }
+    }
+
+    /// The form-dialog width (`W_DIALOG`, 560) instead of the alert width (`W_ALERT`, 440), for a
+    /// dialog with rows under the message (Open Project, UI-55 55.6).
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
+        self
     }
 
     /// Overrides the tone's icon.
@@ -260,7 +269,12 @@ impl ParentElement for AlertDialog {
 impl RenderOnce for AlertDialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = alert_colors(self.tone, cx.theme());
-        let width = alert_width(window.viewport_size().width, window.rem_size());
+        let (viewport, rem) = (window.viewport_size().width, window.rem_size());
+        let width = if self.wide {
+            dialog_width(viewport, rem)
+        } else {
+            alert_width(viewport, rem)
+        };
         let max_height = (window.viewport_size().height - px(32.)).max(px(0.));
         let focus_next = self.focus.clone();
         let focus_prev = self.focus.clone();
