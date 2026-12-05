@@ -605,7 +605,7 @@ impl DebugPanel {
                 session = parent;
             }
             let binary = session.read(cx).binary()?;
-            let content = serde_json::to_string_pretty(&binary).ok()?;
+            let content = serde_json::to_string_pretty(&binary.redacted()).ok()?;
             Some(content)
         });
         if let Some(content) = content {

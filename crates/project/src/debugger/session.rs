@@ -990,7 +990,7 @@ impl Session {
                 console
                     .send(format!(
                         "Tried to launch debugger with: {}",
-                        serde_json::to_string_pretty(&binary.request_args.configuration)
+                        serde_json::to_string_pretty(&binary.redacted().request_args.configuration)
                             .unwrap_or_default(),
                     ))
                     .await

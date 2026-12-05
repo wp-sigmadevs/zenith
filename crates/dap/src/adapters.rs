@@ -193,7 +193,7 @@ impl DebugTaskDefinition {
 }
 
 /// Created from a [DebugTaskDefinition], this struct describes how to spawn the debugger to create a previously-configured debug session.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct DebugAdapterBinary {
     pub command: Option<String>,
     pub arguments: Vec<String>,
@@ -482,5 +482,114 @@ impl DebugAdapter for FakeAdapter {
                 configuration: task_definition.config.clone(),
             },
         })
+    }
+}
+
+// Zenith: env values (the whole shell env plus `.env`) must never reach the clipboard, the
+// Debug Console or logs. `redacted` is the one helper every display/serialize path uses.
+impl DebugAdapterBinary {
+    pub const REDACTED: &'static str = "[REDACTED]";
+
+    /// A copy safe to show or serialize: every value in `envs` and in
+    /// `request_args.configuration["env"]` (object, array or string) is replaced with `[REDACTED]`; names are kept.
+    pub fn redacted(&self) -> Self {
+        let mut binary = self.clone();
+        for value in binary.envs.values_mut() {
+            *value = Self::REDACTED.to_string();
+        }
+        if let Some(env) = binary.request_args.configuration.get_mut("env") {
+            let redacted = || serde_json::Value::String(Self::REDACTED.to_string());
+            match env {
+                serde_json::Value::Object(map) => map.values_mut().for_each(|v| *v = redacted()),
+                serde_json::Value::Array(items) => items.iter_mut().for_each(|v| *v = redacted()),
+                serde_json::Value::Null => {}
+                other => *other = redacted(),
+            }
+        }
+        binary
+    }
+}
+
+// Zenith: hand-written so Debug prints env names only, never values.
+impl Debug for DebugAdapterBinary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DebugAdapterBinary")
+            .field("command", &self.command)
+            .field("arguments", &self.arguments)
+            .field(
+                "envs",
+                &self.envs.keys().collect::<std::collections::BTreeSet<_>>(),
+            )
+            .field("cwd", &self.cwd)
+            .field("connection", &self.connection)
+            .field("request_args", &self.redacted().request_args)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn binary_with_secrets() -> DebugAdapterBinary {
+        DebugAdapterBinary {
+            command: Some("adapter".into()),
+            arguments: vec![],
+            envs: HashMap::from_iter([
+                ("PLAIN_VAR".to_string(), "dummy-not-a-secret-1".to_string()),
+                ("API_KEY".to_string(), "dummy-not-a-secret-2".to_string()),
+            ]),
+            cwd: None,
+            connection: None,
+            request_args: StartDebuggingRequestArguments {
+                configuration: json!({
+                    "program": "main",
+                    "env": { "NESTED_VAR": "dummy-not-a-secret-3" },
+                }),
+                request: StartDebuggingRequestArgumentsRequest::Launch,
+            },
+        }
+    }
+
+    #[test]
+    fn redacted_keeps_env_names_and_drops_values() {
+        let binary = binary_with_secrets();
+        let redacted = binary.redacted();
+
+        assert_eq!(redacted.envs.len(), 2);
+        assert!(redacted.envs.values().all(|v| v == "[REDACTED]"));
+        assert!(redacted.envs.contains_key("API_KEY"));
+        assert_eq!(
+            redacted.request_args.configuration,
+            json!({ "program": "main", "env": { "NESTED_VAR": "[REDACTED]" } })
+        );
+
+        let serialized = serde_json::to_string_pretty(&redacted).unwrap();
+        assert!(!serialized.contains("dummy-not-a-secret"));
+        // The original is untouched.
+        assert_eq!(binary.envs["API_KEY"], "dummy-not-a-secret-2");
+    }
+
+    #[test]
+    fn redacted_covers_array_and_string_env() {
+        for env in [
+            json!(["A=dummy-not-a-secret-4"]),
+            json!("dummy-not-a-secret-5"),
+        ] {
+            let mut binary = binary_with_secrets();
+            binary.request_args.configuration = json!({ "env": env });
+            let serialized = serde_json::to_string(&binary.redacted()).unwrap();
+            assert!(!serialized.contains("dummy-not-a-secret-4"), "{serialized}");
+            assert!(!serialized.contains("dummy-not-a-secret-5"), "{serialized}");
+        }
+    }
+
+    #[test]
+    fn debug_prints_env_names_only() {
+        let printed = format!("{:?}", binary_with_secrets());
+        assert!(!printed.contains("dummy-not-a-secret"), "{printed}");
+        assert!(printed.contains("API_KEY") && printed.contains("PLAIN_VAR"));
+        assert!(printed.contains("NESTED_VAR"));
     }
 }

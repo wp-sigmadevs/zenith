@@ -14,7 +14,11 @@ fn parse_env_map_from_noisy_output(output: &str) -> Result<collections::HashMap<
             return Ok(env_map);
         }
     }
-    anyhow::bail!("Failed to find JSON in shell output: {output}")
+    // Zenith: report the length only; the raw output holds the whole environment.
+    anyhow::bail!(
+        "Failed to find JSON in shell output ({} bytes)",
+        output.len()
+    )
 }
 
 pub fn print_env() {
@@ -59,13 +63,15 @@ fn parse_env_output(
         Err(parse_error) => {
             if !status.success() {
                 anyhow::bail!(
-                    "{}. Failed to deserialize environment variables from json: {parse_error}. output: {env_output}",
+                    "{}. Failed to deserialize environment variables from json: {parse_error}. output: {} bytes",
                     failed_capture_error(),
+                    env_output.len(),
                 );
             }
 
             anyhow::bail!(
-                "Failed to deserialize environment variables from json: {parse_error}. output: {env_output}"
+                "Failed to deserialize environment variables from json: {parse_error}. output: {} bytes",
+                env_output.len(),
             );
         }
     }
@@ -153,10 +159,10 @@ async fn capture_unix(
         },
         || {
             format!(
-                "login shell exited with {}. stdout: {:?}, stderr: {:?}",
+                "login shell exited with {}. stdout: {} bytes, stderr: {} bytes",
                 process_output.status,
-                String::from_utf8_lossy(&process_output.stdout),
-                String::from_utf8_lossy(&process_output.stderr),
+                process_output.stdout.len(),
+                process_output.stderr.len(),
             )
         },
     )
@@ -299,10 +305,10 @@ async fn capture_windows(
         },
         || {
             format!(
-                "Command {cmd:?} failed with {}. stdout: {:?}, stderr: {:?}",
+                "Command {cmd:?} failed with {}. stdout: {} bytes, stderr: {} bytes",
                 output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
+                output.stdout.len(),
+                output.stderr.len(),
             )
         },
     )
@@ -378,5 +384,23 @@ mod tests {
             env_map.get("SHELL").map(String::as_str),
             Some(path!("/bin/zsh"))
         );
+    }
+
+    // Zenith: parse-failure errors must not embed the raw shell output (it holds secrets).
+    #[test]
+    fn parse_env_output_error_never_contains_raw_output() {
+        let env_output = "FOO=dummy-not-a-secret {not json";
+        for code in [0, 1] {
+            let error = parse_env_output(env_output, &exit_status(code), String::new, || {
+                "login shell failed".to_string()
+            })
+            .expect_err("garbage output must fail to parse")
+            .to_string();
+            assert!(!error.contains("dummy-not-a-secret"), "{error}");
+            assert!(
+                error.contains(&format!("{} bytes", env_output.len())),
+                "{error}"
+            );
+        }
     }
 }
