@@ -192,6 +192,11 @@ cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
 - Queue: `project-docs/plan/ui/feedback/2026-12-03.md` (terminal Nerd Font fallback, UI-13 13.1/13.2, light-theme pass 2, 13.6 remote server asset, "Update" label, ignore hanging upstream test, then UI-55 → UI-07b → UI-56).
 - Details: `fork-findings.md` 2026-12-03 (work machine). Next two home days: `project-docs/plan/ui/feedback/2026-12-04-home-next-steps.md`.
 
+## 2026-12-06 status (home machine)
+- **Release `zenith-v0.2.0-beta.2` started**: `main` = `develop` = `ui/00-design-tokens` = `29ce52c5f5`, tag pushed, CI run `47553866305` builds the DMG as a DRAFT (beta.1 took 2h42m). Owner publishes after a look; publishing is what lets the in-app updater see it. beta.1 has no updater (About window landed later), so beta.1 users download beta.2 by hand once. Release notes: manual update this once; remote dev over SSH downloads Zed's remote server; DMG ad-hoc signed, not notarised.
+- Built from the alpha.10 app look (all committed): plain licences link, matching radii (`ZTooltip`, well frame), Enter hint follows focus, button labels centred without the hint, rail press tile gone + 4 px gap, ping-pong install bar, PHP dialog on `AlertDialog::extra_wide()` (768 px, ellipsised paths), Install CLI back in the app menu, phpstan only expected when used, stale Zenith-written PHPantom path cleared silently. Debugger env redaction (`DebugAdapterBinary::redacted()`) pushed.
+- Not seen in the running app: everything after alpha.10 (owner wants no more test bundles; the draft is the look). Open: link role for the licences link, `zenith_look` prompt hint defect, tooltips elsewhere keep the old radius, phpstan detection misses packages that only pull phpstan in, `handle_missing` stats the disk on the main thread, redaction gaps (client.rs:135 debug log, RPC view, C# `environment`).
+
 ## 2026-12-05 status (home machine)
 - Branch `ui/00-design-tokens`: pushed by the owner's word: `origin` = local HEAD `d0fd84579c` (a11y `0917177ee0`, security `d0fd84579c`).
 - Built since 2026-12-03: UI-13 13.1-13.5, UI-55 55.1-55.4 and 55.6 (Open Project dialog), UI-56 56.1-56.3, menu fix + Check for Updates, one popup shadow `shadow_popup`, rail hover pill, PHP tools toasts, PHPantom not-installed notice. Per-chunk commits: `project-docs/plan/ui/README.md` build status.
