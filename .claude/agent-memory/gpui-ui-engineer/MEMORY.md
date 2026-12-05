@@ -30,3 +30,6 @@
 - [Dialog size / About facts](gpui-dialog-sizes-about-facts.md) — no invisible(), Bounds::contains edge, test font width, shared scratchpad clobber (zenith_look/about, 2026-12-05)
 - [Owner review fixes facts](gpui-owner-review-fixes-facts.md) — About auto height/test resize, shadow_popup, php toasts, rail hover pill (2026-12-05)
 - [Open Project dialog facts](gpui-open-project-dialog-facts.md) — AlertDialog build, tab/Enter rules, wide(), removed keymap block, rem trap (zenith_welcome)
+- [Rail/PHP/toast facts](gpui-rail-php-toast-facts.md) — pressed-tile cause, pill gap maths, PHP modal on AlertDialog, ping-pong thumb (2026-12-05)
+- [Link/tooltip/hint facts](gpui-link-tooltip-hint-facts.md) — ZButton::link plain text, ZTooltip R_CTL, inset accent, Enter hint follows focus, Style-inspection radius tests
+- [Button centre / XL dialog facts](gpui-button-centre-xl-dialog-facts.md) — ghost+overlay hint layout, extra_wide, ellipsis_box, dropdown centring, sabotage mtime trap (2026-12-06)
