@@ -917,7 +917,7 @@ fn dropdown_label(label: impl IntoElement) -> AnyElement {
 /// A box that fills the room left in its row, may shrink below its text, and ends text that does
 /// not fit with an ellipsis on one line (the text style cascades into the labels inside).
 fn ellipsis_box() -> Div {
-    div().flex_1().min_w_0().truncate()
+    div().flex_1().min_w_0().truncate().text_left()
 }
 
 fn interpreter_entry(interpreter: &PhpInterpreter) -> String {
@@ -1750,6 +1750,8 @@ mod tests {
             Some(TextOverflow::Truncate(_))
         ));
         assert_eq!(style.white_space, Some(WhiteSpace::Nowrap));
+        // A full-width dropdown trigger centres its content; the label box must reset that.
+        assert_eq!(style.text_align, Some(gpui::TextAlign::Left));
     }
 
     /// Enter on a focused button presses that button, as in the Open Project dialog: on Cancel it
