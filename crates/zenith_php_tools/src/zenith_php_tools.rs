@@ -724,7 +724,11 @@ actions!(
         /// Deletes this project type's Zenith-managed PHP tools.
         Remove,
         /// Opens the last PHP tools install log, read-only.
-        ShowInstallLog
+        ShowInstallLog,
+        /// Installs PHPantom (PHP code intelligence) when it is missing.
+        InstallPhpantom,
+        /// Turns PHPantom off for PHP.
+        DisablePhpantom
     ]
 );
 
@@ -767,6 +771,15 @@ pub fn init(cx: &mut App) {
         });
         workspace.register_action(|workspace, _: &ShowInstallLog, window, cx| {
             show_install_log(workspace, window, cx)
+        });
+        workspace.register_action(|workspace, _: &InstallPhpantom, _, cx| {
+            let project = workspace.project().clone();
+            let fs = project.read(cx).fs().clone();
+            phpantom::install_phpantom(fs, project, None, cx)
+        });
+        workspace.register_action(|workspace, _: &DisablePhpantom, _, cx| {
+            let fs = workspace.project().read(cx).fs().clone();
+            phpantom::disable_phpantom(fs, cx)
         });
     })
     .detach();

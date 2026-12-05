@@ -6,8 +6,11 @@
 //! in a sidecar file) are ever removed.
 
 use crate::php_config::PHPANTOM_SERVER as PHPANTOM;
-use gpui::{App, AppContext as _, Context, Entity, ReadGlobal as _, WeakEntity};
-use project::Project;
+use gpui::{
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, ReadGlobal as _, Role, StatefulInteractiveElement as _, WeakEntity, div,
+};
+use project::{Fs, Project};
 use settings::{ConfiguredLanguageServer, SettingsStore};
 use std::{
     collections::BTreeMap,
@@ -19,6 +22,7 @@ use std::{
     },
 };
 use toml_edit::{Array, DocumentMut, Item, Table};
+use ui::Label;
 use workspace::{
     Workspace,
     notifications::{NotificationId, simple_message_notification::MessageNotification},
@@ -108,8 +112,8 @@ fn missing_binary(
     default_user_bin: &Path,
     resolved: Option<&Path>,
 ) -> Option<String> {
-    let existing = existing
-        .filter(|path| Path::new(path).is_absolute() && !Path::new(path).is_file())?;
+    let existing =
+        existing.filter(|path| Path::new(path).is_absolute() && !Path::new(path).is_file())?;
     (resolved.is_none() || !is_stale_zenith_path(existing, default_user_bin))
         .then(|| existing.to_string())
 }
@@ -182,51 +186,68 @@ fn show_missing_notice(
     cx: &mut Context<Workspace>,
 ) {
     let fs = project.read(cx).fs().clone();
+    let message = "PHPantom is not installed, so PHP code intelligence is off.";
     workspace.show_notification(NotificationId::unique::<MissingNotice>(), cx, |cx| {
         cx.new(|cx| {
-            MessageNotification::new(
-                "PHPantom is not installed, so PHP code intelligence is off.",
-                cx,
-            )
+            MessageNotification::new_from_builder(cx, move |_, _| {
+                // One status the screen reader announces, with the two ways out as buttons.
+                div()
+                    .id("zenith-phpantom-notice")
+                    .role(Role::Status)
+                    .aria_label(message)
+                    .child(Label::new(message))
+                    .into_any_element()
+            })
             .primary_message("Install")
             .primary_on_click({
                 let fs = fs.clone();
-                move |_, cx| {
-                    let path = path.clone();
-                    let completion = settings::update_settings_file_with_completion(
-                        fs.clone(),
-                        cx,
-                        move |content, _| {
-                            if let Some(binary) = content
-                                .project
-                                .lsp
-                                .0
-                                .get_mut(PHPANTOM)
-                                .and_then(|lsp| lsp.binary.as_mut())
-                            {
-                                forget_binary_path(binary, &path);
-                            }
-                        },
-                    );
-                    let project = project.clone();
-                    // On the app, not the notification: closing it must not cancel the restart.
-                    let app: &mut App = cx;
-                    app.spawn(async move |cx| {
-                        completion.await.ok();
-                        cx.update(|cx| crate::php_config::restart_phpantom(&project, cx));
-                    })
-                    .detach();
-                }
+                move |_, cx| install_phpantom(fs.clone(), project.clone(), Some(path.clone()), cx)
             })
             .secondary_message("Disable")
-            .secondary_on_click(move |_, cx| {
-                settings::update_settings_file(fs.clone(), cx, |content, _| {
-                    let language = content.languages_mut().entry("PHP".into()).or_default();
-                    language.language_servers =
-                        Some(without_phpantom(language.language_servers.as_deref()));
-                });
-            })
+            .secondary_on_click(move |_, cx| disable_phpantom(fs.clone(), cx))
         })
+    });
+}
+
+/// The notice's "Install" and the `InstallPhpantom` action: forgets the PHPantom path that no
+/// longer exists (`missing`, or whatever absolute path the settings still hold that is not a
+/// file), so the PHP extension installs its own, then restarts PHPantom.
+pub(crate) fn install_phpantom(
+    fs: Arc<dyn Fs>,
+    project: Entity<Project>,
+    missing: Option<String>,
+    cx: &mut App,
+) {
+    let completion = settings::update_settings_file_with_completion(fs, cx, move |content, _| {
+        if let Some(binary) = content
+            .project
+            .lsp
+            .0
+            .get_mut(PHPANTOM)
+            .and_then(|lsp| lsp.binary.as_mut())
+        {
+            let path = missing.or_else(|| {
+                let set = binary.path.as_deref()?;
+                (Path::new(set).is_absolute() && !Path::new(set).is_file()).then(|| set.to_string())
+            });
+            if let Some(path) = path {
+                forget_binary_path(binary, &path);
+            }
+        }
+    });
+    // On the app, not the notification: closing it must not cancel the restart.
+    cx.spawn(async move |cx| {
+        completion.await.ok();
+        cx.update(|cx| crate::php_config::restart_phpantom(&project, cx));
+    })
+    .detach();
+}
+
+/// The notice's "Disable" and the `DisablePhpantom` action: PHPantom off for PHP.
+pub(crate) fn disable_phpantom(fs: Arc<dyn Fs>, cx: &mut App) {
+    settings::update_settings_file(fs, cx, |content, _| {
+        let language = content.languages_mut().entry("PHP".into()).or_default();
+        language.language_servers = Some(without_phpantom(language.language_servers.as_deref()));
     });
 }
 
@@ -1082,7 +1103,12 @@ mod tests {
         let gone = gpui::WeakEntity::<workspace::Workspace>::new_invalid();
         cx.update(|_, cx| super::notify_missing(&gone, &project, "/gone/phpantom_lsp".into(), cx));
         cx.update(|_, cx| {
-            super::notify_missing(&workspace.downgrade(), &project, "/gone/phpantom_lsp".into(), cx)
+            super::notify_missing(
+                &workspace.downgrade(),
+                &project,
+                "/gone/phpantom_lsp".into(),
+                cx,
+            )
         });
         assert!(workspace.read_with(cx, |workspace, _| workspace.has_notification(&id)));
     }

@@ -44,12 +44,10 @@ const TALL_HEIGHT: Pixels = px(372.);
 fn height_for(state: &UpdateState) -> Pixels {
     match state {
         UpdateState::Idle { .. } | UpdateState::DevBuild => COMPACT_HEIGHT,
-        UpdateState::Checking
-        | UpdateState::UpToDate { .. }
-        | UpdateState::Installing { .. } => MID_HEIGHT,
-        UpdateState::Available(_)
-        | UpdateState::Ready(_)
-        | UpdateState::Failed(_) => TALL_HEIGHT,
+        UpdateState::Checking | UpdateState::UpToDate { .. } | UpdateState::Installing { .. } => {
+            MID_HEIGHT
+        }
+        UpdateState::Available(_) | UpdateState::Ready(_) | UpdateState::Failed(_) => TALL_HEIGHT,
         // The reason runs to three lines.
         UpdateState::InstallFailed { .. } => TALL_HEIGHT + px(24.),
     }
@@ -437,9 +435,7 @@ impl Render for AboutWindow {
                 .color(Color::Success)
                 .into_any_element(),
             // Board 61 state 1: a plain sentence and the button, no icon.
-            UpdateState::Idle { .. } | UpdateState::DevBuild => {
-                div().size_0().into_any_element()
-            }
+            UpdateState::Idle { .. } | UpdateState::DevBuild => div().size_0().into_any_element(),
         };
         let plain = matches!(state, UpdateState::Idle { .. } | UpdateState::DevBuild);
 
@@ -578,17 +574,27 @@ impl Render for AboutWindow {
         } else {
             (actions_under, None)
         };
+        let (well, muted) = well_and_muted(
+            c.border,
+            s.error_background,
+            c.background,
+            c.text_muted,
+            failed,
+        );
+        let muted = Color::Custom(muted);
         let card = h_flex()
             .debug_selector(|| "zenith-about-card".into())
             .gap(px(10.))
             .p(px(12.))
             .rounded(T::R_CARD)
             // `--bg-ring`: the darker well the board draws every status on.
-            .bg(if failed { s.error_background } else { c.border })
+            .bg(if failed { s.error_background } else { well })
             .when(failed, |card| {
                 card.border_l(px(3.)).border_color(s.error_border)
             })
-            .when(!plain, |card| card.child(div().flex_none().child(status_icon)))
+            .when(!plain, |card| {
+                card.child(div().flex_none().child(status_icon))
+            })
             .child(
                 v_flex()
                     .flex_1()
@@ -597,14 +603,14 @@ impl Render for AboutWindow {
                     .child(
                         Label::new(self.card_text(cx))
                             .size(LabelSize::Custom(T::FS_BASE))
-                            .when(plain, |l| l.color(Color::Muted))
+                            .when(plain, |l| l.color(muted))
                             .when(!plain, |l| l.weight(FontWeight::SEMIBOLD)),
                     )
                     .when_some(self.card_detail(cx), |col, detail| {
                         col.child(
                             Label::new(detail)
                                 .size(LabelSize::Custom(T::FS_SMALL))
-                                .color(Color::Muted),
+                                .color(muted),
                         )
                     })
                     .when_some(progress, |col, bar| col.child(bar))
@@ -825,6 +831,23 @@ pub(crate) fn open_with(version: &'static str, cx: &mut App) -> Option<WindowHan
     .log_err()
 }
 
+/// The card's well (`--bg-ring`, or the error wash while failed) and the muted text colour
+/// lifted until it reads on it.
+fn well_and_muted(
+    border: gpui::Hsla,
+    error_background: gpui::Hsla,
+    page: gpui::Hsla,
+    text_muted: gpui::Hsla,
+    failed: bool,
+) -> (gpui::Hsla, gpui::Hsla) {
+    let well = if failed {
+        T::composite(error_background, page)
+    } else {
+        T::composite(border, page)
+    };
+    (well, T::readable_on(text_muted, well))
+}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::Cell, rc::Rc};
@@ -872,6 +895,31 @@ mod tests {
         let cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         cx
+    }
+
+    #[gpui::test]
+    fn test_muted_text_reads_on_the_well_in_every_theme(cx: &mut TestAppContext) {
+        setup(cx);
+        cx.update(|cx| {
+            let registry = theme::ThemeRegistry::global(cx);
+            for name in registry.list_names() {
+                let theme = registry.get(&name).unwrap();
+                for failed in [false, true] {
+                    let (well, muted) = well_and_muted(
+                        theme.colors().border,
+                        theme.status().error_background,
+                        theme.colors().background,
+                        theme.colors().text_muted,
+                        failed,
+                    );
+                    let ratio = T::contrast(muted, well);
+                    assert!(
+                        ratio >= T::MIN_TEXT_CONTRAST - 0.05,
+                        "{name} failed={failed}: {ratio}"
+                    );
+                }
+            }
+        });
     }
 
     #[gpui::test]
@@ -1336,7 +1384,10 @@ mod tests {
             },
             cx,
         );
-        assert_eq!(card(window, &vcx), ("Not checked yet in this session".into(), None));
+        assert_eq!(
+            card(window, &vcx),
+            ("Not checked yet in this session".into(), None)
+        );
 
         // Enter on the focused Check button: Checking, with Cancel under the same focus.
         vcx.simulate_keystrokes("enter");
@@ -1373,7 +1424,10 @@ mod tests {
         // Later is the next Tab stop and dismisses.
         vcx.simulate_keystrokes("tab enter");
         let after_later = card(window, &vcx).0;
-        assert!(after_later.starts_with("Last checked today at"), "{after_later}");
+        assert!(
+            after_later.starts_with("Last checked today at"),
+            "{after_later}"
+        );
 
         // Focus is back on the card's main button, now Check for Updates.
         vcx.simulate_keystrokes("enter");

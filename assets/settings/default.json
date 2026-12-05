@@ -21,6 +21,11 @@
       // PhpStorm: thin, low-contrast indent guides; the caret's scope a little brighter.
       "editor.indent_guide": "#373b43",
       "editor.indent_guide_active": "#4b505a",
+      // Focus ring: the stock #2e4d89 is about 1.6:1 on the page; this is 3:1 or better.
+      "border.focused": "#538af9",
+    },
+    "One Light": {
+      "border.focused": "#4f56c9",
     },
   },
   // The name of a base set of key bindings to use.

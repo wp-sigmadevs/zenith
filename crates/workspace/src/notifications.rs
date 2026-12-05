@@ -379,6 +379,7 @@ impl Render for LanguageServerPrompt {
                                     )
                                     .child(
                                         IconButton::new(close_id, close_icon)
+                                            .aria_label(zenith_close_aria_label(suppress))
                                             .tooltip(move |_window, cx| {
                                                 if suppress {
                                                     Tooltip::with_meta(
@@ -1066,6 +1067,7 @@ pub mod simple_message_notification {
                 .when(show_close_button, |el| {
                     el.child(
                         IconButton::new(close_id, close_icon)
+                            .aria_label(super::zenith_close_aria_label(suppress))
                             .tooltip(move |_window, cx| {
                                 if suppress {
                                     Tooltip::with_meta(
@@ -2226,5 +2228,14 @@ mod zenith_toast_tests {
             zenith_primary_style(Some(ButtonStyle::Filled), cx),
             Some(ButtonStyle::Filled)
         );
+    }
+}
+
+// Zenith: screen-reader name of the toast close button.
+fn zenith_close_aria_label(suppress: bool) -> &'static str {
+    if suppress {
+        "Suppress notification"
+    } else {
+        "Close notification"
     }
 }

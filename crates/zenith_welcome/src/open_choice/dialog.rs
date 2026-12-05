@@ -120,12 +120,14 @@ impl Render for OpenProjectDialog {
         let this_focused = self.default_focus.is_focused(window);
         let choice_button = |id: &'static str,
                              label: &'static str,
+                             description: &'static str,
                              tab: isize,
                              focus: &FocusHandle,
                              choice: Choice,
                              cx: &mut Context<Self>| {
             div().debug_selector(|| id.into()).child(
                 ZButton::secondary(id, label)
+                    .aria_description(description)
                     .medium()
                     .tab_index(tab)
                     .track_focus(focus)
@@ -185,6 +187,7 @@ impl Render for OpenProjectDialog {
         .footer(choice_button(
             "zenith-open-attach",
             "Attach",
+            "Adds the folder to this window's project tree",
             3,
             &self.attach_focus,
             Choice::Attach,
@@ -193,6 +196,7 @@ impl Render for OpenProjectDialog {
         .footer(choice_button(
             "zenith-open-new",
             "New Window",
+            "Opens the folder in a new window",
             4,
             &self.new_focus,
             Choice::NewWindow,
@@ -201,6 +205,7 @@ impl Render for OpenProjectDialog {
         .footer(
             div().debug_selector(|| "zenith-open-this".into()).child(
                 ZButton::primary("zenith-open-this", "This Window")
+                    .aria_description("Adds the folder and switches to it in this window")
                     .medium()
                     .key_hint("↵")
                     .key_hint_hidden(!this_focused)

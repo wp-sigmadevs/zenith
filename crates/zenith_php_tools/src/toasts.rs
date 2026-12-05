@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{AnyElement, App, Context, FontWeight, SharedString, Window, div, prelude::*};
+use gpui::{AnyElement, App, Context, FontWeight, Role, SharedString, Window, div, prelude::*};
 use ui::{Color, IconName, Label, LabelCommon as _, LabelSize, v_flex};
 use workspace::{
     OpenOptions, Workspace, notifications::simple_message_notification::MessageNotification,
@@ -18,13 +18,27 @@ pub(crate) const FAILED_TITLE: &str = "Installing PHP tools failed";
 pub(crate) const INSTALLING_MESSAGE: &str = "This can take a minute.";
 pub(crate) const INSTALLED_MESSAGE: &str = "Run \"zenith php tools: status\" to see them.";
 
+/// What a screen reader gets for the toast: a failure interrupts (Alert), the rest wait (Status).
+fn announcement(title: &str, message: &str) -> (Role, SharedString) {
+    let role = if title == FAILED_TITLE {
+        Role::Alert
+    } else {
+        Role::Status
+    };
+    (role, format!("{title}. {message}").into())
+}
+
 fn body(
     title: &'static str,
     message: SharedString,
     progress: bool,
 ) -> impl Fn(&mut Window, &mut Context<MessageNotification>) -> AnyElement + 'static {
     move |_, _| {
+        let (role, label) = announcement(title, &message);
         v_flex()
+            .id("php-toast")
+            .role(role)
+            .aria_label(label)
             .gap_1()
             .child(
                 div()
@@ -150,6 +164,16 @@ mod tests {
         for message in [INSTALLING_MESSAGE, INSTALLED_MESSAGE] {
             assert!(!message.contains(".log") && !message.contains("/Users"));
         }
+    }
+
+    #[test]
+    fn test_failed_toast_is_an_alert_with_title_and_message() {
+        let (role, label) = announcement(FAILED_TITLE, "php not found");
+        assert_eq!(role, Role::Alert);
+        assert_eq!(label, "Installing PHP tools failed. php not found");
+        let (role, label) = announcement(INSTALLED_TITLE, INSTALLED_MESSAGE);
+        assert_eq!(role, Role::Status);
+        assert!(label.starts_with("PHP tools installed. "));
     }
 
     fn show(

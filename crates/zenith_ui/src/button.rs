@@ -58,15 +58,21 @@ pub(crate) fn colours(variant: ZButtonVariant, theme: &Theme) -> ButtonColours {
             fg: c.text,
             icon: c.text,
         },
-        ZButtonVariant::Link => ButtonColours {
-            bg: transparent,
-            border: transparent,
-            hover_bg: c.ghost_element_hover,
-            hover_border: transparent,
-            active_bg: tokens::active_ghost_for(theme),
-            fg: c.text_accent,
-            icon: c.text_accent,
-        },
+        ZButtonVariant::Link => {
+            // The accent text must read at rest and on the hover wash.
+            let rest = tokens::readable_on(c.text_accent, c.background);
+            let hover = tokens::composite(c.ghost_element_hover, c.background);
+            let link = tokens::readable_on(rest, hover);
+            ButtonColours {
+                bg: transparent,
+                border: transparent,
+                hover_bg: c.ghost_element_hover,
+                hover_border: transparent,
+                active_bg: tokens::active_ghost_for(theme),
+                fg: link,
+                icon: link,
+            }
+        }
         ZButtonVariant::Danger => ButtonColours {
             bg: transparent,
             border: s.error_border,
@@ -94,6 +100,7 @@ pub struct ZButton {
     id: ElementId,
     label: SharedString,
     aria_label: Option<SharedString>,
+    aria_description: Option<SharedString>,
     variant: ZButtonVariant,
     height: Rems,
     icon: Option<IconName>,
@@ -119,6 +126,7 @@ impl ZButton {
             id: id.into(),
             label: label.into(),
             aria_label: None,
+            aria_description: None,
             variant,
             height: tokens::H_BTN,
             icon: None,
@@ -175,10 +183,23 @@ impl ZButton {
         self
     }
 
+    /// What the button does, read after its name (the three Open Project choices).
+    pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.aria_description = Some(description.into());
+        self
+    }
+
+    /// The name a screen reader speaks; a disabled button says so, as opacity alone does not.
     fn accessible_name(&self) -> SharedString {
-        self.aria_label
+        let name = self
+            .aria_label
             .clone()
-            .unwrap_or_else(|| self.label.clone())
+            .unwrap_or_else(|| self.label.clone());
+        if self.disabled {
+            format!("{name}, unavailable").into()
+        } else {
+            name
+        }
     }
 
     /// 32 px height (`tokens::H_BTN_LG`) for dialog footers and primary actions.
@@ -363,12 +384,14 @@ impl RenderOnce for ZButton {
 
         let on_click = self.on_click.clone();
         let accessible_name = self.accessible_name();
+        let description = self.aria_description.clone();
         let focus = self.focus.clone();
         div()
             .id(self.id)
             .group(group)
             .role(Role::Button)
             .aria_label(accessible_name)
+            .when_some(description, |d, t| d.aria_description(t))
             .when(self.disabled, |d| d.opacity(0.4))
             .when(!self.disabled, |d| {
                 d.when_some(focus, |d, handle| {
@@ -432,6 +455,41 @@ mod tests {
         assert_eq!(plain.accessible_name(), "Install");
         let named = ZButton::secondary("install", "Install").aria_label("Install PHP");
         assert_eq!(named.accessible_name(), "Install PHP");
+    }
+
+    #[test]
+    fn disabled_button_name_says_unavailable() {
+        let off = ZButton::secondary("install", "Install").disabled(true);
+        assert_eq!(off.accessible_name(), "Install, unavailable");
+        let named = ZButton::secondary("i", "Install")
+            .aria_label("Install PHP")
+            .disabled(true);
+        assert_eq!(named.accessible_name(), "Install PHP, unavailable");
+        let on = ZButton::secondary("install", "Install").disabled(false);
+        assert_eq!(on.accessible_name(), "Install");
+    }
+
+    #[gpui::test]
+    fn test_link_reads_at_rest_and_on_hover(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            let registry = ThemeRegistry::global(cx);
+            let names = registry.list_names();
+            for name in names {
+                let theme = registry.get(&name).unwrap();
+                let c = theme.colors();
+                let fg = colours(ZButtonVariant::Link, &theme).fg;
+                for under in [
+                    c.background,
+                    tokens::composite(c.ghost_element_hover, c.background),
+                ] {
+                    let ratio = tokens::contrast(fg, under);
+                    // A theme whose accent cannot reach 4.5 either way (hue clipped at white or
+                    // black) is out of this check; every bundled theme can.
+                    assert!(ratio >= tokens::MIN_TEXT_CONTRAST - 0.05, "{name}: {ratio}");
+                }
+            }
+        });
     }
 
     #[gpui::test]
