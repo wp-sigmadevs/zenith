@@ -8,6 +8,20 @@ use ui::prelude::*;
 
 use crate::{Tone, motion, tokens};
 
+/// One left-to-right-and-back trip of the indeterminate bar's thumb.
+pub const SWEEP_PERIOD: Duration = Duration::from_millis(2000);
+
+/// The indeterminate thumb's share of the track.
+const PULSE_WIDTH: f32 = 0.35;
+
+/// Where the indeterminate thumb is at cycle phase `t` (0..=1): 0 = at the left end, 1 = at the
+/// right end. It goes right, then back left, each leg eased in and out, so it stops smoothly at
+/// both ends and the cycle's loop point (`sweep(0) == sweep(1) == 0`) has no jump. With reduced
+/// motion the animation shows its start state: the thumb at the left.
+pub fn sweep(t: f32) -> f32 {
+    gpui::bounce(gpui::ease_in_out)(t)
+}
+
 #[derive(IntoElement)]
 pub struct Progress {
     id: ElementId,
@@ -83,15 +97,18 @@ impl RenderOnce for Progress {
                 );
         } else {
             let pulse = div()
+                .debug_selector(|| "zenith-progress-thumb".into())
                 .relative()
                 .h_full()
-                .w(relative(0.35))
+                .w(relative(PULSE_WIDTH))
                 .rounded(tokens::R_HAIR)
                 .bg(fill_color)
                 .with_animation(
                     (self.id, "indeterminate"),
-                    Animation::new(Duration::from_millis(1400)).repeat(),
-                    |el, t| el.left(relative(t * 0.65)),
+                    Animation::new(SWEEP_PERIOD)
+                        .repeat()
+                        .with_easing(sweep),
+                    |el, pos| el.left(relative(pos * (1. - PULSE_WIDTH))),
                 );
             bar = bar.relative().child(pulse);
         }
@@ -172,6 +189,34 @@ impl RenderOnce for Skeleton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_sweep_goes_right_then_left_without_a_jump() {
+        // Loop point and turnaround: both ends meet their neighbours.
+        assert_eq!(sweep(0.), 0.);
+        assert_eq!(sweep(1.), 0.);
+        assert_eq!(sweep(0.5), 1.);
+        // No step anywhere, including either side of the turnaround and the loop point.
+        let n = 2000;
+        let mut prev = sweep(0.);
+        let mut max_step: f32 = 0.;
+        for i in 1..=n {
+            let pos = sweep(i as f32 / n as f32);
+            assert!((0. ..=1.).contains(&pos), "{pos}");
+            max_step = max_step.max((pos - prev).abs());
+            prev = pos;
+        }
+        assert!(max_step < 0.01, "jump of {max_step}");
+        // Right on the way out, left on the way back.
+        let out: Vec<f32> = (0..=50).map(|i| sweep(i as f32 / 100.)).collect();
+        let back: Vec<f32> = (50..=100).map(|i| sweep(i as f32 / 100.)).collect();
+        assert!(out.windows(2).all(|w| w[1] >= w[0]), "outbound goes left");
+        assert!(back.windows(2).all(|w| w[1] <= w[0]), "return goes right");
+        // Eased: it lingers at the ends and moves fastest in the middle.
+        assert!(sweep(0.05) < 0.05 && sweep(0.25) - sweep(0.2) > sweep(0.05) - sweep(0.));
+        // Mirror image: the same speed either side of the turnaround.
+        assert!((sweep(0.4) - sweep(0.6)).abs() < 1e-6);
+    }
 
     #[test]
     fn test_progress_clamps_values() {

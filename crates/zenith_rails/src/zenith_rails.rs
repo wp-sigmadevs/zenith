@@ -675,6 +675,166 @@ mod tests {
         assert_eq!(toggled.get(), 2);
     }
 
+    /// The pill's own quad is the only fill under the pointer: no icon-sized tile (the icon
+    /// button's hover, pressed or selected background) sits inside the item (owner screenshot
+    /// 2026-12-05: pressing an item painted a grey tile behind just the icon).
+    fn assert_no_tile_in(cx: &mut gpui::VisualTestContext, id: &'static str, when: &str) {
+        let item = cx.debug_bounds(id).expect("item");
+        let tiles = cx.update(|window, _| {
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    let origin = quad.bounds.origin.map(|p| gpui::px(p.0 / scale));
+                    let width = quad.bounds.size.width.0 / scale;
+                    item.contains(&origin)
+                        && quad.background.as_solid().is_some_and(|c| c.a > 0.)
+                        && (width - f32::from(item.size.width)).abs() >= 1.
+                })
+                .count()
+        });
+        assert_eq!(tiles, 0, "{id} {when}: a tile is painted behind the icon");
+    }
+
+    /// Pressing (mouse down, held) the icon of a closed or an open item paints the pill only.
+    #[gpui::test]
+    async fn test_pressing_a_rail_item_paints_no_tile_behind_the_icon(cx: &mut TestAppContext) {
+        let cx = &mut open_with_panel(cx, None).await;
+        for open in [false, true] {
+            let id = if open {
+                "zenith-rail-selected-TestPanel"
+            } else {
+                "zenith-rail-item-TestPanel"
+            };
+            if cx.debug_bounds(id).is_none() {
+                toggle_left_dock(cx);
+            }
+            let item = cx.debug_bounds(id).expect("item");
+            let icon = gpui::point(item.center().x, item.top() + px(10.));
+            cx.simulate_mouse_move(icon, None, gpui::Modifiers::none());
+            cx.simulate_mouse_down(icon, gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.update(|window, _| window.refresh());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_no_tile_in(cx, id, "pressed");
+            // Released away from the item: no click, so the dock keeps its state.
+            let away = gpui::point(px(500.), px(500.));
+            cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
+            cx.simulate_mouse_up(away, gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.update(|window, _| window.refresh());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_no_tile_in(cx, id, "at rest");
+        }
+    }
+
+    macro_rules! rail_panel {
+        ($name:ident, $position:expr, $priority:expr) => {
+            struct $name(gpui::FocusHandle);
+            impl gpui::EventEmitter<workspace::dock::PanelEvent> for $name {}
+            impl Render for $name {
+                fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                    gpui::div()
+                }
+            }
+            impl gpui::Focusable for $name {
+                fn focus_handle(&self, _: &App) -> gpui::FocusHandle {
+                    self.0.clone()
+                }
+            }
+            impl workspace::dock::Panel for $name {
+                fn persistent_name() -> &'static str {
+                    stringify!($name)
+                }
+                fn panel_key() -> &'static str {
+                    stringify!($name)
+                }
+                fn position(&self, _: &Window, _: &App) -> DockPosition {
+                    $position
+                }
+                fn position_is_valid(&self, position: DockPosition) -> bool {
+                    position == $position
+                }
+                fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {
+                }
+                fn default_size(&self, _: &Window, _: &App) -> Pixels {
+                    px(100.)
+                }
+                fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
+                    Some(IconName::FileTree)
+                }
+                fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
+                    Some(stringify!($name))
+                }
+                fn toggle_action(&self) -> Box<dyn gpui::Action> {
+                    Box::new(gpui::NoAction)
+                }
+                fn activation_priority(&self) -> u32 {
+                    $priority
+                }
+            }
+        };
+    }
+
+    rail_panel!(LeftOne, DockPosition::Left, 10);
+    rail_panel!(LeftTwo, DockPosition::Left, 20);
+    rail_panel!(RightOne, DockPosition::Right, 10);
+    rail_panel!(RightTwo, DockPosition::Right, 20);
+
+    /// Two tool windows on each side.
+    fn add_rail_pairs(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            let multi = window.root::<MultiWorkspace>().flatten().unwrap();
+            let ws = multi.read(cx).workspace().clone();
+            ws.update(cx, |workspace, cx| {
+                workspace.add_panel(cx.new(|cx| LeftOne(cx.focus_handle())), window, cx);
+                workspace.add_panel(cx.new(|cx| LeftTwo(cx.focus_handle())), window, cx);
+                workspace.add_panel(cx.new(|cx| RightOne(cx.focus_handle())), window, cx);
+                workspace.add_panel(cx.new(|cx| RightTwo(cx.focus_handle())), window, cx);
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// The pill of a rail item, open or closed.
+    fn pill(cx: &mut gpui::VisualTestContext, name: &str) -> gpui::Bounds<Pixels> {
+        let open: &'static str = Box::leak(format!("zenith-rail-selected-{name}").into_boxed_str());
+        let closed: &'static str = Box::leak(format!("zenith-rail-item-{name}").into_boxed_str());
+        cx.debug_bounds(open)
+            .or_else(|| cx.debug_bounds(closed))
+            .unwrap_or_else(|| panic!("no pill for {name}"))
+    }
+
+    /// Neighbouring pills on a rail end the board's 4 px apart (owner screenshot 2026-12-05:
+    /// the open Project pill and the hovered Git pill touched), whether closed or open, left and
+    /// right; the pills keep the rail's width less 2 px a side.
+    #[gpui::test]
+    async fn test_rail_pills_do_not_touch(cx: &mut TestAppContext) {
+        let cx = &mut open_with_panel(cx, None).await;
+        add_rail_pairs(cx);
+        for open in [false, true] {
+            if open {
+                cx.update(|window, cx| {
+                    let multi = window.root::<MultiWorkspace>().flatten().unwrap();
+                    let ws = multi.read(cx).workspace().clone();
+                    ws.update(cx, |workspace, cx| {
+                        workspace.toggle_dock(DockPosition::Left, window, cx);
+                        workspace.toggle_dock(DockPosition::Right, window, cx);
+                    });
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+            for (first, second) in [("LeftOne", "LeftTwo"), ("RightOne", "RightTwo")] {
+                let (a, b) = (pill(cx, first), pill(cx, second));
+                assert_eq!(a.size.width, workspace::RAIL_WIDTH - px(4.), "{first}");
+                let gap = f32::from(b.top() - a.bottom());
+                assert!(
+                    (gap - 4.).abs() < 0.5,
+                    "open={open}: {first} to {second} are {gap} px apart, not 4"
+                );
+            }
+        }
+    }
+
     #[test]
     fn test_every_built_in_rail_label_fits_the_rail() {
         use workspace::dock::{ZENITH_RAIL_LABEL_MAX, zenith_rail_text};

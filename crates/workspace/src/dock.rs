@@ -1642,6 +1642,7 @@ impl Render for PanelButtons {
 
         (if self.vertical { v_flex() } else { h_flex() })
             .gap_1()
+            .when(self.vertical, |this| this.gap(zenith_rail_item_gap()))
             .when(
                 !self.vertical
                     && has_buttons
@@ -2256,13 +2257,14 @@ pub fn zenith_rail_selected_icon(cx: &App) -> gpui::Hsla {
 }
 
 /// The open item's icon button: its icon in [`zenith_rail_selected_icon`]'s colour, and no
-/// hover fill of its own, so the wash stays one layer under the pointer. The outlined style
+/// hover or pressed fill of its own, so the wash stays one layer under the pointer. The outlined style
 /// (transparent border) keeps the keyboard focus border, which a Transparent button would lose:
 /// a non-outlined button shows focus as its hover fill.
 fn zenith_rail_selected_button(button: IconButton, cx: &App) -> IconButton {
     button
         .style(ButtonStyle::OutlinedCustom(gpui::transparent_black()))
         .hover_background(gpui::transparent_black())
+        .active_background(gpui::transparent_black())
         .selected_icon_color(Color::Custom(zenith_rail_selected_icon(cx)))
 }
 
@@ -2281,13 +2283,23 @@ fn zenith_rail_button(button: IconButton, active: bool, cx: &App) -> IconButton 
 const ZENITH_RAIL_WASH_PAD_TOP: f32 = 2.;
 const ZENITH_RAIL_WASH_PAD_BOTTOM: f32 = 4.;
 
-/// A closed item's icon button: no hover fill of its own, since the whole item (icon and label)
+/// The board's gap between rail items (`.rail{gap:4px}`), in px, as seen between two pills.
+const ZENITH_RAIL_ITEM_GAP: f32 = 4.;
+
+/// The layout gap between rail items: the visible gap plus the wash padding, which hangs outside
+/// an item's layout box (negative margins), so two pills end [`ZENITH_RAIL_ITEM_GAP`] apart.
+pub fn zenith_rail_item_gap() -> gpui::Pixels {
+    px(ZENITH_RAIL_WASH_PAD_TOP + ZENITH_RAIL_WASH_PAD_BOTTOM + ZENITH_RAIL_ITEM_GAP)
+}
+
+/// A closed item's icon button: no hover or pressed fill of its own, since the whole item (icon and label)
 /// paints one fill under the pointer ([`zenith_rail_wash`]). Outlined for the same reason as
 /// [`zenith_rail_selected_button`]: keyboard focus keeps a border.
 fn zenith_rail_resting_button(button: IconButton) -> IconButton {
     button
         .style(ButtonStyle::OutlinedCustom(gpui::transparent_black()))
         .hover_background(gpui::transparent_black())
+        .active_background(gpui::transparent_black())
 }
 
 /// The rail item's pill: icon and label inside one box, as wide as the rail less 2 px a side (a

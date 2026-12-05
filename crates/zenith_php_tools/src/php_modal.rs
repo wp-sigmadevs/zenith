@@ -18,14 +18,15 @@ use std::{
 use ui::{ContextMenu, DropdownMenu, IconPosition, ListItem, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
+use zenith_ui::{AlertDialog, Tone, ZButton};
 use zenith_external_libraries::{ConfigurePhpIncludePaths, open_as_libraries, remove_libraries};
 
 gpui::actions!(
     zenith_php_tools,
     [
-        /// Moves focus to the next control of the PHP dialog (Tab).
+        /// Moves focus to the next control of the PHP tools status (Tab).
         FocusNextControl,
-        /// Moves focus to the previous control of the PHP dialog (Shift-Tab).
+        /// Moves focus to the previous control of the PHP tools status (Shift-Tab).
         FocusPreviousControl
     ]
 );
@@ -526,20 +527,6 @@ impl PhpModal {
         cx.notify();
     }
 
-    /// Tab and Shift-Tab. The tab order belongs to the window and does not stop at the dialog's
-    /// edge, so a step that leaves the dialog wraps to its first control.
-    fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if forward {
-            window.focus_next(cx);
-        } else {
-            window.focus_prev(cx);
-        }
-        if !self.focus_handle.contains_focused(window, cx) {
-            self.focus_handle.focus(window, cx);
-            window.focus_next(cx);
-        }
-    }
-
     /// Moves the selection `delta` rows down the include list.
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         let total = self.staged.include.len() + self.packages.len();
@@ -844,47 +831,51 @@ impl PhpModal {
             .into_any_element()
     }
 
-    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .justify_between()
-            .child(
-                IconButton::new("zenith-php-storage-help", IconName::CircleHelp)
-                    .icon_size(IconSize::Small)
-                    .aria_label("Where these settings are stored")
-                    .tooltip(Tooltip::text(
-                        "Language level: .phpantom.toml in the project folder.\n\
-                         CLI interpreter (php_binary) and include paths: your user settings, \
-                         for every project.",
-                    )),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        div().debug_selector(|| "zenith-php-cancel".into()).child(
-                            Button::new("zenith-php-cancel", "Cancel")
-                                .tab_index(7isize)
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
-                        ),
-                    )
-                    .child(
-                        div().debug_selector(|| "zenith-php-apply".into()).child(
-                            Button::new("zenith-php-apply", "Apply")
-                                .disabled(!self.can_apply())
-                                .tab_index(8isize)
-                                .on_click(cx.listener(|this, _, _, cx| this.apply(false, cx))),
-                        ),
-                    )
-                    .child(
-                        div().debug_selector(|| "zenith-php-ok".into()).child(
-                            Button::new("zenith-php-ok", "OK")
-                                .style(ButtonStyle::Filled)
-                                .disabled(!self.loaded)
-                                .tab_index(9isize)
-                                .on_click(cx.listener(|this, _, _, cx| this.apply(true, cx))),
-                        ),
-                    ),
-            )
+    /// The dialog's footer items, left to right (the footer right-aligns them): the storage help
+    /// icon, Cancel, Apply, OK. The Tab order is Cancel 7, Apply 8, OK 9. Enter on a focused
+    /// button presses that button ([`ZButton`] handles `menu::Confirm` itself), Enter elsewhere
+    /// is OK ([`Render`]).
+    fn footer_items(&self, cx: &mut Context<Self>) -> [AnyElement; 4] {
+        [
+            IconButton::new("zenith-php-storage-help", IconName::CircleHelp)
+                .icon_size(IconSize::Small)
+                .aria_label("Where these settings are stored")
+                .tooltip(Tooltip::text(
+                    "Language level: .phpantom.toml in the project folder.\n\
+                     CLI interpreter (php_binary) and include paths: your user settings, \
+                     for every project.",
+                ))
+                .into_any_element(),
+            div()
+                .debug_selector(|| "zenith-php-cancel".into())
+                .child(
+                    ZButton::secondary("zenith-php-cancel", "Cancel")
+                        .medium()
+                        .tab_index(7isize)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                )
+                .into_any_element(),
+            div()
+                .debug_selector(|| "zenith-php-apply".into())
+                .child(
+                    ZButton::secondary("zenith-php-apply", "Apply")
+                        .medium()
+                        .disabled(!self.can_apply())
+                        .tab_index(8isize)
+                        .on_click(cx.listener(|this, _, _, cx| this.apply(false, cx))),
+                )
+                .into_any_element(),
+            div()
+                .debug_selector(|| "zenith-php-ok".into())
+                .child(
+                    ZButton::primary("zenith-php-ok", "OK")
+                        .medium()
+                        .disabled(!self.loaded)
+                        .tab_index(9isize)
+                        .on_click(cx.listener(|this, _, _, cx| this.apply(true, cx))),
+                )
+                .into_any_element(),
+        ]
     }
 }
 
@@ -907,7 +898,15 @@ fn user_include_paths(cx: &App) -> Vec<String> {
         .unwrap_or_default()
 }
 
-impl ModalView for PhpModal {}
+impl ModalView for PhpModal {
+    fn fade_out_background(&self) -> bool {
+        true
+    }
+
+    fn vertically_centered(&self) -> bool {
+        true
+    }
+}
 
 impl EventEmitter<DismissEvent> for PhpModal {}
 
@@ -918,45 +917,43 @@ impl Focusable for PhpModal {
 }
 
 impl Render for PhpModal {
+    /// The kit's centred modal (`AlertDialog`, as the Open Project dialog): Tab and Shift-Tab come
+    /// from its `ZenithDialog` context, so this root only takes Esc, Enter and the list keys. The
+    /// dialog tracks `focus_handle` itself.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .id("zenith-php-modal")
-            .key_context("ZenithPhpModal")
-            .tab_group()
-            .track_focus(&self.focus_handle)
+        let mut dialog = AlertDialog::new("zenith-php-modal", Tone::Info, "PHP", &self.focus_handle)
+            .icon(IconName::FileCode)
+            .wide()
+            .child(
+                v_flex()
+                    .pt(px(8.))
+                    .gap_3()
+                    .child(self.render_level_row(window, cx))
+                    .child(self.render_interpreter_row(window, cx))
+                    .child(self.render_include_tab(cx))
+                    .when_some(self.error.clone(), |this, error| {
+                        this.child(
+                            h_flex()
+                                .debug_selector(|| "zenith-php-error".into())
+                                .gap_1()
+                                .child(Icon::new(IconName::XCircle).color(Color::Error))
+                                .child(
+                                    Label::new(error).size(LabelSize::Small).color(Color::Error),
+                                ),
+                        )
+                    }),
+            );
+        for item in self.footer_items(cx) {
+            dialog = dialog.footer(item);
+        }
+        div()
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
-            // The base keymap's context-less Tab is `menu::SelectNext`: these two take it over
-            // here (`assets/keymaps/zenith.json`) so Tab moves focus, not the list selection.
-            .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
-                this.move_focus(true, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
-                this.move_focus(false, window, cx)
-            }))
             .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| this.apply(true, cx)))
             .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| this.move_selection(1, cx)))
             .on_action(
                 cx.listener(|this, _: &menu::SelectPrevious, _, cx| this.move_selection(-1, cx)),
             )
-            .elevation_3(cx)
-            .shadow(zenith_ui::tokens::shadow_popup())
-            .w(rems(48.))
-            .p_3()
-            .gap_3()
-            .child(Headline::new("PHP").size(HeadlineSize::Small))
-            .child(self.render_level_row(window, cx))
-            .child(self.render_interpreter_row(window, cx))
-            .child(self.render_include_tab(cx))
-            .when_some(self.error.clone(), |this, error| {
-                this.child(
-                    h_flex()
-                        .debug_selector(|| "zenith-php-error".into())
-                        .gap_1()
-                        .child(Icon::new(IconName::XCircle).color(Color::Error))
-                        .child(Label::new(error).size(LabelSize::Small).color(Color::Error)),
-                )
-            })
-            .child(self.render_footer(cx))
+            .child(dialog)
     }
 }
 
@@ -1534,15 +1531,8 @@ mod tests {
         assert_eq!(selected(cx), Some(Row::User("/libs/a".into())));
     }
 
-    #[gpui::test]
-    async fn test_tab_moves_focus_not_the_list_selection(cx: &mut TestAppContext) {
-        let (fixture, cx) = setup(
-            cx,
-            json!({ "composer.json": "{}", "vendor": { "acme": { "one": {} } } }),
-        )
-        .await;
-        // The base keymap binds a context-less `tab` to `menu::SelectNext`; the fork's own
-        // keymap file takes it over inside the dialog.
+    /// The base keymap and the fork's, as in the app.
+    fn load_keymaps(cx: &mut VisualTestContext) {
         cx.update(|_, cx| {
             for json in [
                 include_str!("../../../assets/keymaps/default-macos.json"),
@@ -1560,6 +1550,18 @@ mod tests {
                 cx.bind_keys(bindings);
             }
         });
+    }
+
+    #[gpui::test]
+    async fn test_tab_moves_focus_not_the_list_selection(cx: &mut TestAppContext) {
+        let (fixture, cx) = setup(
+            cx,
+            json!({ "composer.json": "{}", "vendor": { "acme": { "one": {} } } }),
+        )
+        .await;
+        // The base keymap binds a context-less `tab` to `menu::SelectNext`; the fork's own
+        // keymap file takes it over inside the dialog.
+        load_keymaps(cx);
         let modal = open(&fixture, Vec::new(), cx);
         click(cx, "zenith-php-row-0");
         let selected = modal.read_with(cx, |modal, _| modal.selected.clone());
@@ -1593,6 +1595,77 @@ mod tests {
         assert_eq!(
             modal.read_with(cx, |modal, _| modal.selected.clone()),
             selected
+        );
+    }
+
+    /// The dialog is the kit's centred modal, as Open Project (owner screenshot 2026-12-05: it
+    /// was a top-anchored panel in a frame of its own): dimmed backdrop, centred, the kit's
+    /// width, every control inside the frame.
+    #[gpui::test]
+    async fn test_it_is_the_kits_centred_modal(cx: &mut TestAppContext) {
+        let (fixture, cx) = setup(
+            cx,
+            json!({ "composer.json": "{}", "vendor": { "acme": { "one": {} } } }),
+        )
+        .await;
+        let modal = open(&fixture, Vec::new(), cx);
+        modal.read_with(cx, |modal, _| {
+            assert!(modal.fade_out_background(), "dimmed backdrop");
+            assert!(modal.vertically_centered(), "centred, not top-anchored");
+        });
+        let dialog = cx
+            .debug_bounds("zenith-alert-dialog")
+            .expect("the kit's dialog frame");
+        let (viewport, rem) = cx.update(|window, _| (window.viewport_size(), window.rem_size()));
+        assert_eq!(
+            dialog.size.width,
+            zenith_ui::surface::dialog_width(viewport.width, rem)
+        );
+        assert!(
+            (dialog.center().y - viewport.height / 2.).abs() < px(2.),
+            "dialog at {dialog:?} in {viewport:?}"
+        );
+        for id in [
+            "zenith-php-level-row",
+            "zenith-php-interpreter-row",
+            "zenith-php-choose-interpreter",
+            "zenith-php-toolbar",
+            "zenith-php-row-0",
+            "zenith-php-cancel",
+            "zenith-php-apply",
+            "zenith-php-ok",
+        ] {
+            let bounds = cx.debug_bounds(id).expect(id);
+            assert!(
+                bounds.left() >= dialog.left()
+                    && bounds.right() <= dialog.right()
+                    && bounds.bottom() <= dialog.bottom(),
+                "{id} {bounds:?} sticks out of {dialog:?}"
+            );
+        }
+    }
+
+    /// Enter on a focused button presses that button, as in the Open Project dialog: on Cancel it
+    /// cancels, it does not save the staged edits (Enter elsewhere is still OK, see
+    /// `test_enter_is_ok`).
+    #[gpui::test]
+    async fn test_enter_on_cancel_cancels(cx: &mut TestAppContext) {
+        let (fixture, cx) = setup(cx, json!({ "composer.json": "{}" })).await;
+        load_keymaps(cx);
+        let modal = open(&fixture, Vec::new(), cx);
+        modal.update(cx, |modal, cx| {
+            modal.set_language_level(Some("8.3".into()), cx)
+        });
+        // Level, interpreter, "...", add (remove and reveal are disabled), then Cancel.
+        for _ in 0..5 {
+            cx.simulate_keystrokes("tab");
+        }
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!is_open(&fixture, cx), "Enter on Cancel closes the dialog");
+        assert!(
+            !fixture.fs.is_file(Path::new("/p/.phpantom.toml")).await,
+            "and writes nothing"
         );
     }
 

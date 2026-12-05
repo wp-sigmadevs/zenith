@@ -202,6 +202,39 @@ mod tests {
         assert!(message.bottom() <= progress.top());
     }
 
+    /// The install bar's thumb runs right, then back left (owner 2026-12-05); reduced motion
+    /// leaves it at the left end.
+    #[gpui::test]
+    async fn test_the_install_bar_thumb_travels_right_then_left(cx: &mut gpui::TestAppContext) {
+        let cx = show(cx, installing);
+        let at = |cx: &mut gpui::VisualTestContext, ms: u64| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(ms));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bar = cx.debug_bounds("php-toast-progress").expect("bar");
+            let thumb = cx.debug_bounds("zenith-progress-thumb").expect("thumb");
+            (thumb.left() - bar.left()) / (bar.size.width - thumb.size.width)
+        };
+        let half = zenith_ui::progress::SWEEP_PERIOD.as_millis() as u64 / 2;
+        assert!(at(cx, 0) < 0.01, "starts at the left end");
+        assert!(at(cx, half / 2) > 0.3, "moving right");
+        assert!(
+            at(cx, half / 2) > 0.95,
+            "at the right end after half a cycle"
+        );
+        let back = at(cx, half / 2);
+        assert!((0.3..0.7).contains(&back), "heading back left: {back}");
+        assert!(
+            at(cx, half / 2) < 0.05,
+            "back at the left end after a full cycle"
+        );
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        assert!(
+            at(cx, half) < 0.01,
+            "reduced motion: a static thumb at the left"
+        );
+    }
+
     #[gpui::test]
     async fn test_installed_toast_has_no_bar_and_no_log_in_the_text(cx: &mut gpui::TestAppContext) {
         let cx = show(cx, |cx| {
