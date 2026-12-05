@@ -193,7 +193,10 @@ cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
 - Details: `fork-findings.md` 2026-12-03 (work machine). Next two home days: `project-docs/plan/ui/feedback/2026-12-04-home-next-steps.md`.
 
 ## 2026-12-05 status (home machine)
-- Branch `ui/00-design-tokens`: `origin` @ `8a90778720` (pushed); local HEAD `c77cbc3142` (LICENSE-GPL symlinks, not pushed).
-- Built since 2026-12-03: UI-13 13.1-13.5, UI-55 55.1-55.4, UI-56 56.1-56.3 (per-chunk commits: `project-docs/plan/ui/README.md` build status). Not yet checked in the running app.
+- Branch `ui/00-design-tokens`: `origin` @ `f0f51c0b00`; local HEAD is 14+ commits ahead, NOT pushed (push only on the owner's word).
+- Built since 2026-12-03: UI-13 13.1-13.5, UI-55 55.1-55.4 and 55.6 (Open Project dialog), UI-56 56.1-56.3, menu fix + Check for Updates, one popup shadow `shadow_popup`, rail hover pill, PHP tools toasts, PHPantom not-installed notice. Per-chunk commits: `project-docs/plan/ui/README.md` build status.
+- Security: spawn errors no longer print env values (`util::command::Command`, `LanguageServerBinary`, extension/context-server/agent-server commands print env names only). In progress: debugger leaks (`CopyDebugAdapterArguments`, launch-failure console print, `DebugAdapterBinary` Debug, `shell_env.rs` error text). Owner still has to rotate the Gemini/OpenAI/NVIDIA keys and scrub `~/Library/Logs/Zenith/Zenith.log`.
+- Accessibility pass (focus ring 3:1 via `border.focused` overrides in `assets/settings/default.json`, link and About muted-text contrast, toast/notice roles and labels, Open Project button descriptions) built, reviewed, uncommitted at the time of writing; check `git log`.
+- Not seen in the running app: everything above since the owner's second look. The stamped bundle (alpha.9) is at `/Applications/Zenith.app`.
+- Decided 2026-12-05 (owner): `zenith_core` is not built; shared UI lives in `zenith_ui`, other helpers in their feature crate (plan 15 superseded, `CLAUDE.md` updated). Hot exit stays upstream behaviour. `choice_picker` duplicate stays drift until a third user. 32 px tone tile stays.
 - Current state, failures and reproduce commands: the single `.claude/handoff-*.md` brief.
-- Decided 2026-12-05: `zenith_core` is not built and will not be; shared helpers live in `zenith_ui` + feature crates. Plan 15, agents and plans updated. Open: `CLAUDE.md` line still says `zenith_core` (owner edit, proposal in scratchpad).
