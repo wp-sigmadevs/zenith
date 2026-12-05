@@ -40,3 +40,7 @@
 
 - Each feature doc gets an "Implemented" section: crate, settings, known gaps.
 - `zed-kit/README.md` explains install + config for a fresh machine.
+
+## Pinned dependencies that carry a format promise
+
+- `unicode-normalization` is pinned `=0.1.25` in `zenith_settings_sync` (passphrase NFC; the envelope has no normalisation-version field). If an upstream sync adds a dependency needing `^0.1.26`, resolution fails: decide between a normalisation-version field in the envelope and a deliberate bump, and re-check the known-answer tests.

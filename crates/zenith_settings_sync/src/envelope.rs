@@ -126,16 +126,36 @@ pub(crate) fn is_valid_sync_id(id: &str) -> bool {
     id.len() == SYNC_ID_LEN && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
-/// The passphrase in Unicode NFC (decided 2026-12-05), so the same visible text typed composed
-/// on one Mac and decomposed on another derives the same key. Zeroized like the key.
+/// The passphrase as hashed and length-checked (decided 2026-12-05): every Unicode space
+/// separator (category Zs) becomes U+0020, then NFC. So the same visible text typed with a
+/// no-break or ideographic space, composed or decomposed, derives the same key (RFC 8265
+/// OpaqueString). No trimming, no collapsing, no other characters mapped. The list is explicit:
+/// `char::is_whitespace` also matches non-Zs U+0085 and U+2028.
+fn normalized_chars(passphrase: &str) -> impl Iterator<Item = char> + '_ {
+    passphrase
+        .chars()
+        .map(|c| match c {
+            '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200a}'
+            | '\u{202f}'
+            | '\u{205f}'
+            | '\u{3000}' => ' ',
+            c => c,
+        })
+        .nfc()
+}
+
+/// `normalized_chars` collected into a buffer that is zeroized like the key.
 fn normalized(passphrase: &str) -> Zeroizing<String> {
     // Reserve first: a growing `String` would leave freed, unzeroized copies of a prefix behind.
+    // A mapped space only shrinks (2-3 bytes to 1), so the NFC bound still holds.
     let mut text = String::with_capacity(passphrase.len().saturating_mul(3));
-    text.extend(passphrase.nfc());
+    text.extend(normalized_chars(passphrase));
     Zeroizing::new(text)
 }
 
-/// PBKDF2-HMAC-SHA256 over the NFC form of the passphrase. Iterations outside 600000..=5000000
+/// PBKDF2-HMAC-SHA256 over the normalised form of the passphrase (spaces mapped, then NFC). Iterations outside 600000..=5000000
 /// are refused.
 pub fn derive_key(
     passphrase: &str,
@@ -156,10 +176,10 @@ pub fn derive_key(
 }
 
 /// For the "choose" and "change" passphrase flows only; `derive_key` must accept what was
-/// already chosen. Counts characters of the NFC form, so four CJK characters (12 bytes) and six
+/// already chosen. Counts characters of the normalised form, so four CJK characters (12 bytes) and six
 /// decomposed "é" (12 code points, 6 characters) are too short.
 pub fn check_new_passphrase(passphrase: &str) -> Result<(), SyncError> {
-    if passphrase.nfc().count() < MIN_PASSPHRASE_CHARS {
+    if normalized_chars(passphrase).count() < MIN_PASSPHRASE_CHARS {
         return Err(SyncError::PassphraseTooShort);
     }
     Ok(())
@@ -698,6 +718,83 @@ mod tests {
         // Twelve composed characters pass in both forms.
         assert_eq!(check_new_passphrase(&"\u{e9}".repeat(12)), Ok(()));
         assert_eq!(check_new_passphrase(&"e\u{301}".repeat(12)), Ok(()));
+    }
+
+    /// Every code point of Unicode category Zs (Unicode 15 and later: no others).
+    const ZS: [char; 17] = [
+        '\u{20}', '\u{a0}', '\u{1680}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}',
+        '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200a}', '\u{202f}',
+        '\u{205f}', '\u{3000}',
+    ];
+
+    #[test]
+    fn every_space_separator_derives_the_ascii_space_key() {
+        let salt = [4; SALT_LEN];
+        let ascii = derive_key("correct horse", &salt, MIN_ITERATIONS).unwrap();
+        for space in ZS {
+            let typed = format!("correct{space}horse");
+            let key = derive_key(&typed, &salt, MIN_ITERATIONS).unwrap();
+            assert_eq!(*key, *ascii, "U+{:04X}", space as u32);
+        }
+    }
+
+    #[test]
+    fn envelopes_open_across_space_variants() {
+        let salt = [5; SALT_LEN];
+        let ascii = derive_key("correct horse", &salt, MIN_ITERATIONS).unwrap();
+        let nbsp = derive_key("correct\u{a0}horse", &salt, MIN_ITERATIONS).unwrap();
+        let ideographic = derive_key("correct\u{3000}horse", &salt, MIN_ITERATIONS).unwrap();
+        let thin = derive_key("correct\u{2009}horse", &salt, MIN_ITERATIONS).unwrap();
+        let sealed_ascii = seal(&ascii, &header(1), b"{}").unwrap();
+        let sealed_thin = seal(&thin, &header(2), b"{}").unwrap();
+        assert_eq!(open(&nbsp, &sealed_ascii).unwrap(), b"{}");
+        assert_eq!(open(&ideographic, &sealed_thin).unwrap(), b"{}");
+        assert_eq!(open(&ascii, &sealed_thin).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn other_whitespace_is_not_mapped_trimmed_or_collapsed() {
+        let salt = [6; SALT_LEN];
+        let ascii = derive_key("correct horse", &salt, MIN_ITERATIONS).unwrap();
+        // NEL (Cc) and LINE SEPARATOR (Zl) are `char::is_whitespace` but not Zs.
+        for other in [
+            '\u{85}', '\u{2028}', '\u{2029}', '\t', '\u{200b}', '\u{180e}',
+        ] {
+            let typed = format!("correct{other}horse");
+            let key = derive_key(&typed, &salt, MIN_ITERATIONS).unwrap();
+            assert_ne!(*key, *ascii, "U+{:04X}", other as u32);
+        }
+        let trailing = derive_key("correct horse ", &salt, MIN_ITERATIONS).unwrap();
+        let doubled = derive_key("correct  horse", &salt, MIN_ITERATIONS).unwrap();
+        assert_ne!(*trailing, *ascii);
+        assert_ne!(*doubled, *ascii);
+        assert_eq!(&*normalized("a\u{a0}\u{3000}b"), "a  b");
+    }
+
+    #[test]
+    fn passphrase_length_counts_mapped_spaces() {
+        // 11 letters + 1 NBSP = 12 characters; 11 letters + nothing is 11.
+        assert_eq!(check_new_passphrase("elevenchars\u{a0}"), Ok(()));
+        assert_eq!(check_new_passphrase(&"\u{3000}".repeat(12)), Ok(()));
+        assert_eq!(
+            check_new_passphrase(&"\u{3000}".repeat(11)),
+            Err(SyncError::PassphraseTooShort)
+        );
+    }
+
+    #[test]
+    fn ascii_passphrase_key_is_unchanged_by_the_space_mapping() {
+        // Cross-checked with Python hashlib.pbkdf2_hmac('sha256', ...); ASCII keys never change.
+        let key = derive_key(
+            "correct horse battery staple",
+            &[7; SALT_LEN],
+            MIN_ITERATIONS,
+        )
+        .unwrap();
+        assert_eq!(
+            hex(&*key),
+            "3539ea12607741b887c5f7f0057aaa12bea64ed67dbaeb27cdb7b7f761cce4e8"
+        );
     }
 
     #[test]
