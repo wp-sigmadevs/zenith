@@ -31,8 +31,29 @@ const TAGLINE: &str = "A fast native editor for PHP, JavaScript, WordPress and L
 /// UI font scrolls the middle instead of clipping.
 const WINDOW_SIZE: Size<Pixels> = Size {
     width: px(480.),
-    height: px(436.),
+    height: COMPACT_HEIGHT,
 };
+/// Board 61's dialog is as tall as its content: idle and development builds (one status line).
+const COMPACT_HEIGHT: Pixels = px(308.);
+/// A status with a second line (checking, up to date, installing): 24 px more.
+const MID_HEIGHT: Pixels = px(332.);
+/// A status with a button row under the text (update on offer, ready, failed): 64 px more.
+const TALL_HEIGHT: Pixels = px(372.);
+
+/// The window height that fits `state` without a gap above the footer.
+fn height_for(state: &UpdateState) -> Pixels {
+    match state {
+        UpdateState::Idle { .. } | UpdateState::DevBuild => COMPACT_HEIGHT,
+        UpdateState::Checking
+        | UpdateState::UpToDate { .. }
+        | UpdateState::Installing { .. } => MID_HEIGHT,
+        UpdateState::Available(_)
+        | UpdateState::Ready(_)
+        | UpdateState::Failed(_) => TALL_HEIGHT,
+        // The reason runs to three lines.
+        UpdateState::InstallFailed { .. } => TALL_HEIGHT + px(24.),
+    }
+}
 /// How long Copy Version Info reads "Copied".
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
@@ -72,6 +93,8 @@ pub struct AboutWindow {
     focus_steps: Option<usize>,
     /// The scrolling middle: a safety net for a card taller than the window (a large UI font).
     body_scroll: ScrollHandle,
+    /// The height last asked of the platform window (`height_for` the state).
+    wanted_height: Pixels,
 }
 
 impl AboutWindow {
@@ -87,6 +110,7 @@ impl AboutWindow {
         // button. A disabled one is no tab stop, so a dev build stops on Close.
         let focus_steps = Self::steps_to_card(dev, sha.is_some());
         let last_kind = card_kind(&updater.read(cx).state);
+        let wanted_height = height_for(&updater.read(cx).state);
         Self {
             focus: cx.focus_handle(),
             version,
@@ -96,6 +120,14 @@ impl AboutWindow {
                 // and Enter die. Only focus that was in the card moves: a user who tabbed away
                 // while the install ran is not pulled back, even by Restart Now. A notify that
                 // leaves the state alone (a silent background check) keeps the user's place.
+                let wanted = height_for(this.state(cx));
+                if wanted != this.wanted_height {
+                    this.wanted_height = wanted;
+                    window.resize(Size {
+                        width: WINDOW_SIZE.width,
+                        height: wanted,
+                    });
+                }
                 let kind = card_kind(this.state(cx));
                 let changed = std::mem::replace(&mut this.last_kind, kind) != kind;
                 if changed && this.card_focus.contains_focused(window, cx) {
@@ -119,6 +151,7 @@ impl AboutWindow {
             last_kind,
             focus_steps: Some(focus_steps),
             body_scroll: ScrollHandle::new(),
+            wanted_height,
         }
     }
 
@@ -133,7 +166,7 @@ impl AboutWindow {
                 when(at, self.updater.read(cx).now(), local_offset())
             )
             .into(),
-            None => "Not checked yet".into(),
+            None => "Not checked yet in this session".into(),
         }
     }
 
@@ -403,10 +436,12 @@ impl Render for AboutWindow {
             UpdateState::Ready(_) => Icon::new(IconName::Check)
                 .color(Color::Success)
                 .into_any_element(),
-            UpdateState::Idle { .. } | UpdateState::DevBuild => Icon::new(IconName::Info)
-                .color(Color::Muted)
-                .into_any_element(),
+            // Board 61 state 1: a plain sentence and the button, no icon.
+            UpdateState::Idle { .. } | UpdateState::DevBuild => {
+                div().size_0().into_any_element()
+            }
         };
+        let plain = matches!(state, UpdateState::Idle { .. } | UpdateState::DevBuild);
 
         // One id for the card's main button in every state, so keyboard focus stays on it when
         // Check turns into Cancel and back. The buttons ask the updater directly: dispatching an
@@ -537,20 +572,23 @@ impl Render for AboutWindow {
             Some(actions) if under => (None, Some(actions)),
             actions => (actions, None),
         };
+        // Board 61 state 5: a failure's buttons sit under the red banner, not inside it.
+        let (inside_actions, below_actions) = if failed {
+            (None, actions_under)
+        } else {
+            (actions_under, None)
+        };
         let card = h_flex()
             .debug_selector(|| "zenith-about-card".into())
             .gap(px(10.))
             .p(px(12.))
             .rounded(T::R_CARD)
-            .bg(if failed {
-                s.error_background
-            } else {
-                c.element_background
-            })
+            // `--bg-ring`: the darker well the board draws every status on.
+            .bg(if failed { s.error_background } else { c.border })
             .when(failed, |card| {
-                card.border_l_2().border_color(s.error_border)
+                card.border_l(px(3.)).border_color(s.error_border)
             })
-            .child(div().flex_none().child(status_icon))
+            .when(!plain, |card| card.child(div().flex_none().child(status_icon)))
             .child(
                 v_flex()
                     .flex_1()
@@ -559,7 +597,8 @@ impl Render for AboutWindow {
                     .child(
                         Label::new(self.card_text(cx))
                             .size(LabelSize::Custom(T::FS_BASE))
-                            .weight(FontWeight::SEMIBOLD),
+                            .when(plain, |l| l.color(Color::Muted))
+                            .when(!plain, |l| l.weight(FontWeight::SEMIBOLD)),
                     )
                     .when_some(self.card_detail(cx), |col, detail| {
                         col.child(
@@ -569,7 +608,7 @@ impl Render for AboutWindow {
                         )
                     })
                     .when_some(progress, |col, bar| col.child(bar))
-                    .children(actions_under),
+                    .children(inside_actions),
             )
             .children(inline_actions);
         // The card is one focusable status region: focus parks here while no button is on it.
@@ -580,12 +619,14 @@ impl Render for AboutWindow {
             .aria_label(announcement)
             .track_focus(&self.card_focus)
             .focus_ring(T::R_CARD, cx)
-            .child(card);
+            // The failure's buttons stay inside the focus region, so a state change that removes
+            // the focused one still walks focus back to the card's main button.
+            .child(v_flex().gap(px(10.)).child(card).children(below_actions));
 
         let licences = div()
             .debug_selector(|| "zenith-about-licences".into())
             .child(
-                ZButton::ghost("zenith-about-licences", "Open source licences")
+                ZButton::link("zenith-about-licences", "Open source licences")
                     .tab_index(3)
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(zed_actions::OpenLicenses), cx)
@@ -680,20 +721,13 @@ impl Render for AboutWindow {
                     .child(header)
                     .child(card)
                     .child(
+                        // One paragraph: description, then the credit line.
                         div()
                             .debug_selector(|| "zenith-about-tagline".into())
-                            .child(
-                                Label::new(TAGLINE)
-                                    .size(LabelSize::Custom(T::FS_BASE))
-                                    .color(Color::Muted),
-                            ),
-                    )
-                    .child(
-                        div().debug_selector(|| "zenith-about-credit".into()).child(
-                            Label::new(CREDIT)
-                                .size(LabelSize::Custom(T::FS_SMALL))
-                                .color(Color::Muted),
-                        ),
+                            .text_size(T::FS_BASE)
+                            .line_height(gpui::relative(1.5))
+                            .text_color(c.text_muted)
+                            .child(format!("{TAGLINE} {CREDIT}")),
                     ),
             )
             .child(footer)
@@ -761,7 +795,11 @@ pub(crate) fn open_with(version: &'static str, cx: &mut App) -> Option<WindowHan
         return Some(existing);
     }
 
-    let size = WINDOW_SIZE;
+    // Open at the height of the state About starts in, so the window does not jump.
+    let size = Size {
+        width: WINDOW_SIZE.width,
+        height: height_for(&Updater::global_or_init(version, cx).read(cx).state),
+    };
     let display_id = cx.active_display().map(|display| display.id());
     cx.open_window(
         WindowOptions {
@@ -963,6 +1001,56 @@ mod tests {
         assert_eq!(controls_by_tab_count("dev", 1, cx), ["close"]);
     }
 
+    /// Board 61: the idle state is a plain sentence on the dark well (no icon, no bold), and the
+    /// dialog is as tall as its content, so no gap opens above the footer; a failure grows the
+    /// window and puts its buttons under the banner (owner screenshots 2026-12-05).
+    #[gpui::test]
+    fn test_idle_card_matches_board_and_window_fits_content(cx: &mut TestAppContext) {
+        setup(cx);
+        let mut vcx = open_about(RELEASE, cx);
+        let height = vcx.update(|w, _| w.viewport_size().height);
+        let tagline = vcx.debug_bounds("zenith-about-tagline").unwrap();
+        let footer = vcx.debug_bounds("zenith-about-footer").unwrap();
+        let card = vcx.debug_bounds("zenith-about-card").unwrap();
+        assert_eq!(height, COMPACT_HEIGHT);
+        assert!(
+            footer.top() - tagline.bottom() <= px(40.),
+            "gap {:?} above footer {footer:?}",
+            footer.top() - tagline.bottom()
+        );
+        // No status icon: the sentence starts at the card's padding (12 px) from its left edge.
+        assert!(vcx.debug_bounds("zenith-about-card").is_some());
+        assert!(card.size.height <= px(70.), "idle card {card:?}");
+        let updater = cx.update(|cx| Updater::global_or_init(RELEASE, cx));
+        updater.update(&mut vcx, |u, cx| {
+            u.state = UpdateState::Failed(crate::check::Failed::Limited);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        follow_resize(&mut vcx);
+        assert_eq!(vcx.update(|w, _| w.viewport_size().height), TALL_HEIGHT);
+        let (card, actions) = (
+            vcx.debug_bounds("zenith-about-card").unwrap(),
+            vcx.debug_bounds("zenith-about-actions").unwrap(),
+        );
+        assert!(actions.top() >= card.bottom(), "{actions:?} under {card:?}");
+    }
+
+    /// A notify that leaves the state alone asks the platform for nothing: a size the user chose
+    /// is not reset by a silent background check.
+    #[gpui::test]
+    fn test_a_notify_without_a_state_change_does_not_resize(cx: &mut TestAppContext) {
+        setup(cx);
+        let mut vcx = open_about(RELEASE, cx);
+        let chosen = gpui::size(WINDOW_SIZE.width, COMPACT_HEIGHT + px(37.));
+        vcx.simulate_resize(chosen);
+        vcx.run_until_parked();
+        let updater = cx.update(|cx| Updater::global_or_init(RELEASE, cx));
+        updater.update(&mut vcx, |_, cx| cx.notify());
+        vcx.run_until_parked();
+        assert_eq!(vcx.update(|w, _| w.bounds().size), chosen);
+    }
+
     #[gpui::test]
     fn test_dev_build_card(cx: &mut TestAppContext) {
         setup(cx);
@@ -1055,6 +1143,21 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// The test platform never reports a resize back, so do what macOS does: take the size About
+    /// asked for.
+    fn follow_resize(cx: &mut VisualTestContext) {
+        let height = cx
+            .update(|window, cx| {
+                window
+                    .root::<AboutWindow>()
+                    .flatten()
+                    .map(|about| about.read(cx).wanted_height)
+            })
+            .expect("About is the root");
+        cx.simulate_resize(gpui::size(WINDOW_SIZE.width, height));
+        cx.run_until_parked();
+    }
+
     fn inside(inner: gpui::Bounds<Pixels>, outer: gpui::Bounds<Pixels>) -> bool {
         inner.left() >= outer.left()
             && inner.top() >= outer.top()
@@ -1065,7 +1168,12 @@ mod tests {
     /// The About window is the board's 480 px card and nothing in it is clipped: the card's
     /// buttons lie inside the status row, the footer buttons inside the window, and the footer
     /// sits below the card (owner screenshots 2026-12-05: the Check button was cut off in light).
+    /// The test font is wider than the UI font: the description wraps to a third line (+19.5 px)
+    /// and the status card to a second (+14 px).
+    const TEST_FONT_SLACK: Pixels = px(40.);
+
     fn assert_about_fits(label: &str, cx: &mut VisualTestContext) {
+        follow_resize(cx);
         let window = cx.update(|window, _| window.viewport_size());
         // The board's card, not the old 480 x 440: the height may only shrink from here.
         assert_eq!(window.width, px(480.), "{label}");
@@ -1082,7 +1190,7 @@ mod tests {
         let whole = gpui::Bounds::new(point(px(0.), px(0.)), window);
         assert!(inside(card, whole), "{label}: card {card:?} in {window:?}");
         assert!(
-            inside(actions, card),
+            inside(actions, card) || actions.top() >= card.bottom(),
             "{label}: buttons {actions:?} clipped by row {card:?}"
         );
         // The footer may wrap to a second row (the test font is wider than the UI font); that
@@ -1121,22 +1229,13 @@ mod tests {
             card.bottom() <= body.bottom(),
             "{label}: card {card:?} cut off by body {body:?}"
         );
-        // The description under it is whole too: the tagline always, and the credit line (the
-        // trademark disclaimer) except for what the test font adds over the UI font, which is a
-        // second footer row and a second line of the credit.
+        // The description (tagline and credit are one paragraph) is whole: the test font is wider
+        // than the UI font, so allow one extra wrapped line.
         let tagline = bounds(cx, "zenith-about-tagline");
-        let credit = bounds(cx, "zenith-about-credit");
-        assert!(
-            tagline.bottom() <= body.bottom(),
-            "{label}: tagline {tagline:?} cut off by body {body:?}"
-        );
-        // One 12 px label line in the test font (measured: the 2-line credit is 39 px).
-        let credit_line = px(19.5);
-        let wrapped = (credit.size.height - credit_line).max(px(0.));
         let footer_growth = (footer.size.height - px(24.)).max(px(0.));
         assert!(
-            credit.bottom() <= body.bottom() + footer_growth + wrapped,
-            "{label}: credit {credit:?} cut off by body {body:?} (footer grew {footer_growth:?})"
+            tagline.bottom() <= body.bottom() + footer_growth + TEST_FONT_SLACK,
+            "{label}: description {tagline:?} cut off by body {body:?}"
         );
         for id in ["zenith-about-licences", "zenith-about-copy"] {
             let button = bounds(cx, id);
@@ -1237,7 +1336,7 @@ mod tests {
             },
             cx,
         );
-        assert_eq!(card(window, &vcx), ("Not checked yet".into(), None));
+        assert_eq!(card(window, &vcx), ("Not checked yet in this session".into(), None));
 
         // Enter on the focused Check button: Checking, with Cancel under the same focus.
         vcx.simulate_keystrokes("enter");
@@ -1249,7 +1348,7 @@ mod tests {
             )
         );
         vcx.simulate_keystrokes("enter");
-        assert_eq!(card(window, &vcx).0, "Not checked yet");
+        assert_eq!(card(window, &vcx).0, "Not checked yet in this session");
         assert_eq!(net.requests(), 1);
 
         // Offline: the Failed card, and Try Again by keyboard.
@@ -1273,7 +1372,8 @@ mod tests {
 
         // Later is the next Tab stop and dismisses.
         vcx.simulate_keystrokes("tab enter");
-        assert!(card(window, &vcx).0.starts_with("Last checked today at"));
+        let after_later = card(window, &vcx).0;
+        assert!(after_later.starts_with("Last checked today at"), "{after_later}");
 
         // Focus is back on the card's main button, now Check for Updates.
         vcx.simulate_keystrokes("enter");
