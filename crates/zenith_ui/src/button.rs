@@ -333,9 +333,96 @@ impl RenderOnce for ZButton {
                 .0
                 .insert(self.id.to_string(), hint_opacity);
         }
+        // The button's content row. `hint`: `None` draws no hint, `Some(opacity)` draws it at that
+        // opacity (opacity 0 still takes its space). `label_sel` / `hint_sel` stamp the test selectors
+        // of the label and of the hint.
+        let icon = self.icon;
+        let icon_path = self.icon_path.clone();
+        let label = self.label.clone();
+        let key_hint = self.key_hint.clone();
+        let (icon_only, disabled) = (self.icon_only, self.disabled);
+        let content_group = group.clone();
+        let content = move |hint: Option<f32>, label_sel: bool, hint_sel: bool| {
+            h_flex()
+                .gap(px(6.))
+                .when_some(icon, |d, i| {
+                    d.child(
+                        Icon::new(i)
+                            .size(IconSize::Small)
+                            .color(Color::Custom(icon_fg)),
+                    )
+                })
+                .when_some(icon_path.clone(), |d, path| {
+                    let id = hint_id.clone();
+                    d.child(
+                        div().debug_selector(|| format!("{id}-icon")).child(
+                            Icon::from_path(path)
+                                .size(IconSize::Small)
+                                .color(Color::Custom(icon_fg)),
+                        ),
+                    )
+                })
+                .when(!icon_only && link, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| format!("{hint_id}-link-text"))
+                            .text_size(tokens::FS_BASE)
+                            .text_color(fg)
+                            .underline()
+                            .when(!disabled, |t| {
+                                t.group_hover(content_group.clone(), move |s| {
+                                    s.text_color(link_hover)
+                                })
+                            })
+                            .child(label.clone()),
+                    )
+                })
+                .when(!icon_only && !link, |d| {
+                    d.child(
+                        div()
+                            .when(label_sel, |t| {
+                                t.debug_selector(|| format!("{hint_id}-label"))
+                            })
+                            .child(
+                                Label::new(label.clone())
+                                    .size(LabelSize::Custom(tokens::FS_SMALL))
+                                    .weight(FontWeight::MEDIUM)
+                                    .color(Color::Custom(fg)),
+                            ),
+                    )
+                })
+                .when_some(hint.zip(key_hint.clone()), |d, (opacity, k)| {
+                    d.child(
+                        h_flex()
+                            .when(hint_sel, |t| t.debug_selector(|| format!("{hint_id}-hint")))
+                            .opacity(opacity)
+                            .child(if is_primary {
+                                h_flex()
+                                    .h(rems(1.))
+                                    .px(px(4.))
+                                    .rounded(tokens::R_KEY)
+                                    .bg(tokens::rgba(tokens::KBD_ON_PRIMARY_BG))
+                                    .border_1()
+                                    .border_color(tokens::rgba(tokens::KBD_ON_PRIMARY_LINE))
+                                    .child(
+                                        Label::new(k)
+                                            .size(LabelSize::Custom(tokens::FS_CAPS))
+                                            .color(Color::Custom(fg)),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                Label::new(k)
+                                    .size(LabelSize::Custom(tokens::FS_CAPS))
+                                    .color(Color::Custom(muted))
+                                    .into_any_element()
+                            }),
+                    )
+                })
+        };
         let visual = h_flex()
             .id((self.id.clone(), "visual"))
-            .gap(px(6.))
+            .relative()
+            .justify_center()
             .when(!link, |d| {
                 d.h(height)
                     .px(px(10.))
@@ -350,72 +437,26 @@ impl RenderOnce for ZButton {
                 })
                 .group_active(group.clone(), move |s| s.bg(active_bg))
             })
-            .when(self.icon_only, |d| d.w(height).px_0().justify_center())
-            .when_some(self.icon, |d, i| {
-                d.child(
-                    Icon::new(i)
-                        .size(IconSize::Small)
-                        .color(Color::Custom(icon_fg)),
+            .when(self.icon_only, |d| d.w(height).px_0().justify_center());
+        let visual = if self.key_hint.is_some() && !self.icon_only && !link {
+            // The width always holds the label and the hint (an unseen copy, in flow); what is seen
+            // sits on top, centred in that box: label and hint as a group while the hint applies,
+            // the label alone, exactly centred, while it does not.
+            visual
+                .child(content(Some(0.), false, true).opacity(0.))
+                .child(
+                    content((!self.key_hint_hidden).then_some(1.), true, false)
+                        .absolute()
+                        .inset_0()
+                        .justify_center(),
                 )
-            })
-            .when_some(self.icon_path.clone(), |d, path| {
-                let id = self.id.clone();
-                d.child(
-                    div().debug_selector(|| format!("{id}-icon")).child(
-                        Icon::from_path(path)
-                            .size(IconSize::Small)
-                            .color(Color::Custom(icon_fg)),
-                    ),
-                )
-            })
-            .when(!self.icon_only && link, |d| {
-                d.child(
-                    div()
-                        .debug_selector(|| format!("{hint_id}-link-text"))
-                        .text_size(tokens::FS_BASE)
-                        .text_color(fg)
-                        .underline()
-                        .when(!self.disabled, |t| {
-                            t.group_hover(group.clone(), move |s| s.text_color(link_hover))
-                        })
-                        .child(self.label.clone()),
-                )
-            })
-            .when(!self.icon_only && !link, |d| {
-                d.child(
-                    Label::new(self.label.clone())
-                        .size(LabelSize::Custom(tokens::FS_SMALL))
-                        .weight(FontWeight::MEDIUM)
-                        .color(Color::Custom(fg)),
-                )
-            })
-            .when_some(self.key_hint.clone(), |d, k| {
-                d.child(
-                    h_flex()
-                        .debug_selector(|| format!("{hint_id}-hint"))
-                        .opacity(hint_opacity)
-                        .child(if is_primary {
-                            h_flex()
-                                .h(rems(1.))
-                                .px(px(4.))
-                                .rounded(tokens::R_KEY)
-                                .bg(tokens::rgba(tokens::KBD_ON_PRIMARY_BG))
-                                .border_1()
-                                .border_color(tokens::rgba(tokens::KBD_ON_PRIMARY_LINE))
-                                .child(
-                                    Label::new(k)
-                                        .size(LabelSize::Custom(tokens::FS_CAPS))
-                                        .color(Color::Custom(fg)),
-                                )
-                                .into_any_element()
-                        } else {
-                            Label::new(k)
-                                .size(LabelSize::Custom(tokens::FS_CAPS))
-                                .color(Color::Custom(muted))
-                                .into_any_element()
-                        }),
-                )
-            });
+        } else {
+            visual.child(content(
+                self.key_hint.is_some().then_some(hint_opacity),
+                true,
+                true,
+            ))
+        };
 
         let on_click = self.on_click.clone();
         let accessible_name = self.accessible_name();
@@ -699,6 +740,52 @@ mod tests {
         assert_eq!(sizes(cx), shown);
         // Hidden: still laid out (same space, same sizes) but drawn at opacity 0.
         assert_eq!((opacity(cx, "p"), opacity(cx, "s")), (0., 0.));
+    }
+
+    /// A button whose hint is not drawn centres its label exactly; with the hint drawn, label and
+    /// hint are centred as a group; the button never changes size either way (owner, 2026-12-06).
+    #[gpui::test]
+    fn test_label_is_centred_when_the_hint_is_hidden(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (host, cx) = cx.add_window_view(|_, _| HintHost { hidden: true });
+        cx.run_until_parked();
+        let centre_offset =
+            |cx: &mut gpui::VisualTestContext, button: &'static str, label: &'static str| {
+                let button = cx.debug_bounds(button).expect(button);
+                let label = cx.debug_bounds(label).expect(label);
+                (label.center().x - button.center().x).abs()
+            };
+        let hidden_sizes = ["primary", "secondary"].map(|s| cx.debug_bounds(s).unwrap().size);
+        for (button, label) in [("primary", "p-label"), ("secondary", "s-label")] {
+            let off = centre_offset(cx, button, label);
+            assert!(off <= px(1.), "{label} is {off:?} from the centre");
+        }
+        host.update(cx, |h, cx| {
+            h.hidden = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            ["primary", "secondary"].map(|s| cx.debug_bounds(s).unwrap().size),
+            hidden_sizes,
+            "the button does not resize when the hint appears"
+        );
+        for (button, label, hint) in [
+            ("primary", "p-label", "p-hint"),
+            ("secondary", "s-label", "s-hint"),
+        ] {
+            let (button, label, hint) = (
+                cx.debug_bounds(button).unwrap(),
+                cx.debug_bounds(label).unwrap(),
+                cx.debug_bounds(hint).unwrap(),
+            );
+            let group = (label.left().min(hint.left()) + label.right().max(hint.right())) / 2.;
+            assert!((group - button.center().x).abs() <= px(1.), "group centred");
+            assert!(
+                label.center().x < button.center().x,
+                "the label gives way to the hint"
+            );
+        }
     }
 
     #[gpui::test]

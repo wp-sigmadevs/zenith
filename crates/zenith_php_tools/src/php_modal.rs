@@ -18,8 +18,8 @@ use std::{
 use ui::{ContextMenu, DropdownMenu, IconPosition, ListItem, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{ModalView, Workspace};
-use zenith_ui::{AlertDialog, Tone, ZButton};
 use zenith_external_libraries::{ConfigurePhpIncludePaths, open_as_libraries, remove_libraries};
+use zenith_ui::{AlertDialog, Tone, ZButton};
 
 gpui::actions!(
     zenith_php_tools,
@@ -586,13 +586,23 @@ impl PhpModal {
         });
         let level = self.staged.level.clone();
         let features = level.as_deref().and_then(php_config::level_features);
-        let label = h_flex()
-            .gap_1()
-            .child(Label::new(level.unwrap_or_else(|| AUTO_LEVEL.to_string())))
-            .when_some(features, |this, features| {
-                this.child(Label::new(format!("({features})")).color(Color::Muted))
-            })
-            .into_any_element();
+        let level_text = level.unwrap_or_else(|| AUTO_LEVEL.to_string());
+        let spoken_level = match features {
+            Some(features) => format!("{level_text} ({features})"),
+            None => level_text.clone(),
+        };
+        let label = dropdown_label(
+            h_flex()
+                .gap_1()
+                .child(Label::new(level_text).single_line())
+                .when_some(features, |this, features| {
+                    this.child(
+                        Label::new(format!("({features})"))
+                            .color(Color::Muted)
+                            .single_line(),
+                    )
+                }),
+        );
         v_flex()
             .gap_1()
             .child(
@@ -601,10 +611,11 @@ impl PhpModal {
                     .gap_2()
                     .child(div().w(rems(9.)).child(Label::new("PHP language level:")))
                     .child(
-                        div().flex_1().child(
+                        div().flex_1().min_w_0().child(
                             DropdownMenu::new_with_element("zenith-php-level", label, level_menu)
                                 .full_width(true)
                                 .aria_label("PHP language level")
+                                .aria_value(spoken_level)
                                 .tab_index(1isize)
                                 .disabled(self.root.is_none() || !self.loaded),
                         ),
@@ -667,24 +678,26 @@ impl PhpModal {
             }
             menu
         });
+        let interpreter_text = if self.interpreters.is_none() {
+            "Looking for PHP…".to_string()
+        } else {
+            interpreter_label
+        };
         h_flex()
             .debug_selector(|| "zenith-php-interpreter-row".into())
             .gap_2()
             .child(div().w(rems(9.)).child(Label::new("CLI Interpreter:")))
             .child(
-                div().flex_1().child(
-                    DropdownMenu::new(
+                div().flex_1().min_w_0().child(
+                    DropdownMenu::new_with_element(
                         "zenith-php-interpreter",
-                        if self.interpreters.is_none() {
-                            "Looking for PHP…".to_string()
-                        } else {
-                            interpreter_label
-                        },
+                        dropdown_label(Label::new(interpreter_text.clone()).single_line()),
                         interpreter_menu,
                     )
                     .full_width(true)
                     .tab_index(2isize)
-                    .aria_label("CLI interpreter"),
+                    .aria_label("CLI interpreter")
+                    .aria_value(interpreter_text),
                 ),
             )
             .child(
@@ -813,19 +826,34 @@ impl PhpModal {
                 true,
             ),
         };
+        // The full path is the row's accessible name and its tooltip; the visible text is one line
+        // that ends in an ellipsis. `min_w_0` lets it shrink below its text width.
+        let spoken = if vendor {
+            format!("{text}, vendor package")
+        } else {
+            text.clone()
+        };
+        let tooltip = text.clone();
         div()
             .debug_selector(move || format!("zenith-php-row-{index}"))
             .child(
                 ListItem::new(("zenith-php-row", index))
                     .toggle_state(selected)
+                    .aria_role(gpui::Role::ListBoxOption)
+                    .aria_label(spoken)
+                    .tooltip(Tooltip::text(tooltip))
                     .when(vendor, |item| {
                         item.start_slot(Icon::new(IconName::Screen).color(Color::Success))
                     })
-                    .child(Label::new(text).color(if vendor {
-                        Color::Success
-                    } else {
-                        Color::Default
-                    }))
+                    .child(
+                        ellipsis_box()
+                            .debug_selector(move || format!("zenith-php-row-text-{index}"))
+                            .child(Label::new(text).single_line().color(if vendor {
+                                Color::Success
+                            } else {
+                                Color::Default
+                            })),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| this.select(row.clone(), cx))),
             )
             .into_any_element()
@@ -879,6 +907,19 @@ impl PhpModal {
     }
 }
 
+/// A dropdown trigger's text, left-aligned and filling the box (the chevron stays at the right
+/// edge); a full-width trigger centres a content-sized label, which floats in the middle of a
+/// 768 px dialog. Too long a value ends in an ellipsis.
+fn dropdown_label(label: impl IntoElement) -> AnyElement {
+    ellipsis_box().child(label).into_any_element()
+}
+
+/// A box that fills the room left in its row, may shrink below its text, and ends text that does
+/// not fit with an ellipsis on one line (the text style cascades into the labels inside).
+fn ellipsis_box() -> Div {
+    div().flex_1().min_w_0().truncate()
+}
+
 fn interpreter_entry(interpreter: &PhpInterpreter) -> String {
     format!(
         "PHP {} ({})",
@@ -921,28 +962,31 @@ impl Render for PhpModal {
     /// from its `ZenithDialog` context, so this root only takes Esc, Enter and the list keys. The
     /// dialog tracks `focus_handle` itself.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut dialog = AlertDialog::new("zenith-php-modal", Tone::Info, "PHP", &self.focus_handle)
-            .icon(IconName::FileCode)
-            .wide()
-            .child(
-                v_flex()
-                    .pt(px(8.))
-                    .gap_3()
-                    .child(self.render_level_row(window, cx))
-                    .child(self.render_interpreter_row(window, cx))
-                    .child(self.render_include_tab(cx))
-                    .when_some(self.error.clone(), |this, error| {
-                        this.child(
-                            h_flex()
-                                .debug_selector(|| "zenith-php-error".into())
-                                .gap_1()
-                                .child(Icon::new(IconName::XCircle).color(Color::Error))
-                                .child(
-                                    Label::new(error).size(LabelSize::Small).color(Color::Error),
-                                ),
-                        )
-                    }),
-            );
+        let mut dialog =
+            AlertDialog::new("zenith-php-modal", Tone::Info, "PHP", &self.focus_handle)
+                .icon(IconName::FileCode)
+                .extra_wide()
+                .child(
+                    v_flex()
+                        .pt(px(8.))
+                        .gap_3()
+                        .child(self.render_level_row(window, cx))
+                        .child(self.render_interpreter_row(window, cx))
+                        .child(self.render_include_tab(cx))
+                        .when_some(self.error.clone(), |this, error| {
+                            this.child(
+                                h_flex()
+                                    .debug_selector(|| "zenith-php-error".into())
+                                    .gap_1()
+                                    .child(Icon::new(IconName::XCircle).color(Color::Error))
+                                    .child(
+                                        Label::new(error)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Error),
+                                    ),
+                            )
+                        }),
+                );
         for item in self.footer_items(cx) {
             dialog = dialog.footer(item);
         }
@@ -1619,7 +1663,7 @@ mod tests {
         let (viewport, rem) = cx.update(|window, _| (window.viewport_size(), window.rem_size()));
         assert_eq!(
             dialog.size.width,
-            zenith_ui::surface::dialog_width(viewport.width, rem)
+            zenith_ui::surface::extra_wide_width(viewport.width, rem)
         );
         assert!(
             (dialog.center().y - viewport.height / 2.).abs() < px(2.),
@@ -1643,6 +1687,69 @@ mod tests {
                 "{id} {bounds:?} sticks out of {dialog:?}"
             );
         }
+    }
+
+    /// 48 rem (768 px at the standard rem) in a big window, the window minus a 32 px margin in a
+    /// small one (owner screenshot 2026-12-06: the include paths were cut off at 560).
+    #[gpui::test]
+    async fn test_dialog_is_48_rem_wide_and_never_wider_than_the_window(cx: &mut TestAppContext) {
+        use gpui::size;
+        let (fixture, cx) = setup(cx, json!({ "composer.json": "{}" })).await;
+        for (w, small) in [(1600., false), (500., true)] {
+            cx.simulate_resize(size(px(w), px(800.)));
+            open(&fixture, Vec::new(), cx);
+            let width = cx
+                .debug_bounds("zenith-alert-dialog")
+                .expect("dialog")
+                .size
+                .width;
+            let rem = cx.update(|window, _| window.rem_size());
+            if small {
+                assert_eq!(width, px(w - 32.), "window minus the margin");
+            } else {
+                assert_eq!(width, rems(48.).to_pixels(rem), "48 rem");
+                assert!(
+                    width > zenith_ui::surface::dialog_width(px(w), rem),
+                    "wider than 560"
+                );
+            }
+            cx.dispatch_action(menu::Cancel);
+            cx.run_until_parked();
+        }
+    }
+
+    /// A path longer than the row ends in an ellipsis on one line, stays inside the dialog, and
+    /// is spoken and tooltipped in full.
+    #[gpui::test]
+    async fn test_a_long_path_row_ends_in_an_ellipsis_and_stays_inside(cx: &mut TestAppContext) {
+        use gpui::{TextOverflow, WhiteSpace};
+        let (fixture, cx) = setup(cx, json!({ "composer.json": "{}" })).await;
+        let long = format!("/libs/{}", "antecedent/patchwork/".repeat(12));
+        set_user_settings(
+            &fixture,
+            &format!(r#"{{ "zenith": {{ "external_libraries": {{ "paths": ["{long}"] }} }} }}"#),
+            cx,
+        )
+        .await;
+        let modal = open(&fixture, Vec::new(), cx);
+        modal.read_with(cx, |modal, _| {
+            assert_eq!(modal.staged.include, [long.as_str()])
+        });
+        let (dialog, row, text) = (
+            cx.debug_bounds("zenith-alert-dialog").unwrap(),
+            cx.debug_bounds("zenith-php-row-0").unwrap(),
+            cx.debug_bounds("zenith-php-row-text-0").unwrap(),
+        );
+        assert!(
+            text.right() <= row.right() && row.right() <= dialog.right(),
+            "text {text:?}, row {row:?}, dialog {dialog:?}"
+        );
+        let style = ellipsis_box().style().text.clone();
+        assert!(matches!(
+            style.text_overflow,
+            Some(TextOverflow::Truncate(_))
+        ));
+        assert_eq!(style.white_space, Some(WhiteSpace::Nowrap));
     }
 
     /// Enter on a focused button presses that button, as in the Open Project dialog: on Cancel it

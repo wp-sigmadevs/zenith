@@ -230,6 +230,8 @@ pub const H_PILL: Rems = r(20.);
 pub const H_INPUT: Rems = r(26.);
 pub const W_MODAL: Rems = r(640.);
 pub const W_DIALOG: Rems = r(560.);
+/// The widest dialog (the PHP settings' include paths); it was 48 rem before the kit re-host.
+pub const W_DIALOG_XL: Rems = r(768.);
 /// Board 53 confirm dialog (`.modal` 440 px); owner feedback 2026-12-05.
 pub const W_ALERT: Rems = r(440.);
 

@@ -24,6 +24,12 @@ pub fn alert_width(viewport_width: Pixels, rem_size: Pixels) -> Pixels {
     (viewport_width - px(32.)).max(px(0.)).min(max_w)
 }
 
+/// `min(W_DIALOG_XL, viewport - 32)` in px: the widest dialog (PHP settings, long paths).
+pub fn extra_wide_width(viewport_width: Pixels, rem_size: Pixels) -> Pixels {
+    let max_w = tokens::W_DIALOG_XL.to_pixels(rem_size);
+    (viewport_width - px(32.)).max(px(0.)).min(max_w)
+}
+
 /// Board 53 modal. Render inside your `ModalView`'s `render()`; the host owns the `FocusHandle`,
 /// handles `menu::Cancel` (emit `DismissEvent`) and sets `ModalView::fade_out_background -> true`.
 /// The frame calls `track_focus(&focus)`: the host must NOT `track_focus` the same handle on its root.
@@ -201,10 +207,17 @@ pub struct AlertDialog {
     title: SharedString,
     message: Option<SharedString>,
     scroll: Option<ScrollHandle>,
-    wide: bool,
+    width: DialogWidth,
     focus: FocusHandle,
     body: Vec<AnyElement>,
     footer: Vec<AnyElement>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DialogWidth {
+    Alert,
+    Wide,
+    ExtraWide,
 }
 
 impl AlertDialog {
@@ -221,7 +234,7 @@ impl AlertDialog {
             title: title.into(),
             message: None,
             scroll: None,
-            wide: false,
+            width: DialogWidth::Alert,
             focus: focus.clone(),
             body: Vec::new(),
             footer: Vec::new(),
@@ -231,7 +244,14 @@ impl AlertDialog {
     /// The form-dialog width (`W_DIALOG`, 560) instead of the alert width (`W_ALERT`, 440), for a
     /// dialog with rows under the message (Open Project, UI-55 55.6).
     pub fn wide(mut self) -> Self {
-        self.wide = true;
+        self.width = DialogWidth::Wide;
+        self
+    }
+
+    /// `W_DIALOG_XL` (768) for rows of long text such as file paths (PHP settings); still capped at
+    /// the viewport minus 32.
+    pub fn extra_wide(mut self) -> Self {
+        self.width = DialogWidth::ExtraWide;
         self
     }
 
@@ -270,10 +290,10 @@ impl RenderOnce for AlertDialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = alert_colors(self.tone, cx.theme());
         let (viewport, rem) = (window.viewport_size().width, window.rem_size());
-        let width = if self.wide {
-            dialog_width(viewport, rem)
-        } else {
-            alert_width(viewport, rem)
+        let width = match self.width {
+            DialogWidth::Alert => alert_width(viewport, rem),
+            DialogWidth::Wide => dialog_width(viewport, rem),
+            DialogWidth::ExtraWide => extra_wide_width(viewport, rem),
         };
         let max_height = (window.viewport_size().height - px(32.)).max(px(0.));
         let focus_next = self.focus.clone();
@@ -921,6 +941,31 @@ mod tests {
                     gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(w), px(h)));
                 assert!(window.contains(&b.origin) && window.contains(&b.bottom_right()));
             }
+        }
+    }
+
+    struct WidthProbe {
+        focus: FocusHandle,
+    }
+
+    impl Render for WidthProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            AlertDialog::new("probe-xl", Tone::Info, "PHP", &self.focus).extra_wide()
+        }
+    }
+
+    /// 768 px (48 rem) in a large window, the viewport minus 32 in a small one.
+    #[gpui::test]
+    fn test_extra_wide_dialog_is_768_and_clamps_to_the_viewport(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, cx| WidthProbe {
+            focus: cx.focus_handle(),
+        });
+        for (w, expected) in [(1400., 768.), (900., 768.), (600., 568.)] {
+            cx.simulate_resize(gpui::size(px(w), px(700.)));
+            cx.run_until_parked();
+            let b = cx.debug_bounds("zenith-alert-dialog").expect("dialog");
+            assert_eq!(b.size.width, px(expected), "{w}");
         }
     }
 

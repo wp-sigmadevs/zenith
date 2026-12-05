@@ -550,3 +550,51 @@ async fn buttons_keep_their_size_when_the_hint_moves(cx: &mut TestAppContext) {
         assert_eq!(layout(cx), before, "a button or hint moved or resized");
     }
 }
+
+/// A button with no hint centres its label exactly (owner, alpha.11: the labels sat left of
+/// centre, leaving the hint's room empty); the button with the hint keeps label and hint centred
+/// as a group; nobody changes size while focus moves.
+#[gpui::test]
+async fn labels_are_centred_in_buttons_without_the_hint(cx: &mut TestAppContext) {
+    const LABELS: [&str; 4] = [
+        "zenith-open-cancel-label",
+        "zenith-open-attach-label",
+        "zenith-open-new-label",
+        "zenith-open-this-label",
+    ];
+    let (fixture, cx) = setup(cx, &["/root/a"]).await;
+    bind_keymaps(cx);
+    open_paths_choice(&fixture, &["/root/b"], cx);
+    let sizes = |cx: &mut VisualTestContext| {
+        std::array::from_fn::<_, 4, _>(|i| cx.debug_bounds(HINTED[i].0).unwrap().size)
+    };
+    let at_open = sizes(cx);
+    for step in 0..5 {
+        cx.run_until_parked();
+        let drawn = drawn_hint(cx);
+        assert_eq!(sizes(cx), at_open, "step {step}");
+        for i in 0..4 {
+            let (button, label) = (
+                cx.debug_bounds(HINTED[i].0).unwrap(),
+                cx.debug_bounds(LABELS[i]).unwrap(),
+            );
+            let offset = (label.center().x - button.center().x).abs();
+            if drawn.contains(&HINTED[i].1) {
+                let hint = cx.debug_bounds(HINT_BOXES[i]).unwrap();
+                let group = (label.left() + hint.right()) / 2.;
+                assert!(
+                    (group - button.center().x).abs() <= gpui::px(1.),
+                    "{} group",
+                    HINTED[i].0
+                );
+            } else {
+                assert!(
+                    offset <= gpui::px(1.),
+                    "{} label is {offset:?} off centre",
+                    HINTED[i].0
+                );
+            }
+        }
+        cx.simulate_keystrokes("shift-tab");
+    }
+}
