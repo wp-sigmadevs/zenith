@@ -21,7 +21,7 @@ const DROP: &[&str] = &[
     "zed::OpenZedRepo",
     "collab_panel::ToggleFocus",
     // Tools has it, as "Create Command Line Launcher…".
-    "install_cli::InstallCliBinary",
+    crate::tools::INSTALL_CLI,
 ];
 
 /// Edit and Selection items that PhpStorm keeps in its Code menu.
@@ -32,11 +32,18 @@ const CODE: &[&str] = &[
 ];
 
 const COMMAND_PALETTE: &str = "command_palette::Toggle";
+const ABOUT: &str = "zed::About";
 
 /// Upstream menu bar plus the Tools menu, in PhpStorm order. `extras` lead their menus; where
 /// one repeats an upstream item that moved to Code, the upstream item takes its place. Empty
 /// menus are left out, and no upstream action survives except through the DROP list.
-pub(crate) fn arrange(upstream: Vec<Menu>, tools: Menu, extras: Extras) -> Vec<Menu> {
+pub(crate) fn arrange(upstream: Vec<Menu>, tools: Menu, mut extras: Extras) -> Vec<Menu> {
+    // The "Zenith" extras do not lead the app menu: they follow its About row.
+    let mut after_about = extras
+        .iter()
+        .position(|(name, _)| *name == "Zenith")
+        .map(|at| extras.remove(at).1)
+        .unwrap_or_default();
     let mut bar: Vec<Menu> = BAR.iter().map(|name| Menu::new(*name)).collect();
     let mut extra = Vec::new();
     let mut code = Vec::new();
@@ -63,6 +70,9 @@ pub(crate) fn arrange(upstream: Vec<Menu>, tools: Menu, extras: Extras) -> Vec<M
                 help.push(relabel(item, "Find Action…"));
             } else if is_app_menu {
                 items.push(rename_zed(item));
+                if name == ABOUT {
+                    items.append(&mut after_about);
+                }
             } else {
                 items.push(item);
             }

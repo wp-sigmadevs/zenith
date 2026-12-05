@@ -345,10 +345,11 @@ pub(crate) static GROUPS: &[Group] = &[
 ];
 
 /// Upstream's "Install CLI" (the app menu drops it), under the name PhpStorm users know.
-const COMMAND_LINE_LAUNCHER: (&str, &str) = (
-    "Create Command Line Launcher…",
-    "install_cli::InstallCliBinary",
-);
+const COMMAND_LINE_LAUNCHER: (&str, &str) = ("Create Command Line Launcher…", INSTALL_CLI);
+
+/// Upstream's CLI installer action. Its namespace is `cli` (`actions!(cli, …)` in the
+/// `install_cli` crate), not the crate name; a test pins it to the real action.
+pub(crate) const INSTALL_CLI: &str = "cli::InstallCliBinary";
 
 /// Forgets "Don't ask again" of the Open Project dialog.
 const CONFIRM_OPEN_WINDOW: (&str, &str) = (

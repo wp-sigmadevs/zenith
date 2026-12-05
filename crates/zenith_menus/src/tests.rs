@@ -79,7 +79,7 @@ fn upstream() -> Vec<Menu> {
             vec![
                 item("About Zed", "zed::About"),
                 item("Check for Updates", "auto_update::Check"),
-                item("Install CLI", "install_cli::InstallCliBinary"),
+                item("Install CLI", "cli::InstallCliBinary"),
                 MenuItem::separator(),
                 MenuItem::submenu(menu(
                     "Settings",
@@ -199,7 +199,7 @@ fn all_action_names(menus: &[Menu], out: &mut Vec<String>) {
 }
 
 const DROPPED: [&str; 8] = [
-    "install_cli::InstallCliBinary",
+    "cli::InstallCliBinary",
     "auto_update::Check",
     "auto_update::ViewReleaseNotesLocally",
     "feedback::EmailZed",
@@ -433,7 +433,7 @@ fn tools_menu_structure_and_order() {
             "[IDE Features]",
             "-",
             "zenith_open_project::ConfirmWindow",
-            "install_cli::InstallCliBinary",
+            "cli::InstallCliBinary",
         ]
     );
     let Some(MenuItem::Submenu(ai)) = tools.items.first() else {
@@ -603,7 +603,9 @@ const UNLINKED_TOOLS: &[&str] = &[
     "zenith_http::",
     "zenith_markdown::",
     "zenith_open_project::",
-    "install_cli::",
+    // `install_cli` is only compiled (and linked as a dev-dependency) off Windows.
+    #[cfg(target_os = "windows")]
+    "cli::",
 ];
 
 #[gpui::test]
@@ -1089,6 +1091,7 @@ fn bar_item_names() -> Vec<String> {
 
 /// Names whose crate this one does not link, so `build_action` cannot see them here.
 const UNLINKED: &[&str] = &[
+    "zenith_about::",
     "zenith_postfix::",
     "zenith_inspections::",
     "zenith_problems::",
@@ -1249,4 +1252,61 @@ fn view_menu_sticky_items_follow_their_own_settings(cx: &mut TestAppContext) {
         });
     });
     cx.update(|cx| assert_eq!(checked(cx), (Some(true), Some(false))));
+}
+
+/// The constant must be the real action's name: the `cli` namespace, not the crate's name.
+#[cfg(not(target_os = "windows"))]
+#[gpui::test]
+fn install_cli_name_is_the_real_actions(cx: &mut TestAppContext) {
+    assert_eq!(
+        crate::tools::INSTALL_CLI,
+        <install_cli::InstallCliBinary as Action>::name_for_type()
+    );
+    cx.update(|cx| {
+        let built = cx.build_action(crate::tools::INSTALL_CLI, None).unwrap();
+        assert!(built.partial_eq(&install_cli::InstallCliBinary));
+    });
+}
+
+#[test]
+fn upstream_install_cli_goes_and_tools_has_the_launcher() {
+    let mut upstream = upstream();
+    upstream[0]
+        .items
+        .push(item("Install CLI", "cli::InstallCliBinary"));
+    let arranged = arrange(upstream, tools_with(&[]));
+    let mut kept = Vec::new();
+    all_action_names(&arranged[..1], &mut kept);
+    assert!(
+        !kept.contains(&"cli::InstallCliBinary".to_string()),
+        "{kept:?}"
+    );
+    assert!(
+        labels(find(&arranged, "Tools")).contains(&"Create Command Line Launcher…".to_string())
+    );
+}
+
+#[test]
+fn check_for_updates_follows_about() {
+    let arranged = with_extras(extras_where(|_| true, false));
+    let app = find(&arranged, "Zenith");
+    assert_eq!(
+        shape(app)[..2],
+        ["zed::About", "zenith_about::CheckForUpdates"]
+    );
+    assert_eq!(labels(app)[..2], ["About Zenith", "Check for Updates…"]);
+    // The row is not repeated as a menu of its own, and without the action it is just left out.
+    assert_eq!(
+        names(&arranged)
+            .iter()
+            .filter(|n| n.as_str() == "Zenith")
+            .count(),
+        1
+    );
+    let bare = with_extras(extras_where(
+        |name| name != "zenith_about::CheckForUpdates",
+        false,
+    ));
+    assert_eq!(shape(find(&bare, "Zenith"))[0], "zed::About");
+    assert!(!shape(find(&bare, "Zenith")).contains(&"zenith_about::CheckForUpdates".to_string()));
 }

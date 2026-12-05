@@ -23600,6 +23600,7 @@ dependencies = [
  "fs",
  "git_ui_core",
  "gpui",
+ "install_cli",
  "language",
  "log",
  "multi_buffer",

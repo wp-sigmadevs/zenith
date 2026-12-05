@@ -161,6 +161,13 @@ fn run() -> Vec<Spec> {
     ]
 }
 
+fn app() -> Vec<Spec> {
+    vec![Spec::Item(
+        "Check for Updates…",
+        "zenith_about::CheckForUpdates",
+    )]
+}
+
 fn window() -> Vec<Spec> {
     use Spec::Item;
     vec![
@@ -185,6 +192,7 @@ pub(crate) fn build(
         resolve(name)
     };
     [
+        ("Zenith", app()),
         ("Code", code()),
         ("Refactor", refactor()),
         ("Run", run()),
@@ -203,7 +211,7 @@ pub(crate) fn build(
 /// exist.
 pub fn bar_action_names() -> Vec<&'static str> {
     let mut names = Vec::new();
-    for spec in [code(), refactor(), run(), git(), window()] {
+    for spec in [app(), code(), refactor(), run(), git(), window()] {
         names.extend(spec_names(spec));
     }
     names

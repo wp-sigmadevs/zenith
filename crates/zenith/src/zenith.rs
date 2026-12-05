@@ -141,7 +141,7 @@ mod menu_actions {
         };
         match krate {
             // Upstream's CLI installer is linked by the `zed` binary, not by this crate.
-            "install_cli" => false,
+            "cli" => false,
             "zenith_agent_review" => cfg!(feature = "agent_review"),
             "zenith_deploy" => cfg!(feature = "deploy"),
             "zenith_external_libraries" => cfg!(feature = "external_libraries"),
