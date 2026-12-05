@@ -447,6 +447,43 @@ mod tests {
         assert!(painted_item(cx).is_none(), "closed dock: no wash");
     }
 
+    /// Hovering a closed item fills the whole item (icon and label, the open item's pill box) with
+    /// the hover fill, not just the icon button (owner screenshot 2026-12-05).
+    #[gpui::test]
+    async fn test_hovering_a_closed_rail_item_fills_the_whole_pill(cx: &mut TestAppContext) {
+        let cx = &mut open_with_panel(cx, None).await;
+        if cx.debug_bounds("zenith-rail-selected-TestPanel").is_some() {
+            toggle_left_dock(cx);
+        }
+        let item = cx
+            .debug_bounds("zenith-rail-item-TestPanel")
+            .expect("closed item has the pill box");
+        let label = cx
+            .debug_bounds("zenith-rail-label-TestPanel")
+            .expect("label");
+        let hover = cx.update(|_, cx| workspace::dock::zenith_rail_hover_fill(cx));
+        // Pointer on the icon, then on the label: the pill is filled either way.
+        for point in [
+            gpui::point(item.center().x, item.top() + px(10.)),
+            label.center(),
+        ] {
+            cx.simulate_mouse_move(point, None, gpui::Modifiers::none());
+            cx.update(|window, _| window.refresh());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let filled = cx.update(|window, _| {
+                let scale = window.scale_factor();
+                window.painted_quads().into_iter().any(|quad| {
+                    quad.background.as_solid() == Some(hover)
+                        && (quad.bounds.size.width.0 / scale - f32::from(item.size.width)).abs()
+                            < 1.
+                        && (quad.bounds.size.height.0 / scale - f32::from(item.size.height)).abs()
+                            < 1.
+                })
+            });
+            assert!(filled, "hover at {point:?} leaves the pill unfilled");
+        }
+    }
+
     /// The open item's wash contains its icon and label with padding, in light and dark, at
     /// the real rail width; hovering the item adds no second layer (the button's own hover
     /// fill); and opening the dock moves nothing else (the label keeps its place).

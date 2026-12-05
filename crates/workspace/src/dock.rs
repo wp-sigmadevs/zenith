@@ -1567,8 +1567,8 @@ impl Render for PanelButtons {
                                 .icon_size(zenith_rail_icon_size(vertical))
                                 .toggle_state(is_active_button)
                                 .tab_index(0isize)
-                                .when(vertical && is_active_button, |this| {
-                                    zenith_rail_selected_button(this, cx)
+                                .when(vertical, |this| {
+                                    zenith_rail_button(this, is_active_button, cx)
                                 })
                                 .when(vertical, |this| {
                                     this.size(ButtonSize::Medium).width(px(30.))
@@ -1598,8 +1598,8 @@ impl Render for PanelButtons {
                                             cx.new(|_| dragged.clone())
                                         })
                                 })
-                                .when(vertical && is_active_button, |this| {
-                                    zenith_rail_wash(this, name, cx)
+                                .when(vertical, |this| {
+                                    zenith_rail_wash(this, name, is_active_button, cx)
                                 })
                                 .when_some(rail_press, |this, (action, focus_handle)| {
                                     this.on_click(move |_, window, cx| {
@@ -1931,7 +1931,11 @@ impl Dock {
         }
         v_flex()
             .size_full()
-            .child(div().debug_selector(|| "zenith-bottom-tabs".into()).child(tabs))
+            .child(
+                div()
+                    .debug_selector(|| "zenith-bottom-tabs".into())
+                    .child(tabs),
+            )
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -2262,32 +2266,62 @@ fn zenith_rail_selected_button(button: IconButton, cx: &App) -> IconButton {
         .selected_icon_color(Color::Custom(zenith_rail_selected_icon(cx)))
 }
 
+/// The rail icon button, open or resting: [`zenith_rail_selected_button`] or
+/// [`zenith_rail_resting_button`].
+fn zenith_rail_button(button: IconButton, active: bool, cx: &App) -> IconButton {
+    if active {
+        zenith_rail_selected_button(button, cx)
+    } else {
+        zenith_rail_resting_button(button)
+    }
+}
+
 /// Padding of the open item's wash above its icon (the rail's own top padding: the first item
 /// must not leave the rail) and below its label, in px.
 const ZENITH_RAIL_WASH_PAD_TOP: f32 = 2.;
 const ZENITH_RAIL_WASH_PAD_BOTTOM: f32 = 4.;
 
-/// The open item's wash: [`zenith_rail_selected_bg`] behind its icon and label. It is as wide as
-/// the rail less 2 px a side (a label can use that much: [`ZENITH_RAIL_LABEL_MAX`]) and padded
-/// above and below (those padding strips are not part of the button, so a right-click there does
-/// nothing; accepted); negative margins keep the item's layout box, so nothing else moves.
+/// A closed item's icon button: no hover fill of its own, since the whole item (icon and label)
+/// paints one fill under the pointer ([`zenith_rail_wash`]). Outlined for the same reason as
+/// [`zenith_rail_selected_button`]: keyboard focus keeps a border.
+fn zenith_rail_resting_button(button: IconButton) -> IconButton {
+    button
+        .style(ButtonStyle::OutlinedCustom(gpui::transparent_black()))
+        .hover_background(gpui::transparent_black())
+}
+
+/// The rail item's pill: icon and label inside one box, as wide as the rail less 2 px a side (a
+/// label can use that much: [`ZENITH_RAIL_LABEL_MAX`]) and padded above and below (those padding
+/// strips are not part of the button, so a right-click there does nothing; accepted); negative
+/// margins keep the item's layout box, so nothing else moves. The open item is filled with
+/// [`zenith_rail_selected_bg`]; a closed one has the same box and fills it with
+/// [`zenith_rail_hover_fill`] under the pointer, so hover covers what the open item's wash does.
 fn zenith_rail_wash(
     item: gpui::Stateful<gpui::Div>,
     name: &'static str,
+    active: bool,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     let (top, bottom) = (
         px(ZENITH_RAIL_WASH_PAD_TOP),
         px(ZENITH_RAIL_WASH_PAD_BOTTOM),
     );
-    item.debug_selector(move || format!("zenith-rail-selected-{name}"))
-        .w(crate::RAIL_WIDTH - px(4.))
-        .pt(top)
-        .pb(bottom)
-        .mt(-top)
-        .mb(-bottom)
-        .rounded_md()
-        .bg(zenith_rail_selected_bg(cx))
+    let hover = zenith_rail_hover_fill(cx);
+    item.debug_selector(move || {
+        if active {
+            format!("zenith-rail-selected-{name}")
+        } else {
+            format!("zenith-rail-item-{name}")
+        }
+    })
+    .w(crate::RAIL_WIDTH - px(4.))
+    .pt(top)
+    .pb(bottom)
+    .mt(-top)
+    .mb(-bottom)
+    .rounded_md()
+    .when(active, |this| this.bg(zenith_rail_selected_bg(cx)))
+    .when(!active, |this| this.hover(move |s| s.bg(hover)))
 }
 
 /// The short name drawn under a rail icon: PhpStorm's title where there is one, else the panel's
@@ -2464,7 +2498,10 @@ mod zenith_tests {
         cx.simulate_click(tab1.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, cx| {
-            assert_eq!(workspace.bottom_dock().read(cx).active_panel_index(), Some(1));
+            assert_eq!(
+                workspace.bottom_dock().read(cx).active_panel_index(),
+                Some(1)
+            );
         });
     }
 
