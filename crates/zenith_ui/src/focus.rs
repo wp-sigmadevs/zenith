@@ -45,11 +45,7 @@ pub trait FocusRingExt: InteractiveElement + Styled + Sized {
     /// Board 54 ring: 2 px (3 px high contrast), 1 px outside, radius + 1. Takes no layout
     /// space. Call on the focusable outer element; draw the control in a child.
     fn focus_ring(self, radius: Pixels, cx: &App) -> Self {
-        let w = if tokens::is_high_contrast(cx) {
-            3.
-        } else {
-            2.
-        };
+        let w = if tokens::is_high_contrast(cx) { 3. } else { 2. };
         let colors = cx.theme().colors();
         let accent = colors.border_focused;
         let this = self

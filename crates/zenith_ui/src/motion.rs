@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use gpui::{Animation, AnimationElement, AnimationExt as _, ElementId, IntoElement, Styled, px, pulsating_between};
+use gpui::{
+    Animation, AnimationElement, AnimationExt as _, ElementId, IntoElement, Styled,
+    pulsating_between, px,
+};
 
 use crate::tokens;
 

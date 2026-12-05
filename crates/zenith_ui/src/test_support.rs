@@ -72,7 +72,11 @@ pub(crate) fn init(cx: &mut TestAppContext) {
         cx.bind_keys([
             KeyBinding::new("enter", menu::Confirm, None),
             KeyBinding::new("tab", crate::FocusNextControl, Some("ZenithDialog")),
-            KeyBinding::new("shift-tab", crate::FocusPreviousControl, Some("ZenithDialog")),
+            KeyBinding::new(
+                "shift-tab",
+                crate::FocusPreviousControl,
+                Some("ZenithDialog"),
+            ),
         ]);
     });
 }
