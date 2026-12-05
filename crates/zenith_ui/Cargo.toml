@@ -12,6 +12,10 @@ workspace = true
 path = "src/zenith_ui.rs"
 doctest = false
 
+[features]
+# Lets another crate's tests read `button::HintOpacity`.
+test-support = []
+
 [dependencies]
 gpui.workspace = true
 menu.workspace = true

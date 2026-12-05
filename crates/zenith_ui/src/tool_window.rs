@@ -3,9 +3,9 @@
 use std::rc::Rc;
 
 use gpui::{AnyElement, ClickEvent, ElementId, FontWeight, Role, SharedString};
-use ui::{IconButton, IconName, IconSize, Tooltip, prelude::*};
+use ui::{IconButton, IconName, IconSize, prelude::*};
 
-use crate::{FocusRingExt as _, tokens as T};
+use crate::{FocusRingExt as _, ZTooltip, tokens as T};
 
 pub(crate) type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -78,7 +78,7 @@ impl RenderOnce for ToolWindowHeader {
                                     .icon_color(Color::Muted)
                                     .tab_index(0isize)
                                     .aria_label("Hide")
-                                    .tooltip(Tooltip::text("Hide"))
+                                    .tooltip(ZTooltip::text("Hide"))
                                     .on_click(move |e, w, cx| on_hide(e, w, cx)),
                             ),
                         )
@@ -201,7 +201,7 @@ impl RenderOnce for ToolWindowTabs {
                                 .icon_color(Color::Muted)
                                 .tab_index(0isize)
                                 .aria_label("Hide")
-                                .tooltip(Tooltip::text("Hide"))
+                                .tooltip(ZTooltip::text("Hide"))
                                 .on_click(move |e, w, cx| on_hide(e, w, cx)),
                         ),
                     )

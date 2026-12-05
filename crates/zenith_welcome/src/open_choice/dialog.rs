@@ -13,6 +13,15 @@ use zenith_ui::{AlertDialog, Tone, ZButton, ZCheckbox};
 
 use super::{Choice, apply};
 
+/// The button Enter presses: the focused one, else (the box, or nothing) This Window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EnterTarget {
+    Cancel,
+    Attach,
+    NewWindow,
+    ThisWindow,
+}
+
 pub struct OpenProjectDialog {
     paths: Vec<PathBuf>,
     workspace: WeakEntity<Workspace>,
@@ -77,6 +86,17 @@ impl OpenProjectDialog {
             .detach();
     }
 
+    pub(super) fn enter_target(&self, window: &Window) -> EnterTarget {
+        [
+            (&self.cancel_focus, EnterTarget::Cancel),
+            (&self.attach_focus, EnterTarget::Attach),
+            (&self.new_focus, EnterTarget::NewWindow),
+        ]
+        .into_iter()
+        .find(|(handle, _)| handle.is_focused(window))
+        .map_or(EnterTarget::ThisWindow, |(_, target)| target)
+    }
+
     fn body(&self) -> String {
         let names = self
             .paths
@@ -115,20 +135,24 @@ impl Focusable for OpenProjectDialog {
 
 impl Render for OpenProjectDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Enter presses the focused control and nothing else: the "↵" hint belongs to This Window
-        // only while it has focus. Its space is always reserved, so the row never shifts.
-        let this_focused = self.default_focus.is_focused(window);
+        // The "↵" hint sits on the button Enter presses: the focused one; with the box focused
+        // (Enter chooses This Window there, see `remember`) or nothing, This Window. Every button
+        // reserves the hint's space, so the row never shifts when focus moves.
+        let enter = self.enter_target(window);
         let choice_button = |id: &'static str,
                              label: &'static str,
                              description: &'static str,
                              tab: isize,
                              focus: &FocusHandle,
                              choice: Choice,
+                             target: EnterTarget,
                              cx: &mut Context<Self>| {
             div().debug_selector(|| id.into()).child(
                 ZButton::secondary(id, label)
                     .aria_description(description)
                     .medium()
+                    .key_hint("↵")
+                    .key_hint_hidden(enter != target)
                     .tab_index(tab)
                     .track_focus(focus)
                     .on_click(
@@ -136,8 +160,14 @@ impl Render for OpenProjectDialog {
                     ),
             )
         };
+        // Space toggles the box; Enter, as in a native dialog, presses the default button, which
+        // the hint shows.
         let remember = div()
             .debug_selector(|| "zenith-open-remember".into())
+            .capture_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                this.choose(Choice::ThisWindow, window, cx);
+                cx.stop_propagation();
+            }))
             .child(
                 ZCheckbox::new(
                     "zenith-open-remember-box",
@@ -179,6 +209,8 @@ impl Render for OpenProjectDialog {
             div().debug_selector(|| "zenith-open-cancel".into()).child(
                 ZButton::secondary("zenith-open-cancel", "Cancel")
                     .medium()
+                    .key_hint("↵")
+                    .key_hint_hidden(enter != EnterTarget::Cancel)
                     .tab_index(2)
                     .track_focus(&self.cancel_focus)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
@@ -191,6 +223,7 @@ impl Render for OpenProjectDialog {
             3,
             &self.attach_focus,
             Choice::Attach,
+            EnterTarget::Attach,
             cx,
         ))
         .footer(choice_button(
@@ -200,6 +233,7 @@ impl Render for OpenProjectDialog {
             4,
             &self.new_focus,
             Choice::NewWindow,
+            EnterTarget::NewWindow,
             cx,
         ))
         .footer(
@@ -208,7 +242,7 @@ impl Render for OpenProjectDialog {
                     .aria_description("Adds the folder and switches to it in this window")
                     .medium()
                     .key_hint("↵")
-                    .key_hint_hidden(!this_focused)
+                    .key_hint_hidden(enter != EnterTarget::ThisWindow)
                     .tab_index(5)
                     .track_focus(&self.default_focus)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -216,8 +250,8 @@ impl Render for OpenProjectDialog {
                     })),
             ),
         );
-        // No `menu::Confirm` handler here: Enter belongs to the focused control (a button presses,
-        // the box toggles), so it can never choose a window by accident. Tab and Shift-Tab are
+        // No `menu::Confirm` handler here: Enter belongs to the focused control (a button presses;
+        // the box hands it to This Window, see `remember`). Tab and Shift-Tab are
         // `AlertDialog`'s (`ZenithDialog` context in `assets/keymaps/zenith.json`).
         div()
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))

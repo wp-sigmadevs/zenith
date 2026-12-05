@@ -4,8 +4,8 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
-    Image, ImageFormat, Pixels, Role, ScrollHandle, SharedString, Size, Subscription, Task,
+    App, AppContext as _, BoxShadow, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
+    Hsla, Image, ImageFormat, Pixels, Role, ScrollHandle, SharedString, Size, Subscription, Task,
     TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, img, point, px,
 };
 use release_channel::{AppCommitSha, AppVersion, ReleaseChannel};
@@ -329,6 +329,17 @@ impl AboutWindow {
     }
 }
 
+/// The status well's shape: `R_CARD` on every corner, the same radius as its focus ring. A
+/// failure adds the board's `inset 3px 0 0` accent as an inset shadow, which follows that
+/// corner; a left border would draw its own, differently curved inner edge.
+fn well_frame<E: Styled>(well: E, accent: Option<Hsla>) -> E {
+    let well = well.rounded(T::R_CARD);
+    match accent {
+        Some(accent) => well.shadow(vec![BoxShadow::new(px(3.), px(0.), accent).inset()]),
+        None => well,
+    }
+}
+
 impl Focusable for AboutWindow {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -586,12 +597,9 @@ impl Render for AboutWindow {
             .debug_selector(|| "zenith-about-card".into())
             .gap(px(10.))
             .p(px(12.))
-            .rounded(T::R_CARD)
+            .map(|card| well_frame(card, failed.then_some(s.error_border)))
             // `--bg-ring`: the darker well the board draws every status on.
             .bg(if failed { s.error_background } else { well })
-            .when(failed, |card| {
-                card.border_l(px(3.)).border_color(s.error_border)
-            })
             .when(!plain, |card| {
                 card.child(div().flex_none().child(status_icon))
             })
@@ -895,6 +903,47 @@ mod tests {
         let cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         cx
+    }
+
+    /// Owner 2026-12-05: "this will not be a button, just a link".
+    #[gpui::test]
+    fn test_licences_link_is_plain_text_without_a_box(cx: &mut TestAppContext) {
+        setup(cx);
+        let mut vcx = open_about(RELEASE, cx);
+        let link = vcx.debug_bounds("zenith-about-licences").expect("link");
+        let text = vcx
+            .debug_bounds("zenith-about-licences-link-text")
+            .expect("link text");
+        assert_eq!(link.size, text.size, "no padding or frame around the text");
+        let button = T::H_BTN.to_pixels(vcx.update(|window, _| window.rem_size()));
+        assert!(link.size.height < button, "not a button-high chip: {link:?}");
+    }
+
+    #[test]
+    fn test_well_and_its_accent_follow_the_card_radius() {
+        use gpui::AbsoluteLength;
+        let want = Some(AbsoluteLength::Pixels(T::R_CARD));
+        for accent in [None, Some(gpui::red())] {
+            let mut well = well_frame(div(), accent);
+            let style = well.style();
+            let radii = &style.corner_radii;
+            for corner in [
+                radii.top_left,
+                radii.top_right,
+                radii.bottom_left,
+                radii.bottom_right,
+            ] {
+                assert_eq!(corner, want, "accent {accent:?}");
+            }
+            // The accent is an inset shadow on the same shape, never a border with its own curve.
+            assert!(style.border_widths.left.is_none(), "accent {accent:?}");
+            let shadows = style.box_shadow.clone().unwrap_or_default();
+            assert_eq!(shadows.len(), usize::from(accent.is_some()));
+            for shadow in shadows {
+                assert!(shadow.inset);
+                assert_eq!(shadow.offset, point(px(3.), px(0.)));
+            }
+        }
     }
 
     #[gpui::test]

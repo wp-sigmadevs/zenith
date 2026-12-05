@@ -2,16 +2,17 @@ use std::rc::Rc;
 
 use gpui::{ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, Role, SharedString};
 use theme::Theme;
-use ui::{Tooltip, prelude::*};
+use ui::prelude::*;
 
-use crate::{FocusRingExt as _, tokens};
+use crate::{FocusRingExt as _, ZTooltip, tokens};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZButtonVariant {
     Primary,
     Secondary,
     Ghost,
-    /// Accent text with an underline and no frame: the board's inline link (About licences).
+    /// Accent text with an underline and no box, fill, border or padding in any state: the board's
+    /// inline link (About licences). Hover changes the text colour only; focus draws the ring.
     Link,
     Danger,
 }
@@ -85,12 +86,30 @@ pub(crate) fn colours(variant: ZButtonVariant, theme: &Theme) -> ButtonColours {
     }
 }
 
-/// The opacity each button drew its key hint at, by button id (tests only).
-#[cfg(test)]
-#[derive(Default)]
-pub(crate) struct HintOpacity(pub std::collections::HashMap<String, f32>);
+/// The link's text colour while the pointer is over it: the rest colour mixed toward the theme's
+/// text colour (brighter on a dark theme, darker on a light one), kept at 4.5:1 on the page.
+/// A link has no hover wash, so this and the underline are all that change.
+pub(crate) fn link_hover(theme: &Theme) -> Hsla {
+    let c = theme.colors();
+    let rest = colours(ZButtonVariant::Link, theme).fg;
+    let (a, b): (gpui::Rgba, gpui::Rgba) = (rest.into(), c.text.into());
+    let mix = |a: f32, b: f32| a + (b - a) * 0.4;
+    let hover: Hsla = gpui::Rgba {
+        r: mix(a.r, b.r),
+        g: mix(a.g, b.g),
+        b: mix(a.b, b.b),
+        a: 1.,
+    }
+    .into();
+    tokens::readable_on(hover, c.background)
+}
 
-#[cfg(test)]
+/// The opacity each button drew its key hint at, by button id (tests only).
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+pub struct HintOpacity(pub std::collections::HashMap<String, f32>);
+
+#[cfg(any(test, feature = "test-support"))]
 impl gpui::Global for HintOpacity {}
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -300,12 +319,15 @@ impl RenderOnce for ZButton {
             cx.theme().status().error_border,
         );
         let is_primary = self.variant == ZButtonVariant::Primary;
+        // A link is plain accent text: no box, padding, fill or border in any state.
+        let link = self.variant == ZButtonVariant::Link;
+        let link_hover = link_hover(cx.theme());
         let muted = cx.theme().colors().text_muted;
 
         // A hidden hint keeps its space and is drawn at no opacity.
         let hint_opacity = if self.key_hint_hidden { 0. } else { 1. };
         let hint_id = self.id.clone();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self.key_hint.is_some() {
             cx.default_global::<HintOpacity>()
                 .0
@@ -313,14 +335,16 @@ impl RenderOnce for ZButton {
         }
         let visual = h_flex()
             .id((self.id.clone(), "visual"))
-            .h(height)
-            .px(px(10.))
             .gap(px(6.))
-            .rounded(tokens::R_CTL)
-            .border_1()
-            .bg(bg)
-            .border_color(border)
-            .when(!self.disabled, |d| {
+            .when(!link, |d| {
+                d.h(height)
+                    .px(px(10.))
+                    .rounded(tokens::R_CTL)
+                    .border_1()
+                    .bg(bg)
+                    .border_color(border)
+            })
+            .when(!self.disabled && !link, |d| {
                 d.group_hover(group.clone(), move |s| {
                     s.bg(hover_bg).border_color(hover_border)
                 })
@@ -344,14 +368,25 @@ impl RenderOnce for ZButton {
                     ),
                 )
             })
-            .when(!self.icon_only, |d| {
-                let link = self.variant == ZButtonVariant::Link;
+            .when(!self.icon_only && link, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| format!("{hint_id}-link-text"))
+                        .text_size(tokens::FS_BASE)
+                        .text_color(fg)
+                        .underline()
+                        .when(!self.disabled, |t| {
+                            t.group_hover(group.clone(), move |s| s.text_color(link_hover))
+                        })
+                        .child(self.label.clone()),
+                )
+            })
+            .when(!self.icon_only && !link, |d| {
                 d.child(
                     Label::new(self.label.clone())
                         .size(LabelSize::Custom(tokens::FS_SMALL))
                         .weight(FontWeight::MEDIUM)
-                        .color(Color::Custom(fg))
-                        .when(link, |l| l.underline()),
+                        .color(Color::Custom(fg)),
                 )
             })
             .when_some(self.key_hint.clone(), |d, k| {
@@ -399,7 +434,7 @@ impl RenderOnce for ZButton {
                     d.track_focus(&handle.tab_index(self.tab_index).tab_stop(true))
                 })
                 .tab_index(self.tab_index)
-                .focus_ring(tokens::R_CTL, cx)
+                .focus_ring(if link { tokens::R_KEY } else { tokens::R_CTL }, cx)
                 .cursor_pointer()
                 .when_some(on_click.clone(), |d, f| {
                     d.on_click(move |e, w, cx| f(e, w, cx))
@@ -411,7 +446,7 @@ impl RenderOnce for ZButton {
                 })
             })
             .when(self.icon_only, |d| {
-                d.tooltip(Tooltip::text(self.label.clone()))
+                d.tooltip(ZTooltip::text(self.label.clone()))
             })
             .child(visual)
     }
@@ -490,6 +525,57 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[gpui::test]
+    fn test_link_hover_changes_the_colour_and_still_reads(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            let registry = ThemeRegistry::global(cx);
+            for name in registry.list_names() {
+                let theme = registry.get(&name).unwrap();
+                let ratio = tokens::contrast(link_hover(&theme), theme.colors().background);
+                assert!(ratio >= tokens::MIN_TEXT_CONTRAST - 0.05, "{name}: {ratio}");
+            }
+            let dark = registry.get("Zenith Dark").unwrap();
+            assert_ne!(
+                link_hover(&dark),
+                colours(ZButtonVariant::Link, &dark).fg,
+                "hover brightens the text"
+            );
+        });
+    }
+
+    struct LinkHost;
+
+    impl Render for LinkHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            h_flex()
+                .child(
+                    div()
+                        .debug_selector(|| "link".into())
+                        .child(ZButton::link("l", "Licences")),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "secondary".into())
+                        .child(ZButton::secondary("s", "Licences")),
+                )
+        }
+    }
+
+    /// A link is plain text: its box is its text's box, and no button-high frame.
+    #[gpui::test]
+    fn test_link_has_no_box_around_its_text(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| LinkHost);
+        cx.run_until_parked();
+        let link = cx.debug_bounds("link").expect("link");
+        let text = cx.debug_bounds("l-link-text").expect("link text");
+        assert_eq!(link.size, text.size);
+        let secondary = cx.debug_bounds("secondary").expect("secondary");
+        assert_eq!(secondary.size.height, px(24.), "the button keeps its box");
+        assert!(link.size.height < secondary.size.height);
     }
 
     #[gpui::test]

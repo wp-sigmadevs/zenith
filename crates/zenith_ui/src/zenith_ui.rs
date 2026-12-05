@@ -14,6 +14,7 @@ pub mod progress;
 pub mod surface;
 pub mod tokens;
 pub mod tool_window;
+pub mod tooltip;
 
 #[cfg(test)]
 mod test_support;
@@ -34,6 +35,7 @@ pub use surface::{
     alert_icon, dialog_surface,
 };
 pub use tool_window::{ToolWindowHeader, ToolWindowTab, ToolWindowTabs};
+pub use tooltip::ZTooltip;
 
 /// Called from `zenith::init`. `zed.rs` unwraps `zenith.json`, which binds this
 /// crate's actions; these global fallbacks keep the crate linked so the actions exist.

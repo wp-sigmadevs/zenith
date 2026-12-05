@@ -1,3 +1,4 @@
+use super::dialog::EnterTarget;
 use super::*;
 use fs::{FakeFs, Fs as _};
 use gpui::{Entity, Modifiers, TestAppContext, UpdateGlobal as _, VisualTestContext};
@@ -443,29 +444,109 @@ async fn enter_on_cancel_cancels_and_never_picks_this_window(cx: &mut TestAppCon
     assert_eq!(settings_text(&fixture, cx), "", "a cancel saves nothing");
 }
 
+/// Space toggles the box and chooses nothing.
 #[gpui::test]
-async fn enter_on_the_box_toggles_it_and_chooses_nothing(cx: &mut TestAppContext) {
+async fn space_on_the_box_toggles_it_and_chooses_nothing(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(cx, &["/root/a"]).await;
     bind_keymaps(cx);
     open_paths_choice(&fixture, &["/root/b"], cx);
     cx.simulate_keystrokes("tab");
     cx.run_until_parked();
-    press_enter(cx);
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    cx.run_until_parked();
     let dialog = modal(&fixture, cx).expect("still open");
     assert!(dialog.read_with(cx, |d, _| d.remember));
     assert_eq!(active_roots(&fixture.multi, cx), ["/root/a"]);
     assert_eq!(settings_text(&fixture, cx), "");
 }
 
+/// The hint on This Window while the box has focus is true: Enter chooses This Window there.
 #[gpui::test]
-async fn the_hint_keeps_its_space_when_focus_leaves_this_window(cx: &mut TestAppContext) {
+async fn enter_on_the_box_chooses_this_window(cx: &mut TestAppContext) {
     let (fixture, cx) = setup(cx, &["/root/a"]).await;
     bind_keymaps(cx);
     open_paths_choice(&fixture, &["/root/b"], cx);
-    let before = cx.debug_bounds("zenith-open-this").unwrap();
-    let hint = cx.debug_bounds("zenith-open-this-hint").unwrap();
-    cx.simulate_keystrokes("shift-tab");
+    cx.simulate_keystrokes("tab");
     cx.run_until_parked();
-    assert_eq!(cx.debug_bounds("zenith-open-this").unwrap(), before);
-    assert_eq!(cx.debug_bounds("zenith-open-this-hint").unwrap(), hint);
+    press_enter(cx);
+    assert!(modal(&fixture, cx).is_none());
+    assert_eq!(active_roots(&fixture.multi, cx), ["/root/b"]);
+}
+
+const HINTED: [(&str, EnterTarget); 4] = [
+    ("zenith-open-cancel", EnterTarget::Cancel),
+    ("zenith-open-attach", EnterTarget::Attach),
+    ("zenith-open-new", EnterTarget::NewWindow),
+    ("zenith-open-this", EnterTarget::ThisWindow),
+];
+const HINT_BOXES: [&str; 4] = [
+    "zenith-open-cancel-hint",
+    "zenith-open-attach-hint",
+    "zenith-open-new-hint",
+    "zenith-open-this-hint",
+];
+
+/// The target whose hint is drawn; every button reserves one, so exactly one may be visible.
+fn drawn_hint(cx: &mut VisualTestContext) -> Vec<EnterTarget> {
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let opacity = &app.global::<zenith_ui::button::HintOpacity>().0;
+        HINTED
+            .iter()
+            .filter(|(id, _)| {
+                *opacity
+                    .get(*id)
+                    .unwrap_or_else(|| panic!("{id} has a hint"))
+                    > 0.
+            })
+            .map(|(_, target)| *target)
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn the_enter_hint_follows_focus_and_is_never_lost(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx, &["/root/a"]).await;
+    bind_keymaps(cx);
+    open_paths_choice(&fixture, &["/root/b"], cx);
+    let dialog = modal(&fixture, cx).expect("asks");
+    assert_eq!(drawn_hint(cx), [EnterTarget::ThisWindow], "on open");
+    // Shift-Tab walks This Window, New Window, Attach, Cancel, then the box.
+    for want in [
+        EnterTarget::NewWindow,
+        EnterTarget::Attach,
+        EnterTarget::Cancel,
+        EnterTarget::ThisWindow,
+    ] {
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        assert_eq!(drawn_hint(cx), [want]);
+        cx.update(|window, cx| {
+            assert_eq!(dialog.read(cx).enter_target(window), want);
+        });
+    }
+}
+
+#[gpui::test]
+async fn buttons_keep_their_size_when_the_hint_moves(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx, &["/root/a"]).await;
+    bind_keymaps(cx);
+    open_paths_choice(&fixture, &["/root/b"], cx);
+    let layout = |cx: &mut VisualTestContext| {
+        std::array::from_fn::<_, 4, _>(|i| {
+            (
+                cx.debug_bounds(HINTED[i].0).expect(HINTED[i].0),
+                cx.debug_bounds(HINT_BOXES[i]).expect(HINT_BOXES[i]),
+            )
+        })
+    };
+    let before = layout(cx);
+    for _ in 0..5 {
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        assert_eq!(layout(cx), before, "a button or hint moved or resized");
+    }
 }
