@@ -13,6 +13,7 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization as _;
 use zeroize::Zeroizing;
 
 pub const MAGIC: &str = "zenith-settings-sync";
@@ -121,11 +122,21 @@ fn check_iterations(iterations: u32) -> Result<NonZeroU32, SyncError> {
 }
 
 /// The id goes into the AAD between `|` separators, so it is held to the UUID alphabet.
-fn is_valid_sync_id(id: &str) -> bool {
+pub(crate) fn is_valid_sync_id(id: &str) -> bool {
     id.len() == SYNC_ID_LEN && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
-/// PBKDF2-HMAC-SHA256 over the passphrase. Iterations outside 600000..=5000000 are refused.
+/// The passphrase in Unicode NFC (decided 2026-12-05), so the same visible text typed composed
+/// on one Mac and decomposed on another derives the same key. Zeroized like the key.
+fn normalized(passphrase: &str) -> Zeroizing<String> {
+    // Reserve first: a growing `String` would leave freed, unzeroized copies of a prefix behind.
+    let mut text = String::with_capacity(passphrase.len().saturating_mul(3));
+    text.extend(passphrase.nfc());
+    Zeroizing::new(text)
+}
+
+/// PBKDF2-HMAC-SHA256 over the NFC form of the passphrase. Iterations outside 600000..=5000000
+/// are refused.
 pub fn derive_key(
     passphrase: &str,
     salt: &[u8; SALT_LEN],
@@ -133,6 +144,7 @@ pub fn derive_key(
 ) -> Result<Zeroizing<[u8; KEY_LEN]>, SyncError> {
     let iterations = check_iterations(iterations)?;
     let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    let passphrase = normalized(passphrase);
     pbkdf2::derive(
         pbkdf2::PBKDF2_HMAC_SHA256,
         iterations,
@@ -144,9 +156,10 @@ pub fn derive_key(
 }
 
 /// For the "choose" and "change" passphrase flows only; `derive_key` must accept what was
-/// already chosen. Counts characters, so four CJK characters (12 bytes) are too short.
+/// already chosen. Counts characters of the NFC form, so four CJK characters (12 bytes) and six
+/// decomposed "é" (12 code points, 6 characters) are too short.
 pub fn check_new_passphrase(passphrase: &str) -> Result<(), SyncError> {
-    if passphrase.chars().count() < MIN_PASSPHRASE_CHARS {
+    if passphrase.nfc().count() < MIN_PASSPHRASE_CHARS {
         return Err(SyncError::PassphraseTooShort);
     }
     Ok(())
@@ -655,6 +668,50 @@ mod tests {
             Err(SyncError::PassphraseTooShort)
         );
         assert_eq!(check_new_passphrase(&"\u{5bc6}".repeat(12)), Ok(()));
+    }
+
+    #[test]
+    fn nfc_and_nfd_passphrases_derive_the_same_key() {
+        let nfc = "caf\u{e9} au lait";
+        let nfd = "cafe\u{301} au lait";
+        assert_ne!(nfc.as_bytes(), nfd.as_bytes());
+        let a = derive_key(nfc, &[3; SALT_LEN], MIN_ITERATIONS).unwrap();
+        let b = derive_key(nfd, &[3; SALT_LEN], MIN_ITERATIONS).unwrap();
+        assert_eq!(*a, *b);
+        // Normalising must not make unrelated passphrases collide.
+        let c = derive_key("cafe au lait!", &[3; SALT_LEN], MIN_ITERATIONS).unwrap();
+        assert_ne!(*a, *c);
+        // An envelope sealed under one form opens with the other.
+        let envelope = seal(&a, &header(1), b"{}").unwrap();
+        assert_eq!(open(&b, &envelope).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn passphrase_length_counts_the_normalised_form() {
+        // Six e-acute: 6 composed characters, 12 once decomposed. Both are 6 characters.
+        let composed = "\u{e9}".repeat(6);
+        let decomposed = "e\u{301}".repeat(6);
+        assert_eq!(decomposed.chars().count(), 12);
+        for p in [&composed, &decomposed] {
+            assert_eq!(check_new_passphrase(p), Err(SyncError::PassphraseTooShort));
+        }
+        // Twelve composed characters pass in both forms.
+        assert_eq!(check_new_passphrase(&"\u{e9}".repeat(12)), Ok(()));
+        assert_eq!(check_new_passphrase(&"e\u{301}".repeat(12)), Ok(()));
+    }
+
+    #[test]
+    fn the_normalised_passphrase_is_built_without_reallocating() {
+        for text in [
+            "plain ascii 12",
+            "cafe\u{301} au lait",
+            "\u{344}\u{344}\u{344}",
+            "",
+        ] {
+            let out = normalized(text);
+            assert_eq!(*out, text.nfc().collect::<String>());
+            assert!(out.capacity() >= text.len() * 3, "{text}");
+        }
     }
 
     #[test]
