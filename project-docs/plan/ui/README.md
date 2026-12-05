@@ -1,6 +1,6 @@
 # UI plans: building the mockups into Zenith
 
-55 plans (UI-00 to UI-54), one per feature, that turn the v3 boards (`project-docs/mockups/claude-design-v3/`) and the original boards (`project-docs/mockups/claude-design/`) into the running app. Written 2026-11-30 by Opus (high effort) from the code on `develop` @ `e18075c028`. Every API is cited `path:line` from reading the source; **nothing has been compiled**.
+58 plans (UI-00 to UI-56, plus UI-07b), one per feature, that turn the v3 boards (`project-docs/mockups/claude-design-v3/`) and the original boards (`project-docs/mockups/claude-design/`) into the running app. Written 2026-11-30 by Opus (high effort) from the code on `develop` @ `e18075c028`. Every API is cited `path:line` from reading the source; **nothing has been compiled**.
 
 Files here:
 - `ID-MAP.md`: which plan covers which board and feature plan.
@@ -66,3 +66,5 @@ Counted from code and git log, not plan status lines. Partial work counts as 0; 
 | UI-10 to UI-27 | 0/94 | many features exist in the old look (search, PHP tools, templates, refactor, WordPress, Laravel); none rebuilt on the kit |
 | UI-28 to UI-54 | 0/128 | feature crates exist for Next.js, deploy, HTTP, TODO, scratches, local history, agent review (old look); database, test runner, profiler, run configs, rebase/merge, IDE server not built; UI-52 blocked |
 | UI-55, UI-56 | 0/14 | planned 2026-12-03 |
+
+Built since the audit (git log 2026-12-05; built, not yet checked in the app): UI-13 chunks 13.1-13.5 (`38b3b4f3ac`, `07960cd037`, `0adbf0bbda`, `a4d4e62aab`, `c4cca9e74c`, `c85796605a` for 13.4); UI-55 55.1-55.4 (`3025b4e8fd`, `8f277d0322`, `5fb4038b7f`, `f2ffddabea`; 55.5-55.7 not built); UI-56 56.1-56.3 (`c9342d8b1e`, `df3547b62f`, `eac2894fd7` + `8a90778720`; 56.4+ not built).

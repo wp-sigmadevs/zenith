@@ -1,6 +1,6 @@
 # Zenith — Handoff (work machine → home machine)
 
-Last updated: 2026-11-22 (work machine, repos under `~/GithubRepos/`; home machine uses `~/GithubProjects/`). Read with `CLAUDE.md` (project rules) and `plan/README.md` (roadmap).
+Last updated: 2026-11-22 for §1-§5b; newer status sections are at the end, through 2026-12-05 (work machine, repos under `~/GithubRepos/`; home machine uses `~/GithubProjects/`). Read with `CLAUDE.md` (project rules) and `plan/README.md` (roadmap).
 
 ## 1. Set up the home machine
 
@@ -159,7 +159,7 @@ cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
 
 ## 2026-11-30 evening status (work machine)
 - `develop` @ `7f1e2fa3c6` pushed. Alpha `zenith-v0.1.0-alpha.1` published as Latest (not pre-release); DMG checksum and attestation verified.
-- UI build plans in `project-docs/plan/ui/` (UI-00 to UI-54, start at its README). UI-00/01 reviewed; UI-02..54 need a `lead-engineer` review before building. Builders: agy / opencode, one chunk at a time.
+- UI build plans in `project-docs/plan/ui/` (58 plans today, UI-00 to UI-56 plus UI-07b; start at its README). UI-00/01 reviewed; UI-02..54 need a `lead-engineer` review before building. Builders: agy / opencode, one chunk at a time.
 - De-AI pass done on project docs and README.
 - Next: build UI-00 chunk 0.1, then UI-01, then UI-02..07.
 - Open: telemetry switch sends to Zed servers (plan 18 A8); `0.*` releases marked pre-release by CI; `docs-final` tag; `zenith_core::ui` → `zenith_ui` in gpui-ui-engineer.md and plan 15.
@@ -191,3 +191,9 @@ cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
 - Plans verified or written today: UI-07b, UI-09 9.2-9.4 (9.3b "Trusted via" needs a 6th upstream site + restart, owner Qs open), UI-13 (GitHub Releases updates, owner answers recorded), UI-55, UI-56 (security review: 5 MUST fixed in plan), plan 06 / UI-54 IDE server (owner Qs open).
 - Queue: `project-docs/plan/ui/feedback/2026-12-03.md` (terminal Nerd Font fallback, UI-13 13.1/13.2, light-theme pass 2, 13.6 remote server asset, "Update" label, ignore hanging upstream test, then UI-55 → UI-07b → UI-56).
 - Details: `fork-findings.md` 2026-12-03 (work machine). Next two home days: `project-docs/plan/ui/feedback/2026-12-04-home-next-steps.md`.
+
+## 2026-12-05 status (home machine)
+- Branch `ui/00-design-tokens`: `origin` @ `8a90778720` (pushed); local HEAD `c77cbc3142` (LICENSE-GPL symlinks, not pushed).
+- Built since 2026-12-03: UI-13 13.1-13.5, UI-55 55.1-55.4, UI-56 56.1-56.3 (per-chunk commits: `project-docs/plan/ui/README.md` build status). Not yet checked in the running app.
+- Current state, failures and reproduce commands: the single `.claude/handoff-*.md` brief.
+- Open: `zenith_core` is planned but not built; shared helpers currently live in `zenith_ui` / `zenith_php_tools` (owner decision pending). `CLAUDE.md`, plan 15 and about 12 agent files still say shared infra lives in `zenith_core`.

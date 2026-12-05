@@ -1,6 +1,6 @@
 # 44 — PhpStorm parity, owner review round 1
 
-Status: ⬜ plan approved (owner 2026-11-24): D1–D15 as recommended except D3 (minimap stays **on**). Source: owner review of `Zenith.app` built from fork `zenith` @ `503fca5ea7`; screenshots and the 18 requests in [`mockups/owner-review-2026-11-23/`](../mockups/owner-review-2026-11-23/README.md). Two lead-engineer audits @ `503fca5ea7` (read-only). Anything unchecked is *verify*. More rounds will follow (owner: "there are a lot more").
+Status: 🟨 plan approved (owner 2026-11-24): D1–D15 as recommended except D3 (minimap stays **on**). Source: owner review of `Zenith.app` built from fork `zenith` @ `503fca5ea7`; screenshots and the 18 requests in [`mockups/owner-review-2026-11-23/`](../mockups/owner-review-2026-11-23/README.md). Two lead-engineer audits @ `503fca5ea7` (read-only). Anything unchecked is *verify*. More rounds will follow (owner: "there are a lot more").
 
 ## Summary
 

@@ -4,7 +4,7 @@
 
 Goal: make Zed a full replacement for PhpStorm/WebStorm for classic **and** agentic PHP/JS development, by (a) configuring stock Zed + extensions where possible and (b) maintaining a fork of Zed for features that need core changes.
 
-> Status legend: ⬜ not started · 🟨 in progress · ✅ done
+> Status legend: ⬜ not started · 🟨 in progress · 🔨 built in the fork, app check or merge pending · ⏸ on hold · ✅ done
 > Effort figures are estimates for one developer + Claude; revise after the first core feature ships.
 > Internal Zed APIs named in these docs (crate names, traits, events) are from memory; **verify against current `main` before implementing** (marked *verify*).
 
@@ -57,9 +57,9 @@ Goal: make Zed a full replacement for PhpStorm/WebStorm for classic **and** agen
 | 41 | [PHP language server](41-php-language-server.md) | Core | ~1–2 wk | 🟨 M1 done: PHPantom default + code lens on (fork `de9214e025`, unverified in app); M3/M4 merged in `zenith` (`3f79a980d5`; not seen in an app); M2 superseded by plan 42 |
 | 42 | [PHPantom from main](42-phpantom-main-build.md) | Core | ~2 d | 🟨 approved 2026-11-22. M0 done (PHPantom `main` @ `b759b41da6` built + installed, see fork-findings); M1 config writer in fork `zenith`; merged in `zenith` (via `integrate/batch-b`) the writer uses a Zenith-only `XDG_CONFIG_HOME` |
 | 43 | [AI Terminal](43-ai-terminal.md) | Core + config | ~4 wk (+ plan 06) | ⏸ on hold (owner 2026-11-23); plan approved |
-| 44 | [PhpStorm parity, owner review round 1](44-phpstorm-parity-round1.md) | Core | ≈ 3 wk | ⬜ plan approved 2026-11-24 (minimap stays on) |
+| 44 | [PhpStorm parity, owner review round 1](44-phpstorm-parity-round1.md) | Core | ≈ 3 wk | 🟨 plan approved 2026-11-24 (minimap stays on); most items built and merged (`zenith` @ `2af98edadc` and later), some pending: see HANDOFF.md §2 plan 44 row |
 
-UI build plans for the mockups (UI-00 to UI-54, one per feature, for agy/opencode builders): [`ui/README.md`](ui/README.md).
+UI build plans for the mockups (UI-00 to UI-56 plus UI-07b, 58 plans, one per feature, for agy/opencode builders): [`ui/README.md`](ui/README.md).
 
 ## Build order & rationale
 

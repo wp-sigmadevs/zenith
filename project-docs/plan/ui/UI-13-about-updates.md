@@ -12,6 +12,8 @@
 
 Verified 2026-12-03 against `~/GithubRepos/zenith` @ `13e42749d4` (branch `ui/00-design-tokens`; same upstream base as the `~/GithubRepos/zed` checkout the builder uses). Line numbers below are at that commit; re-grep before building. `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
 
+Status (git log 2026-12-05): chunks 13.1-13.5 built (`38b3b4f3ac`, `07960cd037`, `0adbf0bbda`, `a4d4e62aab`, `c4cca9e74c`, `c85796605a` for 13.4). Built, not yet checked in the app.
+
 ## 0. Verification (2026-12-03): what the previous version got wrong or missed
 
 | # | Previous plan said | Code says | Effect on this plan |

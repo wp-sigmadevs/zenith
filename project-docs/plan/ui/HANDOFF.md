@@ -1,5 +1,7 @@
 # Zenith UI Redesign — Session Handoff (Wave 1 Complete, merged into develop)
 
+> Historical: this file describes Wave 1 (UI-00 to UI-07) as of 2026-12-02. Branch `ui/08-welcome` named below is deleted. Current state: `project-docs/HANDOFF.md` (latest status sections) and the single `.claude/handoff-*.md` brief. Build status per plan: [README.md](README.md).
+
 ## 1. Current Goal & Scope
 
 - **Objective**: Implement the Zenith UI redesign plans in `project-docs/plan/ui/`. Wave 1 and the 2026-12-01/02 follow-ups are merged into `develop` and pushed (2026-12-02, `develop` @ `27ebf309be`). Current branch: `ui/08-welcome` (off `develop`).

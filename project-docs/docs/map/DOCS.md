@@ -6,8 +6,13 @@ Open the row for your task, then only the file it links.
 |---|---|---|
 | What's built, what's next, machine setup | [HANDOFF.md](../../HANDOFF.md) | §2 state table + machine facts + plan-03 open issues, §4 next steps, §2b rebrand keep-as-"Zed" list |
 | Resume the last session | [.claude/handoff-*.md](../../../.claude) | Exactly one brief; newest session's state, failures, reproduce commands |
-| Roadmap, phases, plan status | [plan/README.md](../../plan/README.md) | Index of the 44 plan docs; status ⬜ 🟨 ✅ |
+| Roadmap, phases, plan status | [plan/README.md](../../plan/README.md) | Index of the 44 plan docs; status ⬜ 🟨 🔨 ⏸ ✅ (legend in the file) |
 | Plan status vs code, audit (2026-11-22) | [plan/status-2026-11-22.md](../../plan/status-2026-11-22.md), [plan/audit-2026-11-22.md](../../plan/audit-2026-11-22.md) | Snapshot: what's left per plan; security/code audit |
+| UI build plans (UI-00 to UI-56), build status, owner feedback | [plan/ui/README.md](../../plan/ui/README.md) | Also in that folder: [HANDOFF.md](../../plan/ui/HANDOFF.md) (Wave 1 history), [ID-MAP.md](../../plan/ui/ID-MAP.md) (board to plan), [PLAN-GUIDE.md](../../plan/ui/PLAN-GUIDE.md) (template), [feedback/](../../plan/ui/feedback/) (owner app checks and batches) |
+| Build timings and env notes (plan 17) | [plan/build-log.md](../../plan/build-log.md) | Append-only |
+| Upstream sync history | [plan/sync-log.md](../../plan/sync-log.md) | Append-only; procedure in plan 13 |
+| First on-screen check of the fork (2026-11-19) | [plan/visual-check-2026-11-19.md](../../plan/visual-check-2026-11-19.md) | Snapshot; superseded by the owner app checks in plan 44 |
+| Security audit of all `zenith*` crates (2026-11-30) | [docs/guides/security-audit-2026-11-30.md](../guides/security-audit-2026-11-30.md) | Findings F1-F4 by crate |
 | Spec for one feature | `plan/NN-*.md` | `§Progress` lists fork commits once work starts |
 | Fork gotchas: build, disk, tests, GPUI, upstream edits, PHP tools | [docs/guides/fork-findings.md](../guides/fork-findings.md) | Grouped by topic; read the group your change touches |
 | Upstream hooks and extension tracking | [plan/16-upstream-and-extensions.md](../../plan/16-upstream-and-extensions.md) | Hook budget table |

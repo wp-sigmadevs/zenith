@@ -12,6 +12,8 @@
 
 Written by lead-engineer (Opus) 2026-12-03; re-verified against code @ `0cc933bd5f` (§0). Owner answers are in §12 and are folded into the chunks. `c.` = `cx.theme().colors()`, `T::` = `zenith_ui::tokens::`.
 
+Status (git log 2026-12-05): 55.1 `3025b4e8fd`, 55.2 `8f277d0322`, 55.3 `5fb4038b7f`, 55.4 `f2ffddabea` built; 55.5-55.7 not built. Built, not yet checked in the app.
+
 ## 0. Verification (2026-12-03)
 
 Checked every path, line and API against `0cc933bd5f` (working tree has a builder's uncommitted light-theme edits in `zenith_ui`, `zenith_trust`, `workspace.rs`; line numbers below are HEAD's and moved by at most 1-4 lines there).
