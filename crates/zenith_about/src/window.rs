@@ -575,6 +575,7 @@ impl Render for AboutWindow {
         // The card is one focusable status region: focus parks here while no button is on it.
         let card = div()
             .id("zenith-about-update")
+            .debug_selector(|| "zenith-about-update-ring".into())
             .role(Role::Status)
             .aria_label(announcement)
             .track_focus(&self.card_focus)
@@ -662,27 +663,37 @@ impl Render for AboutWindow {
                     .on_click(|_, window, _| window.remove_window()),
                 ),
             )
-            // The footer stays put; if the text above ever outgrows the window, it scrolls.
+            // The footer stays put; if the text above ever outgrows the window, this scrolls.
+            // The 4 px of padding, taken back by the negative margin, keep the card's focus
+            // ring (up to 4 px outside it) from being clipped at the left and right edges.
             .child(
                 v_flex()
                     .id("zenith-about-body")
                     .debug_selector(|| "zenith-about-body".into())
                     .flex_1()
                     .min_h_0()
+                    .px(px(4.))
+                    .mx(px(-4.))
                     .gap(px(16.))
                     .overflow_y_scroll()
                     .track_scroll(&self.body_scroll)
                     .child(header)
                     .child(card)
                     .child(
-                        Label::new(TAGLINE)
-                            .size(LabelSize::Custom(T::FS_BASE))
-                            .color(Color::Muted),
+                        div()
+                            .debug_selector(|| "zenith-about-tagline".into())
+                            .child(
+                                Label::new(TAGLINE)
+                                    .size(LabelSize::Custom(T::FS_BASE))
+                                    .color(Color::Muted),
+                            ),
                     )
                     .child(
-                        Label::new(CREDIT)
-                            .size(LabelSize::Custom(T::FS_SMALL))
-                            .color(Color::Muted),
+                        div().debug_selector(|| "zenith-about-credit".into()).child(
+                            Label::new(CREDIT)
+                                .size(LabelSize::Custom(T::FS_SMALL))
+                                .color(Color::Muted),
+                        ),
                     ),
             )
             .child(footer)
@@ -1030,6 +1041,7 @@ mod tests {
 
     const LIGHT: &str = "One Light";
     const DARK: &str = "Zenith Dark";
+    const HIGH_CONTRAST: &str = "Zenith Dark High Contrast";
 
     fn use_theme(name: &str, cx: &mut VisualTestContext) {
         cx.update(|_, cx| {
@@ -1038,6 +1050,8 @@ mod tests {
                 .unwrap_or_else(|_| panic!("{name} bundled"));
             theme::GlobalTheme::update_theme(cx, theme);
         });
+        // A theme change does not repaint by itself: the ring's width depends on it.
+        cx.update(|window, _| window.refresh());
         cx.run_until_parked();
     }
 
@@ -1077,6 +1091,20 @@ mod tests {
             footer.left() >= px(0.) && footer.right() <= window.width,
             "{label}: footer {footer:?} in {window:?}"
         );
+        // The card's focus ring is drawn 1 + 2 px outside it (1 + 3 under high contrast): the
+        // scrolling body must not clip it at its left and right edges.
+        let ring = bounds(cx, "zenith-about-update-ring");
+        let ring_width = cx.update(|_, app| T::focus_ring_width(app));
+        assert_eq!(
+            card.left() - ring.left(),
+            px(1.) + ring_width,
+            "{label}: ring {ring:?} card {card:?}"
+        );
+        let body_edges = bounds(cx, "zenith-about-body");
+        assert!(
+            ring.left() >= body_edges.left() && ring.right() <= body_edges.right(),
+            "{label}: focus ring {ring:?} clipped by body {body_edges:?}"
+        );
         // One row is the app's case; a wrapped footer must still end inside the window.
         assert!(
             footer.bottom() <= window.height,
@@ -1093,19 +1121,22 @@ mod tests {
             card.bottom() <= body.bottom(),
             "{label}: card {card:?} cut off by body {body:?}"
         );
-        // The description under it is whole too. The test font wraps the footer and the credit
-        // line once more than the UI font does, so allow exactly those extra rows to scroll.
-        let handle = cx
-            .update(|window, _| window.window_handle())
-            .downcast::<AboutWindow>()
-            .expect("About window");
-        let hidden = handle
-            .read_with(cx, |about, _| about.body_scroll.max_offset().y)
-            .expect("About alive");
-        let extra_rows = (footer.size.height - px(24.)).max(px(0.)) + px(20.);
+        // The description under it is whole too: the tagline always, and the credit line (the
+        // trademark disclaimer) except for what the test font adds over the UI font, which is a
+        // second footer row and a second line of the credit.
+        let tagline = bounds(cx, "zenith-about-tagline");
+        let credit = bounds(cx, "zenith-about-credit");
         assert!(
-            hidden <= extra_rows,
-            "{label}: {hidden:?} of the description is cut off (window {window:?})"
+            tagline.bottom() <= body.bottom(),
+            "{label}: tagline {tagline:?} cut off by body {body:?}"
+        );
+        // One 12 px label line in the test font (measured: the 2-line credit is 39 px).
+        let credit_line = px(19.5);
+        let wrapped = (credit.size.height - credit_line).max(px(0.));
+        let footer_growth = (footer.size.height - px(24.)).max(px(0.));
+        assert!(
+            credit.bottom() <= body.bottom() + footer_growth + wrapped,
+            "{label}: credit {credit:?} cut off by body {body:?} (footer grew {footer_growth:?})"
         );
         for id in ["zenith-about-licences", "zenith-about-copy"] {
             let button = bounds(cx, id);
@@ -1117,7 +1148,7 @@ mod tests {
     }
 
     fn assert_fits_in_both_themes(label: &str, cx: &mut VisualTestContext) {
-        for theme in [LIGHT, DARK] {
+        for theme in [LIGHT, DARK, HIGH_CONTRAST] {
             use_theme(theme, cx);
             assert_about_fits(&format!("{label} {theme}"), cx);
         }

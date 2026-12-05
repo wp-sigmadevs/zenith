@@ -314,6 +314,7 @@ Fork rules: README.md starts with the `> [!IMPORTANT]` review line; never remove
 - R8. `ZED_UPDATE_EXPLANATION` only takes effect in CI builds (13.4). Local `-i` bundles from `script/bundle-mac` without it still have the upstream hazard (V3) until 13.3's palette hide lands; they never poll (auto_update false) but the title-bar collab button can still call it.
 - R9. Upstream may rename `install_release_macos`/`download_release` or change the mount logic; the appended wrappers then fail to compile (loud), and test 13.5-11 pins the mount dir.
 - R10. Override of `About` by a later global listener: test 13.1-3 catches upstream re-registering it.
+- R11. Open item, keyboard scroll of the About body (review 2026-12-05): the middle (header, card, description) is a scroll region only as a safety net for a larger UI font; at the default font it does not scroll. It is not focusable and a focused control is not scrolled into view, so after a mouse-wheel scroll a focused button can sit partly above the visible area. Fix when it bites: `ScrollHandle` has no scroll-to-descendant, so track the focused child's bounds in `AboutWindow` and set the offset in the `on_focus_in` handler. The card's focus ring is kept whole by 4 px of side padding on the body (tests assert it for light, dark and high contrast).
 
 ## 9. Builder prompt (paste-ready)
 
