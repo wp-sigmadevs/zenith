@@ -57,7 +57,7 @@ pub fn level_features(level: &str) -> Option<&'static str> {
 }
 
 /// The name PHPantom's language server registers under (`lsp.phpantom` in settings).
-const PHPANTOM_SERVER: &str = "phpantom";
+pub(crate) const PHPANTOM_SERVER: &str = "phpantom";
 
 // ---------------------------------------------------------------------------------------------
 // Interpreters

@@ -421,6 +421,17 @@ if [[ -n "${ZENITH_PHPANTOM_BIN:-}" ]]; then
     [[ -f "${ZENITH_PHPANTOM_BIN}" ]] || { echo "ZENITH_PHPANTOM_BIN is not a file: ${ZENITH_PHPANTOM_BIN}" >&2; exit 1; }
     cp "${ZENITH_PHPANTOM_BIN}" "${app_path}/Contents/MacOS/phpantom_lsp"
     chmod 755 "${app_path}/Contents/MacOS/phpantom_lsp"
+else
+    {
+        echo
+        echo "################################################################"
+        echo "# WARNING: ZENITH_PHPANTOM_BIN is not set.                     #"
+        echo "# This bundle has NO phpantom_lsp: PHP code intelligence will  #"
+        echo "# not start unless PHPantom is installed on the machine.       #"
+        echo "# Set ZENITH_PHPANTOM_BIN=/path/to/phpantom_lsp and rebuild.   #"
+        echo "################################################################"
+        echo
+    } >&2
 fi
 sign_app_binaries
 

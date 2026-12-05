@@ -494,7 +494,7 @@ impl Render for PhpStatusView {
             .rounded(T::R_POPOVER)
             .border_1()
             .border_color(border)
-            .shadow(T::shadow_pop())
+            .shadow(T::shadow_popup())
             .px(px(14.))
             .py(px(12.))
             .gap(px(8.))

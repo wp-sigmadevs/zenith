@@ -5,10 +5,10 @@
 //! the file is never overwritten or reordered, and only entries Zenith added itself (recorded
 //! in a sidecar file) are ever removed.
 
-use gpui::Entity;
-use gpui::{App, AppContext as _, ReadGlobal as _};
+use crate::php_config::PHPANTOM_SERVER as PHPANTOM;
+use gpui::{App, AppContext as _, Context, Entity, ReadGlobal as _, WeakEntity};
 use project::Project;
-use settings::SettingsStore;
+use settings::{ConfiguredLanguageServer, SettingsStore};
 use std::{
     collections::BTreeMap,
     io::ErrorKind,
@@ -19,6 +19,10 @@ use std::{
     },
 };
 use toml_edit::{Array, DocumentMut, Item, Table};
+use workspace::{
+    Workspace,
+    notifications::{NotificationId, simple_message_notification::MessageNotification},
+};
 
 /// Two windows may sync at once; the file is read, edited and written as one step.
 static SYNC_LOCK: Mutex<()> = Mutex::new(());
@@ -92,6 +96,138 @@ fn apply_binary_settings(
         .get_or_insert_default()
         .entry("XDG_CONFIG_HOME".into())
         .or_insert(own);
+}
+
+/// `existing` (the user's `lsp.phpantom.binary.path`) when starting PHPantom from it fails: the
+/// file is gone and `sync` will not repair it (a stale Zenith path is rewritten when a binary
+/// resolves). `None` when there is no path: the PHP extension then fetches its own build. Only an
+/// absolute path can be judged: a bare command (`phpantom_lsp`) is looked up on `PATH` and `~/...`
+/// is expanded by the settings loader, so neither is reported or wiped.
+fn missing_binary(
+    existing: Option<&str>,
+    default_user_bin: &Path,
+    resolved: Option<&Path>,
+) -> Option<String> {
+    let existing = existing
+        .filter(|path| Path::new(path).is_absolute() && !Path::new(path).is_file())?;
+    (resolved.is_none() || !is_stale_zenith_path(existing, default_user_bin))
+        .then(|| existing.to_string())
+}
+
+/// The `languages.PHP.language_servers` list with PHPantom switched off. No list yet: Zenith's
+/// default order without PHPantom.
+fn without_phpantom(current: Option<&[ConfiguredLanguageServer]>) -> Vec<ConfiguredLanguageServer> {
+    let mut servers: Vec<ConfiguredLanguageServer> = match current {
+        Some(current) => current
+            .iter()
+            .filter(|server| &*server.name != PHPANTOM)
+            .cloned()
+            .collect(),
+        None => ["!intelephense", "!phpactor", "!phptools", "..."]
+            .map(ConfiguredLanguageServer::from)
+            .into(),
+    };
+    servers.insert(0, ConfiguredLanguageServer::new_disabled(PHPANTOM));
+    servers
+}
+
+fn phpantom_disabled(current: Option<&[ConfiguredLanguageServer]>) -> bool {
+    current.is_some_and(|servers| {
+        servers
+            .iter()
+            .any(|server| &*server.name == PHPANTOM && server.disabled)
+    })
+}
+
+/// Drops `path` from the binary settings when it is still what is set there, so the PHP
+/// extension installs its own PHPantom.
+fn forget_binary_path(binary: &mut settings::BinarySettings, path: &str) {
+    if binary.path.as_deref() == Some(path) {
+        binary.path = None;
+    }
+}
+
+struct MissingNotice;
+
+/// Set once the notice was shown in this session; closing it does not bring it back.
+struct MissingNoticeShown;
+
+impl gpui::Global for MissingNoticeShown {}
+
+/// Tells the user PHPantom cannot start, with the two ways out. Once per session.
+fn notify_missing(
+    workspace: &WeakEntity<Workspace>,
+    project: &Entity<Project>,
+    path: String,
+    cx: &mut App,
+) {
+    if cx.has_global::<MissingNoticeShown>() {
+        return;
+    }
+    // A workspace that is gone shows nothing, so it must not use up the session's one notice.
+    if workspace
+        .update(cx, |workspace, cx| {
+            show_missing_notice(workspace, project.clone(), path, cx)
+        })
+        .is_ok()
+    {
+        cx.set_global(MissingNoticeShown);
+    }
+}
+
+fn show_missing_notice(
+    workspace: &mut Workspace,
+    project: Entity<Project>,
+    path: String,
+    cx: &mut Context<Workspace>,
+) {
+    let fs = project.read(cx).fs().clone();
+    workspace.show_notification(NotificationId::unique::<MissingNotice>(), cx, |cx| {
+        cx.new(|cx| {
+            MessageNotification::new(
+                "PHPantom is not installed, so PHP code intelligence is off.",
+                cx,
+            )
+            .primary_message("Install")
+            .primary_on_click({
+                let fs = fs.clone();
+                move |_, cx| {
+                    let path = path.clone();
+                    let completion = settings::update_settings_file_with_completion(
+                        fs.clone(),
+                        cx,
+                        move |content, _| {
+                            if let Some(binary) = content
+                                .project
+                                .lsp
+                                .0
+                                .get_mut(PHPANTOM)
+                                .and_then(|lsp| lsp.binary.as_mut())
+                            {
+                                forget_binary_path(binary, &path);
+                            }
+                        },
+                    );
+                    let project = project.clone();
+                    // On the app, not the notification: closing it must not cancel the restart.
+                    let app: &mut App = cx;
+                    app.spawn(async move |cx| {
+                        completion.await.ok();
+                        cx.update(|cx| crate::php_config::restart_phpantom(&project, cx));
+                    })
+                    .detach();
+                }
+            })
+            .secondary_message("Disable")
+            .secondary_on_click(move |_, cx| {
+                settings::update_settings_file(fs.clone(), cx, |content, _| {
+                    let language = content.languages_mut().entry("PHP".into()).or_default();
+                    language.language_servers =
+                        Some(without_phpantom(language.language_servers.as_deref()));
+                });
+            })
+        })
+    });
 }
 
 /// `XDG_CONFIG_HOME` Zenith gives its own PHPantom, so stock Zed's PHPantom (which reads
@@ -376,7 +512,12 @@ impl AppliedInclude {
 /// Runs [`sync_config`] on the background executor, then points `lsp.phpantom.binary.path` at
 /// the Zenith-built binary when it exists and the user set no path. Called at startup, when
 /// worktrees change and when settings change; cheap and idempotent.
-pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: &mut App) {
+pub(crate) fn sync(
+    project: &Entity<Project>,
+    workspace: &WeakEntity<Workspace>,
+    applied: &mut AppliedInclude,
+    cx: &mut App,
+) {
     // User settings not loaded yet: the library list would read as empty and prune entries.
     let Some(user) = SettingsStore::global(cx).raw_user_settings() else {
         return;
@@ -404,6 +545,15 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
         .and_then(|lsp| lsp.binary.as_ref());
     let existing_path = user_binary.and_then(|binary| binary.path.as_ref()).cloned();
     let binary_unset = existing_path.is_none();
+    let phpantom_off = phpantom_disabled(
+        user.content
+            .project
+            .all_languages
+            .languages
+            .0
+            .get("PHP")
+            .and_then(|php| php.language_servers.as_deref()),
+    );
     let env_unset = user_binary
         .and_then(|binary| binary.env.as_ref())
         .is_none_or(|env| !env.contains_key("XDG_CONFIG_HOME"));
@@ -418,9 +568,10 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let project = project.clone();
+    let workspace = workspace.clone();
     cx.spawn(async move |cx| {
         let default_user_bin = binary_path(&home);
-        let (write, set_binary) = cx
+        let (write, set_binary, missing) = cx
             .background_spawn({
                 let default_user_bin = default_user_bin.clone();
                 async move {
@@ -433,13 +584,22 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
                     if let Err(error) = sync_config(&home, xdg, &[]) {
                         log::warn!("phpantom config: {error}");
                     }
+                    let missing = if phpantom_off {
+                        None
+                    } else {
+                        missing_binary(
+                            existing_path.as_deref(),
+                            &default_user_bin,
+                            resolved_binary.as_deref(),
+                        )
+                    };
                     let write = write_own_config(&home, &applied_include, ticket)
                         .map_err(|error| log::warn!("phpantom config: {error}"));
                     let own = own_config_home(&home).display().to_string();
                     let set_binary = resolved_binary
                         .filter(|_| binary_unset || stale_default || env_unset)
                         .map(|binary| (binary.display().to_string(), own));
-                    (write, set_binary)
+                    (write, set_binary, missing)
                 }
             })
             .await;
@@ -447,6 +607,9 @@ pub(crate) fn sync(project: &Entity<Project>, applied: &mut AppliedInclude, cx: 
         // edit): PHPantom re-reads it on start. Every window restarts its own PHPantom.
         if applied.restart_after_write(&include, previous, write) {
             cx.update(|cx| crate::php_config::restart_phpantom(&project, cx));
+        }
+        if let Some(path) = missing {
+            cx.update(|cx| notify_missing(&workspace, &project, path, cx));
         }
         if let Some((path, own)) = set_binary {
             cx.update(|cx| {
@@ -467,6 +630,9 @@ mod tests {
         AppliedInclude, config_file, is_stale_zenith_path, next_ticket, own_config_home,
         sync_config, write_own_config,
     };
+    use project::Project;
+    use settings::SettingsStore;
+    use workspace::notifications::NotificationId;
 
     #[test]
     fn test_only_paths_zenith_wrote_can_go_stale() {
@@ -765,5 +931,159 @@ mod tests {
             super::resolve_binary_path(&home, Some(&exe_dir)),
             Some(user_bin)
         );
+    }
+
+    #[test]
+    fn test_missing_binary_is_a_set_path_that_is_not_a_file_and_not_repaired() {
+        let dir = tempfile::tempdir().unwrap();
+        let default_bin = dir.path().join("current/phpantom_lsp");
+        let custom = dir.path().join("custom/phpantom_lsp");
+        let present = dir.path().join("present");
+        std::fs::write(&present, "").unwrap();
+        let (default_str, custom_str) = (default_bin.to_str(), custom.to_str());
+        let found = Some(present.as_path());
+        // The owner's case: Zenith's own path, nothing installed.
+        assert_eq!(
+            super::missing_binary(default_str, &default_bin, None),
+            default_str.map(str::to_string)
+        );
+        // A binary resolves: `sync` rewrites the stale Zenith path, nothing to report.
+        assert_eq!(
+            super::missing_binary(default_str, &default_bin, found),
+            None
+        );
+        // A path the user chose is never rewritten: its spawn fails whatever resolved.
+        assert_eq!(
+            super::missing_binary(custom_str, &default_bin, found),
+            custom_str.map(str::to_string)
+        );
+        // A path that works, or none at all (the extension fetches its own), is not missing.
+        assert_eq!(
+            super::missing_binary(present.to_str(), &default_bin, None),
+            None
+        );
+        assert_eq!(super::missing_binary(None, &default_bin, None), None);
+        // A bare command or a `~/` path cannot be judged here: never reported, never wiped.
+        for relative in ["phpantom_lsp", "~/bin/phpantom_lsp", "bin/phpantom_lsp"] {
+            assert_eq!(
+                super::missing_binary(Some(relative), &default_bin, None),
+                None,
+                "{relative}"
+            );
+        }
+    }
+
+    fn names(servers: &[settings::ConfiguredLanguageServer]) -> Vec<String> {
+        servers
+            .iter()
+            .map(|server| format!("{}{}", if server.disabled { "!" } else { "" }, server.name))
+            .collect()
+    }
+
+    #[test]
+    fn test_disabling_phpantom_keeps_the_rest_of_the_list() {
+        let default = super::without_phpantom(None);
+        assert_eq!(
+            names(&default),
+            [
+                "!phpantom",
+                "!intelephense",
+                "!phpactor",
+                "!phptools",
+                "..."
+            ]
+        );
+        let mine: Vec<settings::ConfiguredLanguageServer> =
+            ["phpantom", "intelephense", "..."].map(Into::into).into();
+        let off = super::without_phpantom(Some(&mine));
+        assert_eq!(names(&off), ["!phpantom", "intelephense", "..."]);
+        assert!(super::phpantom_disabled(Some(&off)));
+        assert!(!super::phpantom_disabled(Some(&mine)));
+        assert!(!super::phpantom_disabled(None));
+        // Disabling twice does not stack entries.
+        assert_eq!(names(&super::without_phpantom(Some(&off))), names(&off));
+    }
+
+    #[gpui::test]
+    fn test_install_drops_only_the_stale_path_and_disable_writes_the_list(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let old = r#"{"lsp":{"phpantom":{"binary":{"path":"/gone/phpantom_lsp","env":{"XDG_CONFIG_HOME":"/own"}}}}}"#;
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            let installed = store
+                .new_text_for_update(old.into(), |content| {
+                    let binary = content
+                        .project
+                        .lsp
+                        .0
+                        .get_mut("phpantom")
+                        .and_then(|lsp| lsp.binary.as_mut())
+                        .unwrap();
+                    super::forget_binary_path(binary, "/other/phpantom_lsp");
+                    super::forget_binary_path(binary, "/gone/phpantom_lsp");
+                })
+                .unwrap();
+            assert!(!installed.contains("/gone/phpantom_lsp"), "{installed}");
+            assert!(installed.contains("XDG_CONFIG_HOME"), "{installed}");
+            let disabled = store
+                .new_text_for_update("{}".into(), |content| {
+                    let php = content.languages_mut().entry("PHP".into()).or_default();
+                    php.language_servers =
+                        Some(super::without_phpantom(php.language_servers.as_deref()));
+                })
+                .unwrap();
+            assert!(disabled.contains("\"!phpantom\""), "{disabled}");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_the_missing_notice_shows_once_per_session(cx: &mut gpui::TestAppContext) {
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            workspace::init(app_state.clone(), cx);
+            app_state
+        });
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+        let weak = workspace.downgrade();
+        let id = NotificationId::unique::<super::MissingNotice>();
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.has_notification(&id))
+        };
+        assert!(!shown(cx));
+        cx.update(|_, cx| super::notify_missing(&weak, &project, "/gone/phpantom_lsp".into(), cx));
+        assert!(shown(cx), "the notice names the missing PHPantom");
+        workspace.update(cx, |workspace, cx| workspace.dismiss_notification(&id, cx));
+        cx.update(|_, cx| super::notify_missing(&weak, &project, "/gone/phpantom_lsp".into(), cx));
+        assert!(!shown(cx), "closing it keeps it closed for the session");
+    }
+
+    #[gpui::test]
+    async fn test_a_notice_for_a_gone_workspace_does_not_use_up_the_session(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            workspace::init(app_state.clone(), cx);
+            app_state
+        });
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+        let id = NotificationId::unique::<super::MissingNotice>();
+        let gone = gpui::WeakEntity::<workspace::Workspace>::new_invalid();
+        cx.update(|_, cx| super::notify_missing(&gone, &project, "/gone/phpantom_lsp".into(), cx));
+        cx.update(|_, cx| {
+            super::notify_missing(&workspace.downgrade(), &project, "/gone/phpantom_lsp".into(), cx)
+        });
+        assert!(workspace.read_with(cx, |workspace, _| workspace.has_notification(&id)));
     }
 }

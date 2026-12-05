@@ -7,6 +7,7 @@ mod php_modal;
 mod phpantom;
 mod status_view;
 mod string_completions;
+mod toasts;
 
 pub use string_completions::{StringCompletionSource, add_string_completions};
 
@@ -887,7 +888,12 @@ impl PhpStatus {
         cx.observe_global::<Installing>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<settings::SettingsStore>(|this, cx| {
-            phpantom::sync(&this.project, &mut this.applied_include, cx)
+            phpantom::sync(
+                &this.project,
+                &this.workspace,
+                &mut this.applied_include,
+                cx,
+            )
         })
         .detach();
         let mut this = Self {
@@ -904,7 +910,12 @@ impl PhpStatus {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        phpantom::sync(&self.project, &mut self.applied_include, cx);
+        phpantom::sync(
+            &self.project,
+            &self.workspace,
+            &mut self.applied_include,
+            cx,
+        );
         self.refresh_info(true, cx);
     }
 
@@ -1225,7 +1236,7 @@ fn start_install(
     let http: Arc<dyn HttpClient> = workspace.client().http_client();
     workspace.dismiss_notification(&BannerId::unique::<InstallBanner>(), cx);
     workspace.show_notification(BannerId::unique::<InstallProgress>(), cx, |cx| {
-        cx.new(|cx| MessageNotification::new("Installing PHP tools…", cx))
+        cx.new(|cx| toasts::installing(cx))
     });
     cx.set_global(Installing(true));
     let home = home_dir();
@@ -1253,38 +1264,21 @@ fn start_install(
         workspace
             .update_in(cx, |workspace, _, cx| match result {
                 Ok(_) => {
-                    workspace.show_notification(
-                    BannerId::unique::<InstallProgress>(),
-                    cx,
-                    |cx| {
-                        cx.new(|cx| {
-                            MessageNotification::new(
-                                format!(
-                                    "PHP tools installed. Run \"zenith php tools: status\" to see them. Log: {}",
-                                    log.display()
-                                ),
-                                cx,
-                            )
-                        })
-                    },
-                    );
+                    let weak = cx.entity().downgrade();
+                    workspace.show_notification(BannerId::unique::<InstallProgress>(), cx, |cx| {
+                        cx.new(|cx| toasts::installed(weak, log, cx))
+                    });
                 }
                 Err(error) => {
                     let weak = cx.entity().downgrade();
-                    workspace.show_notification(
-                        BannerId::unique::<InstallProgress>(),
-                        cx,
-                        |cx| {
-                            cx.new(|cx| {
-                                MessageNotification::new(
-                                    format!(
-                                        "Installing PHP tools failed (log: {}):\n{error}",
-                                        log.display()
-                                    ),
-                                    cx,
-                                )
-                                .primary_message("Retry")
-                                .primary_on_click(move |window, cx| {
+                    workspace.show_notification(BannerId::unique::<InstallProgress>(), cx, |cx| {
+                        let open = cx.entity().downgrade();
+                        cx.new(|cx| {
+                            toasts::failed(
+                                open,
+                                log,
+                                error,
+                                move |window, cx| {
                                     let (php, composer) = (php.clone(), composer.clone());
                                     weak.update(cx, |workspace, cx| {
                                         start_install(
@@ -1293,10 +1287,11 @@ fn start_install(
                                         )
                                     })
                                     .ok();
-                                })
-                            })
-                        },
-                    );
+                                },
+                                cx,
+                            )
+                        })
+                    });
                 }
             })
             .ok();

@@ -939,6 +939,7 @@ impl Render for PhpModal {
                 cx.listener(|this, _: &menu::SelectPrevious, _, cx| this.move_selection(-1, cx)),
             )
             .elevation_3(cx)
+            .shadow(zenith_ui::tokens::shadow_popup())
             .w(rems(48.))
             .p_3()
             .gap_3()
