@@ -14,3 +14,4 @@
 - [worktree write block](worktree-write-block.md) — Edit/Write in sibling worktrees blocked by abs-path hook; ask for additionalRoots; nerd font facts
 - [ui13 install facts](ui13-install-facts.md) — auto_update seams, redirect/UA, reload test seam, req-11 version caveat
 - [sccache stale DEVELOPER_DIR](sccache-stale-developer-dir.md) — ring build fails via old sccache server; SCCACHE_SERVER_PORT=4999 workaround, serde derive feature
+- [phpantom missing-binary facts](phpantom-missing-binary-facts.md) — sync/notify_missing location, Disable list semantics, Install = clear path + extension download

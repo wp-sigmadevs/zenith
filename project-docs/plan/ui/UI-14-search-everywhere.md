@@ -16,7 +16,7 @@ Verified against the fork `~/GithubRepos/zed`, branch `develop` @ `e18075c028`. 
 
 Popup over a dimmed window, centred, top 80 px below the window top (orig) / under the title bar (57).
 
-- **Card.** Width 640 (`T::W_MODAL`), radius 12 (`T::R_MODAL`), bg `--bg-window` (`c.background`), 1 px ring `--border` (`c.border_variant`), shadow `0 30px 80px` (`T::shadow_dialog_lg()`). Window behind dimmed (orig rgba(0,0,0,.45); v3 `--scrim`).
+- **Card.** Width 640 (`T::W_MODAL`), radius 12 (`T::R_MODAL`), bg `--bg-window` (`c.background`), 1 px ring `--border` (`c.border_variant`), board shadow `0 30px 80px`, built with the one shadow `T::shadow_popup()`. Window behind dimmed (orig rgba(0,0,0,.45); v3 `--scrim`).
 - **Tab row.** Padding 10 12 6, gap 2. Tabs `All · Classes · Files · Symbols · Hooks · Actions`: 24 px high (`T::H_BTN`), padding 0 10, radius 6 (`T::R_CTL`), 12.5 px text (`T::FS_SMALL`). Selected: bg `--sel` (`c.element_selected`), text `--text`. Others: text `--text-2` (`c.text_muted`). Right end: orig = 24 px funnel icon button "Filter results"; v3 57 = checkbox "Include non-project items" (see §10 Q2).
 - **Search row.** 44 px, padding 0 14, gap 10, 1 px lines top and bottom `--border` (`c.border_variant`), 6 px gap below. 16 px magnifier `--text-3`; text 14 px; placeholder "Classes, files, symbols, WordPress hooks, actions". Right end: `esc` keycap 18 px (orig, empty query) or a × clear button (57, query typed).
 - **Rows.** 30 px (orig) high, margin 0 6, radius 6, padding 0 12, gap 10. Kind badge 16 px round (C class `#649fc4`, m method `#4fb3be`, H hook) or file icon; name 13 px semibold `--text`; detail 12.5 px `--text-3` (namespace, folder, `file:line`, "filter · 1 listener", shortcut `⌥⇧H`); right end: group kind in caps 10.5 px `--text-3`, letter-spaced, on the first row of a group only ("CLASS", "FILE", "SYMBOL", "HOOK", "ACTION"). Hook names in the mono font 12.5 px. Selected row bg `--sel`.
@@ -36,7 +36,7 @@ Decoration only: the scene switcher at the board top, the numbers, the fake care
 |---|---|---|---|
 | Modal, tabs All/Classes/Files/Symbols/Actions, sources | BUILT | `crates/zenith_search/src/zenith_search.rs:190-256` (`Tab`), `:1473-1561` (`update_matches`), `:1305-1332` (`merge_all_tab`) | none |
 | Tab keys, Go to … keys, Switcher | BUILT | `zenith_search.rs:130-188`; `assets/keymaps/zenith.json:7-18,214-225` | none |
-| Popup frame (drag, resize, session size) | BUILT, look PARTIAL | `crates/zenith_search/src/popup.rs:283-366` `Frame::render` uses `.elevation_3(cx)` | Radius 8/border from elevation, not `R_MODAL` 12 + `c.border_variant` + `shadow_dialog_lg`. Default width 38 rem = 608 px (`popup.rs:35`), board 640. |
+| Popup frame (drag, resize, session size) | BUILT, look PARTIAL | `crates/zenith_search/src/popup.rs:283-366` `Frame::render` uses `.elevation_3(cx)` | Radius 8/border from elevation, not `R_MODAL` 12 + `c.border_variant` + `shadow_popup`. Default width 38 rem = 608 px (`popup.rs:35`), board 640. |
 | Band colours | PARTIAL | `crates/zenith_search/src/style.rs:8-9` `POPUP_BAND 0x393b40`, `POPUP_FOOTER 0x303236` | Hard-coded hex. `0x393b40` = `--border` = `c.border_variant`; footer has no token: use `c.background`. |
 | Dimmed window | MISSING | `zenith_search.rs:325` `impl ModalView for SearchEverywhere {}` (default `fade_out_background` false, `crates/workspace/src/modal_layer.rs:58`) | Board dims. §10 Q1. |
 | Tab row look | PARTIAL | `zenith_search.rs:470-498`: `Button` + `ButtonStyle::Tinted(TintColor::Accent)`, `LabelSize::Small` | Board: `--sel` fill, radius 6, 24 px, no tint. Hooks tab hidden (`.filter(is_ready)` `:478`). No `Role::Tab`. |
@@ -69,7 +69,7 @@ Decoration only: the scene switcher at the board top, the numbers, the fake care
 
 | Board element | GPUI building block | Theme key / token | Size |
 |---|---|---|---|
-| Card | `Frame::render` `popup.rs:345-365`: replace `.elevation_3(cx)` | bg `c.background`, `border_1()` `c.border_variant`, `.rounded(T::R_MODAL)`, `.shadow(T::shadow_dialog_lg())` | width `T::W_MODAL` 640 (Search kind default) |
+| Card | `Frame::render` `popup.rs:345-365`: replace `.elevation_3(cx)` | bg `c.background`, `border_1()` `c.border_variant`, `.rounded(T::R_MODAL)`, `.shadow(T::shadow_popup())` | width `T::W_MODAL` 640 (Search kind default) |
 | Dim | `ModalView::fade_out_background` → true | upstream layer colour | n/a |
 | Tab | `div().id(..).role(Role::Tab).aria_selected(on)` (`gpui/src/elements/div.rs:1357,1441`) + `Label` | on: bg `c.element_selected`, text `c.text`; off: `c.text_muted`; hover `c.element_hover`; focus `focus_ring_inset(cx)` | h `T::H_BTN` 24, px 10, `T::R_CTL`, `LabelSize::Custom(T::FS_SMALL)` |
 | Tab row | `h_flex().role(Role::TabList)` | none | pt 10 px, px 12, pb 6, gap 2 |
@@ -111,7 +111,7 @@ Fork rule: README.md must start with the `> [!IMPORTANT]` review line; add it if
      .rounded(zenith_ui::tokens::R_MODAL)
      .border_1()
      .border_color(cx.theme().colors().border_variant)
-     .shadow(zenith_ui::tokens::shadow_dialog_lg())
+     .shadow(zenith_ui::tokens::shadow_popup())
      ```
      `Styled::shadow(Vec<BoxShadow>)` is gpui's (`crates/gpui/src/styled.rs`, used by `ui/src/traits/styled_ext.rs:6-17`).
   5. `popup.rs` `PopupKind::default_width` `:35`: `Self::Search => rems(40.)` (40 × 16 = 640 px = `T::W_MODAL`).

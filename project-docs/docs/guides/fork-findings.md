@@ -500,5 +500,5 @@ Weak spots: only `zenith_splash` (1 test), `zenith_agent_review` (12 tests for 2
 - **Icon-theme file icons are raster images** (`Icon::from_path`, `crates/ui/src/components/icon.rs`); `.color()` does nothing for them, only for embedded `icons/` SVGs. Light themes get a popup-coloured chip behind them (`file_icon_chip`, `zenith_search.rs`).
 - **Picker hover moves the pick** unless `select_on_hover()` returns false (`picker.rs:210`); Search Everywhere/Recent Files return false.
 - **Right rail open item:** wash + focus border live in an appended helper block in `workspace/src/dock.rs`; `ButtonStyle::Transparent` removes the keyboard focus indicator (focus-visible paints the hover fill), so use `OutlinedCustom(transparent)` + `hover_background(transparent)`. Right-click is dead on the wash's 2/4 px padding strips (accepted).
-- **Dialog shadow:** a wide blur (0 12 32) showed a rectangular ghost edge over the dimmed backdrop; `shadow_dialog` is now two tight layers (reach 40 px). Cause of the edge unproven.
+- **Dialog shadow:** a wide blur (0 12 32) showed a rectangular ghost edge over the dimmed backdrop; the one shadow (`shadow_popup`) is now two tight layers (reach about 16 px). Cause of the edge unproven.
 - **Disk:** after sweeping old build hashes again the tree sits at ≈44 GiB; a bundle needs ≈27 GiB.

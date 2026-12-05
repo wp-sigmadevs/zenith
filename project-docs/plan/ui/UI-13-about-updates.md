@@ -39,7 +39,7 @@ Status (git log 2026-12-05): chunks 13.1-13.5 built (`38b3b4f3ac`, `07960cd037`,
 
 ## 1. Target (what the board shows)
 
-**About window** (480 wide, radius 12, `T::shadow_dialog()`, padding 28 28 20; on macOS its own floating window):
+**About window** (480 wide, radius 12, `T::shadow_popup()`, padding 28 28 20; on macOS its own floating window):
 - ✕ close button top right (24, ghost), absolutely placed (no row of its own).
 - Header row: app icon 72×72 (radius 12); "Zenith" `FS_DISPLAY` 20 semibold; "Version 0.1.0-alpha.1" + "Alpha" badge (warn tone); "Build 7f63d1bae6" mono `FS_SMALL` + copy icon button.
 - Update card (radius 8, bg `c.element_background`, padding 12): icon + two lines (13 px semibold, 12 px muted); the text column is `flex_1().min_w_0()` and wraps, never the buttons. A state with one button has it at the right (`flex_none`); a state with more (Later, Release notes, Open release page) puts the button row under the text and lets it wrap (board 61 cards 4 and 5). Owner feedback 2026-12-05: in light the Check button was clipped. States:

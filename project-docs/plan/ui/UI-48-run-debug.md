@@ -74,7 +74,7 @@ Decoration only: title bar, project tree, editor text, the Keyboard legend line,
 | Checkboxes | `zenith_ui::ZCheckbox::new("debug-xdebug", state).label("Debug with Xdebug")` | | 16 |
 | Footer | `.footer_note(InlineMessage::new(Tone::Error, "1 error: Run and Apply are disabled until fixed"))`, `.footer(ZButton::secondary("cancel", "Cancel").large())`, Apply, `ZButton::primary("run", "Run").large().key_hint("⌃R")`, `ZButton::primary("debug", "Debug").large().key_hint("⌃D")` | | `T::H_BTN_LG` 32 |
 | Status item | `StatusItemView` (`crates/workspace/src/status_bar.rs:42`): `Icon::new(IconName::Debug)` + `Label` `T::FS_SMALL`; listening adds `zenith_ui::StatusDot::new("xdebug-dot", Tone::Agent).running()` | `T::AGENT` dot, error `s.error` | `T::FS_SMALL` |
-| Waiting / timeout card | `ui::PopoverMenu` anchored to the status item with a custom view: `v_flex().w(px(420.)).p(px(14.)).gap(px(8.)).bg(c.background).rounded(T::R_POPOVER).shadow(T::shadow_pop())`; code card `div().bg(c.editor_background).rounded(T::R_CARD).px(px(10.)).py(px(8.))` mono `T::FS_SMALL`; checklist rows `h_flex().gap(px(8.))` with `IconName::Check` `Color::Success` or `IconName::XCircle` `Color::Error` + text + sub-line `c.text_muted` | | 420 |
+| Waiting / timeout card | `ui::PopoverMenu` anchored to the status item with a custom view: `v_flex().w(px(420.)).p(px(14.)).gap(px(8.)).bg(c.background).rounded(T::R_POPOVER).shadow(T::shadow_popup())`; code card `div().bg(c.editor_background).rounded(T::R_CARD).px(px(10.)).py(px(8.))` mono `T::FS_SMALL`; checklist rows `h_flex().gap(px(8.))` with `IconName::Check` `Color::Success` or `IconName::XCircle` `Color::Error` + text + sub-line `c.text_muted` | | 420 |
 
 ## 5. Build chunks
 

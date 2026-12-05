@@ -21,7 +21,7 @@ Fork checked at `e18075c028` (branch `develop`).
 - Strip: (1) deleted toast with Undo ⌘Z, "archived to refs/archived-worktrees/3c91e0"; (2) empty "No agent worktrees" with `New worktree…` and `Read the guide`; (3) "setup failed" card with `Retry setup`, `Open in terminal`, `Delete`.
 
 ### 1b. Board 63 card 4, agent popover (opens from the title-bar chip)
-- Menu surface: width 330 px, padding 6 px, `c.background`, 1 px `c.border_variant`, radius `T::R_POPOVER` (10), `T::shadow_pop()`.
+- Menu surface: width 330 px, padding 6 px, `c.background`, 1 px `c.border_variant`, radius `T::R_POPOVER` (10), `T::shadow_popup()`.
 - Caption row: "AGENTS · 1 RUNNING, 2 TO REVIEW", 11 px (`T::FS_CAPS`), weight 600, upper case, `c.text_muted`, padding 6 8 2.
 - Thread rows, 40 px tall, radius `T::R_CTL` (6), padding 0 8, gap 8:
   - 18 px avatar circle with the agent's letter, 11 px bold, text `c.border` (#1e1f22). Claude Code = `T::rgb(T::AGENT)`, Codex = `c.text_accent`, Gemini CLI = `s.success`.

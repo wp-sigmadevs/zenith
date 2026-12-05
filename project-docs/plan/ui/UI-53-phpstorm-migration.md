@@ -15,7 +15,7 @@ Fork checked at `e18075c028` (branch `develop`).
 ## 1. Target (what the board shows)
 
 ### 1a. Wizard dialog, step 2 "Choose" (main)
-- Scrim over the window (`T::rgba(T::SCRIM)`), dialog 1120 × 730 px, radius `T::R_MODAL` 12, `T::shadow_dialog_lg()`.
+- Scrim over the window (`T::rgba(T::SCRIM)`), dialog 1120 × 730 px, radius `T::R_MODAL` 12, `T::shadow_popup()`.
 - Header 48 px (padding 0 10 0 18, border-bottom `c.border`): "Import from JetBrains" 14 px / 600; stepper "✓ Detect — ② Choose — ③ Preview — ④ Report" (done = check in `s.success`, current = filled `c.icon_accent` circle with number + 600 label, future = outlined circle muted); close ✕.
 - Source line: `PS` product badge (pink 20 px) "PhpStorm 2025.2", path "~/Library/Application Support/JetBrains/PhpStorm2025.2 · project lumen-gallery"; right: "Scope" + segmented `✓ Global and project | Global | This project`.
 - Table header 11 px caps muted: SETTING, FOUND IN YOUR IDE, IMPORTED TO (mono), STATUS. Rows 34 px: checkbox, setting name, what was found, target (mono 12 px), scope word (project / global), status tag `✓ Ready` (ok), `⚠ Partly mapped` (warn), `ⓘ Report only` (neutral). Keymap row selected (`c.element_selected`).
@@ -68,7 +68,7 @@ Fork checked at `e18075c028` (branch `develop`).
 
 | Board element | GPUI building block | Theme key / setting | Size |
 |---|---|---|---|
-| Dialog | `DialogFrame::new("zenith-migrate", "Import from JetBrains", &focus).width(px(1120.))` (53.1) inside `MigrateWizard: ModalView` with `fade_out_background → true` | `c.background`; shadow is DialogFrame's `T::shadow_float()` (board: `shadow_dialog_lg`; accepted difference, §7) | 1120 × 730 (height = `min(730, viewport − 64)`) |
+| Dialog | `DialogFrame::new("zenith-migrate", "Import from JetBrains", &focus).width(px(1120.))` (53.1) inside `MigrateWizard: ModalView` with `fade_out_background → true` | `c.background`; shadow is DialogFrame's `T::shadow_popup()` | 1120 × 730 (height = `min(730, viewport − 64)`) |
 | Stepper | `zenith_ui::Stepper::new("migrate-steps", &["Detect","Choose","Preview","Report"], current)` | done `s.success`, current `c.icon_accent`, future `c.text_muted` | 22 px circles, 13 px labels, 28 px connectors |
 | Product badge | `div().size(px(20.)).rounded(T::R_BADGE)` + 2 letters 10 px bold | PS `T::rgb(T::AVATAR[0])` (0x8a4a7c, closest token to the board's pink), WS `T::rgb(T::LANG_TS)` (0x50a8ff), IJ `T::rgb(T::AVATAR[2])`; letters `c.background` | 20 px |
 | Scope control | `Segmented::new("migrate-scope", "Scope", vec!["Global and project","Global","This project"], selected).on_select(..)` | UI-01 | 24 px |

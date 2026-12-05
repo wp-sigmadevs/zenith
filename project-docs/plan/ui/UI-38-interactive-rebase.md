@@ -14,7 +14,7 @@ Verified against the fork `~/GithubRepos/zed`, branch `develop` @ `e18075c028`. 
 
 ## 1. Target (what the board shows)
 
-- **Modal** over a dimmed window (`--scrim`), about 1260 × 742, radius 12, `T::shadow_dialog_lg()`. Header 56 px: git icon, "Interactive Rebase" (14 px semibold), sub "feat/checkout-v2 onto origin/main · 9 commits" (12 px `--text-3`), ✕.
+- **Modal** over a dimmed window (`--scrim`), about 1260 × 742, radius 12, `T::shadow_popup()`. Header 56 px: git icon, "Interactive Rebase" (14 px semibold), sub "feat/checkout-v2 onto origin/main · 9 commits" (12 px `--text-3`), ✕.
 - **Toolbar** 44 px: "Onto" + select "origin/main f03d9b2 ▾"; ↑ ↓ move buttons; action buttons with key caps "✓ Pick P", "✎ Reword R", "○ Edit E", "Squash S", "Fixup F", "Drop D"; checkbox "Autosquash fixup!" (on).
 - **Todo table** (left, ≈ 800 px): caps header 30 px "ACTION · COMMIT · MESSAGE · AUTHOR · AGE". Rows 40 px (`.todo`, radius 6, margin 0 8): grip ⠿, action select 92 × 24 (`.act`; colours: pick `--text`, reword `--accent-text` + border `rgba(83,138,249,.5)`, edit `--warn-soft` + amber border, squash / fixup `--ok` + green border, drop `--err-soft` + red border), short hash mono `--text-3`, message, author, age. Selected row `--sel`. Reword row opens an inline field below: label "New message · ⌘↩ to confirm", 32 px input with focus ring. Dragged row floats with badge "Move to position 5" and a 2 px `--accent` drop line. Dropped row: struck-through message + pill "dropped" (red). Edit row: pill "stops" (amber).
 - **Keyboard legend card**: "Keyboard · ↑↓ select · ⌥↑ ⌥↓ move · P R E S F D set action · Space cycles pick/drop · ⌘↩ start · ⎋ cancel. Oldest commit is first, as in git."
@@ -51,7 +51,7 @@ NOTES.md assumptions (§10): oldest-first order (as git); Autosquash toggle and 
 
 | Board element | GPUI building block | Theme key / token | Size |
 |---|---|---|---|
-| Dialog | `zenith_ui::DialogFrame::new("rebase-dialog", "Interactive Rebase", &focus)` + subtitle row; `.w(px(1260.))` clamped by `zenith_ui::surface::dialog_width` | UI-01 `.modal`, `T::shadow_dialog_lg()` | radius `T::R_MODAL` 12 |
+| Dialog | `zenith_ui::DialogFrame::new("rebase-dialog", "Interactive Rebase", &focus)` + subtitle row; `.w(px(1260.))` clamped by `zenith_ui::surface::dialog_width` | UI-01 `.modal`, `T::shadow_popup()` | radius `T::R_MODAL` 12 |
 | Onto select | `zenith_ui::Select::new("onto", "Onto", "origin/main f03d9b2")` opening `BranchList` (UI-36 36.5) | UI-01 | `T::H_INPUT` 26 |
 | Action buttons with keys | `ZButton::secondary("set-pick", "Pick").icon(IconName::Check).key_hint(KeyCaps::new(vec![KeyCap::new("P")]))` × 6 | UI-01 | 24 px |
 | Autosquash | `ZCheckbox::new("autosquash", state).label("Autosquash fixup!")` | UI-01 | 16 px box |
@@ -194,7 +194,7 @@ cargo check -p zenith
 - Goal: board's drag state.
 - Files: EDIT `rebase_dialog.rs`.
 - Steps:
-  1. `#[derive(Clone)] struct DraggedTodo { from: usize, short: SharedString, subject: SharedString }` and a small preview view `DraggedTodoView` rendering the row (grip, action, hash, subject) with `T::shadow_pop()` and a `Badge::new(format!("Move to position {}", to + 1), Tone::Info)` (the view reads a shared `Rc<Cell<usize>>` target updated by `drag_over`).
+  1. `#[derive(Clone)] struct DraggedTodo { from: usize, short: SharedString, subject: SharedString }` and a small preview view `DraggedTodoView` rendering the row (grip, action, hash, subject) with `T::shadow_popup()` and a `Badge::new(format!("Move to position {}", to + 1), Tone::Info)` (the view reads a shared `Rc<Cell<usize>>` target updated by `drag_over`).
   2. Row: `.on_drag(DraggedTodo { .. }, |dragged, _offset, _window, cx| cx.new(|_| DraggedTodoView::new(dragged.clone())))` (`div.rs:639`; fork precedent `crates/zenith_search/src/popup.rs:305`), `.drag_over::<DraggedTodo>(|style, _, _, cx| style.border_t_2().border_color(cx.theme().colors().border_focused))`, `.on_drop(cx.listener(move |this, dragged: &DraggedTodo, _, cx| { move_row(&mut this.rows, dragged.from, ix); this.selected = ix; this.revalidate(cx); }))` (`div.rs:592`; pattern `crates/zenith_rails/src/zenith_rails.rs:150-156`).
 - Tests: `drop_moves_row` (call the drop listener logic through `move_row` + `revalidate` via a test helper `drop_at(from, to)`); `drag_does_not_change_actions`.
 - Gate: preamble; `cargo nextest run -p zenith_git` ; clippy as above.

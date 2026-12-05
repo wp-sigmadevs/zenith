@@ -73,7 +73,7 @@ Decoration only: the window behind the scrim, the status-bar text "Deployment ·
 
 | Board element | GPUI building block | Theme key / token | Size |
 |---|---|---|---|
-| Frame | `zenith_ui::DialogFrame::new("zenith-deploy-frame", "Deployment", &self.focus_handle).width(..).on_close(..)` (UI-01 1.6 + 41.1) | `c.background`, `c.border_variant`, `T::shadow_float()` | 980 px max, header 44 |
+| Frame | `zenith_ui::DialogFrame::new("zenith-deploy-frame", "Deployment", &self.focus_handle).width(..).on_close(..)` (UI-01 1.6 + 41.1) | `c.background`, `c.border_variant`, `T::shadow_popup()` | 980 px max, header 44 |
 | Scrim | `impl ModalView { fn fade_out_background(&self) -> bool { true } }` (`modal_layer.rs:58`) | upstream scrim | n/a |
 | Server toolbar buttons | `ZButton::icon_only(id, IconName::Plus/Dash/Check, label, ZButtonVariant::Ghost)` | ghost | 24 px |
 | Server list box | `v_flex().role(Role::ListBox)` | bg `c.border`, border `c.border_variant`, `T::R_CTL` | w 236 px (`rems(14.75)`) |

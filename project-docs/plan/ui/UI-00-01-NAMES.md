@@ -42,7 +42,7 @@ Source of truth: `UI-00-design-tokens-theme.md` §4 and `UI-01-component-kit.md`
 - Sizes (`Rems`, 16 px base): `H_TITLEBAR` 42, `W_RAIL` 40, `RAIL_BTN` 30, `GAP_ISLAND` 5, `H_TAB` 36, `H_CRUMB` 28, `H_STATUS` 26, `H_ROW` 24, `H_PANEL_HEAD` 36, `W_PANEL` 300, `H_BTN` 24, `H_BTN_LG` 32, `H_PILL` 20, `H_INPUT` 26, `W_MODAL` 640, `W_DIALOG` 560.
 - Type (`Rems`): `FS_CAPS` 11, `FS_PILL` 11, `FS_SMALL` 12, `FS_BASE` 13, `FS_HEAD` 14, `FS_TITLE` 16, `FS_DISPLAY` 20, `FS_CODE` 13.5, `LH_CODE` 24; `TRACK_CAPS_EM: f32` (unused, no letter spacing in GPUI). Use as `LabelSize::Custom(T::FS_BASE)`.
 - Motion (`Duration`): `DUR_SPIN` 750 ms, `DUR_POP` 120, `DUR_DIALOG_IN` 150, `DUR_DIALOG_OUT` 100 (unused), `DUR_TOAST` 200, `DELAY_TOOLTIP` 500, `DUR_PULSE` 1600; `T::ease_out()` (= `gpui::ease_out_quint()`); `zenith_ui::motion::SKELETON_PERIOD` 1400.
-- Shadows (`Vec<BoxShadow>`): `T::shadow_pop()`, `shadow_float()`, `shadow_dialog()`, `shadow_dialog_lg()`, `shadow_menu()`.
+- Shadows (`Vec<BoxShadow>`): `T::shadow_popup()` (the one shadow of every popup, dialog, popover and menu).
 - Contrast: `T::is_high_contrast(cx) -> bool`, `T::focus_ring_width(cx) -> Pixels` (2 or 3).
 
 ## Kit (`use zenith_ui::{...}`)

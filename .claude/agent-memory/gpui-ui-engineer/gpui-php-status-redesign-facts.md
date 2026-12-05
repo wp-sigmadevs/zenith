@@ -5,7 +5,7 @@ metadata:
   type: project
 ---
 
-- Board 14 popover = 340 px, padding 12/14, bg c.background, 1 px c.border, R_POPOVER, shadow_pop, title 13 px semibold (FS_BASE), chips = `zenith_ui::Badge` (Neutral for source, Info for profile). Status colours: `Tone::mark` + `readable_on_min(.., bg, MIN_ICON_CONTRAST)`; warning via `tokens::warn_soft(cx)`.
+- Board 14 popover = 340 px, padding 12/14, bg c.background, 1 px c.border, R_POPOVER, shadow_popup, title 13 px semibold (FS_BASE), chips = `zenith_ui::Badge` (Neutral for source, Info for profile). Status colours: `Tone::mark` + `readable_on_min(.., bg, MIN_ICON_CONTRAST)`; warning via `tokens::warn_soft(cx)`.
 - `ZButton` is not `Clickable`/`Toggleable`, so it cannot be a `PopoverMenu` trigger: keep `IconButton` for the "..." menu (and for copy, to match).
 - `VisualTestContext::debug_bounds` takes `&'static str`: `Box::leak` the format!-built selectors in tests.
 - Test a view without the real PHP process: `TEST_CANDIDATES = Some(vec![])`, `add_window_view`, `run_until_parked()` (lookup finishes, no process), then set `view.report = Some(..)` + draw. No `assets` dev-dep needed: the fallback theme is dark only, so a light theme is `(**cx.theme()).clone()` with `appearance = Light` + brighter background/text, installed with `GlobalTheme::update_theme`.

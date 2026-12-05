@@ -47,7 +47,7 @@ Decoration only: the three frames side by side and their captions.
 
 | Board element | GPUI building block | Theme key / token | Size |
 |---|---|---|---|
-| Floating dock | `div().absolute()` + `gpui::deferred` (`crates/gpui/src/elements/deferred.rs`) around the dock container | `T::shadow_float()`; island ring stays `c.border` | w = panel size (300 default) or viewport − 80 |
+| Floating dock | `div().absolute()` + `gpui::deferred` (`crates/gpui/src/elements/deferred.rs`) around the dock container | `T::shadow_popup()`; island ring stays `c.border` | w = panel size (300 default) or viewport − 80 |
 | Compact search | `IconButton::new(.., IconName::MagnifyingGlass)` | `Color::Muted` | 24 |
 | Compact run | `run_controls(.., compact = true)`: no configuration label | | |
 | Compact chip | `agent_chip(.., compact = true)`: count pill only | `T::AGENT` (UI-50 moves the colour) | 16 |
@@ -66,7 +66,7 @@ cargo clippy -p <crates of the chunk> --tests -- -D warnings
 ### Chunk 6.1: Side dock floats over the editor below 900 px
 
 - Goal: at 900 px an open Project/TODO tool window floats over the editor; at 500 px it fills the width minus the rails.
-- Files: EDIT `crates/workspace/src/workspace.rs` (1 line + appended block), `crates/workspace/Cargo.toml` (only if `zenith_ui` is not already a dependency from UI-03 3.2; needed for `T::shadow_float()`).
+- Files: EDIT `crates/workspace/src/workspace.rs` (1 line + appended block), `crates/workspace/Cargo.toml` (only if `zenith_ui` is not already a dependency from UI-03 3.2; needed for `T::shadow_popup()`).
 - Steps:
   1. In `fn render_dock` (`workspace.rs:9060`) the last statement is `        Some(container)` followed by `    }` and the doc comment `    /// Returns the currently-visible major window regions ("parts"), in a stable`. Change that `Some(container)` line (use the doc comment line below it as the unique anchor) to `        Some(zenith_float_dock(position, container, dock, window, cx))`.
   2. Append at the end of `workspace.rs`:
@@ -121,7 +121,7 @@ cargo clippy -p <crates of the chunk> --tests -- -D warnings
              .on_mouse_down_out(move |_, window, cx| {
                  dock.update(cx, |dock, cx| dock.set_open(false, window, cx)).ok();
              })
-             .child(gpui::deferred(container.shadow(zenith_ui::tokens::shadow_float())).with_priority(1));
+             .child(gpui::deferred(container.shadow(zenith_ui::tokens::shadow_popup())).with_priority(1));
          match position {
              DockPosition::Left => wrapper.left_0(),
              _ => wrapper.right_0(),

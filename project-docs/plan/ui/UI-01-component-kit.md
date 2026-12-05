@@ -90,9 +90,9 @@ Sizes: heights/widths/font sizes are `tokens::*` `Rems`; radii and borders `Pixe
 | spinner | `Spinner` | 14 default | `IconName::LoadCircle`, `c.icon_accent`, 750 ms |
 | skeleton | `Skeleton` | caller sizes, radius `T::R_HAIR` 2 | `s.hint_background`, pulse 1.4 s |
 | `.bn` | `ZBanner` | min 36, pad 8 12, `T::R_CARD` 8, 1 px | Info `s.info_background`/`s.info_border`/icon `c.icon_accent`; Warn `s.warning_background`/`s.warning_border`/`s.warning`; Error `s.error_background`/`s.error_border`/`s.error`; Ok `s.success_background`/`s.success`/`s.success` |
-| toast | `ToastCard` | width 360, pad 10 10 10 12, `T::R_CARD`, 3 px left bar radius 2 | bg `c.background`, 1 px `c.border_variant`, `T::shadow_pop()`, bar = tone colour |
+| toast | `ToastCard` | width 360, pad 10 10 10 12, `T::R_CARD`, 3 px left bar radius 2 | bg `c.background`, 1 px `c.border_variant`, `T::shadow_popup()`, bar = tone colour |
 | empty state | `EmptyState` | tile 40, radius `T::R_ISLAND` 10, icon 22; title `T::FS_BASE` semibold; text `T::FS_SMALL`, max w 240 | tile `T::BG_FIELD`; text `c.text_muted` |
-| `.modal` | `DialogFrame` | width min(`T::W_DIALOG` 560, viewport − 32); radius `T::R_MODAL` 12; header 44 (pad 0 12 0 18, `T::FS_HEAD` semibold); body pad 6 18 16, gap 12; footer pad 12 18, gap 8, buttons `.large()` | bg `c.background`, 1 px `c.border_variant`, `T::shadow_float()`; footer bg `c.border`, top border `c.border_variant` |
+| `.modal` | `DialogFrame` | width min(`T::W_DIALOG` 560, viewport − 32); radius `T::R_MODAL` 12; header 44 (pad 0 12 0 18, `T::FS_HEAD` semibold); body pad 6 18 16, gap 12; footer pad 12 18, gap 8, buttons `.large()` | bg `c.background`, 1 px `c.border_variant`, `T::shadow_popup()`; footer bg `c.border`, top border `c.border_variant` |
 | focus ring | `FocusRingExt::focus_ring(radius, cx)` / `focus_ring_inset(cx)` | 2 px (3 px HC), 1 px gap | `c.border_focused` |
 | motion | `motion::pop_in`, `dialog_in`, `toast_in`, `pulse` | n/a | n/a |
 
@@ -704,7 +704,7 @@ APIs: `App::bind_keys` `crates/gpui/src/app.rs:2889`; `KeyBinding::new(keys, act
   /// min(W_DIALOG, viewport − 32) in px (board 55).
   pub fn dialog_width(viewport_width: Pixels, rem_size: Pixels) -> Pixels;
   ```
-  Render: `v_flex().id(id).key_context(DIALOG_CONTEXT).track_focus(&focus).tab_group().role(Role::Dialog).aria_label(title).w(dialog_width(window.viewport_size().width, window.rem_size())).bg(c.background).rounded(T::R_MODAL).border_1().border_color(c.border_variant).shadow(T::shadow_float()).on_action(FocusNextControl → move_focus(&focus, true, ..)).on_action(FocusPreviousControl → move_focus(&focus, false, ..))`, children header (h 44, `pl(px(18.)) pr(px(12.))`, title `Label` `FS_HEAD` semibold, `ZButton::icon_only("close", IconName::Close, "Close", Ghost)` when `on_close`), body (`pt 6, px 18, pb 16, gap 12`), footer (`py 12, px 18, gap 8, justify_end, bg c.border, border_t_1 c.border_variant`, bottom corners rounded). Wrap the whole frame in `motion::dialog_in(.., "zenith-dialog-in")`.
+  Render: `v_flex().id(id).key_context(DIALOG_CONTEXT).track_focus(&focus).tab_group().role(Role::Dialog).aria_label(title).w(dialog_width(window.viewport_size().width, window.rem_size())).bg(c.background).rounded(T::R_MODAL).border_1().border_color(c.border_variant).shadow(T::shadow_popup()).on_action(FocusNextControl → move_focus(&focus, true, ..)).on_action(FocusPreviousControl → move_focus(&focus, false, ..))`, children header (h 44, `pl(px(18.)) pr(px(12.))`, title `Label` `FS_HEAD` semibold, `ZButton::icon_only("close", IconName::Close, "Close", Ghost)` when `on_close`), body (`pt 6, px 18, pb 16, gap 12`), footer (`py 12, px 18, gap 8, justify_end, bg c.border, border_t_1 c.border_variant`, bottom corners rounded). Wrap the whole frame in `motion::dialog_in(.., "zenith-dialog-in")`.
   APIs: `key_context` `div.rs:854`, `tab_group` `:844`, `track_focus` `:812`, `Window::viewport_size` `window.rs:3332`, `Window::rem_size`.
   ```rust
   #[derive(IntoElement)] pub struct ZBanner { tone: Tone, message: SharedString, title: Option<SharedString>, actions: Vec<AnyElement> }

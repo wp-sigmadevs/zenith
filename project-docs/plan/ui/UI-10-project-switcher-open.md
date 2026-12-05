@@ -52,13 +52,13 @@ Owner answers 2026-12-02:
 
 ## 1. Target (what the board shows)
 
-**Project switcher** (popover under the title-bar project button, width 640, radius 10 `T::R_POPOVER`, `T::shadow_pop()`, padding-top 6):
+**Project switcher** (popover under the title-bar project button, width 640, radius 10 `T::R_POPOVER`, `T::shadow_popup()`, padding-top 6):
 - Filter field 30 px (`.fld.foc`), margin 6 10, placeholder "Filter projects", keycap ⌃⌘P at the right.
 - Section header (padding 8 14 4, `FS_PILL` 11 semibold caps, `c.text_muted`): "WINDOWS", "RECENT PROJECTS". GPUI has no letter-spacing (`T::TRACK_CAPS_EM` unused); upper-case the string.
 - Row 44 px, margin 0 4, padding 0 14, gap 10, radius 6. Avatar 24×24 radius 6, letters `FS_PILL` bold, `ON_PRIMARY`. Name `FS_BASE` semibold; recent rows add path below (mono `FS_SMALL`, `c.text_muted`). Right meta (gap 8, `FS_SMALL` muted): window rows: "✓ This window" ok badge or "Switch to window ⌘`"; recent rows: framework badge (neutral) + branch. Selected row bg `c.element_selected`.
 - Footer (padding 8 14, top border `c.border_variant`, margin-top 6, gap 10): buttons 32 px "Open… ⌘O", "New Window ⇧⌘N", "Clone…"; hint at the right "↑↓ ↵ ⌥↵" (`FS_SMALL` `c.text_placeholder`).
 
-**Open Project dialog** (width 740, radius 12, `T::shadow_pop()`):
+**Open Project dialog** (width 740, radius 12, `T::shadow_popup()`):
 - Title "Open Project" (padding 16 20 10, `FS_TITLE` semibold).
 - Path field 32 px, margin 0 20 10, folder icon, mono path, keycap ⌘↑ (go to parent). States: focused (accent border), invalid (error border `s.error_border`).
 - Folder list, margin 0 20, radius 8, bg `c.editor_background`, height 284, padding 4 0. Rows 24 (`H_ROW`), padding 0 12, gap 8, chevron + folder icon + name. First row is the folder itself with an ok badge "Laravel project" + marker file "composer.json". Selected row bg `c.element_selected`.

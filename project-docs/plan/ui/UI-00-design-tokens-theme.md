@@ -154,7 +154,7 @@ Colours are `u32` (`0xRRGGBB`, or `0xRRGGBBAA` when the token has alpha) and tur
 | `--track-caps` | `TRACK_CAPS_EM 0.06` | `f32`, unused: GPUI has no letter spacing (Risk R4) |
 | `--dur-*`, `--delay-tooltip` | `DUR_SPIN 750ms`, `DUR_POP 120ms`, `DUR_DIALOG_IN 150ms`, `DUR_DIALOG_OUT 100ms`, `DUR_TOAST 200ms`, `DELAY_TOOLTIP 500ms`, `DUR_PULSE 1600ms` (MOTION.md running dot) | `std::time::Duration` |
 | `--ease-out` | `ease_out()` → `gpui::ease_out_quint()` (`crates/gpui/src/elements/animation.rs:565`); cubic-bezier(.23,1,.32,1) is an ease-out-quint curve | fn |
-| `--shadow-pop`, `-float`, `-dialog`, `-dialog-lg`, `-menu` | `shadow_pop()`, `shadow_float()`, `shadow_dialog()`, `shadow_dialog_lg()`, `shadow_menu()` → `Vec<gpui::BoxShadow>` | fn |
+| `--shadow-popup` | `shadow_popup()` → `Vec<gpui::BoxShadow>` (the one shadow of every popup, dialog, popover and menu) | fn |
 | `--ring-island`, `--ring-border`, `--ring-gap` | not constants: draw a 1 px border with `colors().border` / `colors().border_variant`; ring-gap is UI-01 `FocusRing` | n/a |
 | `@media (prefers-contrast:more)` ring 3 px | `focus_ring_width(cx)` → `px(3.)` when `is_high_contrast(cx)`, else `px(2.)` | fn |
 
@@ -265,17 +265,9 @@ Fork rule: any source edit ⇒ README.md must start with the `> [!IMPORTANT]` re
      fn shadow(y: f32, blur: f32, alpha: u32) -> Vec<BoxShadow> {
          vec![BoxShadow::new(px(0.), px(y), rgba(alpha)).blur_radius(px(blur))]
      }
-     /// `--shadow-pop` 0 12px 36px rgba(0,0,0,.5)
-     pub fn shadow_pop() -> Vec<BoxShadow> { shadow(12., 36., 0x00000080) }
-     /// `--shadow-float` 0 18px 48px rgba(0,0,0,.6)
-     pub fn shadow_float() -> Vec<BoxShadow> { shadow(18., 48., 0x00000099) }
-     /// `--shadow-dialog`: board 0 24px 64px rgba(0,0,0,.6), replaced 2026-12-04 by two tight layers
+     /// `--shadow-popup`: the one shadow of every popup, dialog, popover and menu (owner 2026-12-05):
      /// 0 1px 2px rgba(0,0,0,.3), 0 4px 12px rgba(0,0,0,.25)
-     pub fn shadow_dialog() -> Vec<BoxShadow> { /* two `shadow(..)` layers */ }
-     /// `--shadow-dialog-lg` 0 24px 70px rgba(0,0,0,.6)
-     pub fn shadow_dialog_lg() -> Vec<BoxShadow> { shadow(24., 70., 0x00000099) }
-     /// `--shadow-menu` 0 12px 32px rgba(0,0,0,.5)
-     pub fn shadow_menu() -> Vec<BoxShadow> { shadow(12., 32., 0x00000080) }
+     pub fn shadow_popup() -> Vec<BoxShadow> { /* two `shadow(..)` layers */ }
 
      /// "Zenith Dark High Contrast" stands in for macOS Increase Contrast (UI-00 D6).
      // shortcut: matches the theme name, as GPUI exposes no contrast flag; upgrade when it does.
@@ -303,11 +295,11 @@ Fork rule: any source edit ⇒ README.md must start with the `> [!IMPORTANT]` re
              assert_eq!(FS_BASE, rems(0.8125));
          }
          #[test]
-         fn test_shadow_pop_matches_css() {
-             let s = shadow_pop();
-             assert_eq!(s.len(), 1);
-             assert_eq!(s[0].offset.y, px(12.));
-             assert_eq!(s[0].blur_radius, px(36.));
+         fn test_shadow_popup_is_tight() {
+             let s = shadow_popup();
+             assert_eq!(s.len(), 2);
+             assert_eq!(s[1].offset.y, px(4.));
+             assert_eq!(s[1].blur_radius, px(12.));
          }
      }
      ```
