@@ -33,7 +33,7 @@ rules).
 
 1. **State the bug:** "<symptom> when <condition>; expected <X>", with the exact
    error (compiler output, test name and panic, `zed: open log` lines).
-2. **Find the layer:** upstream Zed, upstream hook, `zenith_core`, feature
+2. **Find the layer:** upstream Zed, upstream hook, `zenith_ui`, feature
    crate, UI, LS, extension, zed-kit script, build/CI.
 3. **Reproduce** with something that runs: `cargo test -p <crate> <test> --
    --nocapture`, `RUST_LOG=debug cargo test …`, the LS golden test, `bash -n`.
@@ -43,7 +43,7 @@ rules).
 5. After one wrong hypothesis, stop reading and observe: a narrower test,
    `git log -p` on the suspect file, `git bisect` steps for the user to run.
 6. Grep every caller of the function involved. The root cause usually sits in
-   the shared function (often `zenith_core`), not the path the report named.
+   the shared function (often a feature crate or `zenith_ui`), not the path the report named.
 7. Stop when one cause explains every symptom and a probe confirms it.
 
 ## Usual causes here

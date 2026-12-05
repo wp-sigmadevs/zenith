@@ -26,7 +26,7 @@ actions `zenith_<feature>::*`; data `paths::data_dir()`; bundle
 Zed name or logo (trademark); Zed is only ever named as upstream. Fork code
 goes in new crates; an upstream file gets a one-line hook from lead-engineer's
 list (≤ 5 lines per feature, each hook in its own commit). Language server or
-extension before fork code (plan 16 A3). `zenith_core` grows on the second use.
+extension before fork code (plan 16 A3). Shared code lives in `zenith_ui` (UI kit) and feature crates; `zenith_core` is not built (owner 2026-12-05).
 
 **Facts before code.** Zed internals named in plan docs are from memory and
 marked *verify*. Before relying on one, read its definition and one in-tree
@@ -92,7 +92,7 @@ result lines, not whole logs.
 | `security-engineer` | Localhost servers, process spawning, secrets, downloads | opus | xhigh | 50 | yes | security sections of 06 08 11 12 22 |
 | `performance-engineer` | Main-thread budget, Zenith vs stock Zed numbers | sonnet | medium | 40 | yes | 18 A6 |
 | `accessibility-engineer` | Keyboard, focus, AccessKit roles/labels in GPUI | sonnet | medium | 40 | yes | a11y risks in 14 and every panel |
-| `rust-core-engineer` | `zenith_core`, umbrella `zenith`, feature crates' non-UI logic | sonnet | high | 120 | no | 15, 17 A4, logic of 05 07 08 09 10 11 12 30 31 |
+| `rust-core-engineer` | umbrella `zenith`, feature crates' non-UI logic | sonnet | high | 120 | no | 15, 17 A4, logic of 05 07 08 09 10 11 12 30 31 |
 | `gpui-ui-engineer` | Panels, Items, title bar, stripes, status items | sonnet | high | 120 | no | UI of 04 05 07 08 12 14 21 24 27 28 29 |
 | `lsp-extension-engineer` | Standalone Rust LSes + Zed WASM extensions | sonnet | high | 120 | no | 16 A3, 19 (LS), 25 (LS), 26, 27 (LS) |
 | `php-wordpress-laravel-engineer` | WP/Laravel/PHP domain rules, zed-kit, fixtures | sonnet | medium | 80 | no | 03, 18 A7, domain of 19 20 21 25 26 31 |
@@ -129,7 +129,7 @@ that can be resumed.
 | Phase / situation | Start with | Then |
 |---|---|---|
 | Phase 0: 01 fork setup, 17 build | `release-ops-engineer` | `docs-editor` (build-log) |
-| Phase 0: 02/15 `zenith_core` | `lead-engineer` | `rust-core-engineer` → `test-engineer` → `code-reviewer` + `performance-engineer` |
+| Phase 0: 02 (15 superseded) | `lead-engineer` | `rust-core-engineer` → `test-engineer` → `code-reviewer` + `performance-engineer` |
 | Phase 0: 03 + 18 A7 (stock Zed) | `php-wordpress-laravel-engineer` | `code-reviewer` |
 | Phase 1: 04 14 05 20 27 28 | `lead-engineer` | `rust-core-engineer` ∥ `gpui-ui-engineer` → `test-engineer` → `code-reviewer` + `accessibility-engineer` + `performance-engineer` |
 | Phase 2: 06 23 22 | `lead-engineer` (upstream overlap first: Zed's Agent Panel already isolates threads in worktrees) | `agentic-integrations-engineer` → `test-engineer` → `security-engineer` + `code-reviewer` |

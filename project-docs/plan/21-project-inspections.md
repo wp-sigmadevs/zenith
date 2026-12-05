@@ -27,8 +27,8 @@ JetBrains "Inspect Code": run analyzers over the whole project (not just open fi
 - Crate `zenith_inspections`.
 - `Analyzer` trait: `detect(project) -> bool`, `command(scope) -> Command`, `parse(output) -> Vec<Problem>`, `fix(problem|file) -> Option<Command>`.
 - Machine formats: PHPStan `--error-format=json`, Psalm `--output-format=json`, PHPCS `--report=json`, ESLint `-f json`, `tsc --pretty false` (regex), Rector `--output-format=json`.
-- Runs through `zenith_core::process` (Docker prefix from 11, path mapping).
-- Results stored per run (`zenith_core::store`), diffable between runs ("new since last run").
+- Runs through `util::command` (`zenith_core::process` superseded: not built) (Docker prefix from 11, path mapping).
+- Results stored per run (own store in the crate; `zenith_core::store` superseded: not built), diffable between runs ("new since last run").
 - Publish into Zed diagnostics for open buffers (as a diagnostics source); *verify* how to push non-LSP diagnostics; fallback: virtual LSP server inside Zenith.
 - "Changed files" scope: `git diff --name-only <merge-base>`.
 

@@ -47,8 +47,7 @@ rules), the plan doc's Tests section, and the gpui `testing` example
 | Where | What | Run |
 |---|---|---|
 | `crates/zenith_*` | unit tests + ≥ 1 `#[gpui::test]` smoke test per crate (plan 02) | fork-crate gates |
-| `zenith_core::process` | real `sh -c` commands (plan 15) | same |
-| `zenith_core::paths` | round-trip property tests (host ↔ container) | same |
+| Process-running feature code | real `sh -c` commands | same |
 | `zenith_agents`, `zenith_git_merge` | temp git repos: create / merge / discard | same |
 | LS repos | golden tests (fixture → request → expected JSON); perf targets | `cargo test` |
 | `zed-kit` | `test-zed-php-fmt.sh`, `install.sh --dry-run` | direct |

@@ -72,7 +72,7 @@ External facts (vendor docs, 2026-11-23):
 - **`zenith_ai_terminal`** (new, GPL-3.0-or-later, Cargo feature `ai_terminal` of `zenith`). Depends on `agent_ui`, `terminal`, `terminal_view`, `workspace`, `settings`, `paths`, `rust-embed` (*verify* workspace version), `serde_json`. Modules: `zenith_ai_terminal.rs` (init, actions, settings), `status.rs` (socket listener, registry, pid → terminal), `status_item.rs`, `launcher.rs`, `supercharger.rs` (detect, extract, install, update), `adapter.rs` (Codex / Gemini / Zed Agent writers), `vendor/supercharger/` (pinned copy + MIT `LICENSE`), `scripts/zenith-agent-hook`, `scripts/zenith-guard-shim`.
 - **`zenith_ide_server`**: owned by plan 06.
 - Settings content: `ZenithAiTerminalSettingsContent` in `crates/settings_content/src/zenith.rs` (Zenith-owned file).
-- `zenith_core` does not exist at this sha; use `smol::process` / `util::command` directly until a second user appears.
+- `zenith_core` is not built and will not be (owner 2026-12-05); use `smol::process` / `util::command` directly until a second user appears.
 
 ## Milestones
 

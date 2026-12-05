@@ -12,7 +12,7 @@ View Xdebug profiles (cachegrind) and test coverage inside Zenith. Later-phase f
 - [ ] Flame graph (later)
 - [ ] Toggle profiling for next request (cookie/trigger `XDEBUG_TRIGGER`) via HTTP client (08) "Run with profiler" (later)
 
-Architecture: crate `zenith_profiler`; cachegrind parser (streaming, files can be 100s MB; name compression `fn=(id)` support); results grid from `zenith_core::ui`; parse in background, show progress.
+Architecture: crate `zenith_profiler`; cachegrind parser (streaming, files can be 100s MB; name compression `fn=(id)` support); results grid from `zenith_ui` (`zenith_core::ui` superseded); parse in background, show progress.
 
 ## Coverage checklist
 

@@ -28,7 +28,7 @@ Goal: make Zed a full replacement for PhpStorm/WebStorm for classic **and** agen
 | 12 | [Database tool](12-database-tool.md) | Core | 2–3 mo | ⬜ |
 | 13 | [Maintenance: upstream sync, release, QA](13-maintenance.md) | Process | ongoing | ⬜ |
 | 14 | [UI: PhpStorm-style toolbar & interface](14-ui-toolbar.md) | Core | 2–3 wk | 🟨 fork-only parts (owner 2026-11-22). Bottom navigation bar `zenith_navbar` + tab icon padding merged in `zenith` (via `integrate/batch-b`); run widget merged in `zenith` (`35648a90f2`); not seen in an app |
-| 15 | [`zenith_core` shared infrastructure](15-zenith-core.md) | Core | 1 wk + | ⬜ |
+| 15 | [Shared infrastructure: `zenith_core` superseded, not built; helpers in `zenith_ui` + feature crates](15-zenith-core.md) | Core | n/a | superseded |
 | 16 | [Upstream contributions & extension-first](16-upstream-and-extensions.md) | Process | ongoing | ⬜ |
 | 17 | [Build optimization & Cargo features](17-build-optimization.md) | Dev | 1–2 d | 🟨 sccache/nextest/bacon/cargo-sweep done (`build-log.md`); feature flags merged in `zenith` (`2383de8081`) |
 | 18 | [Performance guard, LS tuning, telemetry](18-performance-and-telemetry.md) | Core/Config | ~2 wk | ⬜ |
@@ -73,7 +73,7 @@ Phase 5  Big/polish   12 → 29 → 31 → 30
 Continuous            13 (maintenance), 16 (upstream PRs), 18 (A6 perf guard)
 ```
 
-- **Phase 0**: fast builds before any feature (the planned shared core, plan 15, does not exist yet: `zenith_core` is a Phase 1 item); 03 gives immediate value on stock Zed.
+- **Phase 0**: fast builds before any feature (no shared core crate: `zenith_core` was dropped 2026-12-05, plan 15; shared UI lives in `zenith_ui`); 03 gives immediate value on stock Zed.
 - **Phase 1**: small panels prove fork workflow + measure merge cost (kill criteria). 14 early = entry points for later panels.
 - **Phase 2**: agent safety (history → review queue → parallel worktrees), the biggest agentic multiplier.
 - **Phase 3**: daily PHP/WP/JS depth. 35 first: 21, 19 and 25 need the tools it installs.

@@ -2,7 +2,7 @@
 name: lead-engineer
 description: >-
     Use this agent before any code for a Zenith plan item that adds a crate,
-    touches an upstream Zed file, spans zenith_core and a feature crate, or might
+    touches an upstream Zed file, spans zenith_ui and a feature crate, or might
     be a language server or extension instead of fork code. Typical triggers:
     "plan NN", a new phase starting, an LS-vs-fork question, an upstream-hook
     budget question. Use proactively when an implementer would otherwise have to
@@ -47,7 +47,7 @@ the plan must be re-checked once the fork exists.
    project-docs/plan/README). Example: Zed's Agent Panel already has parallel threads and
    per-thread git-worktree isolation with a `create_worktree` task hook
    (zed.dev/docs/ai/parallel-agents), which narrows plan 22.
-3. **Crates (plan 02, 15).** Feature → `zenith_core` → Zed crates; one feature
+3. **Crates (plan 02, 15).** Feature → `zenith_ui` (UI kit only) → Zed crates; one feature
    crate never depends on another unless the plan says so (`zenith_agent_review`
    → `zenith_local_history` does). No UI in `process`/`store`/`jobs`. Each crate
    behind a Cargo feature of the umbrella `zenith` (plan 17).
@@ -91,7 +91,7 @@ the plan must be re-checked once the fork exists.
 DECISION: what we build, where, and what we do not build
 BUCKETS: sub-feature → LS | extension | fork crate — why
 UPSTREAM OVERLAP: what Zed already has → reuse | gap
-CRATES: crate → modules → new files; zenith_core additions (2nd use only)
+CRATES: crate → modules → new files; zenith_ui additions (2nd use only)
 UPSTREAM TOUCHES: file — line — why — total N/5
 ZED APIS: API → verified path:line @ sha | differs: … | unverified
 STEPS: chunk → owner agent → check command

@@ -579,7 +579,7 @@ Owner, app on Zenith Dark, no project open (File > Close Window until the welcom
 - R4. Startup panic if `zenith.json` names an action that is not registered: chunk 8.5 only after 8.1 is merged; launch the app once.
 - R5. `KeyCaps::for_action` shows nothing until 8.5 binds the keys; that is expected, not a bug.
 - R6. Removed: the dropdown passes the chosen theme's own `theme::Appearance` (`ThemeRegistry::get`), so no wrong-slot write.
-- R7. Do not move `detect` to `zenith_core` here (plan 32 says on second use; not this plan).
+- R7. Keep `detect` in `zenith_welcome` (`zenith_core` is not built and will not be, owner 2026-12-05).
 - R8. Weak models tend to put the new actions in a second `actions!` block: keep one block in `view.rs`.
 
 ## 9. Builder prompt (paste-ready)

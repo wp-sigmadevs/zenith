@@ -44,7 +44,7 @@ local user or process**, or **an agent** acting beyond its turn.
 | Claude Code IDE adapter (06) | lockfile `~/.claude/ide/<port>.lock` mode 0600 in a 0700 dir, removed on exit, fresh token per activation, `X-Claude-Code-Ide-Authorization` checked (code.claude.com/docs/en/vs-code) |
 | MCP streamable HTTP (rmcp) | `Mcp-Session-Id` is not authentication; token still required |
 | Project config that runs commands: `.zed/tasks.json`, `.zed/zenith-agents.json` (22), formatter/LS paths, `zed-php-fmt` | nothing runs on project open without consent; argv, never `sh -c` with interpolated file content |
-| `zenith_core::process`, Docker exec prefix (11) | argv-based; env and cwd explicit; a filename cannot inject flags or commands |
+| Process spawns (`util::command`), Docker exec prefix (11) | argv-based; env and cwd explicit; a filename cannot inject flags or commands |
 | Agent worktrees / review queue (22, 23) | paths canonicalised (no `..` escape); merge/discard confirmed; no force-push; reject restores, never deletes user edits |
 | DB tool, HTTP client (12, 08) | secrets in macOS Keychain, never in settings JSON or logs; TLS verification on by default, "insecure" per request and visible |
 | Local history / store (05, 15) | data under `paths::data_dir()`, not world-readable; `.env`/secret files excluded or encrypted per plan |
@@ -57,7 +57,7 @@ local user or process**, or **an agent** acting beyond its turn.
 1. State the scope (`git -C ~/GithubRepos/zed diff main...HEAD`, a crate, a
    repo).
 2. Read the existing defense first; enforcement is often central
-   (`zenith_core`).
+   (a shared fn in `util` or the feature crate; `zenith_core` is not built).
 3. Trace source → sink for each candidate, then try to disprove it: look for
    the guard, the dead path, the missing precondition. Cite the mitigation you
    actually read; never assume one.

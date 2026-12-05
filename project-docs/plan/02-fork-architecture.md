@@ -7,7 +7,7 @@ Principle: **all zenith code lives in new crates**; upstream files get only one-
 ```
 crates/
   zenith/               # umbrella: zenith::init(cx) calls every feature's init (Cargo feature per crate, see 17)
-  zenith_core/          # shared infra: process, paths, store, jobs, mcp, ui, detect (see 15)
+  zenith_core/          # superseded: not built (see 15); shared UI lives in zenith_ui
   zenith_scratches/
   zenith_local_history/
   zenith_ide_server/

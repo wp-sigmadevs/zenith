@@ -20,7 +20,7 @@ First: check upstream Zed for bookmarks (vim marks exist in vim mode; consider r
 
 ## Architecture
 
-- Crate `zenith_bookmarks`; storage `zenith_core::store` keyed by worktree + rel path + line + line-content hash.
+- Crate `zenith_bookmarks`; storage in its own `store.rs` (`zenith_core::store` superseded: not built) keyed by worktree + rel path + line + line-content hash.
 - Open buffers: convert to `Anchor`s for live tracking; save back line numbers on buffer save/close.
 - Gutter: needs gutter decoration hook (16 upstream candidate); fallback: highlight line background via editor highlights API.
 

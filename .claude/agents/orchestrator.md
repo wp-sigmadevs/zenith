@@ -32,7 +32,7 @@ doc, and its issue (`gh issue view <n>`).
 
 ## Before dispatching
 
-- Check the phase's prerequisites are ✅ (05 needs `zenith_core::store`; 23
+- Check the phase's prerequisites are ✅ (23
   needs 05). Before Phase 4–5 work, confirm the kill criteria in project-docs/plan/README
   were re-checked after feature 05.
 - Decide whether you are needed. A planned one-crate change goes to one

@@ -129,7 +129,7 @@ Owner decisions 2026-11-22: plan 42 approved; plans 14/34 fork-only parts; batch
 3. ✅ Plan 17 (2026-11-19): sccache, nextest, bacon, cargo-sweep, line-tables-only; `plan/build-log.md`.
 4. lead-engineer re-checks the agents' Zed API facts against the real fork source (8 items still marked *verify*).
 5. Verify plan 03 in Zed (checklist in `zed-kit/README.md`) → mark ✅, close its issue.
-6. Plan 15 `zenith_core` → Phase 1 (04 scratches?, 14 toolbar, 05 local history…).
+6. Plan 15 superseded (no `zenith_core`) → Phase 1 (04 scratches?, 14 toolbar, 05 local history…).
 
 ## 5. Gotchas
 
@@ -162,7 +162,7 @@ cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
 - UI build plans in `project-docs/plan/ui/` (58 plans today, UI-00 to UI-56 plus UI-07b; start at its README). UI-00/01 reviewed; UI-02..54 need a `lead-engineer` review before building. Builders: agy / opencode, one chunk at a time.
 - De-AI pass done on project docs and README.
 - Next: build UI-00 chunk 0.1, then UI-01, then UI-02..07.
-- Open: telemetry switch sends to Zed servers (plan 18 A8); `0.*` releases marked pre-release by CI; `docs-final` tag; `zenith_core::ui` → `zenith_ui` in gpui-ui-engineer.md and plan 15.
+- Open: telemetry switch sends to Zed servers (plan 18 A8); `0.*` releases marked pre-release by CI; `docs-final` tag; `zenith_core::ui` → `zenith_ui` done 2026-12-05.
 
 ## 2026-12-02 status (home machine)
 - `develop` @ `27ebf309be` pushed. Merged: UI-07 Chunk 7.2 (`CONTEXT_MENU_MIN_WIDTH` 260, test anchor left 340), 12-01 fixes (floating dock fills height and hides while a dialog is open; popup stays open only for a context menu or Picker; skeleton minimap + View → Minimap), Find in Files from the Project panel (`NewSearchInDirectory` hook forwards to the Zenith popup; pinned popup rescoped; hidden worktrees ignored).
@@ -196,4 +196,4 @@ cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
 - Branch `ui/00-design-tokens`: `origin` @ `8a90778720` (pushed); local HEAD `c77cbc3142` (LICENSE-GPL symlinks, not pushed).
 - Built since 2026-12-03: UI-13 13.1-13.5, UI-55 55.1-55.4, UI-56 56.1-56.3 (per-chunk commits: `project-docs/plan/ui/README.md` build status). Not yet checked in the running app.
 - Current state, failures and reproduce commands: the single `.claude/handoff-*.md` brief.
-- Open: `zenith_core` is planned but not built; shared helpers currently live in `zenith_ui` / `zenith_php_tools` (owner decision pending). `CLAUDE.md`, plan 15 and about 12 agent files still say shared infra lives in `zenith_core`.
+- Decided 2026-12-05: `zenith_core` is not built and will not be; shared helpers live in `zenith_ui` + feature crates. Plan 15, agents and plans updated. Open: `CLAUDE.md` line still says `zenith_core` (owner edit, proposal in scratchpad).

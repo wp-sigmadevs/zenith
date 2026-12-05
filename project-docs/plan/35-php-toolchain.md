@@ -36,8 +36,8 @@ Why now: every PHP feature in the plan (19 WordPress, 21 inspections, 25 Laravel
 
 ## Architecture
 
-- Detection (project type, PHP binary, project `vendor/bin`) in `zenith_core::detect` (plan 15).
-- New crate `zenith_php_tools`: profiles (pinned `composer.json` + `composer.lock` checked into the Zenith repo as assets), install/update/remove through `zenith_core::process`, state in `zenith_core::store`, paths under `zenith_core::paths` data dir (`~/.local/share/zenith/`).
+- Detection (project type, PHP binary, project `vendor/bin`) in `zenith_php_tools` (`zenith_core::detect` superseded: not built).
+- New crate `zenith_php_tools`: profiles (pinned `composer.json` + `composer.lock` checked into the Zenith repo as assets), install/update/remove through `util::command`, own state store, paths under `paths::data_dir()` (the `zenith_core::{process,store,paths}` names are superseded: not built) (`~/.local/share/zenith/`).
 - Resolution order per tool: project `vendor/bin` → Zenith managed → system `PATH` → missing.
 - Consumers ask `zenith_php_tools::resolve(project, Tool::Phpcs)`; nothing else hard-codes paths.
 - Composer runs with `COMPOSER_HOME` pointed into the managed folder so global config is untouched.

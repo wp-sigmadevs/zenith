@@ -26,7 +26,7 @@ Automatic, git-independent history of every file change, browsable and restorabl
 
 ## Architecture
 
-- Crate: own `zenith_local_history` with its own `store.rs`; no `zenith_core` yet (plan 15: store extracted on second use). Upstream hooks (4/5): `Cargo.toml` members, workspace dep, `zed_actions` module, project_panel menu line.
+- Crate: own `zenith_local_history` with its own `store.rs`; no `zenith_core` (not built, superseded; plan 15). Upstream hooks (4/5): `Cargo.toml` members, workspace dep, `zed_actions` module, project_panel menu line.
 - Storage: SQLite (via `db`/`sqlez`) in `paths::data_dir()/local_history/history.db` (macOS `~/Library/Application Support/Zenith/local_history/`, not `~/.local/share/zenith`), a separate file, NOT the shared `db.sqlite` (pattern: `crates/agent/src/db.rs`):
   - `blobs(hash TEXT PK, content BLOB zstd-compressed)`: content-addressed dedupe
   - `revisions(id, worktree_root, rel_path, blob_hash, ts, label, source)`

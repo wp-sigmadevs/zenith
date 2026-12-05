@@ -1,6 +1,8 @@
-# 15 — `zenith_core`: Shared Infrastructure (A1)
+# 15 — Shared infrastructure (A1): `zenith_core` superseded, not built
 
-Status: ⬜ not built. The crate does not exist in the fork (checked 2026-11-25: no `crates/zenith_core`); still a Phase 1 item. Until then `secrets.rs` lives in `zenith_deploy` and the rebrand helper in the `zenith` crate (`brand.rs`).
+Status: superseded: not built. Owner decision 2026-12-05: `zenith_core` will not be built. Shared helpers live in `zenith_ui` (UI kit: tokens, `ZButton`, dialogs, focus, motion; plans UI-00, UI-01) and in the feature crates. Today: `secrets.rs` in `zenith_deploy`, the rebrand helper in the `zenith` crate (`brand.rs`), `store.rs` in `zenith_local_history`, `detect` in `zenith_welcome`, `zenith_php_tools` for PHP project helpers; processes use `util::command` / `smol::process`, data paths `paths::data_dir()`. Nothing outside `zenith_ui` is shared yet; a second user copies or imports from the feature crate that owns it (precedent: `zenith_laravel` imports `zenith_php_tools`).
+
+The sections below are the original design, kept because other plans cite the module names. Treat every `zenith_core::*` path as superseded: not built. The APIs (`process`, `paths`, `store`, `jobs`, `mcp`, `trace`, `detect`) exist nowhere in the fork; the `ui` row moved to `zenith_ui`.
 
 ## Goal
 

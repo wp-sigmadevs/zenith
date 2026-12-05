@@ -4,7 +4,7 @@
 
 Goal: prove Zenith ≈ stock Zed speed; catch regressions early.
 
-- **Instrumentation**: every Zenith feature wraps work in `tracing` spans (`zenith_core::trace`): name, duration, thread (main vs background).
+- **Instrumentation**: every Zenith feature wraps work in `tracing` spans (plain `tracing` in each crate; `zenith_core::trace` superseded: not built): name, duration, thread (main vs background).
 - **Main-thread budget**: any Zenith span on the main thread > 4 ms logs a warning (debug builds: also shown in perf view).
 - **"Zenith: Perf" view** (debug action): table of spans (count, p50, p95, max), memory per feature store, background job queue depth.
 - **Benchmark script** `zenith-bench/run.sh` (same machine, same Laravel project):

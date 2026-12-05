@@ -274,7 +274,7 @@ Merged locally on fork `zenith` @ `ecbee8f25d`. NOT pushed (owner pushes). Not s
 
 - **Reviews again found bugs after green gates.** A Tab trap (from an agent's unrequested Tab-cycle addition), a stale widget, and a 30 s timeout that truncated uploads.
 - **Worktree.** Fork `.worktrees/shot` (branch `feat/plan44-screenshots`) shares `target` via `CARGO_TARGET_DIR`. The cargo lock serialises builds; run `cargo sweep` only when nothing builds.
-- **`zenith_core` does not exist** in the fork (plan 15 is Phase 1). The rebrand helper lives in the `zenith` crate (`brand.rs`).
+- **`zenith_core` does not exist and will not be built** (owner 2026-12-05; plan 15 superseded). Shared UI lives in `zenith_ui`. The rebrand helper lives in the `zenith` crate (`brand.rs`).
 - **Vega comparison** (MIT, iRemote-derived, GPL crates; we copy no code). Flaws found, now in plan 37 checklist: host starting with `-` not rejected, no `--`; names with `..` or `/` accepted; project config trusted for uploads. M4a decisions: `plan/37-deployment.md` § "M4a decisions".
 
 ## Session 2026-11-25 (work, evening): M4a built and merged, menus chunks 2-3, tooling lessons
@@ -391,7 +391,7 @@ Fork `zenith` @ `dc688c8b70`: 28 `zenith*` crates, 366 tests in `zenith_deploy` 
 | 27 TODO, 04 scratches, 32 welcome, 39 external libraries | `zenith_todo` 2002 / 15, `zenith_scratches` 2049 / 21, `zenith_welcome` 2827 / 38, `zenith_external_libraries` 1077 / 15 |
 | 35, 41, 42 PHP toolchain and language server | `zenith_php_tools` 6368 / 78 |
 | 44 parity round 1 | `zenith_problems` 2019 / 19, `zenith_folds` 321 / 8, `zenith_markdown` 1558 / 16, `zenith_local_settings_trust` 231 / 4 |
-| NOT BUILT (no `zenith_*` crate, grep finds nothing) | 06 IDE/MCP server, 07 test runner, 10 git merge/rebase, 11 Docker interpreters, 12 database tool, 15 `zenith_core` (secrets still in `zenith_deploy`), 22 agent worktrees, 24 package manager, 29 settings UI, 30 profiler/coverage, 36 notifications, 38 terminal |
+| NOT BUILT (no `zenith_*` crate, grep finds nothing) | 06 IDE/MCP server, 07 test runner, 10 git merge/rebase, 11 Docker interpreters, 12 database tool, 15 `zenith_core` (superseded, never to be built; secrets stay in `zenith_deploy`), 22 agent worktrees, 24 package manager, 29 settings UI, 30 profiler/coverage, 36 notifications, 38 terminal |
 | Not code | 33 accounts (brief only), 43 AI terminal (on hold, owner 2026-11-23), 01-03, 13, 16-18, 31 (process, config, docs; `zed-kit/` exists) |
 | Unclear | 28 bookmarks: grep finds only upstream references; check upstream before planning |
 

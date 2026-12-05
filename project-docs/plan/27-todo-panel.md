@@ -21,7 +21,7 @@ First: check whether upstream Zed or an extension already highlights/lists TODOs
 ## Architecture
 
 - Crate `zenith_todo`; scan only comments: ripgrep-style search (Zed's project search engine, *verify* reusable API) then confirm with tree-sitter that match is inside a comment node.
-- Incremental: rescan file on save via `zenith_core::jobs`; full scan on panel open (respect `.gitignore`, `file_scan_exclusions`).
+- Incremental: rescan file on save via a background task in the crate (`zenith_core::jobs` superseded: not built); full scan on panel open (respect `.gitignore`, `file_scan_exclusions`).
 - Highlighting: extension-provided highlights query `(comment) @comment.todo` with injection, or LS emitting `Hint` diagnostics (16).
 
 ## Settings

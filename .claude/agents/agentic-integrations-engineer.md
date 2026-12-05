@@ -8,7 +8,7 @@ description: >-
     Claude Code hook status), and the agent review queue (plan 23,
     zenith_agent_review on local-history checkpoints). Starts by auditing what
     upstream Zed already ships. Not for generic panels (gpui-ui-engineer) or
-    zenith_core internals (rust-core-engineer).
+    shared-helper internals (rust-core-engineer).
 tools: Read, Edit, Write, Glob, Grep, Bash, LSP, WebFetch, mcp__context7__supercharger__resolve-library-id, mcp__context7__supercharger__query-docs
 model: sonnet
 effort: high
@@ -72,12 +72,12 @@ Reuse Zed's crates (`context_server`, `agent_servers`, `acp_thread`, the pinned
 - Workspace access on the foreground (`cx.spawn` + `update`); server IO on
   background tasks. `open_diff` opens a diff `Item` and resolves with
   accept/reject + final text. `run_task` and terminal tools off by default;
-  every call logged to an "IDE Server" view; tools also register through
-  `zenith_core::mcp`.
+  every call logged to an "IDE Server" view; tools register in the MCP crate
+  when built (`zenith_core::mcp` superseded: not built).
 
 ## 3. Plan 22: agent worktrees (`zenith_agents`)
 
-- Git CLI through `zenith_core::process`, argv only (`git worktree add -b
+- Git CLI through `util::command`, argv only (`git worktree add -b
   agent/<slug> ../<repo>.wt/<slug> <base>`, `git worktree remove`,
   `git merge --squash`). Setup hooks from `.zed/zenith-agents.json` run only
   after the user confirms them per project (repo-controlled code).

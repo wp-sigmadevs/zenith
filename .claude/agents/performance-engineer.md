@@ -31,7 +31,7 @@ rules) and `project-docs/plan/18-performance-and-telemetry.md`.
 ## Budget (plan 18)
 
 - Any zenith span on the main thread over **4 ms** is a finding (debug builds
-  warn through `zenith_core::trace`).
+  warn through `tracing` spans in the crate).
 - Release QA fails if Zenith is **more than 10% worse** than stock Zed built
   from the same upstream commit on: cold start to first frame; open and scroll a
   5k-line file; idle RSS 60 s after project open; RSS with all panels open;
@@ -59,8 +59,8 @@ rules) and `project-docs/plan/18-performance-and-telemetry.md`.
    subscriptions, or a `cx.spawn` body before its first `.await`. Each belongs
    on `cx.background_spawn`, then `update` with the result.
 2. **Per keystroke / per save:** buffer-event subscribers (local history,
-   inspections, TODO, review queue) debounce and coalesce through
-   `zenith_core::jobs`.
+   inspections, TODO, review queue) debounce and coalesce in a background task
+   in the crate (no shared job queue; `zenith_core` is not built).
 3. **Render:** unbounded rows use `uniform_list` or `list` (both exist; see
    gpui's `uniform_list`, `data_table` and `list_example` examples); no clone of
    large state per frame.

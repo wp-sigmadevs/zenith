@@ -33,9 +33,9 @@ PhpStorm "New → PHP Class" flow: correct namespace from PSR-4, proper file nam
     template.php    # body with ${VARS}, ${CURSOR}  (template.<ext>)
   ```
   A template in `~/.config/zenith/templates/<id>/` replaces the built-in one with the same id; so does `<worktree>/.zenith/templates/<id>/` in a trusted local worktree. (Planned `template.toml` + `content.<ext>` and `.zed/templates/` were not used.)
-- PSR-4 resolver from `zenith_core::detect::composer`: longest-prefix match dir → namespace; warn if dir isn't PSR-4-mapped.
+- PSR-4 resolver from the PHP detect helper (`zenith_core::detect::composer` superseded: not built): longest-prefix match dir → namespace; warn if dir isn't PSR-4-mapped.
 - Built-in templates shipped in `assets/zenith/templates/`.
-- Framework generators: if Laravel detected and template has `generator = "php artisan make:controller ${NAME}"`, run via `zenith_core::process` (with interpreter prefix from 11), then open created file.
+- Framework generators: if Laravel detected and template has `generator = "php artisan make:controller ${NAME}"`, run via `util::command` (`zenith_core::process` superseded: not built) (with interpreter prefix from 11), then open created file.
 
 ## Milestones
 

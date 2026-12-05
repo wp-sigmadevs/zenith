@@ -48,7 +48,7 @@ formatting and naming taste; skip pre-existing upstream code.
 3. Naming: `zenith_*` crates, `actions!(zenith_<feature>, …)`, settings under
    `"zenith"` with `enabled`, data under `paths::data_dir()`; no "Zed" in
    Zenith-facing names, titles or icons.
-4. `zenith_core` grew without a second user; UI code in `process`/`store`/`jobs`.
+4. `zenith_ui` grew without a second user; a new shared crate (`zenith_core` is not built); UI code in process/store logic.
 5. A Zed API used as the plan doc remembers it rather than as the fork defines
    it: flag the code and the plan doc.
 

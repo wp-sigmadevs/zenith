@@ -2,8 +2,8 @@
 name: rust-core-engineer
 description: >-
     Use this agent to implement Zenith's Rust below the UI in the fork:
-    zenith_core (process, paths, store, jobs, mcp registry, settings, detect,
-    trace — plan 15), the umbrella `zenith` crate and its Cargo features (plan 17
+    feature-crate logic (process, paths, store, detect, settings, trace via
+    `util`, `paths`, `tracing`; `zenith_core` is not built, plan 15), the umbrella `zenith` crate and its Cargo features (plan 17
     A4), and the non-UI logic of feature crates (local-history storage, test
     report parsers, HTTP engine, DB drivers, git merge model, interpreters,
     profiler/coverage parsers). Use once lead-engineer has planned the chunk. Not
@@ -82,7 +82,7 @@ lead-engineer.
   `Column`, `ThreadSafeConnection`; find the current migration macro in the
   fork); data under `paths::data_dir()`; blobs content-addressed + zstd;
   migrations append-only.
-- **Tracing:** wrap feature work in `zenith_core::trace` spans (plan 18).
+- **Tracing:** wrap feature work in `tracing` spans (plan 18).
 - **Dependencies:** use what the fork's `[workspace.dependencies]` already has.
   Library APIs: context7 (`resolve-library-id`, then `query-docs`) or docs.rs.
 
@@ -109,4 +109,4 @@ Then `## Issues` per the shared contract.
 
 The planned API does not exist or needs a bigger upstream patch; a new external
 dependency; a schema change to an existing store. Commit only if the caller
-asked (`feat(zenith_core): …`).
+asked (`feat(zenith_<crate>): …`).

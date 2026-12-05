@@ -20,7 +20,7 @@ JetBrains Deployment: upload a local project to a server (FTP/FTPS/SFTP) and bro
 ## Architecture
 
 - Crate `zenith_deploy` (feature `deploy`), M1a files: `zenith_deploy.rs`, `config.rs` (`paths::data_dir()/deployment/servers.json`, mode 0600), `secrets.rs`, `remote_path.rs`, `transport.rs`, `ftp.rs` (suppaftp, async smol; TLS from `http_client_tls::tls_config()`), `sftp.rs` (system `sftp -b -`, BatchMode, `StrictHostKeyChecking=yes`), `panel.rs`, `dialog.rs`. M2 mappings need no `mapping.rs` (M4b's `on_save.rs` already exists), M3 adds `sync.rs` (name proposed), M4a is `remote_edit.rs`, M4b core is `on_save.rs`.
-- Secrets: `secrets.rs` in `zenith_deploy` until `zenith_core` exists (plan 15; it does not exist in the fork yet). It uses Keychain via `cx.write_credentials` / `read_credentials` / `delete_credentials` (`gpui/src/app.rs:2011/2039/2044`).
+- Secrets: `secrets.rs` in `zenith_deploy` (`zenith_core` is not built and will not be; plan 15). It uses Keychain via `cx.write_credentials` / `read_credentials` / `delete_credentials` (`gpui/src/app.rs:2011/2039/2044`).
 - Settings: `zenith.deploy.enabled` (default true), `zenith.deploy.dock` (default "right"). Upload on save is stored per server (default OFF), never in settings (a cloned project's local settings could switch it on).
 - Panel activation priority 15.
 - Upstream touches: root `Cargo.toml` member + dep + `suppaftp` (3 of 5); M3 project-panel "Deployment ▸" menu block next to "Local History…" (owner approved; budget reaches 5/5).

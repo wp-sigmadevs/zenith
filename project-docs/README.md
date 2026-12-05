@@ -30,7 +30,7 @@ Start at **[plan/README.md](plan/README.md)**: index, build order, timeline.
 
 | Phase | Docs |
 |---|---|
-| 0 Foundation | 01 prerequisites · 02 architecture · 03 config layer · 15 zenith_core · 17 build · 18 performance |
+| 0 Foundation | 01 prerequisites · 02 architecture · 03 config layer · 15 shared infra (`zenith_core` superseded) · 17 build · 18 performance |
 | 1 Quick wins | 04 scratches · 14 toolbar UI · 05 local history · 20 templates · 27 TODO · 28 bookmarks |
 | 2 Agentic | 06 IDE/MCP server · 23 agent review queue · 22 agent worktrees |
 | 3 Daily depth | 21 inspections · 07 test runner · 19 WordPress · 08 HTTP client · 24 Composer/npm |
@@ -123,7 +123,7 @@ cd ~/GithubRepos/zenith && claude
 |---|---|
 | Route a multi-step task across engineers | `orchestrator` |
 | Plan a feature, crate boundaries, upstream hooks | `lead-engineer` (read-only) |
-| `zenith_core`, feature crates, storage, async | `rust-core-engineer` |
+| `zenith_ui`, feature crates, storage, async | `rust-core-engineer` |
 | Panels, views, toolbar, stripes (GPUI) | `gpui-ui-engineer` |
 | Zed extensions, Rust language servers | `lsp-extension-engineer` |
 | WordPress, Laravel, PHP tooling, `zed-kit` | `php-wordpress-laravel-engineer` |

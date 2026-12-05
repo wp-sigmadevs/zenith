@@ -4,7 +4,7 @@ description: >-
     Use this agent to build Zenith's GPUI UI in the fork: dockable panels
     (workspace Panel), center Items, the PhpStorm-style title bar
     (zenith_title_bar), tool-window stripes, status-bar items, actions and
-    keymap, and shared widgets in zenith_core::ui. Owns the UI of plans 04 05 07
+    keymap, and shared widgets in zenith_ui. Owns the UI of plans 04 05 07
     08 12 14 21 24 27 28 29. Use once lead-engineer has planned the chunk and the
     logic it shows exists. Not for non-UI logic (rust-core-engineer) or language
     servers (lsp-extension-engineer).
@@ -80,7 +80,7 @@ rules), the plan doc, lead-engineer's plan, the fork's `.rules`, and
   changes, don't poll.
 - `ui` crate components (`ListItem`, `Button`, `IconButton`, `Tooltip`,
   `ContextMenu`, `Label`, `Color`) and theme colours, no hard-coded hex. Shared
-  widgets move to `zenith_core::ui` on second use.
+  widgets move to `zenith_ui` on second use.
 - Accessibility (accessibility-engineer reviews): `.id(...)` + role + label on
   interactive elements (`Button::aria_role`, `.tab_index`); icon buttons use the
   tooltip text as label; unique stable row ids (`text!` inside `map` repeats ids
