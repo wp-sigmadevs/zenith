@@ -1234,6 +1234,7 @@ impl Render for RenameModal {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
             .elevation_3(cx)
+            .shadow(zenith_ui::tokens::shadow_popup())
             .w(rems(24.))
             .p_3()
             .gap_2()

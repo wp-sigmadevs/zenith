@@ -147,6 +147,7 @@ impl Render for OpenProjectDialog {
                 this.move_focus(false, window, cx)
             }))
             .elevation_3(cx)
+            .shadow(zenith_ui::tokens::shadow_popup())
             .border_1()
             .border_color(cx.theme().colors().border)
             .w(rems(32.))

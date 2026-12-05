@@ -21816,7 +21816,7 @@ fn zenith_float_dock(
             }
         })
         .child(
-            gpui::deferred(container.shadow(zenith_ui::tokens::shadow_float())).with_priority(1),
+            gpui::deferred(container.shadow(zenith_ui::tokens::shadow_popup())).with_priority(1),
         );
     match position {
         DockPosition::Left => wrapper.left_0(),

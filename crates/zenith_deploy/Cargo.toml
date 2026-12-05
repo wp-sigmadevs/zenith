@@ -34,6 +34,7 @@ ui.workspace = true
 util.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 workspace.workspace = true
+zenith_ui.workspace = true
 
 [dev-dependencies]
 encoding_rs.workspace = true

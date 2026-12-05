@@ -11,6 +11,8 @@ pub enum ZButtonVariant {
     Primary,
     Secondary,
     Ghost,
+    /// Accent text with an underline and no frame: the board's inline link (About licences).
+    Link,
     Danger,
 }
 
@@ -55,6 +57,15 @@ pub(crate) fn colours(variant: ZButtonVariant, theme: &Theme) -> ButtonColours {
             active_bg: tokens::active_ghost_for(theme),
             fg: c.text,
             icon: c.text,
+        },
+        ZButtonVariant::Link => ButtonColours {
+            bg: transparent,
+            border: transparent,
+            hover_bg: c.ghost_element_hover,
+            hover_border: transparent,
+            active_bg: tokens::active_ghost_for(theme),
+            fg: c.text_accent,
+            icon: c.text_accent,
         },
         ZButtonVariant::Danger => ButtonColours {
             bg: transparent,
@@ -133,6 +144,10 @@ impl ZButton {
 
     pub fn ghost(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self::new(id, label, ZButtonVariant::Ghost)
+    }
+
+    pub fn link(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self::new(id, label, ZButtonVariant::Link)
     }
 
     pub fn danger(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
@@ -309,11 +324,13 @@ impl RenderOnce for ZButton {
                 )
             })
             .when(!self.icon_only, |d| {
+                let link = self.variant == ZButtonVariant::Link;
                 d.child(
                     Label::new(self.label.clone())
                         .size(LabelSize::Custom(tokens::FS_SMALL))
                         .weight(FontWeight::MEDIUM)
-                        .color(Color::Custom(fg)),
+                        .color(Color::Custom(fg))
+                        .when(link, |l| l.underline()),
                 )
             })
             .when_some(self.key_hint.clone(), |d, k| {

@@ -192,6 +192,7 @@ impl Render for RefactorPreviewModal {
         v_flex()
             .id("refactor-preview-modal")
             .elevation_3(cx)
+            .shadow(zenith_ui::tokens::shadow_popup())
             .w(px(800.0))
             .h(px(560.0))
             .bg(cx.theme().colors().elevated_surface_background)

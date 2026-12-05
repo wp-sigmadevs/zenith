@@ -23345,6 +23345,7 @@ dependencies = [
  "util",
  "uuid",
  "workspace",
+ "zenith_ui",
 ]
 
 [[package]]
@@ -23783,6 +23784,7 @@ dependencies = [
  "ui",
  "util",
  "workspace",
+ "zenith_ui",
 ]
 
 [[package]]
@@ -23810,6 +23812,7 @@ dependencies = [
  "util",
  "workspace",
  "worktree",
+ "zenith_ui",
 ]
 
 [[package]]
@@ -23902,6 +23905,7 @@ dependencies = [
  "util",
  "workspace",
  "zenith_scratches",
+ "zenith_ui",
 ]
 
 [[package]]

@@ -575,6 +575,7 @@ impl Render for NewPhpClassDialog {
             .on_action(cx.listener(Self::next_field))
             .on_action(cx.listener(Self::previous_field))
             .elevation_3(cx)
+            .shadow(zenith_ui::tokens::shadow_popup())
             .w(rems(34.))
             .p_3()
             .gap_2()

@@ -359,6 +359,7 @@ impl Frame {
             ))
             .w(width)
             .elevation_3(cx)
+            .shadow(zenith_ui::tokens::shadow_popup())
             .overflow_hidden()
             .child(header)
             .child(body)

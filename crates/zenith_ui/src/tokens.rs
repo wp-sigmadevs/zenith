@@ -267,33 +267,14 @@ fn shadow(y: f32, blur: f32, alpha: u32) -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(y), rgba(alpha)).blur_radius(px(blur))]
 }
 
-/// `--shadow-pop` 0 12px 36px rgba(0,0,0,.5)
-pub fn shadow_pop() -> Vec<BoxShadow> {
-    shadow(12., 36., 0x00000080)
-}
-
-/// `--shadow-float` 0 18px 48px rgba(0,0,0,.6)
-pub fn shadow_float() -> Vec<BoxShadow> {
-    shadow(18., 48., 0x00000099)
-}
-
-/// `--shadow-dialog`: tight, non-spreading, so no big blur edge shows over the dimmed
-/// backdrop (owner, 2026-12-04): 0 1px 2px rgba(0,0,0,.3), 0 4px 12px rgba(0,0,0,.25). The
-/// dialog's 1px border stays its main edge.
-pub fn shadow_dialog() -> Vec<BoxShadow> {
+/// `--shadow-popup`: THE shadow of every popup, dialog, popover and menu (owner, 2026-12-05,
+/// reference: the trust prompt). Tight and non-spreading, so no big blur edge shows over the
+/// dimmed backdrop and the 1px border stays the main edge:
+/// 0 1px 2px rgba(0,0,0,.3), 0 4px 12px rgba(0,0,0,.25).
+pub fn shadow_popup() -> Vec<BoxShadow> {
     let mut layers = shadow(1., 2., 0x0000004d);
     layers.extend(shadow(4., 12., 0x00000040));
     layers
-}
-
-/// `--shadow-dialog-lg` 0 24px 70px rgba(0,0,0,.6)
-pub fn shadow_dialog_lg() -> Vec<BoxShadow> {
-    shadow(24., 70., 0x00000099)
-}
-
-/// `--shadow-menu` 0 12px 32px rgba(0,0,0,.5)
-pub fn shadow_menu() -> Vec<BoxShadow> {
-    shadow(12., 32., 0x00000080)
 }
 
 // ---- High contrast ----
@@ -328,29 +309,20 @@ mod tests {
         assert_eq!(FS_BASE, rems(0.8125));
     }
 
-    /// The dialog shadow is tight: two small layers, none reaching more than 40 px past the
-    /// dialog (offset + 3 x blur), far less than the float shadow.
+    /// The popup shadow is tight: two small layers, none reaching more than 40 px past the
+    /// surface (offset + 3 x blur).
     #[test]
-    fn test_shadow_dialog_is_tight() {
-        let (dialog, float) = (shadow_dialog(), shadow_float());
-        assert_eq!(dialog.len(), 2);
-        assert_eq!(dialog[0].offset.y, px(1.));
-        assert_eq!(dialog[0].blur_radius, px(2.));
-        assert_eq!(dialog[1].offset.y, px(4.));
-        assert_eq!(dialog[1].blur_radius, px(12.));
-        for layer in &dialog {
+    fn test_shadow_popup_is_tight() {
+        let popup = shadow_popup();
+        assert_eq!(popup.len(), 2);
+        assert_eq!(popup[0].offset.y, px(1.));
+        assert_eq!(popup[0].blur_radius, px(2.));
+        assert_eq!(popup[1].offset.y, px(4.));
+        assert_eq!(popup[1].blur_radius, px(12.));
+        for layer in &popup {
             assert!(layer.color.a <= 0.3 + 0.005);
             assert_eq!(layer.spread_radius, px(0.));
             assert!(layer.offset.y + layer.blur_radius * 3. <= px(40.));
         }
-        assert!(float[0].offset.y + float[0].blur_radius * 3. > px(100.));
-    }
-
-    #[test]
-    fn test_shadow_pop_matches_css() {
-        let s = shadow_pop();
-        assert_eq!(s.len(), 1);
-        assert_eq!(s[0].offset.y, px(12.));
-        assert_eq!(s[0].blur_radius, px(36.));
     }
 }

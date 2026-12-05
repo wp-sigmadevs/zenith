@@ -19,7 +19,7 @@ use editor::{
 use gpui::{AnyElement, App, Focusable as _, Pixels, Role, SharedString, Size, WeakEntity, Window};
 use markdown::{CodeBlockRenderer, CopyButtonVisibility, MarkdownElement, WrapButtonVisibility};
 use theme::ActiveTheme as _;
-use ui::{CopyButton, Divider, ElevationIndex, KeyBinding, Tooltip, prelude::*};
+use ui::{CopyButton, Divider, KeyBinding, Tooltip, prelude::*};
 
 pub fn init(cx: &mut App) {
     set_hover_card_renderer(render, cx);
@@ -83,7 +83,7 @@ fn render(
         .border_1()
         .border_color(border)
         .rounded_lg()
-        .shadow(ElevationIndex::ElevatedSurface.shadow(cx))
+        .shadow(zenith_ui::tokens::shadow_popup())
         .when_some(diagnostic, |card, diagnostic| {
             card.child(render_diagnostic(&diagnostic, &editor, max_size, cx))
                 .when(has_docs, |card| card.child(Divider::horizontal()))

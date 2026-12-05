@@ -43,7 +43,7 @@ fn frame(el: Stateful<Div>, color: Option<Color>, cx: &App) -> Stateful<Div> {
         .rounded(tokens::R_CARD)
         .border_1()
         .border_color(border)
-        .shadow(tokens::shadow_pop())
+        .shadow(tokens::shadow_popup())
         .pt(px(10.))
         .pr(px(10.))
         .pb(px(10.))

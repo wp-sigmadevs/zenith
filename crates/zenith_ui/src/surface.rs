@@ -133,7 +133,7 @@ impl RenderOnce for DialogFrame {
             .rounded(tokens::R_MODAL)
             .border_1()
             .border_color(c.border_variant)
-            .shadow(tokens::shadow_float())
+            .shadow(tokens::shadow_popup())
             .on_action(move |_: &FocusNextControl, w, cx| move_focus(&focus_next, true, w, cx))
             .on_action(move |_: &FocusPreviousControl, w, cx| move_focus(&focus_prev, false, w, cx))
             .child(header)
@@ -188,7 +188,7 @@ pub fn dialog_surface<E: Styled>(el: E, cx: &App) -> E {
         .rounded(tokens::R_MODAL)
         .border_1()
         .border_color(c.border_variant)
-        .shadow(tokens::shadow_dialog())
+        .shadow(tokens::shadow_popup())
 }
 
 /// Board 14 confirm dialog: tone tile, title, message, extra rows, right-aligned footer.
@@ -320,7 +320,7 @@ impl RenderOnce for AlertDialog {
             .rounded(tokens::R_MODAL)
             .border_1()
             .border_color(colors.border)
-            .shadow(tokens::shadow_dialog())
+            .shadow(tokens::shadow_popup())
             .on_action(move |_: &FocusNextControl, w, cx| move_focus(&focus_next, true, w, cx))
             .on_action(move |_: &FocusPreviousControl, w, cx| move_focus(&focus_prev, false, w, cx))
             .child(header)
@@ -546,7 +546,7 @@ impl RenderOnce for ToastCard {
             .bg(c.background)
             .border_1()
             .border_color(c.border_variant)
-            .shadow(tokens::shadow_pop())
+            .shadow(tokens::shadow_popup())
             .child(div().w(px(3.)).rounded(tokens::R_HAIR).bg(bar))
             .child(
                 v_flex()

@@ -97,7 +97,7 @@ pub(crate) fn render(
                 .rounded(T::R_MODAL)
                 .border_1()
                 .border_color(colors.border_variant)
-                .shadow(T::shadow_dialog())
+                .shadow(T::shadow_popup())
                 .child(header(&title, &paths, &list_focus, &list_scroll, cx))
                 .child(
                     div()
