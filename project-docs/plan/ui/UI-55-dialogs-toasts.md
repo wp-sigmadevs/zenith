@@ -12,7 +12,7 @@
 
 Written by lead-engineer (Opus) 2026-12-03; re-verified against code @ `0cc933bd5f` (§0). Owner answers are in §12 and are folded into the chunks. `c.` = `cx.theme().colors()`, `T::` = `zenith_ui::tokens::`.
 
-Status (git log 2026-12-05): 55.1 `3025b4e8fd`, 55.2 `8f277d0322`, 55.3 `5fb4038b7f`, 55.4 `f2ffddabea` built; 55.5-55.7 not built. Built, not yet checked in the app.
+Status (git log 2026-12-05): 55.1 `3025b4e8fd`, 55.2 `8f277d0322`, 55.3 `5fb4038b7f`, 55.4 `f2ffddabea` built; 55.5-55.7 not built. Built, not yet checked in the app. Sizes of `AlertDialog` and the prompt changed by owner feedback 2026-12-05 (see §12).
 
 ## 0. Verification (2026-12-03)
 
@@ -33,7 +33,7 @@ Still *verify* at build time: observer order (pinned by a test), `SettingsStore:
 
 ## 1. Target
 
-- **Dialog (board 14 look):** width `dialog_width()` (560 px, clamped to the viewport minus 32), max height viewport minus 32 with the message scrolling, bg `c.background`, radius `T::R_MODAL` 12, 1 px `c.border_variant`, `T::shadow_dialog()`. Header: padding 22 24 6, gap 14, a 40 px tile (radius `T::R_ISLAND`, bg = `Tone::colors(theme).0`) with the tone icon in `.1`, and the title in `T::FS_TITLE` (16) SEMIBOLD. Message: padding 10 24 4, `T::FS_BASE`, `c.text_muted`. Extra rows go under the message at px 24. Footer: margin-top 8, padding 18 24 20, gap 10, buttons right-aligned and `.large()`, the default button `ZButton::primary` with key hint "↵", the others `ZButton::secondary`.
+- **Dialog (board 53 `.modal` proportions, owner feedback 2026-12-05; the board 14 look is only the frame):** width `alert_width()` (`T::W_ALERT` 440 px, clamped to the viewport minus 32; form dialogs and the trust dialog keep `dialog_width()` 560), max height viewport minus 32 with the message scrolling, bg `c.background`, radius `T::R_MODAL` 12, 1 px `c.border_variant`, `T::shadow_dialog()`. Header: padding 18 20 4, gap 12, items centred, a 32 px tile (radius `T::R_CARD`, bg = `Tone::colors(theme).0`) with the tone icon in `.1`, and the title in `T::FS_HEAD` (14) SEMIBOLD (was FS_TITLE 16, 40 px tile). Message: padding 8 20 4, `T::FS_BASE` (13), `c.text_muted`. Extra rows go under the message at px 20. Footer: margin-top 4, padding 12 20 16, gap 8, buttons right-aligned and `.medium()` (`T::H_BTN_MD` 28 px; was `.large()` 32), the default button `ZButton::primary` with key hint "↵", the others `ZButton::secondary`. A prompt that has only a message uses it as the title; it wraps inside the 440 px width.
 - **Toast (board 53 `.toast`):** bg `c.background`, 1 px `c.border_variant`, radius `T::R_CARD` 8, `T::shadow_pop()`, padding 10 10 10 12. A 3 px strip at the left edge, flush against the left inner edge of the border, 8 px from its inner edge at top and bottom (9 px from the card's outer edge, board g9.css:160), radius `T::R_HAIR`, coloured `Tone::mark`. Lead icon in the tone colour. Bold title, muted small message. The first action is a real button (Outlined); the second keeps upstream's default (Subtle, reads as ghost). Width = upstream column 448 px (owner Q3).
 - **Colours:** only `cx.theme()` (colors/status) and `Tone::colors/mark`; `Tone::Agent` (fixed `tokens::AGENT`) is never used here. Both a light and a dark theme must render with readable contrast.
 
@@ -71,7 +71,7 @@ Still *verify* at build time: observer order (pinned by a test), `SettingsStore:
 |---|---|---|
 | Dialog frame | `AlertDialog` (new, `surface.rs`), copying the trust frame `modal.rs:92-100` | `c.background`, `c.border_variant`, `T::R_MODAL`, `T::shadow_dialog()` |
 | Tone tile + icon | `Tone::colors(theme)` `badge.rs:22`; icon from `alert_icon(tone)` | Info `IconName::Info`, Warn `Warning`, Error `XCircle`, Ok `Check`, Neutral/Agent `Info` |
-| Buttons | `ZButton::primary/secondary(..).large().key_hint("↵").tab_index(n).on_click(..)` (`modal.rs:445-459`) | kit |
+| Buttons | `ZButton::primary/secondary(..).medium().key_hint("↵").tab_index(n).on_click(..)` (`modal.rs:445-459`) | kit |
 | Checkbox row | `ZCheckbox`, as the trust `scope_row` (`modal.rs:338`) | kit |
 | Scrim (prompts) | copy `ui_prompt.rs:158-179` (black 0.2, client-decoration insets) | |
 | Toast frame | `ZenithToastChrome.frame` in `zenith_look/src/toasts.rs` | `T::R_CARD`, `T::shadow_pop()`, strip `Tone::mark` `badge.rs:36`, `T::R_HAIR` |
@@ -106,7 +106,7 @@ Test harness (all chunks):
 |---|---|---|
 | `test_alert_icon_per_tone` | Info, Warn, Error, Ok, Neutral | `Info`, `Warning`, `XCircle`, `Check`, `Info` |
 | `test_alert_colors_follow_theme` | `Tone::Warn` under LIGHT, then DARK | `bg == theme.colors().background`, `tile_bg == theme.status().warning_background`, `border == colors().border_variant` in each; LIGHT.bg != DARK.bg |
-| `test_alert_dialog_size_at_real_windows` | probe dialog with a 3-line message, each of REAL_SIZES × {LIGHT, DARK} | `debug_bounds("zenith-alert-dialog")` width == 560.0, fully inside the window, height ≤ h − 32 |
+| `test_alert_dialog_size_at_real_windows` | probe dialog with a 3-line message, each of REAL_SIZES × {LIGHT, DARK} | `debug_bounds("zenith-alert-dialog")` width == 440.0, fully inside the window, height ≤ h − 32 |
 | `test_alert_dialog_long_message_fits_1000x420` | 60-line message at 1000×420 | dialog height ≤ 388; footer button `debug_bounds` inside the window |
 | `test_alert_dialog_tab_wraps` | copy `test_dialog_tab_wraps` (`surface.rs:500`) | focus wraps last → first |
 | `test_zbutton_track_focus` | `ZButton::primary(..).track_focus(&h)`, focus `h`, Enter | the button's `on_click` ran once |
@@ -119,10 +119,10 @@ Test harness (all chunks):
 - `zenith_prompt(level, message, detail, actions, handle, window, cx) -> RenderablePromptHandle`, shaped like `ui_prompt.rs:31-54` (ends `handle.with_view(view, window, cx)`, which focuses the view and restores focus after the answer).
 - `ZenithPrompt { level, title, detail, labels, cancel: Option<usize>, focus }`; labels from `PromptButton::Ok|Cancel|Other` (`platform.rs:3058`); `EventEmitter<PromptResponse>` + `Focusable` returning `focus` (`ui_prompt.rs:208-214`). The view root does NOT `track_focus(focus)`; `AlertDialog` does (`surface.rs:21` rule).
 - `pub(crate) fn cancel_index(actions) -> Option<usize>` per D4.
-- Render: tone from level (Info→Info, Warning→Warn, Critical→Error); `AlertDialog` with `.message(detail)`; footer `for ix in (0..n).rev()`: primary for 0 (`↵`), else secondary; `.large().tab_index((n-1-ix) as isize)`; click emits `PromptResponse(ix)`. Scrim from `ui_prompt.rs:158-179` with `.occlude()`. Action element: `.key_context("Prompt")`, `.debug_selector("zenith-prompt")`, `menu::Confirm` → 0, `menu::Cancel` → `cancel` if Some. Keymap `assets/keymaps/zenith.json`: `cmd-.` → `menu::Cancel` in `Prompt`.
+- Render: tone from level (Info→Info, Warning→Warn, Critical→Error); `AlertDialog` with `.message(detail)`; footer `for ix in (0..n).rev()`: primary for 0 (`↵`), else secondary; `.medium().tab_index((n-1-ix) as isize)`; click emits `PromptResponse(ix)`. Scrim from `ui_prompt.rs:158-179` with `.occlude()`. Action element: `.key_context("Prompt")`, `.debug_selector("zenith-prompt")`, `menu::Confirm` → 0, `menu::Cancel` → `cancel` if Some. Keymap `assets/keymaps/zenith.json`: `cmd-.` → `menu::Cancel` in `Prompt`.
 - Built behaviour beyond the table (owner and reviewer additions, 2026-12-04):
   - Up/Down/Home/End (`menu::SelectPrevious/Next/First/Last`) scroll a long detail; Tab order is unchanged. Left/Right move focus between the buttons (`zenith.json` binds `zenith_ui::FocusPreviousControl/NextControl` in `Prompt`); h and l are unbound there (base keymap `Prompt` block, `unbind`).
-  - Each button has its own `FocusHandle` (`ZButton::track_focus`). The "↵" hint stays on the default button only while no other button has focus, because Enter answers the focused button.
+  - Each button has its own `FocusHandle` (`ZButton::track_focus`). The "↵" hint is drawn on the default button only while no other button has focus, because Enter answers the focused button. Its space is always reserved (`ZButton::key_hint_hidden`: transparent, same width, never announced), so Tab never changes a button's width or moves the row (owner feedback 2026-12-05).
   - Focus returns to what had it before the FIRST prompt: a replacing prompt inherits the saved handle from `FocusToRestore` (per window), restored with `window.defer` after the answer.
   - On `use_system_prompts: true` (macOS) the builder is reset, not left alone (idempotent; matches `ui_prompt`).
 - T2 risks this chunk must cover (§8): Enter vs focused button, Esc never destructive, focus return, a11y role/label, second prompt, long detail at 1000×420, background window.
@@ -141,14 +141,15 @@ Test harness (all chunks):
 | `test_focus_returns_after_answer` | focus an editor, prompt, Esc | editor handle `is_focused` == true |
 | `test_prompt_a11y` (built as `test_prompt_alert_parts`, see below) | prompt shown | title "Save changes?" and detail "x.php" are the `AlertDialog` label and description (the role is set in `surface.rs`; the tree itself cannot be read in tests) |
 | `test_second_prompt_replaces_first_without_panic` | prompt A, then prompt B in the same window | A's receiver = `Err(Canceled)`, B shown, no panic |
-| `test_prompt_size_at_real_windows` | REAL_SIZES × {LIGHT, DARK}, 40-line detail | dialog width 560, height ≤ h − 32, all 3 buttons inside the window |
+| `test_prompt_size_at_real_windows` | REAL_SIZES × {LIGHT, DARK}, 40-line detail | dialog width 440, height ≤ h − 32, all 3 buttons 28 px high and inside the window |
 | `test_prompt_colors_follow_theme` | Warning prompt, LIGHT then DARK | `alert_colors(Warn, theme)` used; LIGHT.bg != DARK.bg |
 | `test_renderer_survives_settings_change` | change any setting | next prompt is still `zenith-prompt` |
 | `test_system_prompts_true_keeps_default_builder` (macOS cfg) | `use_system_prompts:true` | no `zenith-prompt` element; `has_active_prompt()` false |
 | `test_prompt_alert_parts` | `alert_parts("Save changes?", Some("x.php"))`; `Some("")` detail | `("Save changes?", Some("x.php"))`; detail `None` (these reach `AlertDialog` as its label and description) |
 | `test_long_detail_scrolls_from_the_keyboard` | 60-line detail at 1000×420: down, up, end, home | offset `-line height`, 0, `-max`, 0 |
 | `test_default_button_is_rightmost` | `[Save, Don't Save, Cancel]` | button x: Cancel < Don't Save < Save |
-| `test_enter_hint_shows_only_while_enter_answers_default` | Tab,Tab (focus "Don't Save"), then Tab (focus Save) | Save narrower without its "↵" hint, same width as at open when Save has focus |
+| `test_buttons_do_not_move_when_focus_moves` | Tab ×4 and Shift-Tab; `button_bounds` before and after each | every button's origin and size unchanged (replaces `test_enter_hint_shows_only_while_enter_answers_default`, which asserted the shift) |
+| `test_message_only_prompt_is_compact_and_wraps` | prompt with a short and with an 80-character message, no detail | width 440, short dialog ≤ 120 px high, 14 px title (< 24 px line), long title wraps and keeps the buttons inside the dialog |
 | `test_arrows_move_focus_and_do_not_scroll` | 60-line detail: right, right, l, left, end, h, home, right, space | scroll offset 0 after `l`, `-max` after `h`; answer 1 |
 | `test_second_prompt_replaces_first_without_panic` (extended) | an editor focused before prompt A | after B is answered the editor has focus |
 
@@ -286,6 +287,7 @@ Gates per §5, unpiped, report exit codes.
 - **Q-a. cmd-D for "Don't Save"** (native NSAlert has it)? Recommendation: no in v1; add later via a `PromptButton` role, not label matching.
 - **Q-b. 55.2 dialog width:** keep 560 px for short prompts (board 14) or a narrower 440 px "alert" width? Recommendation: 560, one dialog width.
 - **Answered 2026-12-03 (owner "go with your rec"):** Q-a no cmd-D in v1 (later via a `PromptButton` role); Q-b 560 px.
+- **Owner feedback 2026-12-05 (running app, supersedes Q-b and the sizes above for `AlertDialog` and the prompt):** the prompt was too large. Title 14 px semibold (was 16), message 13 px muted, buttons `.medium()` 28 px (not `.large()`), width 440 px (board 53 `.modal`), tile 32 px. And on Tab the default button's "↵" hint vanished and shifted the whole button row: the hint's space is now always reserved. Open Project (55.6) and form dialogs keep 560.
 
 ## 11. Not verified / doc fixes
 - Not verified: gpui observer call order (test pins it), `update_user_settings`/`theme_settings::set_theme` signatures, whether a prompt in a background window brings it forward.

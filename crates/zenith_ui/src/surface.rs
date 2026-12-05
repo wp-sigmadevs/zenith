@@ -18,6 +18,12 @@ pub fn dialog_width(viewport_width: Pixels, rem_size: Pixels) -> Pixels {
     (viewport_width - px(32.)).max(px(0.)).min(max_w)
 }
 
+/// `min(W_ALERT, viewport - 32)` in px: the confirm dialog's width (board 53 `.modal`).
+pub fn alert_width(viewport_width: Pixels, rem_size: Pixels) -> Pixels {
+    let max_w = tokens::W_ALERT.to_pixels(rem_size);
+    (viewport_width - px(32.)).max(px(0.)).min(max_w)
+}
+
 /// Board 53 modal. Render inside your `ModalView`'s `render()`; the host owns the `FocusHandle`,
 /// handles `menu::Cancel` (emit `DismissEvent`) and sets `ModalView::fade_out_background -> true`.
 /// The frame calls `track_focus(&focus)`: the host must NOT `track_focus` the same handle on its root.
@@ -237,7 +243,7 @@ impl AlertDialog {
         self
     }
 
-    /// Add a right-aligned footer item (typically `ZButton::...().large()`).
+    /// Add a right-aligned footer item (typically `ZButton::...().medium()`).
     pub fn footer(mut self, child: impl IntoElement) -> Self {
         self.footer.push(child.into_any_element());
         self
@@ -254,44 +260,48 @@ impl ParentElement for AlertDialog {
 impl RenderOnce for AlertDialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = alert_colors(self.tone, cx.theme());
-        let width = dialog_width(window.viewport_size().width, window.rem_size());
+        let width = alert_width(window.viewport_size().width, window.rem_size());
         let max_height = (window.viewport_size().height - px(32.)).max(px(0.));
         let focus_next = self.focus.clone();
         let focus_prev = self.focus.clone();
         let icon = self.icon.unwrap_or_else(|| alert_icon(self.tone));
         let scroll = self.scroll.clone();
 
+        // Sizes follow board 53's "Unsaved changes" modal (owner feedback 2026-12-05): 14 px
+        // semibold title, 13 px muted message, 440 px wide.
         let header = h_flex()
             .flex_none()
-            .items_start()
-            .gap(px(14.))
-            .pt(px(22.))
-            .px(px(24.))
-            .pb(px(6.))
+            .items_center()
+            .gap(px(12.))
+            .pt(px(18.))
+            .px(px(20.))
+            .pb(px(4.))
             .child(
                 h_flex()
                     .flex_none()
-                    .size(px(40.))
+                    .size(px(32.))
                     .justify_center()
-                    .rounded(tokens::R_ISLAND)
+                    .rounded(tokens::R_CARD)
                     .bg(colors.tile_bg)
                     .child(Icon::new(icon).color(Color::Custom(colors.icon))),
             )
             .child(
                 v_flex().min_w_0().flex_1().child(
-                    Label::new(self.title.clone())
-                        .size(LabelSize::Custom(tokens::FS_TITLE))
-                        .weight(FontWeight::SEMIBOLD),
+                    div().debug_selector(|| "zenith-alert-title".into()).child(
+                        Label::new(self.title.clone())
+                            .size(LabelSize::Custom(tokens::FS_HEAD))
+                            .weight(FontWeight::SEMIBOLD),
+                    ),
                 ),
             );
 
         let footer = h_flex()
             .flex_none()
-            .mt(px(8.))
-            .pt(px(18.))
-            .px(px(24.))
-            .pb(px(20.))
-            .gap(px(10.))
+            .mt(px(4.))
+            .pt(px(12.))
+            .px(px(20.))
+            .pb(px(16.))
+            .gap(px(8.))
             .child(div().flex_1())
             .children(self.footer);
 
@@ -321,8 +331,8 @@ impl RenderOnce for AlertDialog {
                         .min_h_0()
                         .overflow_y_scroll()
                         .when_some(scroll, |d, handle| d.track_scroll(&handle))
-                        .px(px(24.))
-                        .pt(px(10.))
+                        .px(px(20.))
+                        .pt(px(8.))
                         .pb(px(4.))
                         .text_size(tokens::FS_BASE)
                         .text_color(colors.message)
@@ -330,7 +340,7 @@ impl RenderOnce for AlertDialog {
                 )
             })
             .when(!self.body.is_empty(), |d| {
-                d.child(v_flex().flex_none().px(px(24.)).children(self.body))
+                d.child(v_flex().flex_none().px(px(20.)).children(self.body))
             })
             .child(footer);
 
@@ -891,13 +901,21 @@ mod tests {
                 let b = cx
                     .debug_bounds("zenith-alert-dialog")
                     .expect("dialog rendered");
-                assert_eq!(b.size.width, px(560.), "{name} {w}x{h}");
+                assert_eq!(b.size.width, px(440.), "{name} {w}x{h}");
                 assert!(b.size.height <= px(h - 32.), "{name} {w}x{h}: {:?}", b.size);
                 let window =
                     gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(w), px(h)));
                 assert!(window.contains(&b.origin) && window.contains(&b.bottom_right()));
             }
         }
+    }
+
+    #[test]
+    fn test_alert_width_is_440_and_clamps_to_the_viewport() {
+        assert_eq!(alert_width(px(1200.), px(16.)), px(440.));
+        assert_eq!(alert_width(px(472.), px(16.)), px(440.));
+        assert_eq!(alert_width(px(400.), px(16.)), px(368.));
+        assert_eq!(alert_width(px(20.), px(16.)), px(0.));
     }
 
     #[gpui::test]

@@ -39,10 +39,10 @@ Status (git log 2026-12-05): chunks 13.1-13.5 built (`38b3b4f3ac`, `07960cd037`,
 
 ## 1. Target (what the board shows)
 
-**About window** (480 wide, radius 12, `T::shadow_dialog()`, padding 28; on macOS its own floating window):
-- ✕ close button top right (24, ghost).
+**About window** (480 wide, radius 12, `T::shadow_dialog()`, padding 28 28 20; on macOS its own floating window):
+- ✕ close button top right (24, ghost), absolutely placed (no row of its own).
 - Header row: app icon 72×72 (radius 12); "Zenith" `FS_DISPLAY` 20 semibold; "Version 0.1.0-alpha.1" + "Alpha" badge (warn tone); "Build 7f63d1bae6" mono `FS_SMALL` + copy icon button.
-- Update card (radius 8, bg `c.element_background`, padding 12 14): icon + two lines + buttons at the right. States:
+- Update card (radius 8, bg `c.element_background`, padding 12): icon + two lines (13 px semibold, 12 px muted); the text column is `flex_1().min_w_0()` and wraps, never the buttons. A state with one button has it at the right (`flex_none`); a state with more (Later, Release notes, Open release page) puts the button row under the text and lets it wrap (board 61 cards 4 and 5). Owner feedback 2026-12-05: in light the Check button was clipped. States:
   1. Idle: "Not checked yet" or "Last checked today at 14:08" + "↻ Check for Updates" (focus default).
   2. Checking: spinner, "Checking for updates", "Asking GitHub Releases", "Cancel".
   3. Up to date: ✓ ok, "Zenith is up to date", "Last checked today at 14:08", "Check for Updates".
@@ -50,8 +50,8 @@ Status (git log 2026-12-05): chunks 13.1-13.5 built (`38b3b4f3ac`, `07960cd037`,
   5. Installing (new, not on the board): determinate progress "Downloading 37 %", then "Verifying", then "Installing"; "Cancel" only while downloading.
   6. Ready (new): "Zenith 0.1.1 is installed", "Restart Now" (primary), "Later". Shown when the user picked Later after install or the restart was refused (unsaved work).
   7. Failed: error card (left error border, `s.error_background`), ⊗ "Could not check for updates" / "Could not install the update", reason sentence, "Nothing was changed."; "↻ Try Again", "Open release page".
-- Text: "A fast native editor for PHP, JavaScript, WordPress and Laravel work." / credit line (Q5 of the old plan, settled below in D8).
-- Footer: "Open source licences" link, "GPL-3.0-or-later" label, "⧉ Copy Version Info" button at the right.
+- Text (13 px muted; credit 12 px): "A fast native editor for PHP, JavaScript, WordPress and Laravel work." / credit line (Q5 of the old plan, settled below in D8).
+- Footer (wraps to a second row rather than pushing Copy Version Info out): "Open source licences" link, "GPL-3.0-or-later" label (13 px muted), "⧉ Copy Version Info" button at the right.
 - Keyboard: Tab order Close, primary card button, licences link, Copy Version Info; Esc closes; status is icon + sentence, never colour alone.
 
 **In-app notice** (not on the board, O1): workspace toast "Zenith 0.1.1 is available" with "Install and Restart", "Release notes", "Later" (dismiss).
@@ -90,9 +90,9 @@ Status (git log 2026-12-05): chunks 13.1-13.5 built (`38b3b4f3ac`, `07960cd037`,
 
 | Board element | GPUI building block | Theme key / token | Size |
 |---|---|---|---|
-| Window | `cx.open_window` with upstream's About options (floating, not resizable), `px(480.) × px(440.)` | bg `c.background` | 480 |
-| Root | `v_flex().id("zenith-about").key_context(zenith_ui::DIALOG_CONTEXT).tab_group().track_focus(..).on_action(menu::Cancel → window.remove_window()).p(px(28.)).gap(px(16.))` + kit focus cycling via `zenith_ui::move_focus` | | |
-| Close | `ZButton::icon_only("zenith-about-close", IconName::Close, "Close", ZButtonVariant::Ghost).tab_index(0)` | kit | 24 |
+| Window | `cx.open_window` with upstream's About options (floating, not resizable), `px(480.) × px(436.)` (`WINDOW_SIZE`; 440 before the 2026-12-05 owner feedback, whose fixes were mostly smaller fonts. Review 2026-12-05: 380 clipped a release build's header with the build-hash row (≈ 85 px) plus the longest failure reason (3 lines); 436 holds it, 410 does not. The middle (header, card, description) is a scroll region above a pinned footer, a safety net for a larger UI font; the status card itself must never be cut off, tests `test_*_card_is_not_clipped` for dev, failed, available, read-only, rate-limited and unexpected, with a build hash, light and dark. Top padding 32 clears the traffic lights, which end at y 26) | bg `c.background` | 480 |
+| Root | `v_flex().id("zenith-about").key_context(zenith_ui::DIALOG_CONTEXT).tab_group().track_focus(..).on_action(menu::Cancel → window.remove_window()).px(px(28.)).pt(px(28.)).pb(px(20.)).gap(px(16.))` + kit focus cycling via `zenith_ui::move_focus` | | |
+| Close | `ZButton::icon_only("zenith-about-close", IconName::Close, "Close", ZButtonVariant::Ghost).tab_index(0)`, in an `absolute().top(6).right(6)` div | kit | 24 |
 | Icon | `img(..)` from `include_bytes!("../../zed/resources/app-icon@2x.png")`, `.size(px(72.)).rounded(T::R_MODAL)` | | 72 |
 | Name / version | `Label("Zenith")` `FS_DISPLAY` semibold; `Label(format!("Version {v}"))` + `Badge::new("Alpha", Tone::Warn)` | | |
 | Build | mono `FS_SMALL` label + `ZButton::icon_only("zenith-about-copy-sha", IconName::Copy, "Copy build hash", Ghost)` | | |

@@ -68,6 +68,14 @@ pub(crate) fn colours(variant: ZButtonVariant, theme: &Theme) -> ButtonColours {
     }
 }
 
+/// The opacity each button drew its key hint at, by button id (tests only).
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct HintOpacity(pub std::collections::HashMap<String, f32>);
+
+#[cfg(test)]
+impl gpui::Global for HintOpacity {}
+
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
@@ -76,12 +84,13 @@ pub struct ZButton {
     label: SharedString,
     aria_label: Option<SharedString>,
     variant: ZButtonVariant,
-    large: bool,
+    height: Rems,
     icon: Option<IconName>,
     /// An embedded `icons/*.svg` path, for icons that are not an `IconName`.
     icon_path: Option<SharedString>,
     icon_only: bool,
     key_hint: Option<SharedString>,
+    key_hint_hidden: bool,
     disabled: bool,
     error: bool,
     tab_index: isize,
@@ -100,11 +109,12 @@ impl ZButton {
             label: label.into(),
             aria_label: None,
             variant,
-            large: false,
+            height: tokens::H_BTN,
             icon: None,
             icon_path: None,
             icon_only: false,
             key_hint: None,
+            key_hint_hidden: false,
             disabled: false,
             error: false,
             tab_index: 0,
@@ -158,7 +168,13 @@ impl ZButton {
 
     /// 32 px height (`tokens::H_BTN_LG`) for dialog footers and primary actions.
     pub fn large(mut self) -> Self {
-        self.large = true;
+        self.height = tokens::H_BTN_LG;
+        self
+    }
+
+    /// 28 px height (`tokens::H_BTN_MD`): the prompt and alert footers (owner feedback 2026-12-05).
+    pub fn medium(mut self) -> Self {
+        self.height = tokens::H_BTN_MD;
         self
     }
 
@@ -178,6 +194,14 @@ impl ZButton {
     /// Trailing shortcut hint (e.g. `"⌘↩"`).
     pub fn key_hint(mut self, keys: impl Into<SharedString>) -> Self {
         self.key_hint = Some(keys.into());
+        self
+    }
+
+    /// Keeps the hint's space but does not draw it, so a hint that comes and goes (the "↵" on a
+    /// dialog's default button while Enter answers it) never changes the button's width or
+    /// moves its neighbours. The hint text is not part of the accessible name either way.
+    pub fn key_hint_hidden(mut self, hidden: bool) -> Self {
+        self.key_hint_hidden = hidden;
         self
     }
 
@@ -232,11 +256,7 @@ impl RenderOnce for ZButton {
             fg,
             icon: icon_fg,
         } = colours(self.variant, cx.theme());
-        let height = if self.large {
-            tokens::H_BTN_LG
-        } else {
-            tokens::H_BTN
-        };
+        let height = self.height;
         let (border, hover_border) = error_borders(
             self.error,
             border,
@@ -246,6 +266,15 @@ impl RenderOnce for ZButton {
         let is_primary = self.variant == ZButtonVariant::Primary;
         let muted = cx.theme().colors().text_muted;
 
+        // A hidden hint keeps its space and is drawn at no opacity.
+        let hint_opacity = if self.key_hint_hidden { 0. } else { 1. };
+        let hint_id = self.id.clone();
+        #[cfg(test)]
+        if self.key_hint.is_some() {
+            cx.default_global::<HintOpacity>()
+                .0
+                .insert(self.id.to_string(), hint_opacity);
+        }
         let visual = h_flex()
             .id((self.id.clone(), "visual"))
             .h(height)
@@ -288,26 +317,31 @@ impl RenderOnce for ZButton {
                 )
             })
             .when_some(self.key_hint.clone(), |d, k| {
-                d.child(if is_primary {
+                d.child(
                     h_flex()
-                        .h(rems(1.))
-                        .px(px(4.))
-                        .rounded(tokens::R_KEY)
-                        .bg(tokens::rgba(tokens::KBD_ON_PRIMARY_BG))
-                        .border_1()
-                        .border_color(tokens::rgba(tokens::KBD_ON_PRIMARY_LINE))
-                        .child(
+                        .debug_selector(|| format!("{hint_id}-hint"))
+                        .opacity(hint_opacity)
+                        .child(if is_primary {
+                            h_flex()
+                                .h(rems(1.))
+                                .px(px(4.))
+                                .rounded(tokens::R_KEY)
+                                .bg(tokens::rgba(tokens::KBD_ON_PRIMARY_BG))
+                                .border_1()
+                                .border_color(tokens::rgba(tokens::KBD_ON_PRIMARY_LINE))
+                                .child(
+                                    Label::new(k)
+                                        .size(LabelSize::Custom(tokens::FS_CAPS))
+                                        .color(Color::Custom(fg)),
+                                )
+                                .into_any_element()
+                        } else {
                             Label::new(k)
                                 .size(LabelSize::Custom(tokens::FS_CAPS))
-                                .color(Color::Custom(fg)),
-                        )
-                        .into_any_element()
-                } else {
-                    Label::new(k)
-                        .size(LabelSize::Custom(tokens::FS_CAPS))
-                        .color(Color::Custom(muted))
-                        .into_any_element()
-                })
+                                .color(Color::Custom(muted))
+                                .into_any_element()
+                        }),
+                )
             });
 
         let on_click = self.on_click.clone();
@@ -324,19 +358,17 @@ impl RenderOnce for ZButton {
                     // gpui applies the div's tab settings only to a handle it made itself.
                     d.track_focus(&handle.tab_index(self.tab_index).tab_stop(true))
                 })
-                    .tab_index(self.tab_index)
-                    .focus_ring(tokens::R_CTL, cx)
-                    .cursor_pointer()
-                    .when_some(on_click.clone(), |d, f| {
-                        d.on_click(move |e, w, cx| f(e, w, cx))
-                    })
-                    // Enter also dispatches the base keymap's menu::Confirm;
-                    // handle it here so a parent dialog does not confirm too.
-                    .when_some(on_click, |d, f| {
-                        d.on_action(move |_: &menu::Confirm, w, cx| {
-                            f(&ClickEvent::default(), w, cx)
-                        })
-                    })
+                .tab_index(self.tab_index)
+                .focus_ring(tokens::R_CTL, cx)
+                .cursor_pointer()
+                .when_some(on_click.clone(), |d, f| {
+                    d.on_click(move |e, w, cx| f(e, w, cx))
+                })
+                // Enter also dispatches the base keymap's menu::Confirm;
+                // handle it here so a parent dialog does not confirm too.
+                .when_some(on_click, |d, f| {
+                    d.on_action(move |_: &menu::Confirm, w, cx| f(&ClickEvent::default(), w, cx))
+                })
             })
             .when(self.icon_only, |d| {
                 d.tooltip(Tooltip::text(self.label.clone()))
@@ -451,6 +483,61 @@ mod tests {
         });
         assert_eq!(disabled_count.get(), 0);
         assert_eq!(enabled_count.get(), 1);
+    }
+
+    struct HintHost {
+        hidden: bool,
+    }
+
+    impl Render for HintHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(
+                h_flex()
+                    .child(
+                        div().debug_selector(|| "primary".into()).child(
+                            ZButton::primary("p", "Save")
+                                .medium()
+                                .key_hint("\u{21b5}")
+                                .key_hint_hidden(self.hidden),
+                        ),
+                    )
+                    .child(
+                        div().debug_selector(|| "secondary".into()).child(
+                            ZButton::secondary("s", "Open")
+                                .key_hint("\u{21b5}")
+                                .key_hint_hidden(self.hidden),
+                        ),
+                    ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn test_hidden_key_hint_keeps_the_width_and_medium_is_28_px(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (host, cx) = cx.add_window_view(|_, _| HintHost { hidden: false });
+        cx.run_until_parked();
+        let sizes = |cx: &mut gpui::VisualTestContext| {
+            ["primary", "secondary"].map(|s| cx.debug_bounds(s).expect(s).size)
+        };
+        let shown = sizes(cx);
+        // The hint is laid out and drawn at full opacity while it applies.
+        let opacity = |cx: &mut gpui::VisualTestContext, id: &str| {
+            let selector: &'static str = if id == "p" { "p-hint" } else { "s-hint" };
+            assert!(cx.debug_bounds(selector).is_some(), "{id} hint laid out");
+            cx.update(|_, app| app.global::<HintOpacity>().0[id])
+        };
+        assert_eq!((opacity(cx, "p"), opacity(cx, "s")), (1., 1.));
+        assert_eq!(shown[0].height, px(28.));
+        assert_eq!(shown[1].height, px(24.));
+        host.update(cx, |h, cx| {
+            h.hidden = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(sizes(cx), shown);
+        // Hidden: still laid out (same space, same sizes) but drawn at opacity 0.
+        assert_eq!((opacity(cx, "p"), opacity(cx, "s")), (0., 0.));
     }
 
     #[gpui::test]

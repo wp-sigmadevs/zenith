@@ -224,11 +224,14 @@ pub const H_ROW: Rems = r(24.);
 pub const H_PANEL_HEAD: Rems = r(36.);
 pub const W_PANEL: Rems = r(300.);
 pub const H_BTN: Rems = r(24.);
+pub const H_BTN_MD: Rems = r(28.);
 pub const H_BTN_LG: Rems = r(32.);
 pub const H_PILL: Rems = r(20.);
 pub const H_INPUT: Rems = r(26.);
 pub const W_MODAL: Rems = r(640.);
 pub const W_DIALOG: Rems = r(560.);
+/// Board 53 confirm dialog (`.modal` 440 px); owner feedback 2026-12-05.
+pub const W_ALERT: Rems = r(440.);
 
 // ---- Typography (Rems, 16 px base) ----
 

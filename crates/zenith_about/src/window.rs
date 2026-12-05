@@ -5,8 +5,8 @@ use std::{sync::Arc, time::Duration};
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
-    Image, ImageFormat, Role, SharedString, Size, Subscription, Task, TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, img, point, px,
+    Image, ImageFormat, Pixels, Role, ScrollHandle, SharedString, Size, Subscription, Task,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, img, point, px,
 };
 use release_channel::{AppCommitSha, AppVersion, ReleaseChannel};
 use ui::{Color, prelude::*};
@@ -26,6 +26,13 @@ use crate::{
 const NO_CHECKS: &str = "Update checks need a release build.";
 const CREDIT: &str = "Built on Zed by Zed Industries. Not affiliated with Zed Industries.";
 const TAGLINE: &str = "A fast native editor for PHP, JavaScript, WordPress and Laravel work.";
+/// Board 61: a 480 px card. The height fits the tallest card (an update on offer: text, size line
+/// and a button row) with the build row, the two-line description and one footer row; a larger
+/// UI font scrolls the middle instead of clipping.
+const WINDOW_SIZE: Size<Pixels> = Size {
+    width: px(480.),
+    height: px(436.),
+};
 /// How long Copy Version Info reads "Copied".
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
@@ -63,6 +70,8 @@ pub struct AboutWindow {
     last_kind: CardKind,
     /// Tab stops between the root and Check, taken once after the first frame.
     focus_steps: Option<usize>,
+    /// The scrolling middle: a safety net for a card taller than the window (a large UI font).
+    body_scroll: ScrollHandle,
 }
 
 impl AboutWindow {
@@ -109,6 +118,7 @@ impl AboutWindow {
             card_focus: cx.focus_handle(),
             last_kind,
             focus_steps: Some(focus_steps),
+            body_scroll: ScrollHandle::new(),
         }
     }
 
@@ -302,16 +312,24 @@ impl Render for AboutWindow {
 
         let state = self.state(cx).clone();
         let version_line = match (&state, release_tag_label(self.version)) {
-            (UpdateState::DevBuild, _) => Label::new("Development build").into_any_element(),
+            (UpdateState::DevBuild, _) => Label::new("Development build")
+                .size(LabelSize::Custom(T::FS_BASE))
+                .color(Color::Muted)
+                .into_any_element(),
             (_, label) => h_flex()
                 .gap(px(8.))
-                .child(Label::new(format!("Version {}", self.version)))
+                .child(
+                    Label::new(format!("Version {}", self.version))
+                        .size(LabelSize::Custom(T::FS_BASE))
+                        .color(Color::Muted),
+                )
                 .when_some(label, |row, label| row.child(Badge::new(label, Tone::Warn)))
                 .into_any_element(),
         };
 
         let header = h_flex()
-            .gap(px(16.))
+            .gap(px(18.))
+            .items_center()
             .child(
                 img(self.app_icon.clone())
                     .size(px(72.))
@@ -502,10 +520,27 @@ impl Render for AboutWindow {
             _ => None,
         };
         let announcement = announcement(&state, &self.card_text(cx), self.card_detail(cx));
+        // Board 61: a single button sits at the right of the row; a state with more buttons
+        // (Later, Release notes, Open release page) puts them in a row under the text. The text
+        // column may shrink and wrap, the buttons never shrink, so nothing is clipped.
+        let under = !extras.is_empty();
+        let actions = (primary.is_some() || under).then(|| {
+            h_flex()
+                .debug_selector(|| "zenith-about-actions".into())
+                .gap(px(6.))
+                .when(under, |row| row.flex_wrap().mt(px(8.)))
+                .when(!under, |row| row.flex_none())
+                .children(primary)
+                .children(extras)
+        });
+        let (inline_actions, actions_under) = match actions {
+            Some(actions) if under => (None, Some(actions)),
+            actions => (actions, None),
+        };
         let card = h_flex()
+            .debug_selector(|| "zenith-about-card".into())
             .gap(px(10.))
-            .py(px(12.))
-            .px(px(14.))
+            .p(px(12.))
             .rounded(T::R_CARD)
             .bg(if failed {
                 s.error_background
@@ -515,24 +550,28 @@ impl Render for AboutWindow {
             .when(failed, |card| {
                 card.border_l_2().border_color(s.error_border)
             })
-            .child(status_icon)
+            .child(div().flex_none().child(status_icon))
             .child(
                 v_flex()
                     .flex_1()
+                    .min_w_0()
                     .gap(px(2.))
-                    .child(Label::new(self.card_text(cx)).weight(FontWeight::MEDIUM))
+                    .child(
+                        Label::new(self.card_text(cx))
+                            .size(LabelSize::Custom(T::FS_BASE))
+                            .weight(FontWeight::SEMIBOLD),
+                    )
                     .when_some(self.card_detail(cx), |col, detail| {
-                        col.child(Label::new(detail).size(LabelSize::Small))
+                        col.child(
+                            Label::new(detail)
+                                .size(LabelSize::Custom(T::FS_SMALL))
+                                .color(Color::Muted),
+                        )
                     })
-                    .when_some(progress, |col, bar| col.child(bar)),
+                    .when_some(progress, |col, bar| col.child(bar))
+                    .children(actions_under),
             )
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .flex_none()
-                    .children(primary)
-                    .children(extras),
-            );
+            .children(inline_actions);
         // The card is one focusable status region: focus parks here while no button is on it.
         let card = div()
             .id("zenith-about-update")
@@ -542,34 +581,52 @@ impl Render for AboutWindow {
             .focus_ring(T::R_CARD, cx)
             .child(card);
 
-        let licences = ZButton::ghost("zenith-about-licences", "Open source licences")
-            .tab_index(3)
-            .on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(zed_actions::OpenLicenses), cx)
-            });
+        let licences = div()
+            .debug_selector(|| "zenith-about-licences".into())
+            .child(
+                ZButton::ghost("zenith-about-licences", "Open source licences")
+                    .tab_index(3)
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(zed_actions::OpenLicenses), cx)
+                    }),
+            );
 
         let footer = h_flex()
-            .gap(px(12.))
+            .debug_selector(|| "zenith-about-footer".into())
+            // Wraps when a wide font or a long translation does not fit one line, instead of
+            // pushing Copy Version Info out of the window.
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(12.))
+            .gap_y(px(8.))
             .child(licences)
-            .child(Label::new("GPL-3.0-or-later").color(Color::Muted))
+            .child(
+                Label::new("GPL-3.0-or-later")
+                    .size(LabelSize::Custom(T::FS_BASE))
+                    .color(Color::Muted),
+            )
             .child(div().flex_1())
             .child(
-                ZButton::secondary(
-                    "zenith-about-copy",
-                    if self.copied {
-                        "Copied"
+                div().debug_selector(|| "zenith-about-copy".into()).child(
+                    ZButton::secondary(
+                        "zenith-about-copy",
+                        if self.copied {
+                            "Copied"
+                        } else {
+                            "Copy Version Info"
+                        },
+                    )
+                    .icon(if self.copied {
+                        IconName::Check
                     } else {
-                        "Copy Version Info"
-                    },
-                )
-                .icon(if self.copied {
-                    IconName::Check
-                } else {
-                    IconName::Copy
-                })
-                .aria_label(self.copy_aria_label())
-                .tab_index(4)
-                .on_click(cx.listener(|this, _, window, cx| this.copy_version_info(window, cx))),
+                        IconName::Copy
+                    })
+                    .aria_label(self.copy_aria_label())
+                    .tab_index(4)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.copy_version_info(window, cx)),
+                    ),
+                ),
             );
 
         v_flex()
@@ -579,8 +636,12 @@ impl Render for AboutWindow {
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label("About Zenith")
+            .relative()
             .size_full()
-            .p(px(28.))
+            .px(px(28.))
+            // Clear of the traffic lights, which end at y 26.
+            .pt(px(32.))
+            .pb(px(20.))
             .gap(px(16.))
             .bg(c.background)
             .text_color(c.text)
@@ -590,7 +651,7 @@ impl Render for AboutWindow {
                 move_focus(&prev, false, window, cx)
             })
             .child(
-                h_flex().justify_end().child(
+                div().absolute().top(px(6.)).right(px(6.)).child(
                     ZButton::icon_only(
                         "zenith-about-close",
                         IconName::Close,
@@ -601,15 +662,29 @@ impl Render for AboutWindow {
                     .on_click(|_, window, _| window.remove_window()),
                 ),
             )
-            .child(header)
-            .child(card)
-            .child(Label::new(TAGLINE).color(Color::Muted))
+            // The footer stays put; if the text above ever outgrows the window, it scrolls.
             .child(
-                Label::new(CREDIT)
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
+                v_flex()
+                    .id("zenith-about-body")
+                    .debug_selector(|| "zenith-about-body".into())
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(16.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.body_scroll)
+                    .child(header)
+                    .child(card)
+                    .child(
+                        Label::new(TAGLINE)
+                            .size(LabelSize::Custom(T::FS_BASE))
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        Label::new(CREDIT)
+                            .size(LabelSize::Custom(T::FS_SMALL))
+                            .color(Color::Muted),
+                    ),
             )
-            .child(div().flex_1())
             .child(footer)
     }
 }
@@ -675,10 +750,7 @@ pub(crate) fn open_with(version: &'static str, cx: &mut App) -> Option<WindowHan
         return Some(existing);
     }
 
-    let size = Size {
-        width: px(480.),
-        height: px(440.),
-    };
+    let size = WINDOW_SIZE;
     let display_id = cx.active_display().map(|display| display.id());
     cx.open_window(
         WindowOptions {
@@ -730,7 +802,7 @@ mod tests {
         cx.update(|cx| {
             let store = SettingsStore::test(cx);
             cx.set_global(store);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            theme_settings::init(theme::LoadThemes::All(Box::new(assets::Assets)), cx);
             cx.bind_keys([
                 KeyBinding::new("escape", menu::Cancel, None),
                 KeyBinding::new("enter", menu::Confirm, None),
@@ -954,6 +1026,172 @@ mod tests {
         window
             .read_with(cx, |about, cx| (about.card_text(cx), about.card_detail(cx)))
             .unwrap()
+    }
+
+    const LIGHT: &str = "One Light";
+    const DARK: &str = "Zenith Dark";
+
+    fn use_theme(name: &str, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            let theme = theme::ThemeRegistry::global(cx)
+                .get(name)
+                .unwrap_or_else(|_| panic!("{name} bundled"));
+            theme::GlobalTheme::update_theme(cx, theme);
+        });
+        cx.run_until_parked();
+    }
+
+    fn inside(inner: gpui::Bounds<Pixels>, outer: gpui::Bounds<Pixels>) -> bool {
+        inner.left() >= outer.left()
+            && inner.top() >= outer.top()
+            && inner.right() <= outer.right()
+            && inner.bottom() <= outer.bottom()
+    }
+
+    /// The About window is the board's 480 px card and nothing in it is clipped: the card's
+    /// buttons lie inside the status row, the footer buttons inside the window, and the footer
+    /// sits below the card (owner screenshots 2026-12-05: the Check button was cut off in light).
+    fn assert_about_fits(label: &str, cx: &mut VisualTestContext) {
+        let window = cx.update(|window, _| window.viewport_size());
+        // The board's card, not the old 480 x 440: the height may only shrink from here.
+        assert_eq!(window.width, px(480.), "{label}");
+        assert!(window.height <= px(440.), "{label}: {window:?}");
+        let bounds = |cx: &mut VisualTestContext, selector: &'static str| {
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{label}: {selector}"))
+        };
+        let (card, actions, footer) = (
+            bounds(cx, "zenith-about-card"),
+            bounds(cx, "zenith-about-actions"),
+            bounds(cx, "zenith-about-footer"),
+        );
+        let whole = gpui::Bounds::new(point(px(0.), px(0.)), window);
+        assert!(inside(card, whole), "{label}: card {card:?} in {window:?}");
+        assert!(
+            inside(actions, card),
+            "{label}: buttons {actions:?} clipped by row {card:?}"
+        );
+        // The footer may wrap to a second row (the test font is wider than the UI font); that
+        // fallback must still keep every button inside the width and the window.
+        assert!(
+            footer.left() >= px(0.) && footer.right() <= window.width,
+            "{label}: footer {footer:?} in {window:?}"
+        );
+        // One row is the app's case; a wrapped footer must still end inside the window.
+        assert!(
+            footer.bottom() <= window.height,
+            "{label}: footer {footer:?} in {window:?}"
+        );
+        // The status card is always whole: only the description under it may scroll, and only
+        // with a larger font than the test's.
+        let body = bounds(cx, "zenith-about-body");
+        assert!(
+            body.bottom() <= footer.origin.y,
+            "{label}: body {body:?} footer {footer:?}"
+        );
+        assert!(
+            card.bottom() <= body.bottom(),
+            "{label}: card {card:?} cut off by body {body:?}"
+        );
+        // The description under it is whole too. The test font wraps the footer and the credit
+        // line once more than the UI font does, so allow exactly those extra rows to scroll.
+        let handle = cx
+            .update(|window, _| window.window_handle())
+            .downcast::<AboutWindow>()
+            .expect("About window");
+        let hidden = handle
+            .read_with(cx, |about, _| about.body_scroll.max_offset().y)
+            .expect("About alive");
+        let extra_rows = (footer.size.height - px(24.)).max(px(0.)) + px(20.);
+        assert!(
+            hidden <= extra_rows,
+            "{label}: {hidden:?} of the description is cut off (window {window:?})"
+        );
+        for id in ["zenith-about-licences", "zenith-about-copy"] {
+            let button = bounds(cx, id);
+            assert!(
+                inside(button, footer),
+                "{label}: {id} {button:?} out of {footer:?}"
+            );
+        }
+    }
+
+    fn assert_fits_in_both_themes(label: &str, cx: &mut VisualTestContext) {
+        for theme in [LIGHT, DARK] {
+            use_theme(theme, cx);
+            assert_about_fits(&format!("{label} {theme}"), cx);
+        }
+    }
+
+    /// A release build always has a commit, so the header has its "Build <hash>" row (about 85 px).
+    #[gpui::test]
+    fn test_dev_build_card_is_not_clipped(cx: &mut TestAppContext) {
+        // The owner's screenshot state: a long sentence next to a disabled button.
+        set_build_hash(cx);
+        let (mut vcx, ..) =
+            open_with_fake_github("0.0.0-dev.7f63d1b", |_| panic!("no request"), cx);
+        assert_fits_in_both_themes("dev", &mut vcx);
+    }
+
+    #[gpui::test]
+    fn test_failed_card_is_not_clipped(cx: &mut TestAppContext) {
+        // A failed check says why and offers two buttons.
+        set_build_hash(cx);
+        let (mut vcx, ..) =
+            open_with_fake_github("0.1.0", |_| Reply::Error("connection refused"), cx);
+        vcx.simulate_keystrokes("enter");
+        assert_fits_in_both_themes("failed", &mut vcx);
+    }
+
+    #[gpui::test]
+    fn test_available_card_is_not_clipped(cx: &mut TestAppContext) {
+        // An update is on offer: three buttons in the card.
+        set_build_hash(cx);
+        let (mut vcx, ..) = available(site, cx);
+        assert_fits_in_both_themes("available", &mut vcx);
+    }
+
+    /// The card in `state` (as the updater would leave it), in both themes.
+    fn assert_state_fits(label: &str, state: UpdateState, cx: &mut TestAppContext) {
+        set_build_hash(cx);
+        let (mut vcx, _, _, updater, _) = available(site, cx);
+        updater.update(&mut vcx, |u, cx| {
+            u.state = state;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        assert_fits_in_both_themes(label, &mut vcx);
+    }
+
+    #[gpui::test]
+    fn test_install_failed_read_only_card_is_not_clipped(cx: &mut TestAppContext) {
+        // The longest reason (146 characters, three lines) with Try Again and Open release page.
+        assert_state_fits(
+            "read-only",
+            UpdateState::InstallFailed {
+                release: rel("0.1.1", 6),
+                reason: Reason::ReadOnlyApp,
+            },
+            cx,
+        );
+    }
+
+    #[gpui::test]
+    fn test_rate_limited_card_is_not_clipped(cx: &mut TestAppContext) {
+        assert_state_fits(
+            "limited",
+            UpdateState::Failed(crate::check::Failed::Limited),
+            cx,
+        );
+    }
+
+    #[gpui::test]
+    fn test_unexpected_answer_card_is_not_clipped(cx: &mut TestAppContext) {
+        assert_state_fits(
+            "unexpected",
+            UpdateState::Failed(crate::check::Failed::Unexpected),
+            cx,
+        );
     }
 
     #[gpui::test]

@@ -103,6 +103,8 @@ fn zenith_prompt(
         scroll: ScrollHandle::new(),
         #[cfg(test)]
         rendered_tone: Default::default(),
+        #[cfg(test)]
+        rendered_hint_hidden: Default::default(),
     });
     #[cfg(test)]
     cx.set_global(tests::LastPrompt(view.downgrade()));
@@ -123,6 +125,9 @@ struct ZenithPrompt {
     /// The tone the last render gave the dialog.
     #[cfg(test)]
     rendered_tone: std::cell::Cell<Option<Tone>>,
+    /// Whether the last render hid the default button's "↵" hint.
+    #[cfg(test)]
+    rendered_hint_hidden: std::cell::Cell<Option<bool>>,
 }
 
 impl ZenithPrompt {
@@ -184,8 +189,11 @@ impl Render for ZenithPrompt {
         #[cfg(test)]
         self.rendered_tone.set(Some(tone));
         // Enter answers the focused button; the "↵" hint belongs to the default only while
-        // none of the others has focus.
+        // none of the others has focus. Its space is always reserved (it is drawn transparent
+        // otherwise), so the buttons never change width or move when focus does.
         let other_focused = self.buttons.iter().skip(1).any(|b| b.is_focused(window));
+        #[cfg(test)]
+        self.rendered_hint_hidden.set(Some(other_focused));
         let mut dialog = AlertDialog::new(
             "zenith-prompt-dialog",
             tone,
@@ -199,7 +207,9 @@ impl Render for ZenithPrompt {
             let id = ("zenith-prompt-button", ix);
             let label = self.labels[ix].clone();
             let button = if ix == 0 {
-                ZButton::primary(id, label).when(!other_focused, |b| b.key_hint("↵"))
+                ZButton::primary(id, label)
+                    .key_hint("↵")
+                    .key_hint_hidden(other_focused)
             } else {
                 ZButton::secondary(id, label)
             };
@@ -208,7 +218,7 @@ impl Render for ZenithPrompt {
                     .debug_selector(move || format!("zenith-prompt-button-{ix}"))
                     .child(
                         button
-                            .large()
+                            .medium()
                             .track_focus(&self.buttons[ix])
                             .tab_index((count - 1 - ix) as isize)
                             .on_click(
@@ -553,25 +563,52 @@ mod tests {
         assert!(cx.update(|window, _| editor.is_focused(window)));
     }
 
+    /// Every button's bounds, in answer order.
+    fn button_bounds(cx: &mut VisualTestContext) -> Vec<gpui::Bounds<Pixels>> {
+        draw(cx);
+        [
+            "zenith-prompt-button-0",
+            "zenith-prompt-button-1",
+            "zenith-prompt-button-2",
+        ]
+        .into_iter()
+        .map(|selector| cx.debug_bounds(selector).expect(selector))
+        .collect()
+    }
+
     #[gpui::test]
-    async fn test_enter_hint_shows_only_while_enter_answers_default(cx: &mut TestAppContext) {
+    async fn test_buttons_do_not_move_when_focus_moves(cx: &mut TestAppContext) {
         let (_, cx) = open(cx);
-        let width = |cx: &mut VisualTestContext| {
-            draw(cx);
-            cx.debug_bounds("zenith-prompt-button-0")
-                .expect("default button")
-                .size
-                .width
-        };
         let mut rx = prompt(cx, Some("x.php"), &save_buttons());
-        let with_hint = width(cx);
-        // Focus on "Don't Save": Enter answers that button, so Save drops its hint.
-        cx.simulate_keystrokes("tab tab");
-        let without_hint = width(cx);
-        assert!(without_hint < with_hint, "{without_hint:?} {with_hint:?}");
-        // Focus on Save itself: Enter answers 0 again.
-        cx.simulate_keystrokes("tab");
-        assert_eq!(width(cx), with_hint);
+        let at_open = button_bounds(cx);
+        let hint_hidden = |cx: &mut VisualTestContext| {
+            // The hint is laid out in every state; the prompt says whether it is drawn.
+            assert!(cx.debug_bounds("zenith-prompt-button-0-hint").is_some());
+            cx.update(|_, cx| {
+                cx.global::<LastPrompt>()
+                    .0
+                    .upgrade()
+                    .expect("prompt")
+                    .read(cx)
+                    .rendered_hint_hidden
+                    .get()
+            })
+        };
+        assert_eq!(hint_hidden(cx), Some(false));
+        // Tab walks Cancel, Don't Save, Save, and wraps: the "↵" hint comes and goes on Save,
+        // but no button may change width or position (owner feedback 2026-12-05).
+        for (keys, hidden) in [
+            ("tab", true),
+            ("tab", true),
+            ("tab", false),
+            ("tab", true),
+            ("shift-tab", false),
+        ] {
+            cx.simulate_keystrokes(keys);
+            assert_eq!(button_bounds(cx), at_open, "after {keys}");
+            assert_eq!(hint_hidden(cx), Some(hidden), "hint after {keys}");
+        }
+        // Enter on the focused button still answers that button.
         cx.simulate_keystrokes("enter");
         key_up(cx, "enter");
         assert_eq!(answer(&mut rx), Ok(Some(0)));
@@ -621,7 +658,7 @@ mod tests {
                 let _rx = prompt(cx, Some(&lines(40)), &save_buttons());
                 let window = gpui::Bounds::from_corners(point(px(0.), px(0.)), point(px(w), px(h)));
                 let dialog = cx.debug_bounds("zenith-alert-dialog").expect("dialog");
-                assert_eq!(dialog.size.width, px(560.), "{} {w}x{h}", theme.0);
+                assert_eq!(dialog.size.width, px(440.), "{} {w}x{h}", theme.0);
                 assert!(dialog.size.height <= px(h - 32.), "{} {w}x{h}", theme.0);
                 assert!(window.contains(&dialog.origin), "{} {w}x{h}", theme.0);
                 for ix in 0..3 {
@@ -631,6 +668,12 @@ mod tests {
                         "zenith-prompt-button-2",
                     ][ix];
                     let button = cx.debug_bounds(selector).expect(selector);
+                    assert_eq!(
+                        button.size.height,
+                        px(28.),
+                        "{selector} {} {w}x{h}",
+                        theme.0
+                    );
                     assert!(
                         window.contains(&button.origin) && window.contains(&button.bottom_right()),
                         "{selector} {} {w}x{h}: {button:?}",
@@ -639,6 +682,38 @@ mod tests {
                 }
                 cx.simulate_keystrokes("escape");
             }
+        }
+    }
+
+    #[gpui::test]
+    async fn test_message_only_prompt_is_compact_and_wraps(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx);
+        let ask = |cx: &mut VisualTestContext, message: &str| {
+            let rx = cx.update(|window, cx| {
+                window.prompt(PromptLevel::Warning, message, None, &save_buttons(), cx)
+            });
+            cx.run_until_parked();
+            draw(cx);
+            (rx, cx.debug_bounds("zenith-alert-dialog").expect("dialog"))
+        };
+        // Short title, no detail: board 53 proportions (14 px title, 28 px buttons).
+        let (_rx, short) = ask(cx, "Unsaved changes");
+        assert_eq!(short.size.width, px(440.));
+        assert!(short.size.height <= px(120.), "{:?}", short.size);
+        let title = cx.debug_bounds("zenith-alert-title").expect("title");
+        // A 14 px title is 22.5 px tall; the old 16 px one was 26.
+        assert!(title.size.height < px(24.), "{:?}", title.size);
+        cx.simulate_keystrokes("escape");
+        // Upstream's message-only prompt: the message is the title and wraps inside the width.
+        let long =
+            "This buffer contains unsaved edits. Do you want to save it before closing the tab?";
+        let (_rx, wrapped) = ask(cx, long);
+        assert_eq!(wrapped.size.width, px(440.));
+        assert!(wrapped.size.height > short.size.height);
+        assert!(wrapped.size.height <= px(180.), "{:?}", wrapped.size);
+        for selector in ["zenith-prompt-button-0", "zenith-prompt-button-2"] {
+            let b = cx.debug_bounds(selector).expect(selector);
+            assert!(wrapped.contains(&b.origin) && wrapped.contains(&b.bottom_right()));
         }
     }
 
