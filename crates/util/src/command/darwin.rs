@@ -61,7 +61,6 @@ unsafe extern "C" {
     static environ: *const *mut libc::c_char;
 }
 
-#[derive(Debug)]
 pub struct Command {
     program: OsString,
     args: Vec<OsString>,
@@ -567,6 +566,17 @@ fn invalid_input_error() -> io::Error {
         io::ErrorKind::InvalidInput,
         "invalid argument: path or argument contains null byte",
     )
+}
+
+// Zenith: never print the environment
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::redact::command_summary(
+            &self.program,
+            &self.args,
+            self.current_dir.as_deref(),
+        ))
+    }
 }
 
 #[cfg(test)]

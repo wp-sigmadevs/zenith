@@ -24,7 +24,6 @@ pub type Child = smol::process::Child;
 pub use std::process::Stdio;
 
 #[cfg(not(target_os = "macos"))]
-#[derive(Debug)]
 pub struct Command(smol::process::Command);
 
 #[cfg(not(target_os = "macos"))]
@@ -124,5 +123,17 @@ impl Command {
 
     pub fn get_program(&self) -> &OsStr {
         self.0.get_program()
+    }
+}
+
+// Zenith: never print the environment
+#[cfg(not(target_os = "macos"))]
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::redact::command_summary(
+            self.0.get_program(),
+            self.0.get_args(),
+            self.0.get_current_dir(),
+        ))
     }
 }

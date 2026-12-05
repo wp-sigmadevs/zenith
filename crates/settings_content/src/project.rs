@@ -605,20 +605,11 @@ pub struct ContextServerCommand {
 
 impl std::fmt::Debug for ContextServerCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let filtered_env = self.env.as_ref().map(|env| {
-            env.iter()
-                .map(|(k, v)| {
-                    (
-                        k,
-                        if util::redact::should_redact(k) {
-                            "[REDACTED]"
-                        } else {
-                            v
-                        },
-                    )
-                })
-                .collect::<Vec<_>>()
-        });
+        // Zenith: print env keys only, never values.
+        let filtered_env = self
+            .env
+            .as_ref()
+            .map(|env| env.keys().collect::<std::collections::BTreeSet<_>>());
 
         f.debug_struct("ContextServerCommand")
             .field("path", &self.path)
@@ -1450,5 +1441,22 @@ mod tests {
             panic!("expected Stdio variant, got {settings:?}");
         };
         assert_eq!(command.args, vec!["hello".to_string()]);
+    }
+
+    // Zenith: env values must never appear in logs.
+    #[test]
+    fn test_context_server_command_debug_prints_env_keys_only() {
+        let command = ContextServerCommand {
+            path: "server".into(),
+            args: vec![],
+            env: Some(HashMap::from_iter([
+                ("PLAIN_VAR".to_string(), "not-a-real-value".to_string()),
+                ("API_KEY".to_string(), "not-a-real-secret".to_string()),
+            ])),
+            timeout: None,
+        };
+        let text = format!("{command:?}");
+        assert!(text.contains("PLAIN_VAR"), "{text}");
+        assert!(!text.contains("not-a-real"), "{text}");
     }
 }

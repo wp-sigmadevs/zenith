@@ -5,8 +5,6 @@ mod slash_command;
 
 use std::{ops::Range, path::PathBuf};
 
-use util::redact::should_redact;
-
 pub use context_server::*;
 pub use dap::*;
 pub use lsp::*;
@@ -27,11 +25,8 @@ pub struct Command {
 
 impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let filtered_env = self
-            .env
-            .iter()
-            .map(|(k, v)| (k, if should_redact(k) { "[REDACTED]" } else { v }))
-            .collect::<Vec<_>>();
+        // Zenith: print env keys only, never values.
+        let filtered_env = self.env.iter().map(|(k, _)| k).collect::<Vec<_>>();
 
         f.debug_struct("Command")
             .field("command", &self.command)
@@ -68,4 +63,25 @@ pub struct CodeLabelSpanLiteral {
     pub text: String,
     /// The name of the highlight to use for this literal.
     pub highlight_name: Option<String>,
+}
+
+#[cfg(test)]
+mod command_debug_tests {
+    use super::*;
+
+    // Zenith: env values must never appear in logs.
+    #[test]
+    fn test_command_debug_prints_env_keys_only() {
+        let command = Command {
+            command: "server".into(),
+            args: vec![],
+            env: vec![
+                ("PLAIN_VAR".into(), "not-a-real-value".into()),
+                ("API_KEY".into(), "not-a-real-secret".into()),
+            ],
+        };
+        let text = format!("{command:?}");
+        assert!(text.contains("PLAIN_VAR"), "{text}");
+        assert!(!text.contains("not-a-real"), "{text}");
+    }
 }

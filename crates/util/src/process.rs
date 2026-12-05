@@ -46,7 +46,12 @@ impl Child {
             .with_context(|| {
                 format!(
                     "failed to spawn command {}",
-                    crate::redact::redact_command(&format!("{command:?}"))
+                    // Zenith: never print the environment
+                    crate::redact::command_summary(
+                        command.get_program(),
+                        command.get_args(),
+                        command.get_current_dir()
+                    )
                 )
             })?;
         Ok(Self { process })
@@ -68,7 +73,12 @@ impl Child {
             .with_context(|| {
                 format!(
                     "failed to spawn command {}",
-                    crate::redact::redact_command(&format!("{command:?}"))
+                    // Zenith: never print the environment
+                    crate::redact::command_summary(
+                        command.get_program(),
+                        command.get_args(),
+                        command.get_current_dir()
+                    )
                 )
             })?;
 

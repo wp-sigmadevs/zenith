@@ -4,7 +4,7 @@ pub use lsp_types::request::*;
 pub use lsp_types::*;
 
 use anyhow::{Context as _, Result, anyhow};
-use collections::{BTreeMap, HashMap};
+use collections::HashMap;
 use futures::{
     AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, Future, FutureExt, StreamExt,
     channel::oneshot::{self, Canceled},
@@ -39,7 +39,7 @@ use std::{
     task::Poll,
     time::{Duration, Instant},
 };
-use util::{ConnectionResult, redact};
+use util::ConnectionResult;
 
 const JSON_RPC_VERSION: &str = "2.0";
 const CONTENT_LEN_HEADER: &str = "Content-Length: ";
@@ -1858,22 +1858,14 @@ impl fmt::Debug for LanguageServerBinary {
         debug.field("path", &self.path);
         debug.field("arguments", &self.arguments);
 
-        if let Some(env) = &self.env {
-            let redacted_env: BTreeMap<String, String> = env
-                .iter()
-                .map(|(key, value)| {
-                    let redacted_value = if redact::should_redact(key) {
-                        "REDACTED".to_string()
-                    } else {
-                        value.clone()
-                    };
-                    (key.clone(), redacted_value)
-                })
-                .collect();
-            debug.field("env", &Some(redacted_env));
-        } else {
-            debug.field("env", &self.env);
-        }
+        // Zenith: print env keys only, never values.
+        debug.field(
+            "env",
+            &self
+                .env
+                .as_ref()
+                .map(|env| env.keys().collect::<BTreeSet<_>>()),
+        );
 
         debug.finish()
     }
@@ -2721,5 +2713,21 @@ mod tests {
 
     fn framed_test_message(payload: &str) -> Vec<u8> {
         format!("Content-Length: {}\r\n\r\n{payload}", payload.len()).into_bytes()
+    }
+
+    // Zenith: the "LSP: Server info" buffer prints this Debug; env values must never appear.
+    #[test]
+    fn test_binary_debug_prints_env_keys_only() {
+        let binary = LanguageServerBinary {
+            path: "path/to/language-server".into(),
+            arguments: vec![],
+            env: Some(HashMap::from_iter([
+                ("PLAIN_VAR".to_string(), "not-a-real-value".to_string()),
+                ("API_KEY".to_string(), "not-a-real-secret".to_string()),
+            ])),
+        };
+        let text = format!("{binary:#?}");
+        assert!(text.contains("PLAIN_VAR"), "{text}");
+        assert!(!text.contains("not-a-real"), "{text}");
     }
 }
