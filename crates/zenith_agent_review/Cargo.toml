@@ -27,6 +27,7 @@ util.workspace = true
 workspace.workspace = true
 zenith_local_history.workspace = true
 zenith_title_bar.workspace = true
+zenith_ui.workspace = true
 
 [dev-dependencies]
 acp_thread = { workspace = true, features = ["test-support"] }
