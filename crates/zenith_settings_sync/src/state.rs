@@ -1,0 +1,117 @@
+//! Local sync state `data_dir()/settings_sync/state.json` (plan UI-56 §4.5, 56.3).
+//!
+//! It holds the merge bases (stripped text, so no secrets) and the highest generation seen. It
+//! never holds a token or a key: there is no field for either, and unknown fields are refused.
+use std::{collections::BTreeMap, path::Path};
+
+use ring::digest;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    backup::{FsError, PrivateFs},
+    envelope::is_valid_sync_id,
+    files::{MAX_FILE_BYTES, MAX_FILES, check_extension_ids, check_path},
+};
+
+#[cfg(test)]
+mod tests;
+
+pub const STATE_FILE: &str = "state.json";
+/// 300 files of 256 KiB, plus the JSON around them.
+pub const MAX_STATE_BYTES: usize = MAX_FILES * MAX_FILE_BYTES + 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StateError {
+    #[error("The sync state file is not valid")]
+    Invalid,
+    #[error("The sync state file is too large")]
+    TooLarge,
+    #[error(transparent)]
+    Fs(#[from] FsError),
+}
+
+/// Gist ids are lowercase hex.
+fn is_gist_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// GitHub logins: letters, digits and hyphens, at most 39.
+fn is_login(login: &str) -> bool {
+    (1..=39).contains(&login.len())
+        && login
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Lowercase hex SHA-256 of the text.
+pub fn sha256_hex(text: &str) -> String {
+    digest::digest(&digest::SHA256, text.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileBase {
+    pub base_sha256: String,
+    pub base_text: String,
+}
+
+impl FileBase {
+    pub fn new(stripped_text: &str) -> Self {
+        Self {
+            base_sha256: sha256_hex(stripped_text),
+            base_text: stripped_text.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SyncState {
+    pub gist_id: Option<String>,
+    pub sync_id: Option<String>,
+    pub login: Option<String>,
+    pub generation_seen: u64,
+    pub files: BTreeMap<String, FileBase>,
+    pub extensions_base: Vec<String>,
+    pub extensions_ignored: Vec<String>,
+}
+
+impl SyncState {
+    pub fn to_bytes(&self) -> Result<Vec<u8>, StateError> {
+        serde_json::to_vec(self).map_err(|_| StateError::Invalid)
+    }
+
+    /// Parses and validates: file keys must be allowlisted paths (the runtime joins them onto
+    /// the settings folder) and extension ids must be well formed.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, StateError> {
+        if bytes.len() > MAX_STATE_BYTES {
+            return Err(StateError::TooLarge);
+        }
+        let state: Self = serde_json::from_slice(bytes).map_err(|_| StateError::Invalid)?;
+        let paths_ok = state.files.keys().all(|path| check_path(path).is_ok());
+        let ids_ok = check_extension_ids(&state.extensions_base).is_ok()
+            && check_extension_ids(&state.extensions_ignored).is_ok();
+        // The bases are what a merge trusts: each hash must be the hash of its text.
+        let bases_ok = state.files.values().all(|base| {
+            base.base_text.len() <= MAX_FILE_BYTES
+                && base.base_sha256 == sha256_hex(&base.base_text)
+        });
+        let names_ok = state.gist_id.as_deref().is_none_or(is_gist_id)
+            && state.sync_id.as_deref().is_none_or(is_valid_sync_id)
+            && state.login.as_deref().is_none_or(is_login);
+        (paths_ok && ids_ok && bases_ok && names_ok && state.files.len() <= MAX_FILES)
+            .then_some(state)
+            .ok_or(StateError::Invalid)
+    }
+
+    /// Writes `dir/state.json` with mode 0600.
+    pub fn save(&self, fs: &dyn PrivateFs, dir: &Path) -> Result<(), StateError> {
+        fs.create_dir_private(dir)?;
+        fs.write_private(&dir.join(STATE_FILE), &self.to_bytes()?)?;
+        Ok(())
+    }
+}

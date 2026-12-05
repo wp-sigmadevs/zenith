@@ -2,6 +2,7 @@
 use crate::{
     jsonc::{self, Member, Value, to_json},
     secret_name::name_segments,
+    state::sha256_hex,
     strip::{StripError, check_duplicates, path_matches, safe_path, safe_segment},
 };
 
@@ -9,11 +10,40 @@ use crate::{
 mod tests;
 
 /// One executable-class value that differs between local and remote.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ExecChange {
     pub path: String,
     pub local: Option<String>,
     pub remote: Option<String>,
+    /// SHA-256 over each raw path segment and array index (separate parts), the full values and (keymap) the context and key. `path`,
+    /// `local` and `remote` are cut and sanitised for display, so two different changes can show
+    /// the same; an approval must match this too. Never shown, never in `Debug`.
+    fingerprint: String,
+}
+
+impl std::fmt::Debug for ExecChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExecChange")
+            .field("path", &self.path)
+            .field("local", &self.local)
+            .field("remote", &self.remote)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Length-prefixed parts, so no choice of part text can make two different changes collide.
+fn fingerprint(parts: &[&str]) -> String {
+    sha256_hex(
+        &parts
+            .iter()
+            .map(|part| format!("{}:{part}", part.len()))
+            .collect::<String>(),
+    )
+}
+
+/// `-` for an absent value, `+` and the full JSON otherwise (null differs from absent).
+fn full(value: Option<&serde_json::Value>) -> String {
+    value.map_or_else(|| "-".to_string(), |value| format!("+{value}"))
 }
 
 /// Settings that run a command, redirect traffic or widen what an agent may do (plan §4.4).
@@ -99,7 +129,13 @@ const MAX_SHOWN_CHARS: usize = 200;
 pub fn exec_changes(local: &str, remote: &str) -> Result<Vec<ExecChange>, StripError> {
     let (local, remote) = (parse_checked(local)?, parse_checked(remote)?);
     let mut changes = Vec::new();
-    walk(&mut Vec::new(), Some(&local), Some(&remote), &mut changes);
+    walk(
+        &mut Vec::new(),
+        &mut Vec::new(),
+        Some(&local),
+        Some(&remote),
+        &mut changes,
+    );
     Ok(changes)
 }
 
@@ -111,13 +147,22 @@ pub fn keymap_exec_changes(local: &str, remote: &str) -> Result<Vec<ExecChange>,
     Ok(remote
         .iter()
         .filter(|binding| !local.contains(binding))
-        .map(|binding| ExecChange {
-            path: format!("keymap.{}", safe_segment(&binding.keystroke)),
-            local: local
+        .map(|binding| {
+            let before = local
                 .iter()
-                .find(|l| l.context == binding.context && l.keystroke == binding.keystroke)
-                .map(shown_binding),
-            remote: Some(shown_binding(binding)),
+                .find(|l| l.context == binding.context && l.keystroke == binding.keystroke);
+            ExecChange {
+                path: format!("keymap.{}", safe_segment(&binding.keystroke)),
+                local: before.map(shown_binding),
+                remote: Some(shown_binding(binding)),
+                fingerprint: fingerprint(&[
+                    "keymap",
+                    &binding.context,
+                    &binding.keystroke,
+                    &full(before.map(|b| &b.action)),
+                    &full(Some(&binding.action)),
+                ]),
+            }
         })
         .collect())
 }
@@ -179,8 +224,12 @@ fn items(value: Option<&Value>) -> &[Value] {
     }
 }
 
+/// `fp` is `path` with array indices added, each part tagged as a key (`k…`) or an index
+/// (`i…`) so a key can never read as an index: the shown path leaves indices out, the
+/// fingerprint must not.
 fn walk(
     path: &mut Vec<String>,
+    fp: &mut Vec<String>,
     local: Option<&Value>,
     remote: Option<&Value>,
     changes: &mut Vec<ExecChange>,
@@ -192,6 +241,7 @@ fn walk(
     for key in local_members.iter().chain(remote_only).map(|m| &m.key) {
         let (local_value, remote_value) = (find(local_members, key), find(remote_members, key));
         path.push(key.clone());
+        fp.push(format!("k{key}"));
         if is_exec(path) {
             let (before, after) = (local_value.map(to_json), remote_value.map(to_json));
             if before != after {
@@ -199,16 +249,25 @@ fn walk(
                     path: safe_path(path),
                     local: before.as_ref().map(shown),
                     remote: after.as_ref().map(shown),
+                    fingerprint: fingerprint(
+                        &std::iter::once("settings")
+                            .chain(fp.iter().map(String::as_str))
+                            .chain([&*full(before.as_ref()), &*full(after.as_ref())])
+                            .collect::<Vec<_>>(),
+                    ),
                 });
             }
         } else {
-            walk(path, local_value, remote_value, changes);
+            walk(path, fp, local_value, remote_value, changes);
         }
+        fp.pop();
         path.pop();
     }
     let (local_items, remote_items) = (items(local), items(remote));
     for ix in 0..local_items.len().max(remote_items.len()) {
-        walk(path, local_items.get(ix), remote_items.get(ix), changes);
+        fp.push(format!("i{ix}"));
+        walk(path, fp, local_items.get(ix), remote_items.get(ix), changes);
+        fp.pop();
     }
 }
 

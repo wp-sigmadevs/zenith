@@ -143,7 +143,7 @@ pub(crate) fn path_matches(pattern: &str, path: &[String]) -> bool {
     }
 }
 
-fn classify(path: &[String], name_rule: bool) -> Option<FieldClass> {
+pub(crate) fn classify(path: &[String], name_rule: bool) -> Option<FieldClass> {
     let secret = SECRET_PATHS.iter().any(|p| path_matches(p, path))
         || (name_rule && path.last().is_some_and(|key| is_secret_name(key)));
     if secret {
@@ -290,7 +290,7 @@ fn collect_cuts(
 
 /// Cuts each removed member and one comma with it, so the object stays valid: its own comma, or
 /// when it is last, the comma of the last member that stays.
-fn cut_members(members: &[Member], removed: &[bool], cuts: &mut Vec<(usize, usize)>) {
+pub(crate) fn cut_members(members: &[Member], removed: &[bool], cuts: &mut Vec<(usize, usize)>) {
     for (member, _) in members.iter().zip(removed).filter(|(_, r)| **r) {
         cuts.push((member.start, member.end));
         if let Some(comma) = member.comma {

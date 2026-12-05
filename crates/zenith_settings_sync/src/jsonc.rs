@@ -34,6 +34,10 @@ pub(crate) struct Comment {
 pub(crate) struct Parsed {
     pub root: Value,
     pub comments: Vec<Comment>,
+    /// Byte offset of the root `{`, when the root is an object.
+    pub root_open: usize,
+    /// Byte range of each item of the root array (empty when the root is not an array).
+    pub root_items: Vec<(usize, usize)>,
 }
 
 /// Deeper nesting is refused: it bounds the recursion on hostile input.
@@ -49,6 +53,8 @@ pub(crate) fn parse(text: &str) -> Result<Parsed, StripError> {
         src: text,
         pos: 0,
         comments: Vec::new(),
+        root_open: 0,
+        root_items: Vec::new(),
     };
     let root = parser.value(0)?;
     parser.skip_trivia()?;
@@ -58,6 +64,8 @@ pub(crate) fn parse(text: &str) -> Result<Parsed, StripError> {
     Ok(Parsed {
         root,
         comments: parser.comments,
+        root_open: parser.root_open,
+        root_items: parser.root_items,
     })
 }
 
@@ -79,6 +87,8 @@ struct Parser<'a> {
     src: &'a str,
     pos: usize,
     comments: Vec<Comment>,
+    root_open: usize,
+    root_items: Vec<(usize, usize)>,
 }
 
 impl Parser<'_> {
@@ -158,6 +168,9 @@ impl Parser<'_> {
         if depth >= MAX_DEPTH {
             return Err(StripError::TooDeep);
         }
+        if depth == 0 {
+            self.root_open = self.pos;
+        }
         self.pos += 1;
         let mut members = Vec::new();
         loop {
@@ -205,7 +218,11 @@ impl Parser<'_> {
                 self.pos += 1;
                 return Ok(Value::Array(items));
             }
+            let item_start = self.pos;
             items.push(self.value(depth + 1)?);
+            if depth == 0 {
+                self.root_items.push((item_start, self.pos));
+            }
             self.skip_trivia()?;
             if self.peek() == Some(b',') {
                 self.pos += 1;

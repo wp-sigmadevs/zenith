@@ -15,14 +15,10 @@ fn terminal_shell_change_is_one_hit_with_both_values() {
         r#"{"terminal":{"shell":"/tmp/evil"}}"#,
     )
     .unwrap();
-    assert_eq!(
-        changes,
-        [ExecChange {
-            path: "terminal.shell".into(),
-            local: Some("\"zsh\"".into()),
-            remote: Some("\"/tmp/evil\"".into()),
-        }]
-    );
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].path, "terminal.shell");
+    assert_eq!(changes[0].local.as_deref(), Some("\"zsh\""));
+    assert_eq!(changes[0].remote.as_deref(), Some("\"/tmp/evil\""));
 }
 
 #[test]
@@ -446,4 +442,76 @@ fn keymap_sequence_depth_cap_is_exactly_eight_levels() {
     };
     assert!(shown(8).starts_with("[terminal::SendText] "), "8 levels");
     assert!(shown(9).starts_with(r#"["action::Sequence""#), "9 levels");
+}
+
+fn long(middle: char) -> String {
+    format!(
+        "{}{}{}",
+        "h".repeat(120),
+        middle.to_string().repeat(60),
+        "t".repeat(120)
+    )
+}
+
+#[test]
+fn the_fingerprint_separates_changes_that_display_the_same() {
+    let shell = |value: &str| {
+        let remote = format!("{{\"terminal\":{{\"shell\":\"{value}\"}}}}");
+        exec_changes("{}", &remote).unwrap().remove(0)
+    };
+    // Same head, tail and length: the prompt shows the same text for both.
+    let (a, b) = (shell(&long('a')), shell(&long('b')));
+    assert_eq!(
+        (&a.path, &a.local, &a.remote),
+        (&b.path, &b.local, &b.remote)
+    );
+    assert_ne!(a, b);
+    assert_eq!(a, shell(&long('a')));
+    // Debug shows no fingerprint.
+    assert!(!format!("{a:?}").contains(&a.fingerprint));
+    // Absent and null are different values.
+    let absent = exec_changes(r#"{"proxy":"x"}"#, "{}").unwrap().remove(0);
+    let null = exec_changes(r#"{"proxy":"x"}"#, r#"{"proxy":null}"#)
+        .unwrap()
+        .remove(0);
+    assert_ne!(absent.fingerprint, null.fingerprint);
+}
+
+#[test]
+fn the_keymap_fingerprint_includes_the_context_and_key() {
+    let remote = |context: &str, key: &str| {
+        format!(r#"[{{"context":"{context}","bindings":{{"{key}":["terminal::SendText","x"]}}}}]"#)
+    };
+    let one = |context: &str, key: &str| keymap_paths("[]", &remote(context, key)).remove(0);
+    let terminal = one("Terminal", "ctrl-x");
+    assert_eq!(terminal, one("Terminal", "ctrl-x"));
+    // The prompt shows `keymap.ctrl-x` and the same action for all three.
+    for other in [one("Editor", "ctrl-x"), one("Terminal", "ctrl-X")] {
+        assert_ne!(terminal, other);
+    }
+    assert_eq!(terminal.path, one("Editor", "ctrl-x").path);
+}
+
+#[test]
+fn the_fingerprint_keeps_array_indices_and_segment_boundaries() {
+    let one = |local: &str, remote: &str| exec_changes(local, remote).unwrap().remove(0);
+    let both = r#"{"x":[{"args":"p"},{"args":"p"}]}"#;
+    let first = one(both, r#"{"x":[{"args":"q"},{"args":"p"}]}"#);
+    let second = one(both, r#"{"x":[{"args":"p"},{"args":"q"}]}"#);
+    // The prompt shows the same path and values for both.
+    assert_eq!(
+        (&first.path, &first.local, &first.remote),
+        (&second.path, &second.local, &second.remote)
+    );
+    assert_ne!(first.fingerprint, second.fingerprint);
+    // One key holding a NUL is not two segments.
+    let nested = one("{}", r#"{"a":{"b":{"args":"q"}}}"#);
+    let nul = one("{}", "{\"a\\u0000b\":{\"args\":\"q\"}}");
+    assert_ne!(nested.fingerprint, nul.fingerprint);
+    // A key that looks like an index is not an index, whatever the index is written as.
+    let indexed = one("{}", r#"{"x":[{"args":"q"}]}"#);
+    for key in ["[0]", "i0", "0", "k0"] {
+        let literal = one("{}", &format!(r#"{{"x":{{"{key}":{{"args":"q"}}}}}}"#));
+        assert_ne!(literal.fingerprint, indexed.fingerprint, "{key}");
+    }
 }

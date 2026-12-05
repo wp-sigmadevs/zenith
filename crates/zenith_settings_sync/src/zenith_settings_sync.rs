@@ -4,17 +4,25 @@
 //! what may leave the machine (strip, secret scan, path rules) and which pulled values need a
 //! confirm prompt. Nothing here touches the network, the disk or the UI.
 
+mod backup;
 mod classify;
+mod engine;
 mod envelope;
 mod files;
 mod jsonc;
+mod merge;
 mod secret_name;
+mod state;
 mod strip;
 mod value_scan;
 
+pub use backup::*;
 pub use classify::*;
+pub use engine::*;
 pub use envelope::*;
 pub use files::*;
+pub use merge::Side;
 pub use secret_name::is_secret_name;
+pub use state::*;
 pub use strip::*;
 pub use value_scan::*;
