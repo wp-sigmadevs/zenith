@@ -151,6 +151,25 @@ fn forget_binary_path(binary: &mut settings::BinarySettings, path: &str) {
     }
 }
 
+/// A missing binary at the path Zenith itself wrote (see [`is_stale_zenith_path`]) is not the
+/// user's choice: the path is dropped and PHPantom restarted, so the PHP extension fetches its own
+/// and no spawn keeps failing while a notice waits for an answer. A path the user set is never
+/// touched: they get the notice.
+fn handle_missing(
+    workspace: &WeakEntity<Workspace>,
+    project: &Entity<Project>,
+    path: String,
+    default_user_bin: &Path,
+    cx: &mut App,
+) {
+    if is_stale_zenith_path(&path, default_user_bin) {
+        let fs = project.read(cx).fs().clone();
+        install_phpantom(fs, project.clone(), Some(path), cx);
+    } else {
+        notify_missing(workspace, project, path, cx);
+    }
+}
+
 struct MissingNotice;
 
 /// Set once the notice was shown in this session; closing it does not bring it back.
@@ -592,7 +611,7 @@ pub(crate) fn sync(
     let workspace = workspace.clone();
     cx.spawn(async move |cx| {
         let default_user_bin = binary_path(&home);
-        let (write, set_binary, missing) = cx
+        let (write, set_binary, missing, stale_default) = cx
             .background_spawn({
                 let default_user_bin = default_user_bin.clone();
                 async move {
@@ -620,7 +639,7 @@ pub(crate) fn sync(
                     let set_binary = resolved_binary
                         .filter(|_| binary_unset || stale_default || env_unset)
                         .map(|binary| (binary.display().to_string(), own));
-                    (write, set_binary, missing)
+                    (write, set_binary, missing, stale_default)
                 }
             })
             .await;
@@ -630,16 +649,22 @@ pub(crate) fn sync(
             cx.update(|cx| crate::php_config::restart_phpantom(&project, cx));
         }
         if let Some(path) = missing {
-            cx.update(|cx| notify_missing(&workspace, &project, path, cx));
+            cx.update(|cx| handle_missing(&workspace, &project, path, &default_user_bin, cx));
         }
         if let Some((path, own)) = set_binary {
-            cx.update(|cx| {
-                settings::update_settings_file(fs, cx, move |content, _| {
+            let completion = cx.update(|cx| {
+                let default_user_bin = default_user_bin.clone();
+                settings::update_settings_file_with_completion(fs, cx, move |content, _| {
                     let lsp = content.project.lsp.0.entry("phpantom".into()).or_default();
                     let binary = lsp.binary.get_or_insert_default();
                     apply_binary_settings(binary, path, own, &default_user_bin);
-                });
+                })
             });
+            // The server that failed to start on the stale path starts again on the new one.
+            if stale_default {
+                completion.await.ok();
+                cx.update(|cx| crate::php_config::restart_phpantom(&project, cx));
+            }
         }
     })
     .detach();
@@ -1110,6 +1135,67 @@ mod tests {
                 cx,
             )
         });
+        assert!(workspace.read_with(cx, |workspace, _| workspace.has_notification(&id)));
+    }
+
+    #[gpui::test]
+    async fn test_a_missing_path_zenith_wrote_is_dropped_and_a_users_gets_the_notice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            workspace::init(app_state.clone(), cx);
+            app_state
+        });
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+        let weak = workspace.downgrade();
+        let id = NotificationId::unique::<super::MissingNotice>();
+        let default_bin = std::path::Path::new("/h/.local/share/zenith/tools/phpantom/current/p");
+        let set = |path: &'static str| {
+            let text = format!(r#"{{"lsp":{{"phpantom":{{"binary":{{"path":"{path}"}}}}}}}}"#);
+            let fs = app_state.fs.clone();
+            async move {
+                let fake = fs.as_fake();
+                if let Some(dir) = paths::settings_file().parent() {
+                    fake.insert_tree(dir, serde_json::json!({})).await;
+                }
+                fake.insert_file(paths::settings_file(), text.into_bytes())
+                    .await
+            }
+        };
+        let saved = |fs: std::sync::Arc<dyn project::Fs>| async move {
+            fs.load(paths::settings_file()).await.unwrap_or_default()
+        };
+
+        let zenith_path = "/h/.local/share/zenith/tools/phpantom/current/p";
+        set(zenith_path).await;
+        cx.update(|_, cx| {
+            super::handle_missing(&weak, &project, zenith_path.into(), default_bin, cx)
+        });
+        cx.run_until_parked();
+        let text = saved(app_state.fs.clone()).await;
+        assert!(
+            !text.contains(zenith_path),
+            "path Zenith wrote is dropped: {text}"
+        );
+        assert!(
+            !workspace.read_with(cx, |workspace, _| workspace.has_notification(&id)),
+            "nothing to ask about"
+        );
+
+        let user_path = "/opt/gone/phpantom_lsp";
+        set(user_path).await;
+        cx.update(|_, cx| {
+            super::handle_missing(&weak, &project, user_path.into(), default_bin, cx)
+        });
+        cx.run_until_parked();
+        let text = saved(app_state.fs.clone()).await;
+        assert!(text.contains(user_path), "the user's path stays: {text}");
         assert!(workspace.read_with(cx, |workspace, _| workspace.has_notification(&id)));
     }
 }

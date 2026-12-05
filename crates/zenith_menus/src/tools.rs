@@ -344,7 +344,7 @@ pub(crate) static GROUPS: &[Group] = &[
     },
 ];
 
-/// Upstream's "Install CLI" (the app menu drops it), under the name PhpStorm users know.
+/// Upstream's "Install CLI" (the app menu keeps it too), under the name PhpStorm users know.
 const COMMAND_LINE_LAUNCHER: (&str, &str) = ("Create Command Line Launcher…", INSTALL_CLI);
 
 /// Upstream's CLI installer action. Its namespace is `cli` (`actions!(cli, …)` in the

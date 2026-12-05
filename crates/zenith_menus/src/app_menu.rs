@@ -10,7 +10,8 @@ const BAR: [&str; 12] = [
 ];
 
 /// Upstream items with no use here: update checks, release notes and links to zed.dev, the
-/// Zed repository and the feedback forms, the collab panel, and Install CLI (moved to Tools).
+/// Zed repository and the feedback forms, and the collab panel. Install CLI stays in the app
+/// menu (Tools also has it, as "Create Command Line Launcher…").
 const DROP: &[&str] = &[
     "auto_update::Check",
     "auto_update::ViewReleaseNotesLocally",
@@ -20,8 +21,6 @@ const DROP: &[&str] = &[
     "zed::OpenBrowser",
     "zed::OpenZedRepo",
     "collab_panel::ToggleFocus",
-    // Tools has it, as "Create Command Line Launcher…".
-    crate::tools::INSTALL_CLI,
 ];
 
 /// Edit and Selection items that PhpStorm keeps in its Code menu.

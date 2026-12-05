@@ -198,8 +198,7 @@ fn all_action_names(menus: &[Menu], out: &mut Vec<String>) {
     }
 }
 
-const DROPPED: [&str; 8] = [
-    "cli::InstallCliBinary",
+const DROPPED: [&str; 7] = [
     "auto_update::Check",
     "auto_update::ViewReleaseNotesLocally",
     "feedback::EmailZed",
@@ -280,7 +279,7 @@ fn arrange_moves_and_relabels() {
         ["Back", "Go to File..."]
     );
     let app = find(&arranged, "Zenith");
-    assert_eq!(labels(app), ["About Zenith", "Quit Zenith"]);
+    assert_eq!(labels(app), ["About Zenith", "Install CLI", "Quit Zenith"]);
     // Check for Updates, the feedback forms and the Zed links are gone.
     let mut kept = Vec::new();
     all_action_names(&arranged, &mut kept);
@@ -1268,19 +1267,48 @@ fn install_cli_name_is_the_real_actions(cx: &mut TestAppContext) {
     });
 }
 
+/// The path the app takes: `app_menus` with upstream's real "Install CLI" item (the real
+/// action, not a fake) must keep it in the Zenith menu, and the item must resolve to the
+/// registered action.
+#[cfg(not(target_os = "windows"))]
+#[gpui::test]
+fn app_menus_keeps_the_real_install_cli_action(cx: &mut TestAppContext) {
+    fn upstream_with_real_action(_: &mut App) -> Vec<Menu> {
+        vec![Menu::new("Zed").items([
+            MenuItem::action("About Zed", Fake("zed::About")),
+            MenuItem::action("Install CLI", install_cli::InstallCliBinary),
+        ])]
+    }
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        crate::init(cx);
+        let menus = crate::app_menus(upstream_with_real_action, cx);
+        let app = find(&menus, "Zenith");
+        let installer = app.items.iter().find_map(|item| match item {
+            MenuItem::Action { name, action, .. } if &**name == "Install CLI" => Some(action),
+            _ => None,
+        });
+        let installer = installer.expect("Install CLI is in the Zenith menu");
+        assert!(installer.partial_eq(&install_cli::InstallCliBinary));
+        assert!(
+            cx.build_action(installer.name(), None).is_ok(),
+            "{}",
+            installer.name()
+        );
+    });
+}
+
 #[test]
-fn upstream_install_cli_goes_and_tools_has_the_launcher() {
-    let mut upstream = upstream();
-    upstream[0]
-        .items
-        .push(item("Install CLI", "cli::InstallCliBinary"));
-    let arranged = arrange(upstream, tools_with(&[]));
-    let mut kept = Vec::new();
-    all_action_names(&arranged[..1], &mut kept);
+fn install_cli_stays_in_the_app_menu_and_tools_has_the_launcher() {
+    let arranged = arrange(upstream(), tools_with(&[]));
+    let app = find(&arranged, "Zenith");
     assert!(
-        !kept.contains(&"cli::InstallCliBinary".to_string()),
-        "{kept:?}"
+        shape(app).contains(&crate::tools::INSTALL_CLI.to_string()),
+        "{:?}",
+        shape(app)
     );
+    assert!(labels(app).contains(&"Install CLI".to_string()));
     assert!(
         labels(find(&arranged, "Tools")).contains(&"Create Command Line Launcher…".to_string())
     );

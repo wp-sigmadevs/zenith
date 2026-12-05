@@ -34,9 +34,15 @@ struct ToolRow {
     hint: Option<&'static str>,
 }
 
-/// The rows the project's profile expects (PHP first), then the other tools.
+/// The rows the project's profile expects (PHP first), then the other tools. PHPStan is
+/// expected only where the project uses it.
 fn split_rows(report: &StatusReport) -> (Vec<ToolRow>, Vec<ToolRow>) {
-    let expected = Profile::for_project(report.kind).expected_tools();
+    let expected: Vec<Tool> = Profile::for_project(report.kind)
+        .expected_tools()
+        .iter()
+        .copied()
+        .filter(|tool| *tool != Tool::Phpstan || report.phpstan_used)
+        .collect();
     let tool_row = |tool: Tool| {
         let resolved = report
             .tools
@@ -47,7 +53,7 @@ fn split_rows(report: &StatusReport) -> (Vec<ToolRow>, Vec<ToolRow>) {
             label: tool.binary(),
             version: None,
             found: resolved.map(|r| (r.path.clone(), Some(r.source))),
-            hint: None,
+            hint: (tool == Tool::Phpstan).then_some("Run composer require --dev phpstan/phpstan"),
         }
     };
     let php = ToolRow {
@@ -647,6 +653,7 @@ mod tests {
                     )
                 })
                 .collect(),
+            phpstan_used: true,
         }
     }
 
@@ -694,6 +701,26 @@ mod tests {
         assert_eq!(labels(&unused), ["phpcs", "phpcbf", "php-cs-fixer"]);
         // A found tool the profile does not use keeps its path: it is only muted.
         assert!(unused[0].found.is_some());
+    }
+
+    #[test]
+    fn test_phpstan_a_project_does_not_use_is_not_a_missing_tool() {
+        let mut report = report(ProjectKind::WordPress, &[Tool::Phpcs, Tool::Phpcbf]);
+        report.phpstan_used = false;
+        let (used, unused) = split_rows(&report);
+        let labels = |rows: &[ToolRow]| rows.iter().map(|r| r.label).collect::<Vec<_>>();
+        assert_eq!(labels(&used), ["PHP", "phpcs", "phpcbf"]);
+        assert!(labels(&unused).contains(&"phpstan"));
+        assert_eq!(summary(&report).0, Tone::Ok);
+        // Used but absent: counted, and the row says what to run.
+        report.phpstan_used = true;
+        assert_eq!(summary(&report).1, "1 of 4 tools missing");
+        let (used, _) = split_rows(&report);
+        let phpstan = used.iter().find(|row| row.label == "phpstan");
+        assert_eq!(
+            phpstan.and_then(|row| row.hint),
+            Some("Run composer require --dev phpstan/phpstan")
+        );
     }
 
     #[test]

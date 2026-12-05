@@ -398,6 +398,19 @@ pub struct StatusReport {
     /// Version and path; `None` when no PHP binary ran.
     pub php: Option<(String, PathBuf)>,
     pub tools: Vec<(Tool, Option<Resolved>)>,
+    /// The project configures or requires PHPStan. A project that does not has no use for it:
+    /// its absence is not a missing tool.
+    pub phpstan_used: bool,
+}
+
+/// `phpstan.neon` (or its `.dist` forms) in the project root, or `phpstan/phpstan` in its
+/// `composer.json`.
+pub fn project_uses_phpstan(root: &Path) -> bool {
+    ["phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon"]
+        .iter()
+        .any(|name| root.join(name).is_file())
+        || std::fs::read_to_string(root.join("composer.json"))
+            .is_ok_and(|json| json.contains("phpstan/phpstan"))
 }
 
 impl Tool {
@@ -444,6 +457,7 @@ pub fn collect(
             .into_iter()
             .map(|tool| (tool, resolve(root, tool, managed_bin, path_dirs)))
             .collect(),
+        phpstan_used: project_uses_phpstan(root),
     }
 }
 
@@ -1862,6 +1876,26 @@ mod tests {
             task.await,
             Some((PathBuf::from("/slow/php"), "8.5.0".to_string()))
         );
+    }
+
+    #[test]
+    fn test_a_project_uses_phpstan_when_it_configures_or_requires_it() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!project_uses_phpstan(dir.path()), "bare WordPress install");
+        write(dir.path(), "composer.json", r#"{"require":{"php":">=8"}}"#);
+        assert!(
+            !project_uses_phpstan(dir.path()),
+            "composer without phpstan"
+        );
+        write(
+            dir.path(),
+            "composer.json",
+            r#"{"require-dev":{"phpstan/phpstan":"^2.1"}}"#,
+        );
+        assert!(project_uses_phpstan(dir.path()), "required");
+        let config = tempfile::tempdir().unwrap();
+        write(config.path(), "phpstan.neon.dist", "");
+        assert!(project_uses_phpstan(config.path()), "configured");
     }
 
     #[test]
