@@ -25,3 +25,6 @@
 - [Deploy C6 facts](gpui-deploy-c6-facts.md) — UserSavedItem vs autosave/SaveAll test recipes, mapped panel fixture, say() status line, closed-tab sim (zenith_deploy C6 stage 2)
 - [Deploy C7 facts](gpui-deploy-c7-facts.md) — toolbar tab_index/Enter/Tab traps, ListItem overflow, session-mutex list ordering, locate tests (zenith_deploy C7)
 - [Round 2 fixes facts](gpui-round2-fixes-facts.md) — editor paint order (skeleton), modal centring hook, DropdownMenu Enter, Label not in a11y tree, pinned-tab helper, label-matched menu icons
+- [Prompt renderer facts](gpui-prompt-renderer-facts.md) — builder API, ScrollHandle clamp, real-keymap tests, sccache DEVELOPER_DIR trap (zenith_look dialogs 55.2)
+- [PHP status redesign facts](gpui-php-status-redesign-facts.md) — Badge/tokens popover look, test harness w/o assets or process, debug_bounds 'static, sabotage double-run trap
+- [Dialog size / About facts](gpui-dialog-sizes-about-facts.md) — no invisible(), Bounds::contains edge, test font width, shared scratchpad clobber (zenith_look/about, 2026-12-05)

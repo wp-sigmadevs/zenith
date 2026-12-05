@@ -12,3 +12,5 @@
 - [deploy C6 facts](deploy-c6-facts.md) — confirmation_matches/RECONFIRM design, edit_servers vs by_hand, connect_gate, nextest filter trap
 - [round 2 semantic token facts](round2-semantic-token-facts.md) — all-fail Err, debounce cfg!(test), cache, .env redaction grammar, zsh prompt hardening, bundle-mac/verify traps, -p unification
 - [worktree write block](worktree-write-block.md) — Edit/Write in sibling worktrees blocked by abs-path hook; ask for additionalRoots; nerd font facts
+- [ui13 install facts](ui13-install-facts.md) — auto_update seams, redirect/UA, reload test seam, req-11 version caveat
+- [sccache stale DEVELOPER_DIR](sccache-stale-developer-dir.md) — ring build fails via old sccache server; SCCACHE_SERVER_PORT=4999 workaround, serde derive feature
