@@ -283,11 +283,9 @@ async fn confirm_window_forgets_the_choice(cx: &mut TestAppContext) {
     assert!(modal(&fixture, cx).is_some(), "asks again");
 }
 
-#[gpui::test]
-async fn enter_picks_the_default_button_and_tab_stays_inside(cx: &mut TestAppContext) {
-    let (fixture, cx) = setup(cx, &["/root/a"]).await;
-    // The base keymap binds a context-less `tab` to `menu::SelectNext`; the fork's own keymap
-    // file takes it over inside the dialog.
+/// The base keymap binds a context-less `tab` to `menu::SelectNext`; the fork's own keymap file
+/// takes it over inside a dialog. Both are the files of this checkout.
+fn bind_keymaps(cx: &mut VisualTestContext) {
     cx.update(|_, cx| {
         for json in [
             include_str!("../../../../assets/keymaps/default-macos.json"),
@@ -305,6 +303,21 @@ async fn enter_picks_the_default_button_and_tab_stays_inside(cx: &mut TestAppCon
             cx.bind_keys(bindings);
         }
     });
+}
+
+/// Enter is pressed on key down and released after: a focused button acts on the release.
+fn press_enter(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn enter_picks_the_default_button_and_tab_stays_inside(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx, &["/root/a"]).await;
+    bind_keymaps(cx);
     open_paths_choice(&fixture, &["/root/b"], cx);
     let dialog = modal(&fixture, cx).expect("asks");
     let handle = dialog.read_with(cx, |dialog, _| dialog.focus_handle.clone());
@@ -327,4 +340,132 @@ async fn enter_picks_the_default_button_and_tab_stays_inside(cx: &mut TestAppCon
     cx.run_until_parked();
     assert!(modal(&fixture, cx).is_none());
     assert_eq!(active_roots(&fixture.multi, cx), ["/root/b"]);
+}
+
+#[gpui::test]
+async fn dialog_is_an_alert_dialog_with_a_hint_on_this_window(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx, &["/root/a"]).await;
+    open_paths_choice(&fixture, &["/root/b"], cx);
+    assert!(cx.debug_bounds("zenith-alert-dialog").is_some());
+    assert!(cx.debug_bounds("zenith-open-this-hint").is_some());
+}
+
+#[gpui::test]
+async fn dialog_fits_real_windows(cx: &mut TestAppContext) {
+    use gpui::{Bounds, point, px, size};
+    let (fixture, cx) = setup(cx, &["/root/a"]).await;
+    for (w, h) in [(1000., 700.), (1400., 900.), (1000., 420.)] {
+        cx.simulate_resize(size(px(w), px(h)));
+        open_paths_choice(&fixture, &["/root/b"], cx);
+        let window = Bounds::from_corners(point(px(0.), px(0.)), point(px(w), px(h)));
+        let dialog = cx.debug_bounds("zenith-alert-dialog").expect("dialog");
+        // 560 px at the standard 16 px rem; the test window's rem size is its own.
+        let expected = cx.update(|window, _| {
+            zenith_ui::surface::dialog_width(window.viewport_size().width, window.rem_size())
+        });
+        assert_eq!(dialog.size.width, expected, "{w}x{h}");
+        assert!(
+            expected > zenith_ui::surface::alert_width(px(w), px(14.)),
+            "wide, not alert width"
+        );
+        assert!(window.contains(&dialog.origin), "{w}x{h}");
+        let (cancel, this) = (
+            cx.debug_bounds("zenith-open-cancel").unwrap(),
+            cx.debug_bounds("zenith-open-this").unwrap(),
+        );
+        assert!(this.left() > cancel.right(), "This Window is rightmost");
+        for id in [
+            "zenith-open-cancel",
+            "zenith-open-attach",
+            "zenith-open-new",
+            "zenith-open-this",
+        ] {
+            let b = cx.debug_bounds(id).expect(id);
+            let medium =
+                cx.update(|window, _| zenith_ui::tokens::H_BTN_MD.to_pixels(window.rem_size()));
+            assert_eq!(b.size.height, medium, "{id} {w}x{h}");
+            assert!(
+                window.contains(&b.origin) && window.contains(&b.bottom_right()),
+                "{id} {w}x{h}: {b:?}"
+            );
+        }
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+async fn tab_runs_left_to_right_through_the_footer(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx, &["/root/a"]).await;
+    bind_keymaps(cx);
+    open_paths_choice(&fixture, &["/root/b"], cx);
+    let dialog = modal(&fixture, cx).expect("asks");
+    let (this, new, attach, cancel) = dialog.read_with(cx, |d, _| {
+        (
+            d.default_focus.clone(),
+            d.new_focus.clone(),
+            d.attach_focus.clone(),
+            d.cancel_focus.clone(),
+        )
+    });
+    cx.update(|window, _| assert!(this.is_focused(window)));
+    // Shift-Tab from the rightmost button walks left over the footer.
+    for (key, handle, name) in [
+        ("shift-tab", &new, "New Window"),
+        ("shift-tab", &attach, "Attach"),
+        ("shift-tab", &cancel, "Cancel"),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(handle.is_focused(window), "{name} has focus"));
+    }
+    // Tab walks back right, to the default button.
+    for handle in [&attach, &new, &this] {
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(handle.is_focused(window)));
+    }
+}
+
+#[gpui::test]
+async fn enter_on_cancel_cancels_and_never_picks_this_window(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx, &["/root/a"]).await;
+    bind_keymaps(cx);
+    open_paths_choice(&fixture, &["/root/b"], cx);
+    click(cx, "zenith-open-remember");
+    // Tab from This Window wraps to the box, the next Tab reaches Cancel.
+    cx.simulate_keystrokes("tab tab");
+    cx.run_until_parked();
+    press_enter(cx);
+    assert!(modal(&fixture, cx).is_none());
+    assert_eq!(active_roots(&fixture.multi, cx), ["/root/a"]);
+    assert_eq!(window_count(cx), 1);
+    assert_eq!(settings_text(&fixture, cx), "", "a cancel saves nothing");
+}
+
+#[gpui::test]
+async fn enter_on_the_box_toggles_it_and_chooses_nothing(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx, &["/root/a"]).await;
+    bind_keymaps(cx);
+    open_paths_choice(&fixture, &["/root/b"], cx);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    press_enter(cx);
+    let dialog = modal(&fixture, cx).expect("still open");
+    assert!(dialog.read_with(cx, |d, _| d.remember));
+    assert_eq!(active_roots(&fixture.multi, cx), ["/root/a"]);
+    assert_eq!(settings_text(&fixture, cx), "");
+}
+
+#[gpui::test]
+async fn the_hint_keeps_its_space_when_focus_leaves_this_window(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx, &["/root/a"]).await;
+    bind_keymaps(cx);
+    open_paths_choice(&fixture, &["/root/b"], cx);
+    let before = cx.debug_bounds("zenith-open-this").unwrap();
+    let hint = cx.debug_bounds("zenith-open-this-hint").unwrap();
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("zenith-open-this").unwrap(), before);
+    assert_eq!(cx.debug_bounds("zenith-open-this-hint").unwrap(), hint);
 }

@@ -4,23 +4,26 @@
 use std::{path::PathBuf, sync::Arc};
 
 use fs::Fs;
-use gpui::{
-    App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, Role, WeakEntity, Window,
-};
-use ui::{Checkbox, Tooltip, prelude::*};
+use gpui::{App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, WeakEntity, Window};
+use ui::{ToggleState, prelude::*};
 use util::paths::PathExt as _;
 use workspace::{ModalView, Workspace};
 
-use super::{Choice, FocusNextControl, FocusPreviousControl, apply};
+use zenith_ui::{AlertDialog, Tone, ZButton, ZCheckbox};
+
+use super::{Choice, apply};
 
 pub struct OpenProjectDialog {
     paths: Vec<PathBuf>,
     workspace: WeakEntity<Workspace>,
     fs: Arc<dyn Fs>,
-    remember: bool,
+    pub(super) remember: bool,
     pub(super) focus_handle: FocusHandle,
     /// "This Window", the default button: where focus lands on open.
     pub(super) default_focus: FocusHandle,
+    pub(super) cancel_focus: FocusHandle,
+    pub(super) attach_focus: FocusHandle,
+    pub(super) new_focus: FocusHandle,
 }
 
 impl OpenProjectDialog {
@@ -46,6 +49,9 @@ impl OpenProjectDialog {
             remember: false,
             focus_handle,
             default_focus,
+            cancel_focus: cx.focus_handle(),
+            attach_focus: cx.focus_handle(),
+            new_focus: cx.focus_handle(),
         }
     }
 
@@ -71,19 +77,6 @@ impl OpenProjectDialog {
             .detach();
     }
 
-    /// Tab and Shift-Tab stay inside the dialog: past the last control they wrap.
-    fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if forward {
-            window.focus_next(cx);
-        } else {
-            window.focus_prev(cx);
-        }
-        if !self.focus_handle.contains_focused(window, cx) {
-            // Focusing the root would bounce to the first button (`on_focus`): go there directly.
-            self.default_focus.focus(window, cx);
-        }
-    }
-
     fn body(&self) -> String {
         let names = self
             .paths
@@ -102,7 +95,15 @@ impl OpenProjectDialog {
     }
 }
 
-impl ModalView for OpenProjectDialog {}
+impl ModalView for OpenProjectDialog {
+    fn fade_out_background(&self) -> bool {
+        true
+    }
+
+    fn vertically_centered(&self) -> bool {
+        true
+    }
+}
 
 impl EventEmitter<DismissEvent> for OpenProjectDialog {}
 
@@ -113,112 +114,108 @@ impl Focusable for OpenProjectDialog {
 }
 
 impl Render for OpenProjectDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Enter presses the focused control and nothing else: the "↵" hint belongs to This Window
+        // only while it has focus. Its space is always reserved, so the row never shifts.
+        let this_focused = self.default_focus.is_focused(window);
         let choice_button = |id: &'static str,
                              label: &'static str,
-                             tooltip: &'static str,
                              tab: isize,
+                             focus: &FocusHandle,
                              choice: Choice,
                              cx: &mut Context<Self>| {
             div().debug_selector(|| id.into()).child(
-                Button::new(id, label)
-                    .style(ButtonStyle::Outlined)
+                ZButton::secondary(id, label)
+                    .medium()
                     .tab_index(tab)
-                    .tooltip(Tooltip::text(tooltip))
+                    .track_focus(focus)
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.choose(choice, window, cx)),
                     ),
             )
         };
-        v_flex()
-            .id("zenith-open-project")
-            .key_context("ZenithOpenProject")
-            .role(Role::Dialog)
-            .aria_label("Open Project")
-            .tab_group()
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
-            // The base keymap's Tab is `menu::SelectNext`: `assets/keymaps/zenith.json` takes it
-            // over here, so Tab moves focus.
-            .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
-                this.move_focus(true, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
-                this.move_focus(false, window, cx)
-            }))
-            .elevation_3(cx)
-            .shadow(zenith_ui::tokens::shadow_popup())
-            .border_1()
-            .border_color(cx.theme().colors().border)
-            .w(rems(32.))
-            .p_4()
-            .gap_3()
-            .child(Headline::new("Open Project").size(HeadlineSize::Small))
-            .child(Label::new(self.body()))
+        let remember = div()
+            .debug_selector(|| "zenith-open-remember".into())
             .child(
-                h_flex()
-                    .id("zenith-open-remember")
-                    .debug_selector(|| "zenith-open-remember".into())
-                    .role(Role::CheckBox)
-                    .aria_label("Don't ask again")
-                    .aria_toggled(if self.remember {
-                        gpui::Toggled::True
+                ZCheckbox::new(
+                    "zenith-open-remember-box",
+                    if self.remember {
+                        ToggleState::Selected
                     } else {
-                        gpui::Toggled::False
-                    })
-                    .tab_index(5isize)
-                    .gap_1()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.remember = !this.remember;
-                        cx.notify();
-                    }))
-                    .child(
-                        Checkbox::new("zenith-open-remember-box", self.remember.into())
-                            .label("Don't ask again"),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_1p5()
-                    .justify_end()
-                    .child(
-                        div().debug_selector(|| "zenith-open-this".into()).child(
-                            Button::new("zenith-open-this", "This Window")
-                                .style(ButtonStyle::Tinted(ui::TintColor::Accent))
-                                .track_focus(&self.default_focus)
-                                .tab_index(1isize)
-                                .tooltip(Tooltip::text(
-                                    "Add the folder and switch to it in this window",
-                                ))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.choose(Choice::ThisWindow, window, cx)
-                                })),
-                        ),
-                    )
-                    .child(choice_button(
-                        "zenith-open-new",
-                        "New Window",
-                        "Open the folder in a new window",
-                        2,
-                        Choice::NewWindow,
-                        cx,
-                    ))
-                    .child(choice_button(
-                        "zenith-open-attach",
-                        "Attach",
-                        "Add the folder to this window's project",
-                        3,
-                        Choice::Attach,
-                        cx,
-                    ))
-                    .child(
-                        div().debug_selector(|| "zenith-open-cancel".into()).child(
-                            Button::new("zenith-open-cancel", "Cancel")
-                                .style(ButtonStyle::Outlined)
-                                .tab_index(4isize)
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
-                        ),
-                    ),
-            )
+                        ToggleState::Unselected
+                    },
+                )
+                .label("Don't ask again")
+                .tab_index(1)
+                .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
+                    this.remember = *state == ToggleState::Selected;
+                    cx.notify();
+                })),
+            );
+        // Left to right is the Tab order; the default answer is rightmost, as in every dialog.
+        let dialog = AlertDialog::new(
+            "zenith-open-project",
+            Tone::Info,
+            "Open Project",
+            &self.focus_handle,
+        )
+        .icon(IconName::Folder)
+        .wide()
+        .message(self.body())
+        .child(
+            v_flex()
+                .pt(px(8.))
+                .gap(px(8.))
+                .child(h_flex().child(remember))
+                .child(
+                    Label::new("Attach adds the folder to this window's project tree.")
+                        .size(LabelSize::Custom(zenith_ui::tokens::FS_SMALL))
+                        .color(Color::Muted),
+                ),
+        )
+        .footer(
+            div().debug_selector(|| "zenith-open-cancel".into()).child(
+                ZButton::secondary("zenith-open-cancel", "Cancel")
+                    .medium()
+                    .tab_index(2)
+                    .track_focus(&self.cancel_focus)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+            ),
+        )
+        .footer(choice_button(
+            "zenith-open-attach",
+            "Attach",
+            3,
+            &self.attach_focus,
+            Choice::Attach,
+            cx,
+        ))
+        .footer(choice_button(
+            "zenith-open-new",
+            "New Window",
+            4,
+            &self.new_focus,
+            Choice::NewWindow,
+            cx,
+        ))
+        .footer(
+            div().debug_selector(|| "zenith-open-this".into()).child(
+                ZButton::primary("zenith-open-this", "This Window")
+                    .medium()
+                    .key_hint("↵")
+                    .key_hint_hidden(!this_focused)
+                    .tab_index(5)
+                    .track_focus(&self.default_focus)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.choose(Choice::ThisWindow, window, cx)
+                    })),
+            ),
+        );
+        // No `menu::Confirm` handler here: Enter belongs to the focused control (a button presses,
+        // the box toggles), so it can never choose a window by accident. Tab and Shift-Tab are
+        // `AlertDialog`'s (`ZenithDialog` context in `assets/keymaps/zenith.json`).
+        div()
+            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
+            .child(dialog)
     }
 }

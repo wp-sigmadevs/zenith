@@ -22,11 +22,7 @@ actions!(
     zenith_open_project,
     [
         /// Asks again which window a folder opens in, forgetting "Don't ask again".
-        ConfirmWindow,
-        /// Moves focus to the next control of the Open Project dialog (Tab).
-        FocusNextControl,
-        /// Moves focus to the previous control of the Open Project dialog (Shift-Tab).
-        FocusPreviousControl
+        ConfirmWindow
     ]
 );
 
