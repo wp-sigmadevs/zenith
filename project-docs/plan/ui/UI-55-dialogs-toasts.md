@@ -12,7 +12,7 @@
 
 Written by lead-engineer (Opus) 2026-12-03; re-verified against code @ `0cc933bd5f` (§0). Owner answers are in §12 and are folded into the chunks. `c.` = `cx.theme().colors()`, `T::` = `zenith_ui::tokens::`.
 
-Status (git log 2026-12-05): 55.1 `3025b4e8fd`, 55.2 `8f277d0322`, 55.3 `5fb4038b7f`, 55.4 `f2ffddabea` built; 55.5-55.7 not built. Built, not yet checked in the app. Sizes of `AlertDialog` and the prompt changed by owner feedback 2026-12-05 (see §12).
+Status (git log 2026-12-05): 55.1 `3025b4e8fd`, 55.2 `8f277d0322`, 55.3 `5fb4038b7f`, 55.4 `f2ffddabea` built; 55.6 built (uncommitted, 2026-12-05); 55.5 and 55.7 not built. Built, not yet checked in the app. Sizes of `AlertDialog` and the prompt changed by owner feedback 2026-12-05 (see §12).
 
 ## 0. Verification (2026-12-03)
 
@@ -222,7 +222,7 @@ Test harness (all chunks):
 | touched crates' existing `has_notification` tests | green |
 
 ### 55.6 Open Project dialog on `AlertDialog` (owner §12 Q4 applies to the rest)
-- `crates/zenith_welcome/src/open_choice/dialog.rs:116-222`: root keeps `.key_context("ZenithOpenProject")` and its `menu::Cancel` handler (:140; there is no Confirm handler: Enter works through `default_focus`) and drops its own `track_focus` (:139), `elevation_3`, `rems(32)`. `AlertDialog::new("zenith-open-project", Tone::Info, "Open Project", &self.focus_handle).icon(IconName::Folder).message(self.body())`; "Don't ask again" as `ZCheckbox` (keep id `zenith-open-remember-box` + aria label); footer Cancel, Attach, New Window, This Window (`ZButton::primary`, `↵`, `.track_focus(&self.default_focus)`), all `.large()`, keeping the existing `debug_selector`s and tab indexes.
+- `crates/zenith_welcome/src/open_choice/dialog.rs:116-222`: the `ZenithOpenProject` key context is removed (Tab is `AlertDialog`'s `ZenithDialog`); a wrapper div keeps the `menu::Cancel` handler (:218; there is no Confirm handler: Enter presses the focused control) and drops its own `track_focus`, `elevation_3`, `rems(32)`. `AlertDialog::new("zenith-open-project", Tone::Info, "Open Project", &self.focus_handle).icon(IconName::Folder).wide().message(self.body())` (:163; 560 px); a muted note under the checkbox, "Attach adds the folder to this window's project tree." (:165-175); "Don't ask again" as `ZCheckbox` (keep id `zenith-open-remember-box` + aria label); footer Cancel, Attach, New Window, This Window (`ZButton::primary`, `↵`, `.track_focus(&self.default_focus)`), all `.medium()` (owner 2026-12-05), keeping the existing `debug_selector`s; tab order: box 1, Cancel 2, Attach 3, New Window 4, This Window 5.
 
 | Test | Expected |
 |---|---|

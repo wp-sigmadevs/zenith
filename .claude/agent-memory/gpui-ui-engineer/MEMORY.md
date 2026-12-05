@@ -29,3 +29,4 @@
 - [PHP status redesign facts](gpui-php-status-redesign-facts.md) — Badge/tokens popover look, test harness w/o assets or process, debug_bounds 'static, sabotage double-run trap
 - [Dialog size / About facts](gpui-dialog-sizes-about-facts.md) — no invisible(), Bounds::contains edge, test font width, shared scratchpad clobber (zenith_look/about, 2026-12-05)
 - [Owner review fixes facts](gpui-owner-review-fixes-facts.md) — About auto height/test resize, shadow_popup, php toasts, rail hover pill (2026-12-05)
+- [Open Project dialog facts](gpui-open-project-dialog-facts.md) — AlertDialog build, tab/Enter rules, wide(), removed keymap block, rem trap (zenith_welcome)
