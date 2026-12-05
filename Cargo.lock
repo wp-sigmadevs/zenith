@@ -23688,6 +23688,7 @@ dependencies = [
  "util",
  "workspace",
  "zenith_external_libraries",
+ "zenith_ui",
 ]
 
 [[package]]

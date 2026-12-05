@@ -31,7 +31,8 @@ Why now: every PHP feature in the plan (19 WordPress, 21 inspections, 25 Laravel
 
 - First PHP project: a non-modal banner: "Zenith can set up WordPress tools: PHPCS + WordPress standards, PHPStan. [Install] [Not now] [Never]".
 - Status bar while installing: "Installing PHP tools… 3/5"; click opens the log.
-- "PHP tools: status" lists each tool, version, source (project / Zenith / system) and path.
+- "PHP tools: status" lists each tool, version, source (project / managed / PATH) and path.
+- Owner feedback 2026-12-05: popover redesigned (`zenith_php_tools::status_view`, board 14 popover look: 340 px card, 13 px semibold title + profile chip). A one-line summary says "All WordPress tools found. No setup needed." (success tick) or "N of M tools missing" (warning icon); each row has a status icon, name, mono path (home as `~`) and a `project` / `managed` / `PATH` chip; tools the profile does not expect (pint and php-cs-fixer for WordPress) sit muted under "Not used by this project" instead of "Not found". The chips and the copied report use the same source words (`project`, `managed`, `PATH`). Built and tested, not yet seen in the running app.
 
 ## Architecture
 

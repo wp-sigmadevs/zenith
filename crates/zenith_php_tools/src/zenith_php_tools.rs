@@ -423,8 +423,8 @@ impl Source {
     pub fn label(self) -> &'static str {
         match self {
             Source::Project => "project",
-            Source::Managed => "Zenith",
-            Source::System => "system",
+            Source::Managed => "managed",
+            Source::System => "PATH",
         }
     }
 }
