@@ -869,7 +869,7 @@ impl From<bool> for AgentConfigOptionValue {
 }
 
 #[with_fallible_options]
-#[derive(Deserialize, Serialize, Clone, JsonSchema, MergeFrom, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, JsonSchema, MergeFrom, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CustomAgentServerSettings {
     Custom {
@@ -1157,6 +1157,54 @@ impl std::fmt::Display for ToolPermissionMode {
             ToolPermissionMode::Allow => write!(f, "Allow"),
             ToolPermissionMode::Deny => write!(f, "Deny"),
             ToolPermissionMode::Confirm => write!(f, "Confirm"),
+        }
+    }
+}
+
+// Zenith: hand-written so `env` prints keys only, never values.
+impl std::fmt::Debug for CustomAgentServerSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CustomAgentServerSettings::Custom {
+                path,
+                args,
+                env,
+                default_mode,
+                default_config_options,
+                favorite_config_option_values,
+            } => f
+                .debug_struct("Custom")
+                .field("path", path)
+                .field("args", args)
+                .field(
+                    "env",
+                    &env.keys().collect::<std::collections::BTreeSet<_>>(),
+                )
+                .field("default_mode", default_mode)
+                .field("default_config_options", default_config_options)
+                .field(
+                    "favorite_config_option_values",
+                    favorite_config_option_values,
+                )
+                .finish(),
+            CustomAgentServerSettings::Registry {
+                env,
+                default_mode,
+                default_config_options,
+                favorite_config_option_values,
+            } => f
+                .debug_struct("Registry")
+                .field(
+                    "env",
+                    &env.keys().collect::<std::collections::BTreeSet<_>>(),
+                )
+                .field("default_mode", default_mode)
+                .field("default_config_options", default_config_options)
+                .field(
+                    "favorite_config_option_values",
+                    favorite_config_option_values,
+                )
+                .finish(),
         }
     }
 }
@@ -1546,5 +1594,36 @@ mod tests {
             serde_json::to_value(&resolved).unwrap(),
             serde_json::json!({ "requested": "/tmp/x", "resolved": "/tmp/real" })
         );
+    }
+
+    // Zenith: env values (API keys) must never appear in Debug output.
+    #[test]
+    fn test_custom_agent_server_settings_debug_prints_env_keys_only() {
+        let env = HashMap::from_iter([
+            ("PLAIN_VAR".to_string(), "dummy-plain-value".to_string()),
+            ("API_KEY".to_string(), "sk-dummy-not-a-secret".to_string()),
+        ]);
+        let custom = CustomAgentServerSettings::Custom {
+            path: "agent".into(),
+            args: vec![],
+            env: env.clone(),
+            default_mode: None,
+            default_config_options: HashMap::default(),
+            favorite_config_option_values: HashMap::default(),
+        };
+        let registry = CustomAgentServerSettings::Registry {
+            env,
+            default_mode: None,
+            default_config_options: HashMap::default(),
+            favorite_config_option_values: HashMap::default(),
+        };
+        for text in [format!("{custom:?}"), format!("{registry:?}")] {
+            assert!(
+                text.contains("PLAIN_VAR") && text.contains("API_KEY"),
+                "{text}"
+            );
+            assert!(!text.contains("dummy-"), "{text}");
+            assert!(!text.contains("sk-dummy"), "{text}");
+        }
     }
 }

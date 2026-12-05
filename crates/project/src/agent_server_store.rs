@@ -44,20 +44,11 @@ pub struct AgentServerCommand {
 
 impl std::fmt::Debug for AgentServerCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let filtered_env = self.env.as_ref().map(|env| {
-            env.iter()
-                .map(|(k, v)| {
-                    (
-                        k,
-                        if util::redact::should_redact(k) {
-                            "[REDACTED]"
-                        } else {
-                            v
-                        },
-                    )
-                })
-                .collect::<Vec<_>>()
-        });
+        // Zenith: print env keys only, never values.
+        let filtered_env = self
+            .env
+            .as_ref()
+            .map(|env| env.keys().collect::<std::collections::BTreeSet<_>>());
 
         f.debug_struct("AgentServerCommand")
             .field("path", &self.path)
@@ -1877,7 +1868,7 @@ impl AllAgentServersSettings {
     }
 }
 
-#[derive(Clone, JsonSchema, Debug, PartialEq)]
+#[derive(Clone, JsonSchema, PartialEq)]
 pub enum CustomAgentServerSettings {
     Custom {
         command: AgentServerCommand,
@@ -2027,6 +2018,47 @@ impl settings::Settings for AllAgentServersSettings {
                 })
                 .collect(),
         )
+    }
+}
+
+// Zenith: hand-written so `Registry { env }` prints env keys only, never values.
+impl std::fmt::Debug for CustomAgentServerSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CustomAgentServerSettings::Custom {
+                command,
+                default_mode,
+                default_config_options,
+                favorite_config_option_values,
+            } => f
+                .debug_struct("Custom")
+                .field("command", command)
+                .field("default_mode", default_mode)
+                .field("default_config_options", default_config_options)
+                .field(
+                    "favorite_config_option_values",
+                    favorite_config_option_values,
+                )
+                .finish(),
+            CustomAgentServerSettings::Registry {
+                env,
+                default_mode,
+                default_config_options,
+                favorite_config_option_values,
+            } => f
+                .debug_struct("Registry")
+                .field(
+                    "env",
+                    &env.keys().collect::<std::collections::BTreeSet<_>>(),
+                )
+                .field("default_mode", default_mode)
+                .field("default_config_options", default_config_options)
+                .field(
+                    "favorite_config_option_values",
+                    favorite_config_option_values,
+                )
+                .finish(),
+        }
     }
 }
 
@@ -2888,5 +2920,47 @@ mod tests {
                 "agent-b tx should have been transferred"
             );
         });
+    }
+
+    // Zenith: env values (API keys) must never appear in Debug output.
+    #[test]
+    fn test_agent_server_debug_prints_env_keys_only() {
+        let env = HashMap::from_iter([
+            ("PLAIN_VAR".to_string(), "dummy-plain-value".to_string()),
+            ("API_KEY".to_string(), "sk-dummy-not-a-secret".to_string()),
+        ]);
+        let command = AgentServerCommand {
+            path: "agent".into(),
+            args: vec![],
+            env: Some(env.clone()),
+        };
+        let registry = CustomAgentServerSettings::Registry {
+            env,
+            default_mode: None,
+            default_config_options: HashMap::default(),
+            favorite_config_option_values: HashMap::default(),
+        };
+        let custom = CustomAgentServerSettings::Custom {
+            command: command.clone(),
+            default_mode: None,
+            default_config_options: HashMap::default(),
+            favorite_config_option_values: HashMap::default(),
+        };
+        for text in [
+            format!("{command:?}"),
+            format!("{registry:?}"),
+            format!("{custom:?}"),
+            format!(
+                "{:?}",
+                ResolvedAgentServerCommand::without_installation_lease(command)
+            ),
+        ] {
+            assert!(
+                text.contains("PLAIN_VAR") && text.contains("API_KEY"),
+                "{text}"
+            );
+            assert!(!text.contains("dummy-"), "{text}");
+            assert!(!text.contains("sk-dummy"), "{text}");
+        }
     }
 }
