@@ -315,6 +315,71 @@ mod tests {
         assert!(result.is_ok(), "{result:?}");
     }
 
+    async fn project_with_local_settings(
+        cx: &mut TestAppContext,
+        local_settings: &'static str,
+    ) -> Entity<Project> {
+        let app_state = cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            workspace::init(app_state.clone(), cx);
+            app_state
+        });
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree(
+            "/dir",
+            json!({
+                ".zed": { "settings.json": local_settings },
+                "a.php": "",
+                ".env": "SECRET=1",
+                "secret.txt": "",
+            }),
+        )
+        .await;
+        fs.insert_symlink("/dir/config.txt", PathBuf::from("/dir/.env"))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [Path::new("/dir")], cx).await;
+        cx.run_until_parked();
+        project
+    }
+
+    fn worktree_thinks_private(
+        cx: &mut TestAppContext,
+        project: &Entity<Project>,
+        rel: &str,
+    ) -> bool {
+        cx.read(|cx| {
+            let worktree = project.read(cx).worktrees(cx).next().unwrap();
+            let tree = worktree.read(cx);
+            tree.as_local()
+                .unwrap()
+                .is_path_private(RelPath::from_unix_str(rel).unwrap())
+        })
+    }
+
+    #[gpui::test]
+    async fn project_cannot_remove_private_files(cx: &mut TestAppContext) {
+        let project = project_with_local_settings(cx, r#"{ "private_files": [] }"#).await;
+        // `private_files` is an `ExtendingVec`: a project list is appended to the user/default globs,
+        // never a replacement. If upstream ever changes that, this premise (and the guard) must change.
+        assert!(worktree_thinks_private(cx, &project, ".env"));
+        for raw in ["/dir/.env", "/dir/config.txt"] {
+            let result = resolve_in(cx, &project, raw).await;
+            assert_eq!(result, Err(PathError::Private), "{raw}");
+        }
+        assert!(resolve_in(cx, &project, "/dir/a.php").await.is_ok());
+    }
+
+    #[gpui::test]
+    async fn project_can_add_private_files(cx: &mut TestAppContext) {
+        let project =
+            project_with_local_settings(cx, r#"{ "private_files": ["**/secret.txt"] }"#).await;
+        assert!(worktree_thinks_private(cx, &project, "secret.txt"));
+        let result = resolve_in(cx, &project, "/dir/secret.txt").await;
+        assert_eq!(result, Err(PathError::Private));
+        assert!(resolve_in(cx, &project, "/dir/a.php").await.is_ok());
+    }
+
     #[test]
     fn root_name_private_unbuildable_fails_closed() {
         assert!(root_name_private(Path::new("/"), |_| false));
