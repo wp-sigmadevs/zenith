@@ -129,11 +129,21 @@ fn modal(f: &Fx, cx: &mut VisualTestContext) -> Option<Entity<ConsentModal>> {
     })
 }
 
+/// Clicks `id` once the modal's input guard (see `INPUT_GUARD`) has passed.
 fn click(cx: &mut VisualTestContext, id: &'static str) {
+    cx.executor().advance_clock(Duration::from_millis(600));
+    click_now(cx, id);
+}
+
+/// Clicks `id` without moving the clock.
+fn click_now(cx: &mut VisualTestContext, id: &'static str) {
     let bounds = cx
         .debug_bounds(id)
         .unwrap_or_else(|| panic!("{id} is not shown"));
     cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+    // The app's next frame: callbacks set for it run now.
+    cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
 }
 
@@ -479,4 +489,185 @@ async fn consent_end_to_end(cx: &mut TestAppContext) {
         serde_json::from_str::<serde_json::Value>(&second).unwrap(),
         json!({"jsonrpc":"2.0","id":2,"error":{"code":-32001,"message":"Denied by the user"}})
     );
+}
+
+/// Polls `rx` while the real socket and the app make progress; fails after about 5 s.
+fn wait_for<T>(cx: &mut VisualTestContext, rx: &mut oneshot::Receiver<T>) -> T {
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if let Ok(Some(value)) = rx.try_recv() {
+            return value;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("nothing happened within 5 s");
+}
+
+#[gpui::test]
+async fn forget_revokes_connection_without_initialized(cx: &mut TestAppContext) {
+    use async_tungstenite::{
+        client_async,
+        tungstenite::{Message, client::IntoClientRequest as _, http},
+    };
+    use futures::StreamExt as _;
+    cx.executor().allow_parking();
+    let (_f, cx) = setup(cx, &["/dir"]).await;
+    let server = server(cx);
+    let (port, token) = server.read_with(cx, |server, _| {
+        let StatusKind::Listening { port } = server.status_kind() else {
+            panic!("not listening");
+        };
+        (port, server.token().unwrap().to_string())
+    });
+    let (allowed_tx, mut allowed_rx) = oneshot::channel::<()>();
+    let (go_tx, go_rx) = oneshot::channel::<()>();
+    let (out_tx, mut out_rx) = oneshot::channel::<&'static str>();
+    let call = |id: u32| {
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"getWorkspaceFolders","arguments":{}}})
+        .to_string()
+    };
+    let _client = cx.background_executor.spawn(async move {
+        let stream = smol::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let mut request = format!("ws://127.0.0.1:{port}/")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            http::HeaderName::from_static("x-claude-code-ide-authorization"),
+            token.parse().unwrap(),
+        );
+        let (mut socket, _) = client_async(request, stream).await.unwrap();
+        let hello = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"clientInfo":{"name":"claude-code"}}});
+        socket.send(Message::text(hello.to_string())).await.unwrap();
+        socket.next().await.unwrap().unwrap();
+        // No `initialized`: this connection never gets an outbox. The first call is held until
+        // the user allows; its answer proves the connection is allowed.
+        socket.send(Message::text(call(2))).await.unwrap();
+        socket.next().await.unwrap().unwrap();
+        allowed_tx.send(()).ok();
+        go_rx.await.ok();
+        socket.send(Message::text(call(3))).await.unwrap();
+        let outcome = match socket.next().await {
+            Some(Ok(Message::Text(reply))) if reply.contains("\"error\"") => "denied",
+            Some(Ok(Message::Text(_))) => "served",
+            _ => "closed",
+        };
+        out_tx.send(outcome).ok();
+    });
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if cx.debug_bounds("zenith-ide-allow-once").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    click(cx, "zenith-ide-allow-once");
+    wait_for(cx, &mut allowed_rx);
+    cx.dispatch_action(ForgetConnectionApprovals);
+    cx.run_until_parked();
+    go_tx.send(()).unwrap();
+    let outcome = wait_for(cx, &mut out_rx);
+    assert_ne!(outcome, "served", "a revoked connection is still served");
+}
+
+#[gpui::test]
+async fn forget_then_hello_is_not_auto_allowed(cx: &mut TestAppContext) {
+    let (_f, cx) = setup(cx, &["/dir"]).await;
+    let key = consent::key(&["/dir".to_string()], "x");
+    let store = cx.update(|_, cx| KeyValueStore::global(cx));
+    store
+        .scoped(NAMESPACE)
+        .write(key.clone(), "allow".into())
+        .await
+        .unwrap();
+    // No parking in between: the delete has not committed when the client says hello.
+    let server = server(cx);
+    server.update(cx, |server, cx| server.forget_approvals(cx));
+    let (decision, mut answer) = oneshot::channel();
+    server.update(cx, |server, cx| server.on_hello("x".into(), decision, cx));
+    assert_eq!(answer.try_recv(), Ok(None), "asked, not auto-allowed");
+    assert_eq!(pending_len(cx), 1);
+    cx.run_until_parked();
+    assert_eq!(stored(&key, cx), None);
+}
+
+#[gpui::test]
+async fn allow_ignored_right_after_show(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx, &["/dir"]).await;
+    let mut answer = hello(&mut f, cx, "x");
+    // Focus starts on Allow once: a key typed as the modal appears must not approve.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(answer.try_recv(), Ok(None), "Enter right after show");
+    click_now(cx, "zenith-ide-allow-once");
+    assert_eq!(answer.try_recv(), Ok(None), "a click right after show");
+    assert_eq!(pending_len(cx), 1);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(answer.try_recv(), Ok(Some(Consent::AllowedOnce)));
+}
+
+#[gpui::test]
+async fn double_click_does_not_approve_next_client(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx, &["/dir"]).await;
+    let mut first = hello(&mut f, cx, "first");
+    let mut second = hello(&mut f, cx, "second");
+    cx.executor().advance_clock(Duration::from_millis(600));
+    click_now(cx, "zenith-ide-allow-once");
+    click_now(cx, "zenith-ide-allow-once");
+    assert_eq!(first.try_recv(), Ok(Some(Consent::AllowedOnce)));
+    assert_eq!(second.try_recv(), Ok(None), "the second click is too early");
+    assert_eq!(title(&f, cx), "second wants to connect");
+    assert_eq!(pending_len(cx), 1);
+}
+
+#[gpui::test]
+async fn deny_works_immediately(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx, &["/dir"]).await;
+    let mut first = hello(&mut f, cx, "first");
+    let mut second = hello(&mut f, cx, "second");
+    click_now(cx, "zenith-ide-deny");
+    assert_eq!(first.try_recv(), Ok(Some(Consent::Denied)));
+    // The next client is shown now: Esc denies it at once too.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(second.try_recv(), Ok(Some(Consent::Denied)));
+}
+
+#[gpui::test]
+async fn swap_refocuses_dialog_for_announcement(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx, &["/dir"]).await;
+    let _first = hello(&mut f, cx, "first");
+    let _second = hello(&mut f, cx, "second");
+    let shown = modal(&f, cx).unwrap();
+    let (root, once) = shown.read_with(cx, |modal, cx| {
+        (modal.focus_handle(cx), modal.allow_once_focus.clone())
+    });
+    let roots = Rc::new(Cell::new(0));
+    let _watch = shown.update_in(cx, |_, window, cx| {
+        let roots = roots.clone();
+        cx.on_focus(&root, window, move |_, _, _| roots.set(roots.get() + 1))
+    });
+    click(cx, "zenith-ide-allow-once");
+    assert_eq!(title(&f, cx), "second wants to connect");
+    assert_eq!(roots.get(), 1, "the dialog itself is focused on the swap");
+    cx.update(|window, _| assert!(once.is_focused(window), "and focus ends on Allow once"));
+}
+
+#[gpui::test]
+async fn shift_tab_from_allow_once_goes_to_deny(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx, &["/dir"]).await;
+    let _rx = hello(&mut f, cx, "x");
+    let shown = modal(&f, cx).unwrap();
+    let (once, deny) = shown.read_with(cx, |modal, _| {
+        (modal.allow_once_focus.clone(), modal.deny_focus.clone())
+    });
+    cx.update(|window, _| assert!(once.is_focused(window)));
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    cx.update(|window, _| assert!(deny.is_focused(window), "Shift+Tab wraps to Deny"));
 }

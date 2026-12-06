@@ -27,7 +27,10 @@ use settings::{Settings as _, SettingsStore};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 use workspace::Workspace;
@@ -168,6 +171,9 @@ struct Running {
     pending: VecDeque<PendingClient>,
     // Whether the pending-queue cap was already logged this run.
     cap_logged: bool,
+    // Moves on every `forget_approvals`; every connection compares it with the value it saw when
+    // the user allowed it, and one that differs is closed (shared with `ws::serve_revocable`).
+    revoked: Arc<AtomicU64>,
     // Foreground watcher around the serve task; dropping `Running` cancels both.
     _serve: Task<()>,
     // Answers the connections' calls on the foreground.
@@ -198,6 +204,11 @@ pub(crate) struct IdeServer {
     _editor_sub: Option<Subscription>,
     // The pending push; replacing it cancels the previous one.
     debounce: Option<Task<()>>,
+    // While the delete of the stored answers has not committed, stored "allow" answers are
+    // ignored: the read is synchronous and the delete is not.
+    stored_ignored: bool,
+    // Waits for that delete.
+    forgetting: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -234,7 +245,7 @@ impl IdeServer {
     /// A new client asks for consent. An answer already given this run, or stored as "always"
     /// for this project, is reused; otherwise the client waits in the queue for `decide` and the
     /// consent modal is shown.
-    fn on_hello(
+    pub(crate) fn on_hello(
         &mut self,
         client: Arc<str>,
         decision: oneshot::Sender<Consent>,
@@ -243,6 +254,7 @@ impl IdeServer {
         let roots = self.roots(cx);
         let key = consent::key(&roots, &client);
         let persist = !roots.is_empty();
+        let stored_ignored = self.stored_ignored;
         // Stopped meanwhile: dropping `decision` makes the connection treat it as a refusal.
         let Some(running) = &mut self.running else {
             return;
@@ -251,7 +263,7 @@ impl IdeServer {
             decision.send(*known).ok();
             return;
         }
-        if persist && consent::stored_allow(&key, cx) {
+        if persist && !stored_ignored && consent::stored_allow(&key, cx) {
             running.session.insert(key, Consent::AllowedAlways);
             decision.send(Consent::AllowedAlways).ok();
             return;
@@ -301,13 +313,20 @@ impl IdeServer {
     }
 
     /// Revokes every approval: forgets the stored "always" answers and this run's answers, and
-    /// closes the connections that have said `initialized` (their outboxes drop), so each client
-    /// is asked again when it reconnects. Clients still waiting stay waiting.
+    /// closes every connection that was allowed: those that said `initialized` as their outboxes
+    /// drop, the others at their next call (the revocation counter moved), so each client is
+    /// asked again when it reconnects. Clients still waiting stay waiting.
     pub(crate) fn forget_approvals(&mut self, cx: &mut Context<Self>) {
-        consent::forget_stored(cx);
+        let delete = consent::forget_stored(cx);
+        self.stored_ignored = true;
+        self.forgetting = Some(cx.spawn(async move |this, cx| {
+            delete.await;
+            this.update(cx, |this, _| this.stored_ignored = false).ok();
+        }));
         if let Some(running) = &mut self.running {
             running.session.clear();
             running.clients.clear();
+            running.revoked.fetch_add(1, Ordering::SeqCst);
         }
         cx.notify();
     }
@@ -407,6 +426,8 @@ impl IdeServer {
             log: VecDeque::new(),
             _editor_sub: None,
             debounce: None,
+            stored_ignored: false,
+            forgetting: None,
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -448,6 +469,8 @@ impl IdeServer {
         let serve_token: Arc<str> = Arc::from(token.as_str());
         let backoff = executor.clone();
         let ends = cx.has_global::<ServeEndsImmediately>();
+        let revoked = Arc::new(AtomicU64::new(0));
+        let serve_revoked = revoked.clone();
         let (calls_tx, mut calls_rx) = mpsc::channel(ws::CALL_QUEUE);
         if cx.has_global::<CallsTap>() {
             cx.global_mut::<CallsTap>().0.push(calls_tx.clone());
@@ -461,7 +484,7 @@ impl IdeServer {
                 } else {
                     listener.incoming().boxed()
                 };
-                ws::serve(
+                ws::serve_revocable(
                     accepts,
                     port,
                     serve_token,
@@ -469,6 +492,7 @@ impl IdeServer {
                     move || backoff.timer(ws::ACCEPT_BACKOFF),
                     ws::MAX_CONNECTIONS,
                     calls_tx,
+                    serve_revoked,
                 )
                 .await;
             }
@@ -556,6 +580,7 @@ impl IdeServer {
             session: HashMap::new(),
             pending: VecDeque::new(),
             cap_logged: false,
+            revoked,
             _serve: serve,
             _pump: pump,
         })

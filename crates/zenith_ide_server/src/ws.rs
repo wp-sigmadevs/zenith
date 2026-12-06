@@ -21,7 +21,15 @@ use futures::{
 };
 use serde_json::Value;
 use smol::net::{TcpListener, TcpStream};
-use std::{future::Future, net::Ipv4Addr, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    net::Ipv4Addr,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 /// Largest message or frame accepted from a client.
 pub const MAX_MESSAGE: usize = 1 << 20;
@@ -105,6 +113,33 @@ pub async fn serve<T: Future, B: Future>(
     max_connections: usize,
     calls: mpsc::Sender<Call>,
 ) {
+    serve_revocable(
+        accepts,
+        port,
+        token,
+        handshake_timer,
+        backoff_timer,
+        max_connections,
+        calls,
+        Arc::default(),
+    )
+    .await
+}
+
+/// `serve` with a revocation counter the workspace side shares with every connection: once it
+/// moves past the value a connection saw when the user allowed it, that connection sends no
+/// more calls and no `Ready`, and closes (it is asked again when it reconnects).
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_revocable<T: Future, B: Future>(
+    accepts: impl Stream<Item = std::io::Result<TcpStream>>,
+    port: u16,
+    token: Arc<str>,
+    handshake_timer: impl Fn() -> T,
+    backoff_timer: impl Fn() -> B,
+    max_connections: usize,
+    calls: mpsc::Sender<Call>,
+    revoked: Arc<AtomicU64>,
+) {
     let mut accepts = std::pin::pin!(accepts);
     let mut connections = FuturesUnordered::new();
     let mut backoff = None;
@@ -132,6 +167,7 @@ pub async fn serve<T: Future, B: Future>(
                     token.clone(),
                     handshake_timer(),
                     calls.clone(),
+                    revoked.clone(),
                 ));
             }
             Some(Ok(_)) => log::warn!("ide server: connection limit reached, connection dropped"),
@@ -168,6 +204,7 @@ async fn connection<T: Future>(
     token: Arc<str>,
     timer: T,
     mut calls: mpsc::Sender<Call>,
+    revoked: Arc<AtomicU64>,
 ) {
     let callback = |request: &Request, response: Response| match check(request, port, &token) {
         Gate::Ok => {
@@ -207,6 +244,9 @@ async fn connection<T: Future>(
     let mut client: Arc<str> = Arc::from("unknown client");
     let mut hello_sent = false;
     let mut said_ready = false;
+    // The revocation counter when the user allowed this client. Once the counter moves, the
+    // approval is gone: see `serve_revocable`.
+    let mut allowed_at = 0;
     let mut decision: Option<oneshot::Receiver<Consent>> = None;
     // Tool calls that arrived while `Pending`: (id, name, arguments), at most `MAX_HELD`.
     let mut held: Vec<(Value, String, Value)> = Vec::new();
@@ -259,6 +299,7 @@ async fn connection<T: Future>(
                 let mut out = Vec::new();
                 let mut closed = false;
                 if consent.allows() {
+                    allowed_at = revoked.load(Ordering::SeqCst);
                     // Ready first: it may wait for queue room, which the held calls would take.
                     if said_ready && outbox.is_none() {
                         let (tx, rx) = mpsc::channel(OUTBOX);
@@ -332,6 +373,9 @@ async fn connection<T: Future>(
                     Route::Silent => None,
                     Route::Ready => {
                         said_ready = true;
+                        if consent.allows() && revoked.load(Ordering::SeqCst) != allowed_at {
+                            break;
+                        }
                         if consent.allows() && outbox.is_none() {
                             let (tx, rx) = mpsc::channel(OUTBOX);
                             if calls.send(Call::Ready(tx)).await.is_err() {
@@ -350,6 +394,13 @@ async fn connection<T: Future>(
                             None
                         }
                         Consent::AllowedOnce | Consent::AllowedAlways => {
+                            if revoked.load(Ordering::SeqCst) != allowed_at {
+                                // Revoked since the user allowed it: answer this call as
+                                // denied, then close; the client is asked on reconnecting.
+                                let denied = rpc::denied(id).to_string();
+                                socket.send(Message::text(denied)).await.ok();
+                                break;
+                            }
                             if replies.len() >= MAX_IN_FLIGHT {
                                 Some(rpc::busy(id))
                             } else {

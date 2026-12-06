@@ -6,12 +6,18 @@
 use crate::{consent::Consent, server::IdeServer};
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Role,
-    SharedString, Subscription, Window,
+    SharedString, Stateful, Subscription, Window,
 };
 use project::Project;
+use std::time::{Duration, Instant};
 use ui::prelude::*;
 use workspace::{DismissDecision, ModalView, Workspace};
 use zenith_ui::{AlertDialog, Tone, ZButton, tokens};
+
+/// How long Allow once and Always allow ignore input after a client is shown, so a key or click
+/// meant for what was on screen before cannot approve a program whose name was not read yet.
+/// Deny and Esc always work.
+const INPUT_GUARD: Duration = Duration::from_millis(500);
 
 /// Shows the modal for `front` unless it is already open. A modal that refuses to close keeps
 /// the way blocked; `ApproveConnection` tries again.
@@ -39,6 +45,10 @@ pub(crate) struct ConsentModal {
     /// The waiting client asked about: its decision id and name. `None` once answered or gone,
     /// which is what lets the modal close.
     current: Option<(u64, SharedString)>,
+    /// When `current` was last put on screen (executor clock, so tests can move it).
+    shown_at: Instant,
+    /// True for the one frame in which focus rests on the dialog itself after a swap.
+    swapping: bool,
     focus_handle: FocusHandle,
     pub(crate) allow_once_focus: FocusHandle,
     pub(crate) always_focus: FocusHandle,
@@ -60,7 +70,9 @@ impl ConsentModal {
         // The layer that shows this focuses the root; focus still starts on Allow once.
         let focus_handle = cx.focus_handle();
         cx.on_focus(&focus_handle, window, |this, window, cx| {
-            this.allow_once_focus.focus(window, cx)
+            if !this.swapping {
+                this.allow_once_focus.focus(window, cx)
+            }
         })
         .detach();
         let follow = cx.observe_in(&server, window, |this, _, window, cx| {
@@ -70,6 +82,8 @@ impl ConsentModal {
             server,
             project,
             current: Some(front),
+            shown_at: cx.background_executor().now(),
+            swapping: false,
             focus_handle,
             allow_once_focus,
             always_focus: cx.focus_handle(),
@@ -88,9 +102,23 @@ impl ConsentModal {
                 cx.emit(DismissEvent);
             }
             (Some((id, _)), Some((shown, _))) if id == *shown => {}
-            (Some(front), _) => {
+            (Some(front), previous) => {
+                let swapped = previous.is_some();
                 self.current = Some(front);
-                self.allow_once_focus.focus(window, cx);
+                self.shown_at = cx.background_executor().now();
+                if swapped {
+                    // Focus already sits on Allow once, so moving it there says nothing: rest
+                    // on the dialog for a frame, which makes a screen reader read its title and
+                    // description again.
+                    self.swapping = true;
+                    self.focus_handle.focus(window, cx);
+                    cx.on_next_frame(window, |this, window, cx| {
+                        this.swapping = false;
+                        this.allow_once_focus.focus(window, cx);
+                    });
+                } else {
+                    self.allow_once_focus.focus(window, cx);
+                }
                 cx.notify();
             }
         }
@@ -98,6 +126,10 @@ impl ConsentModal {
 
     /// Hands the answer to the server; `follow` then closes or swaps the modal.
     fn choose(&mut self, consent: Consent, window: &mut Window, cx: &mut Context<Self>) {
+        let too_early = cx.background_executor().now().duration_since(self.shown_at) < INPUT_GUARD;
+        if consent != Consent::Denied && too_early {
+            return;
+        }
         if let Some((id, _)) = self.current {
             self.server
                 .update(cx, |server, cx| server.decide(id, consent, cx));
@@ -157,24 +189,41 @@ impl Focusable for ConsentModal {
 /// One line of what the program can or cannot do. The mark differs in shape as well as colour.
 fn capability(id: &'static str, allowed: bool, text: &'static str) -> impl IntoElement {
     let (icon, color, state) = if allowed {
-        (IconName::Check, Color::Success, "can")
+        (IconName::Check, Color::Success, "will")
     } else {
-        (IconName::Close, Color::Error, "cannot")
+        (IconName::Close, Color::Error, "will not")
     };
     h_flex()
         .id(id)
         .role(Role::ListItem)
-        .aria_label(format!("Program {state}: {text}"))
+        .aria_label(format!("It {state} be able to: {text}"))
         .gap(px(8.))
         .child(Icon::new(icon).size(IconSize::Small).color(color))
         .child(Label::new(text).size(LabelSize::Custom(tokens::FS_SMALL)))
 }
 
-fn heading(text: &'static str) -> impl IntoElement {
-    Label::new(text)
-        .size(LabelSize::Custom(tokens::FS_SMALL))
-        .color(Color::Muted)
-        .weight(FontWeight::SEMIBOLD)
+/// A group's title, shown in capitals; assistive technology gets `spoken`.
+fn heading(id: &'static str, text: &'static str, spoken: &'static str) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Heading)
+        .aria_level(3)
+        .aria_label(spoken)
+        .child(
+            Label::new(text)
+                .size(LabelSize::Custom(tokens::FS_SMALL))
+                .color(Color::Muted)
+                .weight(FontWeight::SEMIBOLD),
+        )
+}
+
+/// A group of capability lines, announced as a list.
+fn group(id: &'static str, spoken: &'static str) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .role(Role::List)
+        .aria_label(spoken)
+        .gap(px(6.))
 }
 
 impl Render for ConsentModal {
@@ -205,23 +254,36 @@ impl Render for ConsentModal {
             v_flex()
                 .pt(px(8.))
                 .gap(px(6.))
-                .child(heading("IT WILL BE ABLE TO"))
-                .child(capability(
-                    "zenith-ide-can-selection",
-                    true,
-                    "See your current selection and open files",
+                .child(heading(
+                    "zenith-ide-can-heading",
+                    "IT WILL BE ABLE TO",
+                    "It will be able to",
                 ))
-                .child(capability(
-                    "zenith-ide-can-folders",
-                    true,
-                    "List workspace folders",
-                ))
-                .child(div().pt(px(4.)).child(heading("IT WILL NOT BE ABLE TO")))
-                .child(capability(
-                    "zenith-ide-cannot-run",
-                    false,
-                    "Run tasks or terminal commands",
-                )),
+                .child(
+                    group("zenith-ide-can-list", "It will be able to")
+                        .child(capability(
+                            "zenith-ide-can-selection",
+                            true,
+                            "See your current selection and open files",
+                        ))
+                        .child(capability(
+                            "zenith-ide-can-folders",
+                            true,
+                            "List workspace folders",
+                        )),
+                )
+                .child(div().pt(px(4.)).child(heading(
+                    "zenith-ide-cannot-heading",
+                    "IT WILL NOT BE ABLE TO",
+                    "It will not be able to",
+                )))
+                .child(
+                    group("zenith-ide-cannot-list", "It will not be able to").child(capability(
+                        "zenith-ide-cannot-run",
+                        false,
+                        "Run tasks or terminal commands",
+                    )),
+                ),
         )
         .footer(
             div()

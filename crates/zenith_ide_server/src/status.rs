@@ -83,9 +83,12 @@ impl Render for IdeStatus {
                     // Only while a client waits: a click asks the question (the same action as
                     // the palette's "approve connection").
                     .when(waiting, |this| {
-                        this.cursor_pointer().on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(ApproveConnection), cx)
-                        })
+                        // A tab stop: Enter and Space on it click it, like the mouse.
+                        this.tab_index(0)
+                            .cursor_pointer()
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(ApproveConnection), cx)
+                            })
                     })
                     .child(
                         Label::new(text)

@@ -410,3 +410,40 @@ async fn log_names_the_client(cx: &mut TestAppContext) {
     let client = server.read_with(cx, |server, _| server.log()[0].client.clone());
     assert_eq!(&*client, "claude-code");
 }
+
+#[gpui::test]
+fn pending_status_item_is_keyboard_operable(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        theme_settings::init(theme::LoadThemes::All(Box::new(assets::Assets)), cx);
+    });
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counter = asked.clone();
+    cx.update(|cx| {
+        cx.on_action(move |_: &crate::ApproveConnection, _| counter.set(counter.get() + 1));
+    });
+    let (_view, cx) =
+        cx.add_window_view(|_, _| IdeStatus::with_kind(StatusKind::Pending("Claude Code".into())));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.update(|window, cx| assert!(window.focused(cx).is_some(), "the item is a tab stop"));
+    // The key listeners are registered while painting the focused element.
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| {
+        use gpui::{InputEvent as _, KeyDownEvent, KeyUpEvent, Keystroke};
+        let keystroke = Keystroke::parse("enter").unwrap();
+        let down = KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+        window.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+    });
+    assert_eq!(
+        asked.get(),
+        1,
+        "Enter on the focused item asks the question"
+    );
+}

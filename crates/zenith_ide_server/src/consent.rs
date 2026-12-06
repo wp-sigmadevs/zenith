@@ -2,7 +2,7 @@
 //! answers in `server.rs`. This file holds the data and the store of "always" answers.
 
 use db::kvp::KeyValueStore;
-use gpui::App;
+use gpui::{App, AppContext as _, Task};
 use util::ResultExt as _;
 
 /// How far the user has trusted one client. Every connection starts `Pending`.
@@ -53,10 +53,11 @@ pub fn store_allow(key: String, cx: &App) {
     });
 }
 
-/// Removes every stored "always" answer.
-pub fn forget_stored(cx: &App) {
+/// Removes every stored "always" answer; the task ends once the removal has committed. Dropping
+/// it may cancel the removal.
+pub fn forget_stored(cx: &App) -> Task<()> {
     let store = KeyValueStore::global(cx);
-    db::write_and_log(cx, move || async move {
-        store.scoped(NAMESPACE).delete_all().await
-    });
+    cx.background_spawn(async move {
+        store.scoped(NAMESPACE).delete_all().await.log_err();
+    })
 }
