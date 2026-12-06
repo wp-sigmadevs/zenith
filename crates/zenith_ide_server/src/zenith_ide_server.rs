@@ -1,10 +1,13 @@
-//! IDE server for external agents (plan 06). Chunk 06.1: settings, token and lock file only;
-//! no socket yet.
+//! IDE server for external agents (plan 06). Chunk 06.2: loopback WebSocket listener behind a
+//! handshake gate, a JSON-RPC core with no tools yet, and the per-workspace lifecycle.
 
 pub mod lockfile;
-pub mod token;
+pub mod rpc;
+pub mod server;
 #[cfg(test)]
 mod tests;
+pub mod token;
+pub mod ws;
 
 use gpui::App;
 use settings::{RegisterSetting, Settings, SettingsContent};
@@ -18,7 +21,10 @@ pub struct IdeServerSettings {
 
 impl Settings for IdeServerSettings {
     fn from_settings(content: &SettingsContent) -> Self {
-        let server = content.zenith.as_ref().and_then(|zenith| zenith.ide_server.as_ref());
+        let server = content
+            .zenith
+            .as_ref()
+            .and_then(|zenith| zenith.ide_server.as_ref());
         Self {
             enabled: server.and_then(|s| s.enabled).unwrap_or(false),
             port: server.and_then(|s| s.port).unwrap_or(0),
@@ -29,4 +35,5 @@ impl Settings for IdeServerSettings {
 
 pub fn init(cx: &mut App) {
     IdeServerSettings::register(cx);
+    server::init(cx);
 }

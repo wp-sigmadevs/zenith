@@ -30,7 +30,10 @@ pub fn write_lockfile(dir: &Path, port: u16, content: &LockContent) -> anyhow::R
 
     match std::fs::symlink_metadata(dir) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            bail!("{} is a symlink; refusing to write a lock file there", dir.display())
+            bail!(
+                "{} is a symlink; refusing to write a lock file there",
+                dir.display()
+            )
         }
         Ok(meta) if !meta.is_dir() => bail!("{} is not a directory", dir.display()),
         Ok(_) => {}
@@ -67,21 +70,97 @@ pub fn write_lockfile(dir: &Path, port: u16, content: &LockContent) -> anyhow::R
     Ok(target)
 }
 
-/// Removes `path` only if it is a regular file, never a symlink or anything else.
-pub fn remove_lockfile(path: &Path) {
-    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file()) {
+const MAX_LOCK_BYTES: u64 = 64 * 1024;
+
+/// Parses `path` as JSON if it is a regular file (not a symlink) of at most 64 KiB.
+fn read_lock_json(path: &Path) -> Option<serde_json::Value> {
+    use std::io::Read as _;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_LOCK_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_LOCK_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_LOCK_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Removes `path` only if it is a regular file whose `pid` and `authToken` are ours, so a
+/// replaced or foreign lock file is never deleted.
+pub fn remove_lockfile(path: &Path, pid: u32, token: &str) {
+    let Some(json) = read_lock_json(path) else {
+        return;
+    };
+    let ours = json["pid"].as_u64() == Some(u64::from(pid))
+        && json["authToken"]
+            .as_str()
+            .is_some_and(|found| crate::token::ct_eq(found.as_bytes(), token.as_bytes()));
+    if ours {
         let _ = std::fs::remove_file(path);
     }
 }
 
-pub fn claude_ide_dir() -> PathBuf {
-    ide_dir_from(std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(), util::paths::home_dir())
+/// Removes `*.lock` files in `dir` that Zenith wrote (`ideName` "Zenith") for a process that is
+/// gone. Leaves other IDEs' files, unreadable files and symlinks alone.
+pub fn sweep_stale(dir: &Path) {
+    if std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension() != Some(OsStr::new("lock")) {
+            continue;
+        }
+        let Some(json) = read_lock_json(&path) else {
+            continue;
+        };
+        let stale = json["ideName"] == "Zenith"
+            && json["pid"]
+                .as_u64()
+                .is_some_and(|pid| u32::try_from(pid).map_or(true, |pid| !pid_alive(pid)));
+        if stale {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
-/// `$CLAUDE_CONFIG_DIR/ide` when set and non-empty, else `<home>/.claude/ide`.
+/// Whether process `pid` exists. A pid we cannot signal (EPERM) still exists.
+pub fn pid_alive(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 only checks for existence.
+        let alive = unsafe { libc::kill(pid as i32, 0) } == 0;
+        alive || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub fn claude_ide_dir() -> PathBuf {
+    ide_dir_from(
+        std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
+        util::paths::home_dir(),
+    )
+}
+
+/// `$CLAUDE_CONFIG_DIR/ide` when set to a non-empty absolute path, else `<home>/.claude/ide`.
 pub fn ide_dir_from(config_dir: Option<&OsStr>, home: &Path) -> PathBuf {
     match config_dir {
-        Some(dir) if !dir.is_empty() => Path::new(dir).join("ide"),
+        Some(dir) if !dir.is_empty() && Path::new(dir).is_absolute() => Path::new(dir).join("ide"),
         _ => home.join(".claude").join("ide"),
     }
 }
@@ -89,7 +168,10 @@ pub fn ide_dir_from(config_dir: Option<&OsStr>, home: &Path) -> PathBuf {
 #[cfg(unix)]
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt as _;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
 }
 
 #[cfg(not(unix))]
@@ -111,10 +193,17 @@ fn set_private_dir_mode(_dir: &Path) -> std::io::Result<()> {
 #[cfg(unix)]
 fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
-    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
 }
 
 #[cfg(not(unix))]
 fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
 }

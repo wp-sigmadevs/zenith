@@ -1,0 +1,160 @@
+//! Per-workspace server lifecycle: starts the WebSocket listener and the lock file while the
+//! settings ask for it, and removes both when the setting turns off, the workspace is released
+//! or the app quits.
+
+use crate::{
+    IdeServerSettings,
+    lockfile::{self, LockContent, remove_lockfile, sweep_stale, write_lockfile},
+    token, ws,
+};
+use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
+use project::Project;
+use settings::{Settings as _, SettingsStore};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use workspace::Workspace;
+
+/// Overrides the Claude `ide` directory. Tests only; read on every start.
+#[doc(hidden)]
+pub struct LockDirOverride(pub PathBuf);
+
+impl Global for LockDirOverride {}
+
+fn lock_dir(cx: &App) -> PathBuf {
+    cx.try_global::<LockDirOverride>()
+        .map_or_else(lockfile::claude_ide_dir, |dir| dir.0.clone())
+}
+
+pub(crate) fn init(cx: &mut App) {
+    cx.observe_new(|workspace: &mut Workspace, window, cx| {
+        if window.is_none() || !workspace.project().read(cx).is_local() {
+            return;
+        }
+        let server = cx.new(|cx| IdeServer::new(workspace.project().clone(), cx));
+        // The server lives exactly as long as the workspace.
+        cx.on_release(move |_, _| drop(server)).detach();
+    })
+    .detach();
+}
+
+struct Running {
+    port: u16,
+    token: String,
+    lock: PathBuf,
+    _serve: Task<()>,
+}
+
+impl Drop for Running {
+    // Runs before the fields drop, so the lock file goes before the listener closes.
+    fn drop(&mut self) {
+        remove_lockfile(&self.lock, std::process::id(), &self.token);
+    }
+}
+
+struct IdeServer {
+    project: Entity<Project>,
+    running: Option<Running>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl IdeServer {
+    fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe_global::<SettingsStore>(|this, cx| this.sync(cx)),
+            cx.subscribe(&project, |this, _, event, cx| {
+                if matches!(
+                    event,
+                    project::Event::WorktreeAdded(_) | project::Event::WorktreeRemoved(_)
+                ) {
+                    this.rewrite_lock(cx);
+                }
+            }),
+            cx.on_app_quit(|this, _| {
+                this.running = None;
+                async {}
+            }),
+        ];
+        let mut this = Self {
+            project,
+            running: None,
+            _subscriptions: subscriptions,
+        };
+        this.sync(cx);
+        this
+    }
+
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let settings = IdeServerSettings::get_global(cx);
+        let want = settings.enabled && settings.claude_code_lockfile;
+        if want == self.running.is_some() {
+            return;
+        }
+        if !want {
+            self.running = None;
+            return;
+        }
+        match self.start(cx) {
+            Ok(running) => self.running = Some(running),
+            Err(err) => log::error!("ide server: could not start: {err:#}"),
+        }
+    }
+
+    fn start(&self, cx: &mut Context<Self>) -> anyhow::Result<Running> {
+        let listener = ws::bind()?;
+        let port = listener.local_addr()?.port();
+        let token = token::new_token();
+        let dir = lock_dir(cx);
+        let lock = self.write_lock(&dir, port, &token, cx)?;
+        let executor = cx.background_executor().clone();
+        let serve = cx.background_spawn(ws::serve(
+            listener,
+            port,
+            Arc::from(token.as_str()),
+            move || executor.timer(ws::HANDSHAKE_TIMEOUT),
+        ));
+        cx.background_spawn(async move { sweep_stale(&dir) })
+            .detach();
+        Ok(Running {
+            port,
+            token,
+            lock,
+            _serve: serve,
+        })
+    }
+
+    fn write_lock(&self, dir: &Path, port: u16, token: &str, cx: &App) -> anyhow::Result<PathBuf> {
+        let mut folders: Vec<String> = self
+            .project
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|worktree| worktree.read(cx).abs_path().to_string_lossy().into_owned())
+            .collect();
+        folders.sort();
+        write_lockfile(
+            dir,
+            port,
+            &LockContent {
+                pid: std::process::id(),
+                workspace_folders: folders,
+                ide_name: "Zenith",
+                transport: "ws",
+                auth_token: token,
+            },
+        )
+    }
+
+    /// Same file, port and token, new folder list.
+    fn rewrite_lock(&mut self, cx: &mut Context<Self>) {
+        let Some(running) = &self.running else {
+            return;
+        };
+        let Some(dir) = running.lock.parent() else {
+            return;
+        };
+        if let Err(err) = self.write_lock(dir, running.port, &running.token, cx) {
+            log::error!("ide server: could not update the lock file: {err:#}");
+        }
+    }
+}

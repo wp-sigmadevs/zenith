@@ -23425,14 +23425,23 @@ name = "zenith_ide_server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-tungstenite",
+ "futures 0.3.34",
  "gpui",
  "hex",
+ "libc",
+ "log",
+ "project",
  "rand 0.9.4",
  "serde",
  "serde_json",
  "settings",
+ "smol",
  "tempfile",
+ "theme",
+ "theme_settings",
  "util",
+ "workspace",
 ]
 
 [[package]]

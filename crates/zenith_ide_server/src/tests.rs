@@ -1,9 +1,13 @@
 use crate::{
     IdeServerSettings,
-    lockfile::{LockContent, ide_dir_from, remove_lockfile, write_lockfile},
+    lockfile::{
+        LockContent, ide_dir_from, pid_alive, remove_lockfile, sweep_stale, write_lockfile,
+    },
+    rpc,
     token::{ct_eq, new_token},
 };
 use gpui::TestAppContext;
+use serde_json::json;
 use settings::{Settings as _, SettingsStore};
 use std::{ffi::OsStr, path::Path};
 
@@ -53,6 +57,87 @@ fn ide_dir_from_env() {
     assert_eq!(
         ide_dir_from(Some(OsStr::new("/cfg")), home),
         Path::new("/cfg/ide")
+    );
+    assert_eq!(
+        ide_dir_from(Some(OsStr::new("rel/cfg")), home),
+        Path::new("/h/.claude/ide")
+    );
+}
+
+#[test]
+fn pid_alive_cases() {
+    assert!(pid_alive(std::process::id()));
+    assert!(!pid_alive(2147483647));
+    assert!(!pid_alive(0));
+    assert!(!pid_alive(4294967295));
+}
+
+fn reply(text: &str) -> serde_json::Value {
+    rpc::handle(text).expect("a reply")
+}
+
+#[test]
+fn rpc_initialize() {
+    let expected = |id: serde_json::Value| {
+        json!({"jsonrpc":"2.0","id":id,"result":{
+            "protocolVersion":"2025-03-26","capabilities":{"tools":{}},
+            "serverInfo":{"name":"zenith","version":env!("CARGO_PKG_VERSION")}}})
+    };
+    let req = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#;
+    assert_eq!(reply(req), expected(json!(1)));
+    let req = r#"{"jsonrpc":"2.0","id":"abc","method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#;
+    assert_eq!(reply(req), expected(json!("abc")));
+}
+
+#[test]
+fn rpc_notifications_get_no_reply() {
+    for text in [
+        r#"{"jsonrpc":"2.0","method":"ide_connected","params":{"pid":1}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","method":"nope"}"#,
+        r#"{"jsonrpc":"2.0","id":9,"result":{}}"#,
+    ] {
+        assert_eq!(rpc::handle(text), None, "{text}");
+    }
+}
+
+#[test]
+fn rpc_errors() {
+    assert_eq!(
+        reply(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#),
+        json!({"jsonrpc":"2.0","id":3,"result":{}})
+    );
+    assert_eq!(
+        reply(r#"{"jsonrpc":"2.0","id":4,"method":"nope"}"#),
+        json!({"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"Method not found"}})
+    );
+    let parse = reply("not json{");
+    assert_eq!(
+        parse,
+        json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}})
+    );
+    assert!(!parse.to_string().contains("not json"));
+    for text in ["[]", "42", r#"{"jsonrpc":"2.0","id":5}"#] {
+        assert_eq!(
+            reply(text),
+            json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn rpc_tools() {
+    assert_eq!(
+        reply(r#"{"jsonrpc":"2.0","id":6,"method":"tools/list"}"#),
+        json!({"jsonrpc":"2.0","id":6,"result":{"tools":[]}})
+    );
+    assert_eq!(
+        reply(
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"getOpenEditors"}}"#
+        ),
+        json!({"jsonrpc":"2.0","id":7,"result":{
+            "content":[{"type":"text","text":"unknown tool"}],"isError":true}})
     );
 }
 
@@ -155,7 +240,7 @@ mod unix {
     fn remove_lockfile_removes_a_regular_file() {
         let root = tempfile::tempdir().unwrap();
         let path = write_lockfile(&root.path().join("ide"), 3, &content("t")).unwrap();
-        remove_lockfile(&path);
+        remove_lockfile(&path, std::process::id(), "t");
         assert!(!path.exists());
     }
 
@@ -166,11 +251,503 @@ mod unix {
         std::fs::write(&real, "keep").unwrap();
         let link = root.path().join("1.lock");
         symlink(&real, &link).unwrap();
-        remove_lockfile(&link);
+        remove_lockfile(&link, std::process::id(), "t");
         assert!(real.exists());
         assert!(
             link.symlink_metadata().is_ok(),
             "the link itself is not ours to delete either"
         );
+    }
+
+    #[test]
+    fn remove_lockfile_checks_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let t = "0123456789abcdef0123456789abcdef";
+        let own = std::process::id();
+        let path = write_lockfile(&root.path().join("ide"), 5, &content(t)).unwrap();
+        remove_lockfile(&path, own, &"x".repeat(32));
+        assert!(path.exists(), "wrong token");
+        remove_lockfile(&path, own + 1, t);
+        assert!(path.exists(), "wrong pid");
+        remove_lockfile(&path, own, t);
+        assert!(!path.exists());
+        let junk = root.path().join("9.lock");
+        std::fs::write(&junk, "not json").unwrap();
+        remove_lockfile(&junk, own, t);
+        assert!(junk.exists(), "non-JSON is not ours");
+    }
+
+    #[test]
+    fn sweep_cases() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("ide");
+        std::fs::create_dir(&dir).unwrap();
+        let zenith = |pid: u32| format!(r#"{{"ideName":"Zenith","pid":{pid},"authToken":"t"}}"#);
+        let dead = 2147483647;
+        std::fs::write(dir.join("a.lock"), zenith(dead)).unwrap();
+        std::fs::write(dir.join("b.lock"), zenith(std::process::id())).unwrap();
+        std::fs::write(
+            dir.join("c.lock"),
+            format!(r#"{{"ideName":"Visual Studio Code","pid":{dead}}}"#),
+        )
+        .unwrap();
+        let outside = root.path().join("outside");
+        std::fs::write(&outside, zenith(dead)).unwrap();
+        symlink(&outside, dir.join("d.lock")).unwrap();
+        std::fs::write(dir.join("e.lock"), zenith(0)).unwrap();
+        std::fs::write(dir.join("f.lock"), "not json").unwrap();
+        std::fs::write(dir.join("g.txt"), zenith(dead)).unwrap();
+        let mut padded = zenith(dead);
+        padded.push_str(&" ".repeat(70000 - padded.len()));
+        std::fs::write(dir.join("h.lock"), padded).unwrap();
+
+        sweep_stale(&dir);
+
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["b.lock", "c.lock", "d.lock", "f.lock", "g.txt", "h.lock"]
+        );
+        assert!(outside.exists());
+    }
+}
+
+mod ws_tests {
+    use crate::ws::{self, Gate};
+    use async_tungstenite::{
+        client_async,
+        tungstenite::{self, Message, client::IntoClientRequest as _, http},
+    };
+    use futures::StreamExt as _;
+    use smol::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use std::{future::Future, sync::Arc, time::Duration};
+
+    const P: u16 = 51724;
+    const T: &str = "0123456789abcdef0123456789abcdef";
+    const AUTH: &str = "x-claude-code-ide-authorization";
+
+    fn check(headers: &[(&str, &str)]) -> Gate {
+        let mut request = http::Request::builder().uri("/");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        ws::check(&request.body(()).unwrap(), P, T)
+    }
+
+    #[test]
+    fn ws_gate() {
+        let host = ("host", "127.0.0.1:51724");
+        let wrong = "f".repeat(32);
+        assert_eq!(check(&[host]), Gate::Unauthorized);
+        assert_eq!(check(&[host, (AUTH, &wrong)]), Gate::Unauthorized);
+        assert_eq!(check(&[host, (AUTH, T), (AUTH, T)]), Gate::Unauthorized);
+        assert_eq!(
+            check(&[host, (AUTH, T), ("origin", "http://evil.com")]),
+            Gate::Forbidden
+        );
+        assert_eq!(check(&[host, (AUTH, T), ("origin", "")]), Gate::Forbidden);
+        assert_eq!(
+            check(&[host, (AUTH, &wrong), ("origin", "http://evil.com")]),
+            Gate::Forbidden
+        );
+        assert_eq!(
+            check(&[("host", "evil.com:51724"), (AUTH, T)]),
+            Gate::Forbidden
+        );
+        assert_eq!(check(&[(AUTH, T)]), Gate::Forbidden);
+        assert_eq!(
+            check(&[("host", "127.0.0.1:51725"), (AUTH, T)]),
+            Gate::Forbidden
+        );
+        assert_eq!(check(&[("host", "127.0.0.1"), (AUTH, T)]), Gate::Forbidden);
+        assert_eq!(check(&[host, host, (AUTH, T)]), Gate::Forbidden);
+        for ok_host in ["127.0.0.1:51724", "localhost:51724", "LOCALHOST:51724"] {
+            assert_eq!(
+                check(&[("host", ok_host), (AUTH, T)]),
+                Gate::Ok,
+                "{ok_host}"
+            );
+        }
+        assert_eq!(
+            check(&[host, ("X-Claude-Code-Ide-Authorization", T)]),
+            Gate::Ok
+        );
+    }
+
+    #[test]
+    fn bind_is_loopback() {
+        let listener = ws::bind().unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert_eq!(addr.ip(), std::net::Ipv4Addr::LOCALHOST);
+        assert!(addr.port() >= 1024);
+    }
+
+    #[allow(clippy::disallowed_methods)] // real sockets need real time
+    async fn sleep(duration: Duration) {
+        smol::Timer::after(duration).await;
+    }
+
+    /// Runs `body` against a live server, panicking "hung" after 5 s.
+    fn with_server<F: Future<Output = ()>>(
+        handshake_timeout: Duration,
+        body: impl FnOnce(u16) -> F,
+    ) {
+        smol::block_on(async {
+            let listener = ws::bind().unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let serve = ws::serve(listener, port, Arc::from(T), move || {
+                sleep(handshake_timeout)
+            });
+            let serve = async {
+                serve.await;
+                panic!("server exited");
+            };
+            let deadline = async {
+                sleep(Duration::from_secs(5)).await;
+                panic!("hung");
+            };
+            smol::future::or(smol::future::or(serve, body(port)), deadline).await;
+        });
+    }
+
+    async fn connect(
+        port: u16,
+        headers: &[(&str, &str)],
+    ) -> Result<async_tungstenite::WebSocketStream<smol::net::TcpStream>, tungstenite::Error> {
+        let stream = smol::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let mut request = format!("ws://127.0.0.1:{port}/")
+            .into_client_request()
+            .unwrap();
+        for (name, value) in headers {
+            request.headers_mut().insert(
+                http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+        client_async(request, stream)
+            .await
+            .map(|(socket, _)| socket)
+    }
+
+    async fn initialize(socket: &mut async_tungstenite::WebSocketStream<smol::net::TcpStream>) {
+        socket
+            .send(Message::text(
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+            ))
+            .await
+            .unwrap();
+        let Some(Ok(Message::Text(text))) = socket.next().await else {
+            panic!("no reply");
+        };
+        let json: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+        assert_eq!(json["result"]["serverInfo"]["name"], "zenith");
+        assert_eq!(json["id"], 1);
+    }
+
+    fn status(result: Result<impl Sized, tungstenite::Error>) -> u16 {
+        match result {
+            Err(tungstenite::Error::Http(response)) => response.status().as_u16(),
+            Err(other) => panic!("{other}"),
+            Ok(_) => panic!("handshake succeeded"),
+        }
+    }
+
+    #[test]
+    fn ws_end_to_end() {
+        with_server(ws::HANDSHAKE_TIMEOUT, |port| async move {
+            assert_eq!(status(connect(port, &[(AUTH, &"f".repeat(32))]).await), 401);
+            assert_eq!(
+                status(connect(port, &[(AUTH, T), ("origin", "http://evil.com")]).await),
+                403
+            );
+            let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+            initialize(&mut socket).await;
+        });
+    }
+
+    #[test]
+    fn ws_oversize_frame_closes() {
+        with_server(ws::HANDSHAKE_TIMEOUT, |port| async move {
+            let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+            let _ = socket.send(Message::text("a".repeat((1 << 20) + 1))).await;
+            loop {
+                match socket.next().await {
+                    None | Some(Err(_) | Ok(Message::Close(_))) => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+            let mut again = connect(port, &[(AUTH, T)]).await.unwrap();
+            initialize(&mut again).await;
+        });
+    }
+
+    #[test]
+    fn ws_stalled_client_does_not_block() {
+        assert_eq!(ws::HANDSHAKE_TIMEOUT, Duration::from_secs(5));
+        with_server(Duration::from_millis(300), |port| async move {
+            let mut stalled = smol::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let mut good = smol::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let request = format!(
+                "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n{AUTH}: {T}\r\n\r\n"
+            );
+            good.write_all(request.as_bytes()).await.unwrap();
+            let mut buf = [0u8; 12];
+            good.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"HTTP/1.1 101");
+
+            let mut byte = [0u8; 1];
+            let early = smol::future::or(async { Some(stalled.read(&mut byte).await) }, async {
+                sleep(Duration::from_millis(100)).await;
+                None
+            })
+            .await;
+            assert!(early.is_none(), "stalled client dropped before the timeout");
+            assert_eq!(stalled.read(&mut byte).await.unwrap(), 0);
+        });
+    }
+}
+
+mod lifecycle {
+    use crate::server::LockDirOverride;
+    use gpui::{BorrowAppContext as _, TestAppContext, VisualContext as _};
+    use project::Project;
+    use settings::SettingsStore;
+    use std::{
+        net::{Ipv4Addr, TcpStream},
+        path::{Path, PathBuf},
+        sync::Arc,
+    };
+    use workspace::{AppState, MultiWorkspace, Workspace};
+
+    struct Env {
+        app_state: Arc<AppState>,
+        ide_dir: PathBuf,
+        _root: tempfile::TempDir,
+    }
+
+    async fn env(cx: &mut TestAppContext) -> Env {
+        let root = tempfile::tempdir().unwrap();
+        let ide_dir = root.path().join("ide");
+        let app_state = cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            workspace::init(app_state.clone(), cx);
+            crate::init(cx);
+            cx.set_global(LockDirOverride(ide_dir.clone()));
+            app_state
+        });
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree("/dir", serde_json::json!({ "a.txt": "" }))
+            .await;
+        fs.insert_tree("/dir2", serde_json::json!({ "b.txt": "" }))
+            .await;
+        Env {
+            app_state,
+            ide_dir,
+            _root: root,
+        }
+    }
+
+    fn configure(cx: &mut TestAppContext, enabled: bool, lockfile: Option<bool>) {
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    let server = content
+                        .zenith
+                        .get_or_insert_default()
+                        .ide_server
+                        .get_or_insert_default();
+                    server.enabled = Some(enabled);
+                    server.claude_code_lockfile = lockfile;
+                });
+            });
+        });
+    }
+
+    fn locks(dir: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut found: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "lock"))
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn lock_json(path: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn port_of(path: &Path) -> u16 {
+        path.file_stem().unwrap().to_str().unwrap().parse().unwrap()
+    }
+
+    async fn open(
+        env: &Env,
+        paths: &[&str],
+        cx: &mut TestAppContext,
+    ) -> gpui::Entity<MultiWorkspace> {
+        let paths: Vec<&Path> = paths.iter().map(|path| Path::new(*path)).collect();
+        let project = Project::test(env.app_state.fs.clone(), paths, cx).await;
+        let (multi, _) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        multi
+    }
+
+    #[gpui::test]
+    async fn lifecycle_follows_setting(cx: &mut TestAppContext) {
+        let env = env(cx).await;
+        // A real connection wakes the accept task from the reactor thread.
+        cx.executor().allow_parking();
+        let _window = open(&env, &["/dir"], cx).await;
+        cx.run_until_parked();
+        assert!(locks(&env.ide_dir).is_empty(), "defaults are off");
+
+        configure(cx, true, None);
+        cx.run_until_parked();
+        let found = locks(&env.ide_dir);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let port = port_of(&found[0]);
+        assert!(port >= 1024);
+        let json = lock_json(&found[0]);
+        assert_eq!(json["workspaceFolders"], serde_json::json!(["/dir"]));
+        assert_eq!(json["pid"], std::process::id());
+        assert_eq!(json["ideName"], "Zenith");
+        TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("listening");
+
+        configure(cx, false, None);
+        cx.run_until_parked();
+        assert!(locks(&env.ide_dir).is_empty());
+        assert!(
+            TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err(),
+            "listener closed"
+        );
+    }
+
+    #[gpui::test]
+    async fn lifecycle_lockfile_setting_off(cx: &mut TestAppContext) {
+        let env = env(cx).await;
+        let _window = open(&env, &["/dir"], cx).await;
+        configure(cx, true, Some(false));
+        cx.run_until_parked();
+        assert!(locks(&env.ide_dir).is_empty());
+    }
+
+    #[gpui::test]
+    async fn lifecycle_two_windows(cx: &mut TestAppContext) {
+        let env = env(cx).await;
+        let _one = open(&env, &["/dir"], cx).await;
+        let _two = open(&env, &["/dir2"], cx).await;
+        configure(cx, true, None);
+        cx.run_until_parked();
+        let found = locks(&env.ide_dir);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_ne!(port_of(&found[0]), port_of(&found[1]));
+        let mut folders: Vec<_> = found
+            .iter()
+            .map(|path| lock_json(path)["workspaceFolders"].to_string())
+            .collect();
+        folders.sort();
+        assert_eq!(folders, [r#"["/dir"]"#, r#"["/dir2"]"#]);
+    }
+
+    #[gpui::test]
+    async fn lifecycle_remote_project_has_no_server(cx: &mut TestAppContext) {
+        let env = env(cx).await;
+        let project = Project::test(env.app_state.fs.clone(), [Path::new("/dir")], cx).await;
+        project.update(cx, |project, _| project.mark_as_collab_for_testing());
+        let (_multi, _) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        configure(cx, true, None);
+        cx.run_until_parked();
+        assert!(locks(&env.ide_dir).is_empty());
+    }
+
+    #[gpui::test]
+    async fn lifecycle_release_removes_lockfile(cx: &mut TestAppContext) {
+        let env = env(cx).await;
+        let project = Project::test(env.app_state.fs.clone(), [Path::new("/dir")], cx).await;
+        let mut window = cx.add_empty_window().clone();
+        let workspace =
+            window.new_window_entity(|window, cx| Workspace::test_new(project, window, cx));
+        configure(cx, true, None);
+        cx.run_until_parked();
+        assert_eq!(locks(&env.ide_dir).len(), 1);
+        drop(workspace);
+        window.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert!(locks(&env.ide_dir).is_empty());
+    }
+
+    #[gpui::test]
+    async fn lifecycle_app_quit_removes_lockfile(cx: &mut TestAppContext) {
+        let env = env(cx).await;
+        let _window = open(&env, &["/dir"], cx).await;
+        configure(cx, true, None);
+        cx.run_until_parked();
+        assert_eq!(locks(&env.ide_dir).len(), 1);
+        cx.update(|cx| cx.shutdown());
+        assert!(locks(&env.ide_dir).is_empty());
+    }
+
+    #[gpui::test]
+    async fn lifecycle_lock_follows_worktrees(cx: &mut TestAppContext) {
+        let env = env(cx).await;
+        let multi = open(&env, &["/dir"], cx).await;
+        configure(cx, true, None);
+        cx.run_until_parked();
+        let before = locks(&env.ide_dir);
+        assert_eq!(before.len(), 1);
+        let project = multi.read_with(cx, |multi, cx| multi.workspace().read(cx).project().clone());
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree("/dir2", true, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(locks(&env.ide_dir), before);
+        assert_eq!(
+            lock_json(&before[0])["workspaceFolders"],
+            serde_json::json!(["/dir", "/dir2"])
+        );
+    }
+
+    #[gpui::test]
+    async fn stale_zenith_lock_swept(cx: &mut TestAppContext) {
+        let env = env(cx).await;
+        let _window = open(&env, &["/dir"], cx).await;
+        std::fs::create_dir_all(&env.ide_dir).unwrap();
+        let lock = |name: &str, ide: &str| {
+            std::fs::write(
+                env.ide_dir.join(name),
+                format!(r#"{{"ideName":"{ide}","pid":2147483647,"authToken":"t"}}"#),
+            )
+            .unwrap();
+        };
+        lock("1.lock", "Zenith");
+        lock("2.lock", "Visual Studio Code");
+        configure(cx, true, None);
+        cx.run_until_parked();
+        let names: Vec<String> = locks(&env.ide_dir)
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(!names.contains(&"1.lock".to_string()), "{names:?}");
+        assert!(names.contains(&"2.lock".to_string()), "{names:?}");
+        assert_eq!(names.len(), 2, "ours plus 2.lock: {names:?}");
     }
 }
