@@ -78,7 +78,7 @@ Gates per chunk as UI-54 §5 (`cargo check -p zenith`, `cargo nextest run -p zen
 | | right token, no `Host` | `Forbidden` |
 | | right token, `Host: 127.0.0.1:<port>` / `localhost:<port>` | `Ok` / `Ok` |
 | | header spelled `X-Claude-Code-Ide-Authorization` | `Ok` |
-| `rpc_initialize` | `protocolVersion "2025-03-26"` / `"1999-01-01"` | result echoes `"2025-03-26"` both times; `serverInfo.name == "zenith"`; `capabilities.tools == {}` |
+| `rpc_initialize` | `protocolVersion "2025-03-26"` / `"1999-01-01"` | result always returns `"2025-03-26"` (both inputs); `serverInfo.name == "zenith"`; `capabilities.tools == {}` |
 | `rpc_notifications_get_no_reply` | `ide_connected`, `notifications/initialized` | `None` (superseded in 06.3a by `rpc_routes`) |
 | `rpc_tools` | `tools/list` / `tools/call` `getOpenEditors` | `{"tools":[]}` / `isError: true`, text `unknown tool` (superseded in 06.3a by `rpc_routes` + `tools_list_names`) |
 | `rpc_errors` | `ping` / `nope` / frame `not json{` | `{}` / `-32601` / `-32700` whose message does not contain `not json` |
@@ -99,7 +99,18 @@ Manual merge gate (owner, running app, decides the UNVERIFIED rows of 0.1): `"ze
 
 **06.3 — `selection_changed` + read tools** (fixes the owner's problem). Tools: `getCurrentSelection`, `getLatestSelection`, `getOpenEditors`, `getWorkspaceFolders`; path guard = UI-54 54.2 `paths_guard::resolve`, with the §0.3 canonicalise step (M1). S6 checked on the buffer holding the newest selection; multi-buffer, untitled or outside ⇒ nothing sent (M2). `getOpenEditors` uses the S6 filter (S4). Broadcast to every connected client on `ActiveItemChanged` and `SelectionsChanged`, debounced 100 ms trailing (one timer `Task` per server, replaced on each event). Positions via `PointUtf16`. `languageId` = language name lowercased, `"plaintext"` when none.
 
-**06.3a — DONE** (`0a55d5e14e`, review pending): tool relay, per-client outbox, `Route` in `rpc.rs`, `getWorkspaceFolders`. 06.2's `rpc_tools` and `rpc_notifications_get_no_reply` are superseded by `rpc_routes` + `tools_list_names` (owner approved 2026-12-06). Test `disable_closes_outboxes` is built. Remaining 06.3 rows below (selection, resolve, open editors) are 06.3b, not built.
+**06.3 status (2026-12-06).** 06.3a DONE (`0a55d5e14e`, Opus R1 clean). 06.3b DONE (`56d4c71a62`; fixes `dad620ecd2` single-file-root privacy, `928b7c5900` every parent directory; Opus R2 clean). 06.3c DONE (`9c9d589b24`; tests `de8f086852`; Opus R1: no MUST). Pending: a fix so a project cannot remove the user's `private_files` (in progress); the manual `/ide` gate.
+
+**06.3a:** tool relay, per-client outbox, `Route` in `rpc.rs`, `getWorkspaceFolders`. 06.2's `rpc_tools` and `rpc_notifications_get_no_reply` are superseded by `rpc_routes` + `tools_list_names` (owner approved 2026-12-06). Test `disable_closes_outboxes` is built. 06.3b is the path guard (`paths_guard.rs`); 06.3c is selection push and the three selection/editor tools (`selection.rs`, `selection_tests.rs`).
+
+Built behaviour (06.3b-c):
+- Error precedence: private > outside/untitled > multi-file > too large.
+- Messages: "path is private", "path is outside the project", "selection spans more than one file", "selection too large" (cap 1 MiB, counted in bytes).
+- The guard checks the names of a single-file worktree root and every parent directory.
+- The selection is pushed when a client becomes ready.
+- `selection_changed` is pushed for any editor whose selection changed.
+- `getOpenEditors` omits private and outside files, and lists a file twice if it is open in two panes.
+- A cursor at an excerpt boundary, and one buffer shown in several excerpts, give the multi-file message.
 
 Rules added 2026-12-06:
 - Push the current selection once when a client becomes ready (`ide_connected` or `notifications/initialized`). Zenith choice; PROTOCOL.md is silent; verify at the manual gate.
@@ -138,6 +149,23 @@ Rules added 2026-12-06:
 | `tools_list_names` | `tools/list` | sorted names `["getCurrentSelection","getLatestSelection","getOpenEditors","getWorkspaceFolders"]` |
 
 Manual gate (owner): select 3 lines in Zenith, ask Claude "what did I select?" ⇒ transcript shows `⧉ Selected 3 lines from a.php`.
+
+### 0.4a Preconditions for 06.7 (openDiff/Accept)
+
+Decide or build these before the blocking `openDiff`:
+- (a) `resolve` must return the canonical path, or `paths_guard::check` must run again immediately before any write or Accept (TOCTOU: a symlink swapped between resolve and Accept).
+- (b) The tool pump runs one call at a time with no timeout, and the connection does not read its socket while waiting for a reply. Rework first: pending replies in a `FuturesUnordered` inside the select loop; never block inside the pump.
+- (c) Decide whether `file_scan_exclusions` paths such as `.git/**` are refused.
+- (d) Hardlinks (nlink > 1) on write.
+
+### 0.4b Known gaps (after 06.3)
+
+- `CLAUDE_CONFIG_DIR` is read before the login-shell env loads (Dock launch).
+- Connection cap is 64 (`MAX_CONNECTIONS`, `43794b97aa`), but a local process can fill all 64 slots with unauthenticated stalled connections (5 s handshake timeout), so new clients are refused meanwhile: DoS only, no token exposure (C2). A smaller separate handshake limit would fix it.
+- Orphan empty lock file after a power loss (C3; no `sync_all`).
+- Test-only globals `CallsTap`, `LockDirOverride`, `ServeEndsImmediately` are compiled into release; gate with `cfg(test)` by 06.9.
+- `rootPath` is null with no folders; unverified whether Claude Code accepts that.
+- Unverified, all decided at the manual gate: Claude Code `Host`/`Origin` headers, acceptance of push-on-ready, `/ide` cwd/pid filtering.
 
 **06.4 — status bar item + call log** (UI-54 54.4 step 2; S9). UI: tests run in "One Light" and "Zenith Dark" (activate helper as `zenith_ui/src/theme_tests.rs:97`).
 
