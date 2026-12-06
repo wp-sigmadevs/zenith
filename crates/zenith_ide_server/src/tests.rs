@@ -819,6 +819,108 @@ mod ws_tests {
         );
     }
 
+    const INITIALIZED: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+    const CALL_EDITORS: &str =
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getOpenEditors"}}"#;
+
+    #[test]
+    fn ws_ping_answered_while_tool_waits() {
+        let (release, released) = futures::channel::oneshot::channel::<()>();
+        with_pump_server(
+            ws::HANDSHAKE_TIMEOUT,
+            ws::MAX_CONNECTIONS,
+            0,
+            move |mut calls| async move {
+                let mut outboxes = Vec::new();
+                let mut released = Some(released);
+                while let Some(call) = calls.next().await {
+                    match call {
+                        Call::Ready(outbox) => outboxes.push(outbox),
+                        Call::Tool { reply, .. } => {
+                            released.take().unwrap().await.unwrap();
+                            reply.send(json!({"tabs": []})).unwrap();
+                        }
+                        Call::Gone => {}
+                    }
+                }
+            },
+            |port| async move {
+                let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+                initialize(&mut socket).await;
+                socket.send(Message::text(INITIALIZED)).await.unwrap();
+                socket.send(Message::text(CALL_EDITORS)).await.unwrap();
+                socket
+                    .send(Message::text(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#))
+                    .await
+                    .unwrap();
+                socket.send(Message::Ping(Default::default())).await.unwrap();
+                let Some(Ok(Message::Text(text))) = socket.next().await else {
+                    panic!("no ping reply");
+                };
+                let reply: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                assert_eq!(reply, json!({"jsonrpc":"2.0","id":2,"result":{}}));
+                let Some(Ok(Message::Pong(_))) = socket.next().await else {
+                    panic!("no pong");
+                };
+                release.send(()).unwrap();
+                let Some(Ok(Message::Text(text))) = socket.next().await else {
+                    panic!("no tool reply");
+                };
+                let reply: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                assert_eq!(
+                    reply,
+                    json!({"jsonrpc":"2.0","id":1,"result":{
+                        "content":[{"type":"text","text":"{\"tabs\":[]}"}],"isError":false}})
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn ws_close_while_tool_waits() {
+        let canceled = Arc::new(AtomicUsize::new(0));
+        let seen = canceled.clone();
+        with_pump_server(
+            ws::HANDSHAKE_TIMEOUT,
+            ws::MAX_CONNECTIONS,
+            0,
+            move |mut calls| async move {
+                let mut outboxes = Vec::new();
+                while let Some(call) = calls.next().await {
+                    match call {
+                        Call::Ready(outbox) => outboxes.push(outbox),
+                        Call::Tool { reply, .. } => {
+                            // Held unanswered: the connection dropping must cancel it.
+                            for _ in 0..20 {
+                                if reply.is_canceled() {
+                                    canceled.fetch_add(1, Ordering::SeqCst);
+                                    break;
+                                }
+                                sleep(Duration::from_millis(50)).await;
+                            }
+                        }
+                        Call::Gone => {}
+                    }
+                }
+            },
+            |port| async move {
+                let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+                initialize(&mut socket).await;
+                socket.send(Message::text(INITIALIZED)).await.unwrap();
+                socket.send(Message::text(CALL_EDITORS)).await.unwrap();
+                sleep(Duration::from_millis(100)).await;
+                socket.send(Message::Close(None)).await.ok();
+                for _ in 0..30 {
+                    if seen.load(Ordering::SeqCst) == 1 {
+                        return;
+                    }
+                    sleep(Duration::from_millis(50)).await;
+                }
+                panic!("the pump never saw the call canceled");
+            },
+        );
+    }
+
     #[test]
     fn ws_drops_connections_over_the_cap() {
         with_server_cfg(Duration::from_secs(30), 3, 0, |port| async move {

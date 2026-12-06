@@ -189,6 +189,9 @@ async fn connection<T: Future>(
     };
     // Created on the first `Ready`; nothing is pushed to a client before that.
     let mut outbox: Option<mpsc::Receiver<Arc<str>>> = None;
+    // Tool calls awaiting their payload; the socket keeps being served meanwhile, and dropping
+    // them on exit cancels the senders the workspace side holds.
+    let mut replies = FuturesUnordered::new();
     loop {
         let event = {
             let note = async {
@@ -199,12 +202,25 @@ async fn connection<T: Future>(
             };
             select_biased! {
                 note = note.fuse() => Event::Note(note),
+                reply = replies.select_next_some() => Event::Reply(reply),
                 message = socket.next().fuse() => Event::Message(message),
             }
         };
         let message = match event {
             // Every sender gone: the server side shut down.
             Event::Note(None) | Event::Message(None) => break,
+            Event::Reply((id, Ok(payload))) => {
+                if socket
+                    .send(Message::text(rpc::tool_reply(id, &payload).to_string()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                continue;
+            }
+            // The workspace side dropped the call.
+            Event::Reply((_, Err(_))) => break,
             Event::Note(Some(note)) => {
                 if socket.send(Message::text(note.to_string())).await.is_err() {
                     break;
@@ -233,10 +249,8 @@ async fn connection<T: Future>(
                         if calls.send(Call::Tool { name, args, reply }).await.is_err() {
                             break;
                         }
-                        match answer.await {
-                            Ok(payload) => Some(rpc::tool_reply(id, &payload)),
-                            Err(_) => break,
-                        }
+                        replies.push(async move { (id, answer.await) });
+                        None
                     }
                 };
                 if let Some(reply) = reply
@@ -263,5 +277,6 @@ async fn connection<T: Future>(
 
 enum Event<M> {
     Note(Option<Arc<str>>),
+    Reply((Value, Result<Value, oneshot::Canceled>)),
     Message(Option<M>),
 }
