@@ -10623,18 +10623,30 @@ impl Render for Workspace {
                                     .bg(colors.background)
                                     .child(zoomed_element)
                                     .inset_0()
+                                    // Zenith: an absolute child ignores the container's rail padding.
+                                    .when(self.rails.is_some(), |this| {
+                                        this.left(RAIL_WIDTH).right(RAIL_WIDTH)
+                                    })
+                                    .debug_selector(|| "zenith-zoomed-overlay".into())
                                     .shadow_lg();
 
                                 if !WorkspaceSettings::get_global(cx).zoomed_padding {
                                     return Some(overlay);
                                 }
 
+                                // `gap` is `_2`, added to the rail inset.
+                                let rail = if self.rails.is_some() {
+                                    RAIL_WIDTH
+                                } else {
+                                    px(0.)
+                                };
+                                let gap = rail + window.rem_size() * 0.5;
                                 Some(match self.zoomed_position {
-                                    Some(DockPosition::Left) => overlay.right_2().border_r_1(),
-                                    Some(DockPosition::Right) => overlay.left_2().border_l_1(),
+                                    Some(DockPosition::Left) => overlay.right(gap).border_r_1(),
+                                    Some(DockPosition::Right) => overlay.left(gap).border_l_1(),
                                     Some(DockPosition::Bottom) => overlay.top_2().border_t_1(),
                                     None => {
-                                        overlay.top_2().bottom_2().left_2().right_2().border_1()
+                                        overlay.top_2().bottom_2().left(gap).right(gap).border_1()
                                     }
                                 })
                             }))
@@ -13408,7 +13420,7 @@ mod tests {
             panel
         });
         cx.run_until_parked();
-        panel.update(cx, |_, cx| cx.emit(PanelEvent::ZoomIn));
+        panel.update(cx, |_, cx| cx.emit(crate::dock::PanelEvent::ZoomIn));
         cx.run_until_parked();
 
         workspace.update_in(cx, |workspace, window, cx| {
@@ -16598,7 +16610,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        panel.update(cx, |_, cx| cx.emit(PanelEvent::ZoomIn));
+        panel.update(cx, |_, cx| cx.emit(crate::dock::PanelEvent::ZoomIn));
         cx.run_until_parked();
 
         workspace.read_with(cx, |workspace, _| {
@@ -17945,7 +17957,7 @@ mod tests {
         });
         cx.executor().run_until_parked();
 
-        panel.update(cx, |_, cx| cx.emit(PanelEvent::ZoomIn));
+        panel.update(cx, |_, cx| cx.emit(crate::dock::PanelEvent::ZoomIn));
         cx.executor().run_until_parked();
 
         workspace.update_in(cx, |workspace, window, cx| {
@@ -21580,7 +21592,7 @@ mod tests {
             workspace.toggle_panel_focus::<TestPanel>(window, cx);
             (zoomed_panel, sibling_panel)
         });
-        zoomed_panel.update(cx, |_, cx| cx.emit(PanelEvent::ZoomIn));
+        zoomed_panel.update(cx, |_, cx| cx.emit(crate::dock::PanelEvent::ZoomIn));
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, _| {
             assert_eq!(workspace.zoomed_position, Some(DockPosition::Bottom));
@@ -21606,7 +21618,7 @@ mod tests {
             );
         });
 
-        sibling_panel.update(cx, |_, cx| cx.emit(PanelEvent::ZoomIn));
+        sibling_panel.update(cx, |_, cx| cx.emit(crate::dock::PanelEvent::ZoomIn));
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, _| {
             assert_eq!(workspace.zoomed_position, Some(DockPosition::Bottom));
@@ -21884,6 +21896,66 @@ mod zenith_float_tests {
         cx.simulate_resize(size(px(1300.), px(800.)));
         cx.run_until_parked();
         assert!(cx.debug_bounds("zenith-floating-dock-Left").is_none());
+    }
+
+    struct RailProbe(&'static str);
+
+    impl Render for RailProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let name = self.0;
+            div()
+                .w(RAIL_WIDTH)
+                .h_full()
+                .debug_selector(move || name.to_string())
+        }
+    }
+
+    #[gpui::test]
+    async fn test_zoomed_panel_sits_between_the_rails(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        for position in [
+            DockPosition::Bottom,
+            DockPosition::Right,
+            DockPosition::Left,
+        ] {
+            for (width, height) in [(1400., 900.), (1000., 700.)] {
+                let fs = FakeFs::new(cx.executor());
+                let project = Project::test(fs, [], cx).await;
+                let (workspace, cx) =
+                    cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+                cx.update(|_, cx| cx.set_global(IslandsActive));
+                let panel = workspace.update_in(cx, |workspace, window, cx| {
+                    let left = cx.new(|_| RailProbe("test-rail-left")).into();
+                    let right = cx.new(|_| RailProbe("test-rail-right")).into();
+                    workspace.set_rails(left, right, cx);
+                    let panel = cx.new(|cx| TestPanel::new(position, 100, cx));
+                    workspace.add_panel(panel.clone(), window, cx);
+                    workspace.toggle_dock(position, window, cx);
+                    panel
+                });
+                cx.simulate_resize(size(px(width), px(height)));
+                cx.run_until_parked();
+                panel.update(cx, |_, cx| cx.emit(crate::dock::PanelEvent::ZoomIn));
+                cx.run_until_parked();
+                cx.simulate_resize(size(px(width), px(height)));
+                cx.run_until_parked();
+
+                let overlay = cx
+                    .debug_bounds("zenith-zoomed-overlay")
+                    .expect("a zoomed overlay");
+                let left = cx.debug_bounds("test-rail-left").expect("left rail");
+                let right = cx.debug_bounds("test-rail-right").expect("right rail");
+                let case = format!("{position:?} {width}x{height}");
+                assert!(
+                    overlay.left() >= left.right(),
+                    "{case}: under the left rail"
+                );
+                assert!(
+                    overlay.right() <= right.left(),
+                    "{case}: under the right rail"
+                );
+            }
+        }
     }
 
     struct FloatTestModal(gpui::FocusHandle);

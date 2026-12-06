@@ -207,20 +207,24 @@ impl TerminalPanel {
                     )
                     .child({
                         let zoomed = pane.is_zoomed();
-                        IconButton::new("toggle_zoom", IconName::Maximize)
-                            .icon_size(IconSize::Small)
-                            .toggle_state(zoomed)
-                            .selected_icon(IconName::Minimize)
-                            .on_click(cx.listener(|pane, _, window, cx| {
-                                pane.toggle_zoom(&workspace::ToggleZoom, window, cx);
-                            }))
-                            .tooltip(move |_window, cx| {
-                                Tooltip::for_action(
-                                    if zoomed { "Zoom Out" } else { "Zoom In" },
-                                    &ToggleZoom,
-                                    cx,
-                                )
-                            })
+                        div()
+                            .debug_selector(|| "terminal-zoom-toggle".into())
+                            .child(
+                                IconButton::new("toggle_zoom", IconName::Maximize)
+                                    .icon_size(IconSize::Small)
+                                    .toggle_state(zoomed)
+                                    .selected_icon(IconName::Minimize)
+                                    .on_click(cx.listener(|pane, _, window, cx| {
+                                        pane.toggle_zoom(&workspace::ToggleZoom, window, cx);
+                                    }))
+                                    .tooltip(move |_window, cx| {
+                                        Tooltip::for_action(
+                                            if zoomed { "Zoom Out" } else { "Zoom In" },
+                                            &ToggleZoom,
+                                            cx,
+                                        )
+                                    }),
+                            )
                     })
                     .into_any_element()
                     .into();
@@ -2543,6 +2547,94 @@ mod tests {
             .await
             .unwrap();
         cx.run_until_parked();
+    }
+
+    struct RailProbe(&'static str);
+
+    impl Render for RailProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let name = self.0;
+            div()
+                .w(workspace::RAIL_WIDTH)
+                .h_full()
+                .debug_selector(move || name.to_string())
+        }
+    }
+
+    #[gpui::test]
+    async fn test_zoomed_terminal_restore_button_is_visible_between_the_rails(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        init_test(cx);
+
+        for (width, height) in [(1400., 900.), (1000., 700.)] {
+            let fs = FakeFs::new(cx.executor());
+            let project = Project::test(fs, [], cx).await;
+            let window_handle =
+                cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+            let workspace = window_handle
+                .update(cx, |multi_workspace, _, _| {
+                    multi_workspace.workspace().clone()
+                })
+                .unwrap();
+            let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+            let panel = workspace.update_in(cx, |workspace, window, cx| {
+                let left = cx.new(|_| RailProbe("test-rail-left")).into();
+                let right = cx.new(|_| RailProbe("test-rail-right")).into();
+                workspace.set_rails(left, right, cx);
+                let panel = cx.new(|cx| TerminalPanel::new(workspace, window, cx));
+                workspace.add_panel(panel.clone(), window, cx);
+                workspace.toggle_dock(DockPosition::Bottom, window, cx);
+                panel
+            });
+            panel
+                .update_in(cx, |panel, window, cx| {
+                    panel.add_terminal_shell(false, None, RevealStrategy::Always, window, cx)
+                })
+                .await
+                .unwrap();
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+            cx.run_until_parked();
+            cx.dispatch_action(workspace::ToggleZoom);
+            cx.run_until_parked();
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+            cx.run_until_parked();
+
+            let case = format!("{width}x{height}");
+            assert!(
+                workspace.read_with(cx, |workspace, _| workspace.zoomed_item().is_some()),
+                "{case}: zoomed"
+            );
+            let overlay = cx.debug_bounds("zenith-zoomed-overlay").expect("overlay");
+            let left = cx.debug_bounds("test-rail-left").expect("left rail");
+            let right = cx.debug_bounds("test-rail-right").expect("right rail");
+            assert!(
+                overlay.left() >= left.right(),
+                "{case}: under the left rail"
+            );
+            assert!(
+                overlay.right() <= right.left(),
+                "{case}: under the right rail"
+            );
+            let button = cx
+                .debug_bounds("terminal-zoom-toggle")
+                .unwrap_or_else(|| panic!("{case}: no zoom toggle"));
+            assert!(
+                overlay.contains(&button.origin)
+                    && overlay.contains(&button.bottom_right())
+                    && button.right() <= right.left(),
+                "{case}: zoom toggle {button:?} not inside {overlay:?}"
+            );
+
+            cx.simulate_click(button.center(), Modifiers::none());
+            cx.run_until_parked();
+            assert!(
+                workspace.read_with(cx, |workspace, _| workspace.zoomed_item().is_none()),
+                "{case}: clicking the toggle restores"
+            );
+            assert!(!panel.read_with(cx, |p, cx| p.active_pane.read(cx).is_zoomed()));
+        }
     }
 
     #[gpui::test]
