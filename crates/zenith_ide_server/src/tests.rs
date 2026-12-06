@@ -125,6 +125,17 @@ fn rpc_hello_carries_client_name() {
 }
 
 #[test]
+fn client_name_drops_format_chars() {
+    let name = |raw: &str| rpc::client_name(Some(raw)).to_string();
+    assert_eq!(name("a\u{00AD}b\u{2028}c\u{FE0F}"), "abc");
+    assert_eq!(name("a\u{2029}b\u{034F}c\u{180E}d"), "abcd");
+    assert_eq!(name("a\u{115F}b\u{1160}c\u{3164}d\u{FFA0}e"), "abcde");
+    assert_eq!(name("a\u{E0041}b\u{E0000}c\u{FE00}"), "abc");
+    assert_eq!(name("\u{2028}\u{00AD}"), "unknown client");
+    assert_eq!(name("claude-code"), "claude-code");
+}
+
+#[test]
 fn rpc_denied_shape() {
     assert_eq!(
         rpc::denied(json!(5)),
@@ -1378,6 +1389,46 @@ mod ws_tests {
             send(&mut a, call_tool(7)).await;
             assert_eq!(recv(&mut a).await, denied(7));
             assert_eq!(probe.tools(), 0);
+        });
+    }
+
+    #[test]
+    fn ready_before_held_calls() {
+        with_probe(Policy::Hold, |port, probe| async move {
+            let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+            send(&mut socket, hello(1, "claude-code")).await;
+            send(&mut socket, INITIALIZED.into()).await;
+            assert_eq!(recv(&mut socket).await["id"], 1);
+            for id in 2..5 {
+                send(&mut socket, call_tool(id)).await;
+            }
+            assert!(quiet(&mut socket, 200).await, "held calls answered early");
+            probe.decide(0, Consent::AllowedOnce).await;
+            let mut ids = Vec::new();
+            while ids.len() < 3 {
+                let frame = recv(&mut socket).await;
+                if frame["method"] != "selection_changed" {
+                    ids.push(frame["id"].as_u64().unwrap());
+                }
+            }
+            assert_eq!(ids, [2, 3, 4], "held calls keep their order");
+            let tool = |n: u64| {
+                Seen::Tool(
+                    "claude-code".into(),
+                    "getOpenEditors".into(),
+                    format!(r#"{{"n":{n}}}"#),
+                )
+            };
+            assert_eq!(
+                probe.seen(),
+                vec![
+                    Seen::Hello("claude-code".into()),
+                    Seen::Ready,
+                    tool(2),
+                    tool(3),
+                    tool(4)
+                ]
+            );
         });
     }
 

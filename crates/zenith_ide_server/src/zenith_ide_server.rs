@@ -3,6 +3,9 @@
 //! workspace, and the per-workspace lifecycle.
 
 pub mod consent;
+mod consent_modal;
+#[cfg(test)]
+mod consent_tests;
 pub mod lockfile;
 pub mod paths_guard;
 pub mod rpc;
@@ -19,8 +22,18 @@ pub mod token;
 pub mod tools;
 pub mod ws;
 
-use gpui::App;
+use gpui::{App, actions};
 use settings::{RegisterSetting, Settings, SettingsContent};
+
+actions!(
+    zenith_ide_server,
+    [
+        /// Opens the question about a program that wants to connect to the IDE server.
+        ApproveConnection,
+        /// Forgets every "Always allow" answer and disconnects the programs that were allowed.
+        ForgetConnectionApprovals
+    ]
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, RegisterSetting)]
 pub struct IdeServerSettings {

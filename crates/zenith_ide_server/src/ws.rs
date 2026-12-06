@@ -259,6 +259,14 @@ async fn connection<T: Future>(
                 let mut out = Vec::new();
                 let mut closed = false;
                 if consent.allows() {
+                    // Ready first: it may wait for queue room, which the held calls would take.
+                    if said_ready && outbox.is_none() {
+                        let (tx, rx) = mpsc::channel(OUTBOX);
+                        if calls.send(Call::Ready(tx)).await.is_err() {
+                            break;
+                        }
+                        outbox = Some(rx);
+                    }
                     // Held calls are bounded by `MAX_HELD`, so they skip the in-flight cap.
                     for (id, name, args) in held.drain(..) {
                         match dispatch(&mut calls, &client, id, name, args) {
@@ -274,13 +282,6 @@ async fn connection<T: Future>(
                     }
                     if closed {
                         break;
-                    }
-                    if said_ready && outbox.is_none() {
-                        let (tx, rx) = mpsc::channel(OUTBOX);
-                        if calls.send(Call::Ready(tx)).await.is_err() {
-                            break;
-                        }
-                        outbox = Some(rx);
                     }
                 } else {
                     out.extend(held.drain(..).map(|(id, ..)| rpc::denied(id)));

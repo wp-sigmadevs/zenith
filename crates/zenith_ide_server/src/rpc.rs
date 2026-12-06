@@ -58,9 +58,17 @@ pub fn too_many_held(id: Value) -> Value {
     error(id, -32000, "Too many calls waiting for approval")
 }
 
-/// Characters that hide or reorder text, dropped from names the client reports.
+/// Characters that hide, join or reorder text, dropped from names the client reports: Unicode
+/// categories Cf, Zl and Zp (hand-listed: no category table is in the tree) and the
+/// default-ignorable fillers and variation selectors that Cf leaves out.
 fn invisible(c: char) -> bool {
-    matches!(c, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+    matches!(c,
+        '\u{AD}' | '\u{34F}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}'
+        | '\u{890}'..='\u{891}' | '\u{8E2}' | '\u{115F}' | '\u{1160}' | '\u{180E}'
+        | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+        | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{110BD}' | '\u{110CD}' | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
 /// The name a client reports, safe to show to the user: no control or invisible characters, at

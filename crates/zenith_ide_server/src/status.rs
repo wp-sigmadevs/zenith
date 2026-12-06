@@ -1,6 +1,6 @@
 //! Status-bar line for the IDE server: hidden while it is off, otherwise one short sentence.
 
-use crate::server::IdeServer;
+use crate::{ApproveConnection, server::IdeServer};
 use gpui::{Entity, Hsla, Role, SharedString, Subscription};
 use theme::ActiveTheme as _;
 use ui::prelude::*;
@@ -72,13 +72,21 @@ impl IdeStatus {
 
 impl Render for IdeStatus {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let waiting = matches!(self.kind, StatusKind::Pending(_));
         div().when_some(status_text(&self.kind), |this, (text, tone)| {
             this.child(
                 div()
                     .id("zenith-ide-status")
                     .debug_selector(|| "zenith-ide-status".into())
-                    .role(Role::Status)
+                    .role(if waiting { Role::Button } else { Role::Status })
                     .aria_label(text.clone())
+                    // Only while a client waits: a click asks the question (the same action as
+                    // the palette's "approve connection").
+                    .when(waiting, |this| {
+                        this.cursor_pointer().on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(ApproveConnection), cx)
+                        })
+                    })
                     .child(
                         Label::new(text)
                             .size(LabelSize::Small)

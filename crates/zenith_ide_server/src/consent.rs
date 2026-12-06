@@ -1,5 +1,9 @@
-//! What a client may do, decided per connection. Pure data; the state machine lives in `ws.rs`
-//! and the answers in `server.rs`.
+//! What a client may do, decided per connection: the state machine lives in `ws.rs` and the
+//! answers in `server.rs`. This file holds the data and the store of "always" answers.
+
+use db::kvp::KeyValueStore;
+use gpui::App;
+use util::ResultExt as _;
 
 /// How far the user has trusted one client. Every connection starts `Pending`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,8 +23,40 @@ impl Consent {
 /// Tool calls one connection may hold while it waits for an answer.
 pub const MAX_HELD: usize = 16;
 
-/// What an answer is remembered under: the project's roots plus the client's name. The 06.5c
-/// store of "always" answers uses it too.
+/// Namespace of the "always" answers in the key-value store.
+pub const NAMESPACE: &str = "zenith_ide_server_consent";
+const ALLOW: &str = "allow";
+
+/// Clients that may wait for an answer at once; further ones are refused without asking.
+pub const MAX_PENDING: usize = 8;
+
+/// What an answer is remembered under: the project's roots plus the client's name.
 pub fn key(roots: &[String], name: &str) -> String {
     format!("{}\0{name}", roots.join("\0"))
+}
+
+/// Whether the user said "always allow" for `key` in an earlier run. A read error counts as no.
+pub fn stored_allow(key: &str, cx: &App) -> bool {
+    KeyValueStore::global(cx)
+        .scoped(NAMESPACE)
+        .read(key)
+        .log_err()
+        .flatten()
+        .as_deref()
+        == Some(ALLOW)
+}
+
+pub fn store_allow(key: String, cx: &App) {
+    let store = KeyValueStore::global(cx);
+    db::write_and_log(cx, move || async move {
+        store.scoped(NAMESPACE).write(key, ALLOW.into()).await
+    });
+}
+
+/// Removes every stored "always" answer.
+pub fn forget_stored(cx: &App) {
+    let store = KeyValueStore::global(cx);
+    db::write_and_log(cx, move || async move {
+        store.scoped(NAMESPACE).delete_all().await
+    });
 }

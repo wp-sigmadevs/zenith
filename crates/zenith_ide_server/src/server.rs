@@ -3,8 +3,9 @@
 //! or the app quits.
 
 use crate::{
-    IdeServerSettings,
-    consent::{self, Consent},
+    ApproveConnection, ForgetConnectionApprovals, IdeServerSettings,
+    consent::{self, Consent, MAX_PENDING},
+    consent_modal,
     lockfile::{self, LockContent, remove_lockfile, sweep_stale, write_lockfile},
     rpc,
     selection::selection,
@@ -18,7 +19,8 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use gpui::{
-    App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task, WeakEntity,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, Global, SharedString, Subscription,
+    Task, WeakEntity,
 };
 use project::Project;
 use settings::{Settings as _, SettingsStore};
@@ -112,7 +114,8 @@ pub(crate) fn init(cx: &mut App) {
         }
         let project = workspace.project().clone();
         let this = cx.entity();
-        let server = cx.new(|cx| IdeServer::new(project, &this, cx));
+        let window_handle = window.window_handle();
+        let server = cx.new(|cx| IdeServer::new(project, &this, window_handle, cx));
         let item = cx.new(|cx| IdeStatus::new(&server, cx));
         workspace
             .status_bar()
@@ -121,6 +124,22 @@ pub(crate) fn init(cx: &mut App) {
         if cx.has_global::<ServerTap>() {
             cx.global_mut::<ServerTap>().0.push(server.downgrade());
         }
+        let approve = server.downgrade();
+        workspace.register_action(move |workspace, _: &ApproveConnection, window, cx| {
+            // This handler holds the workspace, so it opens the modal directly.
+            let Some(server) = approve.upgrade() else {
+                return;
+            };
+            if let Some(front) = server.read(cx).pending_front() {
+                consent_modal::open(workspace, &server, front, window, cx);
+            }
+        });
+        let forget = server.downgrade();
+        workspace.register_action(move |_, _: &ForgetConnectionApprovals, _, cx| {
+            if let Some(server) = forget.upgrade() {
+                server.update(cx, |server, cx| server.forget_approvals(cx));
+            }
+        });
         // The server lives exactly as long as the workspace.
         cx.on_release(move |_, _| drop(server)).detach();
     })
@@ -132,6 +151,8 @@ struct PendingClient {
     id: u64,
     key: String,
     name: SharedString,
+    // False when the project has no folder: "always" is then not stored.
+    persist: bool,
     decision: oneshot::Sender<Consent>,
 }
 
@@ -145,6 +166,8 @@ struct Running {
     session: HashMap<String, Consent>,
     // Clients waiting for an answer, oldest first.
     pending: VecDeque<PendingClient>,
+    // Whether the pending-queue cap was already logged this run.
+    cap_logged: bool,
     // Foreground watcher around the serve task; dropping `Running` cancels both.
     _serve: Task<()>,
     // Answers the connections' calls on the foreground.
@@ -161,6 +184,7 @@ impl Drop for Running {
 pub(crate) struct IdeServer {
     pub(crate) project: Entity<Project>,
     pub(crate) workspace: WeakEntity<Workspace>,
+    window: AnyWindowHandle,
     /// The editor whose selection changed last; it may no longer be the active item.
     pub(crate) last_editor: Option<WeakEntity<Editor>>,
     running: Option<Running>,
@@ -207,15 +231,18 @@ impl IdeServer {
         cx.notify();
     }
 
-    /// A new client asks for consent. An answer already given this run is reused; otherwise the
-    /// client waits in the queue for `decide`.
+    /// A new client asks for consent. An answer already given this run, or stored as "always"
+    /// for this project, is reused; otherwise the client waits in the queue for `decide` and the
+    /// consent modal is shown.
     fn on_hello(
         &mut self,
         client: Arc<str>,
         decision: oneshot::Sender<Consent>,
         cx: &mut Context<Self>,
     ) {
-        let key = consent::key(&self.roots(cx), &client);
+        let roots = self.roots(cx);
+        let key = consent::key(&roots, &client);
+        let persist = !roots.is_empty();
         // Stopped meanwhile: dropping `decision` makes the connection treat it as a refusal.
         let Some(running) = &mut self.running else {
             return;
@@ -224,20 +251,69 @@ impl IdeServer {
             decision.send(*known).ok();
             return;
         }
+        if persist && consent::stored_allow(&key, cx) {
+            running.session.insert(key, Consent::AllowedAlways);
+            decision.send(Consent::AllowedAlways).ok();
+            return;
+        }
+        if running.pending.len() >= MAX_PENDING {
+            // Fail closed, and do not remember it: the user never saw this client.
+            if !std::mem::replace(&mut running.cap_logged, true) {
+                log::warn!("ide server: too many clients waiting for approval; refusing more");
+            }
+            decision.send(Consent::Denied).ok();
+            return;
+        }
         let id = self.next_id;
         self.next_id += 1;
         running.pending.push_back(PendingClient {
             id,
             key,
             name: client.as_ref().into(),
+            persist,
             decision,
         });
+        cx.notify();
+        self.show_consent(cx);
+    }
+
+    /// The waiting client the modal asks about: its decision id and name.
+    pub(crate) fn pending_front(&self) -> Option<(u64, SharedString)> {
+        let waiting = self.running.as_ref()?.pending.front()?;
+        Some((waiting.id, waiting.name.clone()))
+    }
+
+    /// Opens the consent modal in this server's window. Does nothing when one is open or when
+    /// another modal refuses to close; `ApproveConnection` is the way back then.
+    fn show_consent(&self, cx: &mut Context<Self>) {
+        let (Some(front), Some(workspace)) = (self.pending_front(), self.workspace.upgrade())
+        else {
+            return;
+        };
+        let server = cx.entity();
+        self.window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    consent_modal::open(workspace, &server, front, window, cx)
+                })
+            })
+            .ok();
+    }
+
+    /// Revokes every approval: forgets the stored "always" answers and this run's answers, and
+    /// closes the connections that have said `initialized` (their outboxes drop), so each client
+    /// is asked again when it reconnects. Clients still waiting stay waiting.
+    pub(crate) fn forget_approvals(&mut self, cx: &mut Context<Self>) {
+        consent::forget_stored(cx);
+        if let Some(running) = &mut self.running {
+            running.session.clear();
+            running.clients.clear();
+        }
         cx.notify();
     }
 
     /// Records the user's answer for the waiting client `id` and for every other one waiting
     /// under the same key. An unknown `id` (a stale click) does nothing.
-    #[allow(dead_code)] // the consent modal calls it from 06.5c; until then only tests do
     pub(crate) fn decide(&mut self, id: u64, consent: Consent, cx: &mut Context<Self>) {
         let Some(running) = &mut self.running else {
             return;
@@ -249,6 +325,7 @@ impl IdeServer {
             return;
         }
         let key = running.pending[at].key.clone();
+        let persist = running.pending[at].persist;
         running.session.insert(key.clone(), consent);
         let (same, rest): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut running.pending)
             .into_iter()
@@ -257,6 +334,9 @@ impl IdeServer {
         for waiting in same {
             // The client may have left meanwhile; nothing to tell it then.
             waiting.decision.send(consent).ok();
+        }
+        if consent == Consent::AllowedAlways && persist {
+            consent::store_allow(key, cx);
         }
         cx.notify();
     }
@@ -293,6 +373,7 @@ impl IdeServer {
     fn new(
         project: Entity<Project>,
         workspace: &Entity<Workspace>,
+        window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
@@ -318,6 +399,7 @@ impl IdeServer {
         let mut this = Self {
             project,
             workspace: workspace.downgrade(),
+            window,
             last_editor: None,
             running: None,
             next_id: 0,
@@ -473,6 +555,7 @@ impl IdeServer {
             clients: Vec::new(),
             session: HashMap::new(),
             pending: VecDeque::new(),
+            cap_logged: false,
             _serve: serve,
             _pump: pump,
         })

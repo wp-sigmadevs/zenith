@@ -23427,6 +23427,7 @@ dependencies = [
  "anyhow",
  "assets",
  "async-tungstenite",
+ "db",
  "editor",
  "fs",
  "futures 0.3.34",
@@ -23435,6 +23436,7 @@ dependencies = [
  "language",
  "libc",
  "log",
+ "menu",
  "project",
  "rand 0.9.4",
  "serde",
@@ -23448,6 +23450,7 @@ dependencies = [
  "url",
  "util",
  "workspace",
+ "zenith_ui",
 ]
 
 [[package]]
