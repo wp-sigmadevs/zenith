@@ -1,15 +1,16 @@
 //! Tool bodies. They run on the foreground with workspace access; connections only relay.
 
-use crate::{diagnostics, paths_guard, selection::selection, server::IdeServer};
+use crate::{diagnostics, open_file, paths_guard, selection::selection, server::IdeServer};
 use editor::Editor;
 use futures::future::{Either, select};
-use gpui::{App, AsyncApp, BackgroundExecutor, Entity, WeakEntity};
+use gpui::{AnyWindowHandle, App, AsyncApp, BackgroundExecutor, Entity, WeakEntity};
 use language::Buffer;
 use project::{Project, ProjectPath};
 use serde_json::{Value, json};
 use std::{future::Future, path::PathBuf, pin::pin, time::Duration};
+use workspace::Workspace;
 
-/// How long one `getDiagnostics` call may run; the pump serves one call at a time.
+/// How long one `getDiagnostics` or `openFile` call may run; the pump serves one call at a time.
 const DEADLINE: Duration = Duration::from_secs(10);
 
 /// What the tools need from the server, taken in one foreground turn.
@@ -17,6 +18,8 @@ struct Context {
     project: Entity<Project>,
     active: Option<Entity<Editor>>,
     latest: Option<WeakEntity<Editor>>,
+    workspace: WeakEntity<Workspace>,
+    window: AnyWindowHandle,
 }
 
 /// An open editor tab, before the path guard has looked at it.
@@ -35,6 +38,21 @@ pub(crate) fn failure(message: &str) -> Value {
 
 /// A tool's answer and, for the call log, the project-relative path it was asked about.
 pub(crate) type Answer = (Value, Option<String>);
+
+/// Test hook: while set, `getDiagnostics` and `openFile` wait forever inside their bodies, so a
+/// test can see the deadline around them fire.
+#[cfg(test)]
+pub(crate) struct Stall;
+
+#[cfg(test)]
+impl gpui::Global for Stall {}
+
+#[cfg(test)]
+pub(crate) async fn stalled(cx: &mut AsyncApp) {
+    if cx.update(|cx| cx.has_global::<Stall>()) {
+        std::future::pending::<()>().await;
+    }
+}
 
 /// Runs `body`, or answers "timed out" after [`DEADLINE`] and drops it (which cancels its work).
 pub(crate) async fn with_deadline(
@@ -58,11 +76,15 @@ pub(crate) async fn call(
         project: server.project.clone(),
         active: server.active_editor(cx),
         latest: server.last_editor.clone(),
+        workspace: server.workspace.clone(),
+        window: server.window,
     });
     let Ok(Context {
         project,
         active,
         latest,
+        workspace,
+        window,
     }) = context
     else {
         return (failure("the server has stopped"), None);
@@ -86,6 +108,11 @@ pub(crate) async fn call(
         "getDiagnostics" => {
             let executor = cx.background_executor().clone();
             return with_deadline(&executor, diagnostics::run(project, args, cx)).await;
+        }
+        "openFile" => {
+            let executor = cx.background_executor().clone();
+            let body = open_file::run(project, workspace, window, args, cx);
+            return with_deadline(&executor, body).await;
         }
         _ => failure("unknown tool"),
     };

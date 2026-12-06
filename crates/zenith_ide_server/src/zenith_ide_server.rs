@@ -10,6 +10,9 @@ mod diagnostics;
 #[cfg(test)]
 mod diagnostics_tests;
 pub mod lockfile;
+mod open_file;
+#[cfg(test)]
+mod open_file_tests;
 pub mod paths_guard;
 pub mod rpc;
 mod selection;

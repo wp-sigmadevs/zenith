@@ -6,8 +6,8 @@ use std::sync::Arc;
 /// The MCP revision the server speaks. Clients that ask for another one are told this one.
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
 
-/// The tools the server offers. Only `getDiagnostics` takes an argument (see [`input_schema`]).
-pub const TOOLS: [(&str, &str); 5] = [
+/// The tools the server offers. Only `getDiagnostics` and `openFile` take arguments (see [`input_schema`]).
+pub const TOOLS: [(&str, &str); 6] = [
     (
         "getCurrentSelection",
         "The selection or cursor of the active editor",
@@ -22,12 +22,28 @@ pub const TOOLS: [(&str, &str); 5] = [
     ),
     ("getOpenEditors", "The open editor tabs"),
     ("getWorkspaceFolders", "The workspace folders"),
+    (
+        "openFile",
+        "Open a project file in the editor and optionally select text in it",
+    ),
 ];
 
 /// The JSON schema of a tool's arguments.
 fn input_schema(name: &str) -> Value {
     match name {
         "getDiagnostics" => json!({"type": "object", "properties": {"uri": {"type": "string"}}}),
+        "openFile" => json!({
+            "type": "object",
+            "properties": {
+                "filePath": {"type": "string"},
+                "preview": {"type": "boolean"},
+                "startText": {"type": "string"},
+                "endText": {"type": "string"},
+                "selectToEndOfLine": {"type": "boolean"},
+                "makeFrontmost": {"type": "boolean"},
+            },
+            "required": ["filePath"],
+        }),
         _ => json!({"type": "object", "properties": {}}),
     }
 }

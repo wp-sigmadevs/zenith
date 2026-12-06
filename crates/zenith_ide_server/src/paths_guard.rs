@@ -4,7 +4,10 @@
 
 use gpui::{App, AsyncApp, Entity};
 use project::{Project, ProjectPath, Worktree};
-use std::path::{Component, Path, PathBuf};
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
 use util::{paths::PathStyle, rel_path::RelPath};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +73,17 @@ pub async fn check(
     path: ProjectPath,
     cx: &mut AsyncApp,
 ) -> Result<PathBuf, PathError> {
+    check_canonical(project, path, cx)
+        .await
+        .map(|(canonical, _)| canonical)
+}
+
+/// [`check`], also returning the canonical path relative to its worktree root.
+async fn check_canonical(
+    project: Entity<Project>,
+    path: ProjectPath,
+    cx: &mut AsyncApp,
+) -> Result<(PathBuf, Arc<RelPath>), PathError> {
     let (worktree, link, single_file, root, fs) = cx.update(|cx| {
         let project = project.read(cx);
         let (worktree, link, single_file) = check_link(project, &path, cx)?;
@@ -100,7 +114,29 @@ pub async fn check(
     if private {
         return Err(PathError::Private);
     }
-    Ok(canonical)
+    let relative = relative.into_arc();
+    Ok((canonical, relative))
+}
+
+/// Largest file opened for its contents, in bytes.
+pub(crate) const MAX_FILE_BYTES: u64 = 16 << 20;
+
+/// The path guard, then the file itself: a directory, pipe or huge file is not opened.
+pub(crate) async fn check_file(
+    project: &Entity<Project>,
+    path: &ProjectPath,
+    cx: &mut AsyncApp,
+) -> Result<(), &'static str> {
+    let canonical = check(project.clone(), path.clone(), cx)
+        .await
+        .map_err(|err| err.message())?;
+    let fs = cx.update(|cx| project.read(cx).fs().clone());
+    match fs.metadata(&canonical).await {
+        Ok(Some(meta)) if meta.is_dir || meta.is_fifo => Err("path is not a file"),
+        Ok(Some(meta)) if meta.len > MAX_FILE_BYTES => Err("file is too large"),
+        Ok(Some(_)) => Ok(()),
+        _ => Err("could not open file"),
+    }
 }
 
 /// The path of a `file:///` URI, percent-decoded once. Anything else is `None`: another scheme, a
@@ -116,9 +152,9 @@ pub fn uri_path(uri: &str) -> Option<String> {
     Some(decoded.into_owned())
 }
 
-/// Turns an agent-supplied absolute path into a checked project path.
-pub async fn resolve(
-    project: Entity<Project>,
+/// The project path of an agent-supplied absolute path, before the file system has been asked.
+fn link_path(
+    project: &Entity<Project>,
     raw: &str,
     cx: &mut AsyncApp,
 ) -> Result<ProjectPath, PathError> {
@@ -129,11 +165,35 @@ pub async fn resolve(
     if !raw.is_absolute() {
         return Err(PathError::OutsideProject);
     }
-    let path = cx
-        .update(|cx| project.read(cx).find_project_path(raw, cx))
-        .ok_or(PathError::OutsideProject)?;
+    cx.update(|cx| project.read(cx).find_project_path(raw, cx))
+        .ok_or(PathError::OutsideProject)
+}
+
+/// Turns an agent-supplied absolute path into a checked project path.
+pub async fn resolve(
+    project: Entity<Project>,
+    raw: &str,
+    cx: &mut AsyncApp,
+) -> Result<ProjectPath, PathError> {
+    let path = link_path(&project, raw, cx)?;
     check(project, path.clone(), cx).await?;
     Ok(path)
+}
+
+/// Like [`resolve`], but returns the canonical path (symlinks resolved) relative to its worktree,
+/// so opening it cannot be redirected by a link swapped after the check.
+pub async fn resolve_target(
+    project: Entity<Project>,
+    raw: &str,
+    cx: &mut AsyncApp,
+) -> Result<ProjectPath, PathError> {
+    let path = link_path(&project, raw, cx)?;
+    let worktree_id = path.worktree_id;
+    let (_, relative) = check_canonical(project, path, cx).await?;
+    Ok(ProjectPath {
+        worktree_id,
+        path: relative,
+    })
 }
 
 #[cfg(test)]

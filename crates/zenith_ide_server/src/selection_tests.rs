@@ -58,6 +58,8 @@ pub(crate) async fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestC
         .await;
     fs.insert_symlink("/dir/notes.md", PathBuf::from("/etc/hosts"))
         .await;
+    fs.insert_symlink("/dir/link.php", PathBuf::from("/dir/a.php"))
+        .await;
     let project = Project::test(app_state.fs.clone(), ["/dir".as_ref()], cx).await;
     project.read_with(cx, |project, _| {
         project.languages().add(Arc::new(Language::new(
@@ -210,7 +212,11 @@ async fn open_untitled(f: &Fixture, cx: &mut VisualTestContext) -> Entity<Editor
 }
 
 /// One editor over the first rows of each named file.
-async fn open_multi(f: &Fixture, names: &[&str], cx: &mut VisualTestContext) -> Entity<Editor> {
+pub(crate) async fn open_multi(
+    f: &Fixture,
+    names: &[&str],
+    cx: &mut VisualTestContext,
+) -> Entity<Editor> {
     let mut buffers = Vec::new();
     for name in names {
         let path = format!("/dir/{name}");

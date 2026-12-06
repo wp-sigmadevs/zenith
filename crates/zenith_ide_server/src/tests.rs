@@ -185,24 +185,36 @@ fn rpc_errors() {
     }
 }
 
-const FIVE: [&str; 5] = [
+const SIX: [&str; 6] = [
     "getCurrentSelection",
     "getDiagnostics",
     "getLatestSelection",
     "getOpenEditors",
     "getWorkspaceFolders",
+    "openFile",
 ];
 
 #[test]
 fn rpc_tools() {
     let list = reply(r#"{"jsonrpc":"2.0","id":6,"method":"tools/list"}"#);
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 6);
     for tool in tools {
-        let expected = if tool["name"] == "getDiagnostics" {
-            json!({"type":"object","properties":{"uri":{"type":"string"}}})
-        } else {
-            json!({"type":"object","properties":{}})
+        let expected = match tool["name"].as_str().unwrap() {
+            "getDiagnostics" => json!({"type":"object","properties":{"uri":{"type":"string"}}}),
+            "openFile" => json!({
+                "type": "object",
+                "properties": {
+                    "filePath": {"type": "string"},
+                    "preview": {"type": "boolean"},
+                    "startText": {"type": "string"},
+                    "endText": {"type": "string"},
+                    "selectToEndOfLine": {"type": "boolean"},
+                    "makeFrontmost": {"type": "boolean"},
+                },
+                "required": ["filePath"],
+            }),
+            _ => json!({"type":"object","properties":{}}),
         };
         assert_eq!(tool["inputSchema"], expected, "{}", tool["name"]);
     }
@@ -224,7 +236,7 @@ fn tools_list_names() {
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, FIVE);
+    assert_eq!(names, SIX);
 }
 
 #[test]
@@ -1340,6 +1352,23 @@ mod ws_tests {
             assert_eq!(recv(&mut socket).await["id"], 2);
             assert_eq!(recv(&mut socket).await["id"], 3);
             assert!(quiet(&mut socket, 200).await, "held call answered early");
+            probe.decide(0, Consent::Denied).await;
+            assert_eq!(recv(&mut socket).await, denied(1));
+            assert_eq!(probe.tools(), 0);
+        });
+    }
+
+    #[test]
+    fn open_file_held_until_consent() {
+        with_probe(Policy::Hold, |port, probe| async move {
+            let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+            send(&mut socket, hello(2, "claude-code")).await;
+            assert_eq!(recv(&mut socket).await["id"], 2);
+            let open_file = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"openFile","arguments":{"filePath":"/dir/a.php"}}});
+            send(&mut socket, open_file.to_string()).await;
+            assert!(quiet(&mut socket, 200).await, "answered before consent");
+            assert_eq!(probe.tools(), 0);
             probe.decide(0, Consent::Denied).await;
             assert_eq!(recv(&mut socket).await, denied(1));
             assert_eq!(probe.tools(), 0);

@@ -16,8 +16,6 @@ const MAX_FILES: usize = 100;
 const MAX_ENTRIES: usize = 500;
 /// Characters of one diagnostic message.
 const MAX_MESSAGE: usize = 1000;
-/// Largest file opened for its diagnostics, in bytes.
-const MAX_FILE_BYTES: u64 = 16 << 20;
 
 /// LSP numbers 1 to 4; anything else is a hint.
 fn severity_name(severity: impl serde::Serialize) -> &'static str {
@@ -41,24 +39,6 @@ fn link_uri(project: &Project, path: &ProjectPath, cx: &gpui::App) -> Option<Str
     url::Url::from_file_path(link).ok().map(String::from)
 }
 
-/// The path guard, then the file itself: a directory, pipe or huge file is not opened.
-async fn guard(
-    project: &Entity<Project>,
-    path: &ProjectPath,
-    cx: &mut AsyncApp,
-) -> Result<(), &'static str> {
-    let canonical = paths_guard::check(project.clone(), path.clone(), cx)
-        .await
-        .map_err(|err| err.message())?;
-    let fs = cx.update(|cx| project.read(cx).fs().clone());
-    match fs.metadata(&canonical).await {
-        Ok(Some(meta)) if meta.is_dir || meta.is_fifo => Err("path is not a file"),
-        Ok(Some(meta)) if meta.len > MAX_FILE_BYTES => Err("file is too large"),
-        Ok(Some(_)) => Ok(()),
-        _ => Err("could not open file"),
-    }
-}
-
 /// `{uri, diagnostics}` of one guarded file; takes at most `budget` entries from it.
 async fn file_entry(
     project: &Entity<Project>,
@@ -66,7 +46,7 @@ async fn file_entry(
     budget: &mut usize,
     cx: &mut AsyncApp,
 ) -> Result<Value, &'static str> {
-    guard(project, &path, cx).await?;
+    paths_guard::check_file(project, &path, cx).await?;
     let opened = project.update(cx, |project, cx| project.open_buffer(path.clone(), cx));
     let buffer: Entity<Buffer> = opened.await.map_err(|_| "could not open file")?;
     cx.update(|cx| {
@@ -96,6 +76,8 @@ async fn file_entry(
 /// Runs the tool. The second part of the answer is the project-relative path asked about, set once
 /// the path guard has accepted the `uri`.
 pub(crate) async fn run(project: Entity<Project>, args: &Value, cx: &mut AsyncApp) -> Answer {
+    #[cfg(test)]
+    crate::tools::stalled(cx).await;
     let uri = match args {
         Value::Null => None,
         Value::Object(fields) => match fields.get("uri") {

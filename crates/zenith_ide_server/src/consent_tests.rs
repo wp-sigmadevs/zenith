@@ -440,6 +440,11 @@ async fn get_diagnostics_waits_for_consent(cx: &mut TestAppContext) {
     denied_end_to_end(cx, "getDiagnostics", json!({"uri": "file:///dir/a.php"})).await;
 }
 
+#[gpui::test]
+async fn open_file_waits_for_consent(cx: &mut TestAppContext) {
+    denied_end_to_end(cx, "openFile", json!({"filePath": "/dir/a.php"})).await;
+}
+
 /// A real socket calls `tool`; nothing is answered or logged until the user denies.
 async fn denied_end_to_end(
     cx: &mut TestAppContext,
