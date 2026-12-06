@@ -10,7 +10,7 @@ use async_tungstenite::tungstenite::{
     protocol::WebSocketConfig,
 };
 use futures::{
-    FutureExt as _, SinkExt as _, StreamExt as _, select_biased, stream::FuturesUnordered,
+    FutureExt as _, SinkExt as _, Stream, StreamExt as _, select_biased, stream::FuturesUnordered,
 };
 use smol::net::{TcpListener, TcpStream};
 use std::{future::Future, net::Ipv4Addr, sync::Arc, time::Duration};
@@ -19,6 +19,10 @@ use std::{future::Future, net::Ipv4Addr, sync::Arc, time::Duration};
 pub const MAX_MESSAGE: usize = 1 << 20;
 /// How long a client has to finish the WebSocket handshake.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Most connections (handshaking or live) served at once; further ones are dropped on accept.
+pub const MAX_CONNECTIONS: usize = 64;
+/// Pause after a failed accept (descriptor exhaustion and the like) before trying again.
+pub const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 const TOKEN_HEADER: &str = "x-claude-code-ide-authorization";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,33 +57,46 @@ pub fn bind() -> std::io::Result<TcpListener> {
     TcpListener::try_from(std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?)
 }
 
-/// Accepts connections until the future is dropped. `handshake_timer` makes the timer that
-/// bounds each handshake.
-pub async fn serve<T: Future>(
-    listener: TcpListener,
+/// Accepts connections until `accepts` ends or the future is dropped. A failed accept never ends
+/// it: the listener stays bound (and the lock file stays valid), so the error is logged and the
+/// next accept waits `backoff_timer`. At most `max_connections` run at once; more are dropped.
+/// `handshake_timer` makes the timer that bounds each handshake.
+pub async fn serve<T: Future, B: Future>(
+    accepts: impl Stream<Item = std::io::Result<TcpStream>>,
     port: u16,
     token: Arc<str>,
     handshake_timer: impl Fn() -> T,
+    backoff_timer: impl Fn() -> B,
+    max_connections: usize,
 ) {
+    let mut accepts = std::pin::pin!(accepts);
     let mut connections = FuturesUnordered::new();
+    let mut backoff = None;
     loop {
-        select_biased! {
-            accepted = listener.accept().fuse() => match accepted {
-                Ok((stream, _)) => {
-                    connections.push(connection(stream, port, token.clone(), handshake_timer()));
+        let accepted = {
+            let next = async {
+                if let Some(wait) = backoff.as_mut() {
+                    let _ = wait.await;
+                    backoff = None;
                 }
-                Err(err) if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::ConnectionAborted
-                        | std::io::ErrorKind::ConnectionReset
-                        | std::io::ErrorKind::Interrupted
-                ) => {}
-                Err(err) => {
-                    log::error!("ide server: accept failed, listener stopped: {err}");
-                    return;
-                }
-            },
-            () = connections.select_next_some() => {}
+                accepts.next().await
+            };
+            // Connections first, so handshake timeouts are serviced whatever the accept side does.
+            select_biased! {
+                () = connections.select_next_some() => continue,
+                accepted = next.fuse() => accepted,
+            }
+        };
+        match accepted {
+            None => return,
+            Some(Ok(stream)) if connections.len() < max_connections => {
+                connections.push(connection(stream, port, token.clone(), handshake_timer()));
+            }
+            Some(Ok(_)) => log::warn!("ide server: connection limit reached, connection dropped"),
+            Some(Err(err)) => {
+                log::warn!("ide server: accept failed ({:?}), retrying", err.kind());
+                backoff = Some(Box::pin(backoff_timer()));
+            }
         }
     }
 }

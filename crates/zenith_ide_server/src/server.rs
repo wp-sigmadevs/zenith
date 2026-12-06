@@ -7,6 +7,7 @@ use crate::{
     lockfile::{self, LockContent, remove_lockfile, sweep_stale, write_lockfile},
     token, ws,
 };
+use futures::StreamExt as _;
 use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use project::Project;
 use settings::{Settings as _, SettingsStore};
@@ -21,6 +22,12 @@ use workspace::Workspace;
 pub struct LockDirOverride(pub PathBuf);
 
 impl Global for LockDirOverride {}
+
+/// Makes the accept loop end at once. Tests only; read on every start.
+#[doc(hidden)]
+pub struct ServeEndsImmediately;
+
+impl Global for ServeEndsImmediately {}
 
 fn lock_dir(cx: &App) -> PathBuf {
     cx.try_global::<LockDirOverride>()
@@ -43,6 +50,7 @@ struct Running {
     port: u16,
     token: String,
     lock: PathBuf,
+    // Foreground watcher around the serve task; dropping `Running` cancels both.
     _serve: Task<()>,
 }
 
@@ -108,12 +116,30 @@ impl IdeServer {
         let dir = lock_dir(cx);
         let lock = self.write_lock(&dir, port, &token, cx)?;
         let executor = cx.background_executor().clone();
-        let serve = cx.background_spawn(ws::serve(
-            listener,
-            port,
-            Arc::from(token.as_str()),
-            move || executor.timer(ws::HANDSHAKE_TIMEOUT),
-        ));
+        let serve_token: Arc<str> = Arc::from(token.as_str());
+        let backoff = executor.clone();
+        let ends = cx.has_global::<ServeEndsImmediately>();
+        let serve = cx.background_spawn(async move {
+            let accepts = if ends {
+                futures::stream::empty().boxed()
+            } else {
+                listener.incoming().boxed()
+            };
+            ws::serve(
+                accepts,
+                port,
+                serve_token,
+                move || executor.timer(ws::HANDSHAKE_TIMEOUT),
+                move || backoff.timer(ws::ACCEPT_BACKOFF),
+                ws::MAX_CONNECTIONS,
+            )
+            .await
+        });
+        // If the accept loop ever ends, drop `Running` so the lock file goes with it.
+        let serve = cx.spawn(async move |this, cx| {
+            serve.await;
+            this.update(cx, |this, _| this.running = None).ok();
+        });
         cx.background_spawn(async move { sweep_stale(&dir) })
             .detach();
         Ok(Running {

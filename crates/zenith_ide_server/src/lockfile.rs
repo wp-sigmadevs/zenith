@@ -59,7 +59,6 @@ pub fn write_lockfile(dir: &Path, port: u16, content: &LockContent) -> anyhow::R
     let result = (|| -> anyhow::Result<()> {
         let mut file = create_private_file(&temp)?;
         file.write_all(&serde_json::to_vec(content)?)?;
-        file.sync_all()?;
         std::fs::rename(&temp, &target)?;
         Ok(())
     })();

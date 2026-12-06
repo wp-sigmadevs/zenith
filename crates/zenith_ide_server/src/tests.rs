@@ -391,17 +391,29 @@ mod ws_tests {
         smol::Timer::after(duration).await;
     }
 
-    /// Runs `body` against a live server, panicking "hung" after 5 s.
-    fn with_server<F: Future<Output = ()>>(
+    /// Runs `body` against a live server, panicking "hung" after 5 s. `failed_accepts` accept
+    /// errors (EMFILE) are injected ahead of the real listener.
+    fn with_server_cfg<F: Future<Output = ()>>(
         handshake_timeout: Duration,
+        max_connections: usize,
+        failed_accepts: usize,
         body: impl FnOnce(u16) -> F,
     ) {
         smol::block_on(async {
             let listener = ws::bind().unwrap();
             let port = listener.local_addr().unwrap().port();
-            let serve = ws::serve(listener, port, Arc::from(T), move || {
-                sleep(handshake_timeout)
-            });
+            let accepts = futures::stream::iter(
+                (0..failed_accepts).map(|_| Err(std::io::Error::from_raw_os_error(libc::EMFILE))),
+            )
+            .chain(listener.incoming());
+            let serve = ws::serve(
+                accepts,
+                port,
+                Arc::from(T),
+                move || sleep(handshake_timeout),
+                || sleep(Duration::from_millis(10)),
+                max_connections,
+            );
             let serve = async {
                 serve.await;
                 panic!("server exited");
@@ -412,6 +424,13 @@ mod ws_tests {
             };
             smol::future::or(smol::future::or(serve, body(port)), deadline).await;
         });
+    }
+
+    fn with_server<F: Future<Output = ()>>(
+        handshake_timeout: Duration,
+        body: impl FnOnce(u16) -> F,
+    ) {
+        with_server_cfg(handshake_timeout, ws::MAX_CONNECTIONS, 0, body);
     }
 
     async fn connect(
@@ -515,10 +534,45 @@ mod ws_tests {
             assert_eq!(stalled.read(&mut byte).await.unwrap(), 0);
         });
     }
+
+    #[test]
+    fn ws_survives_accept_errors() {
+        with_server_cfg(
+            ws::HANDSHAKE_TIMEOUT,
+            ws::MAX_CONNECTIONS,
+            3,
+            |port| async move {
+                let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+                initialize(&mut socket).await;
+            },
+        );
+    }
+
+    #[test]
+    fn ws_drops_connections_over_the_cap() {
+        with_server_cfg(Duration::from_secs(30), 3, 0, |port| async move {
+            let _stalled_1 = smol::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let mut good = connect(port, &[(AUTH, T)]).await.unwrap();
+            let _stalled_2 = smol::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let mut fourth = smol::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let mut byte = [0u8; 1];
+            assert!(
+                !matches!(fourth.read(&mut byte).await, Ok(n) if n > 0),
+                "the connection over the cap was served"
+            );
+            initialize(&mut good).await;
+        });
+    }
 }
 
 mod lifecycle {
-    use crate::server::LockDirOverride;
+    use crate::server::{LockDirOverride, ServeEndsImmediately};
     use gpui::{BorrowAppContext as _, TestAppContext, VisualContext as _};
     use project::Project;
     use settings::SettingsStore;
@@ -749,5 +803,15 @@ mod lifecycle {
         assert!(!names.contains(&"1.lock".to_string()), "{names:?}");
         assert!(names.contains(&"2.lock".to_string()), "{names:?}");
         assert_eq!(names.len(), 2, "ours plus 2.lock: {names:?}");
+    }
+
+    #[gpui::test]
+    async fn lifecycle_serve_end_removes_lockfile(cx: &mut TestAppContext) {
+        let env = env(cx).await;
+        cx.update(|cx| cx.set_global(ServeEndsImmediately));
+        let _window = open(&env, &["/dir"], cx).await;
+        configure(cx, true, None);
+        cx.run_until_parked();
+        assert!(locks(&env.ide_dir).is_empty());
     }
 }
