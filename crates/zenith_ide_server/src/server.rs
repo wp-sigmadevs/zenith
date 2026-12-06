@@ -7,23 +7,59 @@ use crate::{
     lockfile::{self, LockContent, remove_lockfile, sweep_stale, write_lockfile},
     rpc,
     selection::selection,
+    status::{IdeStatus, StatusKind},
     token, tools,
     ws::{self, Call},
 };
 use editor::{Editor, EditorEvent};
 use futures::{StreamExt as _, channel::mpsc};
-use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task, WeakEntity};
+use gpui::{
+    App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task, WeakEntity,
+};
 use project::Project;
 use settings::{Settings as _, SettingsStore};
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant, SystemTime},
 };
 use workspace::Workspace;
 
 /// How long a selection must hold still before it is pushed.
 const SELECTION_DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// Most calls the log keeps; the oldest go first.
+pub const LOG_CAP: usize = 200;
+/// Longest error text the log keeps.
+const LOG_TEXT: usize = 64;
+
+/// How a logged call ended. Never holds a response body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallOutcome {
+    Ok(Duration),
+    Error(SharedString),
+}
+
+/// One tool call. Holds names and a project-relative path only: never selection text, file
+/// contents or the token (plan 06 S9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallLogEntry {
+    pub at: SystemTime,
+    pub client: SharedString,
+    pub tool: SharedString,
+    pub arg: Option<SharedString>,
+    pub outcome: CallOutcome,
+}
+
+/// `text` without control characters, cut to `LOG_TEXT` characters.
+pub(crate) fn bounded(text: &str) -> SharedString {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(LOG_TEXT)
+        .collect::<String>()
+        .into()
+}
 
 /// Overrides the Claude `ide` directory. Tests only; read on every start.
 #[doc(hidden)]
@@ -66,12 +102,17 @@ fn lock_dir(cx: &App) -> PathBuf {
 
 pub(crate) fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
-        if window.is_none() || !workspace.project().read(cx).is_local() {
+        let Some(window) = window else { return };
+        if !workspace.project().read(cx).is_local() {
             return;
         }
         let project = workspace.project().clone();
         let this = cx.entity();
         let server = cx.new(|cx| IdeServer::new(project, &this, cx));
+        let item = cx.new(|cx| IdeStatus::new(&server, cx));
+        workspace
+            .status_bar()
+            .update(cx, |bar, cx| bar.add_left_item(item, window, cx));
         #[cfg(test)]
         if cx.has_global::<ServerTap>() {
             cx.global_mut::<ServerTap>().0.push(server.downgrade());
@@ -107,6 +148,10 @@ pub(crate) struct IdeServer {
     /// The editor whose selection changed last; it may no longer be the active item.
     pub(crate) last_editor: Option<WeakEntity<Editor>>,
     running: Option<Running>,
+    // Why the last start failed; cleared by the next successful start or by disabling.
+    start_error: Option<SharedString>,
+    // Newest first, at most `LOG_CAP`.
+    log: VecDeque<CallLogEntry>,
     // Follows the active editor's selection changes; rebound when the active item changes.
     _editor_sub: Option<Subscription>,
     // The pending push; replacing it cancels the previous one.
@@ -115,6 +160,35 @@ pub(crate) struct IdeServer {
 }
 
 impl IdeServer {
+    /// What the status item shows. A client whose connection has ended does not count.
+    pub fn status_kind(&self) -> StatusKind {
+        match (&self.running, &self.start_error) {
+            (Some(running), _) if running.clients.iter().any(|client| !client.is_closed()) => {
+                StatusKind::Connected
+            }
+            (Some(running), _) => StatusKind::Listening { port: running.port },
+            (None, Some(error)) => StatusKind::Error(error.clone()),
+            (None, None) => StatusKind::Off,
+        }
+    }
+
+    /// The call log, newest first. The IDE Server page reads it from 06.8; tests until then.
+    #[cfg(test)]
+    pub(crate) fn log(&self) -> &VecDeque<CallLogEntry> {
+        &self.log
+    }
+
+    pub(crate) fn record(&mut self, entry: CallLogEntry, cx: &mut Context<Self>) {
+        self.log.push_front(entry);
+        self.log.truncate(LOG_CAP);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn token(&self) -> Option<&str> {
+        self.running.as_ref().map(|running| running.token.as_str())
+    }
+
     #[cfg(test)]
     pub(crate) fn client_count(&self) -> usize {
         self.running
@@ -153,6 +227,8 @@ impl IdeServer {
             workspace: workspace.downgrade(),
             last_editor: None,
             running: None,
+            start_error: None,
+            log: VecDeque::new(),
             _editor_sub: None,
             debounce: None,
             _subscriptions: subscriptions,
@@ -167,14 +243,20 @@ impl IdeServer {
         if want == self.running.is_some() {
             return;
         }
+        self.start_error = None;
         if !want {
             self.running = None;
+            cx.notify();
             return;
         }
         match self.start(cx) {
             Ok(running) => self.running = Some(running),
-            Err(err) => log::error!("ide server: could not start: {err:#}"),
+            Err(err) => {
+                log::error!("ide server: could not start: {err:#}");
+                self.start_error = Some("could not start".into());
+            }
         }
+        cx.notify();
     }
 
     fn start(&self, cx: &mut Context<Self>) -> anyhow::Result<Running> {
@@ -217,13 +299,38 @@ impl IdeServer {
         // listener.
         let serve = cx.spawn(async move |this, cx| {
             let listener = serve.await;
-            this.update(cx, |this, _| this.running = None).ok();
+            this.update(cx, |this, cx| {
+                this.running = None;
+                cx.notify();
+            })
+            .ok();
             drop(listener);
         });
         let pump = cx.spawn(async move |this, cx| {
             while let Some(call) = calls_rx.next().await {
                 if let Call::Tool { name, reply, .. } = call {
+                    let started = Instant::now();
                     let payload = tools::call(this.clone(), &name, cx).await;
+                    // Only the tool name and a short fixed message are kept, never the payload.
+                    let outcome = match payload.get("success").and_then(|ok| ok.as_bool()) {
+                        Some(false) => CallOutcome::Error(bounded(
+                            payload
+                                .get("message")
+                                .and_then(|message| message.as_str())
+                                .unwrap_or("failed"),
+                        )),
+                        _ => CallOutcome::Ok(started.elapsed()),
+                    };
+                    let entry = CallLogEntry {
+                        at: SystemTime::now(),
+                        // `initialize` is answered in the connection task, which keeps no client
+                        // name for the pump; a constant is all the log can hold safely for now.
+                        client: "client".into(),
+                        tool: name.into(),
+                        arg: None,
+                        outcome,
+                    };
+                    this.update(cx, |this, cx| this.record(entry, cx)).ok();
                     // The connection may be gone; nothing to tell it then.
                     reply.send(payload).ok();
                     continue;
@@ -236,6 +343,13 @@ impl IdeServer {
                         running.clients.retain(|client| !client.is_closed());
                         running.clients.push(outbox.clone());
                         this.push_current(outbox, cx);
+                        cx.notify();
+                    }
+                    Call::Gone => {
+                        if let Some(running) = &mut this.running {
+                            running.clients.retain(|client| !client.is_closed());
+                        }
+                        cx.notify();
                     }
                     Call::Tool { .. } => {}
                 });
@@ -296,9 +410,13 @@ impl IdeServer {
                 return;
             };
             let note = rpc::notification("selection_changed", params);
-            this.update(cx, |this, _| {
+            this.update(cx, |this, cx| {
                 if let Some(running) = &mut this.running {
+                    let before = running.clients.len();
                     broadcast(&mut running.clients, &note);
+                    if running.clients.len() != before {
+                        cx.notify();
+                    }
                 }
             })
             .ok();

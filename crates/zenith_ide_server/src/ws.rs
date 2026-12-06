@@ -46,6 +46,8 @@ pub enum Call {
         args: Value,
         reply: oneshot::Sender<Value>,
     },
+    /// A client that had said `initialized` has disconnected.
+    Gone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,6 +254,10 @@ async fn connection<T: Future>(
             Ok(Message::Close(_)) | Err(_) => break,
             Ok(_) => {}
         }
+    }
+    // Close the outbox first, so the workspace side sees the client as gone.
+    if outbox.take().is_some() {
+        calls.send(Call::Gone).await.ok();
     }
 }
 

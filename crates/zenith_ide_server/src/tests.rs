@@ -721,6 +721,7 @@ mod ws_tests {
                     assert_eq!(args, json!({}));
                     reply.send(json!({"tabs": []})).unwrap();
                 }
+                Call::Gone => {}
             }
         }
     }
@@ -770,6 +771,50 @@ mod ws_tests {
                     json!({"jsonrpc":"2.0","id":9,"result":{
                         "content":[{"type":"text","text":"{\"tabs\":[]}"}],"isError":false}})
                 );
+            },
+        );
+    }
+
+    #[test]
+    fn ws_tells_the_pump_when_a_ready_client_leaves() {
+        let gone = Arc::new(AtomicUsize::new(0));
+        let seen = gone.clone();
+        with_pump_server(
+            ws::HANDSHAKE_TIMEOUT,
+            ws::MAX_CONNECTIONS,
+            0,
+            move |mut calls| async move {
+                // Keeping every outbox open: a dropped one would end its connection.
+                let mut outboxes = Vec::new();
+                while let Some(call) = calls.next().await {
+                    match call {
+                        Call::Ready(outbox) => outboxes.push(outbox),
+                        Call::Gone => {
+                            gone.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Call::Tool { .. } => {}
+                    }
+                }
+            },
+            |port| async move {
+                // Never said `initialized`: not a client, so nothing to tell.
+                let mut quiet = connect(port, &[(AUTH, T)]).await.unwrap();
+                initialize(&mut quiet).await;
+                drop(quiet);
+                sleep(Duration::from_millis(100)).await;
+                assert_eq!(seen.load(Ordering::SeqCst), 0);
+                let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+                socket
+                    .send(Message::text(
+                        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+                    ))
+                    .await
+                    .unwrap();
+                sleep(Duration::from_millis(100)).await;
+                assert_eq!(seen.load(Ordering::SeqCst), 0, "still connected");
+                drop(socket);
+                sleep(Duration::from_millis(200)).await;
+                assert_eq!(seen.load(Ordering::SeqCst), 1);
             },
         );
     }

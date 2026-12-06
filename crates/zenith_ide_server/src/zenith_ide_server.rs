@@ -9,6 +9,9 @@ mod selection;
 #[cfg(test)]
 mod selection_tests;
 pub mod server;
+pub mod status;
+#[cfg(test)]
+mod status_tests;
 #[cfg(test)]
 mod tests;
 pub mod token;

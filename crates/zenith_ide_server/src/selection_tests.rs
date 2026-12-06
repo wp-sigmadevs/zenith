@@ -16,14 +16,14 @@ use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
 use util::rel_path::rel_path;
 use workspace::{AppState, MultiWorkspace, Workspace, item::test::TestItem};
 
-struct Fixture {
-    workspace: Entity<Workspace>,
-    project: Entity<Project>,
-    calls: mpsc::Sender<Call>,
+pub(crate) struct Fixture {
+    pub(crate) workspace: Entity<Workspace>,
+    pub(crate) project: Entity<Project>,
+    pub(crate) calls: mpsc::Sender<Call>,
     _root: tempfile::TempDir,
 }
 
-async fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+pub(crate) async fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     let root = tempfile::tempdir().unwrap();
     let ide_dir = root.path().join("ide");
     let app_state = cx.update(|cx| {
@@ -99,9 +99,9 @@ async fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     (fixture, cx)
 }
 
-type Outbox = mpsc::Receiver<Arc<str>>;
+pub(crate) type Outbox = mpsc::Receiver<Arc<str>>;
 
-fn connect(f: &mut Fixture, cx: &mut VisualTestContext) -> Outbox {
+pub(crate) fn connect(f: &mut Fixture, cx: &mut VisualTestContext) -> Outbox {
     let (tx, rx) = mpsc::channel(ws::OUTBOX);
     f.calls.try_send(Call::Ready(tx)).unwrap();
     cx.run_until_parked();
@@ -121,7 +121,7 @@ fn settle(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn call(f: &mut Fixture, cx: &mut VisualTestContext, name: &str) -> Value {
+pub(crate) fn call(f: &mut Fixture, cx: &mut VisualTestContext, name: &str) -> Value {
     let (reply, mut rx) = oneshot::channel();
     f.calls
         .try_send(Call::Tool {
@@ -134,7 +134,7 @@ fn call(f: &mut Fixture, cx: &mut VisualTestContext, name: &str) -> Value {
     rx.try_recv().unwrap().unwrap()
 }
 
-async fn open(f: &Fixture, name: &str, cx: &mut VisualTestContext) -> Entity<Editor> {
+pub(crate) async fn open(f: &Fixture, name: &str, cx: &mut VisualTestContext) -> Entity<Editor> {
     let id = f.project.read_with(cx, |project, cx| {
         project.worktrees(cx).next().unwrap().read(cx).id()
     });
@@ -213,7 +213,7 @@ fn select(editor: &Entity<Editor>, cx: &mut VisualTestContext, range: Range<Poin
     });
 }
 
-fn select_all(editor: &Entity<Editor>, cx: &mut VisualTestContext) {
+pub(crate) fn select_all(editor: &Entity<Editor>, cx: &mut VisualTestContext) {
     editor.update_in(cx, |editor, window, cx| {
         editor.select_all(&SelectAll, window, cx);
     });

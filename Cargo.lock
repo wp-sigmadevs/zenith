@@ -23425,6 +23425,7 @@ name = "zenith_ide_server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "assets",
  "async-tungstenite",
  "editor",
  "fs",
@@ -23443,6 +23444,7 @@ dependencies = [
  "tempfile",
  "theme",
  "theme_settings",
+ "ui",
  "url",
  "util",
  "workspace",
