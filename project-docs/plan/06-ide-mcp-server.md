@@ -34,7 +34,7 @@ Gemini CLI and Codex: not researched in this pass. Codex speaks plain MCP (chunk
 | MCP server helper | `crates/context_server/src/listener.rs` (Unix socket, no auth). Do not use; reuse `context_server::types` only (UI-54 §2) | — |
 | WS accept / loopback listener patterns, deps | `async-tungstenite = "0.33"` (root `Cargo.toml:637`), `tiny_http = "0.12"` (`:1011`), `hex` (`:721`), `rand 0.9` (`:936`); no `rmcp` | root `Cargo.toml` |
 | Terminal env | `insert_zed_terminal_env` sets `TERM_PROGRAM=zed`, `ZED_TERM=true` (`crates/terminal/src/terminal.rs:649-658`); per-project env merged at `crates/project/src/terminals.rs:137,406,579` (`env.extend(settings.env)`). No per-window hook | chunk 06.9 |
-| Editor events | `EditorEvent::SelectionsChanged` (`editor/src/editor.rs:12817`), `workspace::Event::ActiveItemChanged` (`workspace.rs:1568`), `Workspace::active_item_as` (`:4528`) | chunk 06.3 |
+| Editor events | `EditorEvent::SelectionsChanged` (`editor/src/editor.rs:12817`), `workspace::Event::ActiveItemChanged` (`workspace.rs:1568`), `Workspace::active_item_as` (`:4528`). Debounce pattern: `CursorPosition` subscribes to `SelectionsChanged` and updates after `UPDATE_DEBOUNCE` (`go_to_line/src/cursor_position.rs:269-283`) | chunk 06.3 |
 
 ### 0.3 Security (T2) — additions to UI-54 S1-S11
 
@@ -46,7 +46,7 @@ Gemini CLI and Codex: not researched in this pass. Codex speaks plain MCP (chunk
 - Lock file lifecycle (review S1, CWE-459): remove our lock file in `cx.on_app_quit` (pattern `lsp_store.rs:5003`); on start, sweep `*.lock` whose `ideName == "Zenith"` and whose `pid` is dead (ESRCH), never other IDEs' files; on stop, remove the lock file before closing the listener; temp name `<port>.lock.<16 hex>.tmp`.
 - WebSocket accept (review S2, CWE-400): spawn one task per connection; handshake timeout 5 s, so a stalled client never blocks the accept loop.
 - Consent gates pushed selections (review S3): from 06.5, `selection_changed` goes only to clients with consent `AllowedOnce` or `AllowedAlways`; consent is `Pending` from WebSocket accept (not from `initialize`), so a `tools/call` before `initialize` is held too.
-- `getOpenEditors` (review S4): same filter as S6. Hidden worktrees (`workspace.rs:4483-4491`), files outside the visible worktrees and private files are not listed.
+- `getOpenEditors` (review S4): same filter as S6. `Workspace::items()` (`workspace.rs:4500`, checked 2026-12-06) has no worktree filter, so we filter ourselves (visible-worktree pattern at `workspace.rs:4551` in `most_recent_active_path`). Hidden worktrees, files outside the visible worktrees and private files are not listed.
 - `enabled` defaults to **false** (UI-54 Q1). Turning it on is the user's consent for read-only context (06.2-06.3). The first-connection consent prompt (06.5) lands before any write tool (06.7).
 - `openDiff` never writes without the user's Accept in Zenith (S7).
 
@@ -67,7 +67,7 @@ Gates per chunk as UI-54 §5 (`cargo check -p zenith`, `cargo nextest run -p zen
 | `remove_lockfile_ignores_symlink` | `1.lock` symlink to a real file | real file still exists |
 | `remove_lockfile_checks_owner` | wrong token / wrong pid / right pid and token / non-JSON file | kept / kept / removed / kept |
 
-**06.2 — WebSocket listener, handshake gate, JSON-RPC core, per-window lifecycle** (UI-54 54.8 step 1 + 54.2 `rpc.rs` + 54.4 lifecycle, without UI). `tools/list` returns `[]`. Lock file lifecycle and per-connection accept per §0.3 (review S1, S2). **DONE, pending Opus review** (`2cbf61972b`). RPC runs in the per-connection task (pure `rpc::handle`); the main-thread channel arrives in 06.3. Test notes: gpui tests with real sockets need `cx.executor().allow_parking()`; `Workspace::test_new` leaks a ref, so also call `window.remove_window()`. `smol::Timer::after` is clippy-banned, use `BackgroundExecutor::timer`.
+**06.2 — WebSocket listener, handshake gate, JSON-RPC core, per-window lifecycle** (UI-54 54.8 step 1 + 54.2 `rpc.rs` + 54.4 lifecycle, without UI). `tools/list` returns `[]`. Lock file lifecycle and per-connection accept per §0.3 (review S1, S2). **DONE** (`2cbf61972b`; fix `43794b97aa`, Opus R2 clean). RPC runs in the per-connection task (pure `rpc::handle`); the main-thread channel arrives in 06.3. Test notes: gpui tests with real sockets need `cx.executor().allow_parking()`; `Workspace::test_new` leaks a ref, so also call `window.remove_window()`. `smol::Timer::after` is clippy-banned, use `BackgroundExecutor::timer`.
 
 | Test | Input | Expected |
 |---|---|---|
@@ -79,8 +79,8 @@ Gates per chunk as UI-54 §5 (`cargo check -p zenith`, `cargo nextest run -p zen
 | | right token, `Host: 127.0.0.1:<port>` / `localhost:<port>` | `Ok` / `Ok` |
 | | header spelled `X-Claude-Code-Ide-Authorization` | `Ok` |
 | `rpc_initialize` | `protocolVersion "2025-03-26"` / `"1999-01-01"` | result echoes `"2025-03-26"` both times; `serverInfo.name == "zenith"`; `capabilities.tools == {}` |
-| `rpc_notifications_get_no_reply` | `ide_connected`, `notifications/initialized` | `None` |
-| `rpc_tools` | `tools/list` / `tools/call` `getOpenEditors` | `{"tools":[]}` / `isError: true`, text `unknown tool` |
+| `rpc_notifications_get_no_reply` | `ide_connected`, `notifications/initialized` | `None` (superseded in 06.3a by `rpc_routes`) |
+| `rpc_tools` | `tools/list` / `tools/call` `getOpenEditors` | `{"tools":[]}` / `isError: true`, text `unknown tool` (superseded in 06.3a by `rpc_routes` + `tools_list_names`) |
 | `rpc_errors` | `ping` / `nope` / frame `not json{` | `{}` / `-32601` / `-32700` whose message does not contain `not json` |
 | `ws_end_to_end` (real loopback, 5 s timeout) | bad token / right token + `initialize` | handshake fails with 401 / reply with `serverInfo.name == "zenith"` |
 | `ws_oversize_frame_closes` | 1 MiB + 1 byte text frame | connection closed, server still accepts a new client |
@@ -99,16 +99,35 @@ Manual merge gate (owner, running app, decides the UNVERIFIED rows of 0.1): `"ze
 
 **06.3 — `selection_changed` + read tools** (fixes the owner's problem). Tools: `getCurrentSelection`, `getLatestSelection`, `getOpenEditors`, `getWorkspaceFolders`; path guard = UI-54 54.2 `paths_guard::resolve`, with the §0.3 canonicalise step (M1). S6 checked on the buffer holding the newest selection; multi-buffer, untitled or outside ⇒ nothing sent (M2). `getOpenEditors` uses the S6 filter (S4). Broadcast to every connected client on `ActiveItemChanged` and `SelectionsChanged`, debounced 100 ms trailing (one timer `Task` per server, replaced on each event). Positions via `PointUtf16`. `languageId` = language name lowercased, `"plaintext"` when none.
 
+**06.3a — DONE** (`0a55d5e14e`, review pending): tool relay, per-client outbox, `Route` in `rpc.rs`, `getWorkspaceFolders`. 06.2's `rpc_tools` and `rpc_notifications_get_no_reply` are superseded by `rpc_routes` + `tools_list_names` (owner approved 2026-12-06). Test `disable_closes_outboxes` is built. Remaining 06.3 rows below (selection, resolve, open editors) are 06.3b, not built.
+
+Rules added 2026-12-06:
+- Push the current selection once when a client becomes ready (`ide_connected` or `notifications/initialized`). Zenith choice; PROTOCOL.md is silent; verify at the manual gate.
+- Selection text is capped at 1 MiB.
+- A JSON-RPC `id` that is not a string or an integer gets `-32600` (built: `rpc_rejects_ids_that_are_not_string_or_integer`).
+- Record shapes: `getCurrentSelection` success = `{success:true, text, filePath, selection}` (no `fileUrl`; the notification keeps `fileUrl`); `getOpenEditors` result = `{tabs:[...]}` with no `success` field; `getWorkspaceFolders` = `{success, folders:[{name, uri, path}], rootPath}`.
+- `paths_guard::resolve` is async (`AsyncApp`) and requires an absolute path (UI-54 54.2).
+
 | Test | Input | Expected |
 |---|---|---|
 | `notify_selection` | `/dir/a.php` row 1 `hello world`, select cols 0..5 | one notification `{"text":"hello","filePath":"/dir/a.php","fileUrl":"file:///dir/a.php","selection":{"start":{"line":1,"character":0},"end":{"line":1,"character":5},"isEmpty":false}}` |
 | `notify_cursor_only` | cursor at 1:3 | `text ""`, `isEmpty true`, start == end == `{1,3}` |
 | `notify_utf16` | row 0 `é😀x`, select `x` | start `{0,3}`, end `{0,4}` |
 | `notify_debounced` | 10 selection changes inside 50 ms, then `advance_clock(150 ms)` | exactly 1 notification, last selection |
+| `notify_on_ready` | `/dir/a.php` active, cursor 0:0, then a client becomes ready | exactly 1 notification, `filePath "/dir/a.php"`, `isEmpty true` |
+| `selection_spanning_two_files` | multi-buffer selection across two files | 0 notifications; `getCurrentSelection` ⇒ `{"success":false,"message":"selection spans more than one file"}` |
+| `notify_skips_symlink_escape` | active file is a symlink to a target outside the worktree | 0 notifications |
+| `current_selection_ok` | selection in `/dir/a.php` | `{"success":true,"text":…,"filePath":"/dir/a.php","selection":{…}}` (no `fileUrl`) |
 | `notify_skips_private` | activate `/dir/.env` | no notification; `getCurrentSelection` ⇒ `{"success":false,"message":"path is private"}` |
 | `notify_skips_outside` | open `/other/x.txt` (not a worktree) | no notification; `getCurrentSelection` ⇒ `{"success":false,"message":"path is outside the project"}` |
 | `notify_multibuffer_private_excerpt` | multi-buffer editor with excerpts from `/dir/a.php` and `/dir/.env`, select across both | 0 notifications; `getCurrentSelection` ⇒ `{"success":false,"message":"path is private"}` |
 | `notify_untitled` | untitled buffer (no file), select text | 0 notifications; `getCurrentSelection` ⇒ `{"success":false,"message":"path is outside the project"}` |
+| `resolve_ok` | a file inside the worktree | `Ok(ProjectPath)` |
+| `resolve_rejects_parent_dir` | `/dir/../etc/passwd` | `Err(ParentDir)` |
+| `resolve_rejects_outside` | `/etc/passwd` | `Err(OutsideProject)` |
+| `resolve_rejects_private` | `/dir/.env` | `Err(Private)` |
+| `resolve_dangling_fails_closed` | dangling symlink (canonicalise fails) | `Err` (fails closed; variant to fix when written) |
+| `disable_closes_outboxes` (built in 06.3a) | server disabled | client outboxes closed (test exists in `tests.rs`) |
 | `resolve_rejects_symlink_escape` | `/dir/notes.md -> /etc/hosts` | `Err(OutsideProject)` |
 | `resolve_rejects_symlink_to_private` | `/dir/config.txt -> /dir/.env` | `Err(Private)` |
 | `open_editors_skips_outside` | `a.php` and `/other/x.txt` open | `/other/x.txt` not in `tabs` |
