@@ -34,6 +34,8 @@ pub const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 pub const OUTBOX: usize = 8;
 /// Calls queued toward the workspace; a full queue makes connections wait (backpressure).
 pub const CALL_QUEUE: usize = 16;
+/// Tool calls one connection may have waiting at once; more are answered with a busy error.
+pub const MAX_IN_FLIGHT: usize = 8;
 const TOKEN_HEADER: &str = "x-claude-code-ide-authorization";
 
 /// What a connection asks of the workspace side.
@@ -244,13 +246,21 @@ async fn connection<T: Future>(
                         }
                         None
                     }
+                    // Never await the shared queue here: a parked connection stops answering pings.
                     Route::Tool { id, name, args } => {
-                        let (reply, answer) = oneshot::channel();
-                        if calls.send(Call::Tool { name, args, reply }).await.is_err() {
-                            break;
+                        if replies.len() >= MAX_IN_FLIGHT {
+                            Some(rpc::busy(id))
+                        } else {
+                            let (reply, answer) = oneshot::channel();
+                            match calls.try_send(Call::Tool { name, args, reply }) {
+                                Ok(()) => {
+                                    replies.push(async move { (id, answer.await) });
+                                    None
+                                }
+                                Err(e) if e.is_full() => Some(rpc::busy(id)),
+                                Err(_) => break,
+                            }
                         }
-                        replies.push(async move { (id, answer.await) });
-                        None
                     }
                 };
                 if let Some(reply) = reply
@@ -269,6 +279,8 @@ async fn connection<T: Future>(
             Ok(_) => {}
         }
     }
+    // Cancel waiting calls before a send that can park behind the pump.
+    drop(replies);
     // Close the outbox first, so the workspace side sees the client as gone.
     if outbox.take().is_some() {
         calls.send(Call::Gone).await.ok();

@@ -41,6 +41,11 @@ fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
+/// The reply to a tool call the connection has no room for.
+pub fn busy(id: Value) -> Value {
+    error(id, -32000, "Too many calls in flight")
+}
+
 fn result(id: Value, result: Value) -> Route {
     Route::Reply(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }

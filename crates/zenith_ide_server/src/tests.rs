@@ -922,6 +922,140 @@ mod ws_tests {
     }
 
     #[test]
+    fn ws_in_flight_calls_are_capped() {
+        let total = ws::CALL_QUEUE + ws::MAX_IN_FLIGHT + 2;
+        let gone = Arc::new(AtomicUsize::new(0));
+        let seen = gone.clone();
+        let (release, released) = futures::channel::oneshot::channel::<()>();
+        with_pump_server(
+            ws::HANDSHAKE_TIMEOUT,
+            ws::MAX_CONNECTIONS,
+            0,
+            move |mut calls| async move {
+                let mut outboxes = Vec::new();
+                let mut released = Some(released);
+                while let Some(call) = calls.next().await {
+                    match call {
+                        Call::Ready(outbox) => outboxes.push(outbox),
+                        Call::Tool { reply, .. } => {
+                            // The first call parks the pump: nothing further is read until released.
+                            if let Some(released) = released.take() {
+                                released.await.unwrap();
+                            }
+                            reply.send(json!({"tabs": []})).ok();
+                        }
+                        Call::Gone => {
+                            gone.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                }
+            },
+            |port| async move {
+                let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+                initialize(&mut socket).await;
+                socket.send(Message::text(INITIALIZED)).await.unwrap();
+                for id in 1..=total {
+                    let call = format!(
+                        r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"getOpenEditors"}}}}"#
+                    );
+                    socket.send(Message::text(call)).await.unwrap();
+                }
+                socket.send(Message::Ping(Default::default())).await.unwrap();
+                // The calls over the cap are refused at once, ids echoed, then the pong.
+                for id in ws::MAX_IN_FLIGHT + 1..=total {
+                    let Some(Ok(Message::Text(text))) = socket.next().await else {
+                        panic!("no busy reply for {id}");
+                    };
+                    let reply: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                    assert_eq!(
+                        reply,
+                        json!({"jsonrpc":"2.0","id":id,
+                            "error":{"code":-32000,"message":"Too many calls in flight"}})
+                    );
+                }
+                let Some(Ok(Message::Pong(_))) = socket.next().await else {
+                    panic!("no pong");
+                };
+                // The held call and the ones queued behind it still complete.
+                release.send(()).unwrap();
+                for _ in 0..ws::MAX_IN_FLIGHT {
+                    let Some(Ok(Message::Text(text))) = socket.next().await else {
+                        panic!("no tool reply");
+                    };
+                    let reply: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                    assert_eq!(reply["result"]["isError"], false);
+                }
+                socket.send(Message::Close(None)).await.ok();
+                sleep(Duration::from_millis(200)).await;
+                assert_eq!(seen.load(Ordering::SeqCst), 1, "Gone exactly once");
+            },
+        );
+    }
+
+    #[test]
+    fn ws_close_cancels_calls_before_gone_parks() {
+        let gone = Arc::new(AtomicUsize::new(0));
+        let seen = gone.clone();
+        with_pump_server(
+            ws::HANDSHAKE_TIMEOUT,
+            ws::MAX_CONNECTIONS,
+            0,
+            move |mut calls| async move {
+                let mut outboxes = Vec::new();
+                let mut first = true;
+                let mut held = Vec::new();
+                while let Some(call) = calls.next().await {
+                    match call {
+                        Call::Ready(outbox) => outboxes.push(outbox),
+                        Call::Tool { mut reply, .. } => {
+                            // Serial pump: it moves on only once the client's call is canceled.
+                            if std::mem::take(&mut first) {
+                                reply.cancellation().await;
+                            } else {
+                                // Unanswered but alive: a dropped reply ends its connection.
+                                held.push(reply);
+                            }
+                        }
+                        Call::Gone => {
+                            gone.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                }
+            },
+            |port| async move {
+                let mut a = connect(port, &[(AUTH, T)]).await.unwrap();
+                initialize(&mut a).await;
+                a.send(Message::text(INITIALIZED)).await.unwrap();
+                a.send(Message::text(CALL_EDITORS)).await.unwrap();
+                sleep(Duration::from_millis(100)).await;
+                // Others fill the shared queue behind the parked pump.
+                let mut others = Vec::new();
+                for _ in 0..3 {
+                    let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+                    initialize(&mut socket).await;
+                    socket.send(Message::text(INITIALIZED)).await.unwrap();
+                    for _ in 0..ws::MAX_IN_FLIGHT {
+                        socket.send(Message::text(CALL_EDITORS)).await.unwrap();
+                    }
+                    others.push(socket);
+                }
+                sleep(Duration::from_millis(200)).await;
+                // A's next call goes in over capacity, which parks A's sender.
+                a.send(Message::text(CALL_EDITORS)).await.unwrap();
+                sleep(Duration::from_millis(100)).await;
+                a.send(Message::Close(None)).await.ok();
+                for _ in 0..30 {
+                    if seen.load(Ordering::SeqCst) == 1 {
+                        return;
+                    }
+                    sleep(Duration::from_millis(50)).await;
+                }
+                panic!("Gone never reached the pump: {}", seen.load(Ordering::SeqCst));
+            },
+        );
+    }
+
+    #[test]
     fn ws_drops_connections_over_the_cap() {
         with_server_cfg(Duration::from_secs(30), 3, 0, |port| async move {
             let _stalled_1 = smol::net::TcpStream::connect(("127.0.0.1", port))
