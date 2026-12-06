@@ -23228,6 +23228,7 @@ dependencies = [
  "zenith_external_libraries",
  "zenith_folds",
  "zenith_http",
+ "zenith_ide_server",
  "zenith_inspections",
  "zenith_laravel",
  "zenith_local_history",
@@ -23417,6 +23418,21 @@ dependencies = [
  "util",
  "uuid",
  "workspace",
+]
+
+[[package]]
+name = "zenith_ide_server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "hex",
+ "rand 0.9.4",
+ "serde",
+ "serde_json",
+ "settings",
+ "tempfile",
+ "util",
 ]
 
 [[package]]

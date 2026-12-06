@@ -13,7 +13,7 @@ path = "src/zenith.rs"
 doctest = false
 
 [features]
-default = ["welcome", "search", "rails", "php", "inspections", "look", "todo", "splash", "markdown", "problems", "folds", "templates", "scratches", "local_history", "wordpress", "laravel", "external_libraries", "nextjs", "postfix", "http", "refactor", "agent_review", "navbar", "deploy", "menus", "trust", "settings_sync"]
+default = ["welcome", "search", "rails", "php", "inspections", "look", "todo", "splash", "markdown", "problems", "folds", "templates", "scratches", "local_history", "wordpress", "laravel", "external_libraries", "nextjs", "postfix", "http", "refactor", "agent_review", "ide_server", "navbar", "deploy", "menus", "trust", "settings_sync"]
 welcome = ["dep:zenith_welcome"]
 search = ["dep:zenith_search"]
 rails = ["dep:zenith_rails"]
@@ -36,6 +36,7 @@ postfix = ["dep:zenith_postfix"]
 http = ["dep:zenith_http"]
 refactor = ["dep:zenith_refactor"]
 agent_review = ["dep:zenith_agent_review"]
+ide_server = ["dep:zenith_ide_server"]
 navbar = ["dep:zenith_navbar"]
 deploy = ["dep:zenith_deploy"]
 menus = ["dep:zenith_menus"]
@@ -59,6 +60,7 @@ project_panel.workspace = true
 zenith_agent_review = { workspace = true, optional = true }
 zenith_deploy = { workspace = true, optional = true }
 zenith_folds = { workspace = true, optional = true }
+zenith_ide_server = { workspace = true, optional = true }
 zenith_inspections = { workspace = true, optional = true }
 zenith_laravel = { workspace = true, optional = true }
 zenith_markdown = { workspace = true, optional = true }

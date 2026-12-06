@@ -258,6 +258,7 @@ members = [
     "crates/zenith_external_libraries",
     "crates/zenith_folds",
     "crates/zenith_http",
+    "crates/zenith_ide_server",
     "crates/zenith_inspections",
     "crates/zenith_laravel",
     "crates/zenith_local_history",
@@ -565,6 +566,7 @@ zenith_deploy = { path = "crates/zenith_deploy" }
 zenith_external_libraries = { path = "crates/zenith_external_libraries" }
 zenith_folds = { path = "crates/zenith_folds" }
 zenith_http = { path = "crates/zenith_http" }
+zenith_ide_server = { path = "crates/zenith_ide_server" }
 zenith_inspections = { path = "crates/zenith_inspections" }
 zenith_laravel = { path = "crates/zenith_laravel" }
 zenith_local_history = { path = "crates/zenith_local_history" }

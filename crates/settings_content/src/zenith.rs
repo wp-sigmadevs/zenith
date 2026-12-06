@@ -42,6 +42,8 @@ pub struct ZenithSettingsContent {
     pub hover_card: Option<ZenithHoverCardSettingsContent>,
     /// Settings for agent review.
     pub agent_review: Option<ZenithAgentReviewSettingsContent>,
+    /// Settings for the IDE server that external agents connect to.
+    pub ide_server: Option<ZenithIdeServerSettingsContent>,
     /// Settings for scratch files.
     pub scratches: Option<ZenithScratchesSettingsContent>,
     /// Settings for Deployment (Remote Host tool window).
@@ -196,6 +198,23 @@ pub struct ZenithAgentReviewSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
+}
+
+/// Settings for the IDE server (MCP) that external agents connect to.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct ZenithIdeServerSettingsContent {
+    /// Whether this window serves agents on 127.0.0.1.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// HTTP port for MCP clients; 0 picks a free port each start.
+    ///
+    /// Default: 0
+    pub port: Option<u16>,
+    /// Whether to write a Claude Code lock file in ~/.claude/ide.
+    ///
+    /// Default: true
+    pub claude_code_lockfile: Option<bool>,
 }
 
 /// Settings for the New-from-template popup.

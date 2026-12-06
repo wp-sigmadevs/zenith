@@ -77,6 +77,8 @@ pub fn init(cx: &mut App) {
     zenith_external_libraries::init(cx);
     #[cfg(feature = "agent_review")]
     zenith_agent_review::init(cx);
+    #[cfg(feature = "ide_server")]
+    zenith_ide_server::init(cx);
     #[cfg(feature = "navbar")]
     zenith_navbar::init(cx);
     #[cfg(feature = "deploy")]
@@ -146,6 +148,7 @@ mod menu_actions {
             "zenith_deploy" => cfg!(feature = "deploy"),
             "zenith_external_libraries" => cfg!(feature = "external_libraries"),
             "zenith_http" => cfg!(feature = "http"),
+            "zenith_ide_server" => cfg!(feature = "ide_server"),
             "zenith_inspections" => cfg!(feature = "inspections"),
             "zenith_laravel" => cfg!(feature = "laravel"),
             "zenith_markdown" => cfg!(feature = "markdown"),
