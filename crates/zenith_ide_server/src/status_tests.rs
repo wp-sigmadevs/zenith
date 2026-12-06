@@ -1,7 +1,8 @@
 //! Status item and call log (06.4).
 
 use crate::{
-    selection_tests::{call, connect, open, select_all, setup},
+    consent::Consent,
+    selection_tests::{Fixture, call, call_as, connect, open, select_all, setup},
     server::{
         CallLogEntry, CallOutcome, CallsTap, IdeServer, LOG_CAP, LockDirOverride, ServerTap,
         bounded,
@@ -9,6 +10,7 @@ use crate::{
     status::{IdeStatus, StatusKind, Tone, status_text, tone_color},
     ws::Call,
 };
+use futures::channel::oneshot;
 use gpui::{
     AppContext as _, BorrowAppContext as _, Entity, TestAppContext, VisualTestContext, WeakEntity,
 };
@@ -25,7 +27,7 @@ fn status_text_cases() {
         Some(("IDE :52814 listening".into(), Tone::Muted))
     );
     assert_eq!(
-        status_text(&StatusKind::Pending),
+        status_text(&StatusKind::Pending("Claude Code".into())),
         Some(("IDE: approve Claude Code".into(), Tone::Warning))
     );
     assert_eq!(
@@ -56,7 +58,7 @@ fn status_item_renders_light_and_dark(cx: &mut TestAppContext) {
         for kind in [
             StatusKind::Off,
             StatusKind::Listening { port: 52814 },
-            StatusKind::Pending,
+            StatusKind::Pending("Claude Code".into()),
             StatusKind::Connected,
             StatusKind::Error("x".into()),
         ] {
@@ -252,4 +254,140 @@ fn log_text_is_bounded_and_clean() {
     let text = bounded(&format!("a\u{7}\n{}", "b".repeat(100)));
     assert_eq!(text.len(), 64);
     assert!(text.starts_with("ab") && !text.chars().any(char::is_control));
+}
+
+fn hello(f: &mut Fixture, cx: &mut VisualTestContext, name: &str) -> oneshot::Receiver<Consent> {
+    let (decision, rx) = oneshot::channel();
+    f.calls
+        .try_send(Call::Hello {
+            client: name.into(),
+            decision,
+        })
+        .unwrap();
+    cx.run_until_parked();
+    rx
+}
+
+fn decide_front(server: &Entity<IdeServer>, consent: Consent, cx: &mut VisualTestContext) {
+    server.update(cx, |server, cx| {
+        let id = server.pending_front_id().expect("a client is waiting");
+        server.decide(id, consent, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn pending_len(server: &Entity<IdeServer>, cx: &mut VisualTestContext) -> usize {
+    server.read_with(cx, |server, _| server.pending_len())
+}
+
+/// Points `f` at the call queue of the newest start, as a restart makes a new one.
+fn newest_calls(f: &mut Fixture, cx: &mut VisualTestContext) {
+    f.calls = cx.update(|_, cx| cx.global::<CallsTap>().0.last().unwrap().clone());
+}
+
+#[gpui::test]
+async fn status_pending_row(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let server = server(cx);
+    let listening = kind(&server, cx);
+    let mut rx = hello(&mut f, cx, "Claude Code");
+    assert_eq!(kind(&server, cx), StatusKind::Pending("Claude Code".into()));
+    assert_eq!(
+        status_text(&kind(&server, cx)),
+        Some(("IDE: approve Claude Code".into(), Tone::Warning))
+    );
+    assert_eq!(rx.try_recv(), Ok(None), "no answer before the user decides");
+    decide_front(&server, Consent::AllowedOnce, cx);
+    assert_eq!(rx.try_recv(), Ok(Some(Consent::AllowedOnce)));
+    assert_eq!(kind(&server, cx), listening);
+}
+
+#[gpui::test]
+async fn once_remembered_for_the_session(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let server = server(cx);
+    let mut first = hello(&mut f, cx, "x");
+    decide_front(&server, Consent::AllowedOnce, cx);
+    assert_eq!(first.try_recv(), Ok(Some(Consent::AllowedOnce)));
+    let mut second = hello(&mut f, cx, "x");
+    assert_eq!(second.try_recv(), Ok(Some(Consent::AllowedOnce)));
+    assert_eq!(pending_len(&server, cx), 0);
+}
+
+#[gpui::test]
+async fn deny_remembered_until_restart(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let server = server(cx);
+    let mut first = hello(&mut f, cx, "x");
+    decide_front(&server, Consent::Denied, cx);
+    assert_eq!(first.try_recv(), Ok(Some(Consent::Denied)));
+    let mut second = hello(&mut f, cx, "x");
+    assert_eq!(second.try_recv(), Ok(Some(Consent::Denied)));
+    assert_eq!(pending_len(&server, cx), 0);
+    enable(cx, false);
+    enable(cx, true);
+    newest_calls(&mut f, cx);
+    let mut third = hello(&mut f, cx, "x");
+    assert_eq!(third.try_recv(), Ok(None), "asked again after off and on");
+    assert_eq!(pending_len(&server, cx), 1);
+}
+
+#[gpui::test]
+async fn same_key_resolved_together(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let server = server(cx);
+    let mut first = hello(&mut f, cx, "x");
+    let mut second = hello(&mut f, cx, "x");
+    assert_eq!(pending_len(&server, cx), 2);
+    decide_front(&server, Consent::AllowedOnce, cx);
+    assert_eq!(first.try_recv(), Ok(Some(Consent::AllowedOnce)));
+    assert_eq!(second.try_recv(), Ok(Some(Consent::AllowedOnce)));
+    assert_eq!(pending_len(&server, cx), 0);
+}
+
+#[gpui::test]
+async fn different_names_are_asked_separately(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let server = server(cx);
+    let mut x = hello(&mut f, cx, "x");
+    let mut y = hello(&mut f, cx, "y");
+    decide_front(&server, Consent::AllowedOnce, cx);
+    assert_eq!(x.try_recv(), Ok(Some(Consent::AllowedOnce)));
+    assert_eq!(y.try_recv(), Ok(None));
+    assert_eq!(kind(&server, cx), StatusKind::Pending("y".into()));
+}
+
+#[gpui::test]
+async fn stale_decision_is_ignored(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let server = server(cx);
+    let mut rx = hello(&mut f, cx, "x");
+    server.update(cx, |server, cx| {
+        server.decide(9999, Consent::AllowedAlways, cx)
+    });
+    assert_eq!(rx.try_recv(), Ok(None));
+    assert_eq!(pending_len(&server, cx), 1);
+}
+
+#[gpui::test]
+async fn gone_prunes_pending(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let server = server(cx);
+    let listening = kind(&server, cx);
+    let rx = hello(&mut f, cx, "x");
+    assert_eq!(pending_len(&server, cx), 1);
+    drop(rx);
+    f.calls.try_send(Call::Gone).unwrap();
+    cx.run_until_parked();
+    assert_eq!(pending_len(&server, cx), 0);
+    assert_eq!(kind(&server, cx), listening);
+}
+
+#[gpui::test]
+async fn log_names_the_client(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let server = server(cx);
+    call_as(&mut f, cx, "claude-code", "getOpenEditors");
+    let client = server.read_with(cx, |server, _| server.log()[0].client.clone());
+    assert_eq!(&*client, "claude-code");
 }

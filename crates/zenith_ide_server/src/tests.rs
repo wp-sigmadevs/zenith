@@ -74,7 +74,7 @@ fn pid_alive_cases() {
 
 fn reply(text: &str) -> serde_json::Value {
     match rpc::route(text) {
-        Route::Reply(value) => value,
+        Route::Reply(value) | Route::Hello { reply: value, .. } => value,
         other => panic!("expected a reply, got {other:?}"),
     }
 }
@@ -90,6 +90,46 @@ fn rpc_initialize() {
     assert_eq!(reply(req), expected(json!(1)));
     let req = r#"{"jsonrpc":"2.0","id":"abc","method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#;
     assert_eq!(reply(req), expected(json!("abc")));
+}
+
+#[test]
+fn rpc_hello_carries_client_name() {
+    let initialize = |name: Option<&str>| {
+        let params = name.map_or_else(|| json!({}), |n| json!({"clientInfo": {"name": n}}));
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":params}).to_string()
+    };
+    let long = "x".repeat(100);
+    for (given, expected) in [
+        (Some("claude-code"), "claude-code".to_string()),
+        (None, "unknown client".to_string()),
+        (Some("a\u{0}b\u{202E}c"), "abc".to_string()),
+        (Some(long.as_str()), "x".repeat(64)),
+        (Some("   "), "unknown client".to_string()),
+        (Some("Claude\u{200B}Code"), "ClaudeCode".to_string()),
+    ] {
+        let text = initialize(given);
+        match rpc::route(&text) {
+            Route::Hello { reply, client } => {
+                assert_eq!(&*client, expected, "{given:?}");
+                assert_eq!(
+                    reply,
+                    json!({"jsonrpc":"2.0","id":1,"result":{
+                        "protocolVersion":"2025-03-26","capabilities":{"tools":{}},
+                        "serverInfo":{"name":"zenith","version":env!("CARGO_PKG_VERSION")}}}),
+                    "{given:?}"
+                );
+            }
+            other => panic!("expected hello, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn rpc_denied_shape() {
+    assert_eq!(
+        rpc::denied(json!(5)),
+        json!({"jsonrpc":"2.0","id":5,"error":{"code":-32001,"message":"Denied by the user"}})
+    );
 }
 
 #[test]
@@ -439,19 +479,23 @@ mod unix {
 }
 
 mod ws_tests {
+    use crate::consent::Consent;
     use crate::ws::{self, Gate};
     use crate::{rpc, ws::Call};
     use async_tungstenite::{
         client_async,
         tungstenite::{self, Message, client::IntoClientRequest as _, http},
     };
-    use futures::{StreamExt as _, channel::mpsc};
+    use futures::{
+        StreamExt as _,
+        channel::{mpsc, oneshot},
+    };
     use serde_json::json;
     use smol::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use std::{
         future::Future,
         sync::{
-            Arc,
+            Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
         },
         time::Duration,
@@ -708,6 +752,9 @@ mod ws_tests {
         let mut clients = Vec::new();
         while let Some(call) = calls.next().await {
             match call {
+                Call::Hello { decision, .. } => {
+                    decision.send(Consent::AllowedOnce).ok();
+                }
                 Call::Ready(mut tx) => {
                     ready.fetch_add(1, Ordering::SeqCst);
                     for n in 1..=2 {
@@ -716,7 +763,9 @@ mod ws_tests {
                     }
                     clients.push(tx);
                 }
-                Call::Tool { name, args, reply } => {
+                Call::Tool {
+                    name, args, reply, ..
+                } => {
                     assert_eq!(name, "getOpenEditors");
                     assert_eq!(args, json!({}));
                     reply.send(json!({"tabs": []})).unwrap();
@@ -788,6 +837,9 @@ mod ws_tests {
                 let mut outboxes = Vec::new();
                 while let Some(call) = calls.next().await {
                     match call {
+                        Call::Hello { decision, .. } => {
+                            decision.send(Consent::AllowedOnce).ok();
+                        }
                         Call::Ready(outbox) => outboxes.push(outbox),
                         Call::Gone => {
                             gone.fetch_add(1, Ordering::SeqCst);
@@ -797,13 +849,15 @@ mod ws_tests {
                 }
             },
             |port| async move {
-                // Never said `initialized`: not a client, so nothing to tell.
+                // Said hello only: the pump knows it from `Hello`, so it is told it left.
                 let mut quiet = connect(port, &[(AUTH, T)]).await.unwrap();
                 initialize(&mut quiet).await;
                 drop(quiet);
                 sleep(Duration::from_millis(100)).await;
-                assert_eq!(seen.load(Ordering::SeqCst), 0);
+                assert_eq!(seen.load(Ordering::SeqCst), 1);
+                // Hello, allowed, then `initialized`: ready.
                 let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+                initialize(&mut socket).await;
                 socket
                     .send(Message::text(
                         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
@@ -811,10 +865,10 @@ mod ws_tests {
                     .await
                     .unwrap();
                 sleep(Duration::from_millis(100)).await;
-                assert_eq!(seen.load(Ordering::SeqCst), 0, "still connected");
+                assert_eq!(seen.load(Ordering::SeqCst), 1, "still connected");
                 drop(socket);
                 sleep(Duration::from_millis(200)).await;
-                assert_eq!(seen.load(Ordering::SeqCst), 1);
+                assert_eq!(seen.load(Ordering::SeqCst), 2);
             },
         );
     }
@@ -835,6 +889,9 @@ mod ws_tests {
                 let mut released = Some(released);
                 while let Some(call) = calls.next().await {
                     match call {
+                        Call::Hello { decision, .. } => {
+                            decision.send(Consent::AllowedOnce).ok();
+                        }
                         Call::Ready(outbox) => outboxes.push(outbox),
                         Call::Tool { reply, .. } => {
                             released.take().unwrap().await.unwrap();
@@ -853,7 +910,10 @@ mod ws_tests {
                     .send(Message::text(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#))
                     .await
                     .unwrap();
-                socket.send(Message::Ping(Default::default())).await.unwrap();
+                socket
+                    .send(Message::Ping(Default::default()))
+                    .await
+                    .unwrap();
                 let Some(Ok(Message::Text(text))) = socket.next().await else {
                     panic!("no ping reply");
                 };
@@ -888,6 +948,9 @@ mod ws_tests {
                 let mut outboxes = Vec::new();
                 while let Some(call) = calls.next().await {
                     match call {
+                        Call::Hello { decision, .. } => {
+                            decision.send(Consent::AllowedOnce).ok();
+                        }
                         Call::Ready(outbox) => outboxes.push(outbox),
                         Call::Tool { reply, .. } => {
                             // Held unanswered: the connection dropping must cancel it.
@@ -936,6 +999,9 @@ mod ws_tests {
                 let mut released = Some(released);
                 while let Some(call) = calls.next().await {
                     match call {
+                        Call::Hello { decision, .. } => {
+                            decision.send(Consent::AllowedOnce).ok();
+                        }
                         Call::Ready(outbox) => outboxes.push(outbox),
                         Call::Tool { reply, .. } => {
                             // The first call parks the pump: nothing further is read until released.
@@ -960,7 +1026,10 @@ mod ws_tests {
                     );
                     socket.send(Message::text(call)).await.unwrap();
                 }
-                socket.send(Message::Ping(Default::default())).await.unwrap();
+                socket
+                    .send(Message::Ping(Default::default()))
+                    .await
+                    .unwrap();
                 // The calls over the cap are refused at once, ids echoed, then the pong.
                 for id in ws::MAX_IN_FLIGHT + 1..=total {
                     let Some(Ok(Message::Text(text))) = socket.next().await else {
@@ -1006,6 +1075,9 @@ mod ws_tests {
                 let mut held = Vec::new();
                 while let Some(call) = calls.next().await {
                     match call {
+                        Call::Hello { decision, .. } => {
+                            decision.send(Consent::AllowedOnce).ok();
+                        }
                         Call::Ready(outbox) => outboxes.push(outbox),
                         Call::Tool { mut reply, .. } => {
                             // Serial pump: it moves on only once the client's call is canceled.
@@ -1026,18 +1098,22 @@ mod ws_tests {
                 let mut a = connect(port, &[(AUTH, T)]).await.unwrap();
                 initialize(&mut a).await;
                 a.send(Message::text(INITIALIZED)).await.unwrap();
-                a.send(Message::text(CALL_EDITORS)).await.unwrap();
-                sleep(Duration::from_millis(100)).await;
-                // Others fill the shared queue behind the parked pump.
+                // The others are allowed while the pump is still free: it answers `Hello` serially.
                 let mut others = Vec::new();
                 for _ in 0..3 {
                     let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
                     initialize(&mut socket).await;
                     socket.send(Message::text(INITIALIZED)).await.unwrap();
+                    others.push(socket);
+                }
+                sleep(Duration::from_millis(100)).await;
+                a.send(Message::text(CALL_EDITORS)).await.unwrap();
+                sleep(Duration::from_millis(100)).await;
+                // Others fill the shared queue behind the parked pump.
+                for socket in &mut others {
                     for _ in 0..ws::MAX_IN_FLIGHT {
                         socket.send(Message::text(CALL_EDITORS)).await.unwrap();
                     }
-                    others.push(socket);
                 }
                 sleep(Duration::from_millis(200)).await;
                 // A's next call goes in over capacity, which parks A's sender.
@@ -1050,7 +1126,10 @@ mod ws_tests {
                     }
                     sleep(Duration::from_millis(50)).await;
                 }
-                panic!("Gone never reached the pump: {}", seen.load(Ordering::SeqCst));
+                panic!(
+                    "Gone never reached the pump: {}",
+                    seen.load(Ordering::SeqCst)
+                );
             },
         );
     }
@@ -1074,6 +1153,339 @@ mod ws_tests {
                 "the connection over the cap was served"
             );
             initialize(&mut good).await;
+        });
+    }
+
+    // ---- consent (06.5b) ----
+
+    type Sock = async_tungstenite::WebSocketStream<smol::net::TcpStream>;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Seen {
+        Hello(String),
+        Ready,
+        Tool(String, String, String),
+        Gone,
+    }
+
+    /// What the test pump does with a `Hello`.
+    #[derive(Clone, Copy)]
+    enum Policy {
+        /// Answer at once, by client name.
+        By(fn(&str) -> Consent),
+        /// Keep the sender for the test body to answer.
+        Hold,
+        /// Drop the sender.
+        Drop,
+    }
+
+    #[derive(Default)]
+    struct Probe {
+        seen: Mutex<Vec<Seen>>,
+        held: Mutex<Vec<Option<oneshot::Sender<Consent>>>>,
+        outboxes: Mutex<Vec<mpsc::Sender<Arc<str>>>>,
+    }
+
+    impl Probe {
+        fn seen(&self) -> Vec<Seen> {
+            self.seen.lock().unwrap().clone()
+        }
+
+        fn count(&self, wanted: &Seen) -> usize {
+            self.seen().iter().filter(|seen| *seen == wanted).count()
+        }
+
+        fn tools(&self) -> usize {
+            self.seen()
+                .iter()
+                .filter(|seen| matches!(seen, Seen::Tool(..)))
+                .count()
+        }
+
+        /// Answers the `n`th held `Hello`, waiting for it to arrive (the 5 s deadline bounds that).
+        async fn decide(&self, n: usize, consent: Consent) {
+            loop {
+                if let Some(Some(_)) = self.held.lock().unwrap().get(n) {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+            let tx = self.held.lock().unwrap()[n].take().unwrap();
+            tx.send(consent).unwrap();
+        }
+    }
+
+    async fn probe_pump(mut calls: mpsc::Receiver<Call>, probe: Arc<Probe>, policy: Policy) {
+        while let Some(call) = calls.next().await {
+            let seen = match call {
+                Call::Hello { client, decision } => {
+                    match policy {
+                        Policy::By(by) => {
+                            decision.send(by(&client)).ok();
+                        }
+                        Policy::Hold => probe.held.lock().unwrap().push(Some(decision)),
+                        Policy::Drop => {}
+                    }
+                    Seen::Hello(client.to_string())
+                }
+                Call::Ready(mut outbox) => {
+                    outbox
+                        .try_send(rpc::notification("selection_changed", json!({})))
+                        .ok();
+                    probe.outboxes.lock().unwrap().push(outbox);
+                    Seen::Ready
+                }
+                Call::Tool {
+                    client,
+                    name,
+                    args,
+                    reply,
+                } => {
+                    reply.send(json!({"tabs": []})).ok();
+                    Seen::Tool(client.to_string(), name, args.to_string())
+                }
+                Call::Gone => Seen::Gone,
+            };
+            probe.seen.lock().unwrap().push(seen);
+        }
+    }
+
+    fn with_probe<F: Future<Output = ()>>(policy: Policy, body: impl FnOnce(u16, Arc<Probe>) -> F) {
+        let probe = Arc::new(Probe::default());
+        let pump = probe.clone();
+        with_pump_server(
+            ws::HANDSHAKE_TIMEOUT,
+            ws::MAX_CONNECTIONS,
+            0,
+            move |calls| probe_pump(calls, pump, policy),
+            move |port| body(port, probe),
+        );
+    }
+
+    async fn send(socket: &mut Sock, text: String) {
+        socket.send(Message::text(text)).await.unwrap();
+    }
+
+    async fn recv(socket: &mut Sock) -> serde_json::Value {
+        let Some(Ok(Message::Text(text))) = socket.next().await else {
+            panic!("no frame");
+        };
+        serde_json::from_str(text.as_str()).unwrap()
+    }
+
+    /// True when no frame arrives within `ms`.
+    async fn quiet(socket: &mut Sock, ms: u64) -> bool {
+        let frame = async {
+            socket.next().await;
+            false
+        };
+        let wait = async {
+            sleep(Duration::from_millis(ms)).await;
+            true
+        };
+        smol::future::or(frame, wait).await
+    }
+
+    fn hello(id: u64, name: &str) -> String {
+        json!({"jsonrpc":"2.0","id":id,"method":"initialize",
+            "params":{"clientInfo":{"name":name}}})
+        .to_string()
+    }
+
+    fn call_tool(id: u64) -> String {
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"getOpenEditors","arguments":{"n":id}}})
+        .to_string()
+    }
+
+    fn denied(id: u64) -> serde_json::Value {
+        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32001,"message":"Denied by the user"}})
+    }
+
+    #[test]
+    fn tools_call_before_initialize_is_held() {
+        with_probe(Policy::Hold, |port, probe| async move {
+            let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+            send(&mut socket, call_tool(1)).await;
+            assert!(quiet(&mut socket, 200).await, "answered before consent");
+            send(&mut socket, hello(2, "claude-code")).await;
+            send(
+                &mut socket,
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#.into(),
+            )
+            .await;
+            assert_eq!(recv(&mut socket).await["id"], 2);
+            assert_eq!(recv(&mut socket).await["id"], 3);
+            assert!(quiet(&mut socket, 200).await, "held call answered early");
+            probe.decide(0, Consent::Denied).await;
+            assert_eq!(recv(&mut socket).await, denied(1));
+            assert_eq!(probe.tools(), 0);
+        });
+    }
+
+    #[test]
+    fn pending_client_calls_wait_and_allow() {
+        with_probe(Policy::Hold, |port, probe| async move {
+            let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+            send(&mut socket, hello(2, "claude-code")).await;
+            assert_eq!(recv(&mut socket).await["id"], 2);
+            send(&mut socket, call_tool(1)).await;
+            assert!(quiet(&mut socket, 200).await);
+            assert_eq!(probe.tools(), 0);
+            probe.decide(0, Consent::AllowedOnce).await;
+            let reply = recv(&mut socket).await;
+            assert_eq!(
+                reply,
+                json!({"jsonrpc":"2.0","id":1,"result":{
+                    "content":[{"type":"text","text":"{\"tabs\":[]}"}],"isError":false}})
+            );
+            assert_eq!(
+                probe.seen(),
+                vec![
+                    Seen::Hello("claude-code".into()),
+                    Seen::Tool(
+                        "claude-code".into(),
+                        "getOpenEditors".into(),
+                        r#"{"n":1}"#.into()
+                    ),
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn denied_client_gets_no_selection() {
+        let by: fn(&str) -> Consent = |name| {
+            if name == "a" {
+                Consent::Denied
+            } else {
+                Consent::AllowedOnce
+            }
+        };
+        with_probe(Policy::By(by), |port, probe| async move {
+            let mut a = connect(port, &[(AUTH, T)]).await.unwrap();
+            let mut b = connect(port, &[(AUTH, T)]).await.unwrap();
+            for (socket, name) in [(&mut a, "a"), (&mut b, "b")] {
+                send(socket, hello(1, name)).await;
+                send(socket, INITIALIZED.into()).await;
+            }
+            assert_eq!(recv(&mut b).await["id"], 1);
+            let note = recv(&mut b).await;
+            assert_eq!(note["method"], "selection_changed");
+            assert_eq!(recv(&mut a).await["id"], 1);
+            assert!(quiet(&mut a, 300).await, "the denied client got a frame");
+            assert_eq!(probe.count(&Seen::Ready), 1);
+            send(&mut a, call_tool(7)).await;
+            assert_eq!(recv(&mut a).await, denied(7));
+            assert_eq!(probe.tools(), 0);
+        });
+    }
+
+    #[test]
+    fn ready_waits_for_consent() {
+        with_probe(Policy::Hold, |port, probe| async move {
+            let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+            send(&mut socket, hello(1, "claude-code")).await;
+            send(&mut socket, INITIALIZED.into()).await;
+            assert_eq!(recv(&mut socket).await["id"], 1);
+            sleep(Duration::from_millis(100)).await;
+            assert_eq!(probe.count(&Seen::Ready), 0);
+            sleep(Duration::from_millis(100)).await;
+            probe.decide(0, Consent::AllowedOnce).await;
+            assert_eq!(recv(&mut socket).await["method"], "selection_changed");
+            assert_eq!(probe.count(&Seen::Ready), 1);
+        });
+    }
+
+    #[test]
+    fn held_calls_capped() {
+        with_probe(Policy::Hold, |port, probe| async move {
+            let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+            send(&mut socket, hello(100, "claude-code")).await;
+            assert_eq!(recv(&mut socket).await["id"], 100);
+            for id in 1..=17 {
+                send(&mut socket, call_tool(id)).await;
+            }
+            assert_eq!(
+                recv(&mut socket).await,
+                json!({"jsonrpc":"2.0","id":17,
+                    "error":{"code":-32000,"message":"Too many calls waiting for approval"}})
+            );
+            assert_eq!(probe.tools(), 0);
+            probe.decide(0, Consent::AllowedOnce).await;
+            let mut ids = Vec::new();
+            for _ in 0..16 {
+                ids.push(recv(&mut socket).await["id"].as_u64().unwrap());
+            }
+            ids.sort_unstable();
+            assert_eq!(ids, (1..=16).collect::<Vec<_>>());
+            let order: Vec<String> = probe
+                .seen()
+                .into_iter()
+                .filter_map(|seen| match seen {
+                    Seen::Tool(_, _, args) => Some(args),
+                    _ => None,
+                })
+                .collect();
+            let expected: Vec<String> = (1..=16).map(|n| format!(r#"{{"n":{n}}}"#)).collect();
+            assert_eq!(order, expected, "dispatched in arrival order");
+        });
+    }
+
+    #[test]
+    fn canceled_decision_denies() {
+        with_probe(Policy::Drop, |port, _| async move {
+            let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+            send(&mut socket, hello(2, "claude-code")).await;
+            send(&mut socket, call_tool(1)).await;
+            let mut frames = [recv(&mut socket).await, recv(&mut socket).await];
+            frames.sort_by_key(|frame| frame["id"].as_u64());
+            assert_eq!(frames[0], denied(1));
+            assert_eq!(frames[1]["id"], 2);
+        });
+    }
+
+    #[test]
+    fn second_initialize_keeps_first_name() {
+        with_probe(
+            Policy::By(|_| Consent::AllowedOnce),
+            |port, probe| async move {
+                let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+                send(&mut socket, hello(1, "a")).await;
+                send(&mut socket, hello(2, "b")).await;
+                assert_eq!(recv(&mut socket).await["id"], 1);
+                assert_eq!(recv(&mut socket).await["id"], 2);
+                send(&mut socket, call_tool(3)).await;
+                assert_eq!(recv(&mut socket).await["id"], 3);
+                assert_eq!(
+                    probe.seen(),
+                    vec![
+                        Seen::Hello("a".into()),
+                        Seen::Tool("a".into(), "getOpenEditors".into(), r#"{"n":3}"#.into()),
+                    ]
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn gone_after_hello() {
+        with_probe(Policy::Hold, |port, probe| async move {
+            let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+            send(&mut socket, hello(1, "claude-code")).await;
+            assert_eq!(recv(&mut socket).await["id"], 1);
+            drop(socket);
+            for _ in 0..40 {
+                if probe.count(&Seen::Gone) == 1 {
+                    assert_eq!(
+                        probe.seen(),
+                        vec![Seen::Hello("claude-code".into()), Seen::Gone]
+                    );
+                    return;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+            panic!("Gone never reached the pump: {:?}", probe.seen());
         });
     }
 }
@@ -1261,6 +1673,34 @@ mod lifecycle {
     }
 
     #[gpui::test]
+    async fn closed_while_pending(cx: &mut TestAppContext) {
+        let env = env(cx).await;
+        cx.update(|cx| cx.set_global(CallsTap(Vec::new())));
+        let project = Project::test(env.app_state.fs.clone(), [Path::new("/dir")], cx).await;
+        let mut window = cx.add_empty_window().clone();
+        let workspace =
+            window.new_window_entity(|window, cx| Workspace::test_new(project, window, cx));
+        configure(cx, true, None);
+        cx.run_until_parked();
+        let mut calls = cx.update(|cx| cx.global::<CallsTap>().0[0].clone());
+        let (decision, mut rx) = oneshot::channel();
+        calls
+            .try_send(Call::Hello {
+                client: "x".into(),
+                decision,
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv(), Ok(None), "waiting for the user");
+        assert_eq!(locks(&env.ide_dir).len(), 1);
+        drop(workspace);
+        window.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv(), Err(oneshot::Canceled));
+        assert!(locks(&env.ide_dir).is_empty());
+    }
+
+    #[gpui::test]
     async fn lifecycle_app_quit_removes_lockfile(cx: &mut TestAppContext) {
         let env = env(cx).await;
         let _window = open(&env, &["/dir"], cx).await;
@@ -1330,6 +1770,7 @@ mod lifecycle {
         let (reply, mut rx) = oneshot::channel();
         calls
             .try_send(Call::Tool {
+                client: "client".into(),
                 name: "getWorkspaceFolders".into(),
                 args: serde_json::json!({}),
                 reply,

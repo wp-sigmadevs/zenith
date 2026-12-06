@@ -4,6 +4,7 @@
 
 use crate::{
     IdeServerSettings,
+    consent::{self, Consent},
     lockfile::{self, LockContent, remove_lockfile, sweep_stale, write_lockfile},
     rpc,
     selection::selection,
@@ -12,14 +13,17 @@ use crate::{
     ws::{self, Call},
 };
 use editor::{Editor, EditorEvent};
-use futures::{StreamExt as _, channel::mpsc};
+use futures::{
+    StreamExt as _,
+    channel::{mpsc, oneshot},
+};
 use gpui::{
     App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task, WeakEntity,
 };
 use project::Project;
 use settings::{Settings as _, SettingsStore};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -123,12 +127,25 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
+/// A client that has said hello and waits for the user's answer.
+struct PendingClient {
+    id: u64,
+    key: String,
+    name: SharedString,
+    decision: oneshot::Sender<Consent>,
+}
+
 struct Running {
     port: u16,
     token: String,
     lock: PathBuf,
     // Outbox of every client that has said `initialized`; dropping them closes the connections.
     clients: Vec<mpsc::Sender<Arc<str>>>,
+    // The answers given so far, by `consent::key`; they end with this server run.
+    session: HashMap<String, Consent>,
+    // Clients waiting for an answer, oldest first.
+    pending: VecDeque<PendingClient>,
+    next_id: u64,
     // Foreground watcher around the serve task; dropping `Running` cancels both.
     _serve: Task<()>,
     // Answers the connections' calls on the foreground.
@@ -163,10 +180,15 @@ impl IdeServer {
     /// What the status item shows. A client whose connection has ended does not count.
     pub fn status_kind(&self) -> StatusKind {
         match (&self.running, &self.start_error) {
-            (Some(running), _) if running.clients.iter().any(|client| !client.is_closed()) => {
-                StatusKind::Connected
+            (Some(running), _) => {
+                if let Some(waiting) = running.pending.front() {
+                    StatusKind::Pending(waiting.name.clone())
+                } else if running.clients.iter().any(|client| !client.is_closed()) {
+                    StatusKind::Connected
+                } else {
+                    StatusKind::Listening { port: running.port }
+                }
             }
-            (Some(running), _) => StatusKind::Listening { port: running.port },
             (None, Some(error)) => StatusKind::Error(error.clone()),
             (None, None) => StatusKind::Off,
         }
@@ -182,6 +204,76 @@ impl IdeServer {
         self.log.push_front(entry);
         self.log.truncate(LOG_CAP);
         cx.notify();
+    }
+
+    /// A new client asks for consent. An answer already given this run is reused; otherwise the
+    /// client waits in the queue for `decide`.
+    fn on_hello(
+        &mut self,
+        client: Arc<str>,
+        decision: oneshot::Sender<Consent>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = consent::key(&self.roots(cx), &client);
+        // Stopped meanwhile: dropping `decision` makes the connection treat it as a refusal.
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        if let Some(known) = running.session.get(&key) {
+            decision.send(*known).ok();
+            return;
+        }
+        let id = running.next_id;
+        running.next_id += 1;
+        running.pending.push_back(PendingClient {
+            id,
+            key,
+            name: client.as_ref().into(),
+            decision,
+        });
+        cx.notify();
+    }
+
+    /// Records the user's answer for the waiting client `id` and for every other one waiting
+    /// under the same key. An unknown `id` (a stale click) does nothing.
+    #[allow(dead_code)] // the consent modal calls it from 06.5c; until then only tests do
+    pub(crate) fn decide(&mut self, id: u64, consent: Consent, cx: &mut Context<Self>) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let Some(at) = running.pending.iter().position(|waiting| waiting.id == id) else {
+            return;
+        };
+        if consent == Consent::Pending {
+            return;
+        }
+        let key = running.pending[at].key.clone();
+        running.session.insert(key.clone(), consent);
+        let (same, rest): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut running.pending)
+            .into_iter()
+            .partition(|waiting| waiting.key == key);
+        running.pending = rest;
+        for waiting in same {
+            // The client may have left meanwhile; nothing to tell it then.
+            waiting.decision.send(consent).ok();
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_front_id(&self) -> Option<u64> {
+        self.running
+            .as_ref()?
+            .pending
+            .front()
+            .map(|waiting| waiting.id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_len(&self) -> usize {
+        self.running
+            .as_ref()
+            .map_or(0, |running| running.pending.len())
     }
 
     #[cfg(test)]
@@ -311,7 +403,13 @@ impl IdeServer {
         });
         let pump = cx.spawn(async move |this, cx| {
             while let Some(call) = calls_rx.next().await {
-                if let Call::Tool { name, reply, .. } = call {
+                if let Call::Tool {
+                    client,
+                    name,
+                    reply,
+                    ..
+                } = call
+                {
                     let started = Instant::now();
                     let payload = tools::call(this.clone(), &name, cx).await;
                     // Only the tool name and a short fixed message are kept, never the payload.
@@ -326,9 +424,7 @@ impl IdeServer {
                     };
                     let entry = CallLogEntry {
                         at: SystemTime::now(),
-                        // `initialize` is answered in the connection task, which keeps no client
-                        // name for the pump; a constant is all the log can hold safely for now.
-                        client: "client".into(),
+                        client: bounded(&client),
                         tool: name.into(),
                         arg: None,
                         outcome,
@@ -339,6 +435,7 @@ impl IdeServer {
                     continue;
                 }
                 let alive = this.update(cx, |this, cx| match call {
+                    Call::Hello { client, decision } => this.on_hello(client, decision, cx),
                     Call::Ready(outbox) => {
                         let Some(running) = &mut this.running else {
                             return;
@@ -351,6 +448,10 @@ impl IdeServer {
                     Call::Gone => {
                         if let Some(running) = &mut this.running {
                             running.clients.retain(|client| !client.is_closed());
+                            // A client that left before it was answered need not be asked.
+                            running
+                                .pending
+                                .retain(|waiting| !waiting.decision.is_canceled());
                         }
                         cx.notify();
                     }
@@ -368,6 +469,9 @@ impl IdeServer {
             token,
             lock,
             clients: Vec::new(),
+            session: HashMap::new(),
+            pending: VecDeque::new(),
+            next_id: 0,
             _serve: serve,
             _pump: pump,
         })
@@ -446,7 +550,8 @@ impl IdeServer {
         .detach();
     }
 
-    fn write_lock(&self, dir: &Path, port: u16, token: &str, cx: &App) -> anyhow::Result<PathBuf> {
+    /// The absolute paths of the project's visible folders, sorted.
+    fn roots(&self, cx: &App) -> Vec<String> {
         let mut folders: Vec<String> = self
             .project
             .read(cx)
@@ -454,6 +559,11 @@ impl IdeServer {
             .map(|worktree| worktree.read(cx).abs_path().to_string_lossy().into_owned())
             .collect();
         folders.sort();
+        folders
+    }
+
+    fn write_lock(&self, dir: &Path, port: u16, token: &str, cx: &App) -> anyhow::Result<PathBuf> {
+        let folders = self.roots(cx);
         write_lockfile(
             dir,
             port,

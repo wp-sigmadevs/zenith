@@ -122,9 +122,19 @@ fn settle(cx: &mut VisualTestContext) {
 }
 
 pub(crate) fn call(f: &mut Fixture, cx: &mut VisualTestContext, name: &str) -> Value {
+    call_as(f, cx, "client", name)
+}
+
+pub(crate) fn call_as(
+    f: &mut Fixture,
+    cx: &mut VisualTestContext,
+    client: &str,
+    name: &str,
+) -> Value {
     let (reply, mut rx) = oneshot::channel();
     f.calls
         .try_send(Call::Tool {
+            client: client.into(),
             name: name.into(),
             args: json!({}),
             reply,

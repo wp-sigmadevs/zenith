@@ -25,6 +25,8 @@ pub const TOOLS: [(&str, &str); 4] = [
 pub enum Route {
     /// Send this reply.
     Reply(Value),
+    /// The client's first message: send `reply`, then ask the user about `client`.
+    Hello { reply: Value, client: Arc<str> },
     /// Nothing to send.
     Silent,
     /// The client is ready for pushed notifications.
@@ -46,8 +48,42 @@ pub fn busy(id: Value) -> Value {
     error(id, -32000, "Too many calls in flight")
 }
 
+/// The reply to a call from a client the user refused.
+pub fn denied(id: Value) -> Value {
+    error(id, -32001, "Denied by the user")
+}
+
+/// The reply to a call that cannot wait for consent: the hold is full.
+pub fn too_many_held(id: Value) -> Value {
+    error(id, -32000, "Too many calls waiting for approval")
+}
+
+/// Characters that hide or reorder text, dropped from names the client reports.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// The name a client reports, safe to show to the user: no control or invisible characters, at
+/// most 64 characters, trimmed; "unknown client" when nothing is left.
+pub fn client_name(raw: Option<&str>) -> Arc<str> {
+    let name: String = raw
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control() && !invisible(*c))
+        .take(64)
+        .collect();
+    match name.trim() {
+        "" => Arc::from("unknown client"),
+        name => Arc::from(name),
+    }
+}
+
+fn ok(id: Value, result: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+
 fn result(id: Value, result: Value) -> Route {
-    Route::Reply(json!({"jsonrpc":"2.0","id":id,"result":result}))
+    Route::Reply(ok(id, result))
 }
 
 fn text_result(text: &str, is_error: bool) -> Value {
@@ -92,14 +128,21 @@ pub fn route(text: &str) -> Route {
     }
     let id = id.clone();
     match method {
-        "initialize" => result(
-            id,
-            json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "zenith", "version": env!("CARGO_PKG_VERSION")},
-            }),
-        ),
+        "initialize" => Route::Hello {
+            reply: ok(
+                id,
+                json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "zenith", "version": env!("CARGO_PKG_VERSION")},
+                }),
+            ),
+            client: client_name(
+                message
+                    .pointer("/params/clientInfo/name")
+                    .and_then(Value::as_str),
+            ),
+        },
         "ping" => result(id, json!({})),
         "tools/list" => result(
             id,

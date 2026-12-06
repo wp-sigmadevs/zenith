@@ -13,8 +13,8 @@ pub enum StatusKind {
     Listening {
         port: u16,
     },
-    /// A client waits for the user's consent. Not reachable before the consent prompt (06.5).
-    Pending,
+    /// A client waits for the user's consent; holds its reported name.
+    Pending(SharedString),
     Connected,
     Error(SharedString),
 }
@@ -31,7 +31,7 @@ pub fn status_text(kind: &StatusKind) -> Option<(SharedString, Tone)> {
     Some(match kind {
         StatusKind::Off => return None,
         StatusKind::Listening { port } => (format!("IDE :{port} listening").into(), Tone::Muted),
-        StatusKind::Pending => ("IDE: approve Claude Code".into(), Tone::Warning),
+        StatusKind::Pending(name) => (format!("IDE: approve {name}").into(), Tone::Warning),
         StatusKind::Connected => ("IDE: Claude Code".into(), Tone::Muted),
         StatusKind::Error(_) => ("IDE server error".into(), Tone::Error),
     })

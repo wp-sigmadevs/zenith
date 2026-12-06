@@ -2,6 +2,7 @@
 //! handshake gate, a JSON-RPC core that relays tool calls and pushed notifications to the
 //! workspace, and the per-workspace lifecycle.
 
+pub mod consent;
 pub mod lockfile;
 pub mod paths_guard;
 pub mod rpc;

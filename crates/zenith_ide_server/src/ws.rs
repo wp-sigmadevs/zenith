@@ -3,6 +3,7 @@
 //! closes the listener and every socket.
 
 use crate::{
+    consent::{Consent, MAX_HELD},
     rpc::{self, Route},
     token::ct_eq,
 };
@@ -40,15 +41,21 @@ const TOKEN_HEADER: &str = "x-claude-code-ide-authorization";
 
 /// What a connection asks of the workspace side.
 pub enum Call {
-    /// The client sent `initialized`: here is the channel to push its notifications into.
+    /// The client's first `initialize`: ask the user and answer on `decision`.
+    Hello {
+        client: Arc<str>,
+        decision: oneshot::Sender<Consent>,
+    },
+    /// The client is ready and allowed: here is the channel to push its notifications into.
     Ready(mpsc::Sender<Arc<str>>),
     /// Run a tool and send its payload back.
     Tool {
+        client: Arc<str>,
         name: String,
         args: Value,
         reply: oneshot::Sender<Value>,
     },
-    /// A client that had said `initialized` has disconnected.
+    /// A client that had said hello or `initialized` has disconnected.
     Gone,
 }
 
@@ -189,11 +196,20 @@ async fn connection<T: Future>(
     let Some(mut socket) = smol::future::or(handshake, timeout).await else {
         return;
     };
-    // Created on the first `Ready`; nothing is pushed to a client before that.
+    // Created once consent allows and the client has said `initialized`; nothing is pushed to a
+    // client before that.
     let mut outbox: Option<mpsc::Receiver<Arc<str>>> = None;
     // Tool calls awaiting their payload; the socket keeps being served meanwhile, and dropping
     // them on exit cancels the senders the workspace side holds.
     let mut replies = FuturesUnordered::new();
+    // What the user allows this client: `Pending` from accept, until the pump answers `Hello`.
+    let mut consent = Consent::Pending;
+    let mut client: Arc<str> = Arc::from("unknown client");
+    let mut hello_sent = false;
+    let mut said_ready = false;
+    let mut decision: Option<oneshot::Receiver<Consent>> = None;
+    // Tool calls that arrived while `Pending`: (id, name, arguments), at most `MAX_HELD`.
+    let mut held: Vec<(Value, String, Value)> = Vec::new();
     loop {
         let event = {
             let note = async {
@@ -202,8 +218,15 @@ async fn connection<T: Future>(
                     None => std::future::pending().await,
                 }
             };
+            let verdict = async {
+                match decision.as_mut() {
+                    Some(decision) => decision.await,
+                    None => std::future::pending().await,
+                }
+            };
             select_biased! {
                 note = note.fuse() => Event::Note(note),
+                verdict = verdict.fuse() => Event::Decision(verdict),
                 reply = replies.select_next_some() => Event::Reply(reply),
                 message = socket.next().fuse() => Event::Message(message),
             }
@@ -229,15 +252,86 @@ async fn connection<T: Future>(
                 }
                 continue;
             }
+            Event::Decision(verdict) => {
+                decision = None;
+                // A dropped answer is a refusal that the pump does not remember.
+                consent = verdict.unwrap_or(Consent::Denied);
+                let mut out = Vec::new();
+                let mut closed = false;
+                if consent.allows() {
+                    // Held calls are bounded by `MAX_HELD`, so they skip the in-flight cap.
+                    for (id, name, args) in held.drain(..) {
+                        match dispatch(&mut calls, &client, id, name, args) {
+                            Dispatch::Sent(id, answer) => {
+                                replies.push(answered(id, answer));
+                            }
+                            Dispatch::Busy(id) => out.push(rpc::busy(id)),
+                            Dispatch::Closed => {
+                                closed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if closed {
+                        break;
+                    }
+                    if said_ready && outbox.is_none() {
+                        let (tx, rx) = mpsc::channel(OUTBOX);
+                        if calls.send(Call::Ready(tx)).await.is_err() {
+                            break;
+                        }
+                        outbox = Some(rx);
+                    }
+                } else {
+                    out.extend(held.drain(..).map(|(id, ..)| rpc::denied(id)));
+                }
+                for reply in out {
+                    if socket.send(Message::text(reply.to_string())).await.is_err() {
+                        closed = true;
+                        break;
+                    }
+                }
+                if closed {
+                    break;
+                }
+                continue;
+            }
             Event::Message(Some(message)) => message,
         };
         match message {
             Ok(Message::Text(text)) => {
                 let reply = match rpc::route(text.as_str()) {
                     Route::Reply(reply) => Some(reply),
+                    Route::Hello {
+                        reply,
+                        client: name,
+                    } => {
+                        // Answered first, so a client never waits for the user to be initialized.
+                        if socket.send(Message::text(reply.to_string())).await.is_err() {
+                            break;
+                        }
+                        if !hello_sent {
+                            hello_sent = true;
+                            client = name;
+                            let (tx, rx) = oneshot::channel();
+                            // The one send that waits for queue room: it happens once per
+                            // connection, and the connection has nothing to serve until the pump
+                            // knows it (consent is `Pending`), so waiting costs nothing but a ping.
+                            let hello = Call::Hello {
+                                client: client.clone(),
+                                decision: tx,
+                            };
+                            if calls.send(hello).await.is_err() {
+                                break;
+                            }
+                            decision = Some(rx);
+                        }
+                        None
+                    }
                     Route::Silent => None,
                     Route::Ready => {
-                        if outbox.is_none() {
+                        said_ready = true;
+                        if consent.allows() && outbox.is_none() {
                             let (tx, rx) = mpsc::channel(OUTBOX);
                             if calls.send(Call::Ready(tx)).await.is_err() {
                                 break;
@@ -247,21 +341,28 @@ async fn connection<T: Future>(
                         None
                     }
                     // Never await the shared queue here: a parked connection stops answering pings.
-                    Route::Tool { id, name, args } => {
-                        if replies.len() >= MAX_IN_FLIGHT {
-                            Some(rpc::busy(id))
-                        } else {
-                            let (reply, answer) = oneshot::channel();
-                            match calls.try_send(Call::Tool { name, args, reply }) {
-                                Ok(()) => {
-                                    replies.push(async move { (id, answer.await) });
-                                    None
+                    Route::Tool { id, name, args } => match consent {
+                        Consent::Denied => Some(rpc::denied(id)),
+                        Consent::Pending if held.len() >= MAX_HELD => Some(rpc::too_many_held(id)),
+                        Consent::Pending => {
+                            held.push((id, name, args));
+                            None
+                        }
+                        Consent::AllowedOnce | Consent::AllowedAlways => {
+                            if replies.len() >= MAX_IN_FLIGHT {
+                                Some(rpc::busy(id))
+                            } else {
+                                match dispatch(&mut calls, &client, id, name, args) {
+                                    Dispatch::Sent(id, answer) => {
+                                        replies.push(answered(id, answer));
+                                        None
+                                    }
+                                    Dispatch::Busy(id) => Some(rpc::busy(id)),
+                                    Dispatch::Closed => break,
                                 }
-                                Err(e) if e.is_full() => Some(rpc::busy(id)),
-                                Err(_) => break,
                             }
                         }
-                    }
+                    },
                 };
                 if let Some(reply) = reply
                     && socket.send(Message::text(reply.to_string())).await.is_err()
@@ -281,14 +382,56 @@ async fn connection<T: Future>(
     }
     // Cancel waiting calls before a send that can park behind the pump.
     drop(replies);
-    // Close the outbox first, so the workspace side sees the client as gone.
-    if outbox.take().is_some() {
+    // Close the outbox first, so the workspace side sees the client as gone, and drop the
+    // decision so a prompt still waiting for this client can be pruned.
+    let was_ready = outbox.take().is_some();
+    drop(decision);
+    if was_ready || hello_sent {
         calls.send(Call::Gone).await.ok();
+    }
+}
+
+/// Waits for one call's payload and pairs it with the id to answer. One fn, so every call's
+/// future has the same type.
+fn answered(
+    id: Value,
+    answer: oneshot::Receiver<Value>,
+) -> impl Future<Output = (Value, Result<Value, oneshot::Canceled>)> {
+    async move { (id, answer.await) }
+}
+
+/// How one tool call fared when handed to the workspace side.
+enum Dispatch {
+    Sent(Value, oneshot::Receiver<Value>),
+    Busy(Value),
+    Closed,
+}
+
+/// Hands a tool call to the workspace side without waiting for queue room.
+fn dispatch(
+    calls: &mut mpsc::Sender<Call>,
+    client: &Arc<str>,
+    id: Value,
+    name: String,
+    args: Value,
+) -> Dispatch {
+    let (reply, answer) = oneshot::channel();
+    let call = Call::Tool {
+        client: client.clone(),
+        name,
+        args,
+        reply,
+    };
+    match calls.try_send(call) {
+        Ok(()) => Dispatch::Sent(id, answer),
+        Err(e) if e.is_full() => Dispatch::Busy(id),
+        Err(_) => Dispatch::Closed,
     }
 }
 
 enum Event<M> {
     Note(Option<Arc<str>>),
+    Decision(Result<Consent, oneshot::Canceled>),
     Reply((Value, Result<Value, oneshot::Canceled>)),
     Message(Option<M>),
 }
