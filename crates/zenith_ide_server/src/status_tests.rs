@@ -370,6 +370,25 @@ async fn stale_decision_is_ignored(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn stale_decision_id_does_not_approve_a_new_client(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let server = server(cx);
+    let _old = hello(&mut f, cx, "x");
+    let stale = server.read_with(cx, |server, _| server.pending_front_id().unwrap());
+    enable(cx, false);
+    enable(cx, true);
+    newest_calls(&mut f, cx);
+    let mut new = hello(&mut f, cx, "y");
+    assert_eq!(kind(&server, cx), StatusKind::Pending("y".into()));
+    server.update(cx, |server, cx| {
+        server.decide(stale, Consent::AllowedOnce, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(kind(&server, cx), StatusKind::Pending("y".into()));
+    assert_eq!(new.try_recv(), Ok(None), "the stale id must not answer y");
+}
+
+#[gpui::test]
 async fn gone_prunes_pending(cx: &mut TestAppContext) {
     let (mut f, cx) = setup(cx).await;
     let server = server(cx);

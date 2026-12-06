@@ -145,7 +145,6 @@ struct Running {
     session: HashMap<String, Consent>,
     // Clients waiting for an answer, oldest first.
     pending: VecDeque<PendingClient>,
-    next_id: u64,
     // Foreground watcher around the serve task; dropping `Running` cancels both.
     _serve: Task<()>,
     // Answers the connections' calls on the foreground.
@@ -165,6 +164,8 @@ pub(crate) struct IdeServer {
     /// The editor whose selection changed last; it may no longer be the active item.
     pub(crate) last_editor: Option<WeakEntity<Editor>>,
     running: Option<Running>,
+    // Decision ids; never reset, so an id from an earlier run never names a later client.
+    next_id: u64,
     // Why the last start failed; cleared by the next successful start or by disabling.
     start_error: Option<SharedString>,
     // Newest first, at most `LOG_CAP`.
@@ -223,8 +224,8 @@ impl IdeServer {
             decision.send(*known).ok();
             return;
         }
-        let id = running.next_id;
-        running.next_id += 1;
+        let id = self.next_id;
+        self.next_id += 1;
         running.pending.push_back(PendingClient {
             id,
             key,
@@ -319,6 +320,7 @@ impl IdeServer {
             workspace: workspace.downgrade(),
             last_editor: None,
             running: None,
+            next_id: 0,
             start_error: None,
             log: VecDeque::new(),
             _editor_sub: None,
@@ -471,7 +473,6 @@ impl IdeServer {
             clients: Vec::new(),
             session: HashMap::new(),
             pending: VecDeque::new(),
-            next_id: 0,
             _serve: serve,
             _pump: pump,
         })
