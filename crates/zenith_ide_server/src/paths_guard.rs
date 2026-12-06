@@ -24,28 +24,41 @@ impl PathError {
     }
 }
 
+/// A single-file worktree has an empty relative path, which no private glob matches, so the root's
+/// own file name is checked instead (as the worktree scanner does). No usable name fails closed.
+fn root_name_private(root: &Path, is_private: impl Fn(&RelPath) -> bool) -> bool {
+    root.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| RelPath::from_unix_str(name).ok())
+        .is_none_or(is_private)
+}
+
 /// The worktree must be a visible local one and the link path itself must not be private.
 fn check_link(
     project: &Project,
     path: &ProjectPath,
     cx: &App,
-) -> Result<(Entity<Worktree>, PathBuf), PathError> {
+) -> Result<(Entity<Worktree>, PathBuf, bool), PathError> {
     let worktree = project
         .worktree_for_id(path.worktree_id, cx)
         .ok_or(PathError::OutsideProject)?;
-    let (abs, private) = {
+    let (abs, private, single_file) = {
         let tree = worktree.read(cx);
         let local = tree.as_local().filter(|_| tree.is_visible());
         let local = local.ok_or(PathError::OutsideProject)?;
         (
             tree.abs_path().join(path.path.as_std_path()),
-            local.is_path_private(&path.path),
+            local.is_path_private(&path.path)
+                || (path.path.is_empty()
+                    && tree.is_single_file()
+                    && root_name_private(&tree.abs_path(), |name| local.is_path_private(name))),
+            tree.is_single_file(),
         )
     };
     if private {
         return Err(PathError::Private);
     }
-    Ok((worktree, abs))
+    Ok((worktree, abs, single_file))
 }
 
 /// Checks `path` and returns its canonical absolute path (symlinks resolved).
@@ -54,11 +67,11 @@ pub async fn check(
     path: ProjectPath,
     cx: &mut AsyncApp,
 ) -> Result<PathBuf, PathError> {
-    let (worktree, link, root, fs) = cx.update(|cx| {
+    let (worktree, link, single_file, root, fs) = cx.update(|cx| {
         let project = project.read(cx);
-        let (worktree, link) = check_link(project, &path, cx)?;
+        let (worktree, link, single_file) = check_link(project, &path, cx)?;
         let root = worktree.read(cx).abs_path();
-        Ok((worktree, link, root, project.fs().clone()))
+        Ok((worktree, link, single_file, root, project.fs().clone()))
     })?;
     let canonical = fs
         .canonicalize(&link)
@@ -74,10 +87,12 @@ pub async fn check(
     let relative =
         RelPath::new(relative, PathStyle::local()).map_err(|_| PathError::OutsideProject)?;
     let private = cx.update(|cx| {
-        worktree
-            .read(cx)
-            .as_local()
-            .is_none_or(|local| local.is_path_private(&relative))
+        worktree.read(cx).as_local().is_none_or(|local| {
+            local.is_path_private(&relative)
+                || (relative.is_empty()
+                    && single_file
+                    && root_name_private(&canonical_root, |name| local.is_path_private(name)))
+        })
     });
     if private {
         return Err(PathError::Private);
@@ -198,6 +213,75 @@ mod tests {
         let project = project(cx).await;
         let result = resolve_in(cx, &project, "/dir/dangling.md").await;
         assert_eq!(result, Err(PathError::OutsideProject));
+    }
+
+    async fn file_root_project(cx: &mut TestAppContext, root: &'static str) -> Entity<Project> {
+        let app_state = cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            workspace::init(app_state.clone(), cx);
+            app_state
+        });
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree(
+            "/dir",
+            json!({ ".env": "S=1", "wp-config.php": "", "a.php": "" }),
+        )
+        .await;
+        fs.insert_symlink("/dir/link.txt", PathBuf::from("/dir/.env"))
+            .await;
+        fs.insert_symlink("/dir/.env.local", PathBuf::from("/dir/a.php"))
+            .await;
+        Project::test(app_state.fs.clone(), [Path::new(root)], cx).await
+    }
+
+    #[gpui::test]
+    async fn single_file_root_private_is_refused(cx: &mut TestAppContext) {
+        // The last root is a link with a private name to a plain file: only the link-root check sees it.
+        let roots = [
+            "/dir/.env",
+            "/dir/wp-config.php",
+            "/dir/link.txt",
+            "/dir/.env.local",
+        ];
+        for root in roots {
+            let project = file_root_project(cx, root).await;
+            let result = resolve_in(cx, &project, root).await;
+            assert_eq!(result, Err(PathError::Private), "{root}");
+        }
+    }
+
+    #[gpui::test]
+    async fn single_file_root_plain_is_allowed(cx: &mut TestAppContext) {
+        let project = file_root_project(cx, "/dir/a.php").await;
+        assert!(resolve_in(cx, &project, "/dir/a.php").await.is_ok());
+    }
+
+    #[gpui::test]
+    async fn check_rejects_hidden_worktree(cx: &mut TestAppContext) {
+        let project = project(cx).await;
+        let (worktree, _) = project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree("/other/x.txt", false, cx)
+            })
+            .await
+            .unwrap();
+        let path = ProjectPath {
+            worktree_id: cx.read(|cx| worktree.read(cx).id()),
+            path: RelPath::empty().into(),
+        };
+        let project = project.clone();
+        let result = cx
+            .spawn(async move |mut cx| check(project, path, &mut cx).await)
+            .await;
+        assert_eq!(result, Err(PathError::OutsideProject));
+    }
+
+    #[gpui::test]
+    async fn resolve_rejects_private_link_name(cx: &mut TestAppContext) {
+        let project = file_root_project(cx, "/dir").await;
+        let result = resolve_in(cx, &project, "/dir/.env.local").await;
+        assert_eq!(result, Err(PathError::Private));
     }
 
     #[test]
