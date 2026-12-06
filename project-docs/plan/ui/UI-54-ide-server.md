@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Boards | v3 `g11-system-agents/62-ide-server.html` (+ `.png`); v3 `g8-run-agents/50-accounts-and-mcp.html` part B (reconciled here, see UI-52) |
-| Feature plan | project-docs/plan/06-ide-mcp-server.md (not started) |
+| Feature plan | project-docs/plan/06-ide-mcp-server.md (in progress: 06.1-06.4 and 06.5a-b done, 06.5c built with its fix in progress; see plan 06 §0.4) |
 | Depends on | UI-00, UI-01 (all chunks: `ZButton`, `Badge`, `StatusDot`, `TextField`, `DialogFrame`, `ZBanner`, `EmptyState`, `FocusRingExt`); UI-11 (Settings) only for the final embedding (Q2) |
 | Tier | **T2 (security).** Listens on a socket, takes requests from other processes, parses untrusted JSON, writes a token file, applies edits to user files. Opus plan (this), gates per chunk, Opus R1 (full diff) + `security-engineer` on every chunk marked (S), R2 on the fix diff only, cap 3. |
 | Size | L, 9 chunks, about 45 builder-hours (plan 06 says 2-3 weeks) |

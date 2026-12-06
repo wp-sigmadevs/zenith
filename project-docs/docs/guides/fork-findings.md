@@ -519,3 +519,5 @@ Weak spots: only `zenith_splash` (1 test), `zenith_agent_review` (12 tests for 2
 
 - **`ModalLayer::toggle_modal`:** the same modal type hides the open one; a modal that refuses dismissal blocks a new one (`modal_layer.rs:153-176`, `234-250`). The consent queue must not rely on toggling a second modal over the first.
 - **Double lease:** never call `workspace.update` from inside a `register_action` handler; it panics (the workspace is already leased while the handler runs).
+- **AlertDialog live region:** `AlertDialog` has no live-region API in gpui; re-announce a swapped prompt by focusing the dialog root, then the button on the next frame.
+- **Untrusted client names:** client-reported names (`clientInfo.name`) are untrusted; consent keys bind the roots and the name only.
