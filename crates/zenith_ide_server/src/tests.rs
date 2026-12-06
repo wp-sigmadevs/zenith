@@ -3,7 +3,7 @@ use crate::{
     lockfile::{
         LockContent, ide_dir_from, pid_alive, remove_lockfile, sweep_stale, write_lockfile,
     },
-    rpc,
+    rpc::{self, Route},
     token::{ct_eq, new_token},
 };
 use gpui::TestAppContext;
@@ -73,7 +73,10 @@ fn pid_alive_cases() {
 }
 
 fn reply(text: &str) -> serde_json::Value {
-    rpc::handle(text).expect("a reply")
+    match rpc::route(text) {
+        Route::Reply(value) => value,
+        other => panic!("expected a reply, got {other:?}"),
+    }
 }
 
 #[test]
@@ -94,10 +97,15 @@ fn rpc_notifications_get_no_reply() {
     for text in [
         r#"{"jsonrpc":"2.0","method":"ide_connected","params":{"pid":1}}"#,
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    ] {
+        assert_eq!(rpc::route(text), Route::Ready, "{text}");
+    }
+    for text in [
         r#"{"jsonrpc":"2.0","method":"nope"}"#,
         r#"{"jsonrpc":"2.0","id":9,"result":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"getOpenEditors"}}"#,
     ] {
-        assert_eq!(rpc::handle(text), None, "{text}");
+        assert_eq!(rpc::route(text), Route::Silent, "{text}");
     }
 }
 
@@ -126,18 +134,132 @@ fn rpc_errors() {
     }
 }
 
+const FOUR: [&str; 4] = [
+    "getCurrentSelection",
+    "getLatestSelection",
+    "getOpenEditors",
+    "getWorkspaceFolders",
+];
+
 #[test]
 fn rpc_tools() {
+    let list = reply(r#"{"jsonrpc":"2.0","id":6,"method":"tools/list"}"#);
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 4);
+    for tool in tools {
+        assert_eq!(
+            tool["inputSchema"],
+            json!({"type":"object","properties":{}})
+        );
+    }
+    assert_eq!(list["id"], 6);
     assert_eq!(
-        reply(r#"{"jsonrpc":"2.0","id":6,"method":"tools/list"}"#),
-        json!({"jsonrpc":"2.0","id":6,"result":{"tools":[]}})
-    );
-    assert_eq!(
-        reply(
-            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"getOpenEditors"}}"#
-        ),
+        reply(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"nope"}}"#),
         json!({"jsonrpc":"2.0","id":7,"result":{
             "content":[{"type":"text","text":"unknown tool"}],"isError":true}})
+    );
+}
+
+#[test]
+fn tools_list_names() {
+    let list = reply(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    let mut names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, FOUR);
+}
+
+#[test]
+fn rpc_routes() {
+    assert_eq!(
+        rpc::route(
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"getOpenEditors"}}"#
+        ),
+        Route::Tool {
+            id: json!(7),
+            name: "getOpenEditors".into(),
+            args: json!({})
+        }
+    );
+    assert_eq!(
+        rpc::route(
+            r#"{"jsonrpc":"2.0","id":"s","method":"tools/call","params":{"name":"getOpenEditors","arguments":{"a":1}}}"#
+        ),
+        Route::Tool {
+            id: json!("s"),
+            name: "getOpenEditors".into(),
+            args: json!({"a":1})
+        }
+    );
+    assert_eq!(
+        rpc::route(r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"nope"}}"#),
+        Route::Reply(json!({"jsonrpc":"2.0","id":8,"result":{
+            "content":[{"type":"text","text":"unknown tool"}],"isError":true}}))
+    );
+    assert_eq!(
+        rpc::route(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+        Route::Reply(json!({"jsonrpc":"2.0","id":1,"result":{}}))
+    );
+    assert_eq!(
+        rpc::route(r#"{"jsonrpc":"2.0","method":"ide_connected","params":{"pid":1}}"#),
+        Route::Ready
+    );
+    assert_eq!(
+        rpc::route(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
+        Route::Ready
+    );
+}
+
+#[test]
+fn rpc_rejects_ids_that_are_not_string_or_integer() {
+    for id in ["1.5", "true", "{}", "[1]"] {
+        let text = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
+        assert_eq!(
+            reply(&text),
+            json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn tool_reply_and_notification_shapes() {
+    assert_eq!(
+        rpc::tool_reply(json!(9), &json!({"tabs":[]})),
+        json!({"jsonrpc":"2.0","id":9,"result":{
+            "content":[{"type":"text","text":"{\"tabs\":[]}"}],"isError":false}})
+    );
+    let note: serde_json::Value =
+        serde_json::from_str(&rpc::notification("selection_changed", json!({"a":1}))).unwrap();
+    assert_eq!(
+        note,
+        json!({"jsonrpc":"2.0","method":"selection_changed","params":{"a":1}})
+    );
+}
+
+#[test]
+fn broadcast_drops_on_full_prunes_closed() {
+    use futures::channel::mpsc::{self, TryRecvError};
+    use std::sync::Arc;
+    let note: Arc<str> = Arc::from("n");
+    // `channel(0)` still holds one message per sender: the second send finds it full.
+    let (full_tx, mut full_rx) = mpsc::channel::<Arc<str>>(0);
+    let (closed_tx, closed_rx) = mpsc::channel::<Arc<str>>(0);
+    drop(closed_rx);
+    let mut clients = vec![full_tx, closed_tx];
+    crate::server::broadcast(&mut clients, &note);
+    assert_eq!(clients.len(), 1, "closed client pruned");
+    crate::server::broadcast(&mut clients, &note);
+    assert_eq!(clients.len(), 1, "full client kept, note dropped");
+    assert_eq!(&*full_rx.try_recv().unwrap(), "n");
+    assert_eq!(
+        full_rx.try_recv(),
+        Err(TryRecvError::Empty),
+        "second note dropped"
     );
 }
 
@@ -318,13 +440,22 @@ mod unix {
 
 mod ws_tests {
     use crate::ws::{self, Gate};
+    use crate::{rpc, ws::Call};
     use async_tungstenite::{
         client_async,
         tungstenite::{self, Message, client::IntoClientRequest as _, http},
     };
-    use futures::StreamExt as _;
+    use futures::{StreamExt as _, channel::mpsc};
+    use serde_json::json;
     use smol::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    use std::{future::Future, sync::Arc, time::Duration};
+    use std::{
+        future::Future,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
     const P: u16 = 51724;
     const T: &str = "0123456789abcdef0123456789abcdef";
@@ -399,7 +530,27 @@ mod ws_tests {
         failed_accepts: usize,
         body: impl FnOnce(u16) -> F,
     ) {
+        with_pump_server(
+            handshake_timeout,
+            max_connections,
+            failed_accepts,
+            |calls| async move {
+                let _calls = calls;
+                futures::future::pending::<()>().await;
+            },
+            body,
+        );
+    }
+
+    fn with_pump_server<F: Future<Output = ()>, P: Future<Output = ()>>(
+        handshake_timeout: Duration,
+        max_connections: usize,
+        failed_accepts: usize,
+        pump: impl FnOnce(mpsc::Receiver<Call>) -> P,
+        body: impl FnOnce(u16) -> F,
+    ) {
         smol::block_on(async {
+            let (calls_tx, calls_rx) = mpsc::channel(ws::CALL_QUEUE);
             let listener = ws::bind().unwrap();
             let port = listener.local_addr().unwrap().port();
             let accepts = futures::stream::iter(
@@ -413,6 +564,7 @@ mod ws_tests {
                 move || sleep(handshake_timeout),
                 || sleep(Duration::from_millis(10)),
                 max_connections,
+                calls_tx,
             );
             let serve = async {
                 serve.await;
@@ -422,7 +574,11 @@ mod ws_tests {
                 sleep(Duration::from_secs(5)).await;
                 panic!("hung");
             };
-            smol::future::or(smol::future::or(serve, body(port)), deadline).await;
+            smol::future::or(
+                smol::future::or(smol::future::or(serve, body(port)), pump(calls_rx)),
+                deadline,
+            )
+            .await;
         });
     }
 
@@ -548,6 +704,76 @@ mod ws_tests {
         );
     }
 
+    async fn fake_pump(mut calls: mpsc::Receiver<Call>, ready: Arc<AtomicUsize>) {
+        let mut clients = Vec::new();
+        while let Some(call) = calls.next().await {
+            match call {
+                Call::Ready(mut tx) => {
+                    ready.fetch_add(1, Ordering::SeqCst);
+                    for n in 1..=2 {
+                        tx.try_send(rpc::notification("note", json!({"n": n})))
+                            .unwrap();
+                    }
+                    clients.push(tx);
+                }
+                Call::Tool { name, args, reply } => {
+                    assert_eq!(name, "getOpenEditors");
+                    assert_eq!(args, json!({}));
+                    reply.send(json!({"tabs": []})).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ws_relays_calls_and_notes() {
+        let ready = Arc::new(AtomicUsize::new(0));
+        let seen = ready.clone();
+        with_pump_server(
+            ws::HANDSHAKE_TIMEOUT,
+            ws::MAX_CONNECTIONS,
+            0,
+            move |calls| fake_pump(calls, ready),
+            |port| async move {
+                let mut socket = connect(port, &[(AUTH, T)]).await.unwrap();
+                initialize(&mut socket).await;
+                sleep(Duration::from_millis(100)).await;
+                assert_eq!(seen.load(Ordering::SeqCst), 0, "ready before initialized");
+                socket
+                    .send(Message::text(
+                        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+                    ))
+                    .await
+                    .unwrap();
+                for n in 1..=2 {
+                    let Some(Ok(Message::Text(text))) = socket.next().await else {
+                        panic!("no note {n}");
+                    };
+                    let note: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                    assert_eq!(
+                        note,
+                        json!({"jsonrpc":"2.0","method":"note","params":{"n":n}})
+                    );
+                }
+                socket
+                    .send(Message::text(
+                        r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"getOpenEditors"}}"#,
+                    ))
+                    .await
+                    .unwrap();
+                let Some(Ok(Message::Text(text))) = socket.next().await else {
+                    panic!("no tool reply");
+                };
+                let reply: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                assert_eq!(
+                    reply,
+                    json!({"jsonrpc":"2.0","id":9,"result":{
+                        "content":[{"type":"text","text":"{\"tabs\":[]}"}],"isError":false}})
+                );
+            },
+        );
+    }
+
     #[test]
     fn ws_drops_connections_over_the_cap() {
         with_server_cfg(Duration::from_secs(30), 3, 0, |port| async move {
@@ -572,7 +798,14 @@ mod ws_tests {
 }
 
 mod lifecycle {
-    use crate::server::{LockDirOverride, ServeEndsImmediately};
+    use crate::{
+        server::{CallsTap, LockDirOverride, ServeEndsImmediately},
+        ws::Call,
+    };
+    use futures::channel::{
+        mpsc::{self, TryRecvError},
+        oneshot,
+    };
     use gpui::{BorrowAppContext as _, TestAppContext, VisualContext as _};
     use project::Project;
     use settings::SettingsStore;
@@ -803,6 +1036,84 @@ mod lifecycle {
         assert!(!names.contains(&"1.lock".to_string()), "{names:?}");
         assert!(names.contains(&"2.lock".to_string()), "{names:?}");
         assert_eq!(names.len(), 2, "ours plus 2.lock: {names:?}");
+    }
+
+    #[gpui::test]
+    async fn workspace_folders(cx: &mut TestAppContext) {
+        let env = env(cx).await;
+        cx.update(|cx| cx.set_global(CallsTap(Vec::new())));
+        let _window = open(&env, &["/dir"], cx).await;
+        configure(cx, true, None);
+        cx.run_until_parked();
+        let mut calls = cx.update(|cx| cx.global::<CallsTap>().0[0].clone());
+        let (reply, mut rx) = oneshot::channel();
+        calls
+            .try_send(Call::Tool {
+                name: "getWorkspaceFolders".into(),
+                args: serde_json::json!({}),
+                reply,
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            rx.try_recv().unwrap().unwrap(),
+            serde_json::json!({
+                "success": true,
+                "folders": [{"name": "dir", "uri": "file:///dir", "path": "/dir"}],
+                "rootPath": "/dir",
+            })
+        );
+    }
+
+    #[gpui::test]
+    async fn disable_closes_outboxes(cx: &mut TestAppContext) {
+        let env = env(cx).await;
+        cx.update(|cx| cx.set_global(CallsTap(Vec::new())));
+        let _window = open(&env, &["/dir"], cx).await;
+        configure(cx, true, None);
+        cx.run_until_parked();
+        let mut calls = cx.update(|cx| cx.global::<CallsTap>().0[0].clone());
+        let (tx, mut outbox) = mpsc::channel(crate::ws::OUTBOX);
+        calls.try_send(Call::Ready(tx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            outbox.try_recv(),
+            Err(TryRecvError::Empty),
+            "open while enabled"
+        );
+        configure(cx, false, None);
+        cx.run_until_parked();
+        assert_eq!(
+            outbox.try_recv(),
+            Err(TryRecvError::Closed),
+            "closed when disabled"
+        );
+    }
+
+    #[gpui::test]
+    async fn serve_end_removes_lock_before_port_frees(cx: &mut TestAppContext) {
+        let env = env(cx).await;
+        cx.update(|cx| cx.set_global(ServeEndsImmediately));
+        let _window = open(&env, &["/dir"], cx).await;
+        configure(cx, true, None);
+        let found = locks(&env.ide_dir);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let port = port_of(&found[0]);
+        let mut freed = false;
+        // One task at a time: the port must not be bindable while the lock still exists.
+        while cx.executor().tick() {
+            if std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+                freed = true;
+                assert!(
+                    locks(&env.ide_dir).is_empty(),
+                    "port freed before lock removed"
+                );
+                break;
+            }
+        }
+        cx.run_until_parked();
+        assert!(locks(&env.ide_dir).is_empty());
+        assert!(freed || std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok());
     }
 
     #[gpui::test]

@@ -2,7 +2,10 @@
 //! per-connection JSON-RPC loop. All connections live inside one `serve` future, so dropping it
 //! closes the listener and every socket.
 
-use crate::{rpc, token::ct_eq};
+use crate::{
+    rpc::{self, Route},
+    token::ct_eq,
+};
 use async_tungstenite::tungstenite::{
     Message,
     handshake::server::{ErrorResponse, Request, Response},
@@ -10,8 +13,12 @@ use async_tungstenite::tungstenite::{
     protocol::WebSocketConfig,
 };
 use futures::{
-    FutureExt as _, SinkExt as _, Stream, StreamExt as _, select_biased, stream::FuturesUnordered,
+    FutureExt as _, SinkExt as _, Stream, StreamExt as _,
+    channel::{mpsc, oneshot},
+    select_biased,
+    stream::FuturesUnordered,
 };
+use serde_json::Value;
 use smol::net::{TcpListener, TcpStream};
 use std::{future::Future, net::Ipv4Addr, sync::Arc, time::Duration};
 
@@ -23,7 +30,23 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_CONNECTIONS: usize = 64;
 /// Pause after a failed accept (descriptor exhaustion and the like) before trying again.
 pub const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+/// Pushed notifications queued per client; a client further behind than this loses notes.
+pub const OUTBOX: usize = 8;
+/// Calls queued toward the workspace; a full queue makes connections wait (backpressure).
+pub const CALL_QUEUE: usize = 16;
 const TOKEN_HEADER: &str = "x-claude-code-ide-authorization";
+
+/// What a connection asks of the workspace side.
+pub enum Call {
+    /// The client sent `initialized`: here is the channel to push its notifications into.
+    Ready(mpsc::Sender<Arc<str>>),
+    /// Run a tool and send its payload back.
+    Tool {
+        name: String,
+        args: Value,
+        reply: oneshot::Sender<Value>,
+    },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gate {
@@ -60,7 +83,8 @@ pub fn bind() -> std::io::Result<TcpListener> {
 /// Accepts connections until `accepts` ends or the future is dropped. A failed accept never ends
 /// it: the listener stays bound (and the lock file stays valid), so the error is logged and the
 /// next accept waits `backoff_timer`. At most `max_connections` run at once; more are dropped.
-/// `handshake_timer` makes the timer that bounds each handshake.
+/// `handshake_timer` makes the timer that bounds each handshake. Connections send their requests
+/// for workspace data through `calls`.
 pub async fn serve<T: Future, B: Future>(
     accepts: impl Stream<Item = std::io::Result<TcpStream>>,
     port: u16,
@@ -68,6 +92,7 @@ pub async fn serve<T: Future, B: Future>(
     handshake_timer: impl Fn() -> T,
     backoff_timer: impl Fn() -> B,
     max_connections: usize,
+    calls: mpsc::Sender<Call>,
 ) {
     let mut accepts = std::pin::pin!(accepts);
     let mut connections = FuturesUnordered::new();
@@ -90,7 +115,13 @@ pub async fn serve<T: Future, B: Future>(
         match accepted {
             None => return,
             Some(Ok(stream)) if connections.len() < max_connections => {
-                connections.push(connection(stream, port, token.clone(), handshake_timer()));
+                connections.push(connection(
+                    stream,
+                    port,
+                    token.clone(),
+                    handshake_timer(),
+                    calls.clone(),
+                ));
             }
             Some(Ok(_)) => log::warn!("ide server: connection limit reached, connection dropped"),
             Some(Err(err)) => {
@@ -120,7 +151,13 @@ fn refuse(gate: Gate, request: &Request) -> ErrorResponse {
 }
 
 #[allow(clippy::result_large_err)] // the handshake Callback's error type is fixed by tungstenite
-async fn connection<T: Future>(stream: TcpStream, port: u16, token: Arc<str>, timer: T) {
+async fn connection<T: Future>(
+    stream: TcpStream,
+    port: u16,
+    token: Arc<str>,
+    timer: T,
+    mut calls: mpsc::Sender<Call>,
+) {
     let callback = |request: &Request, response: Response| match check(request, port, &token) {
         Gate::Ok => {
             let host = request
@@ -148,10 +185,59 @@ async fn connection<T: Future>(stream: TcpStream, port: u16, token: Arc<str>, ti
     let Some(mut socket) = smol::future::or(handshake, timeout).await else {
         return;
     };
-    while let Some(message) = socket.next().await {
+    // Created on the first `Ready`; nothing is pushed to a client before that.
+    let mut outbox: Option<mpsc::Receiver<Arc<str>>> = None;
+    loop {
+        let event = {
+            let note = async {
+                match outbox.as_mut() {
+                    Some(outbox) => outbox.next().await,
+                    None => std::future::pending().await,
+                }
+            };
+            select_biased! {
+                note = note.fuse() => Event::Note(note),
+                message = socket.next().fuse() => Event::Message(message),
+            }
+        };
+        let message = match event {
+            // Every sender gone: the server side shut down.
+            Event::Note(None) | Event::Message(None) => break,
+            Event::Note(Some(note)) => {
+                if socket.send(Message::text(note.to_string())).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+            Event::Message(Some(message)) => message,
+        };
         match message {
             Ok(Message::Text(text)) => {
-                if let Some(reply) = rpc::handle(text.as_str())
+                let reply = match rpc::route(text.as_str()) {
+                    Route::Reply(reply) => Some(reply),
+                    Route::Silent => None,
+                    Route::Ready => {
+                        if outbox.is_none() {
+                            let (tx, rx) = mpsc::channel(OUTBOX);
+                            if calls.send(Call::Ready(tx)).await.is_err() {
+                                break;
+                            }
+                            outbox = Some(rx);
+                        }
+                        None
+                    }
+                    Route::Tool { id, name, args } => {
+                        let (reply, answer) = oneshot::channel();
+                        if calls.send(Call::Tool { name, args, reply }).await.is_err() {
+                            break;
+                        }
+                        match answer.await {
+                            Ok(payload) => Some(rpc::tool_reply(id, &payload)),
+                            Err(_) => break,
+                        }
+                    }
+                };
+                if let Some(reply) = reply
                     && socket.send(Message::text(reply.to_string())).await.is_err()
                 {
                     break;
@@ -167,4 +253,9 @@ async fn connection<T: Future>(stream: TcpStream, port: u16, token: Arc<str>, ti
             Ok(_) => {}
         }
     }
+}
+
+enum Event<M> {
+    Note(Option<Arc<str>>),
+    Message(Option<M>),
 }

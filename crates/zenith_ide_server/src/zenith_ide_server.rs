@@ -1,5 +1,6 @@
-//! IDE server for external agents (plan 06). Chunk 06.2: loopback WebSocket listener behind a
-//! handshake gate, a JSON-RPC core with no tools yet, and the per-workspace lifecycle.
+//! IDE server for external agents (plan 06). Chunk 06.3a: loopback WebSocket listener behind a
+//! handshake gate, a JSON-RPC core that relays tool calls and pushed notifications to the
+//! workspace, and the per-workspace lifecycle.
 
 pub mod lockfile;
 pub mod rpc;
@@ -7,6 +8,7 @@ pub mod server;
 #[cfg(test)]
 mod tests;
 pub mod token;
+pub mod tools;
 pub mod ws;
 
 use gpui::App;

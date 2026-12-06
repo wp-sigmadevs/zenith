@@ -5,9 +5,10 @@
 use crate::{
     IdeServerSettings,
     lockfile::{self, LockContent, remove_lockfile, sweep_stale, write_lockfile},
-    token, ws,
+    token, tools,
+    ws::{self, Call},
 };
-use futures::StreamExt as _;
+use futures::{StreamExt as _, channel::mpsc};
 use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use project::Project;
 use settings::{Settings as _, SettingsStore};
@@ -28,6 +29,21 @@ impl Global for LockDirOverride {}
 pub struct ServeEndsImmediately;
 
 impl Global for ServeEndsImmediately {}
+
+/// Collects the call senders of every server started. Tests only; read on every start.
+#[doc(hidden)]
+pub struct CallsTap(pub Vec<mpsc::Sender<Call>>);
+
+impl Global for CallsTap {}
+
+/// Pushes `note` to every client without waiting: a client with a full outbox misses this note
+/// and stays; one whose connection has ended is removed.
+pub fn broadcast(clients: &mut Vec<mpsc::Sender<Arc<str>>>, note: &Arc<str>) {
+    clients.retain_mut(|client| match client.try_send(note.clone()) {
+        Ok(()) => true,
+        Err(err) => err.is_full(),
+    });
+}
 
 fn lock_dir(cx: &App) -> PathBuf {
     cx.try_global::<LockDirOverride>()
@@ -50,8 +66,12 @@ struct Running {
     port: u16,
     token: String,
     lock: PathBuf,
+    // Outbox of every client that has said `initialized`; dropping them closes the connections.
+    clients: Vec<mpsc::Sender<Arc<str>>>,
     // Foreground watcher around the serve task; dropping `Running` cancels both.
     _serve: Task<()>,
+    // Answers the connections' calls on the foreground.
+    _pump: Task<()>,
 }
 
 impl Drop for Running {
@@ -119,26 +139,61 @@ impl IdeServer {
         let serve_token: Arc<str> = Arc::from(token.as_str());
         let backoff = executor.clone();
         let ends = cx.has_global::<ServeEndsImmediately>();
+        let (calls_tx, mut calls_rx) = mpsc::channel(ws::CALL_QUEUE);
+        if cx.has_global::<CallsTap>() {
+            cx.global_mut::<CallsTap>().0.push(calls_tx.clone());
+        }
+        // Returns the listener once serving ends, so it stays bound until the watcher below
+        // has removed the lock file: a client never finds a lock for a dead port.
         let serve = cx.background_spawn(async move {
-            let accepts = if ends {
-                futures::stream::empty().boxed()
-            } else {
-                listener.incoming().boxed()
-            };
-            ws::serve(
-                accepts,
-                port,
-                serve_token,
-                move || executor.timer(ws::HANDSHAKE_TIMEOUT),
-                move || backoff.timer(ws::ACCEPT_BACKOFF),
-                ws::MAX_CONNECTIONS,
-            )
-            .await
+            {
+                let accepts = if ends {
+                    futures::stream::empty().boxed()
+                } else {
+                    listener.incoming().boxed()
+                };
+                ws::serve(
+                    accepts,
+                    port,
+                    serve_token,
+                    move || executor.timer(ws::HANDSHAKE_TIMEOUT),
+                    move || backoff.timer(ws::ACCEPT_BACKOFF),
+                    ws::MAX_CONNECTIONS,
+                    calls_tx,
+                )
+                .await;
+            }
+            listener
         });
-        // If the accept loop ever ends, drop `Running` so the lock file goes with it.
+        // If the accept loop ever ends, drop `Running` (and with it the lock file), then the
+        // listener.
         let serve = cx.spawn(async move |this, cx| {
-            serve.await;
+            let listener = serve.await;
             this.update(cx, |this, _| this.running = None).ok();
+            drop(listener);
+        });
+        let pump = cx.spawn(async move |this, cx| {
+            while let Some(call) = calls_rx.next().await {
+                let alive = this.update(cx, |this, cx| match call {
+                    Call::Ready(outbox) => {
+                        if let Some(running) = &mut this.running {
+                            running.clients.push(outbox);
+                        }
+                    }
+                    Call::Tool {
+                        name,
+                        args: _,
+                        reply,
+                    } => {
+                        let payload = tools::call(&name, this.project.read(cx), cx);
+                        // The connection may be gone; nothing to tell it then.
+                        reply.send(payload).ok();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
         });
         cx.background_spawn(async move { sweep_stale(&dir) })
             .detach();
@@ -146,7 +201,9 @@ impl IdeServer {
             port,
             token,
             lock,
+            clients: Vec::new(),
             _serve: serve,
+            _pump: pump,
         })
     }
 
