@@ -573,6 +573,121 @@ async fn forget_revokes_connection_without_initialized(cx: &mut TestAppContext) 
     assert_ne!(outcome, "served", "a revoked connection is still served");
 }
 
+/// The connection reads the user's answer only after it stops being parked on a send: an
+/// answer given and then revoked before it is read must not count as an approval.
+#[gpui::test]
+async fn forget_revokes_parked_connection(cx: &mut TestAppContext) {
+    use async_tungstenite::{
+        client_async,
+        tungstenite::{Message, client::IntoClientRequest as _, http},
+    };
+    use futures::StreamExt as _;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    cx.executor().allow_parking();
+    let (_f, cx) = setup(cx, &["/dir"]).await;
+    let server = server(cx);
+    let (port, token) = server.read_with(cx, |server, _| {
+        let StatusKind::Listening { port } = server.status_kind() else {
+            panic!("not listening");
+        };
+        (port, server.token().unwrap().to_string())
+    });
+    let (go_tx, go_rx) = oneshot::channel::<()>();
+    let (out_tx, mut out_rx) = oneshot::channel::<&'static str>();
+    let sent = Arc::new(AtomicUsize::new(0));
+    let progress = sent.clone();
+    let _client = cx.background_executor.spawn(async move {
+        let stream = smol::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let mut request = format!("ws://127.0.0.1:{port}/")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            http::HeaderName::from_static("x-claude-code-ide-authorization"),
+            token.parse().unwrap(),
+        );
+        let (mut socket, _) = client_async(request, stream).await.unwrap();
+        let hello = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"clientInfo":{"name":"claude-code"}}});
+        socket.send(Message::text(hello.to_string())).await.unwrap();
+        socket.next().await.unwrap().unwrap();
+        // Held until the user answers.
+        let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"getWorkspaceFolders","arguments":{}}});
+        socket.send(Message::text(call.to_string())).await.unwrap();
+        let (mut sink, mut replies) = socket.split();
+        // Each small `tools/list` request earns a large reply; nothing reads them, so the
+        // connection ends up parked on a send.
+        let flood = async move {
+            let list = json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}).to_string();
+            for _ in 0..20_000 {
+                if sink.send(Message::text(list.clone())).await.is_err() {
+                    break;
+                }
+                progress.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        let drain = async move {
+            go_rx.await.ok();
+            let outcome = loop {
+                match replies.next().await {
+                    Some(Ok(Message::Text(reply))) => {
+                        let reply: serde_json::Value =
+                            serde_json::from_str(reply.as_str()).unwrap();
+                        if reply["id"] == 2 {
+                            break if reply.get("error").is_some() {
+                                "denied"
+                            } else {
+                                "served"
+                            };
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    _ => break "closed",
+                }
+            };
+            out_tx.send(outcome).ok();
+        };
+        futures::join!(flood, drain);
+    });
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if cx.debug_bounds("zenith-ide-allow-once").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The flood has stalled: the connection no longer reads and is parked on a send.
+    let (mut last, mut quiet) = (usize::MAX, 0);
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        let now = sent.load(Ordering::SeqCst);
+        quiet = if now == last && now > 0 { quiet + 1 } else { 0 };
+        last = now;
+        if quiet >= 60 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        quiet >= 60,
+        "the connection never parked ({last} frames sent)"
+    );
+    click(cx, "zenith-ide-allow-once");
+    cx.dispatch_action(ForgetConnectionApprovals);
+    cx.run_until_parked();
+    go_tx.send(()).unwrap();
+    let outcome = wait_for(cx, &mut out_rx);
+    assert_ne!(
+        outcome, "served",
+        "an approval revoked while unread still served"
+    );
+}
+
 #[gpui::test]
 async fn forget_then_hello_is_not_auto_allowed(cx: &mut TestAppContext) {
     let (_f, cx) = setup(cx, &["/dir"]).await;

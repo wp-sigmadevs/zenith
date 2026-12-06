@@ -244,8 +244,8 @@ async fn connection<T: Future>(
     let mut client: Arc<str> = Arc::from("unknown client");
     let mut hello_sent = false;
     let mut said_ready = false;
-    // The revocation counter when the user allowed this client. Once the counter moves, the
-    // approval is gone: see `serve_revocable`.
+    // The revocation counter when this client said hello. Once the counter moves, any approval
+    // is gone, however late the connection reads it: see `serve_revocable`.
     let mut allowed_at = 0;
     let mut decision: Option<oneshot::Receiver<Consent>> = None;
     // Tool calls that arrived while `Pending`: (id, name, arguments), at most `MAX_HELD`.
@@ -271,6 +271,11 @@ async fn connection<T: Future>(
                 message = socket.next().fuse() => Event::Message(message),
             }
         };
+        // The one enforcement point: whatever woke the loop, an approval the user has revoked
+        // since this client was asked ends the connection (it is asked again on reconnecting).
+        if consent.allows() && revoked.load(Ordering::SeqCst) != allowed_at {
+            break;
+        }
         let message = match event {
             // Every sender gone: the server side shut down.
             Event::Note(None) | Event::Message(None) => break,
@@ -299,7 +304,12 @@ async fn connection<T: Future>(
                 let mut out = Vec::new();
                 let mut closed = false;
                 if consent.allows() {
-                    allowed_at = revoked.load(Ordering::SeqCst);
+                    // The answer may have waited unread while the user pressed Forget: it then
+                    // approves nothing, and the reconnect is served from the answer recorded
+                    // after the Forget.
+                    if revoked.load(Ordering::SeqCst) != allowed_at {
+                        break;
+                    }
                     // Ready first: it may wait for queue room, which the held calls would take.
                     if said_ready && outbox.is_none() {
                         let (tx, rx) = mpsc::channel(OUTBOX);
@@ -359,6 +369,9 @@ async fn connection<T: Future>(
                             // The one send that waits for queue room: it happens once per
                             // connection, and the connection has nothing to serve until the pump
                             // knows it (consent is `Pending`), so waiting costs nothing but a ping.
+                            // Sampled before the pump can answer: any Forget after this point
+                            // revokes whatever answer comes back.
+                            allowed_at = revoked.load(Ordering::SeqCst);
                             let hello = Call::Hello {
                                 client: client.clone(),
                                 decision: tx,

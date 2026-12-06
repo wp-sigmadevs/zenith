@@ -53,11 +53,16 @@ pub fn store_allow(key: String, cx: &App) {
     });
 }
 
-/// Removes every stored "always" answer; the task ends once the removal has committed. Dropping
-/// it may cancel the removal.
-pub fn forget_stored(cx: &App) -> Task<()> {
+/// Removes every stored "always" answer; the task ends once the removal has committed, with
+/// whether it did. Dropping it may cancel the removal.
+pub fn forget_stored(cx: &App) -> Task<bool> {
     let store = KeyValueStore::global(cx);
     cx.background_spawn(async move {
-        store.scoped(NAMESPACE).delete_all().await.log_err();
+        store
+            .scoped(NAMESPACE)
+            .delete_all()
+            .await
+            .log_err()
+            .is_some()
     })
 }

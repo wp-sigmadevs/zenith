@@ -205,7 +205,7 @@ pub(crate) struct IdeServer {
     // The pending push; replacing it cancels the previous one.
     debounce: Option<Task<()>>,
     // While the delete of the stored answers has not committed, stored "allow" answers are
-    // ignored: the read is synchronous and the delete is not.
+    // ignored (for good if it failed): the read is synchronous and the delete is not.
     stored_ignored: bool,
     // Waits for that delete.
     forgetting: Option<Task<()>>,
@@ -320,8 +320,10 @@ impl IdeServer {
         let delete = consent::forget_stored(cx);
         self.stored_ignored = true;
         self.forgetting = Some(cx.spawn(async move |this, cx| {
-            delete.await;
-            this.update(cx, |this, _| this.stored_ignored = false).ok();
+            // A failed delete leaves the stored answers in place: keep ignoring them this run.
+            if delete.await {
+                this.update(cx, |this, _| this.stored_ignored = false).ok();
+            }
         }));
         if let Some(running) = &mut self.running {
             running.session.clear();
