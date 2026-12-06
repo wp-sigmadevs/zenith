@@ -4643,10 +4643,10 @@ impl Render for Pane {
                                         }
                                     },
                                 ));
-                            if !self.should_display_welcome_page {
-                                placeholder
-                            } else if has_worktrees {
+                            if has_worktrees {
                                 placeholder.child(zenith_empty_editor(cx))
+                            } else if !self.should_display_welcome_page {
+                                placeholder
                             } else {
                                 if self.welcome_page.is_none() {
                                     let workspace = self.workspace.clone();

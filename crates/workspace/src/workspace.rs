@@ -22462,6 +22462,25 @@ mod zenith_pane_tests {
     }
 
     #[gpui::test]
+    async fn test_a_surviving_split_pane_shows_the_empty_editor_state(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/root", serde_json::json!({ "a.php": "" }))
+            .await;
+        let project = Project::test(fs, ["/root".as_ref()], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let first = workspace.active_pane().clone();
+            let second = workspace.split_pane(first.clone(), SplitDirection::Right, window, cx);
+            workspace.remove_pane(first, Some(second), window, cx);
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| assert_eq!(workspace.panes().len(), 1));
+        assert!(cx.debug_bounds("zenith-empty-title").is_some());
+    }
+
+    #[gpui::test]
     async fn test_the_only_empty_pane_shows_the_empty_editor_state(cx: &mut TestAppContext) {
         init_test(cx);
         let fs = FakeFs::new(cx.executor());
