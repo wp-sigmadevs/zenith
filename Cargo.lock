@@ -23426,6 +23426,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-tungstenite",
+ "fs",
  "futures 0.3.34",
  "gpui",
  "hex",

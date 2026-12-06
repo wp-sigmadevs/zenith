@@ -3,6 +3,7 @@
 //! workspace, and the per-workspace lifecycle.
 
 pub mod lockfile;
+pub mod paths_guard;
 pub mod rpc;
 pub mod server;
 #[cfg(test)]
