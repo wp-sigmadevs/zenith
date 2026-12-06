@@ -4,6 +4,8 @@
 
 Trigger: owner, 2026-12-03: "Claude Code can't see the open file" when `claude` runs in Zenith's terminal. Cause: nothing in the fork serves Claude Code's IDE protocol (verified below). The UI build plan is `ui/UI-54-ide-server.md` (9 chunks); it put the Claude Code adapter last (54.8). This section re-orders the work so the owner's problem is fixed by chunk 06.3, and records the protocol facts. UI-54 stays the source for code shapes, file lists and the S1-S11 security steps; where this section and UI-54 disagree, this section wins.
 
+Security review 2026-12-06 (`ui/feedback/2026-12-06-plan06-security-review.md`): MUST M1-M2 and SHOULD S1-S4 applied here and in UI-54 (2026-12-06). CONSIDER C1-C6 not applied.
+
 ### 0.1 How Claude Code finds an IDE
 
 | Fact | Status | Source |
@@ -39,7 +41,12 @@ Gemini CLI and Codex: not researched in this pass. Codex speaks plain MCP (chunk
 - S1 stands: literal `127.0.0.1`. Background: the VS Code extension once shipped a WebSocket without auth that websites could reach (CVE-2025-52882, from memory) — every gate row below is a test.
 - S4 gains a Host check: WebSocket handshake ⇒ `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (else 403), any `Origin` ⇒ 403, token by `ct_eq` (else 401), header name matched case-insensitively, `max_message_size = 1 MiB`.
 - S5 directory: `claude_ide_dir()` honours `CLAUDE_CONFIG_DIR` (non-empty) else `~/.claude/ide`; create with 0700; refuse a symlinked dir or target; temp file `create_new` + 0600 + rename.
-- S6 applies to `selection_changed` too: no notification and no text for a file outside the visible worktrees or matching `private_files`.
+- S6 applies to `selection_changed` too: no notification and no text for a file outside the visible worktrees or matching `private_files`. Check S6 on the buffer holding the newest selection. Selection across more than one buffer (multi-buffer), a buffer with no file (untitled), or a file outside the visible worktrees ⇒ no notification, and `getCurrentSelection` returns an error (review M2, CWE-200).
+- S6 resolves symlinks (review M1, CWE-59): `find_project_path` strips the prefix textually (`crates/project/src/project.rs:5582`) and save writes through symlinks (`fs.rs:1154` via `worktree.rs:1891`), so a repo link `docs/notes.md -> ~/.zshrc` would let `openDiff` overwrite `~/.zshrc`. After `find_project_path`: `fs.canonicalize(abs)` must start with `fs.canonicalize(worktree.abs_path())`, else `OutsideProject`; run `is_path_private` on the link's path AND on the target's project-relative path. The old "`absolute_path` starts with the worktree `abs_path`" check is dropped (always true).
+- Lock file lifecycle (review S1, CWE-459): remove our lock file in `cx.on_app_quit` (pattern `lsp_store.rs:5003`); on start, sweep `*.lock` whose `ideName == "Zenith"` and whose `pid` is dead (ESRCH), never other IDEs' files; on stop, remove the lock file before closing the listener; temp name `<port>.lock.<16 hex>.tmp`.
+- WebSocket accept (review S2, CWE-400): spawn one task per connection; handshake timeout 5 s, so a stalled client never blocks the accept loop.
+- Consent gates pushed selections (review S3): from 06.5, `selection_changed` goes only to clients with consent `AllowedOnce` or `AllowedAlways`; consent is `Pending` from WebSocket accept (not from `initialize`), so a `tools/call` before `initialize` is held too.
+- `getOpenEditors` (review S4): same filter as S6. Hidden worktrees (`workspace.rs:4483-4491`), files outside the visible worktrees and private files are not listed.
 - `enabled` defaults to **false** (UI-54 Q1). Turning it on is the user's consent for read-only context (06.2-06.3). The first-connection consent prompt (06.5) lands before any write tool (06.7).
 - `openDiff` never writes without the user's Accept in Zenith (S7).
 
@@ -47,7 +54,7 @@ Gemini CLI and Codex: not researched in this pass. Codex speaks plain MCP (chunk
 
 Gates per chunk as UI-54 §5 (`cargo check -p zenith`, `cargo nextest run -p zenith_ide_server`, `cargo clippy -p zenith_ide_server --tests -- -D warnings`; hang = fail). Every test below is written first and must fail before the code exists. Tier T2: Opus R1 + `security-engineer` on every chunk.
 
-**06.1 — crate, settings, token, lock file** (= UI-54 54.1 with fixes). No socket.
+**06.1 — crate, settings, token, lock file** (= UI-54 54.1 with fixes). No socket. Temp file `<port>.lock.<16 hex>.tmp` (review S1).
 
 | Test | Input | Expected |
 |---|---|---|
@@ -59,7 +66,7 @@ Gates per chunk as UI-54 §5 (`cargo check -p zenith`, `cargo nextest run -p zen
 | `lockfile_refuses_symlinked_dir` | `ide` is a symlink | `Err`, nothing written in the link target |
 | `remove_lockfile_ignores_symlink` | `1.lock` symlink to a real file | real file still exists |
 
-**06.2 — WebSocket listener, handshake gate, JSON-RPC core, per-window lifecycle** (UI-54 54.8 step 1 + 54.2 `rpc.rs` + 54.4 lifecycle, without UI). `tools/list` returns `[]`.
+**06.2 — WebSocket listener, handshake gate, JSON-RPC core, per-window lifecycle** (UI-54 54.8 step 1 + 54.2 `rpc.rs` + 54.4 lifecycle, without UI). `tools/list` returns `[]`. Lock file lifecycle and per-connection accept per §0.3 (review S1, S2).
 
 | Test | Input | Expected |
 |---|---|---|
@@ -79,10 +86,13 @@ Gates per chunk as UI-54 §5 (`cargo check -p zenith`, `cargo nextest run -p zen
 | `lifecycle_two_windows` | two local workspaces | two lock files, different ports |
 | `lifecycle_remote_project_has_no_server` | remote project | no lock file |
 | `lifecycle_release_removes_lockfile` | drop the workspace | lock file gone |
+| `lifecycle_app_quit_removes_lockfile` | server on, then app quit (`cx.on_app_quit`) | lock file gone |
+| `stale_zenith_lock_swept` | before start: a `*.lock` with `ideName "Zenith"`, `pid 999999`, and a VS Code lock | on start the Zenith lock is gone; the VS Code lock is kept |
+| `ws_stalled_client_does_not_block` (real loopback, 5 s timeout) | client A opens TCP and sends nothing; client B connects with the right token | B's handshake succeeds while A is stalled; A is closed after the 5 s handshake timeout |
 
 Manual merge gate (owner, running app, decides the UNVERIFIED rows of 0.1): `"zenith": {"ide_server": {"enabled": true}}`; `ls -l ~/.claude/ide` shows `-rw-------`; `claude` in a Zenith terminal at the project root ⇒ `/ide` lists "Zenith" ⇒ select ⇒ `/status` shows it connected. Repeat from a subfolder and from a folder outside the project; record what `/ide` lists in fork-findings. If `/ide` does not list Zenith, stop and debug before 06.3.
 
-**06.3 — `selection_changed` + read tools** (fixes the owner's problem). Tools: `getCurrentSelection`, `getLatestSelection`, `getOpenEditors`, `getWorkspaceFolders`; path guard = UI-54 54.2 `paths_guard::resolve`. Broadcast to every connected client on `ActiveItemChanged` and `SelectionsChanged`, debounced 100 ms trailing (one timer `Task` per server, replaced on each event). Positions via `PointUtf16`. `languageId` = language name lowercased, `"plaintext"` when none.
+**06.3 — `selection_changed` + read tools** (fixes the owner's problem). Tools: `getCurrentSelection`, `getLatestSelection`, `getOpenEditors`, `getWorkspaceFolders`; path guard = UI-54 54.2 `paths_guard::resolve`, with the §0.3 canonicalise step (M1). S6 checked on the buffer holding the newest selection; multi-buffer, untitled or outside ⇒ nothing sent (M2). `getOpenEditors` uses the S6 filter (S4). Broadcast to every connected client on `ActiveItemChanged` and `SelectionsChanged`, debounced 100 ms trailing (one timer `Task` per server, replaced on each event). Positions via `PointUtf16`. `languageId` = language name lowercased, `"plaintext"` when none.
 
 | Test | Input | Expected |
 |---|---|---|
@@ -92,6 +102,11 @@ Manual merge gate (owner, running app, decides the UNVERIFIED rows of 0.1): `"ze
 | `notify_debounced` | 10 selection changes inside 50 ms, then `advance_clock(150 ms)` | exactly 1 notification, last selection |
 | `notify_skips_private` | activate `/dir/.env` | no notification; `getCurrentSelection` ⇒ `{"success":false,"message":"path is private"}` |
 | `notify_skips_outside` | open `/other/x.txt` (not a worktree) | no notification; `getCurrentSelection` ⇒ `{"success":false,"message":"path is outside the project"}` |
+| `notify_multibuffer_private_excerpt` | multi-buffer editor with excerpts from `/dir/a.php` and `/dir/.env`, select across both | 0 notifications; `getCurrentSelection` ⇒ `{"success":false,"message":"path is private"}` |
+| `notify_untitled` | untitled buffer (no file), select text | 0 notifications; `getCurrentSelection` ⇒ `{"success":false,"message":"path is outside the project"}` |
+| `resolve_rejects_symlink_escape` | `/dir/notes.md -> /etc/hosts` | `Err(OutsideProject)` |
+| `resolve_rejects_symlink_to_private` | `/dir/config.txt -> /dir/.env` | `Err(Private)` |
+| `open_editors_skips_outside` | `a.php` and `/other/x.txt` open | `/other/x.txt` not in `tabs` |
 | `current_selection_no_editor` | no editor | `{"success":false,"message":"No active editor found"}` |
 | `latest_selection` | before any selection / after selecting in `a.php` then focusing a non-editor item | `{"success":false,"message":"No selection available"}` / the `a.php` selection |
 | `open_editors` | `a.php` active clean, `b.php` dirty, `.env` open | `tabs == [{"uri":"file:///dir/a.php","isActive":true,"label":"a.php","languageId":"php","isDirty":false},{"uri":"file:///dir/b.php","isActive":false,"label":"b.php","languageId":"php","isDirty":true}]` (`.env` omitted) |
@@ -109,7 +124,12 @@ Manual gate (owner): select 3 lines in Zenith, ask Claude "what did I select?" �
 | `log_is_capped_at_200` | 205 entries | len 200, newest first |
 | `log_never_holds_token_or_text` | call with selection text `SECRET` and token `t0k` | no entry string contains `SECRET` or `t0k` |
 
-**06.5 — consent prompt** (= UI-54 54.5; tests there, plus `consent_modal_renders_light_and_dark` with focus ring on `Allow once` in both themes, and `esc_denies`).
+**06.5 — consent prompt** (= UI-54 54.5; tests there, plus `consent_modal_renders_light_and_dark` with focus ring on `Allow once` in both themes, and `esc_denies`). Consent gates `selection_changed` too (§0.3, review S3):
+
+| Test | Input | Expected |
+|---|---|---|
+| `denied_client_gets_no_selection` | client A Denied, client B AllowedOnce; select text in `a.php` | A gets 0 `selection_changed`; B gets 1 |
+| `tools_call_before_initialize_is_held` | WebSocket accepted, `tools/call getOpenEditors` sent before `initialize` | no reply while consent is `Pending`; Deny ⇒ error `-32001` |
 
 **06.6 — `getDiagnostics` + `openFile`** (UI-54 54.6 subset, Claude shapes). Rows: `getDiagnostics` with `uri "file:///dir/a.php"` ⇒ `[{"uri":"file:///dir/a.php","diagnostics":[{"message":"m","severity":"Error","range":{...},"source":"fake"}]}]`; `uri` of `.env` ⇒ error `path is private`; `uri "file:///dir/../etc/passwd"` ⇒ error `path must not contain ..`; no `uri` ⇒ only files inside worktrees; `openFile {"filePath":"/dir/a.php","startText":"foo","makeFrontmost":true}` ⇒ text `Opened file: /dir/a.php`, active editor `a.php`, selection on the first `foo`; `openFile` `/etc/hosts` ⇒ error `path is outside the project`, nothing opened. (Severity strings: confirm VS Code's casing against PROTOCOL.md in the chunk.)
 
