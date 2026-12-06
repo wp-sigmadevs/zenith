@@ -185,8 +185,9 @@ fn rpc_errors() {
     }
 }
 
-const FOUR: [&str; 4] = [
+const FIVE: [&str; 5] = [
     "getCurrentSelection",
+    "getDiagnostics",
     "getLatestSelection",
     "getOpenEditors",
     "getWorkspaceFolders",
@@ -196,12 +197,14 @@ const FOUR: [&str; 4] = [
 fn rpc_tools() {
     let list = reply(r#"{"jsonrpc":"2.0","id":6,"method":"tools/list"}"#);
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 5);
     for tool in tools {
-        assert_eq!(
-            tool["inputSchema"],
+        let expected = if tool["name"] == "getDiagnostics" {
+            json!({"type":"object","properties":{"uri":{"type":"string"}}})
+        } else {
             json!({"type":"object","properties":{}})
-        );
+        };
+        assert_eq!(tool["inputSchema"], expected, "{}", tool["name"]);
     }
     assert_eq!(list["id"], 6);
     assert_eq!(
@@ -221,7 +224,7 @@ fn tools_list_names() {
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, FOUR);
+    assert_eq!(names, FIVE);
 }
 
 #[test]
@@ -289,6 +292,15 @@ fn tool_reply_and_notification_shapes() {
     assert_eq!(
         note,
         json!({"jsonrpc":"2.0","method":"selection_changed","params":{"a":1}})
+    );
+}
+
+#[test]
+fn tool_reply_plain_text() {
+    assert_eq!(
+        rpc::tool_reply(json!(1), &json!("Opened file: /x")),
+        json!({"jsonrpc":"2.0","id":1,"result":{
+            "content":[{"type":"text","text":"Opened file: /x"}],"isError":false}})
     );
 }
 

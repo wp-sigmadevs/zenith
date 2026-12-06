@@ -432,6 +432,20 @@ async fn pending_cap_denies(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn consent_end_to_end(cx: &mut TestAppContext) {
+    denied_end_to_end(cx, "getWorkspaceFolders", json!({})).await;
+}
+
+#[gpui::test]
+async fn get_diagnostics_waits_for_consent(cx: &mut TestAppContext) {
+    denied_end_to_end(cx, "getDiagnostics", json!({"uri": "file:///dir/a.php"})).await;
+}
+
+/// A real socket calls `tool`; nothing is answered or logged until the user denies.
+async fn denied_end_to_end(
+    cx: &mut TestAppContext,
+    tool: &'static str,
+    arguments: serde_json::Value,
+) {
     use async_tungstenite::{
         client_async,
         tungstenite::{Message, client::IntoClientRequest as _, http},
@@ -465,7 +479,7 @@ async fn consent_end_to_end(cx: &mut TestAppContext) {
             panic!("no initialize reply");
         };
         let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
-            "params":{"name":"getWorkspaceFolders","arguments":{}}});
+            "params":{"name":tool,"arguments":arguments}});
         socket.send(Message::text(call.to_string())).await.unwrap();
         let Some(Ok(Message::Text(second))) = socket.next().await else {
             panic!("no answer to the held call");
@@ -489,6 +503,7 @@ async fn consent_end_to_end(cx: &mut TestAppContext) {
         serde_json::from_str::<serde_json::Value>(&second).unwrap(),
         json!({"jsonrpc":"2.0","id":2,"error":{"code":-32001,"message":"Denied by the user"}})
     );
+    assert!(server.read_with(cx, |server, _| server.log().is_empty()));
 }
 
 /// Polls `rx` while the real socket and the app make progress; fails after about 5 s.

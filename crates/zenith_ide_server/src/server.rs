@@ -190,7 +190,7 @@ impl Drop for Running {
 pub(crate) struct IdeServer {
     pub(crate) project: Entity<Project>,
     pub(crate) workspace: WeakEntity<Workspace>,
-    window: AnyWindowHandle,
+    pub(crate) window: AnyWindowHandle,
     /// The editor whose selection changed last; it may no longer be the active item.
     pub(crate) last_editor: Option<WeakEntity<Editor>>,
     running: Option<Running>,
@@ -518,12 +518,12 @@ impl IdeServer {
                 if let Call::Tool {
                     client,
                     name,
+                    args,
                     reply,
-                    ..
                 } = call
                 {
                     let started = Instant::now();
-                    let payload = tools::call(this.clone(), &name, cx).await;
+                    let (payload, arg) = tools::call(this.clone(), &name, &args, cx).await;
                     // Only the tool name and a short fixed message are kept, never the payload.
                     let outcome = match payload.get("success").and_then(|ok| ok.as_bool()) {
                         Some(false) => CallOutcome::Error(bounded(
@@ -538,7 +538,7 @@ impl IdeServer {
                         at: SystemTime::now(),
                         client: bounded(&client),
                         tool: name.into(),
-                        arg: None,
+                        arg: arg.as_deref().map(bounded),
                         outcome,
                     };
                     this.update(cx, |this, cx| this.record(entry, cx)).ok();

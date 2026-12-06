@@ -103,6 +103,19 @@ pub async fn check(
     Ok(canonical)
 }
 
+/// The path of a `file:///` URI, percent-decoded once. Anything else is `None`: another scheme, a
+/// host (`file://evil/..`, `file://localhost/..`), bad UTF-8 or a bare path. Deliberately not
+/// `Url::parse`, which would fold `..` (also as `%2e%2e`) away before [`resolve`] can refuse it.
+pub fn uri_path(uri: &str) -> Option<String> {
+    let rest = uri
+        .strip_prefix("file://")
+        .filter(|rest| rest.starts_with('/'))?;
+    let decoded = percent_encoding::percent_decode_str(rest)
+        .decode_utf8()
+        .ok()?;
+    Some(decoded.into_owned())
+}
+
 /// Turns an agent-supplied absolute path into a checked project path.
 pub async fn resolve(
     project: Entity<Project>,
@@ -378,6 +391,26 @@ mod tests {
         let result = resolve_in(cx, &project, "/dir/secret.txt").await;
         assert_eq!(result, Err(PathError::Private));
         assert!(resolve_in(cx, &project, "/dir/a.php").await.is_ok());
+    }
+
+    #[test]
+    fn uri_path_shapes() {
+        let some = |raw: &str| Some(raw.to_string());
+        assert_eq!(uri_path("file:///a%20b/c.php"), some("/a b/c.php"));
+        // Decoded once only: the result may still hold `%2e`, which is then just a file name.
+        assert_eq!(uri_path("file:///%252e%252e"), some("/%2e%2e"));
+        // `..` survives decoding, so `resolve` can refuse it.
+        assert_eq!(uri_path("file:///d/%2E%2E/x"), some("/d/../x"));
+        for raw in [
+            "file://evil/x",
+            "file://localhost/x",
+            "http://x/y",
+            "/a/b",
+            "file:///%FF",
+            "untitled:Untitled-1",
+        ] {
+            assert_eq!(uri_path(raw), None, "{raw}");
+        }
     }
 
     #[test]

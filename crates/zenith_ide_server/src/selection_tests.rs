@@ -131,12 +131,31 @@ pub(crate) fn call_as(
     client: &str,
     name: &str,
 ) -> Value {
+    call_args_as(f, cx, client, name, json!({}))
+}
+
+pub(crate) fn call_args(
+    f: &mut Fixture,
+    cx: &mut VisualTestContext,
+    name: &str,
+    args: Value,
+) -> Value {
+    call_args_as(f, cx, "client", name, args)
+}
+
+fn call_args_as(
+    f: &mut Fixture,
+    cx: &mut VisualTestContext,
+    client: &str,
+    name: &str,
+    args: Value,
+) -> Value {
     let (reply, mut rx) = oneshot::channel();
     f.calls
         .try_send(Call::Tool {
             client: client.into(),
             name: name.into(),
-            args: json!({}),
+            args,
             reply,
         })
         .unwrap();

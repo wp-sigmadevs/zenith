@@ -6,11 +6,15 @@ use std::sync::Arc;
 /// The MCP revision the server speaks. Clients that ask for another one are told this one.
 pub const PROTOCOL_VERSION: &str = "2025-03-26";
 
-/// The tools the server offers. Each takes no arguments.
-pub const TOOLS: [(&str, &str); 4] = [
+/// The tools the server offers. Only `getDiagnostics` takes an argument (see [`input_schema`]).
+pub const TOOLS: [(&str, &str); 5] = [
     (
         "getCurrentSelection",
         "The selection or cursor of the active editor",
+    ),
+    (
+        "getDiagnostics",
+        "Language server diagnostics for one file URI, or for the project files that have any",
     ),
     (
         "getLatestSelection",
@@ -19,6 +23,14 @@ pub const TOOLS: [(&str, &str); 4] = [
     ("getOpenEditors", "The open editor tabs"),
     ("getWorkspaceFolders", "The workspace folders"),
 ];
+
+/// The JSON schema of a tool's arguments.
+fn input_schema(name: &str) -> Value {
+    match name {
+        "getDiagnostics" => json!({"type": "object", "properties": {"uri": {"type": "string"}}}),
+        _ => json!({"type": "object", "properties": {}}),
+    }
+}
 
 /// What the connection does with one inbound message.
 #[derive(Debug, PartialEq)]
@@ -98,9 +110,13 @@ fn text_result(text: &str, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
 
-/// The reply to a tool call: the payload as JSON text in one text block.
+/// The reply to a tool call: the payload as JSON text in one text block (a string payload is sent
+/// as it is).
 pub fn tool_reply(id: Value, payload: &Value) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"result":text_result(&payload.to_string(), false)})
+    let text = payload
+        .as_str()
+        .map_or_else(|| payload.to_string(), str::to_owned);
+    json!({"jsonrpc":"2.0","id":id,"result":text_result(&text, false)})
 }
 
 /// A server-to-client notification, ready to send as a text frame.
@@ -157,7 +173,7 @@ pub fn route(text: &str) -> Route {
             json!({"tools": TOOLS.map(|(name, description)| json!({
                 "name": name,
                 "description": description,
-                "inputSchema": {"type": "object", "properties": {}},
+                "inputSchema": input_schema(name),
             }))}),
         ),
         "tools/call" => {

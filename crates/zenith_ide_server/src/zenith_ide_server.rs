@@ -6,6 +6,9 @@ pub mod consent;
 mod consent_modal;
 #[cfg(test)]
 mod consent_tests;
+mod diagnostics;
+#[cfg(test)]
+mod diagnostics_tests;
 pub mod lockfile;
 pub mod paths_guard;
 pub mod rpc;

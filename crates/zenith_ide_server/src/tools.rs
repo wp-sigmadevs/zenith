@@ -1,11 +1,16 @@
 //! Tool bodies. They run on the foreground with workspace access; connections only relay.
 
-use crate::{paths_guard, selection::selection, server::IdeServer};
+use crate::{diagnostics, paths_guard, selection::selection, server::IdeServer};
 use editor::Editor;
-use gpui::{App, AsyncApp, Entity, WeakEntity};
+use futures::future::{Either, select};
+use gpui::{App, AsyncApp, BackgroundExecutor, Entity, WeakEntity};
+use language::Buffer;
 use project::{Project, ProjectPath};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{future::Future, path::PathBuf, pin::pin, time::Duration};
+
+/// How long one `getDiagnostics` call may run; the pump serves one call at a time.
+const DEADLINE: Duration = Duration::from_secs(10);
 
 /// What the tools need from the server, taken in one foreground turn.
 struct Context {
@@ -24,12 +29,31 @@ struct Tab {
     dirty: bool,
 }
 
-fn failure(message: &str) -> Value {
+pub(crate) fn failure(message: &str) -> Value {
     json!({"success": false, "message": message})
 }
 
+/// A tool's answer and, for the call log, the project-relative path it was asked about.
+pub(crate) type Answer = (Value, Option<String>);
+
+/// Runs `body`, or answers "timed out" after [`DEADLINE`] and drops it (which cancels its work).
+pub(crate) async fn with_deadline(
+    executor: &BackgroundExecutor,
+    body: impl Future<Output = Answer>,
+) -> Answer {
+    match select(pin!(body), executor.timer(DEADLINE)).await {
+        Either::Left((answer, _)) => answer,
+        Either::Right(_) => (failure("timed out"), None),
+    }
+}
+
 /// Runs one tool. `name` is already one of `rpc::TOOLS`.
-pub(crate) async fn call(server: WeakEntity<IdeServer>, name: &str, cx: &mut AsyncApp) -> Value {
+pub(crate) async fn call(
+    server: WeakEntity<IdeServer>,
+    name: &str,
+    args: &Value,
+    cx: &mut AsyncApp,
+) -> Answer {
     let context = server.update(cx, |server, cx| Context {
         project: server.project.clone(),
         active: server.active_editor(cx),
@@ -41,9 +65,9 @@ pub(crate) async fn call(server: WeakEntity<IdeServer>, name: &str, cx: &mut Asy
         latest,
     }) = context
     else {
-        return failure("the server has stopped");
+        return (failure("the server has stopped"), None);
     };
-    match name {
+    let answer = match name {
         "getWorkspaceFolders" => cx.update(|cx| workspace_folders(project.read(cx), cx)),
         "getCurrentSelection" => match active {
             Some(editor) => report(selection(editor.downgrade(), project, cx).await),
@@ -59,8 +83,13 @@ pub(crate) async fn call(server: WeakEntity<IdeServer>, name: &str, cx: &mut Asy
                 .unwrap_or_default();
             open_editors(project, tabs, cx).await
         }
+        "getDiagnostics" => {
+            let executor = cx.background_executor().clone();
+            return with_deadline(&executor, diagnostics::run(project, args, cx)).await;
+        }
         _ => failure("unknown tool"),
-    }
+    };
+    (answer, None)
 }
 
 /// The tool shape of a selection: no `fileUrl`, a `success` flag.
@@ -98,15 +127,20 @@ fn open_tabs(server: &IdeServer, cx: &App) -> Vec<Tab> {
                 },
                 label: link.file_name()?.to_string_lossy().into_owned(),
                 link,
-                language: buffer.language().map_or_else(
-                    || "plaintext".into(),
-                    |lang| lang.name().to_string().to_lowercase(),
-                ),
+                language: language_id(buffer),
                 active: Some(item.item_id()) == active,
                 dirty: buffer.is_dirty(),
             })
         })
         .collect()
+}
+
+/// The language id clients expect: the lower-cased language name, `plaintext` without one.
+pub(crate) fn language_id(buffer: &Buffer) -> String {
+    buffer.language().map_or_else(
+        || "plaintext".into(),
+        |lang| lang.name().to_string().to_lowercase(),
+    )
 }
 
 /// Only tabs of real project files that pass the path guard are listed.
