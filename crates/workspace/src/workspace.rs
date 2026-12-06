@@ -12915,7 +12915,8 @@ fn join_pane_into_active(
 ) {
     if pane == active_pane {
     } else if pane.read(cx).items_len() == 0 {
-        pane.update(cx, |_, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.zenith_closing = true; // the user asked for the join: don't keep it empty
             cx.emit(pane::Event::Remove {
                 focus_on_pane: None,
             });
@@ -12932,6 +12933,10 @@ fn move_all_items(
     cx: &mut App,
 ) {
     let destination_is_different = from_pane != to_pane;
+    if destination_is_different {
+        // The user asked for the join: don't keep the emptied pane (`zenith_keep_empty_pane`).
+        from_pane.update(cx, |pane, _| pane.zenith_closing = true);
+    }
     let mut moved_items = 0;
     for (item_ix, item_handle) in from_pane
         .read(cx)
@@ -22458,6 +22463,76 @@ mod zenith_pane_tests {
         cx.run_until_parked();
         workspace.read_with(cx, |workspace, _| {
             assert_eq!(workspace.panes(), std::slice::from_ref(&pane));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_close_item_on_an_empty_pane_outside_the_centre_does_not_panic(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _editor_pane, _terminal_pane, cx) = editor_over_terminal(cx).await;
+        // Like the terminal and debug panels' panes: a pane the centre does not own.
+        let outsider = workspace.update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().clone();
+            let weak = workspace.weak_handle();
+            cx.new(|cx| {
+                Pane::new(
+                    weak,
+                    project,
+                    Default::default(),
+                    None,
+                    NewFile.boxed_clone(),
+                    false,
+                    window,
+                    cx,
+                )
+            })
+        });
+        outsider
+            .update_in(cx, |pane, window, cx| {
+                pane.close_active_item(&Default::default(), window, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| assert_eq!(workspace.panes().len(), 2));
+    }
+
+    #[gpui::test]
+    async fn test_join_all_removes_an_empty_pane_beside_the_active_terminal_pane(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, editor_pane, terminal_pane, cx) = editor_over_terminal(cx).await;
+        editor_pane
+            .update_in(cx, |pane, window, cx| {
+                pane.close_active_item(&Default::default(), window, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.set_active_pane(&terminal_pane, window, cx);
+            workspace.join_all_panes(window, cx);
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.panes(), std::slice::from_ref(&terminal_pane));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_join_all_removes_the_emptied_file_pane_beside_the_active_terminal_pane(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _editor_pane, terminal_pane, cx) = editor_over_terminal(cx).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.set_active_pane(&terminal_pane, window, cx);
+            workspace.join_all_panes(window, cx);
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.panes(), std::slice::from_ref(&terminal_pane));
+            assert_eq!(terminal_pane.read(cx).items_len(), 2);
         });
     }
 

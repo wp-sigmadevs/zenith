@@ -10089,7 +10089,8 @@ impl Pane {
         window.defer(cx, move |window, cx| {
             let closed = workspace
                 .update(cx, |workspace, cx| {
-                    let several = workspace.center.panes().len() > 1;
+                    let panes = workspace.center.panes();
+                    let several = panes.len() > 1 && panes.contains(&&pane);
                     if several && pane.read(cx).items.is_empty() {
                         pane.update(cx, |pane, _| pane.zenith_closing = true);
                         workspace.remove_pane(pane.clone(), None, window, cx);
