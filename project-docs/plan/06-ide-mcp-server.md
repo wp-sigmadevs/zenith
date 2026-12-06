@@ -125,6 +125,8 @@ Manual gate (owner): select 3 lines in Zenith, ask Claude "what did I select?" â
 
 ### 0.6 Open questions (owner)
 
+**Answered 2026-12-06 (owner: "yes to all"):** 1 yes (consent prompt after read-only 06.3, before write tools), 2 yes (`/ide` by hand first, 06.9 later only if needed), 3 yes (Gemini CLI a separate item after 06.8). Trigger: colleague's beta.2 report that Claude Code in the terminal cannot see the open file.
+
 1. Consent prompt after read-only 06.3 rather than before? Recommendation: yes â€” `enabled` is off by default and the token file is user-only; the prompt lands before any write tool.
 2. Auto-connect env (06.9, ~4 upstream lines) or `/ide` by hand? Recommendation: ship 06.2-06.3 first; build 06.9 only if typing `/ide` once per session annoys you.
 3. Gemini CLI's own IDE protocol: separate plan item after 06.8? Recommendation: yes; Codex is covered by 06.8.
