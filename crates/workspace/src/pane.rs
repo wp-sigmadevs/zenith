@@ -421,6 +421,8 @@ pub struct Pane {
     can_toggle_zoom: bool,
     should_display_tab_bar: Rc<dyn Fn(&Window, &mut Context<Pane>) -> bool>,
     should_display_welcome_page: bool,
+    /// Zenith: the user asked to close this empty pane, so `zenith_keep_empty_pane` lets it go.
+    pub(crate) zenith_closing: bool,
     render_tab_bar_buttons: Rc<
         dyn Fn(
             &mut Pane,
@@ -603,6 +605,7 @@ impl Pane {
             can_toggle_zoom: true,
             should_display_tab_bar: Rc::new(|_, cx| TabBarSettings::get_global(cx).show),
             should_display_welcome_page: false,
+            zenith_closing: false,
             render_tab_bar_buttons: Rc::new(|pane, window, cx| {
                 default_render_tab_bar_buttons(pane, false, window, cx)
             }),
@@ -1602,15 +1605,7 @@ impl Pane {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         if self.items.is_empty() {
-            // Close the window when there's no active items to close, if configured
-            if WorkspaceSettings::get_global(cx)
-                .when_closing_with_no_tabs
-                .should_close()
-            {
-                window.dispatch_action(Box::new(CloseWindow), cx);
-            }
-
-            return Task::ready(Ok(()));
+            return self.zenith_close_empty(window, cx);
         }
         if self.is_tab_pinned(self.active_item_index) && !action.close_pinned {
             // Activate any non-pinned tab in same pane
@@ -10077,6 +10072,42 @@ pub struct TabMenuTarget {
     pub is_remote: bool,
     pub extra_actions: Vec<(SharedString, Box<dyn Action>)>,
     pub menu_context: FocusHandle,
+}
+
+impl Pane {
+    /// Zenith: closing with no item. An empty pane that is one of several centre panes closes
+    /// itself (the empty editor pane kept beside a terminal has no tab bar and no other way
+    /// out); otherwise upstream's behaviour: close the window when so configured. Deferred
+    /// because the workspace may be leased by the caller.
+    fn zenith_close_empty(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let pane = cx.entity();
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            let closed = workspace
+                .update(cx, |workspace, cx| {
+                    let several = workspace.center.panes().len() > 1;
+                    if several && pane.read(cx).items.is_empty() {
+                        pane.update(cx, |pane, _| pane.zenith_closing = true);
+                        workspace.remove_pane(pane.clone(), None, window, cx);
+                    }
+                    several
+                })
+                .unwrap_or(false);
+            // Close the window when there's no active items to close, if configured
+            if !closed
+                && WorkspaceSettings::get_global(cx)
+                    .when_closing_with_no_tabs
+                    .should_close()
+            {
+                window.dispatch_action(Box::new(CloseWindow), cx);
+            }
+        });
+        Task::ready(Ok(()))
+    }
 }
 
 type TabMenuBuilderFn = dyn Fn(TabMenuTarget, &mut Window, &mut App) -> Option<Entity<ContextMenu>>;

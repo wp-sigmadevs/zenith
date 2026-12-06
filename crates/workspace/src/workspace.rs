@@ -22175,27 +22175,40 @@ const ZENITH_TOOL_ITEM_KINDS: &[&str] = &["Terminal"];
 
 /// Zenith: whether a pane that just lost its last item stays as an empty editor pane. It does
 /// when another centre pane holds a tool item (a terminal): removing it would let the terminal
-/// fill the whole editor area. A kept pane shows the empty-editor hints.
+/// fill the whole editor area. It does not when another pane already is the editor area (holds
+/// a file, or is empty itself), so a terminal dragged out never leaves a stuck empty pane, and
+/// not when the user asked to close the pane (`Pane::zenith_closing`). A kept pane shows the
+/// empty-editor hints.
 fn zenith_keep_empty_pane(
     workspace: &Workspace,
     pane: &Entity<Pane>,
     tool_kinds: &[&str],
     cx: &mut App,
 ) -> bool {
-    if pane.read(cx).items_len() != 0 {
+    if pane.read(cx).items_len() != 0 || pane.read(cx).zenith_closing {
         return false;
     }
-    let beside_a_tool = workspace
+    let is_tool = |item: &dyn ItemHandle, cx: &App| {
+        item.to_serializable_item_handle(cx)
+            .is_some_and(|item| tool_kinds.contains(&item.serialized_item_kind()))
+    };
+    let others = workspace
         .center
         .panes()
         .into_iter()
         .filter(|other| *other != pane)
-        .any(|other| {
-            other.read(cx).items().any(|item| {
-                item.to_serializable_item_handle(cx)
-                    .is_some_and(|item| tool_kinds.contains(&item.serialized_item_kind()))
-            })
-        });
+        .collect::<Vec<_>>();
+    let beside_a_tool = others.iter().any(|other| {
+        other
+            .read(cx)
+            .items()
+            .any(|item| is_tool(item.as_ref(), cx))
+    });
+    let editor_area_remains = others.iter().any(|other| {
+        let other = other.read(cx);
+        other.items_len() == 0 || other.items().any(|item| !is_tool(item.as_ref(), cx))
+    });
+    let beside_a_tool = beside_a_tool && !editor_area_remains;
     if beside_a_tool {
         pane.update(cx, |pane, cx| {
             pane.set_should_display_welcome_page(true);
@@ -22349,5 +22362,115 @@ mod zenith_pane_tests {
         workspace.read_with(cx, |workspace, _| {
             assert_eq!(workspace.panes(), std::slice::from_ref(&editor_pane));
         });
+    }
+
+    /// A second terminal pane beside the first, both under the editor pane.
+    fn add_terminal_pane(
+        workspace: &Entity<Workspace>,
+        beside: &Entity<Pane>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Entity<Pane> {
+        workspace.update_in(cx, |workspace, window, cx| {
+            let pane = workspace.split_pane(beside.clone(), SplitDirection::Right, window, cx);
+            pane.update(cx, |pane, cx| {
+                let terminal = cx.new(|cx| FakeTerminal(cx.focus_handle()));
+                pane.add_item(Box::new(terminal), true, true, None, window, cx);
+            });
+            pane
+        })
+    }
+
+    #[gpui::test]
+    async fn test_dragging_a_terminal_out_does_not_leave_an_empty_pane_while_files_are_open(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, editor_pane, terminal_pane, cx) = editor_over_terminal(cx).await;
+        let other = add_terminal_pane(&workspace, &terminal_pane, cx);
+        let terminal_id =
+            terminal_pane.read_with(cx, |pane, _| pane.items().next().unwrap().item_id());
+        cx.update(|window, cx| move_item(&terminal_pane, &other, terminal_id, 0, true, window, cx));
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.panes().len(), 2);
+            assert!(!workspace.panes().contains(&terminal_pane));
+            assert_eq!(editor_pane.read(cx).items_len(), 1);
+            assert_eq!(other.read(cx).items_len(), 2);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_close_item_on_a_kept_empty_pane_removes_it(cx: &mut TestAppContext) {
+        let (workspace, editor_pane, terminal_pane, cx) = editor_over_terminal(cx).await;
+        editor_pane
+            .update_in(cx, |pane, window, cx| {
+                pane.close_active_item(&Default::default(), window, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| assert_eq!(workspace.panes().len(), 2));
+        editor_pane
+            .update_in(cx, |pane, window, cx| {
+                pane.close_active_item(&Default::default(), window, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.panes(), std::slice::from_ref(&terminal_pane));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_close_active_item_action_removes_a_focused_kept_empty_pane(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, editor_pane, terminal_pane, cx) = editor_over_terminal(cx).await;
+        editor_pane
+            .update_in(cx, |pane, window, cx| {
+                pane.close_active_item(&Default::default(), window, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        editor_pane.update_in(cx, |pane, window, cx| {
+            window.focus(&pane.focus_handle(cx), cx)
+        });
+        cx.dispatch_action(pane::CloseActiveItem::default());
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.panes(), std::slice::from_ref(&terminal_pane));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_close_item_on_the_only_empty_pane_keeps_it(cx: &mut TestAppContext) {
+        init_test(cx);
+        let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        pane.update_in(cx, |pane, window, cx| {
+            pane.close_active_item(&Default::default(), window, cx)
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, _| {
+            assert_eq!(workspace.panes(), std::slice::from_ref(&pane));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_the_only_empty_pane_shows_the_empty_editor_state(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/root", serde_json::json!({ "a.php": "" }))
+            .await;
+        let project = Project::test(fs, ["/root".as_ref()], cx).await;
+        let (_workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-empty-title").is_some());
     }
 }
