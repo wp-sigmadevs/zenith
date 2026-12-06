@@ -5,18 +5,25 @@
 use crate::{
     IdeServerSettings,
     lockfile::{self, LockContent, remove_lockfile, sweep_stale, write_lockfile},
+    rpc,
+    selection::selection,
     token, tools,
     ws::{self, Call},
 };
+use editor::{Editor, EditorEvent};
 use futures::{StreamExt as _, channel::mpsc};
-use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
+use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task, WeakEntity};
 use project::Project;
 use settings::{Settings as _, SettingsStore};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use workspace::Workspace;
+
+/// How long a selection must hold still before it is pushed.
+const SELECTION_DEBOUNCE: Duration = Duration::from_millis(100);
 
 /// Overrides the Claude `ide` directory. Tests only; read on every start.
 #[doc(hidden)]
@@ -35,6 +42,13 @@ impl Global for ServeEndsImmediately {}
 pub struct CallsTap(pub Vec<mpsc::Sender<Call>>);
 
 impl Global for CallsTap {}
+
+/// Collects every server started. Tests only; read on every start.
+#[cfg(test)]
+pub(crate) struct ServerTap(pub Vec<gpui::WeakEntity<IdeServer>>);
+
+#[cfg(test)]
+impl Global for ServerTap {}
 
 /// Pushes `note` to every client without waiting: a client with a full outbox misses this note
 /// and stays; one whose connection has ended is removed.
@@ -55,7 +69,13 @@ pub(crate) fn init(cx: &mut App) {
         if window.is_none() || !workspace.project().read(cx).is_local() {
             return;
         }
-        let server = cx.new(|cx| IdeServer::new(workspace.project().clone(), cx));
+        let project = workspace.project().clone();
+        let this = cx.entity();
+        let server = cx.new(|cx| IdeServer::new(project, &this, cx));
+        #[cfg(test)]
+        if cx.has_global::<ServerTap>() {
+            cx.global_mut::<ServerTap>().0.push(server.downgrade());
+        }
         // The server lives exactly as long as the workspace.
         cx.on_release(move |_, _| drop(server)).detach();
     })
@@ -81,15 +101,39 @@ impl Drop for Running {
     }
 }
 
-struct IdeServer {
-    project: Entity<Project>,
+pub(crate) struct IdeServer {
+    pub(crate) project: Entity<Project>,
+    pub(crate) workspace: WeakEntity<Workspace>,
+    /// The editor whose selection changed last; it may no longer be the active item.
+    pub(crate) last_editor: Option<WeakEntity<Editor>>,
     running: Option<Running>,
+    // Follows the active editor's selection changes; rebound when the active item changes.
+    _editor_sub: Option<Subscription>,
+    // The pending push; replacing it cancels the previous one.
+    debounce: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl IdeServer {
-    fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn client_count(&self) -> usize {
+        self.running
+            .as_ref()
+            .map_or(0, |running| running.clients.len())
+    }
+
+    // The workspace is still being built: this only subscribes to it and never reads it.
+    fn new(
+        project: Entity<Project>,
+        workspace: &Entity<Workspace>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subscriptions = vec![
+            cx.subscribe(workspace, |this, workspace, event, cx| {
+                if matches!(event, workspace::Event::ActiveItemChanged) {
+                    this.follow_active_editor(&workspace, cx);
+                }
+            }),
             cx.observe_global::<SettingsStore>(|this, cx| this.sync(cx)),
             cx.subscribe(&project, |this, _, event, cx| {
                 if matches!(
@@ -106,7 +150,11 @@ impl IdeServer {
         ];
         let mut this = Self {
             project,
+            workspace: workspace.downgrade(),
+            last_editor: None,
             running: None,
+            _editor_sub: None,
+            debounce: None,
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -174,21 +222,22 @@ impl IdeServer {
         });
         let pump = cx.spawn(async move |this, cx| {
             while let Some(call) = calls_rx.next().await {
+                if let Call::Tool { name, reply, .. } = call {
+                    let payload = tools::call(this.clone(), &name, cx).await;
+                    // The connection may be gone; nothing to tell it then.
+                    reply.send(payload).ok();
+                    continue;
+                }
                 let alive = this.update(cx, |this, cx| match call {
                     Call::Ready(outbox) => {
-                        if let Some(running) = &mut this.running {
-                            running.clients.push(outbox);
-                        }
+                        let Some(running) = &mut this.running else {
+                            return;
+                        };
+                        running.clients.retain(|client| !client.is_closed());
+                        running.clients.push(outbox.clone());
+                        this.push_current(outbox, cx);
                     }
-                    Call::Tool {
-                        name,
-                        args: _,
-                        reply,
-                    } => {
-                        let payload = tools::call(&name, this.project.read(cx), cx);
-                        // The connection may be gone; nothing to tell it then.
-                        reply.send(payload).ok();
-                    }
+                    Call::Tool { .. } => {}
                 });
                 if alive.is_err() {
                     break;
@@ -205,6 +254,75 @@ impl IdeServer {
             _serve: serve,
             _pump: pump,
         })
+    }
+
+    pub(crate) fn active_editor(&self, cx: &App) -> Option<Entity<Editor>> {
+        let item = self.workspace.upgrade()?.read(cx).active_item(cx)?;
+        item.act_as::<Editor>(cx)
+    }
+
+    fn follow_active_editor(&mut self, workspace: &Entity<Workspace>, cx: &mut Context<Self>) {
+        let editor = workspace
+            .read(cx)
+            .active_item(cx)
+            .and_then(|item| item.act_as::<Editor>(cx));
+        self._editor_sub = editor.as_ref().map(|editor| {
+            cx.subscribe(editor, |this, editor, event, cx| {
+                if matches!(event, EditorEvent::SelectionsChanged { .. }) {
+                    this.last_editor = Some(editor.downgrade());
+                    this.schedule(editor.downgrade(), cx);
+                }
+            })
+        });
+        if let Some(editor) = editor {
+            self.schedule(editor.downgrade(), cx);
+        }
+    }
+
+    /// Pushes the editor's selection to every client once it has held still for the debounce.
+    /// Nothing is sent for a selection the path guard refuses.
+    fn schedule(&mut self, editor: WeakEntity<Editor>, cx: &mut Context<Self>) {
+        if self
+            .running
+            .as_ref()
+            .is_none_or(|running| running.clients.is_empty())
+        {
+            return;
+        }
+        let project = self.project.clone();
+        self.debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SELECTION_DEBOUNCE).await;
+            let Ok(params) = selection(editor, project, cx).await else {
+                return;
+            };
+            let note = rpc::notification("selection_changed", params);
+            this.update(cx, |this, _| {
+                if let Some(running) = &mut this.running {
+                    broadcast(&mut running.clients, &note);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Tells one new client the current selection (else the latest one).
+    fn push_current(&self, mut outbox: mpsc::Sender<Arc<str>>, cx: &mut Context<Self>) {
+        let Some(editor) = self
+            .active_editor(cx)
+            .map(|editor| editor.downgrade())
+            .or_else(|| self.last_editor.clone())
+        else {
+            return;
+        };
+        let project = self.project.clone();
+        cx.spawn(async move |_, cx| {
+            if let Ok(params) = selection(editor, project, cx).await {
+                outbox
+                    .try_send(rpc::notification("selection_changed", params))
+                    .ok();
+            }
+        })
+        .detach();
     }
 
     fn write_lock(&self, dir: &Path, port: u16, token: &str, cx: &App) -> anyhow::Result<PathBuf> {

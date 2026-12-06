@@ -5,6 +5,9 @@
 pub mod lockfile;
 pub mod paths_guard;
 pub mod rpc;
+mod selection;
+#[cfg(test)]
+mod selection_tests;
 pub mod server;
 #[cfg(test)]
 mod tests;
