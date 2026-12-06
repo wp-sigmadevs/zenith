@@ -2,7 +2,10 @@
 
 use crate::{
     selection_tests::{call, connect, open, select_all, setup},
-    server::{CallLogEntry, CallOutcome, CallsTap, IdeServer, LOG_CAP, ServerTap, bounded},
+    server::{
+        CallLogEntry, CallOutcome, CallsTap, IdeServer, LOG_CAP, LockDirOverride, ServerTap,
+        bounded,
+    },
     status::{IdeStatus, StatusKind, Tone, status_text, tone_color},
     ws::Call,
 };
@@ -154,6 +157,7 @@ async fn status_kind_follows_setting_and_clients(cx: &mut TestAppContext) {
     assert_eq!(kind(&server, cx), listening);
     calls.try_send(Call::Gone).unwrap();
     cx.run_until_parked();
+    assert_eq!(server.read_with(cx, |server, _| server.client_count()), 0);
     assert_eq!(kind(&server, cx), listening);
     assert_eq!(item.read_with(cx, |item, _| item.kind.clone()), listening);
 
@@ -163,6 +167,20 @@ async fn status_kind_follows_setting_and_clients(cx: &mut TestAppContext) {
         item.read_with(cx, |item, _| item.kind.clone()),
         StatusKind::Off
     );
+}
+
+#[gpui::test]
+async fn disabling_clears_a_start_error(cx: &mut TestAppContext) {
+    let (_f, cx) = setup(cx).await;
+    let server = server(cx);
+    enable(cx, false);
+    // A lock dir that is a regular file makes the start fail.
+    let not_a_dir = tempfile::NamedTempFile::new().unwrap();
+    cx.update(|_, cx| cx.set_global(LockDirOverride(not_a_dir.path().to_path_buf())));
+    enable(cx, true);
+    assert!(matches!(kind(&server, cx), StatusKind::Error(_)));
+    enable(cx, false);
+    assert_eq!(kind(&server, cx), StatusKind::Off);
 }
 
 fn entry(tool: String) -> CallLogEntry {

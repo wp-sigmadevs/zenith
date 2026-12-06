@@ -240,6 +240,9 @@ impl IdeServer {
     fn sync(&mut self, cx: &mut Context<Self>) {
         let settings = IdeServerSettings::get_global(cx);
         let want = settings.enabled && settings.claude_code_lockfile;
+        if !want && self.start_error.take().is_some() {
+            cx.notify();
+        }
         if want == self.running.is_some() {
             return;
         }
