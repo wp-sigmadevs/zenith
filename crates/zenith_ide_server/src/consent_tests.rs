@@ -688,6 +688,86 @@ async fn forget_revokes_parked_connection(cx: &mut TestAppContext) {
     );
 }
 
+/// An answer and a Forget land in one foreground turn, so the connection cannot read the answer
+/// between them. It wakes on the answer with consent still pending, so only the check made when
+/// the answer is read stops the held call: nothing may reach the workspace or the log.
+#[gpui::test]
+async fn forget_between_answer_and_read_serves_nothing(cx: &mut TestAppContext) {
+    use async_tungstenite::{
+        client_async,
+        tungstenite::{Message, client::IntoClientRequest as _, http},
+    };
+    use futures::StreamExt as _;
+    cx.executor().allow_parking();
+    let (_f, cx) = setup(cx, &["/dir"]).await;
+    let server = server(cx);
+    let (port, token) = server.read_with(cx, |server, _| {
+        let StatusKind::Listening { port } = server.status_kind() else {
+            panic!("not listening");
+        };
+        (port, server.token().unwrap().to_string())
+    });
+    let (held_tx, mut held_rx) = oneshot::channel::<()>();
+    let (out_tx, mut out_rx) = oneshot::channel::<&'static str>();
+    let _client = cx.background_executor.spawn(async move {
+        let stream = smol::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let mut request = format!("ws://127.0.0.1:{port}/")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            http::HeaderName::from_static("x-claude-code-ide-authorization"),
+            token.parse().unwrap(),
+        );
+        let (mut socket, _) = client_async(request, stream).await.unwrap();
+        let hello = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"clientInfo":{"name":"claude-code"}}});
+        socket.send(Message::text(hello.to_string())).await.unwrap();
+        socket.next().await.unwrap().unwrap();
+        // Held until the user answers.
+        let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"getWorkspaceFolders","arguments":{}}});
+        socket.send(Message::text(call.to_string())).await.unwrap();
+        // `tools/list` is answered at once and in order: its reply proves the call was read.
+        let list = json!({"jsonrpc":"2.0","id":3,"method":"tools/list"});
+        socket.send(Message::text(list.to_string())).await.unwrap();
+        let mut held_tx = Some(held_tx);
+        let mut outcome = "closed";
+        while let Some(Ok(Message::Text(reply))) = socket.next().await {
+            let reply: serde_json::Value = serde_json::from_str(reply.as_str()).unwrap();
+            if reply["id"] == 3 {
+                held_tx.take().map(|tx| tx.send(()).ok());
+            } else if reply["id"] == 2 {
+                outcome = if reply.get("error").is_some() {
+                    "denied"
+                } else {
+                    "served"
+                };
+                break;
+            }
+        }
+        out_tx.send(outcome).ok();
+    });
+    wait_for(cx, &mut held_rx);
+    assert_eq!(pending_len(cx), 1, "the held call's client was not asked");
+    server.update(cx, |server, cx| {
+        let id = server.pending_front_id().unwrap();
+        server.decide(id, Consent::AllowedOnce, cx);
+        server.forget_approvals(cx);
+    });
+    let outcome = wait_for(cx, &mut out_rx);
+    cx.run_until_parked();
+    assert_eq!(
+        outcome, "closed",
+        "a revoked answer still reached the client"
+    );
+    assert!(
+        server.read_with(cx, |server, _| server.log().is_empty()),
+        "a held call ran after the Forget"
+    );
+}
+
 #[gpui::test]
 async fn forget_then_hello_is_not_auto_allowed(cx: &mut TestAppContext) {
     let (_f, cx) = setup(cx, &["/dir"]).await;

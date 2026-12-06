@@ -315,7 +315,9 @@ impl IdeServer {
     /// Revokes every approval: forgets the stored "always" answers and this run's answers, and
     /// closes every connection that was allowed: those that said `initialized` as their outboxes
     /// drop, the others at their next call (the revocation counter moved), so each client is
-    /// asked again when it reconnects. Clients still waiting stay waiting.
+    /// asked again when it reconnects. A client that was waiting across the Forget has its
+    /// connection closed when it is answered (the generation moved), and reconnects to be answered
+    /// from the session.
     pub(crate) fn forget_approvals(&mut self, cx: &mut Context<Self>) {
         let delete = consent::forget_stored(cx);
         self.stored_ignored = true;
