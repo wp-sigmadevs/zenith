@@ -47,7 +47,7 @@ Gemini CLI and Codex: not researched in this pass. Codex speaks plain MCP (chunk
 - WebSocket accept (review S2, CWE-400): spawn one task per connection; handshake timeout 5 s, so a stalled client never blocks the accept loop.
 - Consent gates pushed selections (review S3): from 06.5, `selection_changed` goes only to clients with consent `AllowedOnce` or `AllowedAlways`; consent is `Pending` from WebSocket accept (not from `initialize`), so a `tools/call` before `initialize` is held too.
 - `getOpenEditors` (review S4): same filter as S6. `Workspace::items()` (`workspace.rs:4500`, checked 2026-12-06) has no worktree filter, so we filter ourselves (visible-worktree pattern at `workspace.rs:4551` in `most_recent_active_path`). Hidden worktrees, files outside the visible worktrees and private files are not listed.
-- `enabled` defaults to **false** (UI-54 Q1). Turning it on is the user's consent for read-only context (06.2-06.3). The first-connection consent prompt (06.5) lands before any write tool (06.7).
+- `enabled` defaults to **false** (UI-54 Q1). Turning it on is the user's consent for read-only context (06.2-06.3). The first-connection consent prompt (06.5) lands before any write tool (06.7) and, per owner decision A (2026-12-06), also gates read tools and `selection_changed` from 06.5b on.
 - `openDiff` never writes without the user's Accept in Zenith (S7).
 
 ### 0.4 Chunks (replaces UI-54 §5 order; one commit and one review round each)
@@ -154,7 +154,7 @@ Manual gate (owner): select 3 lines in Zenith, ask Claude "what did I select?" �
 
 Decide or build these before the blocking `openDiff`:
 - (a) `resolve` must return the canonical path, or `paths_guard::check` must run again immediately before any write or Accept (TOCTOU: a symlink swapped between resolve and Accept).
-- (b) The tool pump runs one call at a time with no timeout, and the connection does not read its socket while waiting for a reply. Rework first: pending replies in a `FuturesUnordered` inside the select loop; never block inside the pump.
+- (b) Connection half done by 06.5a (pending replies in a `FuturesUnordered` inside the select loop). Pump half open for 06.7: it runs one call at a time with no timeout; never block inside the pump.
 - (c) Decide whether `file_scan_exclusions` paths such as `.git/**` are refused.
 - (d) Hardlinks (nlink > 1) on write.
 
@@ -165,9 +165,13 @@ Decide or build these before the blocking `openDiff`:
 - Orphan empty lock file after a power loss (C3; no `sync_all`).
 - Test-only globals `CallsTap`, `LockDirOverride`, `ServeEndsImmediately` are compiled into release; gate with `cfg(test)` by 06.9.
 - `rootPath` is null with no folders; unverified whether Claude Code accepts that.
+- Denied calls are not in the call log (from 06.5b).
+- Connected text is the constant "IDE: Claude Code".
+- Held Enter could approve the next queued client (not built).
+- "Always allow" binds to a client-chosen name; the token is the real authentication.
 - Unverified, all decided at the manual gate: Claude Code `Host`/`Origin` headers, acceptance of push-on-ready, `/ide` cwd/pid filtering.
 
-**06.4 — status bar item + call log** (UI-54 54.4 step 2; S9). UI: tests run in "One Light" and "Zenith Dark" (activate helper as `zenith_ui/src/theme_tests.rs:97`).
+**06.4 — status bar item + call log** (UI-54 54.4 step 2; S9). DONE (`c1003311b6`, fix `f6a52e2c6e`; Opus R1: no security finding, one correctness MUST fixed). UI: tests run in "One Light" and "Zenith Dark" (activate helper as `zenith_ui/src/theme_tests.rs:97`).
 
 | Test | Input | Expected |
 |---|---|---|
@@ -176,12 +180,66 @@ Decide or build these before the blocking `openDiff`:
 | `log_is_capped_at_200` | 205 entries | len 200, newest first |
 | `log_never_holds_token_or_text` | call with selection text `SECRET` and token `t0k` | no entry string contains `SECRET` or `t0k` |
 
-**06.5 — consent prompt** (= UI-54 54.5; tests there, plus `consent_modal_renders_light_and_dark` with focus ring on `Allow once` in both themes, and `esc_denies`). Consent gates `selection_changed` too (§0.3, review S3):
+**06.5 — consent prompt** (= UI-54 54.5; split a/b/c on 2026-12-06; no release between 06.5b and 06.5c). Owner decisions 2026-12-06 ("as recommended"):
+- A: consent gates read tools too: all `tools/call` and `selection_changed` (§0.3, review S3, S8). The first `/ide` per project prompts.
+- B: a Deny is remembered until the server is turned off and on, or the app restarts.
+- C: `ForgetConnectionApprovals` action revokes "Always allow" (`ScopedKeyValueStore::delete_all`, `kvp.rs:134`), built in 06.5c.
+- D: the `ConsentModal` closes only by Allow once, Always allow for this project, Deny, or Esc (Esc = Deny). Click-outside does not dismiss.
+- E: the test changes listed under 06.5b are approved.
+
+**06.5a — connection concurrency refactor.** Tool replies live in a `FuturesUnordered` inside the connection `select` loop, so `ping`, `Close`, `initialize` and `tools/list` are serviced while a call waits. Existing tests unchanged.
 
 | Test | Input | Expected |
 |---|---|---|
-| `denied_client_gets_no_selection` | client A Denied, client B AllowedOnce; select text in `a.php` | A gets 0 `selection_changed`; B gets 1 |
+| `ws_ping_answered_while_tool_waits` | `tools/call` whose reply is withheld, then `ping` | `ping` answered at once |
+| `ws_close_while_tool_waits` | `tools/call` whose reply is withheld, then a Close frame | connection ends; pump sees `Gone` |
+
+**06.5b — per-connection consent state machine, no UI.**
+- `Call` becomes `Hello{client, decision}`, `Ready(outbox)` (sent only once consent allows), `Tool{client, name, args, reply}`, `Gone` (also sent after `Hello`).
+- `Route::Hello` carries the sanitised `clientInfo.name`: drop control and bidi/invisible chars (U+061C, U+200B-U+200F, U+202A-U+202E, U+2060-U+2069, U+FEFF), cap 64 chars, trim, empty ⇒ "unknown client".
+- Consent is `Pending` from WebSocket accept. `initialize`, `ping` and `tools/list` answer at once. `tools/call` is held in the connection task (cap `MAX_HELD` = 16; the 17th gets JSON-RPC error -32000 "Too many calls waiting for approval"). Denied ⇒ -32001 "Denied by the user". A canceled decision ⇒ Denied (not remembered).
+- The pump keeps `session: HashMap<key, Consent>`, a `pending` FIFO, `on_hello` and `decide(id, consent)`.
+- `StatusKind::Pending(name)` ⇒ "IDE: approve {name}" (Warning). The call log records the client name.
+
+Tests changed on purpose (owner approved; no assertion loosened): `fake_pump` and `ws_relays_calls_and_notes` gain a `Hello` arm answering `AllowedOnce`; `ws_tells_the_pump_when_a_ready_client_leaves` expectation changes (a client that only sends `initialize` now produces `Gone`: 0 ⇒ 1; the second client must initialize and be allowed before `initialized` makes it ready); the `reply()` helper also accepts `Route::Hello`; `status_tests` `StatusKind::Pending` ⇒ `Pending("Claude Code".into())`; `Call::Tool` gains `client` at its call sites.
+
+| Test | Input | Expected |
+|---|---|---|
+| `rpc_hello_carries_client_name` | `initialize` with `clientInfo.name` containing control/bidi chars, over 64 chars, blank | `Route::Hello` name sanitised, capped at 64, trimmed; empty ⇒ "unknown client" |
+| `rpc_denied_shape` | denied `tools/call` | error `-32001` "Denied by the user" |
 | `tools_call_before_initialize_is_held` | WebSocket accepted, `tools/call getOpenEditors` sent before `initialize` | no reply while consent is `Pending`; Deny ⇒ error `-32001` |
+| `pending_client_calls_wait_and_allow` | `tools/call` while Pending, then Allow | call runs after Allow and replies |
+| `denied_client_gets_no_selection` | client A Denied, client B AllowedOnce; select text in `a.php` | A gets 0 `selection_changed`; B gets 1 |
+| `ready_waits_for_consent` | `initialized` while Pending | no `Ready` until consent allows |
+| `held_calls_capped` | 17 `tools/call` while Pending | 17th gets `-32000` "Too many calls waiting for approval" |
+| `canceled_decision_denies` | decision channel dropped | client Denied, not remembered |
+| `second_initialize_keeps_first_name` | two `initialize` with different names | first name kept |
+| `gone_after_hello` | client leaves after `Hello` | pump receives `Gone` |
+| `status_pending_row` | `Pending("Claude Code")` | `("IDE: approve Claude Code", Warning)` |
+| `once_remembered_for_the_session` | Allow once, same key reconnects | not asked again until restart |
+| `deny_remembered_until_restart` | Deny, same key reconnects | Denied without a prompt; asked again after server off/on |
+| `same_key_resolved_together` | two clients, same key, one decision | both resolved |
+| `gone_prunes_pending` | queued client leaves | removed from `pending` |
+| `closed_while_pending` | server disabled while Pending | held calls end, no panic |
+| `log_names_the_client` | allowed call | call log entry holds the client name |
+
+**06.5c — `ConsentModal`.** `AlertDialog::new("zenith-ide-consent", Tone::Info, "{name} wants to connect", &focus).wide()`, not `DialogFrame`. Buttons: Allow once (secondary, initial focus), Always allow for this project (primary), Deny (ghost, key hint Esc). Message: "Project {roots}. The name is reported by the program; Zenith cannot verify it."
+- Persistence: KVS namespace `zenith_ide_server_consent`; key = all sorted visible roots joined by NUL, then NUL, then the client name. No roots ⇒ session only.
+- Actions: `ApproveConnection` (status item click while Pending), `ForgetConnectionApprovals` (decision C).
+- Manual gate (owner): first `/ide` in a project prompts; Always allow survives restart; Forget revokes it.
+
+| Test | Input | Expected |
+|---|---|---|
+| `consent_key_format` | roots `/b`, `/a`, client `X` | `"/a\0/b\0X"` (sorted, NUL-joined) |
+| `always_allow_is_remembered` | Always allow, new session | no prompt |
+| `allow_once_is_not_stored` | Allow once | nothing in KVS |
+| `esc_denies` | Esc | Deny |
+| `modal_survives_hide` | modal hidden and shown | still pending |
+| `queue_shows_next` | two pending clients, decide first | modal shows the second |
+| `modal_closes_when_client_leaves` | client leaves while modal open | modal closes |
+| `consent_modal_renders_light_and_dark` | both themes | no panic; focus ring on `Allow once` in both |
+| `approve_action_reopens` | `ApproveConnection` while Pending | modal reopens |
+| `consent_end_to_end` | real loopback client | prompt, Allow, call answered |
 
 **06.6 — `getDiagnostics` + `openFile`** (UI-54 54.6 subset, Claude shapes). Rows: `getDiagnostics` with `uri "file:///dir/a.php"` ⇒ `[{"uri":"file:///dir/a.php","diagnostics":[{"message":"m","severity":"Error","range":{...},"source":"fake"}]}]`; `uri` of `.env` ⇒ error `path is private`; `uri "file:///dir/../etc/passwd"` ⇒ error `path must not contain ..`; no `uri` ⇒ only files inside worktrees; `openFile {"filePath":"/dir/a.php","startText":"foo","makeFrontmost":true}` ⇒ text `Opened file: /dir/a.php`, active editor `a.php`, selection on the first `foo`; `openFile` `/etc/hosts` ⇒ error `path is outside the project`, nothing opened. (Severity strings: confirm VS Code's casing against PROTOCOL.md in the chunk.)
 

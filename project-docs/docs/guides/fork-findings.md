@@ -514,3 +514,8 @@ Weak spots: only `zenith_splash` (1 test), `zenith_agent_review` (12 tests for 2
 - **PHPantom stale path:** Zed spawns whatever `lsp.phpantom.binary.path` says when a PHP buffer opens, before any notice can run; `handle_missing` now clears a missing Zenith-written path and restarts, and shows the notice only for user-set paths. The first spawn in a session can still fail (needs an upstream hook).
 - **Release traps:** an `until s=...; case ...; do` loop exits at once (case returns 0); macOS `sed -i` needs `''`; `touch` a file after restoring it with `cp` or cargo reuses sabotaged artifacts; the updater lists published releases only.
 
+
+## IDE server consent (2026-12-06)
+
+- **`ModalLayer::toggle_modal`:** the same modal type hides the open one; a modal that refuses dismissal blocks a new one (`modal_layer.rs:153-176`, `234-250`). The consent queue must not rely on toggling a second modal over the first.
+- **Double lease:** never call `workspace.update` from inside a `register_action` handler; it panics (the workspace is already leased while the handler runs).
