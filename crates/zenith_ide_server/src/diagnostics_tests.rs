@@ -196,6 +196,19 @@ async fn diagnostics_all_files(cx: &mut TestAppContext) {
     let (mut f, cx) = setup(cx).await;
     publish(&f, cx, "/dir/a.php", vec![error("a", (0, 0, 0, 1))]);
     publish(&f, cx, "/dir/.env", vec![error("secret", (0, 0, 0, 1))]);
+    // Innocent link names whose targets are private (.env) or outside the project (/etc/hosts).
+    publish(
+        &f,
+        cx,
+        "/dir/config.txt",
+        vec![error("cfgsecret", (0, 0, 0, 1))],
+    );
+    publish(
+        &f,
+        cx,
+        "/dir/notes.md",
+        vec![error("hostsecret", (0, 0, 0, 1))],
+    );
     publish(
         &f,
         cx,
@@ -211,7 +224,10 @@ async fn diagnostics_all_files(cx: &mut TestAppContext) {
         .map(|entry| entry["uri"].as_str().unwrap())
         .collect();
     assert_eq!(uris, ["file:///dir/a.php", "file:///dir/b.php"]);
-    assert!(!reply.to_string().contains("secret"));
+    let text = reply.to_string();
+    for hidden in ["secret", "cfgsecret", "hostsecret"] {
+        assert!(!text.contains(hidden), "{hidden} leaked");
+    }
     assert_eq!(tabs(&f, cx), before);
 }
 
@@ -232,13 +248,19 @@ async fn diagnostics_none(cx: &mut TestAppContext) {
 async fn diagnostics_capped(cx: &mut TestAppContext) {
     let (mut f, cx) = setup(cx).await;
     let long = "x".repeat(3000);
-    let mut all = vec![error(&long, (0, 0, 0, 1))];
+    let long_source = lsp::Diagnostic {
+        source: Some("s".repeat(3000)),
+        ..error(&long, (0, 0, 0, 1))
+    };
+    let mut all = vec![long_source];
     all.extend((1..600).map(|i| error("m", (1, i % 11, 1, i % 11 + 1))));
     publish(&f, cx, "/dir/a.php", all);
     let reply = uri_call(&mut f, cx, "file:///dir/a.php");
     let found = reply[0]["diagnostics"].as_array().unwrap();
     assert_eq!(found.len(), 500);
     assert_eq!(found[0]["message"].as_str().unwrap().chars().count(), 1000);
+    assert_eq!(found[0]["source"].as_str().unwrap().chars().count(), 1000);
+    assert_eq!(found[1]["source"], "fake");
 }
 
 #[gpui::test]

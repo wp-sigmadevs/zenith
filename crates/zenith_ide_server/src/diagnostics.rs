@@ -86,7 +86,7 @@ async fn file_entry(
                 "message": entry.diagnostic.message.as_str().chars().take(MAX_MESSAGE).collect::<String>(),
                 "severity": severity_name(entry.diagnostic.severity),
                 "range": {"start": point(entry.range.start), "end": point(entry.range.end)},
-                "source": entry.diagnostic.source,
+                "source": entry.diagnostic.source.as_deref().map(|s| s.chars().take(MAX_MESSAGE).collect::<String>()),
             }));
         }
         Ok(json!({"uri": uri, "diagnostics": found}))
