@@ -25,11 +25,14 @@ impl PathError {
 }
 
 /// A single-file worktree has an empty relative path, which no private glob matches, so the root's
-/// own file name is checked instead (as the worktree scanner does). No usable name fails closed.
+/// whole absolute path (minus the leading `/`) is checked instead: `is_path_private` tests every
+/// ancestor, so a private-named parent directory counts too. A path that cannot be built fails closed.
 fn root_name_private(root: &Path, is_private: impl Fn(&RelPath) -> bool) -> bool {
-    root.file_name()
-        .and_then(|name| name.to_str())
-        .and_then(|name| RelPath::from_unix_str(name).ok())
+    root.strip_prefix("/")
+        .ok()
+        .and_then(|rest| rest.to_str())
+        .filter(|rest| !rest.is_empty())
+        .and_then(|rest| RelPath::from_unix_str(rest).ok())
         .is_none_or(is_private)
 }
 
@@ -225,7 +228,12 @@ mod tests {
         let fs = app_state.fs.as_fake();
         fs.insert_tree(
             "/dir",
-            json!({ ".env": "S=1", "wp-config.php": "", "a.php": "" }),
+            json!({
+                ".env": "S=1",
+                "wp-config.php": "",
+                "a.php": "",
+                ".envs": { "a.php": "", ".production": { ".django": "" } },
+            }),
         )
         .await;
         fs.insert_symlink("/dir/link.txt", PathBuf::from("/dir/.env"))
@@ -282,6 +290,34 @@ mod tests {
         let project = file_root_project(cx, "/dir").await;
         let result = resolve_in(cx, &project, "/dir/.env.local").await;
         assert_eq!(result, Err(PathError::Private));
+    }
+
+    #[gpui::test]
+    async fn single_file_root_in_private_dir_is_refused(cx: &mut TestAppContext) {
+        let raw = "/dir/.envs/.production/.django";
+        let project = file_root_project(cx, raw).await;
+        let result = resolve_in(cx, &project, raw).await;
+        assert_eq!(result, Err(PathError::Private));
+    }
+
+    #[gpui::test]
+    async fn file_in_private_dir_under_plain_root_is_refused(cx: &mut TestAppContext) {
+        let project = file_root_project(cx, "/dir").await;
+        let result = resolve_in(cx, &project, "/dir/.envs/.production/.django").await;
+        assert_eq!(result, Err(PathError::Private));
+    }
+
+    #[gpui::test]
+    async fn directory_root_with_private_name_is_not_refused(cx: &mut TestAppContext) {
+        // A directory worktree's own name is never tested (only the relative path is), so this stays allowed.
+        let project = file_root_project(cx, "/dir/.envs").await;
+        let result = resolve_in(cx, &project, "/dir/.envs/a.php").await;
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn root_name_private_unbuildable_fails_closed() {
+        assert!(root_name_private(Path::new("/"), |_| false));
     }
 
     #[test]
