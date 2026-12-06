@@ -2,7 +2,7 @@
 //! with a fake file system, like `selection_tests`.
 
 use crate::{
-    open_file::find_span,
+    open_file::{AfterSearch, find_span},
     selection_tests::{Fixture, call_args, open, open_multi, setup},
     server::{CallOutcome, ServerTap},
     tools::Stall,
@@ -120,6 +120,30 @@ async fn open_file_missing_start_text(cx: &mut TestAppContext) {
     let args = json!({"filePath": "/dir/a.php", "startText": "nope"});
     assert_eq!(open_file(&mut f, cx, args), opened("/dir/a.php"));
     assert_eq!(selection(&active_editor(&f, cx), cx), (0, 0, 0, 0));
+}
+
+/// An edit between the snapshot the search ran on and the moment the selection is applied must
+/// not leave a selection built from the old text (wrong text, or a point past the row's end).
+#[gpui::test]
+async fn open_file_skips_stale_selection(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    open(&f, "a.php", cx).await;
+    let editor = active_editor(&f, cx);
+    let buffer = editor.read_with(cx, |editor, cx| {
+        editor.buffer().read(cx).as_singleton().unwrap()
+    });
+    cx.update(|_, cx| {
+        cx.set_global(AfterSearch(std::rc::Rc::new(move |cx| {
+            buffer.update(cx, |buffer, cx| {
+                buffer.edit([(0..0, "xx\n")], None, cx);
+            });
+        })));
+    });
+    let args = json!({"filePath": "/dir/a.php", "startText": "second", "endText": "line"});
+    assert_eq!(open_file(&mut f, cx, args), opened("/dir/a.php"));
+    // The stale span would select row 1 ("hello world", 1:0-1:11) of the edited text. Only the
+    // hook's own insert moved the cursor, to just after the inserted "xx\n".
+    assert_eq!(selection(&editor, cx), (1, 0, 1, 0));
 }
 
 #[gpui::test]

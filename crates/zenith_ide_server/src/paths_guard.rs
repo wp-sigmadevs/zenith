@@ -181,7 +181,8 @@ pub async fn resolve(
 }
 
 /// Like [`resolve`], but returns the canonical path (symlinks resolved) relative to its worktree,
-/// so opening it cannot be redirected by a link swapped after the check.
+/// so the requested link cannot redirect the open; a local process swapping the canonical file or a
+/// parent directory between the check and the load is out of scope.
 pub async fn resolve_target(
     project: Entity<Project>,
     raw: &str,

@@ -114,6 +114,23 @@ pub(crate) async fn run(
     (answer, arg)
 }
 
+/// Test hook: runs on the foreground after the background search and before the selection is
+/// applied, so a test can edit the buffer in that window.
+#[cfg(test)]
+pub(crate) struct AfterSearch(pub(crate) std::rc::Rc<dyn Fn(&mut gpui::App)>);
+
+#[cfg(test)]
+impl gpui::Global for AfterSearch {}
+
+#[cfg(test)]
+fn after_search(cx: &mut AsyncApp) {
+    cx.update(|cx| {
+        if let Some(hook) = cx.try_global::<AfterSearch>().map(|hook| hook.0.clone()) {
+            hook(cx);
+        }
+    });
+}
+
 async fn open(
     project: &Entity<Project>,
     workspace: &WeakEntity<Workspace>,
@@ -159,9 +176,16 @@ async fn open(
                 snapshot.offset_to_point(span.start),
                 snapshot.offset_to_point(span.end),
             );
+            #[cfg(test)]
+            after_search(cx);
             window
                 .update(cx, |_, window, cx| {
                     editor.update(cx, |editor, cx| {
+                        // The span's offsets belong to `snapshot`; an edit since then would make
+                        // them select the wrong text or point past the end of a row.
+                        if buffer.read(cx).version() != *snapshot.version() {
+                            return;
+                        }
                         editor.change_selections(
                             SelectionEffects::scroll(Autoscroll::center()).unfold(),
                             window,
