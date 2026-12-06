@@ -2512,6 +2512,9 @@ fn comment_delimiter_for_newline(
     let cursor_is_placed_after_comment_marker =
         num_of_whitespaces + trimmed_len <= start_point.column as usize;
     if cursor_is_placed_after_comment_marker {
+        if zenith_line_comment_ends_here(&snapshot, &range, start_point) {
+            return None;
+        }
         if !is_repl {
             return Some(delimiter.clone());
         }
@@ -3131,4 +3134,15 @@ impl EntityInputHandler for Editor {
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
         self.expects_character_input
     }
+}
+
+// Zenith: PhpStorm behaviour, Enter at the end of a line comment starts a plain line.
+// Mid-text Enter still continues the comment so the moved text stays commented.
+fn zenith_line_comment_ends_here(
+    snapshot: &language::BufferSnapshot,
+    line: &Range<Point>,
+    cursor: &Point,
+) -> bool {
+    let after = Point::new(line.start.row, line.start.column + cursor.column)..line.end;
+    snapshot.chars_for_range(after).all(char::is_whitespace)
 }

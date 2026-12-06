@@ -6235,22 +6235,21 @@ async fn test_newline_comments(cx: &mut TestAppContext) {
     "});
 
         cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+        // Zenith: Enter at the end of a line comment starts a plain line.
         cx.assert_editor_state(indoc! {"
         // Foo
-        // ˇ
+        ˇ
     "});
-        // Ensure that we add comment prefix when existing line contains space
+        // Zenith: Enter in the middle of a comment keeps the prefix for the moved text.
+        cx.set_state(indoc! {"
+        // Fooˇbar
+    "});
         cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
-        cx.assert_editor_state(
-            indoc! {"
+        cx.assert_editor_state(indoc! {"
         // Foo
-        //s
-        // ˇ
-    "}
-            .replace("s", " ") // s is used as space placeholder to prevent format on save
-            .as_str(),
-        );
-        // Ensure that we add comment prefix when existing line does not contain space
+        // ˇbar
+    "});
+        // Zenith: the former "marker without trailing space" case, now a plain line too.
         cx.set_state(indoc! {"
         // Foo
         //ˇ
@@ -6259,7 +6258,16 @@ async fn test_newline_comments(cx: &mut TestAppContext) {
         cx.assert_editor_state(indoc! {"
         // Foo
         //
-        // ˇ
+        ˇ
+    "});
+        // Zenith: a bare marker followed by text still continues when Enter is pressed after it.
+        cx.set_state(indoc! {"
+        //ˇFoo
+    "});
+        cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+        cx.assert_editor_state(indoc! {"
+        //
+        // ˇFoo
     "});
         // Ensure that if cursor is before the comment start, we do not actually insert a comment prefix.
         cx.set_state(indoc! {"
@@ -6286,6 +6294,53 @@ async fn test_newline_comments(cx: &mut TestAppContext) {
     "});
 }
 
+// Zenith: PhpStorm behaviour, Enter at the end of a line comment starts a plain line.
+#[gpui::test]
+async fn test_zenith_newline_line_comment_end_vs_middle(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.tab_size = NonZeroU32::new(4)
+    });
+    let language = Arc::new(
+        Language::new(
+            LanguageConfig {
+                line_comments: vec!["// ".into()],
+                documentation_comment: Some(language::BlockCommentConfig {
+                    start: "/**".into(),
+                    end: "*/".into(),
+                    prefix: "* ".into(),
+                    tab_size: 1,
+                }),
+                ..LanguageConfig::default()
+            },
+            Some(tree_sitter_rust::LANGUAGE.into()),
+        )
+        .with_override_query("[(line_comment)(block_comment)] @comment.inclusive")
+        .unwrap(),
+    );
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(language), cx));
+
+    // End of line: plain new line, indent kept, no prefix.
+    cx.set_state("    // fooˇ");
+    cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+    cx.assert_editor_state("    // foo\n    ˇ");
+
+    // Trailing whitespace after the cursor still counts as the end.
+    cx.set_state("// fooˇ  ");
+    cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+    cx.assert_editor_state("// foo\nˇ");
+
+    // Middle of the text: the remainder keeps the prefix.
+    cx.set_state("// fooˇ bar");
+    cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+    cx.assert_editor_state("// foo\n// ˇ bar");
+
+    // Doc comments still continue.
+    cx.set_state("/**ˇ");
+    cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+    cx.assert_editor_state("/**\n * ˇ");
+}
+
 #[gpui::test]
 async fn test_newline_comments_with_multiple_delimiters(cx: &mut TestAppContext) {
     init_test(cx, |settings| {
@@ -6306,18 +6361,20 @@ async fn test_newline_comments_with_multiple_delimiters(cx: &mut TestAppContext)
         //ˇ
     "});
         cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+        // Zenith: end-of-line Enter no longer continues a line comment.
         cx.assert_editor_state(indoc! {"
         //
-        // ˇ
+        ˇ
     "});
 
         cx.set_state(indoc! {"
         ///ˇ
     "});
         cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+        // Zenith: as above.
         cx.assert_editor_state(indoc! {"
         ///
-        /// ˇ
+        ˇ
     "});
     }
 }
@@ -6710,14 +6767,14 @@ async fn test_newline_comments_with_block_comment(cx: &mut TestAppContext) {
     let mut cx = EditorTestContext::new(cx).await;
     cx.update_buffer(|buffer, cx| buffer.set_language(Some(lua_language), cx));
 
-    // Line with line comment should extend
+    // Zenith: end-of-line Enter in a line comment no longer extends it.
     cx.set_state(indoc! {"
         --ˇ
     "});
     cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
     cx.assert_editor_state(indoc! {"
         --
-        --ˇ
+        ˇ
     "});
 
     // Line with block comment that matches line comment should not extend
@@ -11126,10 +11183,11 @@ async fn test_hard_wrap(cx: &mut TestAppContext) {
         four
         five
         #\x20
-        #ˇ
+        ˇ
         "
     ));
 
+    // Zenith: Enter at the end of a line comment no longer continues it.
     cx.simulate_input(" 6");
     cx.run_until_parked();
     cx.assert_editor_state(indoc!(
@@ -11137,8 +11195,8 @@ async fn test_hard_wrap(cx: &mut TestAppContext) {
         one two three
         four
         five
-        #
-        # 6ˇ
+        #\x20
+         6ˇ
         "
     ));
 }
