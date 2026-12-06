@@ -335,6 +335,10 @@ async fn notify_skips_private(cx: &mut TestAppContext) {
     select(&env, cx, Point::new(0, 0)..Point::new(0, 6));
     settle(cx);
     assert_eq!(notes(&mut outbox), Vec::<Value>::new());
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection"),
+        failure("path is private")
+    );
 }
 
 #[gpui::test]
@@ -345,6 +349,10 @@ async fn notify_skips_outside(cx: &mut TestAppContext) {
     select(&x, cx, Point::new(0, 0)..Point::new(0, 3));
     settle(cx);
     assert_eq!(notes(&mut outbox), Vec::<Value>::new());
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection"),
+        failure("path is outside the project")
+    );
 }
 
 #[gpui::test]
@@ -473,11 +481,41 @@ async fn latest_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn latest_selection_rechecks_privacy_at_call_time(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let a = open(&f, "a.php", cx).await;
+    select(&a, cx, Point::new(0, 0)..Point::new(0, 5));
+    f.workspace.update_in(cx, |workspace, window, cx| {
+        let item = cx.new(TestItem::new);
+        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(call(&mut f, cx, "getLatestSelection")["success"], true);
+    // a.php becomes a link to .env after it was last selected.
+    let fs = f.project.read_with(cx, |project, _| project.fs().clone());
+    fs.as_fake()
+        .insert_symlink("/dir/a.php", PathBuf::from("/dir/.env"))
+        .await;
+    cx.run_until_parked();
+    assert_eq!(
+        call(&mut f, cx, "getLatestSelection"),
+        failure("path is private")
+    );
+}
+
+#[gpui::test]
 async fn open_editors(cx: &mut TestAppContext) {
     let (mut f, cx) = setup(cx).await;
+    let mut b = None;
     for name in ["a.php", "b.php", ".env", "config.txt", "a.php"] {
-        open(&f, name, cx).await;
+        let editor = open(&f, name, cx).await;
+        if name == "b.php" {
+            b = Some(editor);
+        }
     }
+    b.unwrap().update_in(cx, |editor, window, cx| {
+        editor.insert("x", window, cx);
+    });
     assert_eq!(
         call(&mut f, cx, "getOpenEditors"),
         json!({"tabs": [
@@ -493,7 +531,7 @@ async fn open_editors(cx: &mut TestAppContext) {
                 "isActive": false,
                 "label": "b.php",
                 "languageId": "php",
-                "isDirty": false,
+                "isDirty": true,
             },
         ]})
     );
