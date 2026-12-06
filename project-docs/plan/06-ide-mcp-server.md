@@ -32,14 +32,14 @@ Gemini CLI and Codex: not researched in this pass. Codex speaks plain MCP (chunk
 | Claude Code IDE server / lock file / `selection_changed` | MISSING. `rg -i 'claude/ide\|CLAUDE_CODE_SSE_PORT\|x-claude-code-ide'` over `crates/` finds nothing | — |
 | Claude Code inside Zed | Exists, other direction: Agent Panel hosts agents over ACP (`crates/agent_servers`, `acp_thread`). Not used by `claude` in a terminal | — |
 | MCP server helper | `crates/context_server/src/listener.rs` (Unix socket, no auth). Do not use; reuse `context_server::types` only (UI-54 §2) | — |
-| WS accept / loopback listener patterns, deps | `async-tungstenite = "0.33"` (root `Cargo.toml:631`), `tiny_http = "0.12"` (`:1011`), `hex` (`:721`), `rand 0.9` (`:936`); no `rmcp` | root `Cargo.toml` |
+| WS accept / loopback listener patterns, deps | `async-tungstenite = "0.33"` (root `Cargo.toml:637`), `tiny_http = "0.12"` (`:1011`), `hex` (`:721`), `rand 0.9` (`:936`); no `rmcp` | root `Cargo.toml` |
 | Terminal env | `insert_zed_terminal_env` sets `TERM_PROGRAM=zed`, `ZED_TERM=true` (`crates/terminal/src/terminal.rs:649-658`); per-project env merged at `crates/project/src/terminals.rs:137,406,579` (`env.extend(settings.env)`). No per-window hook | chunk 06.9 |
 | Editor events | `EditorEvent::SelectionsChanged` (`editor/src/editor.rs:12817`), `workspace::Event::ActiveItemChanged` (`workspace.rs:1568`), `Workspace::active_item_as` (`:4528`) | chunk 06.3 |
 
 ### 0.3 Security (T2) — additions to UI-54 S1-S11
 
 - S1 stands: literal `127.0.0.1`. Background: the VS Code extension once shipped a WebSocket without auth that websites could reach (CVE-2025-52882, from memory) — every gate row below is a test.
-- S4 gains a Host check: WebSocket handshake ⇒ `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (else 403), any `Origin` ⇒ 403, token by `ct_eq` (else 401), header name matched case-insensitively, `max_message_size = 1 MiB`.
+- S4 gains a Host check: WebSocket handshake order is Host, then Origin, then token. `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (else 403), any `Origin` ⇒ 403, token by `ct_eq` (else 401), header name matched case-insensitively, `max_message_size = 1 MiB` and `max_frame_size = 1 MiB`.
 - S5 directory: `claude_ide_dir()` honours `CLAUDE_CONFIG_DIR` (non-empty) else `~/.claude/ide`; create with 0700; refuse a symlinked dir or target; temp file `create_new` + 0600 + rename.
 - S6 applies to `selection_changed` too: no notification and no text for a file outside the visible worktrees or matching `private_files`. Check S6 on the buffer holding the newest selection. Selection across more than one buffer (multi-buffer), a buffer with no file (untitled), or a file outside the visible worktrees ⇒ no notification, and `getCurrentSelection` returns an error (review M2, CWE-200).
 - S6 resolves symlinks (review M1, CWE-59): `find_project_path` strips the prefix textually (`crates/project/src/project.rs:5582`) and save writes through symlinks (`fs.rs:1154` via `worktree.rs:1891`), so a repo link `docs/notes.md -> ~/.zshrc` would let `openDiff` overwrite `~/.zshrc`. After `find_project_path`: `fs.canonicalize(abs)` must start with `fs.canonicalize(worktree.abs_path())`, else `OutsideProject`; run `is_path_private` on the link's path AND on the target's project-relative path. The old "`absolute_path` starts with the worktree `abs_path`" check is dropped (always true).
@@ -54,19 +54,20 @@ Gemini CLI and Codex: not researched in this pass. Codex speaks plain MCP (chunk
 
 Gates per chunk as UI-54 §5 (`cargo check -p zenith`, `cargo nextest run -p zenith_ide_server`, `cargo clippy -p zenith_ide_server --tests -- -D warnings`; hang = fail). Every test below is written first and must fail before the code exists. Tier T2: Opus R1 + `security-engineer` on every chunk.
 
-**06.1 — crate, settings, token, lock file** (= UI-54 54.1 with fixes). No socket. Temp file `<port>.lock.<16 hex>.tmp` (review S1).
+**06.1 — crate, settings, token, lock file** (= UI-54 54.1 with fixes). **DONE** (`746ad83529`). No socket. Temp file `<port>.lock.<16 hex>.tmp` (review S1). `remove_lockfile(path, pid, token)` removes the file only if it is a regular file whose JSON `pid` and `authToken` match.
 
 | Test | Input | Expected |
 |---|---|---|
 | `settings_defaults` | no user settings | `IdeServerSettings { enabled: false, port: 0, claude_code_lockfile: true }` |
 | `token_is_32_lower_hex_and_unique` | two `new_token()` | both len 32, chars `0-9a-f`, differ |
 | `ct_eq_cases` | `abc/abc`, `abc/abd`, `abc/abcd`, `""/""` | true, false, false, true |
-| `ide_dir_from_env` | pure `ide_dir_from(config_dir: Option<&OsStr>, home: &Path)`: `None`, `Some("")`, `Some("/cfg")` with home `/h` | `/h/.claude/ide`, `/h/.claude/ide`, `/cfg/ide` |
+| `ide_dir_from_env` | pure `ide_dir_from(config_dir: Option<&OsStr>, home: &Path)`: `None`, `Some("")`, `Some("/cfg")`, `Some("rel/cfg")` (relative) with home `/h` | `/h/.claude/ide`, `/h/.claude/ide`, `/cfg/ide`, `/h/.claude/ide` |
 | `lockfile_is_0600_and_named_by_port` | tempdir, port 51724 | `51724.lock` mode `0o600`, dir `0o700`, JSON `ideName == "Zenith"`, `transport == "ws"`, keys `pid`, `workspaceFolders`, `authToken` |
 | `lockfile_refuses_symlinked_dir` | `ide` is a symlink | `Err`, nothing written in the link target |
 | `remove_lockfile_ignores_symlink` | `1.lock` symlink to a real file | real file still exists |
+| `remove_lockfile_checks_owner` | wrong token / wrong pid / right pid and token / non-JSON file | kept / kept / removed / kept |
 
-**06.2 — WebSocket listener, handshake gate, JSON-RPC core, per-window lifecycle** (UI-54 54.8 step 1 + 54.2 `rpc.rs` + 54.4 lifecycle, without UI). `tools/list` returns `[]`. Lock file lifecycle and per-connection accept per §0.3 (review S1, S2).
+**06.2 — WebSocket listener, handshake gate, JSON-RPC core, per-window lifecycle** (UI-54 54.8 step 1 + 54.2 `rpc.rs` + 54.4 lifecycle, without UI). `tools/list` returns `[]`. Lock file lifecycle and per-connection accept per §0.3 (review S1, S2). **DONE, pending Opus review** (`2cbf61972b`). RPC runs in the per-connection task (pure `rpc::handle`); the main-thread channel arrives in 06.3. Test notes: gpui tests with real sockets need `cx.executor().allow_parking()`; `Workspace::test_new` leaks a ref, so also call `window.remove_window()`. `smol::Timer::after` is clippy-banned, use `BackgroundExecutor::timer`.
 
 | Test | Input | Expected |
 |---|---|---|
@@ -79,6 +80,7 @@ Gates per chunk as UI-54 §5 (`cargo check -p zenith`, `cargo nextest run -p zen
 | | header spelled `X-Claude-Code-Ide-Authorization` | `Ok` |
 | `rpc_initialize` | `protocolVersion "2025-03-26"` / `"1999-01-01"` | result echoes `"2025-03-26"` both times; `serverInfo.name == "zenith"`; `capabilities.tools == {}` |
 | `rpc_notifications_get_no_reply` | `ide_connected`, `notifications/initialized` | `None` |
+| `rpc_tools` | `tools/list` / `tools/call` `getOpenEditors` | `{"tools":[]}` / `isError: true`, text `unknown tool` |
 | `rpc_errors` | `ping` / `nope` / frame `not json{` | `{}` / `-32601` / `-32700` whose message does not contain `not json` |
 | `ws_end_to_end` (real loopback, 5 s timeout) | bad token / right token + `initialize` | handshake fails with 401 / reply with `serverInfo.name == "zenith"` |
 | `ws_oversize_frame_closes` | 1 MiB + 1 byte text frame | connection closed, server still accepts a new client |
@@ -87,7 +89,10 @@ Gates per chunk as UI-54 §5 (`cargo check -p zenith`, `cargo nextest run -p zen
 | `lifecycle_remote_project_has_no_server` | remote project | no lock file |
 | `lifecycle_release_removes_lockfile` | drop the workspace | lock file gone |
 | `lifecycle_app_quit_removes_lockfile` | server on, then app quit (`cx.on_app_quit`) | lock file gone |
-| `stale_zenith_lock_swept` | before start: a `*.lock` with `ideName "Zenith"`, `pid 999999`, and a VS Code lock | on start the Zenith lock is gone; the VS Code lock is kept |
+| `stale_zenith_lock_swept` | before start: a `*.lock` with `ideName "Zenith"`, `pid 2147483647`, and a VS Code lock | on start the Zenith lock is gone; the VS Code lock is kept |
+| `sweep_cases` | lock files: dead Zenith pid, own pid, VS Code with dead pid, symlink, pid 0, non-JSON, `.txt`, over 64 KB | only the dead-pid Zenith lock is removed; the rest stay, symlink target untouched |
+| `pid_alive_cases` | own pid / 2147483647 / 0 / 4294967295 | true / false / false / false |
+| `remove_lockfile_checks_owner` | see 06.1 | see 06.1 |
 | `ws_stalled_client_does_not_block` (real loopback, 5 s timeout) | client A opens TCP and sends nothing; client B connects with the right token | B's handshake succeeds while A is stalled; A is closed after the 5 s handshake timeout |
 
 Manual merge gate (owner, running app, decides the UNVERIFIED rows of 0.1): `"zenith": {"ide_server": {"enabled": true}}`; `ls -l ~/.claude/ide` shows `-rw-------`; `claude` in a Zenith terminal at the project root ⇒ `/ide` lists "Zenith" ⇒ select ⇒ `/status` shows it connected. Repeat from a subfolder and from a folder outside the project; record what `/ide` lists in fork-findings. If `/ide` does not list Zenith, stop and debug before 06.3.
