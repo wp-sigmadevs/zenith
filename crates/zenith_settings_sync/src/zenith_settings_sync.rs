@@ -2,13 +2,15 @@
 //!
 //! 56.1 is the pure core: the passphrase key, the AEAD envelope and its parser. 56.2 decides
 //! what may leave the machine (strip, secret scan, path rules) and which pulled values need a
-//! confirm prompt. Nothing here touches the network, the disk or the UI.
+//! confirm prompt. 56.4 adds `github`, the only module that touches the network; the rest touches
+//! neither the network, the disk nor the UI.
 
 mod backup;
 mod classify;
 mod engine;
 mod envelope;
 mod files;
+pub mod github;
 mod jsonc;
 mod merge;
 mod secret_name;

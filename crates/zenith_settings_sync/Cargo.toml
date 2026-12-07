@@ -14,6 +14,9 @@ doctest = false
 
 [dependencies]
 base64.workspace = true
+futures.workspace = true
+gpui.workspace = true
+http_client.workspace = true
 ring.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -22,3 +25,7 @@ thiserror.workspace = true
 # normalisation-version field, so a bump could change derived keys. Bump deliberately.
 unicode-normalization = "=0.1.25"
 zeroize.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+http_client = { workspace = true, features = ["test-support"] }
