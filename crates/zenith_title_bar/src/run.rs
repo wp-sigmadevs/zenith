@@ -9,7 +9,8 @@ use gpui::{
     Action, App, Context, Entity, EntityId, Global, Subscription, Task, WeakEntity, Window, actions,
 };
 use project::{
-    GIT_COMMAND_TASK_TAG, Project, TaskContexts, TaskSourceKind, debugger::dap_store::DapStoreEvent,
+    GIT_COMMAND_TASK_TAG, Project, TaskContexts, TaskSourceKind,
+    debugger::dap_store::DapStoreEvent, trusted_worktrees::TrustedWorktrees,
 };
 use task::{DebugScenario, TaskContext, TaskId, TaskTemplate};
 use ui::{ContextMenu, IconButton, PopoverMenu, Tooltip, prelude::*};
@@ -367,6 +368,34 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+/// Whether running project code is off: a worktree is restricted, or the trust state cannot
+/// be read (no store), which fails closed.
+fn is_restricted(project: &Entity<Project>, cx: &App) -> bool {
+    TrustedWorktrees::try_get_global(cx).is_none_or(|store| {
+        store
+            .read(cx)
+            .has_restricted_worktrees(&project.read(cx).worktree_store(), cx)
+    })
+}
+
+/// Opens the trust modal and returns true when `workspace` is restricted. The modal itself
+/// refuses a toggle-off (it needs Trust or Stay), so a second ▶ leaves it open.
+fn refuse_if_restricted(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> bool {
+    if !is_restricted(workspace.project(), cx) {
+        return false;
+    }
+    if TrustedWorktrees::try_get_global(cx).is_none() {
+        log::warn!("worktree trust state is unavailable: Run, Debug and Rerun are refused");
+    }
+    workspace.show_worktree_trust_security_modal(true, window, cx);
+    true
+}
+
+/// ▶, 🐞 and ↻ all end here (plan UI-09 9.4), so the trust gate sits first. ■ stays ungated.
 /// Refreshes the configurations first, so an edit to tasks.json is picked up.
 fn launch(
     workspace: &mut Workspace,
@@ -375,6 +404,9 @@ fn launch(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    if refuse_if_restricted(workspace, window, cx) {
+        return;
+    }
     let Some(model) = RunModel::for_project(workspace.project(), cx) else {
         return;
     };
@@ -385,6 +417,10 @@ fn launch(
         let contexts = contexts.await;
         workspace
             .update_in(cx, |workspace, window, cx| {
+                // A worktree can turn restricted while the refresh is pending.
+                if refuse_if_restricted(workspace, window, cx) {
+                    return;
+                }
                 match model.read(cx).target(debug, rerun) {
                     Some((config, debug)) => {
                         start(workspace, &model, config, debug, &contexts, window, cx)
@@ -533,6 +569,7 @@ pub(crate) fn run_controls(
     } else {
         (IconName::PlayFilled, Color::Success, "Run")
     };
+    let restricted = is_restricted(project, cx);
     h_flex()
         .gap_0p5()
         .when(!compact, |this| {
@@ -571,23 +608,40 @@ pub(crate) fn run_controls(
             )
         })
         .child(
-            run_button("zenith-run", run_icon, run_title, Box::new(RunSelected))
+            div().debug_selector(|| "zenith-run".into()).child(
+                run_button(
+                    "zenith-run",
+                    run_icon,
+                    run_title,
+                    Box::new(RunSelected),
+                    restricted_tooltip("zenith-run", restricted),
+                )
                 .icon_color(run_color),
+            ),
         )
         .child(
-            run_button(
-                "zenith-debug",
-                IconName::Debug,
-                "Debug",
-                Box::new(DebugSelected),
-            )
-            .icon_color(Color::Success),
+            div().debug_selector(|| "zenith-debug".into()).child(
+                run_button(
+                    "zenith-debug",
+                    IconName::Debug,
+                    "Debug",
+                    Box::new(DebugSelected),
+                    restricted_tooltip("zenith-debug", restricted),
+                )
+                .icon_color(Color::Success),
+            ),
         )
         .when(running, |this| {
             this.child(
                 div().debug_selector(|| "zenith-stop".into()).child(
-                    run_button("zenith-stop", IconName::Stop, "Stop", Box::new(StopRun))
-                        .icon_color(Color::Error),
+                    run_button(
+                        "zenith-stop",
+                        IconName::Stop,
+                        "Stop",
+                        Box::new(StopRun),
+                        None,
+                    )
+                    .icon_color(Color::Error),
                 ),
             )
             .child(
@@ -598,9 +652,22 @@ pub(crate) fn run_controls(
                         IconName::RotateCw,
                         "Rerun",
                         Box::new(RerunLast),
+                        None,
                     )),
             )
         })
+}
+
+/// Plain text, no link: a tooltip cannot hold a focusable one (owner, 2026-12-07).
+fn restricted_tooltip(id: &str, restricted: bool) -> Option<&'static str> {
+    if !restricted {
+        return None;
+    }
+    match id {
+        "zenith-run" => Some("Run is off in Restricted Mode. Trust the project to enable it."),
+        "zenith-debug" => Some("Debug is off in Restricted Mode. Trust the project to enable it."),
+        _ => None,
+    }
 }
 
 fn run_button(
@@ -608,27 +675,46 @@ fn run_button(
     icon: IconName,
     title: &'static str,
     action: Box<dyn Action>,
+    tooltip: Option<&'static str>,
 ) -> IconButton {
-    IconButton::new(id, icon)
+    let button = IconButton::new(id, icon)
         .icon_size(crate::BUTTON_ICON)
         .tab_index(0isize)
         .aria_label(title)
-        .tooltip(crate::action_tooltip(title, action.boxed_clone()))
-        .on_click(crate::dispatch(action))
+        .on_click(crate::dispatch(action.boxed_clone()));
+    #[cfg(test)]
+    tests::TOOLTIPS.with(|seen| seen.borrow_mut().push((id, tooltip)));
+    match tooltip {
+        Some(text) => button.tooltip(Tooltip::text(text)),
+        None => button.tooltip(crate::action_tooltip(title, action)),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    thread_local! {
+        /// The tooltip override each `run_button` call was given, in render order.
+        pub(super) static TOOLTIPS: std::cell::RefCell<Vec<(&'static str, Option<&'static str>)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    use std::{cell::Cell, path::Path, rc::Rc};
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
-    use project::{Project, TaskSourceKind, task_store::TaskSettingsLocation};
+    use project::{
+        Project, TaskSourceKind,
+        task_store::TaskSettingsLocation,
+        trusted_worktrees::{PathTrust, TrustedWorktrees},
+    };
     use serde_json::json;
     use task::{DebugScenario, TaskId, TaskTemplate};
     use ui::prelude::*;
-    use workspace::{AppState, MultiWorkspace};
+    use workspace::{AppState, MultiWorkspace, Workspace, security_modal::SecurityModal};
 
-    use super::{RunConfig, RunModel, StopRun, merge_configs, run_controls};
+    use super::{
+        DebugSelected, RerunLast, RunConfig, RunModel, RunSelected, StopRun, merge_configs,
+        restricted_tooltip, run_controls,
+    };
 
     fn task(label: &str) -> (TaskSourceKind, TaskTemplate) {
         (
@@ -802,6 +888,376 @@ mod tests {
                 "↻ still knows what to rerun"
             );
         });
+    }
+
+    /// Counts of what leaving the title bar would start: the `Spawn` and `Rerun` fallbacks.
+    #[derive(Clone, Default)]
+    struct Fallbacks {
+        spawn: Rc<Cell<usize>>,
+        rerun: Rc<Cell<usize>>,
+    }
+
+    impl Fallbacks {
+        fn counts(&self) -> (usize, usize) {
+            (self.spawn.get(), self.rerun.get())
+        }
+    }
+
+    /// A workspace window on `root` with a trust store (unless `store` is false) and the
+    /// worktree restricted, as a folder never opened before is.
+    async fn setup_trust(
+        root: &str,
+        store: bool,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Project>,
+        Entity<Workspace>,
+        Fallbacks,
+        VisualTestContext,
+    ) {
+        setup_trust_themes(root, store, theme::LoadThemes::JustBase, cx).await
+    }
+
+    async fn setup_trust_themes(
+        root: &str,
+        store: bool,
+        themes: theme::LoadThemes,
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Project>,
+        Entity<Workspace>,
+        Fallbacks,
+        VisualTestContext,
+    ) {
+        let fallbacks = Fallbacks::default();
+        let app_state = cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            theme_settings::init(themes, cx);
+            editor::init(cx);
+            workspace::init(app_state.clone(), cx);
+            crate::init(cx);
+            if store {
+                project::trusted_worktrees::init(Default::default(), cx);
+            }
+            let spawn = fallbacks.spawn.clone();
+            cx.on_action(move |_: &zed_actions::Spawn, _| spawn.set(spawn.get() + 1));
+            let rerun = fallbacks.rerun.clone();
+            cx.on_action(move |_: &zed_actions::Rerun, _| rerun.set(rerun.get() + 1));
+            app_state
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(root, json!({ "index.php": "" }))
+            .await;
+        let project =
+            Project::test_with_worktree_trust(app_state.fs.clone(), [Path::new(root)], cx).await;
+        let window =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("window is open");
+        let cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        (project, workspace, fallbacks, cx)
+    }
+
+    fn trust(project: &Entity<Project>, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            let store = TrustedWorktrees::try_get_global(cx).expect("store");
+            let worktree_store = project.read(cx).worktree_store();
+            let id = project.read(cx).worktrees(cx).next().unwrap().read(cx).id();
+            store.update(cx, |store, cx| {
+                store.trust(
+                    &worktree_store,
+                    [PathTrust::Worktree(id)].into_iter().collect(),
+                    cx,
+                )
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn trust_modal(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Option<Entity<SecurityModal>> {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.active_modal::<SecurityModal>(cx)
+        })
+    }
+
+    /// `Serve` as a task and `Listen` as a debug scenario, so a launch has something to start.
+    fn add_configs(project: &Entity<Project>, cx: &mut VisualTestContext) {
+        let inventory = project.read_with(cx, |project, cx| {
+            project
+                .task_store()
+                .read(cx)
+                .task_inventory()
+                .cloned()
+                .expect("local projects have a task inventory")
+        });
+        inventory.update(cx, |inventory, _| {
+            inventory
+                .update_file_based_tasks(
+                    TaskSettingsLocation::Global(Path::new("/config/tasks.json")),
+                    Some(r#"[{ "label": "Serve", "command": "true" }]"#),
+                )
+                .expect("tasks parse");
+            inventory
+                .update_file_based_scenarios(
+                    TaskSettingsLocation::Global(Path::new("/config/debug.json")),
+                    Some(r#"[{ "label": "Listen", "adapter": "Xdebug", "request": "launch" }]"#),
+                )
+                .expect("scenarios parse");
+        });
+    }
+
+    #[gpui::test]
+    async fn test_run_selected_opens_trust_modal_when_restricted(cx: &mut TestAppContext) {
+        let (project, workspace, fallbacks, mut cx) = setup_trust("/gate-run", true, cx).await;
+        let model = model(&project, &mut cx);
+        cx.dispatch_action(RunSelected);
+        cx.run_until_parked();
+        assert!(trust_modal(&workspace, &mut cx).is_some(), "trust modal");
+        assert!(!model.read_with(&cx, |model, _| model.is_running()));
+        assert_eq!(fallbacks.counts(), (0, 0), "no Spawn modal");
+    }
+
+    #[gpui::test]
+    async fn test_debug_selected_opens_trust_modal_when_restricted(cx: &mut TestAppContext) {
+        let (project, workspace, fallbacks, mut cx) = setup_trust("/gate-debug", true, cx).await;
+        let model = model(&project, &mut cx);
+        cx.dispatch_action(DebugSelected);
+        cx.run_until_parked();
+        assert!(trust_modal(&workspace, &mut cx).is_some(), "trust modal");
+        assert!(!model.read_with(&cx, |model, _| model.is_running()));
+        assert_eq!(fallbacks.counts(), (0, 0));
+    }
+
+    #[gpui::test]
+    async fn test_rerun_last_opens_trust_modal_when_restricted(cx: &mut TestAppContext) {
+        let (project, workspace, fallbacks, mut cx) = setup_trust("/gate-rerun", true, cx).await;
+        let model = model(&project, &mut cx);
+        cx.dispatch_action(RerunLast);
+        cx.run_until_parked();
+        assert!(trust_modal(&workspace, &mut cx).is_some(), "trust modal");
+        assert!(!model.read_with(&cx, |model, _| model.is_running()));
+        assert_eq!(fallbacks.counts(), (0, 0), "no Rerun, no Spawn modal");
+    }
+
+    #[gpui::test]
+    async fn test_run_selected_runs_when_trusted(cx: &mut TestAppContext) {
+        let (project, workspace, fallbacks, mut cx) = setup_trust("/gate-trusted", true, cx).await;
+        trust(&project, &mut cx);
+        cx.dispatch_action(RunSelected);
+        cx.run_until_parked();
+        assert!(trust_modal(&workspace, &mut cx).is_none());
+        assert_eq!(
+            fallbacks.counts(),
+            (1, 0),
+            "nothing configured: the Spawn modal opens"
+        );
+        cx.dispatch_action(RerunLast);
+        cx.run_until_parked();
+        assert_eq!(fallbacks.counts(), (1, 1), "nothing run yet: task rerun");
+    }
+
+    #[gpui::test]
+    async fn test_restricted_run_has_no_side_effects(cx: &mut TestAppContext) {
+        let (project, workspace, fallbacks, mut cx) = setup_trust("/gate-effects", true, cx).await;
+        add_configs(&project, &mut cx);
+        let model = model(&project, &mut cx);
+        model.update(&mut cx, |model, cx| model.refresh(cx)).await;
+        for config in ["task:Serve", "debug:Listen"] {
+            model.update(&mut cx, |model, cx| model.select(config.into(), cx));
+            cx.dispatch_action(RunSelected);
+            cx.dispatch_action(DebugSelected);
+            cx.dispatch_action(RerunLast);
+            cx.run_until_parked();
+        }
+        assert!(trust_modal(&workspace, &mut cx).is_some());
+        assert_eq!(fallbacks.counts(), (0, 0));
+        model.read_with(&cx, |model, _| {
+            assert!(!model.is_running());
+            assert!(!model.debugging, "no debug session started");
+            assert!(model.running_tasks.is_empty(), "no task started");
+            assert_eq!(model.last_run, None, "nothing to rerun");
+        });
+
+        // The same clicks once trusted do start something: the counters above can move.
+        trust(&project, &mut cx);
+        model.update(&mut cx, |model, cx| model.select("task:Serve".into(), cx));
+        cx.dispatch_action(RunSelected);
+        cx.run_until_parked();
+        model.read_with(&cx, |model, _| {
+            assert_eq!(model.last_run, Some(("task:Serve".to_string(), false)));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_run_gate_keeps_an_open_modal_open(cx: &mut TestAppContext) {
+        let (_, workspace, _, mut cx) = setup_trust("/gate-open", true, cx).await;
+        cx.dispatch_action(RunSelected);
+        cx.run_until_parked();
+        let first = trust_modal(&workspace, &mut cx).expect("modal");
+        cx.dispatch_action(RunSelected);
+        cx.run_until_parked();
+        let again = trust_modal(&workspace, &mut cx).expect("a second ▶ must not close it");
+        assert_eq!(first.entity_id(), again.entity_id());
+    }
+
+    #[gpui::test]
+    async fn test_worktree_trusted_while_shown_runs_on_next_click(cx: &mut TestAppContext) {
+        let (project, workspace, fallbacks, mut cx) = setup_trust("/gate-later", true, cx).await;
+        cx.dispatch_action(RunSelected);
+        cx.run_until_parked();
+        let modal = trust_modal(&workspace, &mut cx).expect("modal");
+        assert_eq!(fallbacks.counts(), (0, 0));
+
+        // "Trust and Continue" in the modal itself.
+        modal.update(&mut cx, |modal, cx| modal.zenith_trust(cx));
+        cx.run_until_parked();
+        assert!(!cx.update(|_, cx| super::is_restricted(&project, cx)));
+        cx.dispatch_action(RunSelected);
+        cx.run_until_parked();
+        assert!(trust_modal(&workspace, &mut cx).is_none());
+        assert_eq!(fallbacks.counts(), (1, 0), "runs: no restart needed");
+    }
+
+    #[gpui::test]
+    async fn test_run_refuses_when_trust_state_is_unreadable(cx: &mut TestAppContext) {
+        let (project, _workspace, fallbacks, mut cx) =
+            setup_trust("/gate-nostore", false, cx).await;
+        let model = model(&project, &mut cx);
+        cx.dispatch_action(RunSelected);
+        cx.dispatch_action(DebugSelected);
+        cx.dispatch_action(RerunLast);
+        cx.run_until_parked();
+        assert_eq!(fallbacks.counts(), (0, 0), "fails closed without a store");
+        assert!(!model.read_with(&cx, |model, _| model.is_running()));
+        assert!(cx.update(|_, cx| super::is_restricted(&project, cx)));
+    }
+
+    #[gpui::test]
+    async fn test_run_gate_theme_and_size_matrix(cx: &mut TestAppContext) {
+        let themes = theme::LoadThemes::All(Box::new(assets::Assets));
+        let (project, workspace, fallbacks, mut cx) =
+            setup_trust_themes("/gate-matrix", true, themes, cx).await;
+        let widget = cx.update(|_, cx| cx.new(|_| Widget(project.clone())));
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            workspace.set_titlebar_item(widget.into(), window, cx)
+        });
+        for theme_name in ["One Light", "Zenith Dark"] {
+            cx.update(|_, cx| {
+                let theme = theme::ThemeRegistry::global(cx)
+                    .get(theme_name)
+                    .expect("theme bundled");
+                theme::GlobalTheme::update_theme(cx, theme);
+            });
+            for (width, height) in [(640., 480.), (1280., 800.), (1920., 1080.)] {
+                let viewport = gpui::size(px(width), px(height));
+                cx.simulate_resize(viewport);
+                cx.run_until_parked();
+                for id in ["zenith-run", "zenith-debug"] {
+                    let bounds = cx
+                        .debug_bounds(id)
+                        .unwrap_or_else(|| panic!("{theme_name} {width}: {id} shown"));
+                    assert!(
+                        bounds.right() <= viewport.width && bounds.bottom() <= viewport.height,
+                        "{theme_name} {width}: {id} inside the viewport"
+                    );
+                }
+                assert!(
+                    trust_modal(&workspace, &mut cx).is_none(),
+                    "{theme_name} {width}: no modal over the button before the click"
+                );
+                let run = cx.debug_bounds("zenith-run").unwrap();
+                cx.simulate_click(run.center(), gpui::Modifiers::none());
+                cx.run_until_parked();
+                assert!(
+                    trust_modal(&workspace, &mut cx).is_some(),
+                    "{theme_name} {width}: clicking ▶ opens the trust modal"
+                );
+                assert_eq!(fallbacks.counts(), (0, 0));
+                // The modal ignores Esc until a choice is made: stay restricted closes it.
+                trust_modal(&workspace, &mut cx)
+                    .expect("modal")
+                    .update(&mut cx, |modal, cx| modal.zenith_stay(cx));
+                cx.run_until_parked();
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn test_run_controls_pass_the_tooltips_for_the_trust_state(cx: &mut TestAppContext) {
+        let (project, workspace, _, mut cx) = setup_trust("/gate-tooltips", true, cx).await;
+        let widget = cx.update(|_, cx| cx.new(|_| Widget(project.clone())));
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            workspace.set_titlebar_item(widget.clone().into(), window, cx)
+        });
+        let rendered = |cx: &mut VisualTestContext| {
+            super::tests::TOOLTIPS.with(|seen| seen.borrow_mut().clear());
+            widget.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            super::tests::TOOLTIPS.with(|seen| seen.borrow().clone())
+        };
+        let seen = rendered(&mut cx);
+        assert!(
+            seen.contains(&(
+                "zenith-run",
+                Some("Run is off in Restricted Mode. Trust the project to enable it.")
+            )) && seen.contains(&(
+                "zenith-debug",
+                Some("Debug is off in Restricted Mode. Trust the project to enable it.")
+            )),
+            "restricted: {seen:?}"
+        );
+        trust(&project, &mut cx);
+        let seen = rendered(&mut cx);
+        assert!(
+            seen.contains(&("zenith-run", None)) && seen.contains(&("zenith-debug", None)),
+            "trusted: {seen:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_a_worktree_added_during_the_refresh_is_gated(cx: &mut TestAppContext) {
+        let (project, workspace, fallbacks, mut cx) = setup_trust("/gate-race", true, cx).await;
+        trust(&project, &mut cx);
+        // Trusted at the click; restricted before the refresh lands.
+        cx.update(|window, cx| window.dispatch_action(Box::new(RunSelected), cx));
+        cx.update(|_, cx| {
+            let store = TrustedWorktrees::try_get_global(cx).expect("store");
+            let worktree_store = project.read(cx).worktree_store();
+            let id = project.read(cx).worktrees(cx).next().unwrap().read(cx).id();
+            store.update(cx, |store, cx| {
+                store.restrict(
+                    worktree_store.downgrade(),
+                    [PathTrust::Worktree(id)].into_iter().collect(),
+                    cx,
+                )
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(fallbacks.counts(), (0, 0), "nothing starts");
+        assert!(trust_modal(&workspace, &mut cx).is_some(), "trust modal");
+    }
+
+    #[test]
+    fn test_restricted_tooltips_are_plain_text() {
+        assert_eq!(
+            restricted_tooltip("zenith-run", true),
+            Some("Run is off in Restricted Mode. Trust the project to enable it.")
+        );
+        assert_eq!(
+            restricted_tooltip("zenith-debug", true),
+            Some("Debug is off in Restricted Mode. Trust the project to enable it.")
+        );
+        assert_eq!(restricted_tooltip("zenith-run", false), None);
+        assert_eq!(restricted_tooltip("zenith-debug", false), None);
+        assert_eq!(restricted_tooltip("zenith-rerun", true), None);
+        assert_eq!(restricted_tooltip("zenith-stop", true), None);
     }
 
     struct Widget(Entity<Project>);

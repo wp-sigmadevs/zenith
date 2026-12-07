@@ -23961,6 +23961,7 @@ dependencies = [
  "git",
  "gpui",
  "menu",
+ "log",
  "picker",
  "project",
  "recent_projects",
