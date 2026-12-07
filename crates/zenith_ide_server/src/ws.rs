@@ -199,6 +199,21 @@ pub async fn serve_revocable<T: Future, B: Future>(
     }
 }
 
+/// MCP clients (Claude Code's node `ws`, per the reference server) request this subprotocol; a
+/// strict client aborts if it is not selected. Unverified against real Claude Code.
+const MCP_SUBPROTOCOL: &str = "mcp";
+
+/// Whether any `Sec-WebSocket-Protocol` header lists `mcp` (comma separated, exact match).
+fn offers_mcp(request: &Request) -> bool {
+    request
+        .headers()
+        .get_all(http::header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|token| token.trim() == MCP_SUBPROTOCOL)
+}
+
 fn refuse(gate: Gate, request: &Request) -> ErrorResponse {
     let host = request.headers().get(http::header::HOST).map(|host| {
         String::from_utf8_lossy(host.as_bytes())
@@ -227,14 +242,21 @@ async fn connection<T: Future>(
     revoked: Arc<AtomicU64>,
     conn: u64,
 ) {
-    let callback = |request: &Request, response: Response| match check(request, port, &token) {
+    let callback = |request: &Request, mut response: Response| match check(request, port, &token) {
         Gate::Ok => {
             let host = request
                 .headers()
                 .get(http::header::HOST)
                 .and_then(|host| host.to_str().ok())
                 .unwrap_or_default();
-            log::info!("ide server: client connected (Host {host})");
+            let mcp = offers_mcp(request);
+            log::info!("ide server: client connected (Host {host}, mcp offered: {mcp})");
+            if mcp {
+                response.headers_mut().insert(
+                    http::header::SEC_WEBSOCKET_PROTOCOL,
+                    http::HeaderValue::from_static(MCP_SUBPROTOCOL),
+                );
+            }
             Ok(response)
         }
         gate => Err(refuse(gate, request)),
@@ -252,8 +274,10 @@ async fn connection<T: Future>(
         None
     };
     let Some(mut socket) = smol::future::or(handshake, timeout).await else {
+        log::info!("ide server: handshake failed or timed out");
         return;
     };
+    log::info!("ide server: handshake ok");
     // Created once consent allows and the client has said `initialized`; nothing is pushed to a
     // client before that.
     let mut outbox: Option<mpsc::Receiver<Arc<str>>> = None;
@@ -270,6 +294,8 @@ async fn connection<T: Future>(
     // The revocation counter when this client said hello. Once the counter moves, any approval
     // is gone, however late the connection reads it: see `serve_revocable`.
     let mut allowed_at = 0;
+    // Why the loop ended, for the log; the default is every exit that is not the client's doing.
+    let mut reason = "server side ended it";
     let mut decision: Option<oneshot::Receiver<Consent>> = None;
     // Tool calls that arrived while `Pending`: (id, name, arguments), at most `MAX_HELD`.
     let mut held: Vec<(Value, String, Value)> = Vec::new();
@@ -301,7 +327,11 @@ async fn connection<T: Future>(
         }
         let message = match event {
             // Every sender gone: the server side shut down.
-            Event::Note(None) | Event::Message(None) => break,
+            Event::Note(None) => break,
+            Event::Message(None) => {
+                reason = "client closed (stream ended)";
+                break;
+            }
             Event::Reply((id, Ok(payload), wait)) => {
                 waiting -= usize::from(wait);
                 if socket
@@ -325,6 +355,7 @@ async fn connection<T: Future>(
                 decision = None;
                 // A dropped answer is a refusal that the pump does not remember.
                 consent = verdict.unwrap_or(Consent::Denied);
+                log::info!("ide server: consent decided, allowed: {}", consent.allows());
                 let mut out = Vec::new();
                 let mut closed = false;
                 if consent.allows() {
@@ -388,9 +419,11 @@ async fn connection<T: Future>(
                         if socket.send(Message::text(reply.to_string())).await.is_err() {
                             break;
                         }
+                        log::info!("ide server: initialize answered, client name {name}");
                         if !hello_sent {
                             hello_sent = true;
                             client = name;
+                            log::info!("ide server: consent requested");
                             let (tx, rx) = oneshot::channel();
                             // The one send that waits for queue room: it happens once per
                             // connection, and the connection has nothing to serve until the pump
@@ -476,10 +509,25 @@ async fn connection<T: Future>(
                     break;
                 }
             }
-            Ok(Message::Close(_)) | Err(_) => break,
+            Ok(Message::Close(_)) => {
+                reason = "client closed";
+                break;
+            }
+            Err(_) => {
+                reason = "socket error";
+                break;
+            }
             Ok(_) => {}
         }
     }
+    log::info!(
+        "ide server: connection closed ({}{reason})",
+        if hello_sent {
+            ""
+        } else {
+            "before initialize: "
+        }
+    );
     // Cancel waiting calls before a send that can park behind the pump.
     drop(replies);
     // Close the outbox first, so the workspace side sees the client as gone, and drop the

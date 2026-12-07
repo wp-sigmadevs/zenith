@@ -725,6 +725,102 @@ mod ws_tests {
         });
     }
 
+    /// Raw handshake: sends `extra` header lines and returns the response head, lowercased.
+    async fn raw_head(port: u16, extra: &str) -> String {
+        let mut stream = smol::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        stream
+            .write_all(
+                format!(
+                    "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n{extra}\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).await.unwrap();
+            head.push(byte[0]);
+        }
+        String::from_utf8(head).unwrap().to_lowercase()
+    }
+
+    #[test]
+    fn ws_selects_mcp_subprotocol() {
+        with_server(ws::HANDSHAKE_TIMEOUT, |port| async move {
+            let auth = format!("{AUTH}: {T}\r\n");
+            for (offer, selected) in [
+                ("mcp", true),
+                ("foo, mcp", true),
+                ("foo,mcp,bar", true),
+                ("MCP", false),
+                ("mcpx", false),
+                ("foo", false),
+            ] {
+                let head =
+                    raw_head(port, &format!("{auth}Sec-WebSocket-Protocol: {offer}\r\n")).await;
+                assert!(head.starts_with("http/1.1 101"), "{offer}: {head}");
+                assert_eq!(
+                    head.contains("sec-websocket-protocol: mcp\r\n"),
+                    selected,
+                    "{offer}: {head}"
+                );
+                assert!(
+                    selected || !head.contains("sec-websocket-protocol"),
+                    "{offer}: {head}"
+                );
+            }
+            // Offered on two header lines.
+            let head = raw_head(
+                port,
+                &format!("{auth}Sec-WebSocket-Protocol: foo\r\nSec-WebSocket-Protocol: mcp\r\n"),
+            )
+            .await;
+            assert!(head.contains("sec-websocket-protocol: mcp\r\n"), "{head}");
+            // Nothing offered, nothing selected.
+            let head = raw_head(port, &auth).await;
+            assert!(head.starts_with("http/1.1 101"), "{head}");
+            assert!(!head.contains("sec-websocket-protocol"), "{head}");
+        });
+    }
+
+    #[test]
+    fn ws_refused_handshake_never_selects_a_subprotocol() {
+        with_server(ws::HANDSHAKE_TIMEOUT, |port| async move {
+            let wrong = "f".repeat(32);
+            let proto = "Sec-WebSocket-Protocol: mcp\r\n";
+            for (extra, status) in [
+                (format!("{AUTH}: {wrong}\r\n{proto}"), "401"),
+                (proto.to_string(), "401"),
+                (
+                    format!("{AUTH}: {T}\r\nOrigin: http://evil.com\r\n{proto}"),
+                    "403",
+                ),
+                (
+                    format!("{AUTH}: {wrong}\r\nOrigin: http://evil.com\r\n{proto}"),
+                    "403",
+                ),
+            ] {
+                let head = raw_head(port, &extra).await;
+                assert!(head.starts_with(&format!("http/1.1 {status}")), "{head}");
+                assert!(!head.contains("sec-websocket-protocol"), "{head}");
+            }
+        });
+    }
+
+    #[test]
+    fn ws_real_client_offering_mcp_connects() {
+        with_server(ws::HANDSHAKE_TIMEOUT, |port| async move {
+            let mut socket = connect(port, &[(AUTH, T), ("sec-websocket-protocol", "mcp")])
+                .await
+                .unwrap();
+            initialize(&mut socket).await;
+        });
+    }
+
     #[test]
     fn ws_oversize_frame_closes() {
         with_server(ws::HANDSHAKE_TIMEOUT, |port| async move {
