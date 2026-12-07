@@ -9,7 +9,7 @@
   "theme": {
     "mode": "dark",
     "light": "One Light",
-    "dark": "Driftwood",
+    "dark": "Zenith Dark",
   },
   "icon_theme": "Archipelago Icons",
   // Zenith: orange means "an agent did this", so Driftwood warnings use amber.
@@ -1233,7 +1233,8 @@
       // Default width of the Threads Sidebar.
       "default_width": 300,
       // Automatically open the Threads Sidebar when opening a folder in an existing window.
-      "auto_open": true,
+      // Zenith: off by default, the sidebar stays one shortcut away (UI-02 Q8).
+      "auto_open": false,
     },
     // Default fixed width when the agent panel is docked to the left or right and
     // `flexible` is false.

@@ -669,6 +669,39 @@ mod tests {
         }
     }
 
+    /// UI-02 2.5: the board's title row is 42 px with the 28 px search box 7 px from top and bottom.
+    #[gpui::test]
+    async fn test_title_bar_row_is_42px_with_search_box_7px_from_the_top(cx: &mut TestAppContext) {
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            workspace::init(app_state.clone(), cx);
+            crate::init(cx);
+            app_state
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/search-42", serde_json::json!({ "index.php": "" }))
+            .await;
+        let project = project::Project::test(
+            app_state.fs.clone(),
+            [std::path::Path::new("/search-42")],
+            cx,
+        )
+        .await;
+        let window = cx.add_window(|_, _| BarProbe(project.clone()));
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+        cx.run_until_parked();
+        let bar = cx.debug_bounds("test-title-bar").expect("bar rendered");
+        let search = cx
+            .debug_bounds("zenith-search-everywhere-box")
+            .expect("search box rendered");
+        assert_eq!(bar.size.height, gpui::px(42.));
+        assert_eq!(search.top() - bar.top(), gpui::px(7.));
+        assert_eq!(bar.bottom() - search.bottom(), gpui::px(7.));
+    }
+
     #[gpui::test]
     async fn test_compact_title_bar_shows_search_icon(cx: &mut TestAppContext) {
         let mut cx = setup_probe("/search-compact", cx).await;

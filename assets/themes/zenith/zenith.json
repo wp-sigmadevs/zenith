@@ -18,7 +18,7 @@
         "panel.indent_guide_hover": "#6f737a",
         "pane.focused_border": null,
         "surface.background": "#2b2d30",
-        "elevated_surface.background": "#393b40",
+        "elevated_surface.background": "#2b2d30",
         "border": "#1e1f22",
         "border.variant": "#393b40",
         "border.focused": "#538af9",
@@ -216,7 +216,7 @@
             "color": "#e5c07b"
           },
           "function": {
-            "color": "#4fb3be"
+            "color": "#61afef"
           },
           "function.method": {
             "color": "#4fb3be"
@@ -392,7 +392,7 @@
         "panel.indent_guide_hover": "#6f737a",
         "pane.focused_border": null,
         "surface.background": "#2b2d30",
-        "elevated_surface.background": "#393b40",
+        "elevated_surface.background": "#2b2d30",
         "border": "#1e1f22",
         "border.variant": "#5a5d63",
         "border.focused": "#538af9",
@@ -590,7 +590,7 @@
             "color": "#e5c07b"
           },
           "function": {
-            "color": "#4fb3be"
+            "color": "#61afef"
           },
           "function.method": {
             "color": "#4fb3be"

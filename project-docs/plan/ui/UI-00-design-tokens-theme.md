@@ -22,7 +22,7 @@ Decoration only (never built): `--bg-canvas #131416` (page behind the window), `
 
 | Element | Status | Where | Gap |
 |---|---|---|---|
-| Default dark theme Driftwood | BUILT | `assets/settings/default.json:12` `"dark": "Driftwood"`; theme in `assets/themes/archipelago/archipelago.json:751`; bundled themes auto-load from `assets/themes/**.json` in `crates/theme_settings/src/theme_settings.rs:218-241` (`load_bundled_themes`) | Driftwood is the owner's Archipelago theme (separate repo). v3 tokens differ from it in 21 keys (§4.1). |
+| Default dark theme | BUILT (Zenith Dark since 2026-12-07, 0.3; Driftwood stays selectable) | `assets/settings/default.json:12` `"dark": "Zenith Dark"`; Driftwood theme in `assets/themes/archipelago/archipelago.json:751`; bundled themes auto-load from `assets/themes/**.json` in `crates/theme_settings/src/theme_settings.rs:218-241` (`load_bundled_themes`) | Driftwood is the owner's Archipelago theme (separate repo). v3 tokens differ from it in 21 keys (§4.1). |
 | Zenith overrides on Driftwood | BUILT | `assets/settings/default.json:15-24` (`theme_overrides.Driftwood`: amber warning, thin indent guides) | Overrides live in user-mergeable settings, not in a theme. |
 | Icon theme Archipelago Icons | BUILT | `assets/settings/default.json:14`; shipped by `crates/zenith_look/src/zenith_look.rs:62-78` | none |
 | UI font Inter | BUILT | `assets/settings/default.json:76` `"ui_font_family": "Inter"`, `assets/fonts/inter/` | none |
@@ -33,7 +33,7 @@ Decoration only (never built): `--bg-canvas #131416` (page behind the window), `
 | Increase Contrast (macOS) | MISSING | no hook: no `accessibilityDisplayShouldIncreaseContrast` anywhere in `crates/gpui*` (grep) | §3 D6. |
 | Reduce Motion | PARTIAL | setting `reduce_motion` On/Off `crates/settings_content/src/settings_content.rs:166-172,292`, applied in `crates/zed/src/zed.rs:2102-2109` via `cx.set_reduce_motion` (`crates/gpui/src/app.rs:1442`). No macOS system read. | Covered in UI-01. |
 | Islands geometry | BUILT | `crates/workspace/src/workspace.rs:9312` (`p(px(2.5))` → 5 px gap = `--gap-island`), `:9327` (`rounded(px(10.))` = `--r-island`), `:9315` ring = `colors().border` (= `--bg-ring`); `crates/workspace/src/dock.rs:1366-1367`; gated by `workspace::IslandsActive` (`workspace.rs:182`) | Values already equal the tokens. UI-03 owns the rest. |
-| Chrome heights | PARTIAL | title bar `crates/ui/src/utils/constants.rs:17-19` (`(1.75 * rem).max(40)` = 40 px), tab `crates/ui/src/components/tab.rs:83-85` (`Base32` = 32 px), status bar `crates/workspace/src/status_bar.rs:152` (`p(Base04)` + 22 px buttons ≈ 30 px), project row `crates/project_panel/src/project_panel.rs:6864` (`h_6` = 24 px) | Title 42, tab 36, status 26 are owned by UI-02, UI-04, UI-05. Row 24 matches. |
+| Chrome heights | PARTIAL | title bar `crates/ui/src/utils/constants.rs:17-19` (`(1.75 * rem).max(42)` = 42 px since 2026-12-07 (2.5)), tab `crates/ui/src/components/tab.rs:83-85` (`Base32` = 32 px), status bar `crates/workspace/src/status_bar.rs:152` (`p(Base04)` + 22 px buttons ≈ 30 px), project row `crates/project_panel/src/project_panel.rs:6864` (`h_6` = 24 px) | Title 42, tab 36, status 26 are owned by UI-02, UI-04, UI-05. Row 24 matches. |
 
 ## 3. Decisions
 

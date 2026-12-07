@@ -131,6 +131,10 @@ body{margin:0;background:var(--bg-canvas);color:var(--text);font:400 var(--fs-ba
    --accent-text   | #8fb6ff                   | g2 --info (identical value, name dropped)
    --ok            | #7cbf92                   | g3 --g3-lib-green (identical, name dropped)
    --on-primary    | #ffffff                   | g5 --g5-on-primary (identical, name dropped)
+   Review 2026-12-07 (the table above is stale for these; the :root values win):
+   --syn-var  | :root #e8767f, not the #e06c75 listed above. The app keeps #ffb98b (owner 2026-12-07; boards disagree).
+   --syn-com  | :root #939aa6, not the #8b919c listed above. The app uses #939aa6.
+   --warn     | :root #ff8c00 conflicts with the owner rule "orange = an agent did it". The app's warning is amber #e2b13c (--warn-bg #3d3420); the boards keep #ff8c00 until redrawn.
    Agreeing duplicates merged unchanged: --syn-text/str/num/fn, --syn-ns, --g4-syn-cls (=--syn-cls), --g4-syn-cmt (=--syn-com).
    Prefixes dropped: --g3-* --g4-* --g5-* (stop-*, client-bg, hl-line, lang-*, tl-*, term-bg).
 */

@@ -1178,10 +1178,10 @@ mod tests {
                 "{content}"
             );
             assert_eq!(settings.default_width, px(640.), "{content}");
-            assert!(settings.threads_sidebar.auto_open, "{content}");
+            assert!(!settings.threads_sidebar.auto_open, "{content}");
         }
 
-        for (value, expected) in [("false", false), ("true", true), ("null", true)] {
+        for (value, expected) in [("false", false), ("true", true), ("null", false)] {
             SettingsStore::update_global(cx, |store, cx| {
                 store
                     .set_user_settings(
@@ -1223,11 +1223,11 @@ mod tests {
                 "agent": {
                     "sidebar_side": "right",
                     "threads_sidebar_default_width": 420,
-                    "threads_sidebar_auto_open": true,
+                    "threads_sidebar_auto_open": false,
                     "threads_sidebar": {
                         "position": "left",
                         "default_width": 360,
-                        "auto_open": false
+                        "auto_open": true
                     }
                 },
                 "unrelated": { "keep": true }
@@ -1297,7 +1297,7 @@ mod tests {
                 Field::DefaultWidth => px(300.),
                 Field::Position | Field::AutoOpen => px(360.),
             };
-            let expected_auto_open = matches!(field, Field::AutoOpen);
+            let expected_auto_open = !matches!(field, Field::AutoOpen);
             for rewritten in [reset_text, reset_after_set_text] {
                 SettingsStore::update_global(cx, |store, cx| {
                     let result = store.set_user_settings(&rewritten, cx);

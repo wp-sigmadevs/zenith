@@ -327,6 +327,13 @@ async fn test_open_directory_in_existing_window_opens_sidebar(cx: &mut TestAppCo
     fs.insert_tree(path!("/project_b"), json!({ "file.txt": "" }))
         .await;
 
+    // Zenith: `auto_open` now defaults to false (2.6), so this upstream test enables it explicitly.
+    cx.update(|cx| {
+        let mut settings = AgentSettings::get_global(cx).clone();
+        settings.threads_sidebar.auto_open = true;
+        AgentSettings::override_global(settings, cx);
+    });
+
     let project = Project::test(app_state.fs.clone(), [path!("/project_a").as_ref()], cx).await;
     let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
     cx.run_until_parked();

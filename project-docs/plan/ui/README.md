@@ -52,9 +52,9 @@ Counted from code and git log, not plan status lines. Partial work counts as 0; 
 
 | Plans | Built / chunks | Notes |
 |---|---|---|
-| UI-00 tokens | 2/3 | 0.3 default theme still "Driftwood" |
+| UI-00 tokens | 3/3 | 0.3 built 2026-12-07: default theme Zenith Dark, Driftwood still selectable; 0.3b board `function` blue + popup surface `#2b2d30` |
 | UI-01 kit | 6/6 | |
-| UI-02 title bar | 4/5 | 2.5 optional 42 px bar not built |
+| UI-02 title bar | 5/5 | 2.5 built 2026-12-07 (42 px bar, traffic light y 13); 2.6 threads sidebar `auto_open` false built |
 | UI-03 rails, islands | 4/5 | 3.5 gated |
 | UI-04 editor chrome | 3/4 | 4.4 gated breadcrumb row |
 | UI-05 status bar | 3/3 | |

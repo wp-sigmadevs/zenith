@@ -7,7 +7,7 @@
 - **Objective**: Implement the Zenith UI redesign plans in `project-docs/plan/ui/`. Wave 1 and the 2026-12-01/02 follow-ups are merged into `develop` and pushed (2026-12-02, `develop` @ `27ebf309be`). Current branch: `ui/08-welcome` (off `develop`).
 - **Completed Milestone**: **Wave 1 (`UI-00` through `UI-07`)**, including UI-07 Chunk 7.2.
 - **Resolved Owner Decisions**:
-  - Keep **Driftwood** as the default dark theme (`UI-00` Chunk 0.3 skipped; `Zenith Dark` and `Zenith Dark High Contrast` are bundled).
+  - Default dark theme is **Zenith Dark** since 2026-12-07 (`UI-00` Chunk 0.3 built, owner reversed the earlier "keep Driftwood"); Driftwood stays bundled and selectable.
   - Follow all plan `§10` recommendations (status-bar navbar kept, hide edit-prediction/search/active-language status buttons by default, 40 px title bar, per-project badge colours, `⇧⎋` closes active dock inside `Dock` context, hide project name `< 700 px`, monochrome menu icons, `Replace in Files…` in folder menu, `"Close Others"` → `"Close Other Tabs"`).
   - Never delete, skip, or weaken existing upstream tests; stop and report if an upstream test fails on a changed constant.
 

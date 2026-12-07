@@ -55,6 +55,15 @@ fn test_zenith_dark_matches_tokens(cx: &mut TestAppContext) {
         assert_color_eq(s.success, c(0x7cbf92));
         let comment = t.syntax().style_for_name("comment").and_then(|h| h.color);
         assert_color_eq(comment.expect("comment syntax color"), c(0x939aa6));
+        // Board: menus and popovers share the panel colour and stand apart by border + shadow.
+        assert_color_eq(k.elevated_surface_background, c(0x2b2d30));
+        let syntax = t.syntax();
+        let colour = |name: &str| syntax.style_for_name(name).and_then(|h| h.color);
+        assert_color_eq(colour("function").expect("function color"), c(0x61afef));
+        assert_color_eq(
+            colour("function.method").expect("method color"),
+            c(0x4fb3be),
+        );
     });
 }
 
@@ -213,37 +222,11 @@ fn test_tone_text_is_readable_in_light_and_dark_themes(cx: &mut TestAppContext) 
                     let (bg, fg) = tone.colors(cx.theme());
                     let (banner_bg, _, _, icon) = crate::surface::banner_colors(tone, cx.theme());
                     let (_, inline) = crate::field::inline_colors(tone, cx.theme());
-                    // Known gaps on Zenith Dark's lighter popup surface (pinned mockup colours,
-                    // an owner decision): badge text >= 3.9:1 (4.5 elsewhere) and the Info banner
-                    // icon is 2.86:1 (3 elsewhere). The floors below stop them dropping further.
-                    let pinned_dark_popup =
-                        name == "Zenith Dark" && surface_name == "elevated surface";
                     for (what, text, wash, min) in [
-                        (
-                            "badge",
-                            fg,
-                            composite(bg, surface),
-                            if pinned_dark_popup { 3.9 } else { 4.5 },
-                        ),
+                        ("badge", fg, composite(bg, surface), 4.5),
                         // An icon needs 3:1 (WCAG 1.4.11), text 4.5:1.
-                        (
-                            "banner icon",
-                            icon,
-                            composite(banner_bg, surface),
-                            if pinned_dark_popup { 2.8 } else { 3. },
-                        ),
-                        (
-                            "inline message",
-                            inline,
-                            surface,
-                            // Known gap, not hidden: pinned error #ff7b72 on Zenith Dark's popup
-                            // surface is 4.45:1 (4.5 needed). A pinned colour, so it stays.
-                            if pinned_dark_popup && tone == crate::Tone::Error {
-                                4.4
-                            } else {
-                                4.5
-                            },
-                        ),
+                        ("banner icon", icon, composite(banner_bg, surface), 3.),
+                        ("inline message", inline, surface, 4.5),
                     ] {
                         let ratio = contrast(text, wash);
                         if ratio < min {

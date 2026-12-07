@@ -40,12 +40,12 @@ Not on the board but in the running app (plan 34 Live check 2026-11-27): an upst
 | Element | Status | Where | Gap |
 |---|---|---|---|
 | Title bar = upstream `TitleBar` + Zenith section | BUILT | `crates/title_bar/src/title_bar.rs:254` `ArrayVec<_, 5>`; Zenith section `:377` `zenith_title_bar::middle(&self.project, cx)` | One section only (a 6th panics). |
-| Height | PARTIAL | `crates/ui/src/utils/constants.rs:17-19` `(1.75 * rem).max(px(40.))` = 40 px | Board 42. Owner D1 (plan 44 line 123) chose 40. Optional chunk 2.5, §10 Q3. |
+| Height | PARTIAL | `crates/ui/src/utils/constants.rs:17-19` `(1.75 * rem).max(px(42.))` = 42 px | BUILT 2026-12-07 (chunk 2.5, owner "42"; traffic light y 13). Was 40 (D1). |
 | Zenith mark | PARTIAL | `crates/zenith_title_bar/src/zenith_title_bar.rs:54` mark = `Vector::square(VectorName::ZedLogo, 22 px)` (the vector is the Zenith glyph since `057ee02022`); hidden by `show_mark` `:99-101` whenever rails or islands are on (= always in the default build) | Board shows it. Live check: "no Zenith mark". |
 | Project badge | PARTIAL | `zenith_title_bar.rs:46 project_badge`, `:83 badge` (20 px, r5, 9.5 px bold, colour from `switcher_rows::badge_for` palette by name hash `switcher_rows.rs:78-86`) | Text 9.5 → 11 px. Fill: board `--badge-bg` for every project (§10 Q2). |
 | Project name + chevron | BUILT | `title_bar.rs:818 render_project_name`, chevron `zenith_title_bar.rs:74 chevron` | Upstream label is `LabelSize::Small`, normal weight. Board 13 px semibold: accepted deviation (upstream code). |
 | Branch shown twice (`main` `main`) | PARTIAL | `title_bar.rs:1022` worktree button (default label "main", `:1000`) + branch picker `:1059`; setting `title_bar.show_worktree_name` true `assets/settings/default.json:647` | Default `show_worktree_name` false removes the first `main`. |
-| Threads sidebar "Search threads…" left of the rail | DIFFERS (upstream) | `agent.threads_sidebar.auto_open` true `assets/settings/default.json:1231`; opened at `crates/workspace/src/workspace.rs:11925` | Not on the board. Owner decision §10 Q1 (upstream test `crates/agent_settings/src/agent_settings.rs:1181,1194` asserts the default). |
+| Threads sidebar "Search threads…" left of the rail | DECIDED 2026-12-07 (2.6 built: `auto_open` false, upstream test updated) | `agent.threads_sidebar.auto_open` was true `assets/settings/default.json:1231`; opened at `crates/workspace/src/workspace.rs:11925` | Not on the board. Owner decision §10 Q1 (upstream test `crates/agent_settings/src/agent_settings.rs:1181,1194` asserts the default). |
 | "2" badge | UNKNOWN | not found in `title_bar.rs` or `zenith_title_bar`; seen only while the threads sidebar was open | Chunk 2.1 step 4 re-checks it with the sidebar closed. |
 | Search box | PARTIAL | `zenith_title_bar.rs:135 search_box`: 340 × 28, r7, `element_background`, 12.5 px `text_placeholder`, cap `⇧⇧` 11 px | Not centred (sits in the `justify_between` row, `crates/platform_title_bar/src/platform_title_bar.rs:344`). Fill → `T::BG_FIELD`, text 13 px `text_muted`. No `tab_index`. |
 | Run configuration | PARTIAL | `crates/zenith_title_bar/src/run.rs:505 run_controls`, label `NO_CONFIGURATION` "Add Configuration…" `run.rs:34` | No leading icon. Stop and Rerun always shown (board: only while running; "refresh" in the Live check is Rerun). Label text §10 Q4. |
@@ -252,7 +252,7 @@ cargo clippy -p zenith_title_bar -p title_bar --tests -- -D warnings   # chunk 2
 - Commit: `feat(zenith_title_bar): badge letters at 11 px`
 - Done when: "LG" reads at the board size.
 
-### Chunk 2.5 (optional, only if the owner answers Q3 "42"): 42 px title bar
+### Chunk 2.5 (BUILT 2026-12-07, owner chose 42): 42 px title bar
 
 - Files: EDIT `crates/ui/src/utils/constants.rs` (1 line), EDIT `crates/zed/src/zed.rs` (1 line).
 - Steps: `constants.rs` anchor `    (1.75 * window.rem_size()).max(px(40.))` → `    (1.75 * window.rem_size()).max(px(42.))`. `zed.rs` anchor `            traffic_light_position: Some(point(px(9.0), px(12.0))),` → `px(13.0)` for y (lights stay centred: (42 − 16) / 2).
@@ -318,9 +318,9 @@ Report: files changed, each gate command with exit code, which §7 items need a 
 
 ## 10. Open questions for the owner
 
-1. **Threads sidebar** ("Search threads…" left of the rail, opens by itself when a folder opens). Hide it by default (`agent.threads_sidebar.auto_open` false; costs 1 line in `default.json` and 2 expected values in the upstream test `agent_settings.rs:1181,1194`) or keep upstream's behaviour? Recommendation: auto_open false; the sidebar stays one shortcut away.
+1. **Threads sidebar** (DECIDED 2026-12-07: `auto_open` false, built as 2.6) ("Search threads…" left of the rail, opens by itself when a folder opens). Hide it by default (`agent.threads_sidebar.auto_open` false; costs 1 line in `default.json` and 2 expected values in the upstream test `agent_settings.rs:1181,1194`) or keep upstream's behaviour? Recommendation: auto_open false; the sidebar stays one shortcut away.
 2. **Badge colour.** Boards use one fill (`--badge-bg` #4a5b8c) for every project; the code colours by project name (helps tell windows apart, as PhpStorm does). Recommendation: keep per-project colours.
-3. **Height 42 vs 40.** D1 (plan 44) chose 40; the v3 boards are 42. Recommendation: keep 40 (owner decision stands); chunk 2.5 is ready if you want 42.
+3. **Height 42 vs 40.** DECIDED 2026-12-07: 42 (chunk 2.5 built).
 4. **Empty run widget label**: "Add Configuration…" (PhpStorm, today) or "Run configuration" (board 12)? Recommendation: keep "Add Configuration…".
 5. **Zenith mark** back in the title bar (D4, boards) while rails are on? Recommendation: yes.
 6. **User menu / avatar** (upstream, right end): not on the board. Hide with `title_bar.show_user_menu` false? Recommendation: keep; it is the only sign-in entry for Zed Agent.

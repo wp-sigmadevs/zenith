@@ -6,11 +6,11 @@ Originally: ⬜ plan (2026-11-17); run `lead-engineer` on each step before code.
 
 ## Goal
 
-Make the running editor match `mockups/claude-design/` (11 boards, Driftwood dark). One board at a time, cheapest wins first, language server or extension before fork code, fork code in `zenith_*` crates behind one-line upstream hooks (plan 02).
+Make the running editor match `mockups/claude-design/` (11 boards, Zenith Dark since 2026-12-07; Driftwood was the earlier default). One board at a time, cheapest wins first, language server or extension before fork code, fork code in `zenith_*` crates behind one-line upstream hooks (plan 02).
 
 ## Decided
 
-- Default look: theme Driftwood + icon theme Archipelago Icons (plan 14, mockups session 2026-11-17).
+- Default look: theme Zenith Dark (since 2026-12-07; Driftwood still selectable) + icon theme Archipelago Icons (plan 14, mockups session 2026-11-17).
 - Colour roles: blue = the IDE, orange `#ff7a3d` = anything an agent did. Warnings must not look orange: warning colour gets its own hue (amber/yellow) via theme override.
 - One scene per screen: agents stay in the title-bar chip until they need you (boards 1, 4).
 - `zenith-v1.html` is a feature inventory only; `zenith-v2.html` and `claude-design/` are the target.
@@ -52,7 +52,7 @@ Make the running editor match `mockups/claude-design/` (11 boards, Driftwood dar
 
 | Step | State | Commits |
 |---|---|---|
-| 1 Look | ✅ Driftwood default dark, amber warnings. Icons: the registry install never worked (not published); since `19998b882b` Archipelago Icons ship in the app (`zenith_look`, written to the data dir so they keep colour). Same commit makes the owner's `zed-config` profile the defaults (JetBrains keymap + Mono 17/1.8 bundled, brackets, guides, hint backgrounds, TS tokens, terminal bottom) | `9f80280cd7` `9d34458b99` `9162b7bf21` |
+| 1 Look | ✅ Zenith Dark default dark since 2026-12-07 (was Driftwood; still selectable), amber warnings. Icons: the registry install never worked (not published); since `19998b882b` Archipelago Icons ship in the app (`zenith_look`, written to the data dir so they keep colour). Same commit makes the owner's `zed-config` profile the defaults (JetBrains keymap + Mono 17/1.8 bundled, brackets, guides, hint backgrounds, TS tokens, terminal bottom) | `9f80280cd7` `9d34458b99` `9162b7bf21` |
 | 2 Title bar | ✅ initials badge, Search box (opens file finder), ⇧⇧ in `assets/keymaps/zenith.json`, run config ▾ + ▶ + 🐞, agent chip. All in one title bar section (`zenith_title_bar::middle`) | `919e5f8be6` `100b4a55d1` `b2d94bee7e` `a8dd38e358` `315b12f9b1` |
 | 3a Editor defaults | ✅ inlay hints on; inline diagnostics on in `3500e8d135`, then off by default in `29ab1ddb12` (squiggle + hover; noisy language servers) | `3500e8d135` `29ab1ddb12` |
 | 3b/3c | ⬜ 3b waits for `wp-hooks-ls` (plan 19); 3c gutter hook = owner decision | — |
@@ -72,7 +72,7 @@ Make the running editor match `mockups/claude-design/` (11 boards, Driftwood dar
 
 | Board element | State |
 |---|---|
-| Driftwood, Archipelago Icons, JetBrains Mono 17 / 1.8 | ✅ built in (`19998b882b`) |
+| Zenith Dark (default; Driftwood selectable), Archipelago Icons, JetBrains Mono 17 / 1.8 | ✅ built in (`19998b882b`) |
 | Title bar: mark, badge, project, branch, Search Everywhere, run config ▶ 🐞, agent chip, settings | ✅ (`4e9c0c5916` adds mark + settings) |
 | Agent chip counts "1 running · review 2" | ⬜ plan 22 |
 | Left rail top: Project, Commit, Local History | Project, Git ✅; Local History ⬜ plan 05; Outline (Structure) also shown |
