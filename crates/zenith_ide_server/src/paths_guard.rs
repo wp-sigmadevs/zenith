@@ -199,13 +199,103 @@ pub async fn resolve_target(
     raw: &str,
     cx: &mut AsyncApp,
 ) -> Result<ProjectPath, PathError> {
+    resolve_existing(project, raw, cx)
+        .await
+        .map(|(path, _)| path)
+}
+
+/// [`resolve_target`], also returning the canonical absolute path.
+pub async fn resolve_existing(
+    project: Entity<Project>,
+    raw: &str,
+    cx: &mut AsyncApp,
+) -> Result<(ProjectPath, PathBuf), PathError> {
     let path = link_path(&project, raw, cx)?;
     let worktree_id = path.worktree_id;
-    let (_, relative) = check_canonical(project, path, cx).await?;
-    Ok(ProjectPath {
-        worktree_id,
-        path: relative,
-    })
+    let (canonical, relative) = check_canonical(project, path, cx).await?;
+    Ok((
+        ProjectPath {
+            worktree_id,
+            path: relative,
+        },
+        canonical,
+    ))
+}
+
+/// Like [`resolve_existing`], for a file that does not exist yet: nothing may be at the path, not
+/// even a dangling link, and the nearest existing ancestor (a directory) must resolve inside the
+/// worktree. The path returned is that canonical ancestor plus the names below it, checked as
+/// private in full.
+pub async fn resolve_new(
+    project: Entity<Project>,
+    raw: &str,
+    cx: &mut AsyncApp,
+) -> Result<(ProjectPath, PathBuf), PathError> {
+    let path = link_path(&project, raw, cx)?;
+    let worktree_id = path.worktree_id;
+    let (worktree, link, root, fs) = cx.update(|cx| {
+        let project = project.read(cx);
+        let (worktree, link, _) = check_link(project, &path, cx)?;
+        let root = worktree.read(cx).abs_path();
+        Ok::<_, PathError>((worktree, link, root, project.fs().clone()))
+    })?;
+    // Nothing there: `metadata` follows links, so a dangling one needs its own question. An
+    // existing entry, a dangling link or an unreadable one all fail closed.
+    let gone = async |path: &Path| {
+        matches!(fs.metadata(path).await, Ok(None)) && !fs.is_symlink(path).await.unwrap_or(false)
+    };
+    if !gone(&link).await {
+        return Err(PathError::OutsideProject);
+    }
+    let mut ancestor = link;
+    let mut below = Vec::new();
+    loop {
+        let name = ancestor.file_name().ok_or(PathError::OutsideProject)?;
+        below.push(name.to_owned());
+        ancestor.pop();
+        match fs.metadata(&ancestor).await {
+            Ok(Some(meta)) if meta.is_dir => break,
+            Ok(None) if gone(&ancestor).await => {}
+            _ => return Err(PathError::OutsideProject),
+        }
+    }
+    let canonical_ancestor = fs
+        .canonicalize(&ancestor)
+        .await
+        .map_err(|_| PathError::OutsideProject)?;
+    let canonical_root = fs
+        .canonicalize(&root)
+        .await
+        .map_err(|_| PathError::OutsideProject)?;
+    let inside = canonical_ancestor
+        .strip_prefix(&canonical_root)
+        .map_err(|_| PathError::OutsideProject)?;
+    let canonical = below
+        .iter()
+        .rev()
+        .fold(canonical_ancestor.clone(), |path, name| path.join(name));
+    let relative = below
+        .iter()
+        .rev()
+        .fold(inside.to_path_buf(), |path, name| path.join(name));
+    let relative =
+        RelPath::new(&relative, PathStyle::local()).map_err(|_| PathError::OutsideProject)?;
+    let private = cx.update(|cx| {
+        worktree
+            .read(cx)
+            .as_local()
+            .is_none_or(|local| is_private(local, &relative, cx))
+    });
+    if private {
+        return Err(PathError::Private);
+    }
+    Ok((
+        ProjectPath {
+            worktree_id,
+            path: relative.into_arc(),
+        },
+        canonical,
+    ))
 }
 
 #[cfg(test)]
@@ -623,6 +713,62 @@ mod tests {
             assert_eq!(result, Err(PathError::Private), "{raw}");
         }
         assert!(resolve_in(cx, &project, "/dir/a.php").await.is_ok());
+    }
+
+    async fn new_in(
+        cx: &mut TestAppContext,
+        project: &Entity<Project>,
+        raw: &'static str,
+    ) -> Result<(ProjectPath, PathBuf), PathError> {
+        let project = project.clone();
+        cx.spawn(async move |mut cx| resolve_new(project, raw, &mut cx).await)
+            .await
+    }
+
+    #[gpui::test]
+    async fn resolve_new_cases(cx: &mut TestAppContext) {
+        let project = project(cx).await;
+        let fs = cx.update(|cx| project.read(cx).fs().clone());
+        fs.as_fake()
+            .insert_symlink("/dir/linkdir", PathBuf::from("/other"))
+            .await;
+        // A link inside the project that leads to a private place.
+        fs.as_fake()
+            .insert_tree("/dir/.git", json!({ "config": "" }))
+            .await;
+        fs.as_fake()
+            .insert_symlink("/dir/gitlink", PathBuf::from("/dir/.git"))
+            .await;
+        // A file that is not there yet, also below directories that are not.
+        for (raw, relative) in [("/dir/new.php", "new.php"), ("/dir/x/y/z.php", "x/y/z.php")] {
+            let (path, abs) = new_in(cx, &project, raw).await.unwrap();
+            assert_eq!(path.path.as_unix_str(), relative, "{raw}");
+            assert_eq!(abs, PathBuf::from(raw), "{raw}");
+        }
+        // Anything already there, even a link to nowhere, is not new.
+        for raw in [
+            "/dir/a.php",
+            "/dir/dangling.md",
+            "/dir/notes.md",
+            "/dir/config.txt",
+        ] {
+            let result = new_in(cx, &project, raw).await;
+            assert_eq!(result, Err(PathError::OutsideProject), "{raw}");
+        }
+        // Private in full, new directories included; and the ways out of the project.
+        for (raw, error) in [
+            ("/dir/sub/.env", PathError::Private),
+            ("/dir/.git/hooks/pre-commit", PathError::Private),
+            ("/dir/gitlink/hooks/pre-commit", PathError::Private),
+            ("/other/new.txt", PathError::OutsideProject),
+            ("/dir/linkdir/new.txt", PathError::OutsideProject),
+            ("/dir/a.php/x", PathError::OutsideProject),
+            ("/dir/../etc/x", PathError::ParentDir),
+            ("dir/x", PathError::OutsideProject),
+        ] {
+            let result = new_in(cx, &project, raw).await;
+            assert_eq!(result.map(|(path, _)| path.path), Err(error), "{raw}");
+        }
     }
 
     #[test]

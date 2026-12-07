@@ -1,7 +1,8 @@
 //! Tool bodies. They run on the foreground with workspace access; connections only relay.
 
 use crate::{
-    diagnostics, open_file, paths_guard, selection::selection, server::IdeServer, waits::Outcome,
+    diagnostics, open_diff, open_file, paths_guard, selection::selection, server::IdeServer,
+    waits::Outcome,
 };
 use editor::Editor;
 use futures::future::{Either, select};
@@ -9,11 +10,11 @@ use gpui::{AnyWindowHandle, App, AsyncApp, BackgroundExecutor, Entity, WeakEntit
 use language::Buffer;
 use project::{Project, ProjectPath};
 use serde_json::{Value, json};
-use std::{future::Future, path::PathBuf, pin::pin, time::Duration};
+use std::{future::Future, path::PathBuf, pin::pin, sync::Arc, time::Duration};
 use workspace::Workspace;
 
 /// How long one `getDiagnostics` or `openFile` call may run; the pump serves one call at a time.
-const DEADLINE: Duration = Duration::from_secs(10);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
 
 /// What the tools need from the server, taken in one foreground turn.
 struct Context {
@@ -36,6 +37,14 @@ struct Tab {
 
 pub(crate) fn failure(message: &str) -> Value {
     json!({"success": false, "message": message})
+}
+
+/// Who is calling: the client's name, its connection, and the revocation generation it was
+/// allowed under.
+pub(crate) struct Caller {
+    pub client: Arc<str>,
+    pub conn: u64,
+    pub generation: u64,
 }
 
 /// A tool's answer and, for the call log, the project-relative path it was asked about.
@@ -71,15 +80,22 @@ pub(crate) async fn with_deadline(
 /// of `rpc::TOOLS`.
 pub(crate) async fn run(
     server: WeakEntity<IdeServer>,
+    caller: &Caller,
     name: &str,
     args: &Value,
     cx: &mut AsyncApp,
 ) -> Outcome {
     #[cfg(test)]
-    if name == crate::waits::TEST_WAIT {
-        return crate::waits::test_wait(server, cx).await;
+    if name == crate::waits::TEST_WAIT || name == crate::waits::TEST_GATED {
+        let gated = name == crate::waits::TEST_GATED;
+        return crate::waits::test_wait(server, caller.generation, gated, cx).await;
     }
-    Outcome::Done(call(server, name, args, cx).await)
+    match name {
+        "openDiff" => open_diff::open(server, caller, args, cx).await,
+        "close_tab" => Outcome::Done(open_diff::close_tab(server, caller, args, cx)),
+        "closeAllDiffTabs" => Outcome::Done(open_diff::close_all(server, caller, cx)),
+        _ => Outcome::Done(call(server, name, args, cx).await),
+    }
 }
 
 /// Runs one tool that answers at once.

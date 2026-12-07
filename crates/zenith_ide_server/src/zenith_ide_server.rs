@@ -10,6 +10,9 @@ mod diagnostics;
 #[cfg(test)]
 mod diagnostics_tests;
 pub mod lockfile;
+mod open_diff;
+#[cfg(test)]
+mod open_diff_tests;
 mod open_file;
 #[cfg(test)]
 mod open_file_tests;
@@ -30,6 +33,8 @@ mod waits;
 #[cfg(test)]
 mod waits_tests;
 pub mod ws;
+#[cfg(test)]
+mod ws_calls_tests;
 
 use gpui::{App, actions};
 use settings::{RegisterSetting, Settings, SettingsContent};

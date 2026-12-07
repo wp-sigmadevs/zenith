@@ -6,6 +6,7 @@ use crate::{
     consent::{Consent, MAX_HELD},
     rpc::{self, Route},
     token::ct_eq,
+    waits::MAX_WAITS_PER_CONN,
 };
 use async_tungstenite::tungstenite::{
     Message,
@@ -45,6 +46,17 @@ pub const OUTBOX: usize = 8;
 pub const CALL_QUEUE: usize = 16;
 /// Tool calls one connection may have waiting at once; more are answered with a busy error.
 pub const MAX_IN_FLIGHT: usize = 8;
+/// Tool calls that wait for the user. They are counted apart from `MAX_IN_FLIGHT`, so open
+/// proposals cannot keep `close_tab` and `closeAllDiffTabs` from running, and have their own
+/// per-connection limit (`waits::MAX_WAITS_PER_CONN`).
+fn waits_for_user(name: &str) -> bool {
+    #[cfg(test)]
+    if name == crate::waits::TEST_WAIT {
+        return true;
+    }
+    name == "openDiff"
+}
+
 const TOKEN_HEADER: &str = "x-claude-code-ide-authorization";
 
 /// What a connection asks of the workspace side.
@@ -248,6 +260,8 @@ async fn connection<T: Future>(
     // Tool calls awaiting their payload; the socket keeps being served meanwhile, and dropping
     // them on exit cancels the senders the workspace side holds.
     let mut replies = FuturesUnordered::new();
+    // How many of `replies` are calls that wait for the user.
+    let mut waiting = 0usize;
     // What the user allows this client: `Pending` from accept, until the pump answers `Hello`.
     let mut consent = Consent::Pending;
     let mut client: Arc<str> = Arc::from("unknown client");
@@ -288,7 +302,8 @@ async fn connection<T: Future>(
         let message = match event {
             // Every sender gone: the server side shut down.
             Event::Note(None) | Event::Message(None) => break,
-            Event::Reply((id, Ok(payload))) => {
+            Event::Reply((id, Ok(payload), wait)) => {
+                waiting -= usize::from(wait);
                 if socket
                     .send(Message::text(rpc::tool_reply(id, &payload).to_string()))
                     .await
@@ -299,7 +314,7 @@ async fn connection<T: Future>(
                 continue;
             }
             // The workspace side dropped the call.
-            Event::Reply((_, Err(_))) => break,
+            Event::Reply((_, Err(_), _)) => break,
             Event::Note(Some(note)) => {
                 if socket.send(Message::text(note.to_string())).await.is_err() {
                     break;
@@ -329,9 +344,11 @@ async fn connection<T: Future>(
                     }
                     // Held calls are bounded by `MAX_HELD`, so they skip the in-flight cap.
                     for (id, name, args) in held.drain(..) {
+                        let wait = waits_for_user(&name);
                         match dispatch(&mut calls, &client, conn, allowed_at, id, name, args) {
                             Dispatch::Sent(id, answer) => {
-                                replies.push(answered(id, answer));
+                                waiting += usize::from(wait);
+                                replies.push(answered(id, answer, wait));
                             }
                             Dispatch::Busy(id) => out.push(rpc::busy(id)),
                             Dispatch::Closed => {
@@ -423,14 +440,21 @@ async fn connection<T: Future>(
                                 socket.send(Message::text(denied)).await.ok();
                                 break;
                             }
-                            if replies.len() >= MAX_IN_FLIGHT {
+                            let wait = waits_for_user(&name);
+                            let full = if wait {
+                                waiting >= MAX_WAITS_PER_CONN
+                            } else {
+                                replies.len() - waiting >= MAX_IN_FLIGHT
+                            };
+                            if full {
                                 Some(rpc::busy(id))
                             } else {
                                 match dispatch(
                                     &mut calls, &client, conn, allowed_at, id, name, args,
                                 ) {
                                     Dispatch::Sent(id, answer) => {
-                                        replies.push(answered(id, answer));
+                                        waiting += usize::from(wait);
+                                        replies.push(answered(id, answer, wait));
                                         None
                                     }
                                     Dispatch::Busy(id) => Some(rpc::busy(id)),
@@ -472,8 +496,9 @@ async fn connection<T: Future>(
 fn answered(
     id: Value,
     answer: oneshot::Receiver<Value>,
-) -> impl Future<Output = (Value, Result<Value, oneshot::Canceled>)> {
-    async move { (id, answer.await) }
+    wait: bool,
+) -> impl Future<Output = (Value, Result<Value, oneshot::Canceled>, bool)> {
+    async move { (id, answer.await, wait) }
 }
 
 /// How one tool call fared when handed to the workspace side.
@@ -512,6 +537,6 @@ fn dispatch(
 enum Event<M> {
     Note(Option<Arc<str>>),
     Decision(Result<Consent, oneshot::Canceled>),
-    Reply((Value, Result<Value, oneshot::Canceled>)),
+    Reply((Value, Result<Value, oneshot::Canceled>, bool)),
     Message(Option<M>),
 }

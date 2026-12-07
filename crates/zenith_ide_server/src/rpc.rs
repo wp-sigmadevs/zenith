@@ -129,10 +129,28 @@ fn text_result(text: &str, is_error: bool) -> Value {
 /// The reply to a tool call: the payload as JSON text in one text block (a string payload is sent
 /// as it is).
 pub fn tool_reply(id: Value, payload: &Value) -> Value {
+    // A payload that is already an MCP result (see [`mcp_result`]) is sent as such, and only its
+    // `content` and `isError`: anything else it carries (a log reason) stays on this side.
+    if let (Some(content), Some(is_error)) = (
+        payload.get("content").filter(|content| content.is_array()),
+        payload.get("isError").filter(|flag| flag.is_boolean()),
+    ) {
+        return json!({"jsonrpc":"2.0","id":id,"result":{"content":content,"isError":is_error}});
+    }
     let text = payload
         .as_str()
         .map_or_else(|| payload.to_string(), str::to_owned);
     json!({"jsonrpc":"2.0","id":id,"result":text_result(&text, false)})
+}
+
+/// A tool payload that is a whole MCP result: one text block per entry of `texts`. [`tool_reply`]
+/// sends it as it is.
+pub fn mcp_result(texts: &[&str], is_error: bool) -> Value {
+    let content: Vec<Value> = texts
+        .iter()
+        .map(|text| json!({"type": "text", "text": text}))
+        .collect();
+    json!({"content": content, "isError": is_error})
 }
 
 /// A server-to-client notification, ready to send as a text frame.
@@ -140,6 +158,15 @@ pub fn notification(method: &str, params: Value) -> Arc<str> {
     json!({"jsonrpc":"2.0","method":method,"params":params})
         .to_string()
         .into()
+}
+
+/// Whether `tools/call` may run `name`. Tests also reach the test wait tool through a socket.
+fn routable(name: &str) -> bool {
+    #[cfg(test)]
+    if name == crate::waits::TEST_WAIT {
+        return true;
+    }
+    TOOLS.iter().any(|(known, _)| *known == name)
 }
 
 /// Routes one JSON-RPC text message. Replies never echo the request text.
@@ -195,7 +222,7 @@ pub fn route(text: &str) -> Route {
         "tools/call" => {
             let params = message.get("params");
             let name = params.and_then(|p| p.get("name")).and_then(Value::as_str);
-            match name.filter(|name| TOOLS.iter().any(|(known, _)| known == name)) {
+            match name.filter(|name| routable(name)) {
                 Some(name) => Route::Tool {
                     id,
                     name: name.to_string(),

@@ -7,11 +7,12 @@ use crate::{
     consent::{self, Consent, MAX_PENDING},
     consent_modal,
     lockfile::{self, LockContent, remove_lockfile, sweep_stale, write_lockfile},
-    rpc,
+    open_diff, rpc,
     selection::selection,
     status::{IdeStatus, StatusKind},
-    token, tools,
-    waits::{self, Held, MAX_WAITS, Outcome},
+    token,
+    tools::{self, Caller},
+    waits::{self, Held, MAX_WAITS, Outcome, Refused},
     ws::{self, Call},
 };
 use editor::{Editor, EditorEvent};
@@ -101,6 +102,18 @@ impl Global for ServerTap {}
 /// How a finished tool call is logged: a failure keeps only a short fixed message, never the
 /// payload.
 pub(crate) fn outcome_of(payload: &serde_json::Value, started: Instant) -> CallOutcome {
+    // An MCP result (see `rpc::mcp_result`) says why it failed in `zenithError`, or by its first
+    // text when it is an error.
+    let reason = payload
+        .get("zenithError")
+        .and_then(|reason| reason.as_str());
+    let is_error = payload.get("isError").and_then(|flag| flag.as_bool()) == Some(true);
+    if reason.is_some() || is_error {
+        let text = payload
+            .pointer("/content/0/text")
+            .and_then(|text| text.as_str());
+        return CallOutcome::Error(bounded(reason.or(text).unwrap_or("failed")));
+    }
     match payload.get("success").and_then(|ok| ok.as_bool()) {
         Some(false) => CallOutcome::Error(bounded(
             payload
@@ -230,6 +243,11 @@ pub(crate) struct IdeServer {
     // wait; it lives here, not in `Running`, so turning the server off and `forget_approvals`
     // reach it.
     waits: Vec<oneshot::Sender<()>>,
+    // The diff proposals on screen (plan 06.7b); here, like `waits`, so that turning the server
+    // off and `forget_approvals` close them.
+    pub(crate) diffs: Vec<open_diff::OpenDiff>,
+    // Diff ids; never reset.
+    pub(crate) next_diff: u64,
     // Decision ids; never reset, so an id from an earlier run never names a later client.
     next_id: u64,
     // Why the last start failed; cleared by the next successful start or by disabling.
@@ -358,6 +376,7 @@ impl IdeServer {
         let delete = consent::forget_stored(cx);
         self.stored_ignored = true;
         self.waits.clear();
+        self.end_diffs(cx);
         self.forgetting = Some(cx.spawn(async move |this, cx| {
             // A failed delete leaves the stored answers in place: keep ignoring them this run.
             if delete.await {
@@ -401,18 +420,29 @@ impl IdeServer {
         cx.notify();
     }
 
-    /// Opens a wait: the receiver ends (cancelled) when the server drops the wait. `None` at
-    /// `MAX_WAITS` open ones.
-    #[cfg_attr(not(test), allow(dead_code))] // first used by a release tool in 06.7b
-    pub(crate) fn begin_wait(&mut self) -> Option<oneshot::Receiver<()>> {
+    /// Opens a wait for a call allowed under `generation`: the receiver ends (cancelled) when the
+    /// server drops the wait. Refused when the client has been revoked since (nothing may be
+    /// shown to the user for it), when the server is off, or at `MAX_WAITS` open ones.
+    pub(crate) fn begin_wait(&mut self, generation: u64) -> Result<oneshot::Receiver<()>, Refused> {
+        let running = self.running.as_ref().ok_or(Refused::Stopped)?;
+        if running.revoked.load(Ordering::SeqCst) != generation {
+            return Err(Refused::Revoked);
+        }
         // A wait whose future has ended no longer counts.
         self.waits.retain(|wait| !wait.is_canceled());
         if self.waits.len() >= MAX_WAITS {
-            return None;
+            return Err(Refused::TooMany);
         }
         let (tx, rx) = oneshot::channel();
         self.waits.push(tx);
-        Some(rx)
+        Ok(rx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn generation(&self) -> u64 {
+        self.running
+            .as_ref()
+            .map_or(0, |running| running.revoked.load(Ordering::SeqCst))
     }
 
     #[cfg(test)]
@@ -475,9 +505,10 @@ impl IdeServer {
                     this.rewrite_lock(cx);
                 }
             }),
-            cx.on_app_quit(|this, _| {
+            cx.on_app_quit(|this, cx| {
                 this.running = None;
                 this.waits.clear();
+                this.end_diffs(cx);
                 async {}
             }),
         ];
@@ -488,6 +519,8 @@ impl IdeServer {
             last_editor: None,
             running: None,
             waits: Vec::new(),
+            diffs: Vec::new(),
+            next_diff: 0,
             next_id: 0,
             start_error: None,
             log: VecDeque::new(),
@@ -514,6 +547,7 @@ impl IdeServer {
         if !want {
             self.running = None;
             self.waits.clear();
+            self.end_diffs(cx);
             cx.notify();
             return;
         }
@@ -573,6 +607,7 @@ impl IdeServer {
             this.update(cx, |this, cx| {
                 this.running = None;
                 this.waits.clear();
+                this.end_diffs(cx);
                 cx.notify();
             })
             .ok();
@@ -590,11 +625,11 @@ impl IdeServer {
                 let Some(call) = call else { break };
                 if let Call::Tool {
                     client,
+                    conn,
                     generation,
                     name,
                     args,
                     reply,
-                    ..
                 } = call
                 {
                     // The user revoked this client after the call was sent: run nothing.
@@ -605,11 +640,23 @@ impl IdeServer {
                         reply.send(tools::failure("Denied by the user")).ok();
                         continue;
                     }
+                    // The client left while the call was queued: nothing to show or run for it.
+                    if reply.is_canceled() {
+                        let entry =
+                            call_entry(&client, name, None, CallOutcome::Error("cancelled".into()));
+                        this.update(cx, |this, cx| this.record(entry, cx)).ok();
+                        continue;
+                    }
                     let started = Instant::now();
-                    match tools::run(this.clone(), &name, &args, cx).await {
+                    let caller = Caller {
+                        client,
+                        conn,
+                        generation,
+                    };
+                    match tools::run(this.clone(), &caller, &name, &args, cx).await {
                         Outcome::Done((payload, arg)) => {
                             let entry = call_entry(
-                                &client,
+                                &caller.client,
                                 name,
                                 arg.as_deref(),
                                 outcome_of(&payload, started),
@@ -620,7 +667,7 @@ impl IdeServer {
                         }
                         Outcome::Wait(wait) => {
                             let held = Held {
-                                client,
+                                client: caller.client,
                                 name,
                                 generation,
                                 revoked: pump_revoked.clone(),

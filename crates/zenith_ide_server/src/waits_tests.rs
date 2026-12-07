@@ -3,7 +3,7 @@
 
 use crate::{
     server::{CallOutcome, CallsTap, IdeServer, LockDirOverride, ServerTap},
-    waits::{MAX_WAITS, TestWaits},
+    waits::{MAX_WAITS, Refused, TEST_GATED, TestWaits},
     ws::Call,
 };
 use futures::channel::{
@@ -260,4 +260,43 @@ async fn waits_capped(cx: &mut TestAppContext) {
         MAX_WAITS,
         "16 left after one ended, plus the new one"
     );
+}
+
+/// The wait's own generation re-check, behind the one in `begin_wait`: a wait that exists (its
+/// slot is alive) for a client revoked meanwhile applies nothing.
+#[gpui::test]
+async fn wait_of_a_revoked_client_applies_nothing(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let mut call = send(&mut f, cx, TEST_GATED, 0);
+    assert_eq!(call.try_recv(), Ok(None));
+    forget(cx);
+    // The gate opens after the Forget: the wait begins, under the server's current generation.
+    cx.update(|_, cx| {
+        cx.global_mut::<TestWaits>()
+            .gates
+            .remove(0)
+            .send(())
+            .unwrap();
+    });
+    cx.run_until_parked();
+    assert_eq!(live(cx), 1, "the wait exists");
+    release(cx, 0);
+    assert_eq!(applied(cx), 0);
+    assert_eq!(call.try_recv(), Ok(Some(denied())));
+    let log = server(cx).read_with(cx, |server, _| server.log().clone());
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].tool, TEST_GATED);
+    assert_eq!(log[0].outcome, CallOutcome::Error("revoked".into()));
+}
+
+/// A client revoked while its call was starting gets no wait at all.
+#[gpui::test]
+async fn begin_wait_refuses_a_stale_generation(cx: &mut TestAppContext) {
+    let (_f, cx) = setup(cx).await;
+    forget(cx);
+    let server = server(cx);
+    let refused = server.update(cx, |server, _| server.begin_wait(0));
+    assert_eq!(refused.err(), Some(Refused::Revoked));
+    let _slot = server.update(cx, |server, _| server.begin_wait(1)).unwrap();
+    assert_eq!(server.read_with(cx, |s, _| s.waits_open()), 1);
 }

@@ -20,8 +20,21 @@ use std::{
 };
 
 /// Waits (user questions) open at once across the server; one more is refused.
-#[cfg_attr(not(test), allow(dead_code))] // first used by a release tool in 06.7b
 pub(crate) const MAX_WAITS: usize = 16;
+
+/// Waits one connection may have open, so a single client cannot take every slot.
+pub(crate) const MAX_WAITS_PER_CONN: usize = 4;
+
+/// Why [`IdeServer::begin_wait`] gave no wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// `MAX_WAITS` are open.
+    TooMany,
+    /// The client was revoked since it sent the call.
+    Revoked,
+    /// The server is off.
+    Stopped,
+}
 
 /// The last step of a wait: runs on the foreground, with no await before it, once the pump has
 /// checked that the client is still there and still approved.
@@ -33,6 +46,8 @@ pub(crate) struct Wait {
     pub slot: oneshot::Receiver<()>,
     /// Project-relative path for the call log.
     pub arg: Option<String>,
+    /// The open diff to end when this wait ends, however it ends.
+    pub diff: Option<u64>,
     /// Does every await; yields the final step.
     pub done: LocalBoxFuture<'static, Apply>,
 }
@@ -40,7 +55,6 @@ pub(crate) struct Wait {
 /// What running a tool gave: an answer now, or a wait.
 pub(crate) enum Outcome {
     Done(Answer),
-    #[cfg_attr(not(test), allow(dead_code))] // first used by a release tool in 06.7b
     Wait(Wait),
 }
 
@@ -59,6 +73,7 @@ pub(crate) async fn run(wait: Wait, held: Held, server: WeakEntity<IdeServer>, m
     let Wait {
         mut slot,
         arg,
+        diff,
         done,
     } = wait;
     let Held {
@@ -86,6 +101,11 @@ pub(crate) async fn run(wait: Wait, held: Held, server: WeakEntity<IdeServer>, m
         None => Err("cancelled"),
         Some(apply) => Ok(apply(&mut cx)),
     };
+    if let Some(id) = diff {
+        server
+            .update(&mut cx, |server, cx| server.end_diff(id, cx))
+            .ok();
+    }
     let (payload, outcome) = match ended {
         Ok((payload, _)) => {
             let outcome = outcome_of(&payload, started);
@@ -114,6 +134,8 @@ pub(crate) async fn run(wait: Wait, held: Held, server: WeakEntity<IdeServer>, m
 #[derive(Default)]
 pub(crate) struct TestWaits {
     pub release: Vec<oneshot::Sender<()>>,
+    /// Gates of the started `TEST_GATED` calls.
+    pub gates: Vec<oneshot::Sender<()>>,
     /// Waits whose final step ran.
     pub applied: std::rc::Rc<std::cell::Cell<usize>>,
     /// Wait futures alive now.
@@ -136,10 +158,34 @@ impl Drop for LiveGuard {
 #[cfg(test)]
 pub(crate) const TEST_WAIT: &str = "zenithTestWait";
 
+/// Like [`TEST_WAIT`], but first waits for a test to open its gate, and then begins the wait under
+/// the server's current generation (not the call's): the wait's own re-check is then the only
+/// thing that stops a call that was revoked while it waited at the gate.
 #[cfg(test)]
-pub(crate) async fn test_wait(server: WeakEntity<IdeServer>, cx: &mut AsyncApp) -> Outcome {
-    let Ok(Some(slot)) = server.update(cx, |server, _| server.begin_wait()) else {
-        return Outcome::Done((failure("too many diffs open"), None));
+pub(crate) const TEST_GATED: &str = "zenithTestGated";
+
+#[cfg(test)]
+pub(crate) async fn test_wait(
+    server: WeakEntity<IdeServer>,
+    mut generation: u64,
+    gated: bool,
+    cx: &mut AsyncApp,
+) -> Outcome {
+    if gated {
+        let (gate, open) = oneshot::channel::<()>();
+        cx.update(|cx| cx.global_mut::<TestWaits>().gates.push(gate));
+        if open.await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        generation = server
+            .update(cx, |server, _| server.generation())
+            .unwrap_or_default();
+    }
+    let begun = server.update(cx, |server, _| server.begin_wait(generation));
+    let slot = match begun {
+        Ok(Ok(slot)) => slot,
+        Ok(Err(Refused::Revoked)) => return Outcome::Done((failure("Denied by the user"), None)),
+        _ => return Outcome::Done((failure("too many diffs open"), None)),
     };
     let (tx, rx) = oneshot::channel::<()>();
     let (applied, live) = cx.update(|cx| {
@@ -152,6 +198,7 @@ pub(crate) async fn test_wait(server: WeakEntity<IdeServer>, cx: &mut AsyncApp) 
     Outcome::Wait(Wait {
         slot,
         arg: None,
+        diff: None,
         done: Box::pin(async move {
             let _guard = guard;
             if rx.await.is_err() {
