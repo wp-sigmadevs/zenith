@@ -1,6 +1,6 @@
 # UI-56: Settings Sync via a GitHub gist
 
-Status (git log 2026-12-05): 56.1 `c9342d8b1e`, 56.2 `df3547b62f`, 56.3 `eac2894fd7` + `8a90778720` built; 56.4 onward not built. Built, not yet checked in the app.
+Status (git log 2026-12-07): 56.1 `c9342d8b1e`, 56.2 `df3547b62f`, 56.3 `eac2894fd7` + `8a90778720` built; 56.4 steps A-D built and Opus-reviewed 2026-12-07 (A `adff28b87e`, B `65b59f564f`, C+D `c559634685`); 56.5-56.7 planned, not built. Built, not yet checked in the app. Carry-over notes: `plan/ui/feedback/2026-12-07-ui56-56.4-brief.md`.
 
 ## 0. Review (2026-12-03)
 

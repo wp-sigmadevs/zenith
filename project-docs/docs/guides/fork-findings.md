@@ -538,3 +538,11 @@ Weak spots: only `zenith_splash` (1 test), `zenith_agent_review` (12 tests for 2
 - A modal that refuses dismissal blocks `toggle_modal` of any new modal; `toggle_modal` of the same type hides it. Never call `workspace.update` inside a `register_action` handler.
 - `AlertDialog` has no live-region API in gpui; re-announce a swapped prompt by focusing the dialog root, then the button on the next frame.
 - `Url::parse` normalises `%2e%2e`: decode the uri once and let `resolve` refuse `..` BEFORE any URL parsing.
+
+## 2026-12-07 engineering findings (plan 06.7, UI-56 56.4)
+- **Worktree bundles need their own `target/`:** `script/bundle-mac` uses a relative `target/`, so a worktree builds cold there (about 1 h 30 on this machine).
+- **Prod bundle from a worktree:** `ZENITH_SKIP_REMOTE_SERVER=1 script/bundle-mac` produced `target/aarch64-apple-darwin/release/dmg/Zenith.app` and `Zenith-aarch64.dmg` (98 MB, ad-hoc signed). Version string was 1.32.0 because `ZENITH_VERSION` was unset.
+- **Nextest limit:** two Argon2 envelope tests in `zenith_settings_sync` can hit nextest's 60 s limit under load; they pass with `cargo test`.
+- **Secrets scanner:** the Supercharger scanner flags test fixtures with credential-bearing URLs (the `github.rs` allowlist tests). Expect a block; do not work around it.
+- **56.4 gate lessons:** one shared `Arc<Transport>` per process (the `RateGate` lives in it; `Transport::new` is pub, the rule is only a comment); `CheckedGist` is consumed by value so an unchecked gist cannot be written; `RemoteChanged` means re-fetch and re-merge with bounded retries, never an unconditional write. Details: `plan/ui/feedback/2026-12-07-ui56-56.4-brief.md`.
+- **06.7a/b:** a diff view's show/close callbacks run inside `IdeServer.update`; calling it again synchronously double-leases and panics. Details: `plan/ui/feedback/2026-12-07-plan06-06.7-brief.md`.
