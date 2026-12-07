@@ -546,3 +546,11 @@ Weak spots: only `zenith_splash` (1 test), `zenith_agent_review` (12 tests for 2
 - **Secrets scanner:** the Supercharger scanner flags test fixtures with credential-bearing URLs (the `github.rs` allowlist tests). Expect a block; do not work around it.
 - **56.4 gate lessons:** one shared `Arc<Transport>` per process (the `RateGate` lives in it; `Transport::new` is pub, the rule is only a comment); `CheckedGist` is consumed by value so an unchecked gist cannot be written; `RemoteChanged` means re-fetch and re-merge with bounded retries, never an unconditional write. Details: `plan/ui/feedback/2026-12-07-ui56-56.4-brief.md`.
 - **06.7a/b:** a diff view's show/close callbacks run inside `IdeServer.update`; calling it again synchronously double-leases and panics. Details: `plan/ui/feedback/2026-12-07-plan06-06.7-brief.md`.
+
+## Terminal restore (2026-12-07, plan 38)
+- **Eager restore cost:** `TerminalPanel::load` -> `restore_serialized_state` -> `deserialize_terminal_panel` joins every saved terminal; each `TerminalView::deserialize` calls `create_terminal_shell`, so all shells start at launch even with the panel closed. Only the folder and the custom title are saved (`TerminalDb`), never the scrollback.
+- **Display-only terminal:** `TerminalBuilder::new_display_only` makes a terminal with no process (`pid()` is `None`); `Terminal::write_output` prints into it, ANSI included.
+- **`set_terminal` is the lazy pattern:** `TerminalView::set_terminal` swaps a live terminal into an existing tab (as task rerun does); a tab can start as a placeholder and get its shell on first focus. Call `focus_in` after it so the new terminal knows it is focused.
+- **Restored item ids are new:** a restored view gets a new entity id, and `cleanup` deletes rows of old ids, so a placeholder must save folder and title under its new id or the next restart loses them (the `terminals` table has a foreign key to a saved workspace row).
+- **`off` side effect:** with nothing restored, `cleanup` deletes every saved terminal row; switching to `when_opened` later starts without folders.
+- **Test-support default:** an unset `zenith.terminal.restore` is `at_startup` under `test-support`. A production build that enabled `terminal_view/test-support` would silently default to `at_startup`.

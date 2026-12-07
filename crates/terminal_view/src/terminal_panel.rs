@@ -327,6 +327,7 @@ impl TerminalPanel {
                     .database_id()
                     .zip(TerminalPanel::serialization_key(workspace))
                     .map(|(id, key)| (id, key, KeyValueStore::global(cx)))
+                    .filter(|_| crate::zenith_restore::restore_panel(cx))
             })
             .ok()
             .flatten()

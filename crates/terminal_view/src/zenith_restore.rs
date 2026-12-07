@@ -1,0 +1,543 @@
+//! Zenith: terminal restore modes (`zenith.terminal.restore`, plan 38 "Restore").
+//!
+//! Zed restores every saved terminal at launch, so every shell starts at once even with the
+//! terminal panel closed. Zenith defaults to restoring nothing (`off`); `when_opened` brings
+//! the tabs and splits back at once but starts each shell only when its tab is first focused;
+//! `at_startup` is Zed's behaviour. Two one-line hooks call in here: `restore_panel` from
+//! `TerminalPanel::restore_serialized_state` and `deserialize` from `TerminalView::deserialize`.
+
+use std::path::PathBuf;
+
+use anyhow::anyhow;
+use gpui::{App, AppContext as _, Entity, Task, TaskExt as _, WeakEntity, Window};
+use project::Project;
+use settings::{Settings, SettingsStore, ZenithTerminalRestore};
+use terminal::{TerminalBuilder, terminal_settings::TerminalSettings};
+use util::ResultExt;
+use workspace::{Workspace, WorkspaceId};
+
+use crate::{TerminalView, default_working_directory, persistence::TerminalDb};
+
+/// The configured mode. Unset means `Off`, except under tests (own or `test-support` of a
+/// dependent crate), where it is `AtStartup` so Zed's restore tests run unchanged.
+pub(crate) fn mode_or(
+    setting: Option<ZenithTerminalRestore>,
+    is_test: bool,
+) -> ZenithTerminalRestore {
+    setting.unwrap_or(if is_test {
+        ZenithTerminalRestore::AtStartup
+    } else {
+        ZenithTerminalRestore::Off
+    })
+}
+
+fn restore_mode(cx: &App) -> ZenithTerminalRestore {
+    let setting = cx
+        .global::<SettingsStore>()
+        .merged_settings()
+        .zenith
+        .as_ref()
+        .and_then(|zenith| zenith.terminal.as_ref()?.restore);
+    mode_or(setting, cfg!(any(test, feature = "test-support")))
+}
+
+/// Whether the saved panel layout is read and restored at all.
+pub(crate) fn restore_panel(cx: &App) -> bool {
+    restore_mode(cx) != ZenithTerminalRestore::Off
+}
+
+/// `None` leaves `TerminalView::deserialize` to Zed's code (`at_startup`).
+pub(crate) fn deserialize(
+    project: &Entity<Project>,
+    workspace: &WeakEntity<Workspace>,
+    workspace_id: WorkspaceId,
+    item_id: workspace::ItemId,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Task<anyhow::Result<Entity<TerminalView>>>> {
+    match restore_mode(cx) {
+        ZenithTerminalRestore::AtStartup => None,
+        ZenithTerminalRestore::Off => Some(Task::ready(Err(anyhow!(
+            "terminal restore is off (zenith.terminal.restore)"
+        )))),
+        ZenithTerminalRestore::WhenOpened => {
+            let (project, workspace) = (project.clone(), workspace.clone());
+            Some(window.spawn(cx, async move |cx| {
+                let db = cx.update(|_window, cx| TerminalDb::global(cx))?;
+                let (saved_cwd, custom_title) = cx
+                    .background_spawn({
+                        let db = db.clone();
+                        async move {
+                            let cwd = db
+                                .get_working_directory(item_id, workspace_id)
+                                .log_err()
+                                .flatten()
+                                .filter(|cwd| !cwd.as_os_str().is_empty());
+                            let title = db
+                                .get_custom_title(item_id, workspace_id)
+                                .log_err()
+                                .flatten()
+                                .filter(|title| !title.trim().is_empty());
+                            (cwd, title)
+                        }
+                    })
+                    .await;
+                cx.update(|window, cx| {
+                    let cwd = saved_cwd.or_else(|| {
+                        workspace
+                            .upgrade()
+                            .and_then(|workspace| default_working_directory(workspace.read(cx), cx))
+                    });
+                    let view =
+                        placeholder(&project, workspace, workspace_id, cwd.clone(), window, cx);
+                    // Persist under the new item id, so a tab never opened keeps its folder
+                    // and title across the next restart (Zed's cleanup drops the old row).
+                    let new_id = view.entity_id().as_u64();
+                    view.update(cx, |view, _| view.custom_title = custom_title.clone());
+                    cx.background_spawn(async move {
+                        if let Some(cwd) = cwd {
+                            db.save_working_directory(new_id, workspace_id, cwd).await?;
+                        }
+                        db.save_custom_title(new_id, workspace_id, custom_title)
+                            .await
+                    })
+                    .detach_and_log_err(cx);
+                    view
+                })
+            }))
+        }
+    }
+}
+
+/// A display-only terminal showing one dim line; the first focus starts the shell.
+fn placeholder(
+    project: &Entity<Project>,
+    workspace: WeakEntity<Workspace>,
+    workspace_id: WorkspaceId,
+    cwd: Option<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<TerminalView> {
+    let settings = TerminalSettings::get_global(cx).clone();
+    let path_style = project.read(cx).path_style(cx);
+    let terminal = cx.new(|cx| {
+        TerminalBuilder::new_display_only(
+            settings.cursor_shape,
+            settings.alternate_scroll,
+            settings.max_scroll_history_lines,
+            0,
+            cx.background_executor(),
+            path_style,
+        )
+        .subscribe(cx)
+    });
+    let folder = cwd
+        .as_ref()
+        .map_or_else(|| "home".to_string(), |cwd| cwd.display().to_string());
+    terminal.update(cx, |terminal, cx| {
+        let line =
+            format!("\x1b[2mRestored · shell starts when you open this tab · {folder}\x1b[0m");
+        terminal.write_output(line.as_bytes(), cx);
+    });
+    cx.new(|cx| {
+        let view = TerminalView::new(
+            terminal,
+            workspace,
+            Some(workspace_id),
+            project.downgrade(),
+            window,
+            cx,
+        );
+        // Taken on the first focus, so focusing twice starts one shell.
+        let mut pending = Some(cwd);
+        cx.on_focus_in(&view.focus_handle, window, move |view, window, cx| {
+            if let Some(cwd) = pending.take() {
+                view.start_shell(cwd, window, cx);
+            }
+        })
+        .detach();
+        view
+    })
+}
+
+impl TerminalView {
+    /// Replaces the placeholder's terminal with a live shell (the task-rerun pattern), or
+    /// writes the error into the placeholder. Closing the tab drops the weak handle, so a
+    /// late-finishing spawn is discarded with its terminal.
+    pub(crate) fn start_shell(
+        &mut self,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(project) = self.project.upgrade() else {
+            return;
+        };
+        let spawn = project.update(cx, |project, cx| project.create_terminal_shell(cwd, cx));
+        cx.spawn_in(window, async move |this, cx| match spawn.await {
+            Ok(terminal) => {
+                this.update_in(cx, |view, window, cx| {
+                    view.set_terminal(terminal, window, cx);
+                    // Focus may have moved on while the shell was starting.
+                    if view.focus_handle.is_focused(window) {
+                        view.focus_in(window, cx);
+                    }
+                    view.mark_needs_serialize(cx);
+                    cx.notify();
+                })
+                // An error here means the tab was closed first, which is fine.
+                .ok();
+            }
+            Err(error) => {
+                this.update(cx, |view, cx| {
+                    let line = format!("\x1b[31mCould not start the shell: {error}\x1b[0m");
+                    view.terminal.update(cx, |terminal, cx| {
+                        terminal.write_output(line.as_bytes(), cx)
+                    });
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::persistence::{
+        SerializedItems, SerializedPane, SerializedPaneGroup, SerializedTerminalPanel,
+    };
+    use crate::terminal_panel::TerminalPanel;
+    use db::kvp::KeyValueStore;
+    use gpui::{
+        AppContext, Focusable as _, TestAppContext, UpdateGlobal as _, VisualTestContext,
+        WindowHandle,
+    };
+    use project::FakeFs;
+    use settings::ZenithTerminalSettingsContent;
+    use workspace::{MultiWorkspace, item::SerializableItem as _};
+
+    #[test]
+    fn unset_setting_is_off_in_production_and_at_startup_in_tests() {
+        assert_eq!(mode_or(None, false), ZenithTerminalRestore::Off);
+        assert_eq!(mode_or(None, true), ZenithTerminalRestore::AtStartup);
+    }
+
+    #[test]
+    fn a_set_value_wins_over_the_fallback() {
+        for mode in [
+            ZenithTerminalRestore::Off,
+            ZenithTerminalRestore::WhenOpened,
+            ZenithTerminalRestore::AtStartup,
+        ] {
+            assert_eq!(mode_or(Some(mode), false), mode);
+            assert_eq!(mode_or(Some(mode), true), mode);
+        }
+    }
+
+    fn set_mode(cx: &mut TestAppContext, mode: Option<ZenithTerminalRestore>) {
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.zenith.get_or_insert_default().terminal =
+                        Some(ZenithTerminalSettingsContent { restore: mode });
+                });
+            });
+        });
+    }
+
+    /// A workspace with a database id, so the panel layout can be saved and restored.
+    async fn setup(
+        cx: &mut TestAppContext,
+        mode: Option<ZenithTerminalRestore>,
+    ) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>, WorkspaceId) {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            crate::init(cx);
+        });
+        set_mode(cx, mode);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let (workspace, id) = window
+            .update(cx, |multi_workspace, _, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                let id = workspace.update(cx, |workspace, _| {
+                    workspace.set_random_database_id();
+                    workspace.database_id().unwrap()
+                });
+                (workspace, id)
+            })
+            .unwrap();
+        (window, workspace, id)
+    }
+
+    /// Saves a layout with two terminals, runs `TerminalPanel::load`, waits, and counts the
+    /// restored terminals and those with a running shell.
+    async fn restored_terminals(
+        cx: &mut TestAppContext,
+        mode: Option<ZenithTerminalRestore>,
+    ) -> (usize, usize) {
+        let (window, workspace, id) = setup(cx, mode).await;
+        let layout = SerializedTerminalPanel {
+            items: SerializedItems::WithSplits(SerializedPaneGroup::Pane(SerializedPane {
+                active: true,
+                children: vec![101, 102],
+                active_item: Some(101),
+                pinned_count: 0,
+            })),
+            active_item_id: None,
+        };
+        // Same key format as `TerminalPanel::serialization_key`.
+        let key = format!("{:?}-{:?}", "TerminalPanel", i64::from(id).to_string());
+        cx.update(|cx| KeyValueStore::global(cx))
+            .write_kvp(key, serde_json::to_string(&layout).unwrap())
+            .await
+            .unwrap();
+        let panel = window
+            .update(cx, |_, window, cx| {
+                let workspace = workspace.downgrade();
+                window.spawn(cx, async move |cx| {
+                    TerminalPanel::load(workspace, cx.clone()).await
+                })
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        let count = |cx: &mut TestAppContext| {
+            panel.read_with(cx, |panel, cx| {
+                panel
+                    .center
+                    .panes()
+                    .iter()
+                    .map(|pane| pane.read(cx).items_len())
+                    .sum::<usize>()
+            })
+        };
+        // Polled rather than awaited: `restoring` is private to the panel. The shells of the
+        // `at_startup` control arrive within a few polls.
+        for _ in 0..20 {
+            cx.background_executor
+                .timer(Duration::from_millis(50))
+                .await;
+            cx.run_until_parked();
+            if count(cx) > 0 {
+                break;
+            }
+        }
+        let shells = panel.read_with(cx, |panel, cx| {
+            panel
+                .center
+                .panes()
+                .iter()
+                .flat_map(|pane| pane.read(cx).items().collect::<Vec<_>>())
+                .filter_map(|item| item.downcast::<TerminalView>())
+                .filter(|view| view.read(cx).terminal().read(cx).pid().is_some())
+                .count()
+        });
+        (count(cx), shells)
+    }
+
+    #[gpui::test]
+    async fn off_restores_no_terminals(cx: &mut TestAppContext) {
+        assert_eq!(
+            restored_terminals(cx, Some(ZenithTerminalRestore::Off)).await,
+            (0, 0)
+        );
+    }
+
+    #[gpui::test]
+    async fn at_startup_restores_the_saved_terminals(cx: &mut TestAppContext) {
+        // Control for the test above: the same saved layout does come back.
+        assert_eq!(
+            restored_terminals(cx, Some(ZenithTerminalRestore::AtStartup)).await,
+            (2, 2)
+        );
+    }
+
+    #[gpui::test]
+    async fn when_opened_restores_both_tabs_with_no_shell(cx: &mut TestAppContext) {
+        assert_eq!(
+            restored_terminals(cx, Some(ZenithTerminalRestore::WhenOpened)).await,
+            (2, 0)
+        );
+    }
+
+    #[gpui::test]
+    async fn unset_setting_restores_in_tests(cx: &mut TestAppContext) {
+        assert_eq!(restored_terminals(cx, None).await, (2, 2));
+    }
+
+    /// Runs `TerminalView::deserialize` (what a tab restore calls) for one saved item.
+    async fn restore_item(
+        window: WindowHandle<MultiWorkspace>,
+        id: WorkspaceId,
+        item: u64,
+        cx: &mut TestAppContext,
+    ) -> anyhow::Result<Entity<TerminalView>> {
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                let project = workspace.read(cx).project().clone();
+                TerminalView::deserialize(project, workspace.downgrade(), id, item, window, cx)
+            })
+            .unwrap()
+            .await
+    }
+
+    fn content(view: &Entity<TerminalView>, cx: &mut impl AppContext) -> String {
+        view.read_with(cx, |view, cx| view.terminal().read(cx).get_content())
+    }
+
+    fn has_shell(view: &Entity<TerminalView>, cx: &mut impl AppContext) -> bool {
+        view.read_with(cx, |view, cx| view.terminal().read(cx).pid().is_some())
+    }
+
+    /// Adds the view to the centre pane and focuses it, as a click on its tab does.
+    fn open_tab(
+        workspace: &Entity<Workspace>,
+        view: &Entity<TerminalView>,
+        cx: &mut VisualTestContext,
+    ) {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.add_item(Box::new(view.clone()), true, true, None, window, cx)
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    async fn wait_until(
+        cx: &mut VisualTestContext,
+        mut done: impl FnMut(&mut VisualTestContext) -> bool,
+    ) -> bool {
+        for _ in 0..40 {
+            cx.background_executor
+                .timer(Duration::from_millis(50))
+                .await;
+            cx.run_until_parked();
+            if done(cx) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[gpui::test]
+    async fn off_editor_area_terminal_deserialize_errors(cx: &mut TestAppContext) {
+        let (window, _workspace, id) = setup(cx, Some(ZenithTerminalRestore::Off)).await;
+        assert!(restore_item(window, id, 101, cx).await.is_err());
+    }
+
+    #[gpui::test]
+    async fn at_startup_editor_area_terminal_deserialize_starts_a_shell(cx: &mut TestAppContext) {
+        let (window, _workspace, id) = setup(cx, Some(ZenithTerminalRestore::AtStartup)).await;
+        let view = restore_item(window, id, 101, cx).await.unwrap();
+        assert!(has_shell(&view, cx));
+    }
+
+    #[gpui::test]
+    async fn when_opened_placeholder_has_no_shell_and_one_focus_starts_one(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, workspace, id) = setup(cx, Some(ZenithTerminalRestore::WhenOpened)).await;
+        let view = restore_item(window, id, 101, cx).await.unwrap();
+        assert!(!has_shell(&view, cx), "no shell before the tab is opened");
+        assert!(content(&view, cx).contains("shell starts when you open this tab"));
+
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        open_tab(&workspace, &view, cx);
+        assert!(
+            wait_until(cx, |cx| has_shell(&view, cx)).await,
+            "first focus starts the shell"
+        );
+        let first = view.read_with(cx, |view, _| view.terminal().clone());
+
+        // Focus away and back: the pending state is gone, so no second shell replaces it.
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_center_pane(window, cx)
+        });
+        window.update(cx, |_, window, cx| window.blur(cx)).unwrap();
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            window.focus(&view.focus_handle(cx), cx)
+        });
+        wait_until(cx, |_| false).await;
+        let second = view.read_with(cx, |view, _| view.terminal().clone());
+        assert_eq!(first, second, "a second focus must not start another shell");
+    }
+
+    #[gpui::test]
+    async fn when_opened_failed_spawn_writes_the_error_into_the_tab(cx: &mut TestAppContext) {
+        let (window, workspace, id) = setup(cx, Some(ZenithTerminalRestore::WhenOpened)).await;
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.terminal.get_or_insert_default().project.shell =
+                        Some(settings::Shell::Program("__nonexistent_shell__".to_owned()));
+                });
+            });
+        });
+        let view = restore_item(window, id, 101, cx).await.unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        open_tab(&workspace, &view, cx);
+        assert!(
+            wait_until(cx, |cx| content(&view, cx)
+                .contains("Could not start the shell"))
+            .await,
+            "the placeholder shows why no shell started"
+        );
+        assert!(!has_shell(&view, cx));
+    }
+
+    #[gpui::test]
+    async fn when_opened_tab_keeps_its_folder_and_title_across_a_restart(cx: &mut TestAppContext) {
+        let (window, _workspace, _) = setup(cx, Some(ZenithTerminalRestore::WhenOpened)).await;
+        // The terminals table has a foreign key to a saved workspace row.
+        let id = cx
+            .update(|cx| workspace::WorkspaceDb::global(cx))
+            .next_id()
+            .await
+            .unwrap();
+        let folder = PathBuf::from("/saved/folder");
+        let db = cx.update(|cx| TerminalDb::global(cx));
+        db.save_working_directory(101, id, folder.clone())
+            .await
+            .unwrap();
+        db.save_custom_title(101, id, Some("build".into()))
+            .await
+            .unwrap();
+
+        // First restart: the placeholder shows the folder and keeps the title ...
+        let first = restore_item(window, id, 101, cx).await.unwrap();
+        cx.run_until_parked();
+        assert!(content(&first, cx).contains("/saved/folder"));
+        assert_eq!(
+            first.read_with(cx, |view, _| view.custom_title().map(str::to_string)),
+            Some("build".into())
+        );
+        // ... and saves both under its own item id, never having opened a shell.
+        let new_id = first.entity_id().as_u64();
+        assert_eq!(db.get_working_directory(new_id, id).unwrap(), Some(folder));
+        assert_eq!(
+            db.get_custom_title(new_id, id).unwrap(),
+            Some("build".into())
+        );
+
+        // Second restart, from the new id: still the same folder and title.
+        let second = restore_item(window, id, new_id, cx).await.unwrap();
+        assert!(content(&second, cx).contains("/saved/folder"));
+        assert_eq!(
+            second.read_with(cx, |view, _| view.custom_title().map(str::to_string)),
+            Some("build".into())
+        );
+    }
+}

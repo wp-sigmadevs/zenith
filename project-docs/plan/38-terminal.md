@@ -21,6 +21,18 @@ Close the JetBrains terminal gap with config first, upstream PR for what config 
 - OSC 133 shell scripts ship in `zed-kit`.
 - Agent CLIs (Claude Code, Gemini CLI, Codex) run via Zed ACP agents + tasks + plan 06 + plan 22 M4.
 
+## Restore (built 2026-12-07: chunks A and B)
+
+Zed restores every saved terminal at launch, so every shell starts at once even with the panel closed; that makes startup laggy. Setting `zenith.terminal.restore` (code default `off`; the default may move to `when_opened` later):
+
+| Value | Behaviour |
+|---|---|
+| `off` (default) | The saved layout is not read; editor-area terminals fail to deserialize and are dropped (one error log line each). Saved terminals are not restored. An open terminal panel still starts ONE fresh shell at launch (`finish_restoration` / `set_active` -> `add_terminal_shell`, as upstream); a closed panel starts none. |
+| `when_opened` | Tabs and splits come back at once as display-only placeholders showing one dim line ("Restored · shell starts when you open this tab · <folder>"). The first focus of a tab starts its shell in the saved folder (`create_terminal_shell` then `TerminalView::set_terminal`, the task-rerun pattern); a failed spawn writes the error into the tab. An unopened tab saves its folder and title under its new item id, so it keeps them across the next restart. |
+| `at_startup` | Zed's behaviour. |
+
+Code: `crates/terminal_view/src/zenith_restore.rs` (logic and tests), two hooks (plan 02 table). Unset means `off`, except under `cfg(test)` or the `test-support` feature, where it means `at_startup` so Zed's restore tests run unchanged (`mode_or`). Known limits: after a failed spawn, focusing the tab again never retries (close and reopen the tab); with `when_opened` the active editor-area terminal still starts at launch because it is focused (so does the active panel tab when the panel is open). Not built: chunk C. Rendered result unchecked until the owner runs the table in the handoff.
+
 ## Upstream PR (human-owned, uncertain)
 
 Command blocks and jump-to-prompt: alacritty `osc_dispatch` → `TerminalBackendEvent::PromptMark` → `ScrollToPrevPrompt` / `ScrollToNextPrompt`. Listed in plan 16 A2.

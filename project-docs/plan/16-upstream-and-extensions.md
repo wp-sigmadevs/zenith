@@ -18,6 +18,7 @@ Candidate PRs to zed-industries/zed (each generic, useful beyond Zenith):
 | Gutter decoration provider for custom runnables | HTTP ▶, test ✓/✗ | 07, 08 |
 | Terminal OSC 133 prompt marks (`TerminalBackendEvent::PromptMark`, scroll to prev/next prompt) | jump-to-prompt, command blocks | 38 |
 | "Notification shown" observer in `workspace/src/notifications.rs` | notifications timeline | 36 |
+| Lazy terminal restore: a restore mode setting (`off` / `when_opened` / `at_startup`) with a display-only placeholder that starts its shell on first focus | no eager shell start at launch (laggy startup) | 38 |
 
 Process:
 1. Check Zed's contribution guide + open issues/discussions for each hook (maybe already requested).

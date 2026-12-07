@@ -66,6 +66,33 @@ pub struct ZenithSettingsContent {
     pub splash: Option<ZenithSplashSettingsContent>,
     /// Settings for update checks.
     pub updates: Option<ZenithUpdatesSettingsContent>,
+    /// Settings for the terminal.
+    pub terminal: Option<ZenithTerminalSettingsContent>,
+}
+
+/// Settings for the terminal.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct ZenithTerminalSettingsContent {
+    /// Whether saved terminal tabs come back after a restart, and when their shells start.
+    /// "off": saved terminals are not restored (an open terminal panel still starts one fresh
+    /// shell at launch, as Zed does). "when_opened": tabs and
+    /// splits come back at once, each shell starts when you open its tab. "at_startup": every
+    /// saved terminal starts its shell at launch (what Zed does).
+    ///
+    /// Default: off
+    pub restore: Option<ZenithTerminalRestore>,
+}
+
+/// Whether and when saved terminal tabs come back after a restart.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+#[serde(rename_all = "snake_case")]
+pub enum ZenithTerminalRestore {
+    /// Restore nothing.
+    Off,
+    /// Restore tabs and splits; start each shell when its tab is opened.
+    WhenOpened,
+    /// Restore tabs and start every shell at launch.
+    AtStartup,
 }
 
 /// Settings for update checks.
@@ -457,4 +484,24 @@ pub struct ZenithScratchesSettingsContent {
     ///
     /// Default: true
     pub project_panel_node: Option<bool>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_restore_values_are_snake_case() {
+        for (text, mode) in [
+            ("off", ZenithTerminalRestore::Off),
+            ("when_opened", ZenithTerminalRestore::WhenOpened),
+            ("at_startup", ZenithTerminalRestore::AtStartup),
+        ] {
+            let parsed: ZenithTerminalSettingsContent =
+                serde_json::from_str(&format!(r#"{{"restore":"{text}"}}"#)).unwrap();
+            assert_eq!(parsed.restore, Some(mode));
+        }
+        let unset: ZenithTerminalSettingsContent = serde_json::from_str("{}").unwrap();
+        assert_eq!(unset.restore, None);
+    }
 }
