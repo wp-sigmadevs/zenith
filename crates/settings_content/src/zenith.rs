@@ -237,7 +237,7 @@ pub struct ZenithRailsSettingsContent {
 
     /// Whether each tool window icon in the rails has its name under it.
     ///
-    /// Default: true
+    /// Default: false
     pub labels: Option<bool>,
 }
 

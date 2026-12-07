@@ -45,7 +45,7 @@ impl Settings for RailsSettings {
                 .unwrap_or(true),
             labels: zenith
                 .and_then(|zenith| zenith.rails.as_ref()?.labels)
-                .unwrap_or(true),
+                .unwrap_or(false),
         }
     }
 }
@@ -416,7 +416,7 @@ mod tests {
     /// closed, nothing of the kind is drawn.
     #[gpui::test]
     async fn test_the_open_tool_windows_rail_item_paints_a_wash_and_icon(cx: &mut TestAppContext) {
-        let cx = &mut open_with_panel(cx, None).await;
+        let cx = &mut open_with_panel(cx, Some(true)).await;
         // One Light: the accent icon is darkened there, so a missing call shows.
         cx.update(|window, cx| {
             let theme = theme::ThemeRegistry::global(cx).get("One Light").unwrap();
@@ -451,22 +451,36 @@ mod tests {
     /// the hover fill, not just the icon button (owner screenshot 2026-12-05).
     #[gpui::test]
     async fn test_hovering_a_closed_rail_item_fills_the_whole_pill(cx: &mut TestAppContext) {
-        let cx = &mut open_with_panel(cx, None).await;
+        hover_fills_the_pill(cx, true).await;
+    }
+
+    /// The shipped default look: icons only.
+    #[gpui::test]
+    async fn test_hovering_a_closed_icon_only_rail_item_fills_the_whole_pill(
+        cx: &mut TestAppContext,
+    ) {
+        hover_fills_the_pill(cx, false).await;
+    }
+
+    async fn hover_fills_the_pill(cx: &mut TestAppContext, labels: bool) {
+        let cx = &mut open_with_panel(cx, Some(labels)).await;
         if cx.debug_bounds("zenith-rail-selected-TestPanel").is_some() {
             toggle_left_dock(cx);
         }
         let item = cx
             .debug_bounds("zenith-rail-item-TestPanel")
             .expect("closed item has the pill box");
-        let label = cx
-            .debug_bounds("zenith-rail-label-TestPanel")
-            .expect("label");
+        let label = cx.debug_bounds("zenith-rail-label-TestPanel");
+        assert_eq!(label.is_some(), labels);
         let hover = cx.update(|_, cx| workspace::dock::zenith_rail_hover_fill(cx));
-        // Pointer on the icon, then on the label: the pill is filled either way.
+        // Pointer on the icon, then on the label (when drawn): the pill is filled either way.
         for point in [
-            gpui::point(item.center().x, item.top() + px(10.)),
-            label.center(),
-        ] {
+            Some(gpui::point(item.center().x, item.top() + px(10.))),
+            label.map(|l| l.center()),
+        ]
+        .into_iter()
+        .flatten()
+        {
             cx.simulate_mouse_move(point, None, gpui::Modifiers::none());
             cx.update(|window, _| window.refresh());
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -489,7 +503,7 @@ mod tests {
     /// fill); and opening the dock moves nothing else (the label keeps its place).
     #[gpui::test]
     async fn test_the_open_items_wash_contains_icon_and_label(cx: &mut TestAppContext) {
-        let cx = &mut open_with_panel(cx, None).await;
+        let cx = &mut open_with_panel(cx, Some(true)).await;
         let label_id = "zenith-rail-label-TestPanel";
         let item_id = "zenith-rail-selected-TestPanel";
         // Closed first: where the label sits without a wash.
@@ -612,13 +626,29 @@ mod tests {
 
     #[gpui::test]
     async fn test_rail_buttons_show_labels(cx: &mut TestAppContext) {
-        let cx = &mut open_with_panel(cx, None).await;
+        let cx = &mut open_with_panel(cx, Some(true)).await;
         let rail = cx.debug_bounds("zenith-left-rail").expect("left rail");
         let label = cx
             .debug_bounds("zenith-rail-label-TestPanel")
-            .expect("labels are on by default");
+            .expect("labels are on when the setting is on");
         assert!(rail.contains(&label.origin) && label.right() <= rail.right());
         assert_eq!(rail.size.width, px(60.));
+    }
+
+    /// Owner 2026-12-07: icons only until the setting is turned on. Fails if either the shipped
+    /// `default.json` or the code fallback goes back to labels on.
+    #[gpui::test]
+    async fn test_rail_labels_are_off_by_default(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::new(cx, &settings::default_settings());
+            cx.set_global(store);
+            assert!(!RailsSettings::get_global(cx).labels, "default.json");
+            let none = settings::SettingsContent::default();
+            assert!(!RailsSettings::from_settings(&none).labels, "code fallback");
+        });
+        let cx = &mut open_with_panel(cx, None).await;
+        assert!(cx.debug_bounds("zenith-left-rail").is_some());
+        assert!(cx.debug_bounds("zenith-rail-label-TestPanel").is_none());
     }
 
     #[gpui::test]
@@ -632,6 +662,20 @@ mod tests {
     #[gpui::test]
     async fn test_rail_labels_follow_the_setting_live(cx: &mut TestAppContext) {
         let cx = &mut open_with_panel(cx, None).await;
+        assert!(cx.debug_bounds("zenith-rail-label-TestPanel").is_none());
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content
+                        .zenith
+                        .get_or_insert_default()
+                        .rails
+                        .get_or_insert_default()
+                        .labels = Some(true);
+                });
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("zenith-rail-label-TestPanel").is_some());
         cx.update(|_, cx| {
             cx.update_global::<SettingsStore, _>(|store, cx| {
@@ -651,7 +695,7 @@ mod tests {
 
     #[gpui::test]
     async fn test_click_on_a_rail_label_toggles_its_panel(cx: &mut TestAppContext) {
-        let cx = &mut open_with_panel(cx, None).await;
+        let cx = &mut open_with_panel(cx, Some(true)).await;
         let toggled = Rc::new(Cell::new(0));
         cx.update(|_, cx| {
             let toggled = toggled.clone();
@@ -700,7 +744,18 @@ mod tests {
     /// Pressing (mouse down, held) the icon of a closed or an open item paints the pill only.
     #[gpui::test]
     async fn test_pressing_a_rail_item_paints_no_tile_behind_the_icon(cx: &mut TestAppContext) {
-        let cx = &mut open_with_panel(cx, None).await;
+        press_paints_no_tile(cx, true).await;
+    }
+
+    #[gpui::test]
+    async fn test_pressing_an_icon_only_rail_item_paints_no_tile_behind_the_icon(
+        cx: &mut TestAppContext,
+    ) {
+        press_paints_no_tile(cx, false).await;
+    }
+
+    async fn press_paints_no_tile(cx: &mut TestAppContext, labels: bool) {
+        let cx = &mut open_with_panel(cx, Some(labels)).await;
         for open in [false, true] {
             let id = if open {
                 "zenith-rail-selected-TestPanel"
@@ -809,8 +864,21 @@ mod tests {
     /// right; the pills keep the rail's width less 2 px a side.
     #[gpui::test]
     async fn test_rail_pills_do_not_touch(cx: &mut TestAppContext) {
-        let cx = &mut open_with_panel(cx, None).await;
+        pills_do_not_touch(cx, true).await;
+    }
+
+    #[gpui::test]
+    async fn test_icon_only_rail_pills_do_not_touch(cx: &mut TestAppContext) {
+        pills_do_not_touch(cx, false).await;
+    }
+
+    async fn pills_do_not_touch(cx: &mut TestAppContext, labels: bool) {
+        let cx = &mut open_with_panel(cx, Some(labels)).await;
         add_rail_pairs(cx);
+        assert_eq!(
+            cx.debug_bounds("zenith-rail-label-LeftOne").is_some(),
+            labels
+        );
         for open in [false, true] {
             if open {
                 cx.update(|window, cx| {

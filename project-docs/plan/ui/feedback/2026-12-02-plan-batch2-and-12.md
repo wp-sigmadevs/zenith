@@ -66,7 +66,7 @@ This plan covers items 6, 7, 8 and 12 of [2026-12-02.md](2026-12-02.md). It was 
 - **(c)** A "Zenith Light" theme with a dark bar. Other light themes keep a light bar.
 
 **Chunks**
-- **8.1 Rails** (`zenith_rails`): `IconSize::Medium` icons with an XSmall label under each, controlled by the setting `zenith.rails.labels` (default true). `RAIL_WIDTH` becomes about 60 px.
+- **8.1 Rails** (`zenith_rails`): `IconSize::Medium` icons with an XSmall label under each, controlled by the setting `zenith.rails.labels` (default true until 2026-12-07, now false). `RAIL_WIDTH` becomes about 60 px.
   - Test: `test_rail_buttons_show_labels`.
 - **8.2 Title-bar icons**: Zenith buttons use `IconSize::Medium`.
 - **8.3 Dark bar**: setting `zenith.title_bar.dark` (default true). `zenith_look` patches the title-bar keys of the active theme when the theme or settings change. It must never observe `GlobalTheme`, or the patch would retrigger itself in a loop.

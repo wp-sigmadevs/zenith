@@ -5503,6 +5503,7 @@ fn window_and_layout_page() -> SettingsPage {
             window_section(),
             pane_modifiers_section(),
             pane_split_direction_section(),
+            crate::zenith_pages::rails_section(),
         ],
     }
 }

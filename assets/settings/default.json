@@ -3055,8 +3055,8 @@
     // Tool window buttons in rails down each side of the window (restart to apply).
     "rails": {
       "enabled": true,
-      // Show each tool window's name under its icon.
-      "labels": true,
+      // Show each tool window's name under its icon (icons only by default).
+      "labels": false,
     },
 
     // Window chrome.
