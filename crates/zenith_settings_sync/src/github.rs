@@ -54,6 +54,8 @@ const MAX_GIST_ID_CHARS: usize = 64;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mismatch {
     Owner,
+    /// A fork of another gist; Zenith only writes to the gist it created.
+    Fork,
     Files,
     Public,
     Encoding,
@@ -74,6 +76,8 @@ pub enum GithubError {
     NotFound,
     #[error("That gist is not the one Zenith created")]
     NotOurGist(Mismatch),
+    #[error("The settings on GitHub changed since Zenith last read them")]
+    RemoteChanged,
     #[error("GitHub returned a cut-off gist")]
     Truncated,
     #[error("GitHub's answer is too large")]
@@ -117,6 +121,11 @@ impl GithubToken {
         } else {
             Err(GithubError::Malformed)
         }
+    }
+
+    /// For the Keychain only; the text never goes through `Debug` or `Display`.
+    pub(crate) fn secret_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
     }
 
     fn authorization(&self) -> Result<HeaderValue, GithubError> {
@@ -171,7 +180,8 @@ pub fn gist_url(id: &str) -> Result<String, GithubError> {
     }
 }
 
-fn valid_login(login: &str) -> bool {
+/// The one GitHub login rule: `connect` and the Keychain both use it.
+pub(crate) fn valid_login(login: &str) -> bool {
     (1..=MAX_LOGIN_CHARS).contains(&login.len())
         && login
             .bytes()
@@ -333,11 +343,9 @@ fn build_request(
 
 /// A signed-in GitHub session: the token and the login it belongs to.
 pub struct GithubClient {
-    #[allow(dead_code)] // used by the gist calls (step C)
-    transport: Arc<Transport>,
-    #[allow(dead_code)] // used by the gist calls (step C)
-    token: GithubToken,
-    login: String,
+    pub(crate) transport: Arc<Transport>,
+    pub(crate) token: GithubToken,
+    pub(crate) login: String,
 }
 
 #[derive(Deserialize)]
