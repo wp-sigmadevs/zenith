@@ -137,6 +137,30 @@ async fn diagnostics_private_uri(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn diagnostics_excluded_path_is_private(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    f.project
+        .read_with(cx, |project, _| project.fs().clone())
+        .as_fake()
+        .insert_tree("/dir/.git", json!({ "config": "x\n" }))
+        .await;
+    publish(&f, cx, "/dir/a.php", vec![error("a", (0, 0, 0, 1))]);
+    publish(
+        &f,
+        cx,
+        "/dir/.git/config",
+        vec![error("gitsecret", (0, 0, 0, 1))],
+    );
+    assert_eq!(
+        uri_call(&mut f, cx, "file:///dir/.git/config"),
+        refused("path is private")
+    );
+    let reply = call_args(&mut f, cx, "getDiagnostics", json!({}));
+    assert_eq!(reply.as_array().unwrap().len(), 1);
+    assert!(!reply.to_string().contains("gitsecret"));
+}
+
+#[gpui::test]
 async fn diagnostics_parent_dir_uri(cx: &mut TestAppContext) {
     let (mut f, cx) = setup(cx).await;
     for uri in [

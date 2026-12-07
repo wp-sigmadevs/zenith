@@ -376,6 +376,46 @@ async fn notify_skips_private(cx: &mut TestAppContext) {
     );
 }
 
+/// `/dir/.git/config`, which the project scan excludes: private to every tool.
+pub(crate) async fn insert_git_config(f: &Fixture, cx: &mut VisualTestContext) {
+    let fs = f.project.read_with(cx, |project, _| project.fs().clone());
+    fs.as_fake()
+        .insert_tree(
+            "/dir/.git",
+            json!({ "config": "url = https://tok@example.com/r.git\n" }),
+        )
+        .await;
+    fs.as_fake()
+        .insert_symlink("/dir/gitlink", PathBuf::from("/dir/.git/config"))
+        .await;
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn excluded_path_is_private_for_selection_and_tabs(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    insert_git_config(&f, cx).await;
+    open(&f, "b.php", cx).await;
+    let git = open(&f, ".git/config", cx).await;
+    let mut outbox = connect(&mut f, cx);
+    select(&git, cx, Point::new(0, 0)..Point::new(0, 6));
+    settle(cx);
+    // The excluded editor is active: nothing at all is pushed.
+    assert_eq!(notes(&mut outbox), Vec::<Value>::new());
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection"),
+        failure("path is private")
+    );
+    let tabs = call(&mut f, cx, "getOpenEditors");
+    let uris: Vec<&str> = tabs["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tab| tab["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(uris, ["file:///dir/b.php"]);
+}
+
 #[gpui::test]
 async fn notify_skips_outside(cx: &mut TestAppContext) {
     let (mut f, cx) = setup(cx).await;

@@ -182,6 +182,23 @@ async fn open_file_private(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn open_file_excluded_path_is_private(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let fs = f.project.read_with(cx, |project, _| project.fs().clone());
+    fs.as_fake()
+        .insert_tree(
+            "/dir/.git",
+            json!({ "config": "url = https://tok@example.com\n" }),
+        )
+        .await;
+    cx.run_until_parked();
+    let before = item_count(&f, cx);
+    let reply = open_file(&mut f, cx, json!({ "filePath": "/dir/.git/config" }));
+    assert_eq!(reply, refused("path is private"));
+    assert_eq!(item_count(&f, cx), before);
+}
+
+#[gpui::test]
 async fn open_file_parent_dir(cx: &mut TestAppContext) {
     let (mut f, cx) = setup(cx).await;
     let reply = open_file(&mut f, cx, json!({"filePath": "/dir/../etc/hosts"}));

@@ -3,7 +3,8 @@
 //! file outside it or a private file (`private_files`, e.g. `.env`). Fails closed.
 
 use gpui::{App, AsyncApp, Entity};
-use project::{Project, ProjectPath, Worktree};
+use project::{LocalWorktree, Project, ProjectPath, Worktree, WorktreeSettings};
+use settings::Settings;
 use std::{
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -39,6 +40,16 @@ fn root_name_private(root: &Path, is_private: impl Fn(&RelPath) -> bool) -> bool
         .is_none_or(is_private)
 }
 
+/// Private for every tool: a `private_files` match, or a path the project scan excludes (`.git`, whose
+/// `config` can hold a token in a remote URL). `file_scan_exclusions` is a `SplicingVec`, so a project
+/// list without `"..."` replaces the inherited one: the global list is tested too, and a missing one
+/// fails closed.
+fn is_private(local: &LocalWorktree, path: &RelPath, cx: &App) -> bool {
+    local.is_path_private(path)
+        || local.settings().is_path_excluded(path)
+        || WorktreeSettings::try_get(cx).is_none_or(|global| global.is_path_excluded(path))
+}
+
 /// The worktree must be a visible local one and the link path itself must not be private.
 fn check_link(
     project: &Project,
@@ -54,10 +65,10 @@ fn check_link(
         let local = local.ok_or(PathError::OutsideProject)?;
         (
             tree.abs_path().join(path.path.as_std_path()),
-            local.is_path_private(&path.path)
+            is_private(local, &path.path, cx)
                 || (path.path.is_empty()
                     && tree.is_single_file()
-                    && root_name_private(&tree.abs_path(), |name| local.is_path_private(name))),
+                    && root_name_private(&tree.abs_path(), |name| is_private(local, name, cx))),
             tree.is_single_file(),
         )
     };
@@ -105,10 +116,10 @@ async fn check_canonical(
         RelPath::new(relative, PathStyle::local()).map_err(|_| PathError::OutsideProject)?;
     let private = cx.update(|cx| {
         worktree.read(cx).as_local().is_none_or(|local| {
-            local.is_path_private(&relative)
+            is_private(local, &relative, cx)
                 || (relative.is_empty()
                     && single_file
-                    && root_name_private(&canonical_root, |name| local.is_path_private(name)))
+                    && root_name_private(&canonical_root, |name| is_private(local, name, cx)))
         })
     });
     if private {
@@ -451,6 +462,126 @@ mod tests {
         assert!(worktree_thinks_private(cx, &project, "secret.txt"));
         let result = resolve_in(cx, &project, "/dir/secret.txt").await;
         assert_eq!(result, Err(PathError::Private));
+        assert!(resolve_in(cx, &project, "/dir/a.php").await.is_ok());
+    }
+
+    async fn git_project(
+        cx: &mut TestAppContext,
+        local_settings: &'static str,
+        root: &'static str,
+    ) -> Entity<Project> {
+        let app_state = cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            workspace::init(app_state.clone(), cx);
+            app_state
+        });
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree(
+            "/dir",
+            json!({
+                ".zed": { "settings.json": local_settings },
+                ".git": { "config": "[remote \"o\"]\n\turl = https://tok@example.com/r.git\n" },
+                "a.php": "",
+                "vendor": { "x.php": "" },
+                "git.php": "",
+                ".gitignore": "",
+                ".github": { "x.yml": "" },
+            }),
+        )
+        .await;
+        fs.insert_symlink("/dir/gitlink", PathBuf::from("/dir/.git/config"))
+            .await;
+        // An excluded link name whose target is a plain file: only the link-path check sees it.
+        fs.insert_symlink("/dir/.svn", PathBuf::from("/dir/a.php"))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [Path::new(root)], cx).await;
+        cx.run_until_parked();
+        project
+    }
+
+    async fn check_in(
+        cx: &mut TestAppContext,
+        project: &Entity<Project>,
+        raw: &'static str,
+    ) -> Result<PathBuf, PathError> {
+        let project = project.clone();
+        cx.spawn(async move |mut cx| {
+            let path = link_path(&project, raw, &mut cx)?;
+            check(project, path, &mut cx).await
+        })
+        .await
+    }
+
+    #[gpui::test]
+    async fn excluded_paths_are_private(cx: &mut TestAppContext) {
+        let project = git_project(cx, "{}", "/dir").await;
+        for raw in ["/dir/.git/config", "/dir/gitlink", "/dir/.svn"] {
+            let result = resolve_in(cx, &project, raw).await;
+            assert_eq!(result, Err(PathError::Private), "resolve {raw}");
+            assert_eq!(
+                check_in(cx, &project, raw).await,
+                Err(PathError::Private),
+                "check {raw}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn paths_named_like_excluded_ones_are_allowed(cx: &mut TestAppContext) {
+        let project = git_project(cx, "{}", "/dir").await;
+        for raw in [
+            "/dir/a.php",
+            "/dir/git.php",
+            "/dir/.gitignore",
+            "/dir/.github/x.yml",
+        ] {
+            assert!(resolve_in(cx, &project, raw).await.is_ok(), "{raw}");
+        }
+    }
+
+    #[gpui::test]
+    async fn single_file_root_in_excluded_dir_is_refused(cx: &mut TestAppContext) {
+        // The last root is an excluded link name to a plain file: only the link-root check sees it.
+        for raw in ["/dir/.git/config", "/dir/.svn"] {
+            let project = git_project(cx, "{}", raw).await;
+            let result = resolve_in(cx, &project, raw).await;
+            assert_eq!(result, Err(PathError::Private), "{raw}");
+        }
+    }
+
+    #[gpui::test]
+    async fn project_can_add_excluded_paths(cx: &mut TestAppContext) {
+        // `"..."` keeps the inherited list; the project's own extra glob is private too.
+        let project = git_project(
+            cx,
+            r#"{ "file_scan_exclusions": ["...", "**/vendor"] }"#,
+            "/dir",
+        )
+        .await;
+        let result = resolve_in(cx, &project, "/dir/vendor/x.php").await;
+        assert_eq!(result, Err(PathError::Private));
+        assert!(resolve_in(cx, &project, "/dir/a.php").await.is_ok());
+    }
+
+    #[gpui::test]
+    async fn project_cannot_remove_excluded_paths(cx: &mut TestAppContext) {
+        // `file_scan_exclusions` is a `SplicingVec`: a project list without `"..."` REPLACES the
+        // inherited one, so the worktree's own list is empty here and only the global one protects `.git`.
+        let project = git_project(cx, r#"{ "file_scan_exclusions": [] }"#, "/dir").await;
+        let worktree_excludes = cx.read(|cx| {
+            let worktree = project.read(cx).worktrees(cx).next().unwrap();
+            let tree = worktree.read(cx);
+            tree.as_local()
+                .unwrap()
+                .settings()
+                .is_path_excluded(RelPath::from_unix_str(".git/config").unwrap())
+        });
+        assert!(!worktree_excludes, "premise: the project list replaced");
+        for raw in ["/dir/.git/config", "/dir/gitlink"] {
+            let result = resolve_in(cx, &project, raw).await;
+            assert_eq!(result, Err(PathError::Private), "{raw}");
+        }
         assert!(resolve_in(cx, &project, "/dir/a.php").await.is_ok());
     }
 
