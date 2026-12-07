@@ -273,6 +273,46 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn default_secret_files_are_private(cx: &mut TestAppContext) {
+        let app_state = cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            workspace::init(app_state.clone(), cx);
+            app_state
+        });
+        let names = [
+            "auth.json",
+            ".npmrc",
+            ".netrc",
+            ".htpasswd",
+            "id_rsa",
+            "id_ed25519",
+        ];
+        let tree: serde_json::Map<String, serde_json::Value> = names
+            .iter()
+            .map(|name| (name.to_string(), json!("")))
+            .collect();
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/dir", serde_json::Value::Object(tree))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [Path::new("/dir")], cx).await;
+        let raws = [
+            "/dir/auth.json",
+            "/dir/.npmrc",
+            "/dir/.netrc",
+            "/dir/.htpasswd",
+            "/dir/id_rsa",
+            "/dir/id_ed25519",
+        ];
+        for raw in raws {
+            let result = resolve_in(cx, &project, raw).await;
+            assert_eq!(result, Err(PathError::Private), "{raw}");
+        }
+    }
+
+    #[gpui::test]
     async fn resolve_ok(cx: &mut TestAppContext) {
         let project = project(cx).await;
         let found = resolve_in(cx, &project, "/dir/a.php").await.unwrap();
