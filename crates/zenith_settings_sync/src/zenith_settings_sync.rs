@@ -7,6 +7,7 @@
 
 mod backup;
 mod classify;
+pub mod device_flow;
 mod engine;
 mod envelope;
 mod files;

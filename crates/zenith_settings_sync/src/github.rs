@@ -7,7 +7,7 @@
 
 use std::{
     sync::{Arc, Mutex, PoisonError},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use futures::AsyncReadExt as _;
@@ -103,7 +103,8 @@ pub enum GithubError {
 }
 
 /// A GitHub OAuth access token. No `Clone`, `Display` or `Serialize`; `Debug` prints `***`; the
-/// memory is wiped on drop.
+/// `String` it owns is zeroed when it drops (copies made by the HTTP stack are outside our
+/// control).
 pub struct GithubToken(Zeroizing<String>);
 
 impl GithubToken {
@@ -198,40 +199,49 @@ fn rate_wait(headers: &HeaderMap, now: SystemTime) -> Duration {
     wait.clamp(Duration::from_secs(1), MAX_RATE_WAIT)
 }
 
-/// Memory only: after a 403/429 nothing is sent until `not_before`.
+/// Memory only: after a 403/429 nothing is sent until `not_before`. Monotonic (the executor's
+/// clock), so a wall-clock jump cannot open or shut it.
 #[derive(Default)]
-struct RateGate(Mutex<Option<SystemTime>>);
+struct RateGate(Mutex<Option<Instant>>);
 
 impl RateGate {
-    fn check(&self, now: SystemTime) -> Result<(), GithubError> {
+    fn check(&self, now: Instant) -> Result<(), GithubError> {
         let not_before = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match not_before {
             Some(until) if now < until => Err(GithubError::RateLimited {
-                retry_after: until.duration_since(now).unwrap_or_default(),
+                retry_after: until.saturating_duration_since(now),
             }),
             _ => Ok(()),
         }
     }
 
-    fn trip(&self, now: SystemTime, wait: Duration) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = now.checked_add(wait);
+    /// Keeps the later of the old and the new deadline: a short answer never shortens a wait.
+    fn trip(&self, now: Instant, wait: Duration) {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *slot = (*slot).max(now.checked_add(wait));
     }
 }
 
-/// Shared by the device flow (no token) and the gist calls (token).
-pub(crate) struct Transport {
+/// Shared by the device flow (no token) and the gist calls (token). One per process: build it
+/// once and hand the same `Arc` to every call, so the rate gate outlives any single session.
+pub struct Transport {
     http: Arc<dyn HttpClient>,
     executor: BackgroundExecutor,
     gate: RateGate,
 }
 
 impl Transport {
-    pub(crate) fn new(http: Arc<dyn HttpClient>, executor: BackgroundExecutor) -> Self {
+    pub fn new(http: Arc<dyn HttpClient>, executor: BackgroundExecutor) -> Self {
         Self {
             http,
             executor,
             gate: RateGate::default(),
         }
+    }
+
+    /// Timers and the clock for the device flow; tests drive the same clock.
+    pub(crate) fn executor(&self) -> &BackgroundExecutor {
+        &self.executor
     }
 
     /// One request, no retry. The token and the API version header go to `api.github.com`
@@ -244,7 +254,7 @@ impl Transport {
         body: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, GithubError> {
         let url = check_url(url)?;
-        self.gate.check(SystemTime::now())?;
+        self.gate.check(self.executor.now())?;
         let request = build_request(method, &url, token, body)?;
         let response = self.http.send(request);
         let exchange = async {
@@ -265,9 +275,8 @@ impl Transport {
             401 => return Err(GithubError::Unauthorized),
             404 => return Err(GithubError::NotFound),
             403 | 429 => {
-                let now = SystemTime::now();
-                let wait = rate_wait(response.headers(), now);
-                self.gate.trip(now, wait);
+                let wait = rate_wait(response.headers(), SystemTime::now());
+                self.gate.trip(self.executor.now(), wait);
                 return Err(GithubError::RateLimited { retry_after: wait });
             }
             200..=299 => {}
@@ -325,7 +334,7 @@ fn build_request(
 /// A signed-in GitHub session: the token and the login it belongs to.
 pub struct GithubClient {
     #[allow(dead_code)] // used by the gist calls (step C)
-    transport: Transport,
+    transport: Arc<Transport>,
     #[allow(dead_code)] // used by the gist calls (step C)
     token: GithubToken,
     login: String,
@@ -338,12 +347,11 @@ struct User {
 
 impl GithubClient {
     /// `GET /user`: proves the token works and fixes the login that owns every later check.
+    /// The transport is shared, so its rate gate survives a failed connect.
     pub async fn connect(
-        http: Arc<dyn HttpClient>,
-        executor: BackgroundExecutor,
+        transport: Arc<Transport>,
         token: GithubToken,
     ) -> Result<Self, GithubError> {
-        let transport = Transport::new(http, executor);
         let body = transport
             .send(Method::GET, &format!("{API}/user"), Some(&token), None)
             .await?;
@@ -391,6 +399,19 @@ mod tests {
             buf.fill(0);
             self.0.fetch_add(buf.len() as u64, Ordering::SeqCst);
             Poll::Ready(Ok(buf.len()))
+        }
+    }
+
+    /// A body that never produces a byte and never finishes.
+    struct Stall;
+
+    impl AsyncRead for Stall {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut [u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Pending
         }
     }
 
@@ -778,7 +799,7 @@ mod tests {
     #[test]
     fn test_rate_gate_opens_at_not_before() {
         let gate = RateGate::default();
-        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let now = Instant::now();
         assert_eq!(gate.check(now), Ok(()));
         gate.trip(now, Duration::from_secs(60));
         assert_eq!(
@@ -828,7 +849,7 @@ mod tests {
                 ))
             }
         });
-        let client = GithubClient::connect(http, cx.executor(), token())
+        let client = GithubClient::connect(Arc::new(Transport::new(http, cx.executor())), token())
             .await
             .unwrap();
         assert_eq!(client.login(), "octo-cat_1");
@@ -851,7 +872,8 @@ mod tests {
                 let body = body.clone();
                 async move { Ok(respond(200, &[], AsyncBody::from(body))) }
             });
-            let err = GithubClient::connect(http, cx.executor(), token())
+            let transport = Arc::new(Transport::new(http, cx.executor()));
+            let err = GithubClient::connect(transport, token())
                 .await
                 .err()
                 .unwrap();
@@ -863,11 +885,76 @@ mod tests {
     #[gpui::test]
     async fn test_connect_maps_unauthorized(cx: &mut TestAppContext) {
         let http = FakeHttpClient::create(|_| async { Ok(respond(401, &[], AsyncBody::empty())) });
+        let transport = Arc::new(Transport::new(http, cx.executor()));
         assert_eq!(
-            GithubClient::connect(http, cx.executor(), token())
-                .await
-                .err(),
+            GithubClient::connect(transport, token()).await.err(),
             Some(GithubError::Unauthorized)
+        );
+    }
+
+    /// The gate lives in the shared transport, so a failed connect does not reset it.
+    #[gpui::test]
+    async fn test_rate_gate_survives_a_failed_connect(cx: &mut TestAppContext) {
+        let (transport, seen) = transport(cx, |_| {
+            respond(429, &[("retry-after", "120")], AsyncBody::empty())
+        });
+        let transport = Arc::new(transport);
+        for _ in 0..2 {
+            let err = GithubClient::connect(transport.clone(), token())
+                .await
+                .err();
+            assert!(
+                matches!(err, Some(GithubError::RateLimited { .. })),
+                "{err:?}"
+            );
+        }
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+    }
+
+    /// The gate counts on the executor's clock: it shuts for 120 s and then opens.
+    #[gpui::test]
+    async fn test_rate_gate_follows_the_executor_clock(cx: &mut TestAppContext) {
+        let (transport, seen) = transport(cx, |_| {
+            respond(429, &[("retry-after", "120")], AsyncBody::empty())
+        });
+        get(&transport, "https://api.github.com/user")
+            .await
+            .unwrap_err();
+        cx.executor().advance_clock(Duration::from_secs(119));
+        get(&transport, "https://api.github.com/user")
+            .await
+            .unwrap_err();
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        get(&transport, "https://api.github.com/user")
+            .await
+            .unwrap_err();
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn test_rate_gate_keeps_the_later_deadline() {
+        let gate = RateGate::default();
+        let now = Instant::now();
+        gate.trip(now, Duration::from_secs(120));
+        gate.trip(now, Duration::from_secs(10));
+        assert_eq!(
+            gate.check(now + Duration::from_secs(100)),
+            Err(GithubError::RateLimited {
+                retry_after: Duration::from_secs(20)
+            })
+        );
+        gate.trip(now, Duration::from_secs(300));
+        assert!(gate.check(now + Duration::from_secs(299)).is_err());
+    }
+
+    /// The 30 s limit covers reading the body, not just waiting for the headers.
+    #[gpui::test]
+    async fn test_timeout_covers_a_stalled_body(cx: &mut TestAppContext) {
+        let (transport, _) = transport(cx, |_| respond(200, &[], AsyncBody::from_reader(Stall)));
+        assert_eq!(
+            get(&transport, "https://api.github.com/user").await,
+            Err(GithubError::Network)
         );
     }
 }
