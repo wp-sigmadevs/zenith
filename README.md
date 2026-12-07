@@ -69,6 +69,15 @@ A PhpStorm-style title bar with project switcher and run widget, a bottom naviga
 - **HTTP client**: run requests from the gutter, session history, Basic and Bearer auth, file uploads.
 - **Agent review queue**: see exactly what an AI agent changed before you accept it.
 
+### Works with your AI agents
+*Pre-release: built and tested, not yet checked in the running app.*
+
+Zenith can run a local, token-protected server so `claude` in Zenith's terminal sees your open file and selection.
+
+- Every connection must be approved in a dialog first.
+- Private files (`.env`, keys, `.git`) are never exposed.
+- Codex over HTTP and diff review are planned.
+
 <div align="center">
 <img src="project-docs/docs/screenshots/2026-11-27-round2/r3-search-everywhere.png" alt="Search Everywhere with tabs for All, Classes, Files, Symbols, Hooks and Actions" width="520">
 &nbsp;
@@ -107,14 +116,18 @@ gh attestation verify <file> --repo wp-sigmadevs/zenith
 | PHP language server, toolchain install, inspections, refactoring | ✅ built |
 | WordPress, Laravel, Next.js tools, live templates, postfix | ✅ built |
 | Local History, Deployment, HTTP client, agent review queue | ✅ built |
+| IDE server for Claude Code (file, selection, diagnostics, openFile, consent dialog) | 🔨 built, app check pending |
 | Test runner UI | ⬜ planned |
 | Git merge and interactive rebase UI | ⬜ planned |
 | Docker and remote interpreters | ⬜ planned |
 | Database tool | ⬜ planned |
+| Settings sync (GitHub gist, encrypted) | ⬜ planned |
 | Composer and npm panel, bookmarks | ⬜ planned |
 | Xdebug profiler and code coverage | ⬜ planned |
 | PhpStorm settings migration | ⬜ planned |
 | Linux and Windows builds | ⬜ not planned yet |
+
+🔨 means built, not yet checked in the running app.
 
 "Built" means implemented, tested and code-reviewed. It does **not** yet mean every screen has been used by many people. The detailed plans and current state live in [`project-docs/`](project-docs/README.md).
 

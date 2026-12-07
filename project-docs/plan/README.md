@@ -19,7 +19,7 @@ Goal: make Zed a full replacement for PhpStorm/WebStorm for classic **and** agen
 | 03 | [Config layer: PHP/JS intelligence, inspections, frameworks](03-config-layer.md) | Config/Extension | 1–3 wk | 🟨 |
 | 04 | [Scratch files](04-scratches.md) | Core | ~1 wk | 🟨 new/list/rename/trash/reveal, run scratch (ctrl-r), `zenith.scratches.*`, group by language in fork `zenith` (`da0a6707c1`); project-panel node merged in `zenith` (`5e71fb6096`, plan 39) |
 | 05 | [Local history](05-local-history.md) | Core | 1–2 wk | 🔨 C1–C5 done, in fork `zenith` (app check pending); known limits in plan 05 |
-| 06 | [Zed as MCP/IDE server for external agents](06-ide-mcp-server.md) | Core | 2–3 wk | ⬜ |
+| 06 | [Zed as MCP/IDE server for external agents](06-ide-mcp-server.md) | Core | 2–3 wk | 🔨 06.1–06.6 built 2026-12-06 in crate `zenith_ide_server` (branch `ui/00-design-tokens`; app check pending: nothing has run against real Claude Code). `.git`/scan-excluded paths private for all tools (`4a34ab4f0f`); default `private_files` gained `auth.json`, `.npmrc`, `.netrc`, `.htpasswd`, `id_rsa`, `id_ed25519` (`d2c88e01b8`, 2026-12-07). 06.7–06.9 planned, briefs in `ui/feedback/2026-12-07-plan06-*`, owner sign-offs pending |
 | 07 | [Test runner UI](07-test-runner.md) | Core | 2–3 wk | ⬜ |
 | 08 | [HTTP client](08-http-client.md) | Core | 3–4 wk | 🔨 wired in fork `zenith` (`crates/zenith_http`). Merged in `zenith` (via `integrate/batch-b`): gutter ▶ per request, session history, Basic/Bearer, `< file`/multipart, cURL import (not in an app yet). Disk history merged (`ebb7f38774`) |
 | 09 | [Advanced refactoring](09-refactoring.md) | Extension + Core | 4–6 wk | 🔨 built + reviewed, wired 2026-11-21 (`crates/zenith_refactor`, fork `zenith` @ `d58e761135`) |

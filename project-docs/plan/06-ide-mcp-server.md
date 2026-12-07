@@ -290,16 +290,20 @@ Known gaps (06.6):
 - A file that does not open as a text editor (an image) opens a tab but replies `could not open file`.
 - TOCTOU between guard and `open_buffer`/open (local race; the requested link cannot redirect the open).
 
-**06.7 — `openDiff` with approval** (= UI-54 54.7 + `close_tab`, `closeAllDiffTabs`, `checkDocumentDirty`, `saveDocument` per 0.1). Requires 06.5 merged. **Status: plan being written 2026-12-06** (not designed here). Preconditions:
+**06.7 — `openDiff` with approval** (= UI-54 54.7 + `close_tab`, `closeAllDiffTabs`, `checkDocumentDirty`, `saveDocument` per 0.1). Requires 06.5 merged. **Status: plan written 2026-12-07** in `project-docs/plan/ui/feedback/2026-12-07-plan06-06.7-brief.md`; owner sign-offs pending. Preconditions:
 - §0.4a (a), (b), (d), and the revocation precondition in 06.5c (generation check before any state-changing tool).
-- §0.4a (c) is decided by the owner (2026-12-06): scan-excluded paths (`.git/**` etc.) become private for all tools. **In progress**, not yet committed.
+- §0.4a (c) is decided by the owner (2026-12-06): scan-excluded paths (`.git/**` etc.) become private for all tools. **DONE** (`4a34ab4f0f`). Default `private_files` also gained `auth.json`, `.npmrc`, `.netrc`, `.htpasswd`, `id_rsa`, `id_ed25519` (`d2c88e01b8`, 2026-12-07).
 - Owner manual gate for 06.1-06.6 has not run; run the app check before 06.7b.
 
 Extra rows: same `tab_name` twice replaces the first diff (first call returns `DIFF_REJECTED`); client disconnect ⇒ its diff tabs close, file unchanged; diff item renders in both themes.
 
 **06.8 — generic MCP over HTTP + navigation tools + IDE Server page** (= UI-54 54.3, 54.6 LSP tools, 54.9). For Codex and other MCP clients. Page tests in both themes.
 
+Brief (06.8a, HTTP MCP): `project-docs/plan/ui/feedback/2026-12-07-plan06-06.8-brief.md`.
+
 **06.9 — auto-connect env in Zenith terminals** (optional; upstream hook). Set `CLAUDE_CODE_SSE_PORT=<this window's port>` and `ENABLE_IDE_INTEGRATION=true` in terminals of a project whose window runs the server. Needs a hook where `crates/project/src/terminals.rs` builds env (3 sites) and a new dependency from `project` on a tiny fork crate holding a `Global` map project → port. Rows: server on ⇒ env has both vars with the live port; server off ⇒ neither; remote project ⇒ neither. See Q2.
+
+Brief: `project-docs/plan/ui/feedback/2026-12-07-plan06-06.9-brief.md`.
 
 ### 0.5 Upstream lines
 
