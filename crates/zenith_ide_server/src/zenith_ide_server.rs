@@ -26,6 +26,9 @@ mod status_tests;
 mod tests;
 pub mod token;
 pub mod tools;
+mod waits;
+#[cfg(test)]
+mod waits_tests;
 pub mod ws;
 
 use gpui::{App, actions};

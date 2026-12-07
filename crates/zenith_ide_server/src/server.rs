@@ -11,12 +11,15 @@ use crate::{
     selection::selection,
     status::{IdeStatus, StatusKind},
     token, tools,
+    waits::{self, Held, MAX_WAITS, Outcome},
     ws::{self, Call},
 };
 use editor::{Editor, EditorEvent};
 use futures::{
     StreamExt as _,
     channel::{mpsc, oneshot},
+    select_biased,
+    stream::FuturesUnordered,
 };
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, Global, SharedString, Subscription,
@@ -94,6 +97,35 @@ pub(crate) struct ServerTap(pub Vec<gpui::WeakEntity<IdeServer>>);
 
 #[cfg(test)]
 impl Global for ServerTap {}
+
+/// How a finished tool call is logged: a failure keeps only a short fixed message, never the
+/// payload.
+pub(crate) fn outcome_of(payload: &serde_json::Value, started: Instant) -> CallOutcome {
+    match payload.get("success").and_then(|ok| ok.as_bool()) {
+        Some(false) => CallOutcome::Error(bounded(
+            payload
+                .get("message")
+                .and_then(|message| message.as_str())
+                .unwrap_or("failed"),
+        )),
+        _ => CallOutcome::Ok(started.elapsed()),
+    }
+}
+
+pub(crate) fn call_entry(
+    client: &str,
+    tool: String,
+    arg: Option<&str>,
+    outcome: CallOutcome,
+) -> CallLogEntry {
+    CallLogEntry {
+        at: SystemTime::now(),
+        client: bounded(client),
+        tool: tool.into(),
+        arg: arg.map(bounded),
+        outcome,
+    }
+}
 
 /// Pushes `note` to every client without waiting: a client with a full outbox misses this note
 /// and stays; one whose connection has ended is removed.
@@ -194,6 +226,10 @@ pub(crate) struct IdeServer {
     /// The editor whose selection changed last; it may no longer be the active item.
     pub(crate) last_editor: Option<WeakEntity<Editor>>,
     running: Option<Running>,
+    // One sender per open wait (a tool call waiting for the user). Clearing the list cancels every
+    // wait; it lives here, not in `Running`, so turning the server off and `forget_approvals`
+    // reach it.
+    waits: Vec<oneshot::Sender<()>>,
     // Decision ids; never reset, so an id from an earlier run never names a later client.
     next_id: u64,
     // Why the last start failed; cleared by the next successful start or by disabling.
@@ -321,6 +357,7 @@ impl IdeServer {
     pub(crate) fn forget_approvals(&mut self, cx: &mut Context<Self>) {
         let delete = consent::forget_stored(cx);
         self.stored_ignored = true;
+        self.waits.clear();
         self.forgetting = Some(cx.spawn(async move |this, cx| {
             // A failed delete leaves the stored answers in place: keep ignoring them this run.
             if delete.await {
@@ -362,6 +399,30 @@ impl IdeServer {
             consent::store_allow(key, cx);
         }
         cx.notify();
+    }
+
+    /// Opens a wait: the receiver ends (cancelled) when the server drops the wait. `None` at
+    /// `MAX_WAITS` open ones.
+    #[cfg_attr(not(test), allow(dead_code))] // first used by a release tool in 06.7b
+    pub(crate) fn begin_wait(&mut self) -> Option<oneshot::Receiver<()>> {
+        // A wait whose future has ended no longer counts.
+        self.waits.retain(|wait| !wait.is_canceled());
+        if self.waits.len() >= MAX_WAITS {
+            return None;
+        }
+        let (tx, rx) = oneshot::channel();
+        self.waits.push(tx);
+        Some(rx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waits_open(&self) -> usize {
+        self.waits.iter().filter(|wait| !wait.is_canceled()).count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waits_listed(&self) -> usize {
+        self.waits.len()
     }
 
     #[cfg(test)]
@@ -416,6 +477,7 @@ impl IdeServer {
             }),
             cx.on_app_quit(|this, _| {
                 this.running = None;
+                this.waits.clear();
                 async {}
             }),
         ];
@@ -425,6 +487,7 @@ impl IdeServer {
             window,
             last_editor: None,
             running: None,
+            waits: Vec::new(),
             next_id: 0,
             start_error: None,
             log: VecDeque::new(),
@@ -450,6 +513,7 @@ impl IdeServer {
         self.start_error = None;
         if !want {
             self.running = None;
+            self.waits.clear();
             cx.notify();
             return;
         }
@@ -508,42 +572,64 @@ impl IdeServer {
             let listener = serve.await;
             this.update(cx, |this, cx| {
                 this.running = None;
+                this.waits.clear();
                 cx.notify();
             })
             .ok();
             drop(listener);
         });
+        let pump_revoked = revoked.clone();
         let pump = cx.spawn(async move |this, cx| {
-            while let Some(call) = calls_rx.next().await {
+            // Calls waiting for the user; they are served here alongside new calls.
+            let mut waiting = FuturesUnordered::new();
+            loop {
+                let call = select_biased! {
+                    () = waiting.select_next_some() => continue,
+                    call = calls_rx.next() => call,
+                };
+                let Some(call) = call else { break };
                 if let Call::Tool {
                     client,
+                    generation,
                     name,
                     args,
                     reply,
+                    ..
                 } = call
                 {
+                    // The user revoked this client after the call was sent: run nothing.
+                    if generation != pump_revoked.load(Ordering::SeqCst) {
+                        let entry =
+                            call_entry(&client, name, None, CallOutcome::Error("revoked".into()));
+                        this.update(cx, |this, cx| this.record(entry, cx)).ok();
+                        reply.send(tools::failure("Denied by the user")).ok();
+                        continue;
+                    }
                     let started = Instant::now();
-                    let (payload, arg) = tools::call(this.clone(), &name, &args, cx).await;
-                    // Only the tool name and a short fixed message are kept, never the payload.
-                    let outcome = match payload.get("success").and_then(|ok| ok.as_bool()) {
-                        Some(false) => CallOutcome::Error(bounded(
-                            payload
-                                .get("message")
-                                .and_then(|message| message.as_str())
-                                .unwrap_or("failed"),
-                        )),
-                        _ => CallOutcome::Ok(started.elapsed()),
-                    };
-                    let entry = CallLogEntry {
-                        at: SystemTime::now(),
-                        client: bounded(&client),
-                        tool: name.into(),
-                        arg: arg.as_deref().map(bounded),
-                        outcome,
-                    };
-                    this.update(cx, |this, cx| this.record(entry, cx)).ok();
-                    // The connection may be gone; nothing to tell it then.
-                    reply.send(payload).ok();
+                    match tools::run(this.clone(), &name, &args, cx).await {
+                        Outcome::Done((payload, arg)) => {
+                            let entry = call_entry(
+                                &client,
+                                name,
+                                arg.as_deref(),
+                                outcome_of(&payload, started),
+                            );
+                            this.update(cx, |this, cx| this.record(entry, cx)).ok();
+                            // The connection may be gone; nothing to tell it then.
+                            reply.send(payload).ok();
+                        }
+                        Outcome::Wait(wait) => {
+                            let held = Held {
+                                client,
+                                name,
+                                generation,
+                                revoked: pump_revoked.clone(),
+                                started,
+                                reply,
+                            };
+                            waiting.push(waits::run(wait, held, this.clone(), cx.clone()));
+                        }
+                    }
                     continue;
                 }
                 let alive = this.update(cx, |this, cx| match call {

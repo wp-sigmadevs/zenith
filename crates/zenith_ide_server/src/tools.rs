@@ -1,6 +1,8 @@
 //! Tool bodies. They run on the foreground with workspace access; connections only relay.
 
-use crate::{diagnostics, open_file, paths_guard, selection::selection, server::IdeServer};
+use crate::{
+    diagnostics, open_file, paths_guard, selection::selection, server::IdeServer, waits::Outcome,
+};
 use editor::Editor;
 use futures::future::{Either, select};
 use gpui::{AnyWindowHandle, App, AsyncApp, BackgroundExecutor, Entity, WeakEntity};
@@ -65,8 +67,23 @@ pub(crate) async fn with_deadline(
     }
 }
 
-/// Runs one tool. `name` is already one of `rpc::TOOLS`.
-pub(crate) async fn call(
+/// Runs one tool, which may answer now or hand back a wait for the user. `name` is already one
+/// of `rpc::TOOLS`.
+pub(crate) async fn run(
+    server: WeakEntity<IdeServer>,
+    name: &str,
+    args: &Value,
+    cx: &mut AsyncApp,
+) -> Outcome {
+    #[cfg(test)]
+    if name == crate::waits::TEST_WAIT {
+        return crate::waits::test_wait(server, cx).await;
+    }
+    Outcome::Done(call(server, name, args, cx).await)
+}
+
+/// Runs one tool that answers at once.
+async fn call(
     server: WeakEntity<IdeServer>,
     name: &str,
     args: &Value,

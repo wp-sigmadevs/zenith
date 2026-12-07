@@ -156,6 +156,8 @@ fn call_args_as(
     f.calls
         .try_send(Call::Tool {
             client: client.into(),
+            conn: 0,
+            generation: 0,
             name: name.into(),
             args,
             reply,

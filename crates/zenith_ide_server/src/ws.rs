@@ -59,6 +59,11 @@ pub enum Call {
     /// Run a tool and send its payload back.
     Tool {
         client: Arc<str>,
+        /// The connection that asked, unique within one server run.
+        conn: u64,
+        /// The revocation counter when the user allowed this client (`allowed_at`): a call whose
+        /// value is no longer current runs nothing.
+        generation: u64,
         name: String,
         args: Value,
         reply: oneshot::Sender<Value>,
@@ -142,6 +147,7 @@ pub async fn serve_revocable<T: Future, B: Future>(
 ) {
     let mut accepts = std::pin::pin!(accepts);
     let mut connections = FuturesUnordered::new();
+    let mut next_conn = 0u64;
     let mut backoff = None;
     loop {
         let accepted = {
@@ -161,6 +167,7 @@ pub async fn serve_revocable<T: Future, B: Future>(
         match accepted {
             None => return,
             Some(Ok(stream)) if connections.len() < max_connections => {
+                next_conn += 1;
                 connections.push(connection(
                     stream,
                     port,
@@ -168,6 +175,7 @@ pub async fn serve_revocable<T: Future, B: Future>(
                     handshake_timer(),
                     calls.clone(),
                     revoked.clone(),
+                    next_conn,
                 ));
             }
             Some(Ok(_)) => log::warn!("ide server: connection limit reached, connection dropped"),
@@ -205,6 +213,7 @@ async fn connection<T: Future>(
     timer: T,
     mut calls: mpsc::Sender<Call>,
     revoked: Arc<AtomicU64>,
+    conn: u64,
 ) {
     let callback = |request: &Request, response: Response| match check(request, port, &token) {
         Gate::Ok => {
@@ -320,7 +329,7 @@ async fn connection<T: Future>(
                     }
                     // Held calls are bounded by `MAX_HELD`, so they skip the in-flight cap.
                     for (id, name, args) in held.drain(..) {
-                        match dispatch(&mut calls, &client, id, name, args) {
+                        match dispatch(&mut calls, &client, conn, allowed_at, id, name, args) {
                             Dispatch::Sent(id, answer) => {
                                 replies.push(answered(id, answer));
                             }
@@ -417,7 +426,9 @@ async fn connection<T: Future>(
                             if replies.len() >= MAX_IN_FLIGHT {
                                 Some(rpc::busy(id))
                             } else {
-                                match dispatch(&mut calls, &client, id, name, args) {
+                                match dispatch(
+                                    &mut calls, &client, conn, allowed_at, id, name, args,
+                                ) {
                                     Dispatch::Sent(id, answer) => {
                                         replies.push(answered(id, answer));
                                         None
@@ -476,6 +487,8 @@ enum Dispatch {
 fn dispatch(
     calls: &mut mpsc::Sender<Call>,
     client: &Arc<str>,
+    conn: u64,
+    generation: u64,
     id: Value,
     name: String,
     args: Value,
@@ -483,6 +496,8 @@ fn dispatch(
     let (reply, answer) = oneshot::channel();
     let call = Call::Tool {
         client: client.clone(),
+        conn,
+        generation,
         name,
         args,
         reply,

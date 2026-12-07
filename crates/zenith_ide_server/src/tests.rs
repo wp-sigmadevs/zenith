@@ -1275,6 +1275,7 @@ mod ws_tests {
                     name,
                     args,
                     reply,
+                    ..
                 } => {
                     reply.send(json!({"tabs": []})).ok();
                     Seen::Tool(client.to_string(), name, args.to_string())
@@ -1863,6 +1864,8 @@ mod lifecycle {
         calls
             .try_send(Call::Tool {
                 client: "client".into(),
+                conn: 0,
+                generation: 0,
                 name: "getWorkspaceFolders".into(),
                 args: serde_json::json!({}),
                 reply,

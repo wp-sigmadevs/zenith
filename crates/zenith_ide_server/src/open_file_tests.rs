@@ -310,6 +310,8 @@ fn send_call(f: &mut Fixture, name: &str, args: Value) -> oneshot::Receiver<Valu
     f.calls
         .try_send(Call::Tool {
             client: "client".into(),
+            conn: 0,
+            generation: 0,
             name: name.into(),
             args,
             reply,
