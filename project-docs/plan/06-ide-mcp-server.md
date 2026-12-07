@@ -155,7 +155,7 @@ Manual gate (owner): select 3 lines in Zenith, ask Claude "what did I select?" �
 Decide or build these before the blocking `openDiff`:
 - (a) `resolve` must return the canonical path, or `paths_guard::check` must run again immediately before any write or Accept (TOCTOU: a symlink swapped between resolve and Accept).
 - (b) Connection half done by 06.5a (pending replies in a `FuturesUnordered` inside the select loop). Pump half open for 06.7: it runs one call at a time with no timeout; never block inside the pump.
-- (c) Decide whether `file_scan_exclusions` paths such as `.git/**` are refused.
+- (c) Decide whether `file_scan_exclusions` paths such as `.git/**` are refused. **Decided (owner, 2026-12-06): yes, private for all tools; DONE `4a34ab4f0f` (Opus R1 ship). `file_scan_exclusions` is a SplicingVec (a project list without "..." REPLACES the inherited one), so the check also tests the GLOBAL list (`WorktreeSettings::try_get`) and the worktree's own list. Default list: `.git .svn .hg .jj .sl .repo CVS .DS_Store Thumbs.db .classpath .settings`.** Known: other secret files are not in the default `private_files` (Composer `auth.json`, `.npmrc`, `.netrc`, `.htpasswd`, `id_rsa`): owner decision pending; a user who removes `**/.git` from their own exclusions also exposes `.git/config`; case-folding Linux folders could pass `.GIT`.
 - (d) Hardlinks (nlink > 1) on write.
 
 Preconditions for 06.6 (`getDiagnostics`, `openFile`):
@@ -273,7 +273,29 @@ Tests changed on purpose (owner approved; no assertion loosened): `fake_pump` an
 
 **06.6 — `getDiagnostics` + `openFile`** (UI-54 54.6 subset, Claude shapes). Rows: `getDiagnostics` with `uri "file:///dir/a.php"` ⇒ `[{"uri":"file:///dir/a.php","diagnostics":[{"message":"m","severity":"Error","range":{...},"source":"fake"}]}]`; `uri` of `.env` ⇒ error `path is private`; `uri "file:///dir/../etc/passwd"` ⇒ error `path must not contain ..`; no `uri` ⇒ only files inside worktrees; `openFile {"filePath":"/dir/a.php","startText":"foo","makeFrontmost":true}` ⇒ text `Opened file: /dir/a.php`, active editor `a.php`, selection on the first `foo`; `openFile` `/etc/hosts` ⇒ error `path is outside the project`, nothing opened. (Severity strings: confirm VS Code's casing against PROTOCOL.md in the chunk.) Preconditions: see §0.4a (06.6).
 
-**06.7 — `openDiff` with approval** (= UI-54 54.7 + `close_tab`, `closeAllDiffTabs`, `checkDocumentDirty`, `saveDocument` per 0.1). Requires 06.5 merged. Extra rows: same `tab_name` twice replaces the first diff (first call returns `DIFF_REJECTED`); client disconnect ⇒ its diff tabs close, file unchanged; diff item renders in both themes.
+**06.6 status (2026-12-06).** 06.6a `getDiagnostics` DONE (`1a673270bb`; fix `691eb1c4be`; Opus R1: no MUST; tests: all-files mode against symlinked files, `source` capped at 1000 chars). 06.6b `openFile` DONE (`ca1a55f05e`; fix `9f1fe87977`; Opus R1: no MUST/SHOULD; the fix makes `openFile` skip the selection when the buffer version changed between the search snapshot and the apply). Tests changed on purpose (owner approved): `tools_list_names` FOUR → FIVE → SIX, `rpc_tools` length and schemas. Pending: owner manual gate (nothing has run against real Claude Code); it also decides the severity strings.
+
+Built shapes (06.6):
+- `getDiagnostics {uri?}` ⇒ `[{"uri","diagnostics":[{"message","severity","range","source"}]}]`. Severity is Error / Warning / Information / Hint; only Error is confirmed against Claude Code, the others are VS Code names (check at the owner gate). Caps: 500 entries, 1000 chars per message and per `source`, 100 files, 16 MiB per file, 10 s deadline (`with_deadline`). The uri is decoded once (`uri_path`; `file://` with no host); `..` is refused AFTER the decode. No tab opens; primary diagnostics only. All-files mode reads `diagnostic_summaries` and runs `paths_guard::check` per file. A bare `open_buffer` does not send `didOpen` (read from code).
+- `openFile {filePath, preview, startText, endText, selectToEndOfLine, makeFrontmost}` opens the CANONICAL path (`paths_guard::resolve_target`); the literal search runs on a background thread. Reply: plain text `Opened file: {filePath}` (`makeFrontmost` true) or JSON `{success,filePath,languageId,lineCount}`. Errors: `invalid arguments`, `path is not a file`, `file is too large`, `could not open file`, `timed out`, `path is private`, `path is outside the project`, `path must not contain ..`. The call log records only the project-relative path, never `startText`/`endText`.
+
+Known gaps (06.6):
+- Truncation is silent (the 100-file limit applies before private files are dropped; 500 entries).
+- A timed-out call is logged without its path.
+- No test proves `with_deadline` drops a REAL stalled open (only a `cfg(test)` `Stall` hook).
+- `bounded()` strips Cc, not Cf (bidi), in logged args.
+- Worst-case `getDiagnostics` reply is about 3 MB.
+- No FIFO test (`FakeFs` cannot create FIFOs).
+- A second tab opens if the file is already open under its link path.
+- A file that does not open as a text editor (an image) opens a tab but replies `could not open file`.
+- TOCTOU between guard and `open_buffer`/open (local race; the requested link cannot redirect the open).
+
+**06.7 — `openDiff` with approval** (= UI-54 54.7 + `close_tab`, `closeAllDiffTabs`, `checkDocumentDirty`, `saveDocument` per 0.1). Requires 06.5 merged. **Status: plan being written 2026-12-06** (not designed here). Preconditions:
+- §0.4a (a), (b), (d), and the revocation precondition in 06.5c (generation check before any state-changing tool).
+- §0.4a (c) is decided by the owner (2026-12-06): scan-excluded paths (`.git/**` etc.) become private for all tools. **In progress**, not yet committed.
+- Owner manual gate for 06.1-06.6 has not run; run the app check before 06.7b.
+
+Extra rows: same `tab_name` twice replaces the first diff (first call returns `DIFF_REJECTED`); client disconnect ⇒ its diff tabs close, file unchanged; diff item renders in both themes.
 
 **06.8 — generic MCP over HTTP + navigation tools + IDE Server page** (= UI-54 54.3, 54.6 LSP tools, 54.9). For Codex and other MCP clients. Page tests in both themes.
 

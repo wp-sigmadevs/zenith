@@ -521,3 +521,20 @@ Weak spots: only `zenith_splash` (1 test), `zenith_agent_review` (12 tests for 2
 - **Double lease:** never call `workspace.update` from inside a `register_action` handler; it panics (the workspace is already leased while the handler runs).
 - **AlertDialog live region:** `AlertDialog` has no live-region API in gpui; re-announce a swapped prompt by focusing the dialog root, then the button on the next frame.
 - **Untrusted client names:** client-reported names (`clientInfo.name`) are untrusted; consent keys bind the roots and the name only.
+
+## IDE server diagnostics and openFile (2026-12-06)
+
+- **Bare `open_buffer` sends no `didOpen`:** it applies stored diagnostics without `didOpen` (`lsp_store.rs` `initialize_buffer`), so `getDiagnostics` can read a file without waking its language server.
+- **`FakeFs` cannot create FIFOs:** its metadata `is_fifo` is always false, so a FIFO guard has no test.
+
+## Plan 06 engineering notes (2026-12-06, zenith_ide_server)
+- `private_files` is an `ExtendingVec<String>`: project-local settings can add globs but never remove the user's or default ones (`settings_content.rs:1584`, merged in `settings_store.rs:1484`). Pinned by `project_cannot_remove_private_files`. `file_scan_exclusions` semantics (replace vs extend) were being checked when the session ended: verify before relying on it.
+- futures `mpsc`: each sender has one guaranteed slot plus the shared buffer; a send past the buffer parks that sender. A connection loop must therefore never `await` a send to a shared queue inside a socket arm (use `try_send`, answer a -32000 "busy" error); the one exception is the single `Call::Hello` per connection.
+- A connection that waits on a reply must keep servicing ping/Close: hold pending replies in a `FuturesUnordered` inside the `select_biased!`, never `answer.await` in an arm.
+- Revocation must be sampled when consent is REQUESTED (before `Call::Hello` is sent), not when the answer is read: a client that stops reading (write backpressure) can delay the read arbitrarily. Check the generation at the top of every loop iteration and when the decision is read. Pinned by `forget_between_answer_and_read_serves_nothing`.
+- `Workspace::test_new` leaks a strong ref, so a release test must also call `window.remove_window()`. gpui tests that use real sockets need `cx.executor().allow_parking()`; sleeping polls (5 ms) are the only real-time use.
+- `Fs::canonicalize` is async; `FakeFs` follows symlinks but cannot create FIFOs (`is_fifo` is always false); `ProjectPath` is `Ord`; `Project::find_project_path` strips the prefix textually (never trust it for containment: canonicalise both sides).
+- A consent decision id must never repeat across server restarts (a stale modal click would approve a different client): keep `next_id` on the long-lived entity.
+- A modal that refuses dismissal blocks `toggle_modal` of any new modal; `toggle_modal` of the same type hides it. Never call `workspace.update` inside a `register_action` handler.
+- `AlertDialog` has no live-region API in gpui; re-announce a swapped prompt by focusing the dialog root, then the button on the next frame.
+- `Url::parse` normalises `%2e%2e`: decode the uri once and let `resolve` refuse `..` BEFORE any URL parsing.

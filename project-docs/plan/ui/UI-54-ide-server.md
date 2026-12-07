@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Boards | v3 `g11-system-agents/62-ide-server.html` (+ `.png`); v3 `g8-run-agents/50-accounts-and-mcp.html` part B (reconciled here, see UI-52) |
-| Feature plan | project-docs/plan/06-ide-mcp-server.md (in progress: 06.1-06.4 and 06.5a-b done, 06.5c built with its fix in progress; see plan 06 §0.4) |
+| Feature plan | project-docs/plan/06-ide-mcp-server.md (in progress: 06.1-06.6 done, 06.7 plan being written, owner manual gate pending; see plan 06 §0.4) |
 | Depends on | UI-00, UI-01 (all chunks: `ZButton`, `Badge`, `StatusDot`, `TextField`, `DialogFrame`, `ZBanner`, `EmptyState`, `FocusRingExt`); UI-11 (Settings) only for the final embedding (Q2) |
 | Tier | **T2 (security).** Listens on a socket, takes requests from other processes, parses untrusted JSON, writes a token file, applies edits to user files. Opus plan (this), gates per chunk, Opus R1 (full diff) + `security-engineer` on every chunk marked (S), R2 on the fix diff only, cap 3. |
 | Size | L, 9 chunks, about 45 builder-hours (plan 06 says 2-3 weeks) |
@@ -76,8 +76,10 @@ Fork checked at `e18075c028` (branch `develop`). Claude Code IDE protocol facts 
 Same list as plan 06 §0.4a:
 - (a) `resolve` must return the canonical path, or `paths_guard::check` must run again immediately before any write or Accept (TOCTOU: symlink swapped between resolve and Accept).
 - (b) The tool pump runs one call at a time with no timeout, and the connection does not read its socket while waiting for a reply. Rework (pending replies in a `FuturesUnordered` inside the select loop; never block inside the pump) before the blocking `openDiff`.
-- (c) Decide whether `file_scan_exclusions` paths such as `.git/**` are refused.
+- (c) Decide whether `file_scan_exclusions` paths such as `.git/**` are refused. Decided (owner, 2026-12-06): private for all tools; done (`4a34ab4f0f`).
 - (d) Hardlinks (nlink > 1) on write.
+
+Status 2026-12-06: 06.6a `getDiagnostics` (`1a673270bb`, fix `691eb1c4be`) and 06.6b `openFile` (`ca1a55f05e`, fix `9f1fe87977`) are DONE; shapes, caps, errors and known gaps in plan 06 §06.6. 06.7 plan is being written.
 
 ### Security steps (every one is a test row or a review item)
 S1. Bind address is the literal `127.0.0.1`, never a setting, never `0.0.0.0`/`localhost` resolution.
