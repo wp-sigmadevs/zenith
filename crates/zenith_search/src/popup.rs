@@ -11,7 +11,11 @@ use gpui::{
 };
 use ui::{Tooltip, prelude::*};
 
-use crate::style::{MIN_LIST_ROWS, MIN_PREVIEW_HEIGHT, PREVIEW_HEIGHT, ROW_HEIGHT, VISIBLE_ROWS};
+use theme::ActiveTheme;
+
+use crate::style::{
+    MIN_LIST_ROWS, MIN_PREVIEW_HEIGHT, PREVIEW_HEIGHT, ROW_HEIGHT, VISIBLE_ROWS, popup_surface,
+};
 
 /// The card's border, both sides: its children are this much narrower than it.
 pub(crate) const BORDER: Pixels = px(2.);
@@ -32,7 +36,7 @@ pub(crate) enum PopupKind {
 impl PopupKind {
     fn default_width(self) -> Rems {
         match self {
-            Self::Search => rems(38.),
+            Self::Search => rems(40.),
             Self::Recent => rems(48.),
             Self::Find => rems(44.),
             Self::Usages => rems(40.),
@@ -358,7 +362,10 @@ impl Frame {
                 },
             ))
             .w(width)
-            .elevation_3(cx)
+            .bg(popup_surface(cx))
+            .rounded(zenith_ui::tokens::R_MODAL)
+            .border_1()
+            .border_color(cx.theme().colors().border_variant)
             .shadow(zenith_ui::tokens::shadow_popup())
             .overflow_hidden()
             .child(header)
@@ -370,6 +377,15 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_search_card_default_width_is_640() {
+        // The v3 board's Search Everywhere card, at the 16 px rem.
+        assert_eq!(
+            PopupKind::Search.default_width().to_pixels(px(16.)),
+            px(640.)
+        );
+    }
 
     #[test]
     fn test_card_fits_a_window_smaller_than_its_minimum() {
