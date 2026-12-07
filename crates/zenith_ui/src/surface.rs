@@ -865,6 +865,28 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn test_dialog_surface_colors(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            let mut bgs = Vec::new();
+            for name in [LIGHT, DARK] {
+                theme::GlobalTheme::update_theme(cx, theme_named(cx, name));
+                let c = cx.theme().colors().clone();
+                let mut frame = dialog_surface(div(), cx);
+                let style = frame.style();
+                assert_eq!(style.background, Some(c.background.into()), "{name}");
+                assert_eq!(style.border_color, Some(c.border_variant), "{name}");
+                let want = Some(gpui::AbsoluteLength::Pixels(tokens::R_MODAL));
+                assert_eq!(style.corner_radii.top_left, want, "{name}");
+                assert_eq!(style.corner_radii.bottom_right, want, "{name}");
+                assert_eq!(style.box_shadow, Some(tokens::shadow_popup()), "{name}");
+                bgs.push(c.background);
+            }
+            assert_ne!(bgs[0], bgs[1]);
+        });
+    }
+
     struct AlertProbe {
         focus: FocusHandle,
         outside: FocusHandle,

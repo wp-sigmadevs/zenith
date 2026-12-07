@@ -324,6 +324,27 @@ fn run_task(path: &Path, argv: &[String], cwd: Option<PathBuf>) -> Option<task::
     template.resolve_task("zenith_scratch", &context)
 }
 
+/// Opens the trust modal and returns true when a worktree is restricted or the trust state is
+/// unreadable (fails closed).
+fn refuse_if_restricted(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> bool {
+    let store = project::trusted_worktrees::TrustedWorktrees::try_get_global(cx);
+    let restricted = store.as_ref().is_none_or(|store| {
+        let worktrees = workspace.project().read(cx).worktree_store();
+        store.read(cx).has_restricted_worktrees(&worktrees, cx)
+    });
+    if restricted {
+        if store.is_none() {
+            log::warn!("worktree trust state is unavailable: Run Scratch is refused");
+        }
+        workspace.show_worktree_trust_security_modal(true, window, cx);
+    }
+    restricted
+}
+
 fn run_scratch(
     workspace: &mut Workspace,
     path: &Path,
@@ -352,6 +373,11 @@ fn run_scratch(
                 .find_map(|worktree| worktree.read(cx).root_dir())
         })
         .flatten();
+    // Running in the project folder runs where the project's files, autoloaders and .env are:
+    // only in a trusted project. Same gate as the title bar's ▶ (duplicated: that crate is heavy).
+    if project_root.is_some() && refuse_if_restricted(workspace, window, cx) {
+        return;
+    }
     let cwd = project_root
         .map(|root| root.to_path_buf())
         .or_else(|| path.parent().map(Path::to_path_buf));
@@ -1230,11 +1256,11 @@ impl RenameModal {
 impl Render for RenameModal {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
+            .debug_selector(|| "zenith-scratch-rename".into())
             .key_context("ScratchRename")
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
-            .elevation_3(cx)
-            .shadow(zenith_ui::tokens::shadow_popup())
+            .map(|d| zenith_ui::dialog_surface(d, cx))
             .w(rems(24.))
             .p_3()
             .gap_2()
@@ -1846,6 +1872,34 @@ mod tests {
         assert_eq!(names(&fixture, cx), ["notes.md"]);
     }
 
+    /// The rename modal's frame stays inside the window at the sizes the plan names (UI-55 55.7).
+    #[gpui::test]
+    async fn test_rename_scratch_frame_at_real_windows(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        open_panel(&fixture, cx);
+        new_scratch(cx, 0);
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            panel.select_ix(0, cx);
+            panel.rename(&RenameScratch, window, cx);
+        });
+        cx.run_until_parked();
+        for (w, h) in [(1000., 700.), (1400., 900.), (1000., 420.)] {
+            cx.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
+            cx.run_until_parked();
+            let b = cx
+                .debug_bounds("zenith-scratch-rename")
+                .expect("rename modal rendered");
+            let window = gpui::Bounds::new(
+                gpui::point(gpui::px(0.), gpui::px(0.)),
+                gpui::size(gpui::px(w), gpui::px(h)),
+            );
+            assert!(
+                window.contains(&b.origin) && window.contains(&b.bottom_right()),
+                "{w}x{h}: {b:?}"
+            );
+        }
+    }
+
     #[gpui::test]
     async fn header_hide_button_closes_the_left_dock(cx: &mut TestAppContext) {
         let (fixture, cx) = fixture(cx).await;
@@ -2128,5 +2182,139 @@ mod tests {
                 .any(|worktree| !worktree.read(cx).is_visible())),
             "the invisible worktree survives"
         );
+    }
+    struct CountSpawns(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl workspace::TerminalProvider for CountSpawns {
+        fn spawn(
+            &self,
+            _: task::SpawnInTerminal,
+            _: &mut Window,
+            _: &mut App,
+        ) -> gpui::Task<Option<anyhow::Result<std::process::ExitStatus>>> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            gpui::Task::ready(None)
+        }
+    }
+
+    /// A restricted project on `/proj` whose terminal counts what it is asked to start.
+    async fn restricted_run_fixture(
+        cx: &mut TestAppContext,
+        store: bool,
+        use_project_cwd: bool,
+    ) -> (
+        Entity<project::Project>,
+        Entity<Workspace>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        &mut VisualTestContext,
+    ) {
+        let spawned = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app_state = cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            workspace::init(app_state.clone(), cx);
+            init(cx);
+            if store {
+                project::trusted_worktrees::init(Default::default(), cx);
+            }
+            set_scratches(
+                cx,
+                ZenithScratchesSettingsContent {
+                    use_project_cwd: Some(use_project_cwd),
+                    ..Default::default()
+                },
+            );
+            app_state
+        });
+        app_state
+            .fs
+            .as_fake()
+            .create_dir(Path::new("/proj"))
+            .await
+            .unwrap();
+        let project = project::Project::test_with_worktree_trust(
+            app_state.fs.clone(),
+            [Path::new("/proj")],
+            cx,
+        )
+        .await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        workspace.update(cx, |workspace, _| {
+            workspace.set_terminal_provider(CountSpawns(spawned.clone()))
+        });
+        cx.run_until_parked();
+        (project, workspace, spawned, cx)
+    }
+
+    fn run_php_scratch(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        workspace.update_in(cx, |workspace, window, cx| {
+            run_scratch(workspace, Path::new("/scratches/a.php"), window, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    fn spawns(spawned: &Arc<std::sync::atomic::AtomicUsize>) -> usize {
+        spawned.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn trust_modal_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_modal::<workspace::security_modal::SecurityModal>(cx)
+                .is_some()
+        })
+    }
+
+    #[gpui::test]
+    async fn run_scratch_in_the_project_folder_opens_trust_modal_when_restricted(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, workspace, spawned, cx) = restricted_run_fixture(cx, true, true).await;
+        run_php_scratch(&workspace, cx);
+        assert!(trust_modal_open(&workspace, cx), "trust modal");
+        assert_eq!(spawns(&spawned), 0, "nothing runs in a restricted project");
+    }
+
+    #[gpui::test]
+    async fn run_scratch_in_the_project_folder_runs_when_trusted(cx: &mut TestAppContext) {
+        use project::trusted_worktrees::{PathTrust, TrustedWorktrees};
+        let (project, workspace, spawned, cx) = restricted_run_fixture(cx, true, true).await;
+        cx.update(|_, cx| {
+            let store = TrustedWorktrees::try_get_global(cx).expect("store");
+            let worktree_store = project.read(cx).worktree_store();
+            let id = project.read(cx).worktrees(cx).next().unwrap().read(cx).id();
+            store.update(cx, |store, cx| {
+                store.trust(
+                    &worktree_store,
+                    [PathTrust::Worktree(id)].into_iter().collect(),
+                    cx,
+                )
+            });
+        });
+        run_php_scratch(&workspace, cx);
+        assert!(!trust_modal_open(&workspace, cx));
+        assert_eq!(spawns(&spawned), 1);
+    }
+
+    #[gpui::test]
+    async fn run_scratch_in_the_project_folder_fails_closed_without_a_trust_store(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, workspace, spawned, cx) = restricted_run_fixture(cx, false, true).await;
+        run_php_scratch(&workspace, cx);
+        assert_eq!(spawns(&spawned), 0);
+    }
+
+    /// The scratch folder is the user's own: a restricted project does not stop a scratch that
+    /// stays out of it.
+    #[gpui::test]
+    async fn run_scratch_in_its_own_folder_runs_in_a_restricted_project(cx: &mut TestAppContext) {
+        let (_, workspace, spawned, cx) = restricted_run_fixture(cx, true, false).await;
+        run_php_scratch(&workspace, cx);
+        assert!(!trust_modal_open(&workspace, cx));
+        assert_eq!(spawns(&spawned), 1);
     }
 }

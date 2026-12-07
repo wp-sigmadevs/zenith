@@ -105,9 +105,7 @@ impl RenderOnce for Progress {
                 .bg(fill_color)
                 .with_animation(
                     (self.id, "indeterminate"),
-                    Animation::new(SWEEP_PERIOD)
-                        .repeat()
-                        .with_easing(sweep),
+                    Animation::new(SWEEP_PERIOD).repeat().with_easing(sweep),
                     |el, pos| el.left(relative(pos * (1. - PULSE_WIDTH))),
                 );
             bar = bar.relative().child(pulse);

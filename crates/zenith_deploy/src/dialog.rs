@@ -2698,10 +2698,7 @@ impl Render for DeploymentDialog {
             .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
                 this.move_focus(false, window, cx)
             }))
-            .elevation_3(cx)
-            .shadow(zenith_ui::tokens::shadow_popup())
-            .border_1()
-            .border_color(cx.theme().colors().border)
+            .map(|d| zenith_ui::dialog_surface(d, cx))
             .w(width)
             .p_4()
             .gap_3()
