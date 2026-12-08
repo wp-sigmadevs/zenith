@@ -6,6 +6,8 @@
 //! bidi, zero-width and tag characters dropped, whitespace collapsed. No regex, no allocation
 //! beyond the 512-byte cap, no indexing that can panic.
 
+use unicode_segmentation::UnicodeSegmentation as _;
+
 /// What the agent is doing, as far as the title glyph says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentState {
@@ -77,7 +79,7 @@ fn is_invisible(c: char) -> bool {
     )
 }
 
-/// Marks that attach to the previous character (the classes `cluster_starts` joins, ZWJ aside).
+/// Marks that attach to the previous character (combining marks, selectors, skin tones, tags).
 fn is_extend(c: char) -> bool {
     matches!(c,
         '\u{0300}'..='\u{036F}'
@@ -94,11 +96,14 @@ fn is_extend(c: char) -> bool {
 
 /// Most extend marks kept in a row; the rest are dropped (stops stacked-mark "zalgo" titles).
 const MAX_MARK_RUN: usize = 4;
+/// Most chars kept in one grapheme cluster (a Devanagari conjunct is ~6; stacked Thai or
+/// Indic marks that [`MAX_MARK_RUN`] does not see are cut here).
+const MAX_CLUSTER_CHARS: usize = 8;
 
 /// Cleans untrusted text for display: caps the input at [`MAX_INPUT_BYTES`] first, drops
 /// controls (C0, C1, DEL, ESC), bidi, zero-width, default-ignorable and separator characters,
-/// keeps at most [`MAX_MARK_RUN`] combining marks in a row, turns every run of whitespace into
-/// one space and trims.
+/// keeps at most [`MAX_MARK_RUN`] combining marks in a row and [`MAX_CLUSTER_CHARS`] chars per
+/// grapheme cluster, turns every run of whitespace into one space and trims.
 pub fn sanitize(raw: &str) -> String {
     let raw = cap_input(raw);
     let mut out = String::with_capacity(raw.len());
@@ -127,7 +132,12 @@ pub fn sanitize(raw: &str) -> String {
             out.push(c);
         }
     }
-    out
+    // Second pass over at most 512 bytes: bound every grapheme cluster.
+    let mut bounded = String::with_capacity(out.len());
+    for cluster in out.graphemes(true) {
+        bounded.extend(cluster.chars().take(MAX_CLUSTER_CHARS));
+    }
+    bounded
 }
 
 /// Parses a terminal title. `Some` only when it starts with a glyph from [`GLYPHS`] followed by
@@ -148,36 +158,31 @@ pub fn parse_title(raw: &str) -> Option<AgentTitle> {
     })
 }
 
-/// Joins a following character onto the previous grapheme cluster. Approximation of UAX #29:
-/// combining marks, variation selectors, emoji skin tones, tag modifiers, ZWJ sequences and
-/// regional-indicator pairs. `unicode-segmentation` is not a dependency of `terminal_view`
-/// (only transitive), and adding one for a 28-character label is not worth a Cargo edit.
-fn cluster_starts(s: &str) -> impl Iterator<Item = usize> + '_ {
-    let mut prev_zwj = false;
-    let mut ri_open = false;
-    s.char_indices().filter_map(move |(i, c)| {
-        let extend = is_extend(c) || c == '\u{200D}';
-        let regional = ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
-        let joins = extend || prev_zwj || (regional && ri_open);
-        ri_open = regional && !ri_open;
-        prev_zwj = c == '\u{200D}';
-        (!joins).then_some(i)
-    })
-}
-
 /// The tab label for an agent: the session name, or the cwd folder name when the name is empty
 /// or the placeholder `Claude Code`; at most [`MAX_NAME_GRAPHEMES`] clusters then `…`.
 pub fn display_name(name: &str, cwd_folder: &str) -> String {
-    let name = sanitize(name);
-    let chosen = if name.is_empty() || name == PLACEHOLDER_NAME {
-        sanitize(cwd_folder)
-    } else {
-        name
-    };
-    let cut = cluster_starts(&chosen).nth(MAX_NAME_GRAPHEMES);
+    let chosen = chosen_name(name, cwd_folder);
+    let cut = chosen
+        .grapheme_indices(true)
+        .nth(MAX_NAME_GRAPHEMES)
+        .map(|(i, _)| i);
     match cut {
         Some(cut) => format!("{}…", &chosen[..cut]),
         None => chosen,
+    }
+}
+
+/// The sanitised session name, or the sanitised cwd folder when the name shows nothing (empty,
+/// only marks, selectors or U+2800) or is the placeholder `Claude Code`. Not truncated.
+fn chosen_name(name: &str, cwd_folder: &str) -> String {
+    let name = sanitize(name);
+    let blank = name
+        .chars()
+        .all(|c| c == ' ' || c == '\u{2800}' || is_extend(c) || is_invisible(c));
+    if blank || name == PLACEHOLDER_NAME {
+        sanitize(cwd_folder)
+    } else {
+        name
     }
 }
 
@@ -206,10 +211,11 @@ fn command_name(cmd: &str) -> &str {
     }
 }
 
-/// `command_name` of the input capped at [`MAX_INPUT_BYTES`], compared ASCII case-insensitively
+/// `command_name` (taken first, so a long path keeps its real basename) capped at
+/// [`MAX_INPUT_BYTES`], compared ASCII case-insensitively
 /// against `list` (no allocation).
 fn command_is(cmd: &str, list: &[&str]) -> bool {
-    let name = command_name(cap_input(cmd));
+    let name = cap_input(command_name(cmd));
     list.iter().any(|known| name.eq_ignore_ascii_case(known))
 }
 
@@ -400,12 +406,7 @@ fn snapshot(view: &TerminalView, cx: &App) -> Option<Snapshot> {
         .working_directory()
         .and_then(|dir| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_default();
-    let name = sanitize(&title.name);
-    let full_name = if name.is_empty() || name == PLACEHOLDER_NAME {
-        sanitize(&folder)
-    } else {
-        name
-    };
+    let full_name = chosen_name(&title.name, &folder);
     Some(Snapshot {
         kind: AgentKind::detect(&command, &[]),
         state: title.state,
@@ -521,6 +522,53 @@ mod tests {
             sanitize(&"a\u{301}b\u{301}".repeat(3)),
             "a\u{301}b\u{301}".repeat(3)
         );
+    }
+
+    #[test]
+    fn long_marks_in_one_cluster_are_bounded() {
+        let stacked = format!("a{}", "\u{301}\u{301}\u{301}\u{301}\u{E49}".repeat(46));
+        let clean = sanitize(&stacked);
+        assert!(clean.chars().count() <= 1 + 8, "{}", clean.chars().count());
+        assert!(display_name(&stacked, "f").chars().count() <= 10);
+        let thai = sanitize(&format!("ส{}", "\u{E49}".repeat(100)));
+        assert!(thai.chars().count() <= 8, "{}", thai.chars().count());
+        // A real Devanagari conjunct and a Thai syllable survive whole.
+        assert_eq!(sanitize("क्ष्म्य"), "क्ष्म्य");
+        assert_eq!(sanitize("ที่"), "ที่");
+    }
+
+    #[test]
+    fn invisibles_between_marks_do_not_reset_the_mark_run() {
+        let s = format!("a{}", "\u{301}\u{200B}".repeat(10));
+        assert_eq!(sanitize(&s), format!("a{}", "\u{301}".repeat(4)));
+    }
+
+    #[test]
+    fn variation_selectors_and_fillers_are_dropped() {
+        assert_eq!(
+            sanitize("a\u{FE00}\u{FE0D}\u{E0100}\u{115F}\u{17B4}b"),
+            "ab"
+        );
+    }
+
+    #[test]
+    fn long_path_keeps_its_real_basename() {
+        let shell = format!("/{}/zsh", "a".repeat(600));
+        assert!(is_shell(&shell));
+        let claude = format!("/{}/claude", "a".repeat(600));
+        assert_eq!(AgentKind::detect(&claude, &[]), AgentKind::Claude);
+    }
+
+    #[test]
+    fn marks_only_or_braille_blank_name_falls_back_to_folder() {
+        for raw in ["✳ \u{FE0F}", "✳ \u{2800}", "✳ \u{301}\u{FE0F} \u{2800}"] {
+            let name = title(raw).name;
+            assert_eq!(
+                display_name(&name, "radius-bundles"),
+                "radius-bundles",
+                "{raw:?}"
+            );
+        }
     }
 
     #[test]
@@ -727,6 +775,12 @@ mod tests {
             ' ',
             '\n',
             '\u{FEFF}',
+            '\u{FE00}',
+            '\u{FE0D}',
+            '\u{E0100}',
+            '\u{115F}',
+            '\u{17B4}',
+            '\u{E49}',
         ];
         for round in 0..400 {
             let target = (next() % 4096) as usize;
@@ -751,6 +805,11 @@ mod tests {
             assert!(clean.len() <= MAX_INPUT_BYTES);
             assert!(!clean.chars().any(|c| c.is_control() || is_invisible(c)));
             assert!(!clean.contains("  ") && clean == clean.trim());
+            assert!(
+                clean
+                    .graphemes(true)
+                    .all(|g| g.chars().count() <= MAX_CLUSTER_CHARS)
+            );
             let shown = display_name(&s, &s);
             assert!(shown.len() <= 4 * MAX_INPUT_BYTES + 3);
             let argv = vec![s.clone(); 3];

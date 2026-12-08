@@ -2553,10 +2553,10 @@ mod tests {
     struct RailProbe(&'static str);
 
     impl Render for RailProbe {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let name = self.0;
             div()
-                .w(workspace::RAIL_WIDTH)
+                .w(workspace::dock::rail_width(cx))
                 .h_full()
                 .debug_selector(move || name.to_string())
         }
@@ -2568,6 +2568,8 @@ mod tests {
     ) {
         cx.executor().allow_parking();
         init_test(cx);
+        // The shipped default: icon-only rails, 40 px wide.
+        cx.update(|cx| cx.set_global(workspace::dock::RailLabels(false)));
 
         for (width, height) in [(1400., 900.), (1000., 700.)] {
             let fs = FakeFs::new(cx.executor());
