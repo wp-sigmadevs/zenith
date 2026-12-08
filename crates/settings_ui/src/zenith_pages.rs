@@ -59,15 +59,17 @@ pub(crate) fn item_layout(
     h_flex()
         .id(title)
         .min_w_0()
-        .min_h(px(56.))
         .gap(px(16.))
         .justify_between()
         .when(!sub_field, |this| {
-            this.pl(px(22.)).border_l_2().border_color(if modified {
-                accent
-            } else {
-                transparent_black()
-            })
+            this.min_h(px(56.))
+                .pl(px(22.))
+                .border_l_2()
+                .border_color(if modified {
+                    accent
+                } else {
+                    transparent_black()
+                })
         })
         .child(
             v_flex()
@@ -108,7 +110,7 @@ pub(crate) fn item_layout(
                         Label::new(key)
                             .buffer_font(cx)
                             .size(LabelSize::Custom(tokens::FS_PILL))
-                            .color(Color::Placeholder),
+                            .color(tokens::SETTINGS_KEY_COLOR),
                     )
                 }),
         )
@@ -275,7 +277,7 @@ mod tests {
         cx.update(|cx| {
             init(cx);
             cx.update_global(|store: &mut SettingsStore, cx| {
-                store.set_user_settings(user, cx);
+                let _ = store.set_user_settings(user, cx);
                 if let Some(project) = project {
                     store
                         .set_local_settings(
@@ -378,7 +380,9 @@ mod tests {
         let (cx, view) = draw_row(cx, r#"{"hard_tabs": true}"#, None, false);
         assert!(has(cx, "zenith-settings-badge-Modified"));
         cx.update(|_, cx| {
-            cx.update_global(|store: &mut SettingsStore, cx| store.set_user_settings("{}", cx));
+            cx.update_global(|store: &mut SettingsStore, cx| {
+                let _ = store.set_user_settings("{}", cx);
+            });
         });
         draw(cx, &view);
         assert!(!has(cx, "zenith-settings-badge-Modified"));
@@ -465,7 +469,19 @@ mod tests {
             window.focus_next(cx);
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("enter");
+        let focused = cx.update(|window, cx| window.focused(cx));
+        assert!(
+            focused.is_some_and(|focused| focused != control),
+            "Tab must move focus from the control to the reset arrow"
+        );
+        // A click needs the key-up of the same key (see gpui `div.rs` keyboard activation).
+        let enter = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
         assert_eq!(clicks.get(), 1);
     }
 }

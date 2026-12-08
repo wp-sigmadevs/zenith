@@ -239,6 +239,10 @@ pub const W_ALERT: Rems = r(440.);
 
 pub const FS_CAPS: Rems = r(11.);
 pub const FS_PILL: Rems = r(11.);
+
+/// Colour of the JSON key under a settings row (UI-11 11.3). `Color::Placeholder` is about
+/// 2.9:1 on One Light's page, under the 4.5:1 WCAG AA text minimum, so the key uses muted text.
+pub const SETTINGS_KEY_COLOR: ui::Color = ui::Color::Muted;
 pub const FS_SMALL: Rems = r(12.);
 pub const FS_BASE: Rems = r(13.);
 pub const FS_HEAD: Rems = r(14.);

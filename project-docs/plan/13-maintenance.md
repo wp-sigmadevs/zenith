@@ -14,6 +14,7 @@
 - Every clone that merges upstream runs once: `git config rerere.enabled true && git config rerere.autoupdate true` (local setting, not pushed; enabled in the main clone 2026-11-17). Resolutions live in `.git/rr-cache`, so a fresh clone starts with none.
 - Track time per merge in a log (`project-docs/plan/sync-log.md`) → kill criteria in README.
 - Each upstream release: scan changelog for features overlapping ours → drop ours if equivalent.
+- `render_settings_item_layout` in `crates/settings_ui/src/settings_ui.rs` is reduced to one statement that delegates to `zenith_pages::item_layout` (UI-11 11.3); upstream's ~55-line body is deleted and its argument list is mirrored in `item_layout`. An upstream edit to that function conflicts loudly at sync: port it into `item_layout`. The delegating call is 11 lines after rustfmt (UI-11 upstream budget: 8 lines at 6 sites, the owner approved 8; these 3 rustfmt lines need a lead-engineer/owner exception).
 
 ## Release (personal use)
 
