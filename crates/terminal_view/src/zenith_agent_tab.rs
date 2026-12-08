@@ -269,6 +269,215 @@ pub fn should_show(title: Option<&AgentTitle>, foreground_cmd: &str, is_task: bo
     title.is_some() && !is_task && !is_shell(foreground_cmd)
 }
 
+// ---- UI (chunk C2): tab label, state tag, tab-switcher text ----
+
+use gpui::{App, FontWeight, Global, Role, SharedString};
+use theme::ActiveTheme as _;
+use ui::prelude::*;
+use workspace::item::ItemEvent;
+use zenith_ui::{ZTooltip, tokens};
+
+use crate::TerminalView;
+
+/// Set by [`init`]. Without it every hook below is a no-op, so upstream's tests see Zed's tabs.
+struct AgentTabsEnabled;
+
+impl Global for AgentTabsEnabled {}
+
+/// Test seam: the foreground command of every terminal (a test terminal has no real process).
+#[cfg(test)]
+struct TestForeground(Option<String>);
+
+#[cfg(test)]
+impl Global for TestForeground {}
+
+/// Turns the agent tab on and keeps the tab fresh when the title changes. Called from
+/// `zenith::init` (feature `terminal_agent_tabs`).
+pub fn init(cx: &mut App) {
+    cx.set_global(AgentTabsEnabled);
+    cx.observe_new(|_: &mut TerminalView, _, cx| {
+        // The view re-emits the terminal's title event as `UpdateBreadcrumbs`; listening to
+        // the view (not the terminal) survives `set_terminal` swapping the terminal.
+        let mut last = None;
+        cx.subscribe_self::<ItemEvent>(move |view, event, cx| {
+            if !matches!(event, ItemEvent::UpdateBreadcrumbs) {
+                return;
+            }
+            let now = snapshot(view, cx);
+            // A spinner alternates two glyphs with the same state and name: no new tab render.
+            if now != last {
+                last = now;
+                cx.emit(ItemEvent::UpdateTab);
+            }
+        })
+        .detach();
+    })
+    .detach();
+}
+
+/// What the tab shows for an agent terminal. Equal snapshots render the same tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Snapshot {
+    kind: AgentKind,
+    state: AgentState,
+    /// Label part, cut to [`MAX_NAME_GRAPHEMES`]; empty when there is no name at all.
+    name: String,
+    /// The whole sanitised name, for the tooltip and the screen reader.
+    full_name: String,
+}
+
+impl Snapshot {
+    fn kind_word(&self) -> &'static str {
+        match self.kind {
+            AgentKind::Claude => "claude",
+            AgentKind::Codex => "codex",
+            AgentKind::Gemini => "gemini",
+            AgentKind::Agy => "agy",
+            AgentKind::Unknown => "agent",
+        }
+    }
+
+    fn kind_title(&self) -> &'static str {
+        match self.kind {
+            AgentKind::Claude => "Claude Code",
+            AgentKind::Codex => "Codex",
+            AgentKind::Gemini => "Gemini",
+            AgentKind::Agy => "Agy",
+            AgentKind::Unknown => "Agent",
+        }
+    }
+
+    fn label(&self) -> String {
+        if self.name.is_empty() {
+            self.kind_word().to_string()
+        } else {
+            format!("{} · {}", self.kind_word(), self.name)
+        }
+    }
+
+    /// `Claude Code · <name> · Running`: the tab switcher, the screen reader and the tooltip.
+    fn text(&self) -> String {
+        let state = state_word(self.state);
+        if self.full_name.is_empty() {
+            format!("{} · {state}", self.kind_title())
+        } else {
+            format!("{} · {} · {state}", self.kind_title(), self.full_name)
+        }
+    }
+}
+
+/// The state as a word (a state is never shown by colour alone).
+fn state_word(state: AgentState) -> &'static str {
+    match state {
+        AgentState::Working => "Running",
+        AgentState::Idle => "Idle",
+    }
+}
+
+fn foreground(terminal: &terminal::Terminal, cx: &App) -> Option<String> {
+    #[cfg(test)]
+    if let Some(over) = cx.try_global::<TestForeground>() {
+        return over.0.clone();
+    }
+    let _ = cx;
+    terminal.foreground_process_command_name()
+}
+
+/// The agent tab state of `view`, or `None` for an ordinary terminal tab (or when [`init`] has
+/// not run, the title has no agent glyph, the foreground process is unknown or a shell, or the
+/// terminal runs a task).
+fn snapshot(view: &TerminalView, cx: &App) -> Option<Snapshot> {
+    if !cx.has_global::<AgentTabsEnabled>() {
+        return None;
+    }
+    let terminal = view.terminal().read(cx);
+    let title = parse_title(&terminal.breadcrumb_text)?;
+    let command = foreground(terminal, cx)?;
+    if !should_show(Some(&title), &command, terminal.task().is_some()) {
+        return None;
+    }
+    let folder = terminal
+        .working_directory()
+        .and_then(|dir| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    let name = sanitize(&title.name);
+    let full_name = if name.is_empty() || name == PLACEHOLDER_NAME {
+        sanitize(&folder)
+    } else {
+        name
+    };
+    Some(Snapshot {
+        kind: AgentKind::detect(&command, &[]),
+        state: title.state,
+        name: display_name(&title.name, &folder),
+        full_name,
+    })
+}
+
+/// Tab title, icon and icon colour: an agent tab gets the orange bot and `claude · <name>`
+/// (a user's custom title still wins the text); anything else comes back unchanged.
+pub fn label(
+    view: &TerminalView,
+    title: String,
+    icon: IconName,
+    icon_color: Color,
+    cx: &App,
+) -> (SharedString, IconName, Color) {
+    let Some(agent) = snapshot(view, cx) else {
+        return (title.into(), icon, icon_color);
+    };
+    let custom = view
+        .custom_title
+        .as_ref()
+        .is_some_and(|title| !title.trim().is_empty());
+    let title = if custom { title } else { agent.label() };
+    (
+        title.into(),
+        IconName::ZenithBot,
+        Color::Custom(tokens::agent_for(cx.theme())),
+    )
+}
+
+/// The state tag after the label: `Running` as a blue tag with an icon and the word. Idle has
+/// no tag (the text for a screen reader says "Idle"). Waiting is chunk C3.
+pub fn tag(view: &TerminalView, cx: &App) -> Option<impl IntoElement> {
+    let agent = snapshot(view, cx)?;
+    if agent.state != AgentState::Working {
+        return None;
+    }
+    let fg = tokens::rgb(tokens::ON_PRIMARY);
+    let text = agent.text();
+    Some(
+        h_flex()
+            .id(("agent-tab-state", view.self_handle.entity_id()))
+            .flex_none()
+            .h(px(18.))
+            .px(px(6.))
+            .gap(px(3.))
+            .rounded(tokens::R_BADGE)
+            .bg(tokens::rgb(tokens::PRIMARY))
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .tooltip(ZTooltip::text(text))
+            .child(
+                Icon::new(IconName::LoadCircle)
+                    .size(IconSize::XSmall)
+                    .color(Color::Custom(fg)),
+            )
+            .child(
+                Label::new(state_word(agent.state))
+                    .size(LabelSize::Custom(tokens::FS_CAPS))
+                    .weight(FontWeight::SEMIBOLD)
+                    .color(Color::Custom(fg)),
+            ),
+    )
+}
+
+/// Text for the tab switcher and screen readers; `None` when this is not an agent tab.
+pub fn text(view: &TerminalView, cx: &App) -> Option<SharedString> {
+    snapshot(view, cx).map(|agent| agent.text().into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,5 +818,260 @@ mod tests {
         }
         // The session ends with the reset: no agent state left.
         assert_eq!(prev, None);
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use gpui::{Context, Entity, Render, TestAppContext, Window};
+    use std::{cell::Cell, rc::Rc};
+    use task::SpawnInTerminal;
+    use terminal::Terminal;
+    use workspace::item::{Item as _, TabContentParams};
+
+    /// Renders a terminal's tab content, as the pane does.
+    struct Probe(Entity<TerminalView>, Rc<Cell<bool>>);
+
+    impl Render for Probe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.1.set(true);
+            self.0
+                .read(cx)
+                .tab_content(TabContentParams::default(), window, cx)
+        }
+    }
+
+    const IDLE: &str = "✳ Fix login";
+    const RUNNING: &str = "◐ Fix login";
+
+    /// A terminal tab in a test window whose foreground command is `foreground`; `init` runs
+    /// first when `enabled` (so the view is seen by `observe_new`, as at startup).
+    async fn setup(
+        cx: &mut TestAppContext,
+        enabled: bool,
+        foreground: &str,
+        task: bool,
+    ) -> (Entity<TerminalView>, Entity<Terminal>) {
+        cx.executor().allow_parking();
+        let (project, workspace) = crate::tests::init_test(cx).await;
+        cx.update(|cx| {
+            if enabled {
+                init(cx);
+            }
+            cx.set_global(TestForeground(Some(foreground.to_string())));
+        });
+        let terminal = if task {
+            let spawn = SpawnInTerminal {
+                command: Some("true".into()),
+                ..Default::default()
+            };
+            project
+                .update(cx, |project, cx| project.create_terminal_task(spawn, cx))
+                .await
+                .unwrap()
+        } else {
+            project
+                .update(cx, |project, cx| project.create_terminal_shell(None, cx))
+                .await
+                .unwrap()
+        };
+        let view = cx
+            .add_window(|window, cx| {
+                TerminalView::new(
+                    terminal.clone(),
+                    workspace.downgrade(),
+                    None,
+                    project.downgrade(),
+                    window,
+                    cx,
+                )
+            })
+            .root(cx)
+            .unwrap();
+        (view, terminal)
+    }
+
+    /// What an OSC 0/2 title does inside `Terminal` (`process_event` is private).
+    fn set_title(cx: &mut TestAppContext, terminal: &Entity<Terminal>, title: &str) {
+        terminal.update(cx, |terminal, cx| {
+            terminal.breadcrumb_text = title.to_string();
+            cx.emit(terminal::Event::BreadcrumbsChanged);
+        });
+    }
+
+    fn text(cx: &mut TestAppContext, view: &Entity<TerminalView>) -> String {
+        view.read_with(cx, |view, cx| view.tab_content_text(0, cx).to_string())
+    }
+
+    fn upstream_text(cx: &mut TestAppContext, terminal: &Entity<Terminal>) -> String {
+        terminal.read_with(cx, |terminal, _| terminal.title(true))
+    }
+
+    fn has_tag(cx: &mut TestAppContext, view: &Entity<TerminalView>) -> bool {
+        view.read_with(cx, |view, cx| tag(view, cx).is_some())
+    }
+
+    #[gpui::test]
+    async fn agent_title_sets_tab_text(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        set_title(cx, &terminal, IDLE);
+        assert_eq!(text(cx, &view), "Claude Code · Fix login · Idle");
+        let (label, icon, _) = view.read_with(cx, |view, cx| {
+            super::label(
+                view,
+                "upstream".into(),
+                IconName::Terminal,
+                Color::Muted,
+                cx,
+            )
+        });
+        assert_eq!(label.as_ref(), "claude · Fix login");
+        assert_eq!(icon, IconName::ZenithBot);
+    }
+
+    #[gpui::test]
+    async fn plain_shell_tab_text_unchanged(cx: &mut TestAppContext) {
+        // A shell in the foreground means the agent exited and the glyph title is stale.
+        let (view, terminal) = setup(cx, true, "zsh", false).await;
+        set_title(cx, &terminal, RUNNING);
+        assert_eq!(text(cx, &view), upstream_text(cx, &terminal));
+        assert!(!has_tag(cx, &view));
+        // No glyph: not an agent either, even with an agent process in the foreground.
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        set_title(cx, &terminal, "just a title");
+        assert_eq!(text(cx, &view), upstream_text(cx, &terminal));
+        let (label, icon, _) = view.read_with(cx, |view, cx| {
+            super::label(
+                view,
+                "upstream".into(),
+                IconName::Terminal,
+                Color::Muted,
+                cx,
+            )
+        });
+        assert_eq!((label.as_ref(), icon), ("upstream", IconName::Terminal));
+    }
+
+    #[gpui::test]
+    async fn custom_title_kept_for_agent_tab(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        set_title(cx, &terminal, RUNNING);
+        view.update(cx, |view, cx| view.set_custom_title(Some("api".into()), cx));
+        assert_eq!(text(cx, &view), "api");
+        let (label, icon, _) = view.read_with(cx, |view, cx| {
+            super::label(view, "api".into(), IconName::Terminal, Color::Muted, cx)
+        });
+        assert_eq!((label.as_ref(), icon), ("api", IconName::ZenithBot));
+        assert!(has_tag(cx, &view), "the state tag still shows");
+    }
+
+    #[gpui::test]
+    async fn task_terminal_ignores_agent_title(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", true).await;
+        set_title(cx, &terminal, RUNNING);
+        assert_eq!(text(cx, &view), upstream_text(cx, &terminal));
+        assert!(!has_tag(cx, &view));
+    }
+
+    #[gpui::test]
+    async fn agent_tabs_off_without_init(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, false, "claude", false).await;
+        set_title(cx, &terminal, RUNNING);
+        assert_eq!(text(cx, &view), upstream_text(cx, &terminal));
+        assert!(!has_tag(cx, &view));
+        let (label, icon, _) = view.read_with(cx, |view, cx| {
+            super::label(
+                view,
+                "upstream".into(),
+                IconName::Terminal,
+                Color::Muted,
+                cx,
+            )
+        });
+        assert_eq!((label.as_ref(), icon), ("upstream", IconName::Terminal));
+    }
+
+    #[gpui::test]
+    async fn running_tag_shows_for_working_glyph(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        set_title(cx, &terminal, RUNNING);
+        assert!(has_tag(cx, &view));
+        assert_eq!(text(cx, &view), "Claude Code · Fix login · Running");
+    }
+
+    #[gpui::test]
+    async fn idle_has_no_tag(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        set_title(cx, &terminal, IDLE);
+        assert!(!has_tag(cx, &view));
+    }
+
+    #[gpui::test]
+    async fn update_tab_only_on_state_or_name_change(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        let updates = Rc::new(Cell::new(0));
+        let counter = updates.clone();
+        cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &ItemEvent, _| {
+                if matches!(event, ItemEvent::UpdateTab) {
+                    counter.set(counter.get() + 1);
+                }
+            })
+            .detach();
+        });
+        // Frames of the working spinner alternate glyphs but keep state and name.
+        for (title, want) in [
+            ("◐ Fix login", 1),
+            ("◑ Fix login", 1),
+            ("◐ Fix login", 1),
+            ("◒ Fix login", 1),
+            ("✳ Fix login", 2),
+            ("✳ Other name", 3),
+            ("✳ Other name", 3),
+        ] {
+            set_title(cx, &terminal, title);
+            assert_eq!(updates.get(), want, "after {title:?}");
+        }
+    }
+
+    #[gpui::test]
+    async fn tag_has_text_not_only_colour(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        set_title(cx, &terminal, RUNNING);
+        assert_eq!(state_word(AgentState::Working), "Running");
+        assert!(text(cx, &view).ends_with("Running"));
+        // The tag (icon, word, role, label, tooltip) lays out and paints.
+        assert!(has_tag(cx, &view));
+        let drawn = Rc::new(Cell::new(false));
+        let (_, vcx) = cx.add_window_view(|_, _| Probe(view.clone(), drawn.clone()));
+        vcx.run_until_parked();
+        assert!(drawn.get(), "the tab content was laid out and painted");
+    }
+
+    #[gpui::test]
+    async fn exit_reset_drops_agent_state(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        let updates = Rc::new(Cell::new(0));
+        let counter = updates.clone();
+        cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &ItemEvent, _| {
+                if matches!(event, ItemEvent::UpdateTab) {
+                    counter.set(counter.get() + 1);
+                }
+            })
+            .detach();
+        });
+        set_title(cx, &terminal, RUNNING);
+        assert!(has_tag(cx, &view));
+        assert_eq!(updates.get(), 1);
+        // Claude resets the title to the empty string on exit.
+        set_title(cx, &terminal, "");
+        assert!(!has_tag(cx, &view));
+        assert_eq!(text(cx, &view), upstream_text(cx, &terminal));
+        assert_eq!(updates.get(), 2, "the tab is redrawn without the agent");
+        // A new session with the same title is a change again (the old state was dropped).
+        set_title(cx, &terminal, RUNNING);
+        assert_eq!(updates.get(), 3);
     }
 }

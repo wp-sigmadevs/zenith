@@ -1629,6 +1629,7 @@ impl Item for TerminalView {
             },
             None => (IconName::Terminal, Color::Muted, None),
         };
+        let (title, icon, icon_color) = zenith_agent_tab::label(self, title, icon, icon_color, cx);
 
         let self_handle = self.self_handle.clone();
         h_flex()
@@ -1697,6 +1698,7 @@ impl Item for TerminalView {
                         )
                     }),
             )
+            .children(zenith_agent_tab::tag(self, cx))
             .into_any()
     }
 
@@ -1705,7 +1707,7 @@ impl Item for TerminalView {
             return custom_title.clone().into();
         }
         let terminal = self.terminal().read(cx);
-        terminal.title(detail == 0).into()
+        zenith_agent_tab::text(self, cx).unwrap_or_else(|| terminal.title(detail == 0).into())
     }
 
     fn telemetry_event_text(&self) -> Option<&'static str> {

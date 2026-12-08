@@ -85,6 +85,8 @@ pub fn init(cx: &mut App) {
     zenith_deploy::init(cx);
     #[cfg(feature = "menus")]
     zenith_menus::init(cx);
+    #[cfg(feature = "terminal_agent_tabs")]
+    terminal_view::zenith_agent_tab::init(cx);
 }
 
 /// The menu bar: upstream's menus in PhpStorm order with a Tools menu. Call instead of

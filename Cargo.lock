@@ -18460,6 +18460,7 @@ dependencies = [
  "util",
  "workspace",
  "zed_actions",
+ "zenith_ui",
 ]
 
 [[package]]
@@ -23220,6 +23221,7 @@ dependencies = [
  "onboarding",
  "project_panel",
  "settings",
+ "terminal_view",
  "theme",
  "util",
  "workspace",
