@@ -391,14 +391,18 @@ fn refresh(
 ) {
     let id = cx.entity_id();
     let detected = detect(view, cx);
+    // An ordinary terminal has no entry: no map write per wakeup.
+    let known = cx
+        .try_global::<Tracked>()
+        .is_some_and(|tracked| tracked.0.contains_key(&id));
+    if detected.is_none() && !known {
+        return;
+    }
     let mut st = cx
         .default_global::<Tracked>()
         .0
         .remove(&id)
         .unwrap_or_default();
-    if detected.is_none() && st.last.is_none() && st.pin.is_none() {
-        return;
-    }
     // Only a changed title is a title event (a breadcrumb setting toggle re-emits the same one).
     let raw = cap_input(&view.terminal().read(cx).breadcrumb_text);
     let title_event = breadcrumbs && st.title.as_deref() != Some(raw);
@@ -415,8 +419,10 @@ fn refresh(
                 .last
                 .as_ref()
                 .is_some_and(|last| last.state == AgentState::Working);
-            // A focused tab needs no nag.
-            let focused = window.is_some_and(|w| view.focus_handle.contains_focused(w, cx));
+            // A tab the user is looking at needs no nag; one in an inactive window (Alt-Tab to
+            // another app) does, and the focus-in on return clears it.
+            let focused = window
+                .is_some_and(|w| w.is_window_active() && view.focus_handle.contains_focused(w, cx));
             if was_working && !focused {
                 st.waiting = true;
             }
@@ -1052,8 +1058,8 @@ mod tests {
 mod ui_tests {
     use super::*;
     use gpui::{
-        Context, Entity, Focusable as _, KeyDownEvent, Keystroke, Render, TestAppContext, Window,
-        WindowHandle,
+        Context, Entity, Focusable as _, KeyDownEvent, Keystroke, Render, TestAppContext,
+        VisualTestContext, Window, WindowHandle,
     };
     use std::{cell::Cell, rc::Rc};
     use task::SpawnInTerminal;
@@ -1494,7 +1500,7 @@ mod ui_tests {
     }
 
     #[gpui::test]
-    async fn typing_needs_focus_so_leaves_no_waiting(cx: &mut TestAppContext) {
+    async fn focus_then_typing_leaves_no_waiting(cx: &mut TestAppContext) {
         let (window, view, _other, terminal) = setup_display(cx).await;
         set_title(cx, &terminal, RUNNING);
         set_title(cx, &terminal, IDLE);
@@ -1518,6 +1524,45 @@ mod ui_tests {
             .unwrap();
         assert!(!waiting(cx, &view));
         assert!(!has_tag(cx, &view));
+    }
+
+    #[gpui::test]
+    async fn waiting_while_the_window_is_inactive_clears_on_return(cx: &mut TestAppContext) {
+        let (window, view, _other, terminal) = setup_display(cx).await;
+        focus(cx, window, &view);
+        // The user switches to another app while this tab has focus.
+        VisualTestContext::from_window(window.into(), cx).deactivate_window();
+        set_title(cx, &terminal, RUNNING);
+        set_title(cx, &terminal, IDLE);
+        assert!(
+            waiting(cx, &view),
+            "a focused tab in an inactive window waits"
+        );
+        // Alt-Tab back: the window becomes active and the tab gets a fresh focus-in.
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        draw(cx, window);
+        assert!(!waiting(cx, &view), "the user is back at the tab");
+    }
+
+    #[gpui::test]
+    async fn waiting_on_an_unfocused_tab_survives_alt_tab_back(cx: &mut TestAppContext) {
+        let (window, view, _other, terminal) = setup_display(cx).await;
+        VisualTestContext::from_window(window.into(), cx).deactivate_window();
+        set_title(cx, &terminal, RUNNING);
+        set_title(cx, &terminal, IDLE);
+        assert!(waiting(cx, &view));
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        draw(cx, window);
+        assert!(
+            waiting(cx, &view),
+            "the other tab has focus, this one still waits"
+        );
     }
 
     #[gpui::test]
