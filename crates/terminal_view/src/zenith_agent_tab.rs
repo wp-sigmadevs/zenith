@@ -277,11 +277,13 @@ pub fn should_show(title: Option<&AgentTitle>, foreground_cmd: &str, is_task: bo
 
 // ---- UI (chunk C2): tab label, state tag, tab-switcher text ----
 
-use gpui::{App, FontWeight, Global, Role, SharedString};
+use std::collections::HashMap;
+
+use gpui::{App, EntityId, FontWeight, Global, Role, SharedString};
 use theme::ActiveTheme as _;
 use ui::prelude::*;
 use workspace::item::ItemEvent;
-use zenith_ui::{ZTooltip, tokens};
+use zenith_ui::{Tone, ZTooltip, tokens};
 
 use crate::TerminalView;
 
@@ -297,28 +299,139 @@ struct TestForeground(Option<String>);
 #[cfg(test)]
 impl Global for TestForeground {}
 
-/// Turns the agent tab on and keeps the tab fresh when the title changes. Called from
-/// `zenith::init` (feature `terminal_agent_tabs`).
+/// Per-view tracking, kept here so the view needs no new field. An ordinary terminal never has an
+/// entry; an entry is removed when the view is released.
+///
+/// Waiting never touches upstream's `has_bell`: `is_dirty` reads it, and a dirty terminal makes
+/// Cmd-Q and Close All ask "save all changes?". The orange tag is the only indicator.
+#[derive(Default)]
+struct Tracked(HashMap<EntityId, ViewState>);
+
+impl Global for Tracked {}
+
+#[derive(Default)]
+struct ViewState {
+    /// What the tab last showed; changes are detected against it.
+    last: Option<Snapshot>,
+    /// The last raw (capped) title: only a changed title re-pins, so a breadcrumb toggle does not.
+    title: Option<String>,
+    /// Foreground command at the last title change. A different command later (the agent died,
+    /// a shell, `vim`) hides the tab until the next title change: a stale glyph title must not
+    /// decorate another program. Cosmetic only, never a trust input. Behind `ssh` or `tmux` the
+    /// pin is `ssh`/`tmux`, so a stale remote title can decorate a remote program.
+    pin: Option<String>,
+    /// The agent went from working to idle while nobody looked at the tab. Cleared when the tab
+    /// gains focus, the agent works again, the title resets or the pin drops the agent.
+    waiting: bool,
+}
+
+/// Turns the agent tab on and keeps the tab fresh when the title or the foreground process
+/// changes. Called from `zenith::init` (feature `terminal_agent_tabs`).
 pub fn init(cx: &mut App) {
     cx.set_global(AgentTabsEnabled);
-    cx.observe_new(|_: &mut TerminalView, _, cx| {
-        // The view re-emits the terminal's title event as `UpdateBreadcrumbs`; listening to
-        // the view (not the terminal) survives `set_terminal` swapping the terminal.
-        let mut last = None;
-        cx.subscribe_self::<ItemEvent>(move |view, event, cx| {
-            if !matches!(event, ItemEvent::UpdateBreadcrumbs) {
-                return;
-            }
-            let now = snapshot(view, cx);
-            // A spinner alternates two glyphs with the same state and name: no new tab render.
-            if now != last {
-                last = now;
-                cx.emit(ItemEvent::UpdateTab);
-            }
+    cx.set_global(Tracked::default());
+    cx.observe_new(|view: &mut TerminalView, window: Option<&mut Window>, cx| {
+        let id = cx.entity_id();
+        cx.on_release(move |_, cx| {
+            cx.default_global::<Tracked>().0.remove(&id);
         })
         .detach();
+        // Listening to the view (not the terminal) survives `set_terminal` swapping the
+        // terminal: the view re-emits the title event as `UpdateBreadcrumbs` and a process
+        // change as `UpdateTab`.
+        match window {
+            Some(window) => {
+                cx.subscribe_in(
+                    &cx.entity(),
+                    &*window,
+                    |view, _, event: &ItemEvent, window, cx| {
+                        on_item_event(view, event, Some(&*window), cx)
+                    },
+                )
+                .detach();
+                // The user looked at the tab: the wait is over.
+                cx.on_focus_in(&view.focus_handle.clone(), window, |view, window, cx| {
+                    let id = cx.entity_id();
+                    if let Some(st) = cx.default_global::<Tracked>().0.get_mut(&id) {
+                        st.waiting = false;
+                    }
+                    refresh(view, false, Some(&*window), cx);
+                })
+                .detach();
+            }
+            None => cx
+                .subscribe_self(|view, event: &ItemEvent, cx| on_item_event(view, event, None, cx))
+                .detach(),
+        }
     })
     .detach();
+}
+
+fn on_item_event(
+    view: &mut TerminalView,
+    event: &ItemEvent,
+    window: Option<&Window>,
+    cx: &mut Context<TerminalView>,
+) {
+    match event {
+        ItemEvent::UpdateBreadcrumbs => refresh(view, true, window, cx),
+        ItemEvent::UpdateTab => refresh(view, false, window, cx),
+        _ => {}
+    }
+}
+
+/// Re-evaluates one view. O(1) and idempotent: `UpdateTab` goes out only when the snapshot
+/// changed, so a program flipping the title at frame rate costs one tab update per flip and
+/// nothing grows.
+fn refresh(
+    view: &mut TerminalView,
+    breadcrumbs: bool,
+    window: Option<&Window>,
+    cx: &mut Context<TerminalView>,
+) {
+    let id = cx.entity_id();
+    let detected = detect(view, cx);
+    let mut st = cx
+        .default_global::<Tracked>()
+        .0
+        .remove(&id)
+        .unwrap_or_default();
+    if detected.is_none() && st.last.is_none() && st.pin.is_none() {
+        return;
+    }
+    // Only a changed title is a title event (a breadcrumb setting toggle re-emits the same one).
+    let raw = cap_input(&view.terminal().read(cx).breadcrumb_text);
+    let title_event = breadcrumbs && st.title.as_deref() != Some(raw);
+    if title_event {
+        st.title = Some(raw.to_string());
+    }
+    if title_event || st.pin.is_none() {
+        st.pin = detected.as_ref().map(|(_, command)| command.clone());
+    }
+    let shown = detected.filter(|(_, command)| st.pin.as_deref() == Some(command.as_str()));
+    match shown.as_ref().map(|(title, _)| title.state) {
+        Some(AgentState::Idle) => {
+            let was_working = st
+                .last
+                .as_ref()
+                .is_some_and(|last| last.state == AgentState::Working);
+            // A focused tab needs no nag.
+            let focused = window.is_some_and(|w| view.focus_handle.contains_focused(w, cx));
+            if was_working && !focused {
+                st.waiting = true;
+            }
+        }
+        // Working again, or the agent is gone: the wait is over.
+        _ => st.waiting = false,
+    }
+    let now = shown.map(|(title, command)| build(view, title, &command, st.waiting, cx));
+    if now != st.last {
+        st.last = now;
+        cx.emit(ItemEvent::UpdateTab);
+    }
+    if st.last.is_some() || st.pin.is_some() {
+        cx.global_mut::<Tracked>().0.insert(id, st);
+    }
 }
 
 /// What the tab shows for an agent terminal. Equal snapshots render the same tab.
@@ -330,9 +443,29 @@ struct Snapshot {
     name: String,
     /// The whole sanitised name, for the tooltip and the screen reader.
     full_name: String,
+    /// Idle after working while nobody looked: the agent waits for the user.
+    waiting: bool,
 }
 
 impl Snapshot {
+    /// The tag icon: a bell for `Waiting`, a spinner for `Running`.
+    fn tag_icon(&self) -> IconName {
+        if self.waiting {
+            IconName::Bell
+        } else {
+            IconName::LoadCircle
+        }
+    }
+
+    /// The state as a word, `Waiting` included.
+    fn word(&self) -> &'static str {
+        if self.waiting {
+            "Waiting"
+        } else {
+            state_word(self.state)
+        }
+    }
+
     fn kind_word(&self) -> &'static str {
         match self.kind {
             AgentKind::Claude => "claude",
@@ -363,7 +496,7 @@ impl Snapshot {
 
     /// `Claude Code · <name> · Running`: the tab switcher, the screen reader and the tooltip.
     fn text(&self) -> String {
-        let state = state_word(self.state);
+        let state = self.word();
         if self.full_name.is_empty() {
             format!("{} · {state}", self.kind_title())
         } else {
@@ -389,30 +522,57 @@ fn foreground(terminal: &terminal::Terminal, cx: &App) -> Option<String> {
     terminal.foreground_process_command_name()
 }
 
-/// The agent tab state of `view`, or `None` for an ordinary terminal tab (or when [`init`] has
-/// not run, the title has no agent glyph, the foreground process is unknown or a shell, or the
-/// terminal runs a task).
-fn snapshot(view: &TerminalView, cx: &App) -> Option<Snapshot> {
+/// The title, the foreground command and the gate of [`should_show`]; `None` for an ordinary
+/// terminal tab (or when [`init`] has not run, the title has no agent glyph, the foreground
+/// process is unknown or a shell, or the terminal runs a task). Ignores the pin.
+fn detect(view: &TerminalView, cx: &App) -> Option<(AgentTitle, String)> {
     if !cx.has_global::<AgentTabsEnabled>() {
         return None;
     }
     let terminal = view.terminal().read(cx);
     let title = parse_title(&terminal.breadcrumb_text)?;
     let command = foreground(terminal, cx)?;
-    if !should_show(Some(&title), &command, terminal.task().is_some()) {
-        return None;
-    }
+    should_show(Some(&title), &command, terminal.task().is_some()).then_some((title, command))
+}
+
+fn build(
+    view: &TerminalView,
+    title: AgentTitle,
+    command: &str,
+    waiting: bool,
+    cx: &App,
+) -> Snapshot {
+    let terminal = view.terminal().read(cx);
     let folder = terminal
         .working_directory()
         .and_then(|dir| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_default();
-    let full_name = chosen_name(&title.name, &folder);
-    Some(Snapshot {
-        kind: AgentKind::detect(&command, &[]),
+    Snapshot {
+        kind: AgentKind::detect(command, &[]),
         state: title.state,
         name: display_name(&title.name, &folder),
-        full_name,
-    })
+        full_name: chosen_name(&title.name, &folder),
+        waiting: waiting && title.state == AgentState::Idle,
+    }
+}
+
+/// The agent tab state of `view`, or `None` for an ordinary terminal tab or one whose pinned
+/// foreground command changed since the last title.
+fn snapshot(view: &TerminalView, cx: &App) -> Option<Snapshot> {
+    let (title, command) = detect(view, cx)?;
+    let st = cx
+        .try_global::<Tracked>()
+        .and_then(|tracked| tracked.0.get(&view.self_handle.entity_id()));
+    if st.is_some_and(|st| st.pin.as_deref().is_some_and(|pin| pin != command)) {
+        return None;
+    }
+    Some(build(
+        view,
+        title,
+        &command,
+        st.is_some_and(|st| st.waiting),
+        cx,
+    ))
 }
 
 /// Tab title, icon and icon colour: an agent tab gets the orange bot and `claude · <name>`
@@ -439,14 +599,22 @@ pub fn label(
     )
 }
 
-/// The state tag after the label: `Running` as a blue tag with an icon and the word. Idle has
-/// no tag (the text for a screen reader says "Idle"). Waiting is chunk C3.
+/// The state tag after the label: `Running` as a blue tag with a spinner icon, `Waiting` as an
+/// orange agent tag with a bell, both with the word. Idle has no tag (the text for a screen
+/// reader says "Idle").
 pub fn tag(view: &TerminalView, cx: &App) -> Option<impl IntoElement> {
     let agent = snapshot(view, cx)?;
-    if agent.state != AgentState::Working {
+    if agent.state != AgentState::Working && !agent.waiting {
         return None;
     }
-    let fg = tokens::rgb(tokens::ON_PRIMARY);
+    let (bg, fg) = if agent.waiting {
+        Tone::Agent.colors(cx.theme())
+    } else {
+        (
+            tokens::rgb(tokens::PRIMARY),
+            tokens::rgb(tokens::ON_PRIMARY),
+        )
+    };
     let text = agent.text();
     Some(
         h_flex()
@@ -456,17 +624,17 @@ pub fn tag(view: &TerminalView, cx: &App) -> Option<impl IntoElement> {
             .px(px(6.))
             .gap(px(3.))
             .rounded(tokens::R_BADGE)
-            .bg(tokens::rgb(tokens::PRIMARY))
+            .bg(bg)
             .role(Role::Status)
             .aria_label(text.clone())
             .tooltip(ZTooltip::text(text))
             .child(
-                Icon::new(IconName::LoadCircle)
+                Icon::new(agent.tag_icon())
                     .size(IconSize::XSmall)
                     .color(Color::Custom(fg)),
             )
             .child(
-                Label::new(state_word(agent.state))
+                Label::new(agent.word())
                     .size(LabelSize::Custom(tokens::FS_CAPS))
                     .weight(FontWeight::SEMIBOLD)
                     .color(Color::Custom(fg)),
@@ -883,11 +1051,17 @@ mod tests {
 #[cfg(test)]
 mod ui_tests {
     use super::*;
-    use gpui::{Context, Entity, Render, TestAppContext, Window};
+    use gpui::{
+        Context, Entity, Focusable as _, KeyDownEvent, Keystroke, Render, TestAppContext, Window,
+        WindowHandle,
+    };
     use std::{cell::Cell, rc::Rc};
     use task::SpawnInTerminal;
     use terminal::Terminal;
-    use workspace::item::{Item as _, TabContentParams};
+    use workspace::{
+        MultiWorkspace, SplitDirection,
+        item::{Item as _, TabContentParams},
+    };
 
     /// Renders a terminal's tab content, as the pane does.
     struct Probe(Entity<TerminalView>, Rc<Cell<bool>>);
@@ -912,6 +1086,20 @@ mod ui_tests {
         foreground: &str,
         task: bool,
     ) -> (Entity<TerminalView>, Entity<Terminal>) {
+        let (_, view, terminal) = setup_window(cx, enabled, foreground, task).await;
+        (view, terminal)
+    }
+
+    async fn setup_window(
+        cx: &mut TestAppContext,
+        enabled: bool,
+        foreground: &str,
+        task: bool,
+    ) -> (
+        WindowHandle<TerminalView>,
+        Entity<TerminalView>,
+        Entity<Terminal>,
+    ) {
         cx.executor().allow_parking();
         let (project, workspace) = crate::tests::init_test(cx).await;
         cx.update(|cx| {
@@ -935,20 +1123,18 @@ mod ui_tests {
                 .await
                 .unwrap()
         };
-        let view = cx
-            .add_window(|window, cx| {
-                TerminalView::new(
-                    terminal.clone(),
-                    workspace.downgrade(),
-                    None,
-                    project.downgrade(),
-                    window,
-                    cx,
-                )
-            })
-            .root(cx)
-            .unwrap();
-        (view, terminal)
+        let window = cx.add_window(|window, cx| {
+            TerminalView::new(
+                terminal.clone(),
+                workspace.downgrade(),
+                None,
+                project.downgrade(),
+                window,
+                cx,
+            )
+        });
+        let view = window.root(cx).unwrap();
+        (window, view, terminal)
     }
 
     /// What an OSC 0/2 title does inside `Terminal` (`process_event` is private).
@@ -1132,5 +1318,458 @@ mod ui_tests {
         // A new session with the same title is a change again (the old state was dropped).
         set_title(cx, &terminal, RUNNING);
         assert_eq!(updates.get(), 3);
+    }
+
+    // ---- chunk C3: Waiting, stale titles, no churn ----
+
+    fn count_updates(cx: &mut TestAppContext, view: &Entity<TerminalView>) -> Rc<Cell<usize>> {
+        let updates = Rc::new(Cell::new(0));
+        let counter = updates.clone();
+        cx.update(|cx| {
+            cx.subscribe(view, move |_, event: &ItemEvent, _| {
+                if matches!(event, ItemEvent::UpdateTab) {
+                    counter.set(counter.get() + 1);
+                }
+            })
+            .detach();
+        });
+        updates
+    }
+
+    fn bell(cx: &mut TestAppContext, view: &Entity<TerminalView>) -> bool {
+        view.read_with(cx, |view, _| view.has_bell())
+    }
+
+    fn dirty(cx: &mut TestAppContext, view: &Entity<TerminalView>) -> bool {
+        view.read_with(cx, |view, cx| view.is_dirty(cx))
+    }
+
+    /// Whether the tab shows Waiting right now.
+    fn waiting(cx: &mut TestAppContext, view: &Entity<TerminalView>) -> bool {
+        view.read_with(cx, |view, cx| {
+            snapshot(view, cx).is_some_and(|agent| agent.waiting)
+        })
+    }
+
+    fn tracked(cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| cx.global::<Tracked>().0.len())
+    }
+
+    /// An agent tab on a display-only terminal in a workspace window, beside a second focused
+    /// tab in another pane. No shell process whose output could reset the title behind a test's
+    /// back, and both panes are laid out before a test sets any title (a new layout makes the
+    /// emulator reset it); switching focus between them changes no layout.
+    async fn setup_display(
+        cx: &mut TestAppContext,
+    ) -> (
+        WindowHandle<MultiWorkspace>,
+        Entity<TerminalView>,
+        Entity<TerminalView>,
+        Entity<Terminal>,
+    ) {
+        let (project, workspace, window) = crate::tests::init_test_with_window(cx).await;
+        cx.update(|cx| {
+            init(cx);
+            cx.set_global(TestForeground(Some("claude".into())));
+        });
+        let (pane, terminal, view) =
+            crate::tests::add_display_only_terminal(&project, window, true, false, cx);
+        settle(cx, window);
+        window
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                let right = workspace.update(cx, |workspace, cx| {
+                    workspace.split_pane(pane, SplitDirection::Right, window, cx)
+                });
+                let handle = right.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+            })
+            .unwrap();
+        settle(cx, window);
+        let (_, _, other) =
+            crate::tests::add_display_only_terminal(&project, window, true, false, cx);
+        settle(cx, window);
+        settle(cx, window);
+        (window, view, other, terminal)
+    }
+
+    /// Draws one frame. Callers that need the terminals settled park the executor afterwards;
+    /// `focus` does not, because every frame of a display-only terminal queues an emulator
+    /// `ResetTitle` that would wipe the title the test just set.
+    fn draw(cx: &mut TestAppContext, window: WindowHandle<MultiWorkspace>) {
+        cx.update(|cx| {
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap()
+        });
+    }
+
+    fn settle(cx: &mut TestAppContext, window: WindowHandle<MultiWorkspace>) {
+        draw(cx, window);
+        cx.run_until_parked();
+    }
+
+    /// Moves focus to the view the way a click would, in an active window; focus listeners run
+    /// at the end of a frame.
+    fn focus(
+        cx: &mut TestAppContext,
+        window: WindowHandle<MultiWorkspace>,
+        view: &Entity<TerminalView>,
+    ) {
+        let handle = view.read_with(cx, |view, _| view.focus_handle.clone());
+        window
+            .update(cx, |_, window, cx| window.focus(&handle, cx))
+            .unwrap();
+        draw(cx, window);
+    }
+
+    fn emit_terminal(cx: &mut TestAppContext, terminal: &Entity<Terminal>, event: terminal::Event) {
+        terminal.update(cx, |_, cx| cx.emit(event));
+    }
+
+    fn set_foreground(cx: &mut TestAppContext, command: &str) {
+        cx.update(|cx| cx.set_global(TestForeground(Some(command.into()))));
+    }
+
+    #[gpui::test]
+    async fn working_then_idle_marks_waiting_when_unfocused(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        set_title(cx, &terminal, RUNNING);
+        assert!(!waiting(cx, &view));
+        set_title(cx, &terminal, IDLE);
+        assert!(waiting(cx, &view));
+        assert_eq!(text(cx, &view), "Claude Code · Fix login · Waiting");
+        assert!(has_tag(cx, &view));
+        assert!(!bell(cx, &view), "upstream's bell state is not ours to set");
+        assert!(!dirty(cx, &view));
+    }
+
+    #[gpui::test]
+    async fn working_then_idle_focused_does_not_wait(cx: &mut TestAppContext) {
+        let (window, view, _other, terminal) = setup_display(cx).await;
+        focus(cx, window, &view);
+        set_title(cx, &terminal, RUNNING);
+        set_title(cx, &terminal, IDLE);
+        assert!(!waiting(cx, &view));
+        assert_eq!(text(cx, &view), "Claude Code · Fix login · Idle");
+        assert!(!has_tag(cx, &view));
+    }
+
+    #[gpui::test]
+    async fn first_idle_is_not_waiting(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        set_title(cx, &terminal, "✳ Claude Code");
+        set_title(cx, &terminal, IDLE);
+        assert!(!waiting(cx, &view));
+        assert!(text(cx, &view).ends_with("Idle"));
+        assert!(!has_tag(cx, &view));
+    }
+
+    #[gpui::test]
+    async fn working_again_clears_waiting(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        set_title(cx, &terminal, RUNNING);
+        set_title(cx, &terminal, IDLE);
+        assert!(waiting(cx, &view));
+        set_title(cx, &terminal, RUNNING);
+        assert!(!waiting(cx, &view));
+        assert_eq!(text(cx, &view), "Claude Code · Fix login · Running");
+        // Idle again without a new working phase in between stays a plain Idle.
+        set_title(cx, &terminal, IDLE);
+        assert!(waiting(cx, &view), "a new working to idle step waits again");
+    }
+
+    #[gpui::test]
+    async fn focus_clears_waiting(cx: &mut TestAppContext) {
+        let (window, view, _other, terminal) = setup_display(cx).await;
+        let updates = count_updates(cx, &view);
+        set_title(cx, &terminal, RUNNING);
+        set_title(cx, &terminal, IDLE);
+        assert!(waiting(cx, &view));
+        let before = updates.get();
+        focus(cx, window, &view);
+        assert!(!waiting(cx, &view), "the user looked at the tab");
+        assert_eq!(text(cx, &view), "Claude Code · Fix login · Idle");
+        assert!(!has_tag(cx, &view));
+        assert_eq!(updates.get(), before + 1, "the tab redraws once");
+    }
+
+    #[gpui::test]
+    async fn typing_needs_focus_so_leaves_no_waiting(cx: &mut TestAppContext) {
+        let (window, view, _other, terminal) = setup_display(cx).await;
+        set_title(cx, &terminal, RUNNING);
+        set_title(cx, &terminal, IDLE);
+        assert!(waiting(cx, &view));
+        // Keys reach a terminal only when it has focus, and focus ends the wait.
+        focus(cx, window, &view);
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.key_down(
+                        &KeyDownEvent {
+                            keystroke: Keystroke::parse("a").unwrap(),
+                            is_held: false,
+                            prefer_character_input: true,
+                        },
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap();
+        assert!(!waiting(cx, &view));
+        assert!(!has_tag(cx, &view));
+    }
+
+    #[gpui::test]
+    async fn real_bell_is_never_touched(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        // A BEL as upstream records it (`Event::Bell` sets this field).
+        view.update(cx, |view, _| view.has_bell = true);
+        for title in [RUNNING, IDLE, RUNNING, IDLE, "", IDLE] {
+            set_title(cx, &terminal, title);
+            assert!(bell(cx, &view), "the real bell survives {title:?}");
+            assert!(dirty(cx, &view), "upstream's dirty dot is unchanged");
+        }
+        // Without a bell nothing becomes dirty, Waiting included.
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        set_title(cx, &terminal, RUNNING);
+        set_title(cx, &terminal, IDLE);
+        assert!(waiting(cx, &view));
+        assert!(!bell(cx, &view) && !dirty(cx, &view));
+    }
+
+    #[gpui::test]
+    async fn waiting_agent_tab_is_not_dirty_and_never_prompts_on_close(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = crate::tests::init_test_with_window(cx).await;
+        cx.update(|cx| {
+            init(cx);
+            cx.set_global(TestForeground(Some("claude".into())));
+        });
+        let (_, terminal_1, view_1) =
+            crate::tests::add_display_only_terminal(&project, window_handle, false, false, cx);
+        let (_, terminal_2, view_2) =
+            crate::tests::add_display_only_terminal(&project, window_handle, false, false, cx);
+        for (terminal, view) in [(&terminal_1, &view_1), (&terminal_2, &view_2)] {
+            set_title(cx, terminal, RUNNING);
+            set_title(cx, terminal, IDLE);
+            assert!(waiting(cx, view), "both tabs wait");
+            assert!(!dirty(cx, view));
+        }
+        let quit = |cx: &mut TestAppContext| {
+            window_handle
+                .update(cx, |multi_workspace, window, cx| {
+                    multi_workspace
+                        .workspace()
+                        .clone()
+                        .update(cx, |workspace, cx| {
+                            workspace.prepare_to_close(workspace::CloseIntent::Quit, window, cx)
+                        })
+                })
+                .unwrap()
+        };
+        let task = quit(cx);
+        cx.run_until_parked();
+        assert!(
+            !cx.has_pending_prompt(),
+            "no save-all prompt for Waiting tabs"
+        );
+        assert!(task.await.unwrap());
+        // Control: a real bell makes the tab dirty and the same close asks.
+        view_1.update(cx, |view, _| view.has_bell = true);
+        view_2.update(cx, |view, _| view.has_bell = true);
+        let _task = quit(cx);
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "the control close does prompt");
+    }
+
+    #[gpui::test]
+    async fn tracked_entry_is_removed_when_the_view_is_released(cx: &mut TestAppContext) {
+        let (window, view, terminal) = setup_window(cx, true, "claude", false).await;
+        set_title(cx, &terminal, RUNNING);
+        set_title(cx, &terminal, IDLE);
+        assert!(waiting(cx, &view));
+        assert_eq!(tracked(cx), 1);
+        drop(view);
+        drop(terminal);
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(tracked(cx), 0);
+    }
+
+    #[gpui::test]
+    async fn reset_title_drops_agent_state(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        set_title(cx, &terminal, RUNNING);
+        set_title(cx, &terminal, IDLE);
+        assert!(waiting(cx, &view));
+        set_title(cx, &terminal, "");
+        assert!(!waiting(cx, &view));
+        assert!(!has_tag(cx, &view));
+        assert_eq!(text(cx, &view), upstream_text(cx, &terminal));
+        assert_eq!(tracked(cx), 0, "nothing is kept for a reset tab");
+        // A new session whose first title is idle is not Waiting (the old wait is gone).
+        set_title(cx, &terminal, IDLE);
+        assert!(!waiting(cx, &view));
+    }
+
+    #[gpui::test]
+    async fn foreground_shell_drops_stale_agent_state(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        let updates = count_updates(cx, &view);
+        set_title(cx, &terminal, RUNNING);
+        set_title(cx, &terminal, IDLE);
+        assert!(waiting(cx, &view));
+        let before = updates.get();
+        // Claude dies without resetting the title; the shell takes the foreground.
+        set_foreground(cx, "zsh");
+        emit_terminal(cx, &terminal, terminal::Event::TitleChanged);
+        assert!(!has_tag(cx, &view));
+        assert_eq!(text(cx, &view), upstream_text(cx, &terminal));
+        // Upstream re-emits `TitleChanged` as one `UpdateTab`; ours is the second.
+        assert_eq!(
+            updates.get(),
+            before + 2,
+            "one redraw of ours without the agent"
+        );
+        // The stale `✳ name` title must not decorate the next program either.
+        set_foreground(cx, "vim");
+        emit_terminal(cx, &terminal, terminal::Event::TitleChanged);
+        assert!(!has_tag(cx, &view));
+        assert_eq!(text(cx, &view), upstream_text(cx, &terminal));
+        // A fresh session: the old wait is gone, an idle first title is plain Idle.
+        set_foreground(cx, "claude");
+        set_title(cx, &terminal, "✳ Fix login 2");
+        assert_eq!(text(cx, &view), "Claude Code · Fix login 2 · Idle");
+    }
+
+    #[gpui::test]
+    async fn unchanged_title_does_not_repin(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        set_title(cx, &terminal, RUNNING);
+        set_foreground(cx, "vim");
+        emit_terminal(cx, &terminal, terminal::Event::TitleChanged);
+        assert!(!has_tag(cx, &view));
+        // The same title again (a breadcrumb setting toggle re-emits it) is not a title event.
+        set_title(cx, &terminal, RUNNING);
+        assert!(!has_tag(cx, &view), "the pin stays on claude");
+        // A changed title is one.
+        set_title(cx, &terminal, "◑ Fix login");
+        assert!(has_tag(cx, &view));
+    }
+
+    #[gpui::test]
+    async fn late_process_info_still_shows_the_tab(cx: &mut TestAppContext) {
+        // The title can arrive before the process cache knows the agent is in the foreground.
+        let (view, terminal) = setup(cx, true, "zsh", false).await;
+        set_title(cx, &terminal, IDLE);
+        assert!(!has_tag(cx, &view));
+        set_foreground(cx, "claude");
+        emit_terminal(cx, &terminal, terminal::Event::TitleChanged);
+        assert_eq!(text(cx, &view), "Claude Code · Fix login · Idle");
+    }
+
+    #[gpui::test]
+    async fn spinner_frames_emit_single_update_tab(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        let updates = count_updates(cx, &view);
+        for frame in ["◐", "◑", "◒", "◓"].iter().cycle().take(100) {
+            set_title(cx, &terminal, &format!("{frame} Fix login"));
+        }
+        assert_eq!(updates.get(), 1);
+        assert!(!waiting(cx, &view));
+        // Idle after the spinner: state and waiting change together, one update.
+        set_title(cx, &terminal, IDLE);
+        assert_eq!(updates.get(), 2);
+        assert!(waiting(cx, &view));
+        // The same idle title again changes nothing.
+        set_title(cx, &terminal, IDLE);
+        // Only upstream's own `UpdateTab` for `TitleChanged`; the snapshot is unchanged.
+        emit_terminal(cx, &terminal, terminal::Event::TitleChanged);
+        assert_eq!(updates.get(), 3);
+    }
+
+    #[gpui::test]
+    async fn rapid_flip_does_not_churn(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        let updates = count_updates(cx, &view);
+        let mut waits = 0;
+        for i in 0..1000 {
+            let idle = i % 2 == 1;
+            set_title(cx, &terminal, if idle { IDLE } else { RUNNING });
+            // Waiting follows each working to idle step and is gone when working again.
+            assert_eq!(waiting(cx, &view), idle);
+            waits += usize::from(waiting(cx, &view));
+            assert_eq!(tracked(cx), 1, "no state grows per flip");
+            assert!(!bell(cx, &view));
+        }
+        assert_eq!(waits, 500);
+        assert_eq!(updates.get(), 1000, "one update per real transition");
+        // Stuck on one frame: nothing more, however often it repeats.
+        for _ in 0..1000 {
+            set_title(cx, &terminal, IDLE);
+        }
+        assert_eq!(updates.get(), 1000);
+        set_title(cx, &terminal, "");
+        assert_eq!(tracked(cx), 0);
+    }
+
+    #[gpui::test]
+    async fn plain_terminal_keeps_no_state(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "zsh", false).await;
+        set_title(cx, &terminal, "just a title");
+        emit_terminal(cx, &terminal, terminal::Event::Wakeup);
+        assert!(!has_tag(cx, &view));
+        assert_eq!(tracked(cx), 0);
+    }
+
+    #[gpui::test]
+    async fn waiting_tag_has_icon_and_word(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        set_title(cx, &terminal, RUNNING);
+        set_title(cx, &terminal, IDLE);
+        let agent = view.read_with(cx, |view, cx| snapshot(view, cx)).unwrap();
+        assert_eq!(
+            (agent.tag_icon(), agent.word()),
+            (IconName::Bell, "Waiting")
+        );
+        assert_eq!(agent.text(), "Claude Code · Fix login · Waiting");
+        // Running keeps its own icon and word.
+        set_title(cx, &terminal, RUNNING);
+        let agent = view.read_with(cx, |view, cx| snapshot(view, cx)).unwrap();
+        assert_eq!(
+            (agent.tag_icon(), agent.word()),
+            (IconName::LoadCircle, "Running")
+        );
+        // The Waiting tag lays out and paints.
+        set_title(cx, &terminal, IDLE);
+        assert!(has_tag(cx, &view));
+        let drawn = Rc::new(Cell::new(false));
+        let (_, vcx) = cx.add_window_view(|_, _| Probe(view.clone(), drawn.clone()));
+        vcx.run_until_parked();
+        assert!(drawn.get());
+    }
+
+    #[gpui::test]
+    async fn blank_name_uses_folder_fallback_in_text(cx: &mut TestAppContext) {
+        // `✳` + a lone emoji selector shows nothing as a name: the tab falls back like a bare glyph.
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        set_title(cx, &terminal, "✳");
+        let bare = text(cx, &view);
+        set_title(cx, &terminal, "✳ \u{FE0F}");
+        assert_eq!(text(cx, &view), bare);
+        let folder = terminal.read_with(cx, |terminal, _| {
+            terminal
+                .working_directory()
+                .and_then(|dir| dir.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_default()
+        });
+        let want = if folder.is_empty() {
+            "Claude Code · Idle".to_string()
+        } else {
+            format!("Claude Code · {folder} · Idle")
+        };
+        assert_eq!(text(cx, &view), want);
     }
 }
