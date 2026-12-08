@@ -42,5 +42,22 @@ awk '
 grep -Fq "ZENITH_CARGO_PROFILE: \${{ github.ref_type == 'tag' && 'release' ||" "$wf" || bad "profile not forced to release on tag refs"
 grep -Fq "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/zenith-v')" "$wf" || bad "release job not gated to tag push events"
 
+# 7. a tag push fails early (before the Rust install) when the release notes are missing, and the release job
+#    reads the notes with the script from a sparse checkout that includes the script, the notes and the template
+early=$(grep -nxF '      - name: Check this tag has release notes' "$wf" | head -n 1 | cut -d: -f1 || true)
+rust=$(grep -nF 'name: Install Rust toolchain' "$wf" | head -n 1 | cut -d: -f1 || true)
+[[ -n "$early" && -n "$rust" && "$early" -lt "$rust" ]] || bad "release-notes check step missing or not before 'Install Rust toolchain'"
+# the step must be gated to tag pushes by exactly this `if:` on its next line (not `if: false`, not absent)
+[[ -n "$early" ]] && { awk -v n="$early" 'NR==n+1{ exit !($0 == "        if: github.event_name == '"'"'push'"'"'") }' "$wf" || bad "release-notes check step lacks its exact 'if: github.event_name == push' line"; }
+# shellcheck disable=SC2016 # the literal $VERSION text is what the workflow line contains
+grep -qxF '        run: ./script/zenith-release-notes "$VERSION" "$REPO" > /dev/null' "$wf" || bad "early step does not run the script exactly"
+# shellcheck disable=SC2016
+grep -qxF '          ./script/zenith-release-notes "$VERSION" "$REPO" > release-notes.md' "$wf" || bad "release job does not write release-notes.md with the script exactly"
+grep -q 'continue-on-error' "$wf" && bad "continue-on-error present" || true
+for p in .github/release-notes-template.md project-docs/docs/release-notes/ script/zenith-release-notes; do
+  grep -qxF "            $p" "$wf" || bad "release sparse-checkout lacks $p"
+done
+grep -Fq 'sparse-checkout-cone-mode: false' "$wf" || bad "sparse-checkout-cone-mode: false missing"
+
 [[ $rc -eq 0 ]] && echo "check-release-workflow: OK ($wf)"
 exit $rc

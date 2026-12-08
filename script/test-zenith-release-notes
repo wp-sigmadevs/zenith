@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Tests for script/zenith-release-notes, using fixtures in a temp dir.
+set -uo pipefail
+d=$(cd "$(dirname "$0")" && pwd)
+S=$d/zenith-release-notes
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+fails=0
+n=0
+ok() { n=$((n + 1)); }
+fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
+
+mkdir "$T/notes"
+cp "$d/../.github/release-notes-template.md" "$T/tpl.md"
+notes() { # notes <version> <body-text>: writes a notes file with the given Release body
+  printf '# Notes\n\n## Release body\n\n%s\n\n## Sources (not part of the release body)\n\nsecret-source-line\n' "$2" > "$T/notes/zenith-v$1.md"
+}
+run() { # run <version> <repo> [template]: sets rc, out, err
+  out=$("$S" "$1" "$2" "$T/notes" "${3:-$T/tpl.md}" 2>"$T/err"); rc=$?; err=$(cat "$T/err")
+}
+want_fail() { # want_fail <label> [stderr-substring]
+  ok
+  [[ $rc -ne 0 ]] || fail "$1: expected failure, got rc 0"
+  [[ -z "$out" ]] || fail "$1: stdout not empty"
+  [[ -z "${2:-}" || "$err" == *"$2"* ]] || fail "$1: stderr lacks '$2' (got: $err)"
+}
+
+# 1. happy path and section order
+notes 0.2.0-beta.3 $'### What is new\n\n- one thing'
+run 0.2.0-beta.3 wp-sigmadevs/zenith
+ok; [[ $rc -eq 0 ]] || fail "1: rc $rc ($err)"
+p() { printf '%s\n' "$out" | grep -n -m1 -F -- "$1" | cut -d: -f1; }
+a=$(p '## Zenith 0.2.0-beta.3 for macOS'); b=$(p '### What is new'); c=$(p '### Not notarised'); e=$(p '### Install')
+ok; [[ -n "$a" && -n "$b" && -n "$c" && -n "$e" && "$a" -lt "$b" && "$b" -lt "$c" && "$c" -lt "$e" ]] || fail "1: section order ($a $b $c $e)"
+ok; [[ "$out" != *'@CHANGELOG@'* && "$out" != *'@VERSION@'* && "$out" != *'@REPO@'* ]] || fail "1: placeholder left"
+ok; [[ "$out" == *'--repo wp-sigmadevs/zenith'* ]] || fail "1: repo not substituted"
+ok; [[ "$out" != *secret-source-line* ]] || fail "1: text after the next ## leaked"
+
+# 2. missing file
+run 9.9.9 wp-sigmadevs/zenith; want_fail 2 "missing release notes"
+
+# 3. prerelease-style version
+notes 1.0.0-rc.1 'ok body'
+run 1.0.0-rc.1 wp-sigmadevs/zenith; ok; [[ $rc -eq 0 ]] || fail "3: rc $rc"
+
+# 4. bad versions
+for v in '../../etc/x' 'a/b' '' '1.0.0;id'; do run "$v" wp-sigmadevs/zenith; want_fail "4 '$v'" "bad version"; done
+
+# 5. bad repos
+for r in 'o/r|x' 'o/r&' 'o'; do run 1.0.0-rc.1 "$r"; want_fail "5 '$r'" "bad repo"; done
+
+# 6. no Release body heading
+printf '# Notes\n\nno heading\n' > "$T/notes/zenith-v2.0.0.md"
+run 2.0.0 wp-sigmadevs/zenith; want_fail 6 "empty release body"
+
+# 7. blank body
+notes 2.0.1 $'  \n\t'
+run 2.0.1 wp-sigmadevs/zenith; want_fail 7 "empty release body"
+
+# 8. symlinked notes file
+notes 2.0.2 'real body'; ln -s "$T/notes/zenith-v2.0.2.md" "$T/notes/zenith-v2.0.3.md"
+run 2.0.3 wp-sigmadevs/zenith; want_fail 8 "missing release notes"
+
+# 9. hostile body comes out byte-identical, nothing executed
+# shellcheck disable=SC2016 # the single quotes keep the hostile text literal
+hostile=$(printf '%s\n' "\$(touch $T/pwned)" '`touch '"$T"'/pwned2`' 'a & b \1 \n \| @VERSION@ @REPO@' '${{ github.token }}')
+notes 3.0.0 "$hostile"
+run 3.0.0 wp-sigmadevs/zenith
+ok; [[ $rc -eq 0 ]] || fail "9: rc $rc ($err)"
+ok; [[ "$out" == *"$hostile"* ]] || fail "9: hostile body altered"
+ok; [[ ! -e "$T/pwned" && ! -e "$T/pwned2" ]] || fail "9: body was executed"
+
+# 10. size cap
+notes 4.0.0 "$(head -c 100000 /dev/zero | tr '\0' x)"; run 4.0.0 wp-sigmadevs/zenith; want_fail 10a "too large"
+notes 4.0.1 "$(head -c 99000 /dev/zero | tr '\0' x)"; run 4.0.1 wp-sigmadevs/zenith; ok; [[ $rc -eq 0 ]] || fail "10b: rc $rc"
+
+# 11. template needs exactly one @CHANGELOG@ line
+notes 5.0.0 'body'
+grep -vx '@CHANGELOG@' "$T/tpl.md" > "$T/tpl0.md"
+run 5.0.0 wp-sigmadevs/zenith "$T/tpl0.md"; want_fail 11a "@CHANGELOG@"
+{ cat "$T/tpl.md"; echo '@CHANGELOG@'; } > "$T/tpl2.md"
+run 5.0.0 wp-sigmadevs/zenith "$T/tpl2.md"; want_fail 11b "@CHANGELOG@"
+
+# 12. UNVERIFIED marker blocks the release
+notes 6.0.0 'claim UNVERIFIED here'; run 6.0.0 wp-sigmadevs/zenith; want_fail 12 "UNVERIFIED"
+
+# 13. fence-aware section extraction
+raw() { printf '%b' "$2" > "$T/notes/zenith-v$1.md"; }
+# shellcheck disable=SC2016 # single quotes keep the backticks literal
+raw 7.0.0 '## Release body\n\nintro\n```sh\n## run this\n```\nafter\n\n## Sources\n\nsecret-source-line\n'
+run 7.0.0 wp-sigmadevs/zenith
+ok; [[ $rc -eq 0 && "$out" == *'## run this'* && "$out" == *after* && "$out" != *secret-source-line* ]] || fail "13a: fenced ## line (rc $rc)"
+raw 7.0.1 '## Release body\n\nkeep\n\n##\tSources\n\nsecret-source-line\n'
+run 7.0.1 wp-sigmadevs/zenith
+ok; [[ $rc -eq 0 && "$out" == *keep* && "$out" != *secret-source-line* ]] || fail "13b: ##<TAB> did not end the body (rc $rc)"
+raw 7.0.2 '## Release body\n\nkeep\n\n ## Sources\n\nsecret-source-line\n'
+run 7.0.2 wp-sigmadevs/zenith
+ok; [[ $rc -eq 0 && "$out" == *keep* && "$out" != *secret-source-line* ]] || fail "13c: leading-space ## did not end the body (rc $rc)"
+raw 7.0.3 '## Release body\n\nkeep\n```sh\nopen fence\n'
+run 7.0.3 wp-sigmadevs/zenith; want_fail 13d "unclosed code fence"
+# shellcheck disable=SC2016 # single quotes keep the backticks literal
+raw 7.0.4 '# Notes\n\n```md\n## Release body\nfake-body\n```\n\n## Release body\n\nreal-body\n\n## Sources\n'
+run 7.0.4 wp-sigmadevs/zenith
+ok; [[ $rc -eq 0 && "$out" == *real-body* && "$out" != *fake-body* ]] || fail "13e: fenced heading matched (rc $rc)"
+
+raw 7.1.0 '## Release body\n\n~~~\n## in tilde\n~~~\nafter\n\n## Sources\n\nsecret-source-line\n'
+run 7.1.0 wp-sigmadevs/zenith
+ok; [[ $rc -eq 0 && "$out" == *'## in tilde'* && "$out" == *after* && "$out" != *secret-source-line* ]] || fail "13f: ~~~ fence (rc $rc)"
+raw 7.1.1 '## Release body\n\nkeep\n\n##\n\nsecret-source-line\n'
+run 7.1.1 wp-sigmadevs/zenith
+ok; [[ $rc -eq 0 && "$out" == *keep* && "$out" != *secret-source-line* ]] || fail "13g: bare ## did not end the body (rc $rc)"
+raw 7.1.2 '## Release body   \n\nkeep-spaces\n\n## Sources\n'
+run 7.1.2 wp-sigmadevs/zenith
+ok; [[ $rc -eq 0 && "$out" == *keep-spaces* ]] || fail "13h: heading with trailing spaces (rc $rc)"
+raw 7.1.3 '## Release body\r\n\r\nkeep-cr\r\n\r\n## Sources\r\n'
+run 7.1.3 wp-sigmadevs/zenith
+ok; [[ $rc -eq 0 && "$out" == *keep-cr* ]] || fail "13i: CRLF heading (rc $rc)"
+
+# 14. size boundary counts the body bytes alone
+x() { head -c "$1" /dev/zero | tr '\0' x; }
+raw 8.0.0 "## Release body\n$(x 99999)\n## Next\n"; run 8.0.0 wp-sigmadevs/zenith
+ok; [[ $rc -eq 0 ]] || fail "14a: 99999-byte body rejected (rc $rc, $err)"
+raw 8.0.1 "## Release body\n$(x 100000)\n## Next\n"; run 8.0.1 wp-sigmadevs/zenith; want_fail 14b "too large"
+
+# 15. default notes dir and template, resolved from the repo root (fixture dir mirrors the layout)
+mkdir -p "$T/root/project-docs/docs/release-notes" "$T/root/.github"
+cp "$T/tpl.md" "$T/root/.github/release-notes-template.md"
+printf '## Release body\n\ndefault-dir-body\n' > "$T/root/project-docs/docs/release-notes/zenith-v9.0.0.md"
+out=$(cd "$T/root" && "$S" 9.0.0 wp-sigmadevs/zenith 2>&1); rc=$?
+ok; [[ $rc -eq 0 && "$out" == *default-dir-body* ]] || fail "15: defaults (rc $rc)"
+
+[[ $fails -eq 0 ]] && echo "test-zenith-release-notes: OK ($n checks)"
+exit $((fails > 0))

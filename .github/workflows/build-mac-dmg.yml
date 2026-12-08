@@ -14,6 +14,7 @@
 #  - every third-party action is pinned to a full commit SHA
 #  - no secrets and no PAT: the release uses the job's GITHUB_TOKEN in this same repository
 #  - untrusted/ref-derived values reach shell only through `env:`, never `${{ }}` inside `run:`
+#  - a tag push fails early (build job) unless project-docs/docs/release-notes/zenith-v<version>.md has a `## Release body`; the release job inserts it into the release page
 #  - the build is ad-hoc signed, NOT notarised (no Apple Developer account)
 #  - workflow_dispatch builds and uploads an artifact only; publishing needs a tag PUSH (the release job checks the event)
 #  - the release is created as a DRAFT: the owner reviews it and clicks Publish by hand
@@ -78,6 +79,13 @@ jobs:
             version="0.0.0-dev.g${SHA:0:7}"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check this tag has release notes
+        if: github.event_name == 'push'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: ./script/zenith-release-notes "$VERSION" "$REPO" > /dev/null
 
       - name: Read pinned Rust toolchain
         id: rust
@@ -191,7 +199,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          sparse-checkout: .github/release-notes-template.md
+          sparse-checkout: |
+            .github/release-notes-template.md
+            project-docs/docs/release-notes/
+            script/zenith-release-notes
           sparse-checkout-cone-mode: false
 
       - name: Download DMG artifact
@@ -213,9 +224,7 @@ jobs:
           cd ..
           if [[ "$VERSION" == 0.* || "$VERSION" == *-* ]]; then pre=true; else pre=false; fi
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
-          # VERSION is validated semver (no sed metacharacters); REPO is escaped for sed anyway.
-          repo_esc=$(printf '%s' "$REPO" | sed 's/[\/&|]/\\&/g')
-          sed -e "s|@VERSION@|${VERSION}|g" -e "s|@REPO@|${repo_esc}|g" .github/release-notes-template.md > release-notes.md
+          ./script/zenith-release-notes "$VERSION" "$REPO" > release-notes.md
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

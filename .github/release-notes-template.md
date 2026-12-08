@@ -4,6 +4,8 @@ Zenith is an editor built on [Zed](https://github.com/zed-industries/zed), aimed
 
 **Apple Silicon (M1 and newer) only.** There is no Intel build yet.
 
+@CHANGELOG@
+
 ### Not notarised
 
 This build is ad-hoc signed and **not notarised by Apple**, so macOS Gatekeeper will warn the first time you open it. Only install it if you trust this repository.

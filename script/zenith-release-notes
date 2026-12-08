@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Build the GitHub Release body for a Zenith tag: the release template with the per-release changelog
+# (section `## Release body` of <notes dir>/zenith-v<VERSION>.md, up to the next `## ` heading) inserted.
+# Usage: zenith-release-notes VERSION REPO [NOTES_DIR] [TEMPLATE]   Prints the body on stdout; nothing on failure.
+set -euo pipefail
+v=${1:-}
+repo=${2:-}
+dir=${3:-project-docs/docs/release-notes}
+tpl=${4:-.github/release-notes-template.md}
+die() { echo "zenith-release-notes: $*" >&2; exit 1; }
+
+[[ "$v" =~ ^[0-9A-Za-z.-]+$ ]] || die "bad version"
+[[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "bad repo"
+f="$dir/zenith-v$v.md"
+[[ -f "$f" && ! -L "$f" ]] || die "missing release notes: $f"
+[[ -f "$tpl" ]] || die "missing template: $tpl"
+
+# Code fences (``` or ~~~) are tracked so a `## ` line inside one neither starts nor ends the section; an unclosed fence exits 1.
+body=$(awk '/^ *(```|~~~)/{c=!c; if(f)print; next} !f&&!c&&/^## Release body[[:space:]]*$/{f=1;next} f&&!c&&/^ *##([ \t]|$)/{exit} f{print} END{exit c}' "$f") || die "unclosed code fence in $f"
+grep -q '[^[:space:]]' <<<"$body" || die "empty release body in $f"
+[[ $(printf '%s' "$body" | wc -c) -lt 100000 ]] || die "release body too large in $f"
+if grep -q 'UNVERIFIED' <<<"$body"; then die "release body in $f still contains UNVERIFIED"; fi
+[[ $(grep -cx '@CHANGELOG@' "$tpl") -eq 1 ]] || die "template needs exactly one @CHANGELOG@ line"
+
+# v and repo are validated above (no sed metacharacters); the body only goes through awk ENVIRON, never sed or the shell.
+out=$(sed -e "s|@VERSION@|$v|g" -e "s|@REPO@|$repo|g" "$tpl" |
+  CHANGELOG="$body" awk '$0=="@CHANGELOG@"{print ENVIRON["CHANGELOG"];next}{print}')
+printf '%s\n' "$out"
