@@ -1,7 +1,7 @@
 # Zenith 0.2.0-beta.3 release notes (DRAFT)
 
 Draft of 2026-12-08 against HEAD `02bac358bc` (77 commits, 109 files, +20,137/-356 since `zenith-v0.2.0-beta.2`).
-Paste the "Release body" part below the generated header into the draft GitHub Release. The install, Gatekeeper and checksum text is the template in `.github/release-notes-template.md`; the workflow adds it by itself.
+The workflow puts the "Release body" section below on the release page, above the install, Gatekeeper and checksum text from `.github/release-notes-template.md`. Commit this file before tagging. Check it with `script/zenith-release-notes 0.2.0-beta.3 wp-sigmadevs/zenith`.
 
 Items marked UNVERIFIED have no source in the repo; resolve or delete them before publishing.
 
@@ -62,15 +62,6 @@ The title-bar Run, Debug and Rerun buttons and Run Scratch now refuse until the 
 - The IDE integration and the agent tab were checked with Claude Code v2.1.337 only.
 - The Waiting tag appears only while the Claude tab is not focused. It clears when you focus the tab.
 - Apple Silicon (M1 and newer) only. The build is ad-hoc signed and not notarised, so the first launch needs the steps in the install section.
-
-### Verify the download
-
-```sh
-gh attestation verify Zenith-0.2.0-beta.3-aarch64.dmg --repo wp-sigmadevs/zenith --signer-workflow wp-sigmadevs/zenith/.github/workflows/build-mac-dmg.yml
-shasum -a 256 -c Zenith-0.2.0-beta.3-aarch64.dmg.sha256
-```
-
-The attestation shows this repository's release workflow built the file. The checksum only shows the download is intact.
 
 ### Upgrade notes
 
