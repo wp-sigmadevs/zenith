@@ -142,7 +142,7 @@ impl Render for Rail {
                 }
             })
             .h_full()
-            .w(workspace::RAIL_WIDTH)
+            .w(workspace::dock::rail_width(cx))
             .flex_none()
             // Board: rails sit on the window background, no border; 2 px top, 6 px bottom.
             .pt(px(2.))
@@ -294,9 +294,10 @@ mod tests {
         let right = cx
             .debug_bounds("zenith-right-rail")
             .expect("right rail is drawn");
-        assert_eq!(left.size.width, workspace::RAIL_WIDTH);
-        assert_eq!(left.size.width, px(60.));
-        assert_eq!(right.size.width, workspace::RAIL_WIDTH);
+        // Labels are off by default: the icon-only 40 px width (owner 2026-12-08).
+        assert_eq!(left.size.width, workspace::dock::RAIL_WIDTH_ICONS);
+        assert_eq!(left.size.width, px(40.));
+        assert_eq!(right.size.width, workspace::dock::RAIL_WIDTH_ICONS);
         assert!(left.right() <= right.left());
         assert!(cx.debug_bounds("zenith-center-island").is_some());
     }
@@ -652,11 +653,12 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_rail_labels_off_keep_the_width(cx: &mut TestAppContext) {
+    async fn test_rail_labels_off_narrow_the_rail(cx: &mut TestAppContext) {
         let cx = &mut open_with_panel(cx, Some(false)).await;
         assert!(cx.debug_bounds("zenith-rail-label-TestPanel").is_none());
         let rail = cx.debug_bounds("zenith-left-rail").expect("left rail");
-        assert_eq!(rail.size.width, px(60.));
+        // Owner 2026-12-08: was 60; icons only is the board's 40 px.
+        assert_eq!(rail.size.width, px(40.));
     }
 
     #[gpui::test]
@@ -691,6 +693,85 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("zenith-rail-label-TestPanel").is_none());
+    }
+
+    fn set_labels(cx: &mut gpui::VisualTestContext, labels: bool) {
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content
+                        .zenith
+                        .get_or_insert_default()
+                        .rails
+                        .get_or_insert_default()
+                        .labels = Some(labels);
+                });
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// Both rails, both pills of each, and the centre island all agree with `rail`: the rails
+    /// are `rail` wide, every pill is the rail less 4 px, and the workspace's inset (the centre
+    /// island's offset from the rail) is the same whatever the width.
+    fn assert_rails_are(cx: &mut gpui::VisualTestContext, rail: Pixels, when: &str) {
+        let left = cx.debug_bounds("zenith-left-rail").expect("left rail");
+        let right = cx.debug_bounds("zenith-right-rail").expect("right rail");
+        assert_eq!(left.size.width, rail, "{when}: left rail");
+        assert_eq!(right.size.width, rail, "{when}: right rail");
+        for name in ["LeftOne", "LeftTwo", "RightOne", "RightTwo"] {
+            assert_eq!(pill(cx, name).size.width, rail - px(4.), "{when}: {name}");
+        }
+        let island = cx.debug_bounds("zenith-center-island").expect("island");
+        assert!(island.left() >= left.right(), "{when}: under the left rail");
+        assert!(
+            island.right() <= right.left(),
+            "{when}: under the right rail"
+        );
+        // An open left dock sits between the rail and the island: only a closed one is measured.
+        let left_open = cx.debug_bounds("zenith-rail-selected-LeftOne").is_some()
+            || cx.debug_bounds("zenith-rail-selected-LeftTwo").is_some();
+        assert!(
+            left_open || island.left() - left.right() < px(12.),
+            "{when}: island sits {:?} from the left rail",
+            island.left() - left.right()
+        );
+        assert!(
+            right.left() - island.right() < px(12.),
+            "{when}: island sits {:?} from the right rail",
+            right.left() - island.right()
+        );
+    }
+
+    /// Owner 2026-12-08: no names, no wasted width: every rail is the board's 40 px.
+    #[gpui::test]
+    async fn test_icon_only_rails_are_40_px_on_every_side(cx: &mut TestAppContext) {
+        let cx = &mut open_with_panel(cx, Some(false)).await;
+        add_rail_pairs(cx);
+        assert_rails_are(cx, px(40.), "labels off");
+    }
+
+    #[gpui::test]
+    async fn test_labelled_rails_are_60_px_on_every_side(cx: &mut TestAppContext) {
+        let cx = &mut open_with_panel(cx, Some(true)).await;
+        add_rail_pairs(cx);
+        assert_rails_are(cx, px(60.), "labels on");
+    }
+
+    /// An already open window follows the setting both ways, with a tool window open or not.
+    #[gpui::test]
+    async fn test_rail_width_follows_the_setting_live(cx: &mut TestAppContext) {
+        let cx = &mut open_with_panel(cx, Some(false)).await;
+        add_rail_pairs(cx);
+        assert_rails_are(cx, px(40.), "start");
+        set_labels(cx, true);
+        assert_rails_are(cx, px(60.), "on");
+        toggle_left_dock(cx);
+        assert_rails_are(cx, px(60.), "on, dock open");
+        set_labels(cx, false);
+        assert_rails_are(cx, px(40.), "off again, dock open");
+        toggle_left_dock(cx);
+        assert_rails_are(cx, px(40.), "off again");
     }
 
     #[gpui::test]
@@ -893,7 +974,9 @@ mod tests {
             }
             for (first, second) in [("LeftOne", "LeftTwo"), ("RightOne", "RightTwo")] {
                 let (a, b) = (pill(cx, first), pill(cx, second));
-                assert_eq!(a.size.width, workspace::RAIL_WIDTH - px(4.), "{first}");
+                let rail = cx.update(|_, cx| workspace::dock::rail_width(cx));
+                assert_eq!(rail, if labels { px(60.) } else { px(40.) });
+                assert_eq!(a.size.width, rail - px(4.), "{first}");
                 let gap = f32::from(b.top() - a.bottom());
                 assert!(
                     (gap - 4.).abs() < 0.5,

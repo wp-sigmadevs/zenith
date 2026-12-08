@@ -10266,7 +10266,7 @@ impl Render for Workspace {
                             .border_t_1()
                             .border_b_1()
                             .border_color(colors.border)
-                            .when(self.rails.is_some(), |this| this.px(RAIL_WIDTH))
+                            .when(self.rails.is_some(), |this| this.px(dock::rail_width(cx)))
                             .child({
                                 let this = cx.entity();
                                 canvas(
@@ -10625,7 +10625,8 @@ impl Render for Workspace {
                                     .inset_0()
                                     // Zenith: an absolute child ignores the container's rail padding.
                                     .when(self.rails.is_some(), |this| {
-                                        this.left(RAIL_WIDTH).right(RAIL_WIDTH)
+                                        let rail = dock::rail_width(cx);
+                                        this.left(rail).right(rail)
                                     })
                                     .debug_selector(|| "zenith-zoomed-overlay".into())
                                     .shadow_lg();
@@ -10636,7 +10637,7 @@ impl Render for Workspace {
 
                                 // `gap` is `_2`, added to the rail inset.
                                 let rail = if self.rails.is_some() {
-                                    RAIL_WIDTH
+                                    dock::rail_width(cx)
                                 } else {
                                     px(0.)
                                 };
@@ -21709,7 +21710,7 @@ mod tests {
 
 pub use status_bar::ZenithStatusOrder;
 
-/// Zenith: width of the icon rails (board --w-rail).
+/// Zenith: width of the icon rails with their names shown; without, `dock::rail_width`.
 pub const RAIL_WIDTH: Pixels = px(60.);
 
 // Zenith: narrow windows (design board 55). Below 900 px an open side dock floats over the
@@ -21719,12 +21720,12 @@ const ZENITH_FILL_DOCK_BELOW: Pixels = px(600.);
 
 /// `None`: dock sits beside the editor. `Some(None)`: floats at its own width.
 /// `Some(Some(w))`: floats at width `w`.
-fn zenith_float_width(viewport: Pixels, islands: bool) -> Option<Option<Pixels>> {
+fn zenith_float_width(viewport: Pixels, islands: bool, rail: Pixels) -> Option<Option<Pixels>> {
     if !islands || viewport >= ZENITH_FLOAT_DOCK_BELOW {
         return None;
     }
     if viewport < ZENITH_FILL_DOCK_BELOW {
-        return Some(Some(viewport - RAIL_WIDTH * 2.));
+        return Some(Some(viewport - rail * 2.));
     }
     Some(None)
 }
@@ -21737,11 +21738,12 @@ fn zenith_float_closes_on_press(
     position: DockPosition,
     press_x: Pixels,
     viewport: Pixels,
+    rail: Pixels,
     popup_open: bool,
 ) -> bool {
     let on_own_rail = match position {
-        DockPosition::Left => press_x < RAIL_WIDTH,
-        _ => press_x > viewport - RAIL_WIDTH,
+        DockPosition::Left => press_x < rail,
+        _ => press_x > viewport - rail,
     };
     !on_own_rail && !popup_open
 }
@@ -21776,6 +21778,7 @@ fn zenith_float_dock(
     let Some(width) = zenith_float_width(
         window.viewport_size().width,
         cx.has_global::<IslandsActive>(),
+        dock::rail_width(cx),
     ) else {
         return container;
     };
@@ -21826,6 +21829,7 @@ fn zenith_float_dock(
                 position,
                 event.position.x,
                 window.viewport_size().width,
+                dock::rail_width(cx),
                 popup_open,
             ) {
                 dock.update(cx, |dock, cx| dock.set_open(false, window, cx))
@@ -21851,15 +21855,20 @@ mod zenith_float_tests {
 
     #[test]
     fn test_float_width_breakpoints() {
-        assert_eq!(zenith_float_width(px(1200.), true), None);
-        assert_eq!(zenith_float_width(px(900.), true), None);
-        assert_eq!(zenith_float_width(px(899.), true), Some(None));
+        assert_eq!(zenith_float_width(px(1200.), true, RAIL_WIDTH), None);
+        assert_eq!(zenith_float_width(px(900.), true, RAIL_WIDTH), None);
+        assert_eq!(zenith_float_width(px(899.), true, RAIL_WIDTH), Some(None));
         // 500 - 2 * 40 = 420 px with 40 px rails.
         assert_eq!(
-            zenith_float_width(px(500.), true),
+            zenith_float_width(px(500.), true, RAIL_WIDTH),
             Some(Some(px(500.) - RAIL_WIDTH * 2.))
         );
-        assert_eq!(zenith_float_width(px(800.), false), None);
+        assert_eq!(zenith_float_width(px(800.), false, RAIL_WIDTH), None);
+        // Icon-only rails are 40 px: the filled dock is 40 px wider than with names.
+        assert_eq!(
+            zenith_float_width(px(500.), true, crate::dock::RAIL_WIDTH_ICONS),
+            Some(Some(px(420.)))
+        );
     }
 
     #[gpui::test]
@@ -21958,6 +21967,76 @@ mod zenith_float_tests {
         }
     }
 
+    /// With `zenith.rails.labels` off the rails are 40 px: a zoomed panel starts at the rail's
+    /// edge (not at 60), and a zoom padding is added to that edge.
+    #[gpui::test]
+    async fn test_zoomed_panel_follows_the_icon_rail_width(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| cx.set_global(crate::dock::RailLabels(false)));
+        for position in [DockPosition::Bottom, DockPosition::Right] {
+            let fs = FakeFs::new(cx.executor());
+            let project = Project::test(fs, [], cx).await;
+            let (workspace, cx) =
+                cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+            cx.update(|_, cx| cx.set_global(IslandsActive));
+            let panel = workspace.update_in(cx, |workspace, window, cx| {
+                let left = cx.new(|_| RailProbe("icon-rail-left")).into();
+                let right = cx.new(|_| RailProbe("icon-rail-right")).into();
+                workspace.set_rails(left, right, cx);
+                let panel = cx.new(|cx| TestPanel::new(position, 100, cx));
+                workspace.add_panel(panel.clone(), window, cx);
+                workspace.toggle_dock(position, window, cx);
+                panel
+            });
+            cx.simulate_resize(size(px(1400.), px(900.)));
+            cx.run_until_parked();
+            panel.update(cx, |_, cx| cx.emit(crate::dock::PanelEvent::ZoomIn));
+            cx.run_until_parked();
+            cx.simulate_resize(size(px(1400.), px(900.)));
+            cx.run_until_parked();
+            let overlay = cx.debug_bounds("zenith-zoomed-overlay").expect("overlay");
+            let edge = crate::dock::RAIL_WIDTH_ICONS;
+            let case = format!("{position:?}");
+            // The overlay is inset by the rail width (plus the zoom gap on its open side).
+            assert!(
+                overlay.left() >= edge && overlay.left() < edge + px(9.),
+                "{case}: left {:?}",
+                overlay.left()
+            );
+            assert!(
+                overlay.right() <= px(1400.) - edge && overlay.right() > px(1400.) - edge - px(9.),
+                "{case}: right {:?}",
+                overlay.right()
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_floating_dock_fills_between_icon_rails(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| cx.set_global(crate::dock::RailLabels(false)));
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        cx.update(|_, cx| cx.set_global(IslandsActive));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace.left_dock().update(cx, |left_dock, cx| {
+                left_dock.activate_panel(0, window, cx);
+                left_dock.set_open(true, window, cx)
+            });
+        });
+        cx.simulate_resize(size(px(500.), px(700.)));
+        cx.run_until_parked();
+        let panel = cx
+            .debug_bounds("zenith-floating-dock-panel-Left")
+            .expect("floating panel bounds");
+        // 500 - 2 * 40 px icon-only rails, not 500 - 2 * 60.
+        assert_eq!(panel.size.width, px(420.));
+    }
+
     struct FloatTestModal(gpui::FocusHandle);
 
     impl gpui::EventEmitter<gpui::DismissEvent> for FloatTestModal {}
@@ -22024,10 +22103,12 @@ mod zenith_float_tests {
     #[test]
     fn test_float_closes_on_press_rules() {
         let viewport = px(800.);
+        let rail = RAIL_WIDTH;
         assert!(zenith_float_closes_on_press(
             DockPosition::Left,
             px(500.),
             viewport,
+            rail,
             false
         ));
         // Its own rail button toggles it.
@@ -22035,18 +22116,21 @@ mod zenith_float_tests {
             DockPosition::Left,
             px(10.),
             viewport,
+            rail,
             false
         ));
         assert!(!zenith_float_closes_on_press(
             DockPosition::Right,
             px(790.),
             viewport,
+            rail,
             false
         ));
         assert!(zenith_float_closes_on_press(
             DockPosition::Right,
             px(10.),
             viewport,
+            rail,
             false
         ));
         // A menu or popover owns focus.
@@ -22054,7 +22138,31 @@ mod zenith_float_tests {
             DockPosition::Left,
             px(500.),
             viewport,
+            rail,
             true
+        ));
+        // With 40 px icon-only rails a press at 50 px is outside the rail: it closes the dock.
+        let icons = crate::dock::RAIL_WIDTH_ICONS;
+        assert!(zenith_float_closes_on_press(
+            DockPosition::Left,
+            px(50.),
+            viewport,
+            icons,
+            false
+        ));
+        assert!(!zenith_float_closes_on_press(
+            DockPosition::Left,
+            px(50.),
+            viewport,
+            rail,
+            false
+        ));
+        assert!(zenith_float_closes_on_press(
+            DockPosition::Right,
+            px(750.),
+            viewport,
+            icons,
+            false
         ));
     }
 

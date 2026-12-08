@@ -2228,6 +2228,18 @@ pub struct RailLabels(pub bool);
 
 impl gpui::Global for RailLabels {}
 
+/// Rail width with `zenith.rails.labels` off: the board's `--w-rail`, holding 30 px buttons.
+pub const RAIL_WIDTH_ICONS: gpui::Pixels = px(40.);
+
+/// The rails' width, following `zenith.rails.labels` live: [`RAIL_WIDTH_ICONS`] with the names
+/// hidden, [`crate::RAIL_WIDTH`] with them shown (and where nothing set the flag).
+pub fn rail_width(cx: &App) -> gpui::Pixels {
+    match cx.try_global::<RailLabels>() {
+        Some(RailLabels(false)) => RAIL_WIDTH_ICONS,
+        _ => crate::RAIL_WIDTH,
+    }
+}
+
 /// Rail icons are larger than the status bar's.
 fn zenith_rail_icon_size(vertical: bool) -> IconSize {
     if vertical {
@@ -2326,7 +2338,7 @@ fn zenith_rail_wash(
             format!("zenith-rail-item-{name}")
         }
     })
-    .w(crate::RAIL_WIDTH - px(4.))
+    .w(rail_width(cx) - px(4.))
     .pt(top)
     .pb(bottom)
     .mt(-top)
