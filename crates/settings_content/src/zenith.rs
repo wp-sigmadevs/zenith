@@ -74,12 +74,12 @@ pub struct ZenithSettingsContent {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct ZenithTerminalSettingsContent {
     /// Whether saved terminal tabs come back after a restart, and when their shells start.
-    /// "off": saved terminals are not restored (an open terminal panel still starts one fresh
-    /// shell at launch, as Zed does). "when_opened": tabs and
-    /// splits come back at once, each shell starts when you open its tab. "at_startup": every
-    /// saved terminal starts its shell at launch (what Zed does).
+    /// "when_opened": tabs and splits come back at once, each shell starts when you open its
+    /// tab. "off": saved terminals are not restored (an open terminal panel still starts one
+    /// fresh shell at launch, as Zed does). "at_startup": every saved terminal starts its shell
+    /// at launch (what Zed does).
     ///
-    /// Default: off
+    /// Default: when_opened
     pub restore: Option<ZenithTerminalRestore>,
 }
 

@@ -1,8 +1,8 @@
 //! Zenith: terminal restore modes (`zenith.terminal.restore`, plan 38 "Restore").
 //!
 //! Zed restores every saved terminal at launch, so every shell starts at once even with the
-//! terminal panel closed. Zenith defaults to restoring nothing (`off`); `when_opened` brings
-//! the tabs and splits back at once but starts each shell only when its tab is first focused;
+//! terminal panel closed. Zenith defaults to `when_opened`: the tabs and splits come back at
+//! once but each shell starts only when its tab is first focused; `off` restores nothing;
 //! `at_startup` is Zed's behaviour. Two one-line hooks call in here: `restore_panel` from
 //! `TerminalPanel::restore_serialized_state` and `deserialize` from `TerminalView::deserialize`.
 
@@ -18,8 +18,9 @@ use workspace::{Workspace, WorkspaceId};
 
 use crate::{TerminalView, default_working_directory, persistence::TerminalDb};
 
-/// The configured mode. Unset means `Off`, except under tests (own or `test-support` of a
-/// dependent crate), where it is `AtStartup` so Zed's restore tests run unchanged.
+/// The configured mode. Unset means `WhenOpened` (since 2026-12-08), except under tests (own or
+/// `test-support` of a dependent crate), where it is `AtStartup` so Zed's restore tests run
+/// unchanged.
 pub(crate) fn mode_or(
     setting: Option<ZenithTerminalRestore>,
     is_test: bool,
@@ -27,7 +28,7 @@ pub(crate) fn mode_or(
     setting.unwrap_or(if is_test {
         ZenithTerminalRestore::AtStartup
     } else {
-        ZenithTerminalRestore::Off
+        ZenithTerminalRestore::WhenOpened
     })
 }
 
@@ -205,7 +206,7 @@ impl TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{future::Future, time::Duration};
 
     use super::*;
     use crate::persistence::{
@@ -222,8 +223,8 @@ mod tests {
     use workspace::{MultiWorkspace, item::SerializableItem as _};
 
     #[test]
-    fn unset_setting_is_off_in_production_and_at_startup_in_tests() {
-        assert_eq!(mode_or(None, false), ZenithTerminalRestore::Off);
+    fn unset_setting_is_when_opened_in_production_and_at_startup_in_tests() {
+        assert_eq!(mode_or(None, false), ZenithTerminalRestore::WhenOpened);
         assert_eq!(mode_or(None, true), ZenithTerminalRestore::AtStartup);
     }
 
@@ -374,6 +375,191 @@ mod tests {
     #[gpui::test]
     async fn unset_setting_restores_in_tests(cx: &mut TestAppContext) {
         assert_eq!(restored_terminals(cx, None).await, (2, 2));
+    }
+
+    fn save_layout(
+        cx: &mut TestAppContext,
+        id: WorkspaceId,
+        tabs: &[u64],
+    ) -> impl Future<Output = ()> + use<> {
+        let layout = SerializedTerminalPanel {
+            items: SerializedItems::WithSplits(SerializedPaneGroup::Pane(SerializedPane {
+                active: true,
+                children: tabs.to_vec(),
+                active_item: tabs.first().copied(),
+                pinned_count: 0,
+            })),
+            active_item_id: None,
+        };
+        let key = format!("{:?}-{:?}", "TerminalPanel", i64::from(id).to_string());
+        let kvp = cx.update(|cx| KeyValueStore::global(cx));
+        async move {
+            kvp.write_kvp(key, serde_json::to_string(&layout).unwrap())
+                .await
+                .unwrap()
+        }
+    }
+
+    /// `(tabs, tabs with a running shell)` in the panel.
+    fn panel_counts(panel: &Entity<TerminalPanel>, cx: &mut TestAppContext) -> (usize, usize) {
+        panel.read_with(cx, |panel, cx| {
+            let items = panel
+                .center
+                .panes()
+                .iter()
+                .flat_map(|pane| pane.read(cx).items().collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            let shells = items
+                .iter()
+                .filter_map(|item| item.downcast::<TerminalView>())
+                .filter(|view| view.read(cx).terminal().read(cx).pid().is_some())
+                .count();
+            (items.len(), shells)
+        })
+    }
+
+    /// When the dock opens the panel (`set_active(true)`) relative to the restore: `Early` is a
+    /// panel shown at launch, `Late` one opened later, `Never` one that stays closed.
+    #[derive(Clone, Copy)]
+    enum Activate {
+        Early,
+        Late,
+        Never,
+    }
+
+    async fn settle(cx: &mut TestAppContext) {
+        for _ in 0..20 {
+            cx.background_executor
+                .timer(Duration::from_millis(50))
+                .await;
+            cx.run_until_parked();
+        }
+    }
+
+    /// Loads the panel over a saved layout of `saved` tabs (none: no layout) through the real
+    /// dock path (`add_panel`, then `toggle_panel_focus`) and lets everything settle.
+    async fn loaded_panel(
+        cx: &mut TestAppContext,
+        mode: Option<ZenithTerminalRestore>,
+        saved: &[u64],
+        activate: Activate,
+    ) -> Entity<TerminalPanel> {
+        let (window, workspace, id) = setup(cx, mode).await;
+        if !saved.is_empty() {
+            save_layout(cx, id, saved).await;
+        }
+        let panel = window
+            .update(cx, |_, window, cx| {
+                let workspace = workspace.downgrade();
+                window.spawn(cx, async move |cx| {
+                    TerminalPanel::load(workspace, cx.clone()).await
+                })
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        let open = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.add_panel(panel.clone(), window, cx);
+                        workspace.toggle_panel_focus::<TerminalPanel>(window, cx);
+                    })
+                })
+                .unwrap()
+        };
+        if matches!(activate, Activate::Early) {
+            open(cx);
+        }
+        settle(cx).await;
+        if matches!(activate, Activate::Late) {
+            open(cx);
+            settle(cx).await;
+        }
+        panel
+    }
+
+    /// The panel ends with exactly one live terminal and no spinner: a stuck "Starting
+    /// terminal" state would leave no tab at all.
+    #[gpui::test]
+    async fn off_open_panel_ends_with_one_live_shell(cx: &mut TestAppContext) {
+        for (saved, activate) in [
+            (&[][..], Activate::Early),
+            (&[][..], Activate::Late),
+            (&[101, 102][..], Activate::Early),
+            (&[101, 102][..], Activate::Late),
+        ] {
+            let panel = loaded_panel(cx, Some(ZenithTerminalRestore::Off), saved, activate).await;
+            assert_eq!(panel_counts(&panel, cx), (1, 1), "{saved:?}");
+        }
+    }
+
+    #[gpui::test]
+    async fn off_closed_panel_stays_empty(cx: &mut TestAppContext) {
+        let panel = loaded_panel(
+            cx,
+            Some(ZenithTerminalRestore::Off),
+            &[101, 102],
+            Activate::Never,
+        )
+        .await;
+        assert_eq!(panel_counts(&panel, cx), (0, 0));
+    }
+
+    #[gpui::test]
+    async fn when_opened_panel_opened_at_launch_starts_only_the_active_tab(
+        cx: &mut TestAppContext,
+    ) {
+        let panel = loaded_panel(
+            cx,
+            Some(ZenithTerminalRestore::WhenOpened),
+            &[101, 102],
+            Activate::Early,
+        )
+        .await;
+        assert_eq!(panel_counts(&panel, cx), (2, 1));
+    }
+
+    #[gpui::test]
+    async fn when_opened_panel_opened_later_keeps_tabs_and_starts_only_the_active_tab(
+        cx: &mut TestAppContext,
+    ) {
+        // Closed at quit with three terminals, opened after the restore finished.
+        let panel = loaded_panel(
+            cx,
+            Some(ZenithTerminalRestore::WhenOpened),
+            &[101, 102, 103],
+            Activate::Late,
+        )
+        .await;
+        assert_eq!(panel_counts(&panel, cx), (3, 1));
+    }
+
+    #[gpui::test]
+    async fn when_opened_closed_panel_has_the_tabs_and_no_shell(cx: &mut TestAppContext) {
+        let panel = loaded_panel(
+            cx,
+            Some(ZenithTerminalRestore::WhenOpened),
+            &[101, 102, 103],
+            Activate::Never,
+        )
+        .await;
+        assert_eq!(panel_counts(&panel, cx), (3, 0));
+    }
+
+    #[gpui::test]
+    async fn when_opened_open_panel_without_a_layout_starts_one_shell(cx: &mut TestAppContext) {
+        for activate in [Activate::Early, Activate::Late] {
+            let panel =
+                loaded_panel(cx, Some(ZenithTerminalRestore::WhenOpened), &[], activate).await;
+            assert_eq!(panel_counts(&panel, cx), (1, 1));
+        }
+    }
+
+    #[gpui::test]
+    async fn unset_setting_in_tests_still_restores_every_shell(cx: &mut TestAppContext) {
+        let panel = loaded_panel(cx, None, &[101, 102], Activate::Early).await;
+        assert_eq!(panel_counts(&panel, cx), (2, 2));
     }
 
     /// Runs `TerminalView::deserialize` (what a tab restore calls) for one saved item.
