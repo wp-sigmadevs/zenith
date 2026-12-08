@@ -1422,62 +1422,17 @@ fn render_settings_item_layout(
     sub_field: bool,
     cx: &mut Context<'_, SettingsWindow>,
 ) -> Stateful<Div> {
-    // Note: the row itself is intentionally not exposed as a labeled group.
-    // Each control names and describes itself (via the setting title and
-    // description), so adding a group with the same label here would make
-    // screen readers announce the setting name twice.
-    h_flex()
-        .id(title)
-        .min_w_0()
-        .justify_between()
-        .child(
-            v_flex()
-                .relative()
-                .w_full()
-                .max_w_2_3()
-                .min_w_0()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap_1()
-                        .child(Label::new(SharedString::new_static(title)))
-                        .when_some(reset_fn, |this, reset_to_default| {
-                            this.child(
-                                IconButton::new("reset-to-default-btn", IconName::Undo)
-                                    .icon_color(Color::Muted)
-                                    .icon_size(IconSize::Small)
-                                    .aria_label("Reset to Default")
-                                    .tooltip(Tooltip::text("Reset to Default"))
-                                    .on_click(move |_, window, cx| {
-                                        reset_to_default(window, cx);
-                                    }),
-                            )
-                        })
-                        .when_some(modified_in, |this, modified_in| {
-                            this.child(
-                                Label::new(format!("\u{2014}  Modified in {modified_in}"))
-                                    .color(Color::Muted)
-                                    .size(LabelSize::Small),
-                            )
-                        }),
-                )
-                .child(
-                    Label::new(SharedString::new_static(description))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .render_code_spans(),
-                ),
-        )
-        .child(control)
-        .when(settings_window.sub_page_stack.is_empty(), |this| {
-            this.child(render_settings_item_link(
-                description,
-                json_path,
-                sub_field,
-                settings_window,
-                cx,
-            ))
-        })
+    zenith_pages::item_layout(
+        settings_window,
+        title,
+        description,
+        control,
+        reset_fn,
+        modified_in,
+        json_path,
+        sub_field,
+        cx,
+    )
 }
 
 fn render_settings_item(

@@ -278,3 +278,24 @@ fn test_dark_banner_icons_keep_the_theme_colours(cx: &mut TestAppContext) {
         }
     });
 }
+
+/// The settings row's JSON key colour reads at WCAG AA on the page and editor surfaces
+/// (UI-11 11.3); fails with `Color::Placeholder` on One Light.
+#[gpui::test]
+fn test_settings_key_colour_reads_in_light_and_dark(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        for name in ["One Light", "One Dark", "Zenith Dark"] {
+            activate(cx, name);
+            let key = crate::tokens::SETTINGS_KEY_COLOR.color(cx);
+            let colors = cx.theme().colors();
+            for (surface, bg) in [
+                ("background", colors.background),
+                ("editor_background", colors.editor_background),
+            ] {
+                let ratio = contrast(key, bg);
+                assert!(ratio >= 4.5, "{name}: key on {surface} is {ratio:.2}:1");
+            }
+        }
+    });
+}

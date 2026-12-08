@@ -269,4 +269,6 @@ Report: first line DONE|PARTIAL|BLOCKED; files changed; upstream lines added (fi
 7. **Settings Sync entry.** Show it as an `ActionLink` row in the Tools page that opens UI-56's own view, not as an embedded view (chunk 11.5). Recommendation: ActionLink.
 8. **Rows for newer settings.** Add rows for `templates.enabled`, `rails.labels` (already built, see §0 row 3), `empty_editor.hints` and `splash.enabled` (chunk 11.1). Recommendation: Yes.
 
+Open owner decision (2026-12-08, 11.3 built): the "Project" badge uses `Tone::Warn` (amber; UI-00 D7 reserves orange for "an agent did it"), but board 16 draws it orange. The code keeps `Tone::Warn` until the owner decides: keep amber, or add an orange tone for this badge.
+
 Recommended answers to Q1-Q6 (still open): Q1 keep the settings window; Q2 no nav restyle now; Q3 skip search highlight; Q4 skip validation text; Q5 skip "Default: on"; Q6 leave `local_history.exclude` to UI-34.

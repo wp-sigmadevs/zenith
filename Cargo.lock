@@ -16829,6 +16829,7 @@ dependencies = [
  "workspace",
  "zed_actions",
  "zed_credentials_provider",
+ "zenith_ui",
 ]
 
 [[package]]
