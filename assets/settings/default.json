@@ -2,7 +2,8 @@
   "$schema": "zed://schemas/settings",
   "experimental": {
     "permissions": {
-      "default": "allowed",
+      // Zenith: ask before resource access instead of silently allowing it.
+      "default": "prompt",
       "management": "automatic",
       "resources": [],
     },
