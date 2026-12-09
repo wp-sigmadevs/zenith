@@ -10185,7 +10185,7 @@ fn notify_if_database_failed(window: WindowHandle<MultiWorkspace>, cx: &mut Asyn
 impl WorkspaceError for db::FileDbFailure {
     fn primary_message(&self) -> SharedString {
         match self {
-            Self::NewerVersion => "A newer version of Zed changed the database.",
+            Self::NewerVersion => "A newer version of Zenith changed the database.",
             Self::Other => "Failed to load the database file.",
         }
         .into()
@@ -10194,7 +10194,7 @@ impl WorkspaceError for db::FileDbFailure {
     fn secondary_message(&self) -> Option<SharedString> {
         match self {
             Self::NewerVersion => {
-                Some("Update Zed to restore your workspace; until then, nothing is saved.".into())
+                Some("Update Zenith to restore your workspace; until then, nothing is saved.".into())
             }
             Self::Other => None,
         }
