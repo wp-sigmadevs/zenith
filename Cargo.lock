@@ -7524,7 +7524,7 @@ dependencies = [
  "image",
  "inventory",
  "itertools 0.14.0",
- "jiff",
+ "jiff 0.2.15",
  "libc",
  "log",
  "lyon_extra",
