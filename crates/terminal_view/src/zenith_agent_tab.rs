@@ -290,6 +290,8 @@ use zenith_ui::{Tone, ZTooltip, tokens};
 
 use crate::TerminalView;
 
+mod quit_guard;
+
 /// Set by [`init`]. Without it every hook below is a no-op, so upstream's tests see Zed's tabs.
 struct AgentTabsEnabled;
 
@@ -333,6 +335,7 @@ struct ViewState {
 pub fn init(cx: &mut App) {
     cx.set_global(AgentTabsEnabled);
     cx.set_global(Tracked::default());
+    cx.set_global(workspace::ZenithCloseGuard(quit_guard::check));
     cx.observe_new(|view: &mut TerminalView, window: Option<&mut Window>, cx| {
         let id = cx.entity_id();
         cx.on_release(move |_, cx| {

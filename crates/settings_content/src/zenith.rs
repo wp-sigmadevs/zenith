@@ -81,6 +81,12 @@ pub struct ZenithTerminalSettingsContent {
     ///
     /// Default: when_opened
     pub restore: Option<ZenithTerminalRestore>,
+    /// Whether quitting, restarting or closing a window asks first when a terminal is busy: an
+    /// agent that is working, or a program such as `npm` that is running (an idle shell, an
+    /// agent that waits for you, `tmux`, `less` and `top` never ask).
+    ///
+    /// Default: true
+    pub confirm_quit_with_running: Option<bool>,
 }
 
 /// Whether and when saved terminal tabs come back after a restart.
@@ -503,5 +509,14 @@ mod tests {
         }
         let unset: ZenithTerminalSettingsContent = serde_json::from_str("{}").unwrap();
         assert_eq!(unset.restore, None);
+    }
+
+    #[test]
+    fn confirm_quit_with_running_parses_and_defaults_to_unset() {
+        let off: ZenithTerminalSettingsContent =
+            serde_json::from_str(r#"{"confirm_quit_with_running":false}"#).unwrap();
+        assert_eq!(off.confirm_quit_with_running, Some(false));
+        let unset: ZenithTerminalSettingsContent = serde_json::from_str("{}").unwrap();
+        assert_eq!(unset.confirm_quit_with_running, None);
     }
 }

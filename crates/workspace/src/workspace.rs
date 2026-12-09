@@ -22768,10 +22768,13 @@ pub fn zenith_close_guard(
     workspace: &Workspace,
     intent: CloseIntent,
     window: &mut Window,
-    cx: &mut App,
+    cx: &mut Context<Workspace>,
 ) -> Option<Task<bool>> {
     let guard = cx.try_global::<ZenithCloseGuard>()?.0;
-    guard(workspace, intent, window, cx)
+    let ask = guard(workspace, intent, window, cx)?;
+    // Show this workspace first (as upstream's own prompts do), so the user knows which one asks.
+    cx.emit(Event::Activate);
+    Some(ask)
 }
 
 #[cfg(test)]
@@ -22836,6 +22839,52 @@ mod zenith_close_guard_tests {
             close(Some(guard), CloseIntent::CloseWindow, cx).await,
             (true, true)
         );
+    }
+
+    async fn activations(
+        guard: Option<fn(&Workspace, CloseIntent, &mut Window, &mut App) -> Option<Task<bool>>>,
+        cx: &mut TestAppContext,
+    ) -> usize {
+        init_test(cx);
+        if let Some(guard) = guard {
+            cx.update(|cx| cx.set_global(ZenithCloseGuard(guard)));
+        }
+        let project = Project::test(FakeFs::new(cx.executor()), None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = count.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&workspace, move |_, event: &Event, _| {
+                if matches!(event, Event::Activate) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+        });
+        let task = workspace.update_in(cx, |w, window, cx| {
+            w.prepare_to_close(CloseIntent::CloseWindow, window, cx)
+        });
+        cx.executor().run_until_parked();
+        task.await.unwrap();
+        count.get()
+    }
+
+    #[gpui::test]
+    async fn zenith_close_guard_activates_the_asking_workspace(cx: &mut TestAppContext) {
+        let ask =
+            |_: &Workspace, _: CloseIntent, _: &mut Window, _: &mut App| Some(Task::ready(true));
+        assert_eq!(activations(Some(ask), cx).await, 1);
+    }
+
+    #[gpui::test]
+    async fn zenith_close_guard_none_or_unregistered_does_not_activate(cx: &mut TestAppContext) {
+        let none = |_: &Workspace, _: CloseIntent, _: &mut Window, _: &mut App| None;
+        assert_eq!(activations(Some(none), cx).await, 0);
+    }
+
+    #[gpui::test]
+    async fn zenith_close_guard_unregistered_does_not_activate(cx: &mut TestAppContext) {
+        assert_eq!(activations(None, cx).await, 0);
     }
 
     #[gpui::test]

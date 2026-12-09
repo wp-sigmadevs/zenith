@@ -245,7 +245,10 @@ mod tests {
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
                     settings.zenith.get_or_insert_default().terminal =
-                        Some(ZenithTerminalSettingsContent { restore: mode });
+                        Some(ZenithTerminalSettingsContent {
+                            restore: mode,
+                            ..Default::default()
+                        });
                 });
             });
         });
