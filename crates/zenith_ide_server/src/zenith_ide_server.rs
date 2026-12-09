@@ -63,7 +63,7 @@ impl Settings for IdeServerSettings {
             .as_ref()
             .and_then(|zenith| zenith.ide_server.as_ref());
         Self {
-            enabled: server.and_then(|s| s.enabled).unwrap_or(false),
+            enabled: server.and_then(|s| s.enabled).unwrap_or(true),
             port: server.and_then(|s| s.port).unwrap_or(0),
             claude_code_lockfile: server.and_then(|s| s.claude_code_lockfile).unwrap_or(true),
         }

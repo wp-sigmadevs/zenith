@@ -20,7 +20,7 @@ fn settings_defaults(cx: &mut TestAppContext) {
         assert_eq!(
             IdeServerSettings::get_global(cx),
             &IdeServerSettings {
-                enabled: false,
+                enabled: true,
                 port: 0,
                 claude_code_lockfile: true
             }
@@ -1781,9 +1781,10 @@ mod lifecycle {
         let env = env(cx).await;
         // A real connection wakes the accept task from the reactor thread.
         cx.executor().allow_parking();
+        configure(cx, false, None);
         let _window = open(&env, &["/dir"], cx).await;
         cx.run_until_parked();
-        assert!(locks(&env.ide_dir).is_empty(), "defaults are off");
+        assert!(locks(&env.ide_dir).is_empty(), "off when disabled");
 
         configure(cx, true, None);
         cx.run_until_parked();
@@ -1926,6 +1927,7 @@ mod lifecycle {
     #[gpui::test]
     async fn stale_zenith_lock_swept(cx: &mut TestAppContext) {
         let env = env(cx).await;
+        configure(cx, false, None);
         let _window = open(&env, &["/dir"], cx).await;
         std::fs::create_dir_all(&env.ide_dir).unwrap();
         let lock = |name: &str, ide: &str| {
