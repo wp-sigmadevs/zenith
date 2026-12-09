@@ -268,8 +268,8 @@ async fn queue_shows_next(cx: &mut TestAppContext) {
     assert_eq!(b.try_recv(), Ok(None));
     assert_eq!(title(&f, cx), "b wants to connect");
     assert_eq!(modal(&f, cx).unwrap(), shown, "the same modal moved on");
-    let focus = shown.read_with(cx, |modal, _| modal.allow_once_focus.clone());
-    cx.update(|window, _| assert!(focus.is_focused(window), "Allow once is focused"));
+    let focus = shown.read_with(cx, |modal, _| modal.deny_focus.clone());
+    cx.update(|window, _| assert!(focus.is_focused(window), "Deny is focused"));
 }
 
 #[gpui::test]
@@ -320,8 +320,12 @@ async fn consent_modal_renders_light_and_dark(cx: &mut TestAppContext) {
             a.right() <= b.left() && b.right() <= c.left(),
             "{name}: order"
         );
-        cx.update(|window, _| assert!(once.is_focused(window), "{name}: Allow once first"));
-        for (want, label) in [(&always, "Always"), (&deny, "Deny"), (&once, "Allow once")] {
+        cx.update(|window, _| assert!(deny.is_focused(window), "{name}: Deny first"));
+        for (want, label) in [
+            (&once, "Allow until Zenith closes"),
+            (&always, "Always"),
+            (&deny, "Deny"),
+        ] {
             cx.simulate_keystrokes("tab");
             cx.run_until_parked();
             cx.update(|window, _| assert!(want.is_focused(window), "{name}: Tab to {label}"));
@@ -813,10 +817,10 @@ async fn forget_then_hello_is_not_auto_allowed(cx: &mut TestAppContext) {
 async fn allow_ignored_right_after_show(cx: &mut TestAppContext) {
     let (mut f, cx) = setup(cx, &["/dir"]).await;
     let mut answer = hello(&mut f, cx, "x");
-    // Focus starts on Allow once: a key typed as the modal appears must not approve.
-    cx.simulate_keystrokes("enter");
+    // Tab to an Allow button, then Enter: still inside the guard window, so nothing is granted.
+    cx.simulate_keystrokes("tab enter");
     cx.run_until_parked();
-    assert_eq!(answer.try_recv(), Ok(None), "Enter right after show");
+    assert_eq!(answer.try_recv(), Ok(None), "Tab, Enter right after show");
     click_now(cx, "zenith-ide-allow-once");
     assert_eq!(answer.try_recv(), Ok(None), "a click right after show");
     assert_eq!(pending_len(cx), 1);
@@ -824,6 +828,53 @@ async fn allow_ignored_right_after_show(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(answer.try_recv(), Ok(Some(Consent::AllowedOnce)));
+}
+
+/// A key press meant for the editor must never grant access: focus starts on Deny.
+#[gpui::test]
+async fn stray_enter_denies_never_allows(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx, &["/dir"]).await;
+    let mut answer = hello(&mut f, cx, "x");
+    let shown = modal(&f, cx).unwrap();
+    let deny = shown.read_with(cx, |modal, _| modal.deny_focus.clone());
+    cx.update(|window, _| assert!(deny.is_focused(window), "focus starts on Deny"));
+    // Past the guard window, with no Tab: Enter activates the focused Deny.
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(answer.try_recv(), Ok(Some(Consent::Denied)));
+}
+
+#[gpui::test]
+async fn button_labels_are_exact_and_in_screen_order(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx, &["/dir"]).await;
+    let _rx = hello(&mut f, cx, "x");
+    let ids = [
+        "zenith-ide-allow-once",
+        "zenith-ide-allow-always",
+        "zenith-ide-deny",
+    ];
+    let mut shown: Vec<_> = ids
+        .iter()
+        .map(|id| (cx.debug_bounds(id).unwrap().left(), *id))
+        .collect();
+    shown.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    let labels: Vec<&str> = shown
+        .iter()
+        .map(|(_, id)| match *id {
+            "zenith-ide-allow-once" => "Allow until Zenith closes",
+            "zenith-ide-allow-always" => "Always allow for this project",
+            _ => "Deny",
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Allow until Zenith closes",
+            "Always allow for this project",
+            "Deny"
+        ]
+    );
 }
 
 #[gpui::test]
@@ -860,7 +911,7 @@ async fn swap_refocuses_dialog_for_announcement(cx: &mut TestAppContext) {
     let _second = hello(&mut f, cx, "second");
     let shown = modal(&f, cx).unwrap();
     let (root, once) = shown.read_with(cx, |modal, cx| {
-        (modal.focus_handle(cx), modal.allow_once_focus.clone())
+        (modal.focus_handle(cx), modal.deny_focus.clone())
     });
     let roots = Rc::new(Cell::new(0));
     let _watch = shown.update_in(cx, |_, window, cx| {
@@ -870,19 +921,19 @@ async fn swap_refocuses_dialog_for_announcement(cx: &mut TestAppContext) {
     click(cx, "zenith-ide-allow-once");
     assert_eq!(title(&f, cx), "second wants to connect");
     assert_eq!(roots.get(), 1, "the dialog itself is focused on the swap");
-    cx.update(|window, _| assert!(once.is_focused(window), "and focus ends on Allow once"));
+    cx.update(|window, _| assert!(once.is_focused(window), "and focus ends on Deny"));
 }
 
 #[gpui::test]
-async fn shift_tab_from_allow_once_goes_to_deny(cx: &mut TestAppContext) {
+async fn shift_tab_from_deny_goes_to_always(cx: &mut TestAppContext) {
     let (mut f, cx) = setup(cx, &["/dir"]).await;
     let _rx = hello(&mut f, cx, "x");
     let shown = modal(&f, cx).unwrap();
-    let (once, deny) = shown.read_with(cx, |modal, _| {
-        (modal.allow_once_focus.clone(), modal.deny_focus.clone())
+    let (always, deny) = shown.read_with(cx, |modal, _| {
+        (modal.always_focus.clone(), modal.deny_focus.clone())
     });
-    cx.update(|window, _| assert!(once.is_focused(window)));
+    cx.update(|window, _| assert!(deny.is_focused(window)));
     cx.simulate_keystrokes("shift-tab");
     cx.run_until_parked();
-    cx.update(|window, _| assert!(deny.is_focused(window), "Shift+Tab wraps to Deny"));
+    cx.update(|window, _| assert!(always.is_focused(window), "Shift+Tab goes to Always allow"));
 }

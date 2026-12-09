@@ -1,6 +1,6 @@
 //! The question "may this program connect?": one modal over the workspace that follows the
-//! server's queue of waiting clients. It closes only through an answer (Allow once, Always
-//! allow, Deny, Esc) or when nobody is waiting any more; a click outside or another modal
+//! server's queue of waiting clients. It closes only through an answer (Allow until Zenith closes,
+//! Always allow, Deny, Esc) or when nobody is waiting any more; a click outside or another modal
 //! cannot dismiss it.
 
 use crate::{consent::Consent, server::IdeServer};
@@ -14,7 +14,7 @@ use ui::prelude::*;
 use workspace::{DismissDecision, ModalView, Workspace};
 use zenith_ui::{AlertDialog, Tone, ZButton, tokens};
 
-/// How long Allow once and Always allow ignore input after a client is shown, so a key or click
+/// How long the two Allow buttons ignore input after a client is shown, so a key or click
 /// meant for what was on screen before cannot approve a program whose name was not read yet.
 /// Deny and Esc always work.
 const INPUT_GUARD: Duration = Duration::from_millis(500);
@@ -65,13 +65,14 @@ impl ConsentModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let allow_once_focus = cx.focus_handle();
-        allow_once_focus.focus(window, cx);
-        // The layer that shows this focuses the root; focus still starts on Allow once.
+        let deny_focus = cx.focus_handle();
+        // Focus starts on Deny so a stray Enter can never grant access.
+        deny_focus.focus(window, cx);
+        // The layer that shows this focuses the root; focus still starts on Deny.
         let focus_handle = cx.focus_handle();
         cx.on_focus(&focus_handle, window, |this, window, cx| {
             if !this.swapping {
-                this.allow_once_focus.focus(window, cx)
+                this.deny_focus.focus(window, cx)
             }
         })
         .detach();
@@ -85,9 +86,9 @@ impl ConsentModal {
             shown_at: cx.background_executor().now(),
             swapping: false,
             focus_handle,
-            allow_once_focus,
+            allow_once_focus: cx.focus_handle(),
             always_focus: cx.focus_handle(),
-            deny_focus: cx.focus_handle(),
+            deny_focus,
             _follow: follow,
         }
     }
@@ -107,17 +108,17 @@ impl ConsentModal {
                 self.current = Some(front);
                 self.shown_at = cx.background_executor().now();
                 if swapped {
-                    // Focus already sits on Allow once, so moving it there says nothing: rest
+                    // Focus already sits on Deny, so moving it there says nothing: rest
                     // on the dialog for a frame, which makes a screen reader read its title and
                     // description again.
                     self.swapping = true;
                     self.focus_handle.focus(window, cx);
                     cx.on_next_frame(window, |this, window, cx| {
                         this.swapping = false;
-                        this.allow_once_focus.focus(window, cx);
+                        this.deny_focus.focus(window, cx);
                     });
                 } else {
-                    self.allow_once_focus.focus(window, cx);
+                    self.deny_focus.focus(window, cx);
                 }
                 cx.notify();
             }
@@ -239,8 +240,8 @@ impl Render for ConsentModal {
             format!("Project {}.", roots.join(", "))
         };
         let message = format!(
-            "{project} The name is reported by the program; Zenith cannot verify it. Allow once \
-             lasts until the IDE server is turned off or Zenith restarts."
+            "{project} The name is reported by the program; Zenith cannot verify it. Allow until \
+             Zenith closes lasts until the IDE server is turned off or Zenith quits."
         );
         let dialog = AlertDialog::new(
             "zenith-ide-consent",
@@ -289,7 +290,7 @@ impl Render for ConsentModal {
             div()
                 .debug_selector(|| "zenith-ide-allow-once".into())
                 .child(
-                    ZButton::secondary("zenith-ide-allow-once", "Allow once")
+                    ZButton::secondary("zenith-ide-allow-once", "Allow until Zenith closes")
                         .medium()
                         .tab_index(1)
                         .track_focus(&self.allow_once_focus)
