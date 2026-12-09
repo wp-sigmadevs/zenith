@@ -165,7 +165,7 @@ cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
 - UI build plans in `project-docs/plan/ui/` (58 plans today, UI-00 to UI-56 plus UI-07b; start at its README). UI-00/01 reviewed; UI-02..54 need a `lead-engineer` review before building. Builders: agy / opencode, one chunk at a time.
 - De-AI pass done on project docs and README.
 - Next: build UI-00 chunk 0.1, then UI-01, then UI-02..07.
-- Open: telemetry switch sends to Zed servers (plan 18 A8); `0.*` releases marked pre-release by CI; `docs-final` tag; `zenith_core::ui` → `zenith_ui` done 2026-12-05.
+- Open: telemetry switch sends to Zed servers (plan 18 A8); `0.*` releases marked pre-release by CI (fixed 2026-12-09, 0f730b22be); `docs-final` tag; `zenith_core::ui` → `zenith_ui` done 2026-12-05.
 
 ## 2026-12-02 status (home machine)
 - `develop` @ `27ebf309be` pushed. Merged: UI-07 Chunk 7.2 (`CONTEXT_MENU_MIN_WIDTH` 260, test anchor left 340), 12-01 fixes (floating dock fills height and hides while a dialog is open; popup stays open only for a context menu or Picker; skeleton minimap + View → Minimap), Find in Files from the Project panel (`NewSearchInDirectory` hook forwards to the Zenith popup; pinned popup rescoped; hidden worktrees ignored).

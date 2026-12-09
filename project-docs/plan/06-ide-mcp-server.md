@@ -47,7 +47,7 @@ Gemini CLI and Codex: not researched in this pass. Codex speaks plain MCP (chunk
 - WebSocket accept (review S2, CWE-400): spawn one task per connection; handshake timeout 5 s, so a stalled client never blocks the accept loop.
 - Consent gates pushed selections (review S3): from 06.5, `selection_changed` goes only to clients with consent `AllowedOnce` or `AllowedAlways`; consent is `Pending` from WebSocket accept (not from `initialize`), so a `tools/call` before `initialize` is held too.
 - `getOpenEditors` (review S4): same filter as S6. `Workspace::items()` (`workspace.rs:4500`, checked 2026-12-06) has no worktree filter, so we filter ourselves (visible-worktree pattern at `workspace.rs:4551` in `most_recent_active_path`). Hidden worktrees, files outside the visible worktrees and private files are not listed.
-- `enabled` defaults to **false** (UI-54 Q1). Turning it on is the user's consent for read-only context (06.2-06.3). The first-connection consent prompt (06.5) lands before any write tool (06.7) and, per owner decision A (2026-12-06), also gates read tools and `selection_changed` from 06.5b on.
+- `enabled` defaults to **true** (owner 2026-12-09, reverses UI-54 Q1's "off"; code `.unwrap_or(true)` in `crates/zenith_ide_server/src/zenith_ide_server.rs`). Turn it off with `{"zenith":{"ide_server":{"enabled":false}}}`; `claude_code_lockfile: false` also stops Claude Code finding it. The consent prompt, not the switch, guards each client. The first-connection consent prompt (06.5) lands before any write tool (06.7) and, per owner decision A (2026-12-06), also gates read tools and `selection_changed` from 06.5b on.
 - `openDiff` never writes without the user's Accept in Zenith (S7).
 
 ### 0.4 Chunks (replaces UI-54 §5 order; one commit and one review round each)
@@ -58,7 +58,7 @@ Gates per chunk as UI-54 §5 (`cargo check -p zenith`, `cargo nextest run -p zen
 
 | Test | Input | Expected |
 |---|---|---|
-| `settings_defaults` | no user settings | `IdeServerSettings { enabled: false, port: 0, claude_code_lockfile: true }` |
+| `settings_defaults` | no user settings | `IdeServerSettings { enabled: true, port: 0, claude_code_lockfile: true }` (changed 2026-12-09; was `enabled: false`) |
 | `token_is_32_lower_hex_and_unique` | two `new_token()` | both len 32, chars `0-9a-f`, differ |
 | `ct_eq_cases` | `abc/abc`, `abc/abd`, `abc/abcd`, `""/""` | true, false, false, true |
 | `ide_dir_from_env` | pure `ide_dir_from(config_dir: Option<&OsStr>, home: &Path)`: `None`, `Some("")`, `Some("/cfg")`, `Some("rel/cfg")` (relative) with home `/h` | `/h/.claude/ide`, `/h/.claude/ide`, `/cfg/ide`, `/h/.claude/ide` |
@@ -317,7 +317,7 @@ Brief: `project-docs/plan/ui/feedback/2026-12-07-plan06-06.9-brief.md`.
 
 **Answered 2026-12-06 (owner: "yes to all"):** 1 yes (consent prompt after read-only 06.3, before write tools), 2 yes (`/ide` by hand first, 06.9 later only if needed), 3 yes (Gemini CLI a separate item after 06.8). Trigger: colleague's beta.2 report that Claude Code in the terminal cannot see the open file.
 
-1. Consent prompt after read-only 06.3 rather than before? Recommendation: yes — `enabled` is off by default and the token file is user-only; the prompt lands before any write tool.
+1. Consent prompt after read-only 06.3 rather than before? Recommendation: yes — the token file is user-only (`enabled` was off by default here; it is on since 2026-12-09, the consent prompt is unchanged); the prompt lands before any write tool.
 2. Auto-connect env (06.9, ~4 upstream lines) or `/ide` by hand? Recommendation: ship 06.2-06.3 first; build 06.9 only if typing `/ide` once per session annoys you.
 3. Gemini CLI's own IDE protocol: separate plan item after 06.8? Recommendation: yes; Codex is covered by 06.8.
 
@@ -361,10 +361,10 @@ See §0.1 (Claude Code names) and UI-54 Decision 9 (generic names: `get_active_e
 ## Settings
 
 ```json
-"zenith": { "ide_server": { "enabled": false, "port": 0, "claude_code_lockfile": true } }
+"zenith": { "ide_server": { "enabled": true, "port": 0, "claude_code_lockfile": true } }
 ```
 
-`enabled` defaults to `false` (opt-in socket). `port` is the generic HTTP port (06.8); the WebSocket port is always random.
+`enabled` defaults to `true` (owner 2026-12-09; was opt-in). `port` is the generic HTTP port (06.8); the WebSocket port is always random.
 
 ## Security
 

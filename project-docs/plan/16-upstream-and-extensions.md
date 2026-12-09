@@ -19,6 +19,7 @@ Candidate PRs to zed-industries/zed (each generic, useful beyond Zenith):
 | Terminal OSC 133 prompt marks (`TerminalBackendEvent::PromptMark`, scroll to prev/next prompt) | jump-to-prompt, command blocks | 38 |
 | "Notification shown" observer in `workspace/src/notifications.rs` | notifications timeline | 36 |
 | Lazy terminal restore: a restore mode setting (`off` / `when_opened` / `at_startup`) with a display-only placeholder that starts its shell on first focus | no eager shell start at launch (laggy startup) | 38 |
+| Close/quit guard: `workspace::ZenithCloseGuard` hook called before a workspace closes, quits or restarts (fork hook, commit 5932a6fa1c, +95 lines in `crates/workspace/src/workspace.rs`; upstream-line count UNVERIFIED; not an upstream PR yet) | confirm quit while an agent or program runs (`zenith.terminal.confirm_quit_with_running`) | terminal agent tab plan |
 
 Process:
 1. Check Zed's contribution guide + open issues/discussions for each hook (maybe already requested).

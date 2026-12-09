@@ -57,7 +57,7 @@ Fork checked at `e18075c028` (branch `develop`). Claude Code IDE protocol facts 
 
 ## 3. Decisions
 
-1. **New crate `zenith_ide_server`**, umbrella feature `ide_server`, **off by default in settings** (`zenith.ide_server.enabled` default `false`). An agent socket must be opt-in (plan 06 says `true`; see Q1). The crate is in the umbrella's default features so the setting can be turned on.
+1. **New crate `zenith_ide_server`**, umbrella feature `ide_server`, **on by default in settings** (`zenith.ide_server.enabled` default `true`; owner 2026-12-09 reversed the original `false`, see Q1). The first-connection consent modal still guards every client.
 2. **Two listeners, both on 127.0.0.1 only.**
    - Generic MCP: Streamable HTTP, `POST /mcp`, JSON responses only (no SSE stream; `GET /mcp` ⇒ 405), on `zenith.ide_server.port` (0 = random). Implemented with `tiny_http` on a dedicated OS thread (blocking `recv_timeout`), handing requests to the main thread through a channel.
    - Claude Code IDE adapter: WebSocket on a random port, announced in `~/.claude/ide/<port>.lock` when `claude_code_lockfile` is on. Implemented with `smol::net::TcpListener` + `async_tungstenite::accept_hdr_async`.
@@ -143,7 +143,7 @@ A test that hangs is a failure (fork rule).
      /// Settings for the IDE server (MCP) that external agents connect to.
      #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
      pub struct ZenithIdeServerSettingsContent {
-         /// Whether this window serves agents on 127.0.0.1. Default: false
+         /// Whether this window serves agents on 127.0.0.1. Default: true (was false until 2026-12-09)
          pub enabled: Option<bool>,
          /// HTTP port for MCP clients; 0 picks a free port each start. Default: 0
          pub port: Option<u16>,
@@ -152,7 +152,7 @@ A test that hangs is a failure (fork rule).
      }
      ```
      (No `allow_run_tools` until Q4 is decided.) This rebuilds `settings_content` dependants: run the gate's `cargo check -p zenith` only.
-  5. `zenith_ide_server.rs`: `IdeServerSettings { enabled: bool, port: u16, claude_code_lockfile: bool }` with `#[derive(Clone, Copy, Debug, PartialEq, Eq, RegisterSetting)]` and `impl Settings` copying `zenith_agent_review.rs:36-53` (defaults false, 0, true). `pub fn init(cx: &mut App) { IdeServerSettings::register(cx); }`.
+  5. `zenith_ide_server.rs`: `IdeServerSettings { enabled: bool, port: u16, claude_code_lockfile: bool }` with `#[derive(Clone, Copy, Debug, PartialEq, Eq, RegisterSetting)]` and `impl Settings` copying `zenith_agent_review.rs:36-53` (defaults true, 0, true; `enabled` was false until 2026-12-09). `pub fn init(cx: &mut App) { IdeServerSettings::register(cx); }`.
   6. `token.rs`:
      ```rust
      /// 32 lowercase hex chars from a CSPRNG.
@@ -184,7 +184,7 @@ A test that hangs is a failure (fork rule).
   - `lockfile_is_0600_and_named_by_port` (unix): tempdir; `write_lockfile(dir.join("ide"), 51724, ..)`; file `51724.lock` exists, `metadata.permissions().mode() & 0o777 == 0o600`, dir mode `0o700`, JSON has keys `pid`, `workspaceFolders`, `ideName == "Zenith"`, `transport == "ws"`, `authToken`.
   - `lockfile_refuses_symlinked_dir` (unix): `dir/ide` is a symlink to another tempdir ⇒ `Err`, nothing written in the target.
   - `remove_lockfile_ignores_symlink` (unix): a symlink named `1.lock` pointing at a real file ⇒ after `remove_lockfile`, the real file still exists.
-  - `settings_defaults`: with `let store = SettingsStore::test(cx); cx.set_global(store);` (errata 1) and `init(cx)`, `IdeServerSettings::get_global(cx) == IdeServerSettings { enabled: false, port: 0, claude_code_lockfile: true }`.
+  - `settings_defaults`: with `let store = SettingsStore::test(cx); cx.set_global(store);` (errata 1) and `init(cx)`, `IdeServerSettings::get_global(cx) == IdeServerSettings { enabled: true, port: 0, claude_code_lockfile: true }` (changed 2026-12-09; was `enabled: false``.
 - Commit: `feat(zenith_ide_server): crate, settings, token and lockfile`
 - Reviewers: `code-reviewer`, `security-engineer`.
 
@@ -412,7 +412,7 @@ Report: files changed, gate commands with exit codes, the security steps (S1-S11
 
 ## 10. Open questions for the owner
 
-1. Default on or off? Plan 06 says `enabled: true`. Recommendation: off by default; turned on per user. A listening socket in every window should be a choice.
+1. Default on or off? Plan 06 says `enabled: true`. Recommendation was: off by default. **Answer: reversed by the owner 2026-12-09, on by default; consent prompt unchanged.** Security review: no MUST; mitigations pending: consent focus on Deny, rename "Allow once", cap new client names. Turn off with `{"zenith":{"ide_server":{"enabled":false}}}`.
 2. Where does the page live long term: its own "IDE Server" tab (this plan) or Settings > Agents (board 62, UI-11)? Recommendation: ship the tab now, embed `render_page` when UI-11 adds a Zenith section.
 3. Board 50 shows per-tool Allow / Ask / Off. Board 62 shows one switch. Recommendation: board 62's model for v1; per-tool later only if asked.
 4. `run_task` and terminal tools: build now (off by default, trusted worktrees, task labels only) or later? Recommendation: later, as a separate T2 chunk after real use of v1.
