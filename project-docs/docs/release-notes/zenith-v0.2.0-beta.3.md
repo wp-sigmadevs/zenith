@@ -27,7 +27,7 @@ Then run `claude` in a Zenith terminal and type `/ide`.
 
 **Agent tab in the terminal**
 
-A terminal tab running Claude Code shows a bot icon, the session name, and a tag: Running while it works, Waiting when it needs you.
+A terminal tab running Claude Code shows a bot icon, the session name, and a small dot: blue and slowly pulsing while it works, orange when it finishes and needs you. Hover the dot for the words.
 
 **Terminal restore**
 
@@ -56,11 +56,11 @@ The title-bar Run, Debug and Rerun buttons and Run Scratch now refuse until the 
 ### Known limits
 
 - Restricted Mode: the keyboard and gutter routes to run are not gated. This covers ⌘⇧R, ⌘⌥R, F4, F5, the gutter run buttons, the tasks modal and the debug panel. A project's own task and debug files are not loaded while the folder is untrusted, so only global or language tasks you start yourself can run.
-- `openDiff` is not available yet.
+- `openDiff` has a backend but no in-editor accept and reject view yet.
 - GitHub settings sync is not available. The client is built; there is no UI.
 - Codex over HTTP is not available.
 - The IDE integration and the agent tab were checked with Claude Code v2.1.337 only.
-- The Waiting tag appears only while the Claude tab is not focused. It clears when you focus the tab.
+- The orange dot appears only while the Claude tab is not focused. It clears when you focus the tab.
 - Apple Silicon (M1 and newer) only. The build is ad-hoc signed and not notarised, so the first launch needs the steps in the install section.
 
 ### Upgrade notes
