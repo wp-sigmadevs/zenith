@@ -3139,8 +3139,10 @@
       // Check in the background: 60 s after launch, then every 4 hours. "Check for Updates"
       // always works.
       "check_automatically": true,
-      // Also offer pre-release versions (tags such as zenith-v0.2.0-beta.1).
-      "beta": false,
+      // Also offer pre-release versions (tags such as zenith-v0.2.0-beta.1). Unset on purpose:
+      // betas are offered while the running build is itself a pre-release; set true or false
+      // to force.
+      // "beta": false,
     },
   },
   // The server to connect to. If the environment variable

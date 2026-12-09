@@ -43,7 +43,14 @@ const MAX_ETAG: usize = 256;
 #[derive(Clone, Copy, RegisterSetting)]
 pub struct UpdateSettings {
     pub check_automatically: bool,
-    pub beta: bool,
+    /// The user's own value; `None` when unset (see `effective_beta`).
+    pub beta: Option<bool>,
+}
+
+/// Unset means "offer betas" only while running a pre-release, so a beta build keeps seeing
+/// newer betas; an explicit value always wins.
+fn effective_beta(setting: Option<bool>, current: Option<&semver::Version>) -> bool {
+    setting.unwrap_or_else(|| current.is_some_and(|version| !version.pre.is_empty()))
 }
 
 impl Settings for UpdateSettings {
@@ -56,7 +63,7 @@ impl Settings for UpdateSettings {
             check_automatically: updates
                 .and_then(|updates| updates.check_automatically)
                 .unwrap_or(true),
-            beta: updates.and_then(|updates| updates.beta).unwrap_or(false),
+            beta: updates.and_then(|updates| updates.beta),
         }
     }
 }
@@ -290,9 +297,9 @@ impl Updater {
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = UpdateSettings::get_global(cx);
+        let current = crate::release_version(version);
         let mut this = Self {
             version,
-            current: crate::release_version(version),
             http,
             state: UpdateState::DevBuild,
             cached: None,
@@ -301,8 +308,9 @@ impl Updater {
             last_attempt: None,
             rate_limited_until: None,
             toasted: HashSet::new(),
-            beta: settings.beta,
+            beta: effective_beta(settings.beta, current.as_ref()),
             auto: settings.check_automatically,
+            current,
             epoch,
             started: cx.background_executor().now(),
             executor: cx.background_executor().clone(),
@@ -662,10 +670,11 @@ impl Updater {
 
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
         let settings = *UpdateSettings::get_global(cx);
-        if settings.beta != self.beta {
+        let beta = effective_beta(settings.beta, self.current.as_ref());
+        if beta != self.beta {
             // The cached pick and its ETag belong to the old setting: a 304 would re-offer a
             // beta the user turned off (or hide one just turned on). The toast offers it too.
-            self.beta = settings.beta;
+            self.beta = beta;
             for version in &self.toasted {
                 dismiss_app_notification(
                     &NotificationId::composite::<UpdateAvailable>(version.to_string()),
@@ -955,13 +964,17 @@ pub(crate) mod tests {
     }
 
     fn set_updates(cx: &mut TestAppContext, auto: bool, beta: bool) {
+        set_updates_opt(cx, auto, Some(beta));
+    }
+
+    fn set_updates_opt(cx: &mut TestAppContext, auto: bool, beta: Option<bool>) {
         cx.update(|cx| {
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |content| {
                     content.zenith = Some(settings::ZenithSettingsContent {
                         updates: Some(settings::ZenithUpdatesSettingsContent {
                             check_automatically: Some(auto),
-                            beta: Some(beta),
+                            beta,
                         }),
                         ..Default::default()
                     });
@@ -1402,6 +1415,65 @@ pub(crate) mod tests {
         assert_eq!(
             state(&updater, cx),
             UpdateState::Available(release("0.2.0-beta.1"))
+        );
+    }
+
+    fn offered(
+        version: &'static str,
+        beta: Option<bool>,
+        feed: &[&str],
+        cx: &mut TestAppContext,
+    ) -> UpdateState {
+        app(cx, false, false, &[]);
+        set_updates_opt(cx, false, beta);
+        let body = feed_of(feed);
+        let (updater, _) = start(cx, version, move |_| ok(body.clone()));
+        manual(&updater, cx);
+        state(&updater, cx)
+    }
+
+    #[test]
+    fn test_effective_beta_table() {
+        let v = |s: &str| semver::Version::parse(s).unwrap();
+        let beta = v("0.2.0-beta.2");
+        let stable = v("0.2.0");
+        assert!(effective_beta(None, Some(&beta)));
+        assert!(!effective_beta(Some(false), Some(&beta)));
+        assert!(effective_beta(Some(true), Some(&beta)));
+        assert!(!effective_beta(None, Some(&stable)));
+        assert!(effective_beta(Some(true), Some(&stable)));
+        assert!(!effective_beta(None, None));
+    }
+
+    #[gpui::test]
+    fn test_a_beta_build_with_beta_unset_is_offered_the_next_beta(cx: &mut TestAppContext) {
+        assert_eq!(
+            offered("0.2.0-beta.2", None, &["0.2.0-beta.3"], cx),
+            UpdateState::Available(release("0.2.0-beta.3"))
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_beta_build_with_beta_false_is_not_offered_a_beta(cx: &mut TestAppContext) {
+        assert_eq!(
+            offered("0.2.0-beta.2", Some(false), &["0.2.0-beta.3"], cx),
+            UpdateState::UpToDate { at: T0 }
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_stable_build_with_beta_unset_is_not_offered_a_beta(cx: &mut TestAppContext) {
+        assert_eq!(
+            offered("0.2.0", None, &["0.3.0-beta.1"], cx),
+            UpdateState::UpToDate { at: T0 }
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_beta_build_with_beta_true_is_offered_the_next_beta(cx: &mut TestAppContext) {
+        assert_eq!(
+            offered("0.2.0-beta.2", Some(true), &["0.2.0-beta.3"], cx),
+            UpdateState::Available(release("0.2.0-beta.3"))
         );
     }
 

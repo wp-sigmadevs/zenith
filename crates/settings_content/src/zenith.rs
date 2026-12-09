@@ -109,9 +109,10 @@ pub struct ZenithUpdatesSettingsContent {
     ///
     /// Default: true
     pub check_automatically: Option<bool>,
-    /// Whether pre-release versions are offered too.
+    /// Whether pre-release versions are offered too. When unset, they are offered only while
+    /// the running Zenith is itself a pre-release; an explicit value always wins.
     ///
-    /// Default: false
+    /// Default: unset
     pub beta: Option<bool>,
 }
 
@@ -238,7 +239,7 @@ pub struct ZenithAgentReviewSettingsContent {
 pub struct ZenithIdeServerSettingsContent {
     /// Whether this window serves agents on 127.0.0.1.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// HTTP port for MCP clients; 0 picks a free port each start.
     ///
