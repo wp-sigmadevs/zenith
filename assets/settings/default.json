@@ -9,7 +9,7 @@
   "theme": {
     "mode": "dark",
     "light": "One Light",
-    "dark": "Zenith Dark",
+    "dark": "Driftwood",
   },
   "icon_theme": "Archipelago Icons",
   // Zenith: orange means "an agent did this", so Driftwood warnings use amber.
