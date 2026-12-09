@@ -1,6 +1,3 @@
-> [!IMPORTANT]
-> Remove this line to confirm you've reviewed this PR before submitting.
-
 <div align="center">
 
 <img src="project-docs/brand/zenith-icon-512.png" alt="Zenith logo" width="160" height="160">
