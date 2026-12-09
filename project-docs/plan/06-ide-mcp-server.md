@@ -171,11 +171,11 @@ Preconditions for 06.6 (`getDiagnostics`, `openFile`):
 - `rootPath` is null with no folders; unverified whether Claude Code accepts that.
 - Denied calls are not in the call log (from 06.5b).
 - Connected text is the constant "IDE: Claude Code".
-- Held Enter could approve the next queued client (not built); with the 06.5c guard a held key can approve queued clients one per 500 ms.
+- Held Enter could approve the next queued client (not built); with the 06.5c guard a held key can approve queued clients one per 500 ms. Changed 2026-12-09 (706bad1627): focus now starts on Deny, so a held Enter denies queued clients; it cannot approve them.
 - "Always allow" binds to a client-chosen name; the token is the real authentication.
 - Known gaps after 06.5c:
   - The input-guard timer starts when the modal is created, not when the window is visible (reset on window activation is not built).
-  - Focus moves from Deny to Allow once when the queue front is swapped.
+  - (Changed 2026-12-09, 706bad1627: focus now starts and ends on Deny; on a swap it rests on the dialog for one frame for the re-announcement, then returns to Deny.)
   - A token holder can keep changing the queue front so that Allow never registers (same-user DoS).
   - `invisible()` misses U+180B-180D, U+180F, U+17B4-17B5 and space-like characters, so lookalike names get a different key.
   - Two windows of one workspace may open the modal off-screen (unverified).
@@ -196,7 +196,7 @@ Preconditions for 06.6 (`getDiagnostics`, `openFile`):
 - A: consent gates read tools too: all `tools/call` and `selection_changed` (§0.3, review S3, S8). The first `/ide` per project prompts.
 - B: a Deny is remembered until the server is turned off and on, or the app restarts.
 - C: `ForgetConnectionApprovals` action revokes "Always allow" (`ScopedKeyValueStore::delete_all`, `kvp.rs:134`), built in 06.5c.
-- D: the `ConsentModal` closes only by Allow once, Always allow for this project, Deny, or Esc (Esc = Deny). Click-outside does not dismiss.
+- D: the `ConsentModal` closes only by Allow until Zenith closes (was "Allow once"), Always allow for this project, Deny, or Esc (Esc = Deny). Click-outside does not dismiss.
 - E: the test changes listed under 06.5b are approved.
 
 **06.5a — connection concurrency refactor.** **DONE** (`1056fdffa2`; fix `7905361418`: `MAX_IN_FLIGHT` = 8 per connection, the 9th call gets -32000 "Too many calls in flight", `drop(replies)` before `Gone`; Opus R1: no MUST). Tool replies live in a `FuturesUnordered` inside the connection `select` loop, so `ping`, `Close`, `initialize` and `tools/list` are serviced while a call waits. Existing tests unchanged.
@@ -228,33 +228,33 @@ Tests changed on purpose (owner approved; no assertion loosened): `fake_pump` an
 | `second_initialize_keeps_first_name` | two `initialize` with different names | first name kept |
 | `gone_after_hello` | client leaves after `Hello` | pump receives `Gone` |
 | `status_pending_row` | `Pending("Claude Code")` | `("IDE: approve Claude Code", Warning)` |
-| `once_remembered_for_the_session` | Allow once, same key reconnects | not asked again until restart |
+| `once_remembered_for_the_session` | Allow until Zenith closes, same key reconnects | not asked again until restart |
 | `deny_remembered_until_restart` | Deny, same key reconnects | Denied without a prompt; asked again after server off/on |
 | `same_key_resolved_together` | two clients, same key, one decision | both resolved |
 | `gone_prunes_pending` | queued client leaves | removed from `pending` |
 | `closed_while_pending` | server disabled while Pending | held calls end, no panic |
 | `log_names_the_client` | allowed call | call log entry holds the client name |
 
-**06.5c — `ConsentModal`.** *06.7 precondition (Opus R3): every `Call::Tool` carries the generation its connection held when it sent the call. Before any tool that changes state (openDiff, save, close tabs, anything that writes or runs) the pump compares it with `running.revoked`; if it moved, the pump answers `denied`, logs the call as revoked and runs nothing. A tool that waits on the user (openDiff) checks again when the user answers (generation unchanged and `!reply.is_canceled()`) and applies nothing otherwise. Test: queue a write call behind a held or slow call, press Forget, assert no file or editor change and a revoked log row. Known: answering a client that waited across a Forget closes its connection (it reconnects and is answered from the session); a failed delete of stored answers is only logged; Forget is per window but its delete clears stored answers for every project.* **Built** (`d5632269c3`; fix `bfcd9315fd`: revocation generation, 500 ms input guard, a11y announcements; Opus R1 found 2 MUST, both fixed; R2 found a bypass in the revoke sampling, fixed in `8bff0e1609` (generation sampled at Hello, checked when the answer is read and at the top of every connection event); R3 (final): ship, no MUST; the Decision-time check is pinned by `eb8837243d`). Manual gate below not yet run. `AlertDialog::new("zenith-ide-consent", Tone::Info, "{name} wants to connect", &focus).wide()`, not `DialogFrame`. Buttons: Allow once (secondary, initial focus), Always allow for this project (primary), Deny (ghost, key hint Esc). Message: "Project {roots}. The name is reported by the program; Zenith cannot verify it."
+**06.5c — `ConsentModal`.** *06.7 precondition (Opus R3): every `Call::Tool` carries the generation its connection held when it sent the call. Before any tool that changes state (openDiff, save, close tabs, anything that writes or runs) the pump compares it with `running.revoked`; if it moved, the pump answers `denied`, logs the call as revoked and runs nothing. A tool that waits on the user (openDiff) checks again when the user answers (generation unchanged and `!reply.is_canceled()`) and applies nothing otherwise. Test: queue a write call behind a held or slow call, press Forget, assert no file or editor change and a revoked log row. Known: answering a client that waited across a Forget closes its connection (it reconnects and is answered from the session); a failed delete of stored answers is only logged; Forget is per window but its delete clears stored answers for every project.* **Built** (`d5632269c3`; fix `bfcd9315fd`: revocation generation, 500 ms input guard, a11y announcements; Opus R1 found 2 MUST, both fixed; R2 found a bypass in the revoke sampling, fixed in `8bff0e1609` (generation sampled at Hello, checked when the answer is read and at the top of every connection event); R3 (final): ship, no MUST; the Decision-time check is pinned by `eb8837243d`). Manual gate below not yet run. `AlertDialog::new("zenith-ide-consent", Tone::Info, "{name} wants to connect", &focus).wide()`, not `DialogFrame`. Buttons: Allow until Zenith closes (secondary; was "Allow once"), Always allow for this project (primary), Deny (ghost, key hint Esc, initial focus); label and focus changed 2026-12-09, 706bad1627 (originally initial focus was on Allow once). Tab order Allow 1, Always 2, Deny 3. Message: "Project {roots}. The name is reported by the program; Zenith cannot verify it."
 - Persistence: KVS namespace `zenith_ide_server_consent`; key = all sorted visible roots joined by NUL, then NUL, then the client name. No roots ⇒ session only.
 - Actions: `ApproveConnection` (status item click while Pending), `ForgetConnectionApprovals` (decision C).
 - Manual gate (owner), run after the revoke fix lands:
 
 | Do this | It should |
 |---|---|
-| Set `"zenith": {"ide_server": {"enabled": true}}`, open a project, connect Claude Code with `/ide` | A centred dialog "<name> wants to connect" over a dimmed window; the project name; check rows for what the client can do and a cross row for what it cannot; focus on Allow once; status bar "IDE: approve <name>". Record the real `clientInfo.name` in fork-findings |
-| Tab three times | Always allow, Deny, back to Allow once |
+| Set `"zenith": {"ide_server": {"enabled": true}}`, open a project, connect Claude Code with `/ide` | A centred dialog "<name> wants to connect" over a dimmed window; the project name; check rows for what the client can do and a cross row for what it cannot; focus on Deny; status bar "IDE: approve <name>". Record the real `clientInfo.name` in fork-findings |
+| Tab three times | Allow until Zenith closes, Always allow, back to Deny |
 | Shift+Tab | Moves backwards |
 | Click outside the dialog, or open the palette | The dialog stays; the client is still Pending |
 | Hold Enter right after the dialog opens | Nothing is approved during the first 500 ms |
 | Esc | Dialog closes; the client gets "Denied by the user" |
 | Reconnect the same client in the same run | Not asked again (Deny is remembered until the server is turned off and on, or Zenith restarts) |
-| Allow once, then restart Zenith | Asked again |
+| Allow until Zenith closes, then restart Zenith | Asked again |
 | Always allow, then restart | No prompt |
 | Palette "zenith ide server: forget connection approvals" | The connected client is dropped and asked again |
-| Two clients at once | One dialog at a time; the next is shown with a re-announcement, Allow once focused |
+| Two clients at once | One dialog at a time; the next is shown with a re-announcement, Deny focused |
 | Click the "IDE: approve" status item, or palette "approve connection" | The dialog opens |
-| VoiceOver | Announced as an alert dialog with its title and a message saying Allow once lasts until the server is turned off or Zenith restarts |
+| VoiceOver | Announced as an alert dialog with its title and a message saying Allow until Zenith closes lasts until the server is turned off or Zenith restarts |
 | One Light and Zenith Dark | Readable; icons and text distinct |
 | A 64-character client name | The title wraps or truncates; no overflow |
 
@@ -262,12 +262,12 @@ Tests changed on purpose (owner approved; no assertion loosened): `fake_pump` an
 |---|---|---|
 | `consent_key_format` | roots `/b`, `/a`, client `X` | `"/a\0/b\0X"` (sorted, NUL-joined) |
 | `always_allow_is_remembered` | Always allow, new session | no prompt |
-| `allow_once_is_not_stored` | Allow once | nothing in KVS |
+| `allow_once_is_not_stored` | Allow until Zenith closes | nothing in KVS |
 | `esc_denies` | Esc | Deny |
 | `modal_survives_hide` | modal hidden and shown | still pending |
 | `queue_shows_next` | two pending clients, decide first | modal shows the second |
 | `modal_closes_when_client_leaves` | client leaves while modal open | modal closes |
-| `consent_modal_renders_light_and_dark` | both themes | no panic; focus ring on `Allow once` in both |
+| `consent_modal_renders_light_and_dark` | both themes | no panic; focus ring starts on `Deny`, Tab visits Allow until Zenith closes, Always, Deny, in both |
 | `approve_action_reopens` | `ApproveConnection` while Pending | modal reopens |
 | `consent_end_to_end` | real loopback client | prompt, Allow, call answered |
 
