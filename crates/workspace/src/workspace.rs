@@ -3837,6 +3837,12 @@ impl Workspace {
         let active_call = self.active_global_call();
 
         cx.spawn_in(window, async move |this, cx| {
+            if let Some(ask) = this.update_in(cx, |w, win, cx| {
+                zenith_close_guard(w, close_intent, win, cx)
+            })? && !ask.await
+            {
+                return Ok(false);
+            }
             this.update(cx, |this, _| {
                 if close_intent == CloseIntent::CloseWindow {
                     this.removing = true;
@@ -22746,5 +22752,94 @@ mod zenith_pane_tests {
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("zenith-empty-title").is_some());
+    }
+}
+
+/// Zenith: a hook the app registers to confirm a close, quit or restart (for example while an
+/// agent terminal runs). `Some(task)` resolves to whether to go on; `None` means nothing to ask.
+pub struct ZenithCloseGuard(
+    pub fn(&Workspace, CloseIntent, &mut Window, &mut App) -> Option<Task<bool>>,
+);
+
+impl Global for ZenithCloseGuard {}
+
+/// Zenith: runs the registered `ZenithCloseGuard`; `None` when none is registered.
+pub fn zenith_close_guard(
+    workspace: &Workspace,
+    intent: CloseIntent,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Task<bool>> {
+    let guard = cx.try_global::<ZenithCloseGuard>()?.0;
+    guard(workspace, intent, window, cx)
+}
+
+#[cfg(test)]
+mod zenith_close_guard_tests {
+    use super::tests::init_test;
+    use super::*;
+    use gpui::TestAppContext;
+    use project::{FakeFs, Project};
+
+    async fn close(
+        guard: Option<fn(&Workspace, CloseIntent, &mut Window, &mut App) -> Option<Task<bool>>>,
+        intent: CloseIntent,
+        cx: &mut TestAppContext,
+    ) -> (bool, bool) {
+        init_test(cx);
+        if let Some(guard) = guard {
+            cx.update(|cx| cx.set_global(ZenithCloseGuard(guard)));
+        }
+        let project = Project::test(FakeFs::new(cx.executor()), None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let task = workspace.update_in(cx, |w, window, cx| w.prepare_to_close(intent, window, cx));
+        cx.executor().run_until_parked();
+        let result = task.await.unwrap();
+        (result, workspace.read_with(cx, |w, _| w.removing))
+    }
+
+    #[gpui::test]
+    async fn zenith_close_guard_cancel_stops_close_before_removing(cx: &mut TestAppContext) {
+        let guard =
+            |_: &Workspace, _: CloseIntent, _: &mut Window, _: &mut App| Some(Task::ready(false));
+        assert_eq!(
+            close(Some(guard), CloseIntent::CloseWindow, cx).await,
+            (false, false)
+        );
+    }
+
+    #[gpui::test]
+    async fn zenith_close_guard_cancel_stops_quit(cx: &mut TestAppContext) {
+        let guard =
+            |_: &Workspace, _: CloseIntent, _: &mut Window, _: &mut App| Some(Task::ready(false));
+        assert_eq!(
+            close(Some(guard), CloseIntent::Quit, cx).await,
+            (false, false)
+        );
+    }
+
+    #[gpui::test]
+    async fn zenith_close_guard_confirm_goes_on(cx: &mut TestAppContext) {
+        let guard =
+            |_: &Workspace, _: CloseIntent, _: &mut Window, _: &mut App| Some(Task::ready(true));
+        assert_eq!(
+            close(Some(guard), CloseIntent::CloseWindow, cx).await,
+            (true, true)
+        );
+    }
+
+    #[gpui::test]
+    async fn zenith_close_guard_none_is_upstream(cx: &mut TestAppContext) {
+        let guard = |_: &Workspace, _: CloseIntent, _: &mut Window, _: &mut App| None;
+        assert_eq!(
+            close(Some(guard), CloseIntent::CloseWindow, cx).await,
+            (true, true)
+        );
+    }
+
+    #[gpui::test]
+    async fn zenith_close_guard_unregistered_is_upstream(cx: &mut TestAppContext) {
+        assert_eq!(close(None, CloseIntent::Quit, cx).await, (true, false));
     }
 }
