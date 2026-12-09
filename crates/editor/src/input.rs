@@ -620,7 +620,7 @@ impl Editor {
                                     return None;
                                 }
 
-                                return documentation_delimiter_for_newline(
+                                return zenith_comment_delimiter_for_newline(
                                     &start_point,
                                     &buffer,
                                     language,
@@ -3145,4 +3145,93 @@ fn zenith_line_comment_ends_here(
 ) -> bool {
     let after = Point::new(line.start.row, line.start.column + cursor.column)..line.end;
     snapshot.chars_for_range(after).all(char::is_whitespace)
+}
+
+// Zenith: PhpStorm behaviour, Enter inside a plain `/* ... */` block comment continues it with
+// ` * ` (upstream only does this for `documentation_comment`, which PHP/JS/TS start at `/**`).
+fn zenith_comment_delimiter_for_newline(
+    start_point: &Point,
+    buffer: &MultiBufferSnapshot,
+    language: &LanguageScope,
+    newline_config: &mut NewlineConfig,
+) -> Option<Arc<str>> {
+    if let Some(delimiter) =
+        documentation_delimiter_for_newline(start_point, buffer, language, newline_config)
+    {
+        return Some(delimiter);
+    }
+    let cfg = language
+        .block_comment()
+        .filter(|cfg| cfg.start.trim() == "/*")?;
+    let prefix: Arc<str> = if cfg.prefix.is_empty() {
+        "* ".into()
+    } else {
+        cfg.prefix.clone()
+    };
+    let override_name = buffer
+        .language_scope_at(*start_point)
+        .and_then(|scope| scope.override_name().map(str::to_owned));
+    if override_name.as_deref() == Some("string") {
+        return None;
+    }
+    let (snapshot, range) = buffer.buffer_line_for_row(MultiBufferRow(start_point.row))?;
+    let line: String = snapshot.chars_for_range(range.clone()).collect();
+    let col = start_point.column as usize;
+    if !line.is_char_boundary(col) {
+        return None;
+    }
+    let (before, after) = line.split_at(col);
+    let indent_len = line.len() - line.trim_start().len();
+    let trimmed = &line[indent_len..];
+
+    if trimmed.starts_with("/*") {
+        // Opener line: cursor after `/*` and the comment not closed before the cursor.
+        let body_start = indent_len + 2;
+        if col < body_start || before[body_start..].contains("*/") {
+            return None;
+        }
+        let closes_after = after.trim_start().starts_with("*/");
+        let len = cfg.tab_size.max(1);
+        *newline_config = NewlineConfig::Newline {
+            additional_indent: IndentSize::spaces(len),
+            extra_line_additional_indent: closes_after
+                .then(|| IndentSize::spaces(if after.starts_with("*/") { len } else { 0 })),
+            prevent_auto_indent: true,
+        };
+        return Some(prefix);
+    }
+
+    if trimmed.starts_with('*')
+        && !trimmed.starts_with("*/")
+        && col > indent_len
+        && !before.contains("*/")
+        && !after.contains("*/")
+    {
+        let in_comment = match override_name.as_deref() {
+            Some(name) => name == "comment",
+            None => {
+                let point = Point::new(range.start.row, range.start.column + start_point.column);
+                let mut node = snapshot.syntax_ancestor(point..point);
+                let mut found = false;
+                while let Some(n) = node {
+                    if n.kind().ends_with("comment") {
+                        found = true;
+                        break;
+                    }
+                    node = n.parent();
+                }
+                found
+            }
+        };
+        if !in_comment {
+            return None;
+        }
+        *newline_config = NewlineConfig::Newline {
+            additional_indent: IndentSize::spaces(0),
+            extra_line_additional_indent: None,
+            prevent_auto_indent: true,
+        };
+        return Some(prefix);
+    }
+    None
 }

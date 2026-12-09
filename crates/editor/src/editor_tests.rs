@@ -52252,3 +52252,188 @@ fn document_color_rows(
     rows.sort();
     rows
 }
+
+fn zenith_block_comment_config(doc: bool, prefix: &str, tab_size: u32) -> LanguageConfig {
+    LanguageConfig {
+        block_comment: Some(language::BlockCommentConfig {
+            start: "/*".into(),
+            end: "*/".into(),
+            prefix: prefix.into(),
+            tab_size,
+        }),
+        documentation_comment: doc.then(|| language::BlockCommentConfig {
+            start: "/**".into(),
+            end: "*/".into(),
+            prefix: "* ".into(),
+            tab_size: 1,
+        }),
+        ..LanguageConfig::default()
+    }
+}
+
+fn zenith_override(language: Language, query: Option<&str>) -> Arc<Language> {
+    Arc::new(match query {
+        Some(query) => language.with_override_query(query).unwrap(),
+        None => language,
+    })
+}
+
+async fn zenith_enter(cx: &mut EditorTestContext, before: &str, after: &str) {
+    cx.set_state(before);
+    cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+    cx.assert_editor_state(after);
+}
+
+#[gpui::test]
+async fn test_zenith_newline_block_comment_php_like(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.tab_size = NonZeroU32::new(4)
+    });
+    let language = zenith_override(
+        Language::new(
+            zenith_block_comment_config(true, "* ", 1),
+            Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
+        ),
+        Some("(comment) @comment.inclusive"),
+    );
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(language), cx));
+
+    zenith_enter(&mut cx, "/*ˇ */", "/*\n * ˇ\n */").await;
+    zenith_enter(&mut cx, "/*ˇ*/", "/*\n * ˇ\n */").await;
+    zenith_enter(&mut cx, "/* fooˇ */", "/* foo\n * ˇ\n */").await;
+    zenith_enter(&mut cx, "    /*ˇ */", "    /*\n     * ˇ\n     */").await;
+    zenith_enter(&mut cx, "\t/*ˇ */", "\t/*\n\t * ˇ\n\t */").await;
+    zenith_enter(&mut cx, "/*ˇ */\n/*ˇ */", "/*\n * ˇ\n */\n/*\n * ˇ\n */").await;
+
+    // undo returns the original text
+    cx.set_state("/*ˇ */");
+    cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+    cx.update_editor(|e, window, cx| e.undo(&Undo, window, cx));
+    cx.assert_editor_state("/*ˇ */");
+
+    // regression guards
+    zenith_enter(&mut cx, "/**ˇ */", "/**\n * ˇ\n */").await;
+    zenith_enter(&mut cx, "/* a */ˇ", "/* a */\nˇ").await;
+    zenith_enter(&mut cx, "/*\n * a\n */ˇ", "/*\n * a\n */\nˇ").await;
+}
+
+#[gpui::test]
+async fn test_zenith_newline_block_comment_css_like(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.tab_size = NonZeroU32::new(4)
+    });
+    // No override query: the comment is found through the syntax tree.
+    let language = zenith_override(
+        Language::new(
+            zenith_block_comment_config(false, "* ", 1),
+            Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
+        ),
+        None,
+    );
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(language), cx));
+
+    zenith_enter(&mut cx, "/*\n * fooˇ\n */", "/*\n * foo\n * ˇ\n */").await;
+    zenith_enter(&mut cx, "/*\n * fooˇbar\n */", "/*\n * foo\n * ˇbar\n */").await;
+    zenith_enter(&mut cx, "/*ˇ", "/*\n * ˇ").await;
+    // not a comment: a multiplication line
+    zenith_enter(&mut cx, "a\n* 2ˇ", "a\n* 2\nˇ").await;
+}
+
+#[gpui::test]
+async fn test_zenith_newline_block_comment_scss_like(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.tab_size = NonZeroU32::new(4)
+    });
+    // Old array form: empty prefix, tab_size 0.
+    let language = zenith_override(
+        Language::new(
+            zenith_block_comment_config(false, "", 0),
+            Some(tree_sitter_c::LANGUAGE.into()),
+        ),
+        None,
+    );
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(language), cx));
+
+    zenith_enter(&mut cx, "/*ˇ", "/*\n * ˇ").await;
+}
+
+#[gpui::test]
+async fn test_zenith_newline_block_comment_guards(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.tab_size = NonZeroU32::new(4)
+    });
+    let mut cx = EditorTestContext::new(cx).await;
+
+    // Rust: documentation_comment.start is `/*`, upstream path unchanged.
+    let rust = Arc::new(
+        Language::new(
+            LanguageConfig {
+                block_comment: Some(language::BlockCommentConfig {
+                    start: "/*".into(),
+                    end: "*/".into(),
+                    prefix: "* ".into(),
+                    tab_size: 1,
+                }),
+                documentation_comment: Some(language::BlockCommentConfig {
+                    start: "/*".into(),
+                    end: "*/".into(),
+                    prefix: "* ".into(),
+                    tab_size: 1,
+                }),
+                ..LanguageConfig::default()
+            },
+            Some(tree_sitter_rust::LANGUAGE.into()),
+        )
+        .with_override_query("[(line_comment)(block_comment)] @comment.inclusive")
+        .unwrap(),
+    );
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(rust), cx));
+    zenith_enter(&mut cx, "/*ˇ */", "/*\n * ˇ\n */").await;
+
+    // HTML comments never get `* `.
+    let html = Arc::new(Language::new(
+        LanguageConfig {
+            block_comment: Some(language::BlockCommentConfig {
+                start: "<!-- ".into(),
+                end: " -->".into(),
+                prefix: "".into(),
+                tab_size: 0,
+            }),
+            ..LanguageConfig::default()
+        },
+        Some(tree_sitter_html::LANGUAGE.into()),
+    ));
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(html), cx));
+    zenith_enter(&mut cx, "<!-- aˇ-->", "<!-- a\nˇ-->").await;
+
+    // A line starting `/*` inside a string gets no `* `.
+    let ts = zenith_override(
+        Language::new(
+            zenith_block_comment_config(true, "* ", 1),
+            Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
+        ),
+        Some("[(string)(template_string)] @string"),
+    );
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(ts), cx));
+    zenith_enter(&mut cx, "`\n/*ˇ\n`", "`\n/*\nˇ\n`").await;
+}
+
+#[gpui::test]
+async fn test_zenith_newline_block_comment_setting_off(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.extend_comment_on_newline = Some(false);
+    });
+    let language = zenith_override(
+        Language::new(
+            zenith_block_comment_config(true, "* ", 1),
+            Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
+        ),
+        Some("(comment) @comment.inclusive"),
+    );
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(language), cx));
+    zenith_enter(&mut cx, "/*ˇ */", "/*\nˇ*/").await;
+}
