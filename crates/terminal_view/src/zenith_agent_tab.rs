@@ -275,11 +275,14 @@ pub fn should_show(title: Option<&AgentTitle>, foreground_cmd: &str, is_task: bo
     title.is_some() && !is_task && !is_shell(foreground_cmd)
 }
 
-// ---- UI (chunk C2): tab label, state tag, tab-switcher text ----
+// ---- UI (chunk C2): tab label, state dot, tab-switcher text ----
 
 use std::collections::HashMap;
 
-use gpui::{App, EntityId, FontWeight, Global, Role, SharedString};
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, App, Div, ElementId, EntityId, Global, Hsla, Role,
+    SharedString, pulsating_between,
+};
 use theme::ActiveTheme as _;
 use ui::prelude::*;
 use workspace::item::ItemEvent;
@@ -454,13 +457,14 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    /// The tag icon: a bell for `Waiting`, a spinner for `Running`.
-    fn tag_icon(&self) -> IconName {
-        if self.waiting {
-            IconName::Bell
-        } else {
-            IconName::LoadCircle
-        }
+    /// The dot the tab shows: `None` for a plain idle agent.
+    fn dot(&self) -> Option<Dot> {
+        dot_for(self.state, self.waiting)
+    }
+
+    /// The hover tooltip for the dot, e.g. `Claude is working`; `None` without a dot.
+    fn dot_tooltip(&self) -> Option<String> {
+        self.dot().map(|dot| tooltip_for(self.kind, dot))
     }
 
     /// The state as a word, `Waiting` included.
@@ -517,6 +521,80 @@ fn state_word(state: AgentState) -> &'static str {
         AgentState::Working => "Running",
         AgentState::Idle => "Idle",
     }
+}
+
+/// The state dot on an agent tab. The words live in the tooltip, the screen reader label and
+/// the tab switcher, so the dot is never the only channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dot {
+    /// Blue, pulsing.
+    Running,
+    /// Amber, static.
+    Waiting,
+}
+
+/// Idle shows no dot; `waiting` wins over the (idle) state.
+fn dot_for(state: AgentState, waiting: bool) -> Option<Dot> {
+    if waiting {
+        Some(Dot::Waiting)
+    } else if state == AgentState::Working {
+        Some(Dot::Running)
+    } else {
+        None
+    }
+}
+
+fn tooltip_for(kind: AgentKind, dot: Dot) -> String {
+    let who = match kind {
+        AgentKind::Claude => "Claude",
+        AgentKind::Codex => "Codex",
+        AgentKind::Gemini => "Gemini",
+        AgentKind::Agy => "Agy",
+        AgentKind::Unknown => "The agent",
+    };
+    match dot {
+        Dot::Running => format!("{who} is working"),
+        Dot::Waiting => format!("{who} is waiting for you"),
+    }
+}
+
+fn dot_color(dot: Dot, theme: &theme::Theme) -> Hsla {
+    match dot {
+        Dot::Running => tokens::rgb(tokens::PRIMARY),
+        Dot::Waiting => Tone::Agent.mark(theme),
+    }
+}
+
+/// Slowest redraw rate of the pulse: enough for a 1.6 s fade, and it cuts the per-frame
+/// re-render of the tab bar while an agent runs.
+const PULSE_MAX_FPS: f32 = 30.;
+/// Lowest opacity of the breathing dot.
+const PULSE_MIN_OPACITY: f32 = 0.4;
+
+/// Whether the dot animates. Off under `App::reduce_motion`: gpui would otherwise freeze the
+/// dot at the start of the sine (about 0.7 opacity), dimmer than the static Waiting dot.
+fn pulse_animates(reduce_motion: bool) -> bool {
+    !reduce_motion
+}
+
+/// The Running dot: slow breathing, opacity 1.0 to 0.4 over `DUR_PULSE` (1.6 s, sine-eased,
+/// capped at [`PULSE_MAX_FPS`]), or the plain full-opacity dot under reduced motion. The one
+/// place to gate or retune the pulse. Built here, not on `zenith_ui::StatusDot`: that dot takes
+/// its colour from a `Tone` (Running is `tokens::PRIMARY`, no tone matches), is 8 px not 7, has
+/// no frame cap and a 0.6 floor.
+fn pulse(dot: Div, id: impl Into<ElementId>, cx: &App) -> AnyElement {
+    if !pulse_animates(cx.reduce_motion()) {
+        return dot.into_any_element();
+    }
+    dot.with_animation(
+        id,
+        Animation::new(tokens::DUR_PULSE)
+            .repeat()
+            .with_easing(pulsating_between(PULSE_MIN_OPACITY, 1.))
+            .with_max_fps(PULSE_MAX_FPS),
+        |el, t| el.opacity(t),
+    )
+    .into_any_element()
 }
 
 fn foreground(terminal: &terminal::Terminal, cx: &App) -> Option<String> {
@@ -605,46 +683,34 @@ pub fn label(
     )
 }
 
-/// The state tag after the label: `Running` as a blue tag with a spinner icon, `Waiting` as an
-/// orange agent tag with a bell, both with the word. Idle has no tag (the text for a screen
-/// reader says "Idle").
+/// The state dot after the label: a pulsing blue dot for `Running`, a static amber one for
+/// `Waiting`. Idle has none (the text for a screen reader says "Idle"). No visible words: the
+/// tooltip says "Claude is working" / "Claude is waiting for you" and the accessible label is
+/// the full tab text.
 pub fn tag(view: &TerminalView, cx: &App) -> Option<impl IntoElement> {
     let agent = snapshot(view, cx)?;
-    if agent.state != AgentState::Working && !agent.waiting {
-        return None;
-    }
-    let (bg, fg) = if agent.waiting {
-        Tone::Agent.colors(cx.theme())
-    } else {
-        (
-            tokens::rgb(tokens::PRIMARY),
-            tokens::rgb(tokens::ON_PRIMARY),
-        )
+    let dot = agent.dot()?;
+    let id = view.self_handle.entity_id();
+    let mark = div()
+        .size(px(7.))
+        .flex_none()
+        .rounded_full()
+        .bg(dot_color(dot, cx.theme()));
+    let mark = match dot {
+        Dot::Running => pulse(mark, ("agent-tab-pulse", id), cx),
+        Dot::Waiting => mark.into_any_element(),
     };
-    let text = agent.text();
     Some(
         h_flex()
-            .id(("agent-tab-state", view.self_handle.entity_id()))
+            .id(("agent-tab-state", id))
             .flex_none()
-            .h(px(18.))
-            .px(px(6.))
-            .gap(px(3.))
-            .rounded(tokens::R_BADGE)
-            .bg(bg)
+            .size(px(16.))
+            .items_center()
+            .justify_center()
             .role(Role::Status)
-            .aria_label(text.clone())
-            .tooltip(ZTooltip::text(text))
-            .child(
-                Icon::new(agent.tag_icon())
-                    .size(IconSize::XSmall)
-                    .color(Color::Custom(fg)),
-            )
-            .child(
-                Label::new(agent.word())
-                    .size(LabelSize::Custom(tokens::FS_CAPS))
-                    .weight(FontWeight::SEMIBOLD)
-                    .color(Color::Custom(fg)),
-            ),
+            .aria_label(agent.text())
+            .tooltip(ZTooltip::text(agent.dot_tooltip()?))
+            .child(mark),
     )
 }
 
@@ -1061,7 +1127,7 @@ mod ui_tests {
         Context, Entity, Focusable as _, KeyDownEvent, Keystroke, Render, TestAppContext,
         VisualTestContext, Window, WindowHandle,
     };
-    use std::{cell::Cell, rc::Rc};
+    use std::{cell::Cell, rc::Rc, time::Duration};
     use task::SpawnInTerminal;
     use terminal::Terminal;
     use workspace::{
@@ -1775,18 +1841,12 @@ mod ui_tests {
         set_title(cx, &terminal, RUNNING);
         set_title(cx, &terminal, IDLE);
         let agent = view.read_with(cx, |view, cx| snapshot(view, cx)).unwrap();
-        assert_eq!(
-            (agent.tag_icon(), agent.word()),
-            (IconName::Bell, "Waiting")
-        );
+        assert_eq!((agent.dot(), agent.word()), (Some(Dot::Waiting), "Waiting"));
         assert_eq!(agent.text(), "Claude Code · Fix login · Waiting");
         // Running keeps its own icon and word.
         set_title(cx, &terminal, RUNNING);
         let agent = view.read_with(cx, |view, cx| snapshot(view, cx)).unwrap();
-        assert_eq!(
-            (agent.tag_icon(), agent.word()),
-            (IconName::LoadCircle, "Running")
-        );
+        assert_eq!((agent.dot(), agent.word()), (Some(Dot::Running), "Running"));
         // The Waiting tag lays out and paints.
         set_title(cx, &terminal, IDLE);
         assert!(has_tag(cx, &view));
@@ -1816,5 +1876,119 @@ mod ui_tests {
             format!("Claude Code · {folder} · Idle")
         };
         assert_eq!(text(cx, &view), want);
+    }
+
+    // ---- state dot (owner 2026-12-09): colour dot, no words on the tab, pulse on Running ----
+
+    #[test]
+    fn dot_and_tooltip_per_state() {
+        use AgentState::{Idle, Working};
+        assert_eq!(dot_for(Idle, false), None);
+        assert_eq!(dot_for(Working, false), Some(Dot::Running));
+        assert_eq!(dot_for(Idle, true), Some(Dot::Waiting));
+        assert_eq!(
+            tooltip_for(AgentKind::Claude, Dot::Running),
+            "Claude is working"
+        );
+        assert_eq!(
+            tooltip_for(AgentKind::Claude, Dot::Waiting),
+            "Claude is waiting for you"
+        );
+        assert_eq!(
+            tooltip_for(AgentKind::Unknown, Dot::Running),
+            "The agent is working"
+        );
+        assert_eq!(
+            tooltip_for(AgentKind::Codex, Dot::Waiting),
+            "Codex is waiting for you"
+        );
+    }
+
+    #[gpui::test]
+    async fn dot_tooltip_and_text_follow_state(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        let agent =
+            |cx: &mut TestAppContext| view.read_with(cx, |view, cx| snapshot(view, cx).unwrap());
+        set_title(cx, &terminal, IDLE);
+        assert_eq!(agent(cx).dot_tooltip(), None);
+        set_title(cx, &terminal, RUNNING);
+        assert_eq!(
+            agent(cx).dot_tooltip().as_deref(),
+            Some("Claude is working")
+        );
+        assert_eq!(text(cx, &view), "Claude Code · Fix login · Running");
+        set_title(cx, &terminal, IDLE);
+        assert_eq!(
+            agent(cx).dot_tooltip().as_deref(),
+            Some("Claude is waiting for you")
+        );
+        assert_eq!(text(cx, &view), "Claude Code · Fix login · Waiting");
+        // Running blue and Waiting amber are different colours.
+        let theme = cx.update(|cx| cx.theme().clone());
+        assert_ne!(
+            dot_color(Dot::Running, &theme),
+            dot_color(Dot::Waiting, &theme)
+        );
+        assert_eq!(
+            dot_color(Dot::Running, &theme),
+            tokens::rgb(tokens::PRIMARY)
+        );
+    }
+
+    /// Counts how often the tab content is rendered.
+    struct CountProbe(Entity<TerminalView>, Rc<Cell<usize>>);
+
+    impl Render for CountProbe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.1.set(self.1.get() + 1);
+            self.0
+                .read(cx)
+                .tab_content(TabContentParams::default(), window, cx)
+        }
+    }
+
+    /// Whether the tab asks to be drawn again by itself (an animation is running) with the
+    /// given title and reduce-motion preference.
+    fn redraws_on_its_own(
+        cx: &mut TestAppContext,
+        view: &Entity<TerminalView>,
+        reduce_motion: bool,
+    ) -> bool {
+        cx.update(|cx| cx.set_reduce_motion(reduce_motion));
+        let renders = Rc::new(Cell::new(0));
+        let (_, vcx) = cx.add_window_view(|_, _| CountProbe(view.clone(), renders.clone()));
+        vcx.run_until_parked();
+        let first = renders.get();
+        assert!(first >= 1, "the tab content was drawn");
+        // Past the frame cap (1/30 s) and past any next-frame callback.
+        vcx.executor().advance_clock(Duration::from_millis(100));
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        vcx.run_until_parked();
+        renders.get() > first
+    }
+
+    #[test]
+    fn pulse_is_off_under_reduced_motion() {
+        assert!(pulse_animates(false));
+        assert!(!pulse_animates(true));
+        assert_eq!(PULSE_MAX_FPS, 30.);
+        assert_eq!(PULSE_MIN_OPACITY, 0.4);
+    }
+
+    #[gpui::test]
+    async fn only_a_running_dot_redraws_and_not_under_reduced_motion(cx: &mut TestAppContext) {
+        let (view, terminal) = setup(cx, true, "claude", false).await;
+        // A first idle title: no dot, nothing animates.
+        set_title(cx, &terminal, IDLE);
+        assert!(!redraws_on_its_own(cx, &view, false), "idle");
+        // Running with motion allowed: the pulse keeps asking for frames.
+        set_title(cx, &terminal, RUNNING);
+        assert!(redraws_on_its_own(cx, &view, false), "running");
+        // Running with reduced motion: a still dot, no frames.
+        assert!(!redraws_on_its_own(cx, &view, true), "running, reduced");
+        // Waiting is a static dot.
+        set_title(cx, &terminal, IDLE);
+        assert!(waiting(cx, &view));
+        assert!(!redraws_on_its_own(cx, &view, false), "waiting");
     }
 }
