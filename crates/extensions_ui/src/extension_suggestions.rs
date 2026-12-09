@@ -802,10 +802,13 @@ mod tests {
             AppState::set_global(app_state.clone(), cx);
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |content| {
-                    content
-                        .extension
-                        .auto_install_extensions
-                        .insert(Arc::from("html"), false);
+                    // Zenith's default auto-install list is longer than upstream's.
+                    for id in ["html", "php", "blade", "scss"] {
+                        content
+                            .extension
+                            .auto_install_extensions
+                            .insert(Arc::from(id), false);
+                    }
                 });
             });
             cx.set_global(db::AppDatabase::test_new());

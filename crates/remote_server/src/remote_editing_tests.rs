@@ -549,6 +549,18 @@ async fn test_remote_telemetry_event_forwarding(
         )
     });
 
+    // Zenith ships with telemetry.metrics off; forwarding only reports when it is on.
+    cx.update(|cx| {
+        if !cx.has_global::<SettingsStore>() {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+        }
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.telemetry.get_or_insert_default().metrics = Some(true);
+            });
+        });
+    });
     let ssh = RemoteClient::connect_mock(opts, cx).await;
     let project = build_project(ssh, cx);
     project

@@ -648,6 +648,14 @@ mod tests {
             }
         });
         let (workspace, cx) = init_test(user_settings_json, cx).await;
+        // Zenith's default buffer_font_size is 17; this test assumes the upstream 15.
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_default_settings(cx, |content| {
+                    content.theme.buffer_font_size = Some(settings::FontSize(15.0));
+                });
+            });
+        });
 
         // User has buffer_font_size: 10, factory default is 15.
         cx.update(|_, cx| {

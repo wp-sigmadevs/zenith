@@ -1994,6 +1994,10 @@ mod tests {
         cx.set_global(store);
         project::DisableAiSettings::register(cx);
         AgentSettings::register(cx);
+        // Zenith defaults to the editor layout; this test assumes the agent layout.
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_default_settings(cx, |content| PanelLayout::AGENT.write_to(content));
+        });
 
         // Should be Agent with an empty user layout (user hasn't customized).
         let layout = AgentSettings::get_layout(cx);
@@ -2126,6 +2130,10 @@ mod tests {
             cx.set_global(store);
             project::DisableAiSettings::register(cx);
             AgentSettings::register(cx);
+            // Zenith defaults to the editor layout; this test assumes the agent layout.
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_default_settings(cx, |content| PanelLayout::AGENT.write_to(content));
+            });
 
             // User has agent=left (matches preset) and project_panel=left (does not)
             SettingsStore::update_global(cx, |store, cx| {

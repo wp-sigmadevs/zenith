@@ -15831,6 +15831,14 @@ mod tests {
     #[gpui::test]
     async fn test_toggle_without_repository(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.git_panel.get_or_insert_default().dock =
+                        Some(settings::DockPosition::Right);
+                });
+            });
+        });
 
         let (_, _project, workspace, panel, mut cx) =
             setup_git_panel_with_changes(cx, json!({ "file": "" }), &[]).await;

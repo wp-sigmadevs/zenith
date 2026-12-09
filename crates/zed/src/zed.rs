@@ -3242,6 +3242,12 @@ mod tests {
     #[gpui::test]
     async fn test_open_paths_action(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        // Zenith ships the threads sidebar closed; this test needs it to open itself.
+        cx.update(|cx| {
+            let mut s = agent_settings::AgentSettings::get_global(cx).clone();
+            s.threads_sidebar.auto_open = true;
+            agent_settings::AgentSettings::override_global(s, cx);
+        });
         app_state
             .fs
             .as_fake()

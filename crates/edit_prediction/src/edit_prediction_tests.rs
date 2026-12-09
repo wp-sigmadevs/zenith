@@ -2907,6 +2907,17 @@ fn init_test_with_fake_client_and_legacy_data_collection(
         cx.set_global(AppDatabase::test_new());
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
+        // Zenith's default provider is none; these tests assume upstream's default (Zed).
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_default_settings(cx, |settings| {
+                settings
+                    .project
+                    .all_languages
+                    .edit_predictions
+                    .get_or_insert_default()
+                    .provider = Some(EditPredictionProvider::Zed);
+            });
+        });
         disable_jumps_feature_flag(cx);
         zlog::init_test();
 
@@ -3081,6 +3092,19 @@ fn set_test_organization(user_store: &Entity<UserStore>, cx: &mut TestAppContext
 #[gpui::test]
 async fn test_free_plan_edit_predictions_ended_for_zed_provider(cx: &mut TestAppContext) {
     let (ep_store, _requests) = init_test_with_fake_client(cx);
+    // Zenith's default provider is none; this test's `None` means "default is Zed".
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_default_settings(cx, |settings| {
+                settings
+                    .project
+                    .all_languages
+                    .edit_predictions
+                    .get_or_insert_default()
+                    .provider = Some(EditPredictionProvider::Zed);
+            });
+        });
+    });
     let user_store = ep_store.read_with(cx, |ep_store, _| ep_store.user_store.clone());
 
     let set_plan_and_usage = |plan, amount, cx: &mut TestAppContext| {
@@ -3338,6 +3362,19 @@ async fn test_edit_prediction_end_of_buffer(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_edit_prediction_v4_end_of_buffer(cx: &mut TestAppContext) {
     init_test(cx);
+    // Zenith's default provider is none; this test needs Zed.
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .project
+                    .all_languages
+                    .edit_predictions
+                    .get_or_insert_default()
+                    .provider = Some(EditPredictionProvider::Zed);
+            });
+        });
+    });
 
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(
@@ -3541,6 +3578,17 @@ fn init_test(cx: &mut TestAppContext) {
         cx.set_global(AppDatabase::test_new());
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
+        // Zenith's default provider is none; these tests assume upstream's default (Zed).
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_default_settings(cx, |settings| {
+                settings
+                    .project
+                    .all_languages
+                    .edit_predictions
+                    .get_or_insert_default()
+                    .provider = Some(EditPredictionProvider::Zed);
+            });
+        });
         disable_jumps_feature_flag(cx);
     });
 }
