@@ -10,7 +10,7 @@
 | Upstream lines | 0 |
 | Crates | `zenith_search` (existing) |
 
-Verified against the fork `~/GithubRepos/zed`, branch `develop` @ `e18075c028`. `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
+Verified against `/Users/radiustheme/GithubRepos/zenith` @ `1aa79cedb4` (re-checked 2026-12-09). `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
 
 ## 1. Target (what the board shows)
 
@@ -90,7 +90,7 @@ Decoration only: the numbered focus-order dots, the fake caret, the sample sizes
 
 Gate preamble for every chunk (exact):
 ```
-export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zed/target
+export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zenith/target
 df -h ~        # stop if less than 30 GiB free
 cargo check -p zenith
 cargo nextest run -p zenith_search
@@ -162,7 +162,7 @@ Fork rule: README.md must start with the `> [!IMPORTANT]` review line; add it if
 - Steps:
   1. Timing: field `searched_in: Option<Duration>`; in `refresh` record `let started = cx.background_executor().now();` (`crates/gpui/src/executor.rs:192`) and in the spawned task's final `update_in` set `searched_in = Some(now - started)`.
   2. Regex error: in `refresh`, keep the `Err` of `SearchQuery::regex`: field `pattern_error: Option<String>` = `err.to_string()` when `self.regex` and the build failed; cleared on success or when regex is off. The field draws `field_with(.., error = pattern_error.is_some())`.
-  3. `render_footer` `:1701`: left `Label::new(summary).weight(MEDIUM)` (or "Pattern error" / "Ready" / "0 matches in 0 files"), `·`, hints (`KeyCaps::new(vec![KeyCap::new("↑"), KeyCap::new("↓")])` "navigate", `KeyCaps::for_action(&menu::Confirm, window)` "open", `KeyCaps::for_action(&menu::Cancel, window)` "close"); right: `format!("{} ms", d.as_millis())` when `searched_in` is set, the built checkbox and the built "Open in Find Window" button.
+  3. `render_footer` `:1701`: left `Label::new(summary).weight(MEDIUM)` (or "Pattern error" / "Ready" / "0 matches in 0 files"), `·`, hints (`KeyCaps::new(vec!["↑".into(), "↓".into()])` (takes `Vec<SharedString>`) "navigate", `KeyCaps::for_action_in(&menu::Confirm, &focus, window)` "open", `KeyCaps::for_action_in(&menu::Cancel, &focus, window)` "close" (plain `for_action` sees only context-free bindings)); right: `format!("{} ms", d.as_millis())` when `searched_in` is set, the built checkbox and the built "Open in Find Window" button.
   4. Empty states in `render_results` `:1512`:
      - no query: `EmptyState::new(IconName::MagnifyingGlass, format!("Search {} files", format_count(self.files_in_scope(cx)))).description("Results update as you type.")` + a legend of three rows (`toggle label`, name, `KeyCaps::for_action(&ToggleFindCase|Word|Regex, window)`).
      - `pattern_error`: `InlineMessage::new(Tone::Error, "Invalid regular expression")`, the query in mono, the error text muted, "Showing no results until the pattern is valid."
@@ -208,7 +208,7 @@ Against `17-find-in-files.png`, on a screenshot of the running app (⌘⇧F with
 
 ```
 You are a Rust/GPUI implementer on Zenith, a fork of the Zed editor.
-Repo: /Users/radiustheme/GithubRepos/zed. Start from branch `develop` (with UI-14 chunk 14.1 merged); create `ui/15-find-in-files`.
+Repo: /Users/radiustheme/GithubRepos/zenith. Start from branch `develop` (with UI-14 chunk 14.1 merged); create `ui/15-find-in-files`.
 Follow UI-15-find-in-files.md, chunk 15.1 only, then stop and report. Repeat later for 15.2, 15.3, 15.4, one chunk per session.
 Fork rules:
 - All code in crates/zenith_search; no upstream file is touched.
@@ -218,7 +218,7 @@ Fork rules:
 - Colours from cx.theme() or zenith_ui::tokens; no hex literals.
 - Never push, never delete or weaken a test (every existing test_find_in_files_* and test_splitter_* must pass unchanged), never run cargo clean.
 Gates (unpiped, report exit codes):
-  export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zed/target
+  export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zenith/target
   df -h ~   (stop if under 30 GiB free)
   cargo check -p zenith
   cargo nextest run -p zenith_search

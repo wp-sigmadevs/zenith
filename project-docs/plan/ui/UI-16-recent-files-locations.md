@@ -10,7 +10,7 @@
 | Upstream lines | 0 |
 | Crates | `zenith_search` (existing), `zenith_agent_review` (existing, +1 pub fn), `zenith` umbrella (wiring) |
 
-Verified against the fork `~/GithubRepos/zed`, branch `develop` @ `e18075c028`. `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
+Verified against `/Users/radiustheme/GithubRepos/zenith` @ `1aa79cedb4` (re-checked 2026-12-09). `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
 
 ## 1. Target (what the board shows)
 
@@ -64,7 +64,7 @@ Popup about 1120 × 660 over the window (board sample; the built frame keeps its
 | ⌘E | `KeyCaps::for_action(&RecentFiles, window)` | kit | 18 |
 | List column | `v_flex().w(px(372.)).py(px(4.)).border_r_1().border_color(c.border_variant)` holding the picker | `c.border_variant` | 372 |
 | Section caps | UI-14 `Header` row, text "Recent files" / "Recently edited files" / "Tool windows" | `c.text_placeholder` | 24 |
-| File row | UI-14 `se_view::row` with height param 32 and `px(10.)` | selected `c.element_selected`, hover `c.element_hover` | 32 |
+| File row | UI-14 `se_view::row` with `height: px(32.)` (the helper takes a height parameter) and `px(10.)` | selected `c.ghost_element_selected`, hover `c.ghost_element_hover` (`ListItem` paints ghost_*) | 32 |
 | Folder middle ellipsis | `Label::new(dir).truncate_start()` is upstream "start" truncation; board wants middle: use `HighlightedLabel::truncate_middle` (`crates/ui/src/components/label/highlighted_label.rs:83`) with no positions | `c.text_placeholder` | `T::FS_SMALL` |
 | Edited tag | `h_flex().gap(px(4.))` `Icon::new(IconName::Pencil).size(XSmall).color(Color::Accent)` + `Label::new("edited").size(Custom(T::FS_PILL)).color(Color::Accent)` | `c.text_accent` | 11 |
 | Agent tag | same with `IconName::ZenithBot` (exists, `crates/icons/src/icons.rs`) + "agent", `Color::Custom(T::rgb(T::AGENT))` | `T::AGENT` | 11 |
@@ -77,7 +77,7 @@ Popup about 1120 × 660 over the window (board sample; the built frame keeps its
 
 Gate preamble for every chunk (exact):
 ```
-export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zed/target
+export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zenith/target
 df -h ~        # stop if less than 30 GiB free
 cargo check -p zenith
 cargo nextest run -p zenith_search
@@ -190,7 +190,7 @@ Against `18-recent-files.png`, on a screenshot of the running app:
 
 ```
 You are a Rust/GPUI implementer on Zenith, a fork of the Zed editor.
-Repo: /Users/radiustheme/GithubRepos/zed. Start from branch `develop` with UI-14 chunks 14.1-14.3 merged; create `ui/16-recent-files`.
+Repo: /Users/radiustheme/GithubRepos/zenith. Start from branch `develop` with UI-14 chunks 14.1-14.3 merged; create `ui/16-recent-files`.
 Follow UI-16-recent-files-locations.md, chunk 16.1 only, then stop and report. Repeat for 16.2 and 16.3, one chunk per session.
 Fork rules:
 - Code only in crates/zenith_search, crates/zenith_agent_review, crates/zenith (umbrella) and assets/keymaps/zenith.json, as the chunk says. No upstream file.
@@ -200,7 +200,7 @@ Fork rules:
 - Never push, never delete or weaken a test, never run cargo clean.
 - A test that contradicts the plan: stop and report it, do not change it.
 Gates (unpiped, report exit codes):
-  export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zed/target
+  export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zenith/target
   df -h ~   (stop if under 30 GiB free)
   cargo check -p zenith
   cargo nextest run -p zenith_search   (plus crates the chunk names)
