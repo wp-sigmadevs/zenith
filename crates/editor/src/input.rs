@@ -3207,22 +3207,23 @@ fn zenith_comment_delimiter_for_newline(
         && !before.contains("*/")
         && !after.contains("*/")
     {
-        let in_comment = match override_name.as_deref() {
-            Some(name) => name == "comment",
-            None => {
-                let point = Point::new(range.start.row, range.start.column + start_point.column);
-                let mut node = snapshot.syntax_ancestor(point..point);
-                let mut found = false;
-                while let Some(n) = node {
-                    if n.kind().ends_with("comment") {
-                        found = true;
-                        break;
-                    }
-                    node = n.parent();
-                }
-                found
+        // The enclosing comment node must be a `/*` block: a `//` comment on a `* {}` line is not.
+        let point = Point::new(range.start.row, range.start.column + start_point.column);
+        let mut node = snapshot.syntax_ancestor(point..point);
+        let mut block = None;
+        while let Some(n) = node {
+            if n.kind().ends_with("comment") {
+                let head: String = snapshot.chars_for_range(n.byte_range()).take(2).collect();
+                block = Some(head == "/*");
+                break;
             }
-        };
+            node = n.parent();
+        }
+        let in_comment = block != Some(false)
+            && match override_name.as_deref() {
+                Some(name) => name == "comment",
+                None => block.is_some(),
+            };
         if !in_comment {
             return None;
         }

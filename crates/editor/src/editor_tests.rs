@@ -52358,6 +52358,9 @@ async fn test_zenith_newline_block_comment_scss_like(cx: &mut TestAppContext) {
     cx.update_buffer(|buffer, cx| buffer.set_language(Some(language), cx));
 
     zenith_enter(&mut cx, "/*ˇ", "/*\n * ˇ").await;
+    // A `//` comment on a line that starts with `*` is not a block comment body.
+    zenith_enter(&mut cx, "* a; // bˇ", "* a; // b\nˇ").await;
+    zenith_enter(&mut cx, "* a; // bˇc", "* a; // b\nˇc").await;
 }
 
 #[gpui::test]
