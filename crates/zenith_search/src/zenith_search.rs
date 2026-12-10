@@ -42,7 +42,7 @@ mod usages;
 use popup::{Frame, PopupKind};
 use style::{popup_band, popup_surface};
 use text::Point;
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
+use ui::{ListItem, ListItemSpacing, prelude::*};
 use util::{
     ResultExt as _,
     paths::{PathStyle, PathWithPosition},
@@ -52,6 +52,7 @@ use workspace::{
     ModalView, Workspace,
     notifications::{NotifyResultExt as _, NotifyTaskExt as _},
 };
+use zenith_ui::KeyCaps;
 use zenith_ui::tokens::{MIN_ICON_CONTRAST, MIN_TEXT_CONTRAST, composite, readable_on_min, rgb};
 
 pub use zed_actions::zenith_search::{GoToFile, RecentFiles, Toggle};
@@ -507,6 +508,7 @@ impl SearchEverywhere {
             edited_only: false,
             select_previous_file: false,
             all_filter: AllFilter::default(),
+            focus: None,
         };
         let picker = cx.new(|cx| Picker::uniform_list(delegate, window, cx).embedded());
         Self {
@@ -593,6 +595,7 @@ impl Render for SearchEverywhere {
             inner
         };
         self.picker.update(cx, |picker, cx| {
+            picker.delegate.focus = Some(picker.focus_handle(cx));
             picker.set_embedded_size((picker_width, height), cx)
         });
         let body = if current_tab == Tab::Recent {
@@ -973,6 +976,9 @@ pub struct SearchDelegate {
     select_previous_file: bool,
     /// Groups the All tab shows.
     all_filter: AllFilter,
+    /// The query field's focus handle (set while the modal renders; the footer reads the
+    /// keys bound in its context from it).
+    focus: Option<FocusHandle>,
 }
 
 impl SearchDelegate {
@@ -1530,7 +1536,7 @@ fn file_label(prefix: &RelPath, path: &RelPath, path_style: PathStyle) -> String
 }
 
 impl PickerDelegate for SearchDelegate {
-    type ListItem = ListItem;
+    type ListItem = AnyElement;
 
     fn name() -> &'static str {
         "search everywhere"
@@ -1731,51 +1737,50 @@ impl PickerDelegate for SearchDelegate {
         self.modal.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
     }
 
-    /// PhpStorm's footer: the selected file's full path, and how to open it beside.
-    fn render_footer(&self, _: &mut Window, cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
-        let SearchMatch::File { project_path, .. } = self.matches.get(self.selected_ix)? else {
-            return None;
+    /// The footer is always there (owner 2026-12-09): the picked file's full path when there
+    /// is one, then the keys that work in this tab, as bound in the focused context.
+    fn render_footer(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        let path = match self.matches.get(self.selected_ix) {
+            Some(SearchMatch::File { project_path, .. }) => self
+                .project
+                .read(cx)
+                .absolute_path(project_path, cx)
+                .map(|path| {
+                    util::paths::PathExt::compact(&path)
+                        .to_string_lossy()
+                        .into_owned()
+                }),
+            _ => None,
         };
-        let path = self.project.read(cx).absolute_path(project_path, cx)?;
-        let path = util::paths::PathExt::compact(&path);
-        let split_hint = self.tab != Tab::Recent;
-        Some(
-            h_flex()
-                .debug_selector(|| "zenith-popup-footer".into())
-                .h_8()
-                .pl_3()
-                .pr_6()
-                .gap_3()
-                .justify_between()
-                .bg(popup_band(cx))
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
-                .child(
-                    Label::new(path.to_string_lossy().into_owned())
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .truncate(),
-                )
-                .when(split_hint, |this| {
-                    let key = if cfg!(target_os = "macos") {
-                        "⇧↵"
-                    } else {
-                        "Shift+Enter"
-                    };
-                    this.child(
-                        h_flex()
-                            .gap_1()
-                            .flex_none()
-                            .child(
-                                Label::new("Open In Right Split")
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .child(Label::new(key).size(LabelSize::Small).color(Color::Muted)),
-                    )
-                })
-                .into_any_element(),
-        )
+        // `for_action_in`: Tab and Open are bound under `SearchEverywhere > Editor`, which
+        // `for_action` (context-free bindings only) never sees.
+        let keys = |action: &dyn Action| {
+            self.focus
+                .as_ref()
+                .and_then(|focus| KeyCaps::for_action_in(action, focus, window))
+        };
+        let strip_tab = !matches!(self.tab, Tab::Recent | Tab::Locations);
+        let hints = [
+            strip_tab
+                .then(|| keys(&NextTab))
+                .flatten()
+                .map(|keys| ("next-tab", keys, "Next tab")),
+            Some((
+                "navigate",
+                KeyCaps::new(vec!["↑".into(), "↓".into()]),
+                "Navigate",
+            )),
+            keys(&menu::Confirm).map(|keys| ("open", keys, "Open")),
+            keys(&menu::SecondaryConfirm).map(|keys| ("split", keys, "Open in split")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        Some(se_view::footer(path, hints, cx))
     }
 
     fn render_match(
@@ -1795,28 +1800,19 @@ impl PickerDelegate for SearchDelegate {
                 .map(|previous| self.kind_label(previous)),
             kind,
         );
-        let item = ListItem::new(ix)
-            .inset(true)
-            .spacing(ListItemSpacing::Sparse)
-            .toggle_state(selected)
-            .end_slot::<AnyElement>(if self.tab == Tab::All && group_starts {
-                Some(
-                    Label::new(kind.to_uppercase())
-                        .size(LabelSize::XSmall)
-                        .color(muted)
-                        .into_any_element(),
-                )
-            } else if selected && matches!(search_match, SearchMatch::File { .. }) {
-                // PhpStorm marks the picked file with the split it would open in.
-                Some(
-                    Icon::new(IconName::ZenithColumns)
-                        .size(IconSize::Small)
-                        .color(Color::Custom(split_icon_color(cx)))
-                        .into_any_element(),
-                )
-            } else {
-                None
-            });
+        let end = if self.tab == Tab::All && group_starts {
+            Some(se_view::kind_caps(ix, kind, muted))
+        } else if selected && matches!(search_match, SearchMatch::File { .. }) {
+            // PhpStorm marks the picked file with the split it would open in.
+            Some(
+                Icon::new(IconName::ZenithColumns)
+                    .size(IconSize::Small)
+                    .color(Color::Custom(split_icon_color(cx)))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
         let file_icon = |path: &str, cx: &App| {
             FileFinderSettings::get_global(cx)
                 .file_icons
@@ -1900,49 +1896,39 @@ impl PickerDelegate for SearchDelegate {
                 )
             }
         };
-        let title = h_flex()
-            .debug_selector(|| "zenith-row-title".into())
-            .gap_2()
-            .min_w_0()
-            .child(
-                HighlightedLabel::new(name, positions)
-                    .weight(gpui::FontWeight::MEDIUM)
-                    .truncate(),
-            )
-            .children(detail.map(|detail| {
-                Label::new(detail)
-                    .size(LabelSize::Small)
-                    .color(muted)
-                    .truncate()
-            }));
+        let spec = se_view::RowSpec {
+            ix,
+            selected,
+            icon,
+            name,
+            positions,
+            detail: detail.map(Into::into),
+            end,
+            muted,
+        };
         // Recent Locations: the code line under each place. Every row gets the
         // second line, so the list keeps one row height.
-        let content = match search_match {
+        Some(match search_match {
             SearchMatch::Location { ix, .. } => {
                 let snippet = self
                     .recent_locations
                     .get(*ix)
                     .and_then(|location| location.snippet.clone())
                     .unwrap_or_default();
-                v_flex()
-                    .min_w_0()
-                    .child(title)
+                let snippet = div()
+                    .debug_selector(|| "zenith-location-snippet".into())
                     .child(
-                        div()
-                            .debug_selector(|| "zenith-location-snippet".into())
-                            .child(
-                                Label::new(snippet)
-                                    .size(LabelSize::Small)
-                                    .color(muted)
-                                    .buffer_font(cx)
-                                    .truncate(),
-                            ),
+                        Label::new(snippet)
+                            .size(LabelSize::Custom(zenith_ui::tokens::FS_SMALL))
+                            .color(muted)
+                            .buffer_font(cx)
+                            .truncate(),
                     )
-                    .into_any_element()
+                    .into_any_element();
+                se_view::row_two_line(spec, snippet, cx)
             }
-            _ => title.into_any_element(),
-        };
-        Some(item.start_slot::<gpui::AnyElement>(icon).child(content))
+            _ => se_view::row(se_view::ROW_HEIGHT, spec, cx),
+        })
     }
 }
 
@@ -2785,6 +2771,120 @@ mod tests {
         let (_workspace, cx) = open_empty(cx, Tab::All).await;
         let row = cx.debug_bounds("zenith-search-field").expect("search row");
         assert_eq!(row.size.height, px(44.));
+    }
+
+    /// Like `open_empty`, with Tab bound as the keymap binds it (under the modal's context).
+    async fn open_with_tab_bound(
+        cx: &mut TestAppContext,
+        tab: Tab,
+        files: serde_json::Value,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "tab",
+                NextTab,
+                Some("SearchEverywhere > Editor"),
+            )])
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), files)
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        open_on(tab, &workspace, cx);
+        (workspace, cx)
+    }
+
+    /// UI-14 14.2b: a result row is 30 px high on the board.
+    #[gpui::test]
+    async fn test_row_is_30_px(cx: &mut TestAppContext) {
+        let (_workspace, cx) =
+            open_with_tab_bound(cx, Tab::Files, json!({ "a.rs": "", "b.rs": "" })).await;
+        cx.simulate_input(".rs");
+        cx.run_until_parked();
+        let row = cx.debug_bounds("zenith-se-row-0").expect("first row");
+        assert_eq!(row.size.height, px(30.));
+    }
+
+    /// The footer's "Next tab" hint shows the key bound under the modal's context. It needs
+    /// `for_action_in`: `for_action` only sees context-free bindings and finds none here.
+    /// Recent Files has no tab strip, so no hint there.
+    #[gpui::test]
+    async fn test_footer_hint_next_tab_shown(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(cx, Tab::All, json!({ "a.rs": "" })).await;
+        assert!(cx.debug_bounds("zenith-se-hint-next-tab").is_some());
+        assert!(cx.debug_bounds("zenith-se-hint-navigate").is_some());
+        assert!(cx.debug_bounds("zenith-se-hint-open").is_some());
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        open_on(Tab::Recent, &workspace, cx);
+        assert!(cx.debug_bounds("zenith-popup-footer").is_some());
+        assert!(cx.debug_bounds("zenith-se-hint-next-tab").is_none());
+    }
+
+    /// The footer is there with no picked file (no path line, hints only).
+    #[gpui::test]
+    async fn test_footer_always_present(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(cx, Tab::Actions, json!({})).await;
+        let picker = open_picker(&workspace, cx);
+        picker.read_with(cx, |picker, _| {
+            assert!(!matches!(
+                picker.delegate.matches.get(picker.delegate.selected_ix),
+                Some(SearchMatch::File { .. })
+            ));
+        });
+        let footer = cx.debug_bounds("zenith-popup-footer").expect("footer");
+        assert_eq!(footer.size.height, px(30.) + px(1.));
+        assert!(cx.debug_bounds("zenith-se-hint-navigate").is_some());
+    }
+
+    /// On the All tab the kind caps sit on a group's first row only.
+    #[gpui::test]
+    async fn test_kind_cap_only_on_first_row_of_group(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(
+            cx,
+            Tab::All,
+            json!({ "readme.md": "", "render.rs": "", "reset.rs": "" }),
+        )
+        .await;
+        cx.simulate_input("re");
+        cx.run_until_parked();
+        let picker = open_picker(&workspace, cx);
+        let (kinds, rows) = picker.read_with(cx, |picker, _| {
+            let delegate = &picker.delegate;
+            let kinds: Vec<_> = delegate
+                .matches
+                .iter()
+                .map(|m| delegate.kind_label(m))
+                .collect();
+            (kinds, delegate.matches.len().min(8))
+        });
+        let firsts = (0..rows)
+            .filter(|&ix| starts_group(ix.checked_sub(1).map(|p| kinds[p]), kinds[ix]))
+            .count();
+        // Non-vacuous: two groups, and a group with more than one row.
+        assert!(firsts >= 2 && firsts < rows, "{kinds:?}");
+        // `debug_bounds` wants a `'static` selector; a test may leak a few.
+        let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+        for ix in 0..rows {
+            assert!(
+                cx.debug_bounds(leak(format!("zenith-se-row-{ix}")))
+                    .is_some()
+            );
+            let expected = starts_group(ix.checked_sub(1).map(|p| kinds[p]), kinds[ix]);
+            assert_eq!(
+                cx.debug_bounds(leak(format!("zenith-se-kind-{ix}")))
+                    .is_some(),
+                expected,
+                "row {ix} of {kinds:?}"
+            );
+        }
     }
 
     /// `esc` shows while the query is empty; once there is text an x clears it.

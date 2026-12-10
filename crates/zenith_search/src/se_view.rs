@@ -3,10 +3,12 @@
 
 use std::sync::Arc;
 
-use gpui::{App, Div, Role, SharedString, Stateful, Window, div, px};
+use gpui::{
+    AnyElement, App, Div, FontWeight, Pixels, Role, SharedString, Stateful, Window, div, px,
+};
 use picker::ErasedEditor;
-use ui::{IconButton, IconName, IconSize, Tooltip, prelude::*};
-use zenith_ui::{KeyCap, tokens as T};
+use ui::{HighlightedLabel, IconButton, IconName, IconSize, Tooltip, prelude::*};
+use zenith_ui::{KeyCap, KeyCaps, tokens as T};
 
 /// Tooltip and accessible description of the disabled Hooks tab.
 pub(crate) const NO_WORDPRESS: &str = "No WordPress code in this project";
@@ -89,4 +91,140 @@ pub(crate) fn search_row(editor: &Arc<dyn ErasedEditor>, window: &mut Window, cx
                 ),
             )
         })
+}
+
+/// What one result row shows; the caller resolves it from the match.
+pub(crate) struct RowSpec {
+    pub ix: usize,
+    pub selected: bool,
+    pub icon: Option<AnyElement>,
+    pub name: SharedString,
+    /// Matched characters of `name`, painted in the accent colour.
+    pub positions: Vec<usize>,
+    pub detail: Option<SharedString>,
+    /// Right end: the group's kind caps, or the split marker on the picked file.
+    pub end: Option<AnyElement>,
+    /// Readable muted colour for the detail text.
+    pub muted: Color,
+}
+
+/// Height of a one-line result row on the board (UI-16 needs 32, UI-19 needs 26).
+pub(crate) const ROW_HEIGHT: Pixels = px(30.);
+/// Height of a two-line row (Recent Locations: title, then the code line).
+pub(crate) const ROW_HEIGHT_TWO_LINE: Pixels = px(44.);
+
+/// One result row, `height` px, inset 6, radius 6. A11y: `ListBoxOption`, labelled with the
+/// name, `aria-selected`, and `aria-activedescendant` on the picked row.
+pub(crate) fn row(height: Pixels, spec: RowSpec, cx: &App) -> AnyElement {
+    build_row(height, spec, None, cx)
+}
+
+/// A row with the code line under the title, 44 px.
+pub(crate) fn row_two_line(spec: RowSpec, snippet: AnyElement, cx: &App) -> AnyElement {
+    build_row(ROW_HEIGHT_TWO_LINE, spec, Some(snippet), cx)
+}
+
+fn build_row(height: Pixels, spec: RowSpec, below: Option<AnyElement>, cx: &App) -> AnyElement {
+    let c = cx.theme().colors();
+    let ix = spec.ix;
+    let title = h_flex()
+        .debug_selector(|| "zenith-row-title".into())
+        .gap(px(8.))
+        .min_w_0()
+        .child(
+            HighlightedLabel::new(spec.name.clone(), spec.positions)
+                .size(LabelSize::Custom(T::FS_BASE))
+                .weight(FontWeight::SEMIBOLD)
+                .truncate(),
+        )
+        .children(spec.detail.map(|detail| {
+            Label::new(detail)
+                .size(LabelSize::Custom(T::FS_SMALL))
+                .color(spec.muted)
+                .truncate()
+        }));
+    let content = match below {
+        Some(below) => v_flex()
+            .min_w_0()
+            .child(title)
+            .child(below)
+            .into_any_element(),
+        None => title.into_any_element(),
+    };
+    h_flex()
+        .id(("zenith-se-row", ix))
+        .debug_selector(|| format!("zenith-se-row-{ix}"))
+        .role(Role::ListBoxOption)
+        .aria_label(spec.name)
+        .aria_selected(spec.selected)
+        .when(spec.selected, |this| this.aria_active_descendant())
+        .h(height)
+        .mx(px(6.))
+        .px(px(12.))
+        .gap(px(10.))
+        .rounded(T::R_CTL)
+        .when(spec.selected, |this| this.bg(c.ghost_element_selected))
+        .when(!spec.selected, |this| {
+            this.hover(|s| s.bg(c.ghost_element_hover))
+        })
+        .children(spec.icon)
+        .child(content)
+        .child(div().flex_1())
+        .children(spec.end)
+        .into_any_element()
+}
+
+/// The kind a group is labelled with ("CLASS"), on its first row only.
+pub(crate) fn kind_caps(ix: usize, kind: &str, color: Color) -> AnyElement {
+    div()
+        .debug_selector(|| format!("zenith-se-kind-{ix}"))
+        .child(
+            Label::new(kind.to_uppercase())
+                .size(LabelSize::Custom(T::FS_CAPS))
+                .weight(FontWeight::SEMIBOLD)
+                .color(color),
+        )
+        .into_any_element()
+}
+
+/// One footer hint: a selector slug (for tests), its keycaps and its label.
+pub(crate) type Hint = (&'static str, KeyCaps, &'static str);
+
+/// The footer, always shown: the picked file's path (when there is one), then one keycap
+/// group and label per hint.
+pub(crate) fn footer(path: Option<String>, hints: Vec<Hint>, cx: &App) -> AnyElement {
+    let c = cx.theme().colors();
+    v_flex()
+        .debug_selector(|| "zenith-popup-footer".into())
+        .bg(c.background)
+        .border_t_1()
+        .border_color(c.border_variant)
+        .children(path.map(|path| {
+            h_flex().h(px(28.)).px(px(12.)).child(
+                Label::new(path)
+                    .size(LabelSize::Custom(T::FS_SMALL))
+                    .color(Color::Muted)
+                    .truncate(),
+            )
+        }))
+        .child(
+            h_flex()
+                .h(px(30.))
+                .px(px(12.))
+                .gap(px(14.))
+                .overflow_hidden()
+                .children(hints.into_iter().map(|(slug, keys, label)| {
+                    h_flex()
+                        .debug_selector(|| format!("zenith-se-hint-{slug}"))
+                        .flex_none()
+                        .gap(px(6.))
+                        .child(keys)
+                        .child(
+                            Label::new(label)
+                                .size(LabelSize::Custom(T::FS_SMALL))
+                                .color(Color::Muted),
+                        )
+                })),
+        )
+        .into_any_element()
 }
