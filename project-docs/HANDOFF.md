@@ -142,6 +142,7 @@ Owner decisions 2026-11-22: plan 42 approved; plans 14/34 fork-only parts; batch
 - Project agents load only in sessions started inside `~/GithubRepos/zenith`. Start Claude there, or symlink `.claude/agents` and `.claude/hooks` into the fork.
 - Admin on a personal-account repo can't be granted to collaborators; do admin tasks as `wp-sigmadevs` (`gh auth switch -u wp-sigmadevs`).
 - 2026-11-29: both `smrafiz` and `wp-sigmadevs` are logged in with gh (active: `smrafiz`, push but no admin on `wp-sigmadevs/zenith`). Branch rename, default branch, rulesets and Actions settings need `gh auth switch -u wp-sigmadevs` (ask the owner first) or the web UI. A workflow added only on a non-default branch is not registered until a commit touching it lands on the default branch.
+- Terminal prompt / Nerd glyph change ⇒ run `cargo nextest run -p gpui_apple --features font-kit bundled_` (needs font-kit; covers `bundled_nerd_font_has_the_prompt_glyphs`, `bundled_fallback_resolves_private_use_glyphs`, `bundled_fallback_face_follows_primary_weight` in `crates/gpui_apple/src/text_system.rs`; run after any prompt/terminal glyph change) (details: fork-findings 2026-12-04).
 
 ## 5b. Resume prompt for Claude
 
