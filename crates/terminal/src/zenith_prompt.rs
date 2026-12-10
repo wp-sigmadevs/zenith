@@ -10,7 +10,10 @@ use settings::{SettingsStore, ZenithTerminalPrompt};
 use task::Shell;
 
 #[cfg(target_os = "macos")]
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 #[cfg(target_os = "macos")]
 const ZSHENV: &str = include_str!("zenith_prompt/zshenv.zsh");
@@ -120,9 +123,16 @@ fn install_zdotdir_in(dir: &Path) -> Option<PathBuf> {
         let path = dir.join(name);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(content) {
             // Rename over the target so a shell starting right now never reads a half-written file.
-            let tmp = dir.join(format!("{name}.tmp{}", std::process::id()));
-            std::fs::write(&tmp, content).ok()?;
-            std::fs::rename(&tmp, &path).ok()?;
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let tmp = dir.join(format!("{name}.tmp{}-{n}", std::process::id()));
+            if std::fs::write(&tmp, content)
+                .and_then(|()| std::fs::rename(&tmp, &path))
+                .is_err()
+            {
+                std::fs::remove_file(&tmp).ok();
+                return None;
+            }
         }
     }
     Some(dir)
@@ -493,8 +503,18 @@ mod tests {
         );
     }
 
-    /// A temp repo whose branch is `branch`, made with the system git by absolute path.
-    fn make_repo(sandbox: &Sandbox, branch: &str) -> PathBuf {
+    /// A temp repo whose branch is `branch`, made with the system git by absolute path. `None`
+    /// (after saying so) when that git does not work here.
+    fn make_repo(sandbox: &Sandbox, branch: &str) -> Option<PathBuf> {
+        let usable = sandbox.zsh(
+            &["-f"],
+            &[],
+            "/usr/bin/git --version >/dev/null 2>&1 && print ok",
+        );
+        if usable.as_deref() != Some("ok") {
+            eprintln!("skipped: /usr/bin/git is not usable");
+            return None;
+        }
         let repo = sandbox.base.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let sh = format!(
@@ -503,13 +523,17 @@ mod tests {
             branch
         );
         sandbox.zsh(&["-f"], &[], &sh);
-        repo
+        let head = std::fs::read_to_string(repo.join(".git/HEAD")).unwrap_or_default();
+        assert_eq!(head, format!("ref: refs/heads/{branch}\n"));
+        Some(repo)
     }
 
     #[test]
     fn a_percent_in_a_branch_name_prints_as_itself() {
         let sandbox = Sandbox::new("percent");
-        let repo = make_repo(&sandbox, "a%Fb");
+        let Some(repo) = make_repo(&sandbox, "a%Fb") else {
+            return;
+        };
         let command = format!(
             "cd '{}' && _zenith_precmd && print -r -- $_zenith_git_prompt && print -rP -- $_zenith_git_prompt",
             repo.display()
@@ -530,26 +554,87 @@ mod tests {
 
     #[test]
     fn git_is_never_found_through_a_relative_or_empty_path_entry() {
+        use std::os::unix::fs::PermissionsExt;
         let sandbox = Sandbox::new("relgit");
-        let repo = make_repo(&sandbox, "main");
-        let marker = sandbox.base.join("fake-git-ran");
+        let Some(repo) = make_repo(&sandbox, "main") else {
+            return;
+        };
         std::fs::create_dir_all(repo.join("bin")).unwrap();
-        let fake = repo.join("bin/git");
-        std::fs::write(&fake, "#!/bin/sh\ntouch \"$FAKE_GIT_MARKER\"\nexit 1\n").unwrap();
-        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        // One fake git for a relative entry ("./bin"), one for an empty entry (the cwd).
+        for (fake, mark) in [("bin/git", "bin-git-ran"), ("git", "cwd-git-ran")] {
+            let fake = repo.join(fake);
+            let marker = sandbox.base.join(mark);
+            let script = format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display());
+            std::fs::write(&fake, script).unwrap();
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let command = format!(
             "cd '{}' && _zenith_precmd && print -r -- $_zenith_git $_zenith_git_prompt",
             repo.display()
         );
-        let env = [
-            ("PATH", "./bin::/usr/bin:/bin"),
-            ("FAKE_GIT_MARKER", marker.to_str().unwrap()),
-        ];
-        let Some(out) = sandbox.zsh_in(&repo, &["-i"], &env, &command) else {
+        for path in ["./bin::/usr/bin:/bin", ":/usr/bin:/bin", "/usr/bin:/bin:"] {
+            let Some(out) = sandbox.zsh_in(&repo, &["-i"], &[("PATH", path)], &command) else {
+                return;
+            };
+            assert_eq!(
+                out, "/usr/bin/git %F{blue}git:(%F{red}main%F{blue})%f",
+                "{path}"
+            );
+            for mark in ["bin-git-ran", "cwd-git-ran"] {
+                assert!(!sandbox.base.join(mark).exists(), "{mark} with PATH={path}");
+            }
+        }
+    }
+
+    #[test]
+    fn saving_stays_off_when_the_user_turned_it_off() {
+        let sandbox = Sandbox::new("save-off");
+        sandbox.write(".zshrc", "SAVEHIST=0\n");
+        let report = "print -r -- $SAVEHIST $HISTSIZE ${options[sharehistory]} $HISTFILE";
+        let Some(out) = sandbox.zsh(&["-i"], &[], report) else {
             return;
         };
-        assert_eq!(out, "/usr/bin/git %F{blue}git:(%F{red}main%F{blue})%f");
-        assert!(!marker.exists(), "a repo-shipped git ran");
+        let home = sandbox.home.display();
+        assert_eq!(out, format!("0 2000 off {home}/.zsh_history"));
+
+        let sandbox = Sandbox::new("file-unset");
+        sandbox.write(".zshrc", "unset HISTFILE\n");
+        let report = "print -r -- ${+HISTFILE} $HISTSIZE ${options[sharehistory]} $_zenith_prompt";
+        let Some(out) = sandbox.zsh(&["-i"], &[], report) else {
+            return;
+        };
+        assert_eq!(out, "0 2000 off on");
+    }
+
+    #[test]
+    fn a_failed_install_leaves_no_temp_file() {
+        let base = std::env::temp_dir().join(format!("zenith-zdotdir-fail-{}", std::process::id()));
+        let dir = base.join("zdotdir");
+        // A directory where a file belongs: writing the temp file works, the rename cannot.
+        std::fs::create_dir_all(dir.join(".zshrc")).unwrap();
+        assert_eq!(install_zdotdir_in(&dir), None);
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, [".zlogin", ".zprofile", ".zshenv", ".zshrc"]);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn an_existing_symlink_is_replaced_not_written_through() {
+        let base = std::env::temp_dir().join(format!("zenith-zdotdir-link-{}", std::process::id()));
+        let dir = base.join("zdotdir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let outside = base.join("outside");
+        std::fs::write(&outside, "mine\n").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join(".zshrc")).unwrap();
+        assert_eq!(install_zdotdir_in(&dir), Some(dir.clone()));
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine\n");
+        let meta = std::fs::symlink_metadata(dir.join(".zshrc")).unwrap();
+        assert!(meta.file_type().is_file());
+        assert_eq!(std::fs::read_to_string(dir.join(".zshrc")).unwrap(), ZSHRC);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

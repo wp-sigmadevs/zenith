@@ -8,6 +8,9 @@ HISTFILE="$HOME/.zsh_history"
 _zenith_prompt0="$PROMPT"
 _zenith_rprompt0="$RPROMPT"
 [[ -r "$HOME/.zshrc" ]] && source "$HOME/.zshrc"
+# The user turned saving off (no HISTFILE, or SAVEHIST=0; macOS /etc/zshrc starts it at 1000).
+_zenith_hist_off=0
+[[ -n "$HISTFILE" && "$SAVEHIST" != 0 ]] || _zenith_hist_off=1
 if [[ "$PROMPT" != "$_zenith_prompt0" || "$RPROMPT" != "$_zenith_rprompt0" \
   || -n "$ZSH" || -d "$HOME/.oh-my-zsh" \
   || -n "$STARSHIP_SHELL" \
@@ -21,12 +24,15 @@ else
 fi
 unset _zenith_prompt0 _zenith_rprompt0
 if [[ "$_zenith_prompt" == on ]]; then
-  setopt PROMPT_SUBST AUTO_CD HIST_IGNORE_DUPS SHARE_HISTORY
-  HISTFILE="${HISTFILE:-$HOME/.zsh_history}"
-  # Only ever raise the sizes: a smaller SAVEHIST would cut lines from the user's real file.
-  (( ${HISTSIZE:-0} >= 10000 )) || HISTSIZE=10000
-  (( ${SAVEHIST:-0} >= 10000 )) || SAVEHIST=10000
-  (( HISTSIZE >= SAVEHIST )) || HISTSIZE=$SAVEHIST
+  setopt PROMPT_SUBST AUTO_CD
+  # A user who turned saving off (no HISTFILE, or SAVEHIST=0) keeps that: nothing about it changes.
+  if (( ! _zenith_hist_off )); then
+    setopt HIST_IGNORE_DUPS SHARE_HISTORY
+    # Only ever raise the sizes: a smaller SAVEHIST would cut lines from the user's real file.
+    (( ${HISTSIZE:-0} >= 10000 )) || HISTSIZE=10000
+    (( ${SAVEHIST:-0} >= 10000 )) || SAVEHIST=10000
+    (( HISTSIZE >= SAVEHIST )) || HISTSIZE=$SAVEHIST
+  fi
   autoload -Uz compinit && compinit -C -d "${_zenith_dir}/.zcompdump" 2>/dev/null
   # Defaults only: anything the user's own setup already defined stays.
   zstyle -L ':completion:*' matcher-list >/dev/null 2>&1 || zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}'
@@ -44,7 +50,7 @@ if [[ "$_zenith_prompt" == on ]]; then
   # git is found once, in absolute PATH entries only: an empty or relative entry must never run a
   # git that a project ships.
   _zenith_git=""
-  for _zenith_d in $path; do
+  for _zenith_d in "${path[@]}"; do
     if [[ "$_zenith_d" == /* && -f "$_zenith_d/git" && -x "$_zenith_d/git" ]]; then
       _zenith_git="$_zenith_d/git"
       break
