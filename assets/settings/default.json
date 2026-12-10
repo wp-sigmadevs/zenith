@@ -2991,6 +2991,13 @@
   },
   // Zenith-only features.
   "zenith": {
+    // Terminal additions.
+    "terminal": {
+      // Built-in zsh prompt (macOS): "auto" applies it unless your own setup already has a
+      // prompt (PROMPT in .zshrc, Oh My Zsh, powerlevel10k, starship, pure, spaceship, prezto);
+      // "off" leaves your shell untouched.
+      "prompt": "auto",
+    },
     // The startup splash card. Applies on the next start.
     "splash": {
       "enabled": true,

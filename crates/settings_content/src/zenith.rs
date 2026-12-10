@@ -87,6 +87,23 @@ pub struct ZenithTerminalSettingsContent {
     ///
     /// Default: true
     pub confirm_quit_with_running: Option<bool>,
+    /// Whether Zenith gives zsh a built-in prompt (macOS, local terminals). "auto": the prompt
+    /// shows unless your own setup already has one (a PROMPT set in `.zshrc`, Oh My Zsh,
+    /// powerlevel10k, starship, pure, spaceship or prezto). "off": your shell starts untouched.
+    /// Applies to terminals opened afterwards.
+    ///
+    /// Default: auto
+    pub prompt: Option<ZenithTerminalPrompt>,
+}
+
+/// Whether Zenith's built-in zsh prompt may apply.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+#[serde(rename_all = "snake_case")]
+pub enum ZenithTerminalPrompt {
+    /// Apply unless the user's own setup already has a prompt.
+    Auto,
+    /// Never apply.
+    Off,
 }
 
 /// Whether and when saved terminal tabs come back after a restart.
@@ -510,6 +527,20 @@ mod tests {
         }
         let unset: ZenithTerminalSettingsContent = serde_json::from_str("{}").unwrap();
         assert_eq!(unset.restore, None);
+    }
+
+    #[test]
+    fn terminal_prompt_values_are_snake_case() {
+        for (text, mode) in [
+            ("auto", ZenithTerminalPrompt::Auto),
+            ("off", ZenithTerminalPrompt::Off),
+        ] {
+            let parsed: ZenithTerminalSettingsContent =
+                serde_json::from_str(&format!(r#"{{"prompt":"{text}"}}"#)).unwrap();
+            assert_eq!(parsed.prompt, Some(mode));
+        }
+        let unset: ZenithTerminalSettingsContent = serde_json::from_str("{}").unwrap();
+        assert_eq!(unset.prompt, None);
     }
 
     #[test]
