@@ -23,26 +23,45 @@ unset _zenith_prompt0 _zenith_rprompt0
 if [[ "$_zenith_prompt" == on ]]; then
   setopt PROMPT_SUBST AUTO_CD HIST_IGNORE_DUPS SHARE_HISTORY
   HISTFILE="${HISTFILE:-$HOME/.zsh_history}"
-  HISTSIZE=10000
-  SAVEHIST=10000
+  # Only ever raise the sizes: a smaller SAVEHIST would cut lines from the user's real file.
+  (( ${HISTSIZE:-0} >= 10000 )) || HISTSIZE=10000
+  (( ${SAVEHIST:-0} >= 10000 )) || SAVEHIST=10000
+  (( HISTSIZE >= SAVEHIST )) || HISTSIZE=$SAVEHIST
   autoload -Uz compinit && compinit -C -d "${_zenith_dir}/.zcompdump" 2>/dev/null
-  zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}'
-  zstyle ':completion:*' menu select
-  bindkey '^[[A' history-search-backward 2>/dev/null
-  bindkey '^[[B' history-search-forward 2>/dev/null
-  alias ll='ls -lah'
-  alias la='ls -lAh'
-  alias gs='git status'
+  # Defaults only: anything the user's own setup already defined stays.
+  zstyle -L ':completion:*' matcher-list >/dev/null 2>&1 || zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}'
+  zstyle -L ':completion:*' menu >/dev/null 2>&1 || zstyle ':completion:*' menu select
+  case "${$(bindkey '^[[A' 2>/dev/null)##* }" in
+    up-line-or-history|up-line-or-search) bindkey '^[[A' history-search-backward 2>/dev/null ;;
+  esac
+  case "${$(bindkey '^[[B' 2>/dev/null)##* }" in
+    down-line-or-history|down-line-or-search) bindkey '^[[B' history-search-forward 2>/dev/null ;;
+  esac
+  (( ${+aliases[ll]} || ${+functions[ll]} )) || alias ll='ls -lah'
+  (( ${+aliases[la]} || ${+functions[la]} )) || alias la='ls -lAh'
+  # gs is also Ghostscript: never shadow a real command.
+  (( ${+aliases[gs]} || ${+functions[gs]} || ${+commands[gs]} )) || alias gs='git status'
+  # git is found once, in absolute PATH entries only: an empty or relative entry must never run a
+  # git that a project ships.
+  _zenith_git=""
+  for _zenith_d in $path; do
+    if [[ "$_zenith_d" == /* && -f "$_zenith_d/git" && -x "$_zenith_d/git" ]]; then
+      _zenith_git="$_zenith_d/git"
+      break
+    fi
+  done
+  unset _zenith_d
   # Every git call below is hardened: a crafted .git/config (core.fsmonitor) or hook in an
   # untrusted project must not run code just because a terminal opened. There is no dirty-state
   # check: it would run filter drivers (filter.<drv>.clean), which a repo can point at any command.
   _zenith_precmd() {
     local branch
-    branch=$(command git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null symbolic-ref --short HEAD 2>/dev/null || command git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null rev-parse --short HEAD 2>/dev/null)
+    _zenith_git_prompt=""
+    [[ -n "$_zenith_git" ]] || return 0
+    branch=$("$_zenith_git" --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null symbolic-ref --short HEAD 2>/dev/null || "$_zenith_git" --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null rev-parse --short HEAD 2>/dev/null)
     if [ -n "$branch" ]; then
-      _zenith_git_prompt="%F{blue}git:(%F{red}${branch}%F{blue})%f "
-    else
-      _zenith_git_prompt=""
+      # A % in a branch name must print as itself, not start a prompt escape.
+      _zenith_git_prompt="%F{blue}git:(%F{red}${branch//\%/%%}%F{blue})%f "
     fi
   }
   autoload -Uz add-zsh-hook

@@ -40,6 +40,15 @@ pub fn enabled(cx: &App) -> bool {
 /// Does nothing when the setting is off, the user already has a `ZDOTDIR` (theirs wins), or the
 /// shell is not zsh.
 pub fn apply(env: &mut HashMap<String, String>, enabled: bool, shell: &Shell, eligible: bool) {
+    // A split pane clones the env of its parent, which may still hold Zenith's own ZDOTDIR:
+    // drop it so "off" stays off; "auto" puts it back below.
+    #[cfg(target_os = "macos")]
+    if env
+        .get("ZDOTDIR")
+        .is_some_and(|dir| Path::new(dir) == zdotdir_path())
+    {
+        env.remove("ZDOTDIR");
+    }
     #[cfg(target_os = "macos")]
     if enabled
         && eligible
@@ -72,8 +81,13 @@ fn is_zsh(shell: &Shell) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+fn zdotdir_path() -> PathBuf {
+    paths::data_dir().join("zdotdir")
+}
+
+#[cfg(target_os = "macos")]
 fn install_zdotdir() -> Option<PathBuf> {
-    install_zdotdir_in(&paths::data_dir().join("zdotdir"))
+    install_zdotdir_in(&zdotdir_path())
 }
 
 /// Writes the zsh files into `dir` (private to the user). Returns `None` when `dir` is a symlink
@@ -105,7 +119,10 @@ fn install_zdotdir_in(dir: &Path) -> Option<PathBuf> {
     for (name, content) in files {
         let path = dir.join(name);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(content) {
-            std::fs::write(&path, content).ok()?;
+            // Rename over the target so a shell starting right now never reads a half-written file.
+            let tmp = dir.join(format!("{name}.tmp{}", std::process::id()));
+            std::fs::write(&tmp, content).ok()?;
+            std::fs::rename(&tmp, &path).ok()?;
         }
     }
     Some(dir)
@@ -118,10 +135,13 @@ mod tests {
 
     #[test]
     fn zshrc_hardens_every_git_call() {
-        let hardening =
-            "command git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null ";
-        assert_eq!(ZSHRC.matches("command git").count(), 2);
+        let hardening = "\"$_zenith_git\" --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null ";
+        assert_eq!(ZSHRC.matches("--no-optional-locks").count(), 2);
         assert_eq!(ZSHRC.matches(hardening).count(), 2);
+        assert!(
+            !ZSHRC.contains("command git"),
+            "git must not resolve through PATH"
+        );
         assert!(
             !ZSHRC.contains("/dev/null status"),
             "no prompt call may run git status: it runs filter drivers"
@@ -130,7 +150,7 @@ mod tests {
         assert!(ZSHRC.contains("${_zenith_git_prompt}"));
         for line in ZSHRC.lines().filter(|line| line.contains(" status")) {
             assert!(
-                line.trim_start().starts_with("alias gs="),
+                line.contains("alias gs='git status'"),
                 "only the gs alias may mention git status: {line}"
             );
         }
@@ -165,6 +185,39 @@ mod tests {
         assert!(!target.join(".zshrc").exists());
 
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_loose_zdotdir_is_tightened_to_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let base =
+            std::env::temp_dir().join(format!("zenith-zdotdir-loose-{}", std::process::id()));
+        let dir = base.join("zdotdir");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(install_zdotdir_in(&dir), Some(dir.clone()));
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().all(|name| !name.contains(".tmp")), "{names:?}");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_split_pane_env_with_zenith_zdotdir_is_cleaned_when_off() {
+        let zsh = Shell::Program("/bin/zsh".to_string());
+        let mut env = HashMap::default();
+        env.insert(
+            "ZDOTDIR".to_string(),
+            zdotdir_path().to_string_lossy().into_owned(),
+        );
+        env.insert("KEEP".to_string(), "1".to_string());
+        apply(&mut env, false, &zsh, true);
+        assert_eq!(env.get("ZDOTDIR"), None);
+        assert_eq!(env.get("KEEP").map(String::as_str), Some("1"));
     }
 
     #[test]
@@ -243,16 +296,28 @@ mod tests {
 
         /// Runs zsh with a clean environment, so nothing of the developer's shell leaks in.
         /// `None` when there is no zsh to run.
+        fn zsh(&self, flags: &[&str], extra_env: &[(&str, &str)], command: &str) -> Option<String> {
+            self.zsh_in(&self.home, flags, extra_env, command)
+        }
+
+        /// Like `zsh`, started in `cwd` (a terminal opens in the project directory).
         #[allow(
             clippy::disallowed_methods,
             reason = "a blocking test helper that must wait for zsh"
         )]
-        fn zsh(&self, flags: &[&str], extra_env: &[(&str, &str)], command: &str) -> Option<String> {
+        fn zsh_in(
+            &self,
+            cwd: &Path,
+            flags: &[&str],
+            extra_env: &[(&str, &str)],
+            command: &str,
+        ) -> Option<String> {
             if !Path::new("/bin/zsh").exists() {
                 eprintln!("skipped: /bin/zsh is missing");
                 return None;
             }
             let output = Command::new("/bin/zsh")
+                .current_dir(cwd)
                 .args(flags)
                 .args(["-c", command])
                 .env_clear()
@@ -322,11 +387,17 @@ mod tests {
 
     #[test]
     fn zdotdir_does_not_reach_child_shells() {
-        let sandbox = Sandbox::new("leak");
-        let Some(out) = sandbox.zsh(&["-i"], &[], "/bin/zsh -c 'print -r -- $+ZDOTDIR'") else {
-            return;
-        };
-        assert_eq!(out, "0");
+        for (name, flags) in [
+            ("leak-i", vec!["-i"]),
+            ("leak-plain", vec![]),
+            ("leak-l", vec!["-l"]),
+        ] {
+            let sandbox = Sandbox::new(name);
+            let Some(out) = sandbox.zsh(&flags, &[], "/bin/zsh -c 'print -r -- $+ZDOTDIR'") else {
+                return;
+            };
+            assert_eq!(out, "0", "{name}");
+        }
     }
 
     #[test]
@@ -362,5 +433,123 @@ mod tests {
         };
         assert_eq!(out, "[]");
         assert!(sandbox.home.join("their-zshrc-ran").exists());
+    }
+
+    #[test]
+    fn history_sizes_are_only_ever_raised() {
+        for (name, zshrc, expected) in [
+            ("hs-none", "", "10000 10000"),
+            ("hs-big", "SAVEHIST=50000\nHISTSIZE=60000\n", "60000 50000"),
+            ("hs-save-only", "SAVEHIST=50000\n", "50000 50000"),
+            ("hs-small", "SAVEHIST=5000\nHISTSIZE=20000\n", "20000 10000"),
+        ] {
+            let sandbox = Sandbox::new(name);
+            sandbox.write(".zshrc", zshrc);
+            let Some(out) = sandbox.zsh(&["-i"], &[], "print -r -- $HISTSIZE $SAVEHIST") else {
+                return;
+            };
+            assert_eq!(out, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_users_own_aliases_bindings_and_styles_stay() {
+        let sandbox = Sandbox::new("keep");
+        std::fs::create_dir_all(sandbox.home.join("bin")).unwrap();
+        let fake_gs = sandbox.home.join("bin/gs");
+        std::fs::write(&fake_gs, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(
+            &fake_gs,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        sandbox.write(
+            ".zshrc",
+            "alias ll='ls -l'\nbindkey '^[[A' beginning-of-line\nzstyle ':completion:*' menu no\n",
+        );
+        let path = format!("{}/bin:/usr/bin:/bin", sandbox.home.display());
+        let report = "alias ll; alias la; print -r -- ${+aliases[gs]}; bindkey '^[[A'; \
+                      bindkey '^[[B'; zstyle -s ':completion:*' menu m; print -r -- $m";
+        let Some(out) = sandbox.zsh(&["-i"], &[("PATH", &path)], report) else {
+            return;
+        };
+        assert_eq!(
+            out,
+            "ll='ls -l'\nla='ls -lAh'\n0\n\"^[[A\" beginning-of-line\n\"^[[B\" history-search-forward\nno"
+        );
+    }
+
+    #[test]
+    fn defaults_apply_when_the_user_defined_nothing() {
+        let sandbox = Sandbox::new("defaults");
+        let report = "alias ll; alias gs; bindkey '^[[A'; zstyle -s ':completion:*' menu m; \
+                      print -r -- $m";
+        let Some(out) = sandbox.zsh(&["-i"], &[], report) else {
+            return;
+        };
+        assert_eq!(
+            out,
+            "ll='ls -lah'\ngs='git status'\n\"^[[A\" history-search-backward\nselect"
+        );
+    }
+
+    /// A temp repo whose branch is `branch`, made with the system git by absolute path.
+    fn make_repo(sandbox: &Sandbox, branch: &str) -> PathBuf {
+        let repo = sandbox.base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let sh = format!(
+            "/usr/bin/git init -q '{0}' && /usr/bin/git -C '{0}' symbolic-ref HEAD 'refs/heads/{1}'",
+            repo.display(),
+            branch
+        );
+        sandbox.zsh(&["-f"], &[], &sh);
+        repo
+    }
+
+    #[test]
+    fn a_percent_in_a_branch_name_prints_as_itself() {
+        let sandbox = Sandbox::new("percent");
+        let repo = make_repo(&sandbox, "a%Fb");
+        let command = format!(
+            "cd '{}' && _zenith_precmd && print -r -- $_zenith_git_prompt && print -rP -- $_zenith_git_prompt",
+            repo.display()
+        );
+        let Some(out) = sandbox.zsh(&["-i"], &[], &command) else {
+            return;
+        };
+        let lines: Vec<_> = out.lines().collect();
+        assert_eq!(
+            lines.first(),
+            Some(&"%F{blue}git:(%F{red}a%%Fb%F{blue})%f ")
+        );
+        assert_eq!(
+            lines.get(1).map(|line| line.trim_end()),
+            Some("\u{1b}[34mgit:(\u{1b}[31ma%Fb\u{1b}[34m)\u{1b}[39m")
+        );
+    }
+
+    #[test]
+    fn git_is_never_found_through_a_relative_or_empty_path_entry() {
+        let sandbox = Sandbox::new("relgit");
+        let repo = make_repo(&sandbox, "main");
+        let marker = sandbox.base.join("fake-git-ran");
+        std::fs::create_dir_all(repo.join("bin")).unwrap();
+        let fake = repo.join("bin/git");
+        std::fs::write(&fake, "#!/bin/sh\ntouch \"$FAKE_GIT_MARKER\"\nexit 1\n").unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let command = format!(
+            "cd '{}' && _zenith_precmd && print -r -- $_zenith_git $_zenith_git_prompt",
+            repo.display()
+        );
+        let env = [
+            ("PATH", "./bin::/usr/bin:/bin"),
+            ("FAKE_GIT_MARKER", marker.to_str().unwrap()),
+        ];
+        let Some(out) = sandbox.zsh_in(&repo, &["-i"], &env, &command) else {
+            return;
+        };
+        assert_eq!(out, "/usr/bin/git %F{blue}git:(%F{red}main%F{blue})%f");
+        assert!(!marker.exists(), "a repo-shipped git ran");
     }
 }
