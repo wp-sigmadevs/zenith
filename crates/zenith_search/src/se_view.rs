@@ -8,7 +8,9 @@ use gpui::{
 };
 use picker::ErasedEditor;
 use ui::{HighlightedLabel, IconButton, IconName, IconSize, Tooltip, prelude::*};
-use zenith_ui::{EmptyState, KeyCap, KeyCaps, Spinner, Tone, ZBanner, ZButton, tokens as T};
+use zenith_ui::{
+    EmptyState, KeyCap, KeyCaps, Segmented, Spinner, Tone, ZBanner, ZButton, tokens as T,
+};
 
 /// Tooltip and accessible description of the disabled Hooks tab.
 pub(crate) const NO_WORDPRESS: &str = "No WordPress code in this project";
@@ -93,6 +95,108 @@ pub(crate) fn search_row(editor: &Arc<dyn ErasedEditor>, window: &mut Window, cx
         })
 }
 
+/// Recent Files' and Recent Locations' whole header row (the picker's editor slot): title,
+/// the 32 px filter field, the Opened | Edited switch (Recent Files only) and the key that
+/// opens the popup. 52 px, lines below.
+pub(crate) fn recent_header(
+    title: &'static str,
+    filter_label: &'static str,
+    editor: &Arc<dyn ErasedEditor>,
+    switch: Option<Segmented>,
+    keys: Option<KeyCaps>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let c = cx.theme().colors();
+    let focused = editor.focus_handle(cx).is_focused(window);
+    h_flex()
+        .debug_selector(|| "zenith-popup-header".into())
+        .flex_none()
+        .h(px(52.))
+        .pl(px(16.))
+        .pr(px(12.))
+        .gap(px(10.))
+        .border_b_1()
+        .border_color(c.border_variant)
+        .child(
+            div()
+                .id("zenith-recent-title")
+                .debug_selector(|| "zenith-recent-title".into())
+                .role(Role::Heading)
+                .aria_label(title)
+                .child(
+                    Label::new(title)
+                        .size(LabelSize::Custom(T::FS_HEAD))
+                        .weight(FontWeight::SEMIBOLD),
+                ),
+        )
+        .child(
+            h_flex()
+                .id("zenith-recent-filter")
+                .role(Role::Group)
+                .aria_label(filter_label)
+                .debug_selector(|| "zenith-search-field".into())
+                .flex_1()
+                .min_w_0()
+                .h(px(32.))
+                .px(px(10.))
+                .gap(px(8.))
+                .rounded(T::R_CTL)
+                .bg(T::bg_field(cx))
+                .border_1()
+                .border_color(if focused {
+                    c.border_focused
+                } else {
+                    c.border_variant
+                })
+                .when(focused, |this| {
+                    this.shadow(vec![
+                        gpui::BoxShadow::new(px(0.), px(0.), T::rgba(T::FOCUS_HALO))
+                            .spread_radius(px(2.)),
+                    ])
+                })
+                .child(
+                    Icon::new(IconName::MagnifyingGlass)
+                        .size(IconSize::Small)
+                        .color(Color::Placeholder),
+                )
+                .child(div().flex_1().child(editor.render(window, cx))),
+        )
+        // The key context is the nearest one above the switch's segments, so the keymap's
+        // Tab binding for it ties with the base keymap's context-less `tab`.
+        .children(switch.map(|switch| div().key_context("RecentFilesSwitch").child(switch)))
+        .children(keys.map(|keys| {
+            div()
+                .debug_selector(|| "zenith-recent-keys".into())
+                .child(keys)
+        }))
+}
+
+/// The tag at a Recent Files row's right end: pencil and "edited", or bot and "agent" (the
+/// agent's orange). An icon and a word, never colour alone.
+pub(crate) fn tag(agent: bool, cx: &App) -> AnyElement {
+    let (slug, icon, color) = if agent {
+        ("agent", IconName::ZenithBot, T::agent_for(cx.theme()))
+    } else {
+        ("edited", IconName::Pencil, cx.theme().colors().text_accent)
+    };
+    h_flex()
+        .debug_selector(move || format!("zenith-se-tag-{slug}"))
+        .flex_none()
+        .gap(px(4.))
+        .child(
+            Icon::new(icon)
+                .size(IconSize::XSmall)
+                .color(Color::Custom(color)),
+        )
+        .child(
+            Label::new(slug)
+                .size(LabelSize::Custom(T::FS_PILL))
+                .color(Color::Custom(color)),
+        )
+        .into_any_element()
+}
+
 /// What one result row shows; the caller resolves it from the match.
 pub(crate) struct RowSpec {
     pub ix: usize,
@@ -104,12 +208,18 @@ pub(crate) struct RowSpec {
     pub detail: Option<SharedString>,
     /// Right end: the group's kind caps, or the split marker on the picked file.
     pub end: Option<AnyElement>,
+    /// Announced after the name by assistive technology ("Edited", the toggle's key).
+    pub description: Option<SharedString>,
     /// Readable muted colour for the detail text.
     pub muted: Color,
+    /// Recent Files: the detail (a folder) is cut in the middle and the name is never cut.
+    pub detail_middle: bool,
 }
 
 /// Height of a one-line result row on the board (UI-16 needs 32, UI-19 needs 26).
 pub(crate) const ROW_HEIGHT: Pixels = px(30.);
+/// Height of a Recent Files row (the board's 32 px).
+pub(crate) const ROW_HEIGHT_RECENT: Pixels = px(32.);
 /// Height of a two-line row (Recent Locations: title, then the code line).
 pub(crate) const ROW_HEIGHT_TWO_LINE: Pixels = px(44.);
 
@@ -127,21 +237,33 @@ pub(crate) fn row_two_line(spec: RowSpec, snippet: AnyElement, cx: &App) -> AnyE
 fn build_row(height: Pixels, spec: RowSpec, below: Option<AnyElement>, cx: &App) -> AnyElement {
     let c = cx.theme().colors();
     let ix = spec.ix;
+    let middle = spec.detail_middle;
     let title = h_flex()
         .debug_selector(|| "zenith-row-title".into())
         .gap(px(8.))
         .min_w_0()
         .child(
-            HighlightedLabel::new(spec.name.clone(), spec.positions)
-                .size(LabelSize::Custom(T::FS_BASE))
-                .weight(FontWeight::SEMIBOLD)
-                .truncate(),
+            div().when(middle, |this| this.flex_none()).child(
+                HighlightedLabel::new(spec.name.clone(), spec.positions)
+                    .size(LabelSize::Custom(T::FS_BASE))
+                    .weight(FontWeight::SEMIBOLD)
+                    .truncate(),
+            ),
         )
         .children(spec.detail.map(|detail| {
-            Label::new(detail)
-                .size(LabelSize::Custom(T::FS_SMALL))
-                .color(spec.muted)
-                .truncate()
+            if middle {
+                HighlightedLabel::new(detail, Vec::new())
+                    .size(LabelSize::Custom(T::FS_SMALL))
+                    .color(spec.muted)
+                    .truncate_middle()
+                    .into_any_element()
+            } else {
+                Label::new(detail)
+                    .size(LabelSize::Custom(T::FS_SMALL))
+                    .color(spec.muted)
+                    .truncate()
+                    .into_any_element()
+            }
         }));
     let content = match below {
         Some(below) => v_flex()
@@ -157,6 +279,9 @@ fn build_row(height: Pixels, spec: RowSpec, below: Option<AnyElement>, cx: &App)
         .role(Role::ListBoxOption)
         .aria_label(spec.name)
         .aria_selected(spec.selected)
+        .when_some(spec.description, |this, description| {
+            this.aria_description(description)
+        })
         .when(spec.selected, |this| this.aria_active_descendant())
         .h(height)
         .mx(px(6.))
@@ -170,7 +295,12 @@ fn build_row(height: Pixels, spec: RowSpec, below: Option<AnyElement>, cx: &App)
         .children(spec.icon)
         .child(content)
         .child(div().flex_1())
-        .children(spec.end)
+        .children(spec.end.map(|end| {
+            div()
+                .debug_selector(|| format!("zenith-se-end-{ix}"))
+                .flex_none()
+                .child(end)
+        }))
         .into_any_element()
 }
 
@@ -244,7 +374,10 @@ pub(crate) fn header(
     total: usize,
     color: Color,
 ) -> AnyElement {
-    let count = if shown < total {
+    // Recent Files' headings carry no count (`total` 0): the board shows the caps alone.
+    let count = if total == 0 {
+        String::new()
+    } else if shown < total {
         format!("{shown} of {total}, press \u{21e5} for all")
     } else {
         format!("{shown} of {total}")
@@ -253,7 +386,11 @@ pub(crate) fn header(
         .id(("zenith-se-header", ix))
         .debug_selector(|| format!("zenith-se-header-{ix}"))
         .role(Role::Heading)
-        .aria_label(format!("{kind}, {count}"))
+        .aria_label(if count.is_empty() {
+            kind.to_string()
+        } else {
+            format!("{kind}, {count}")
+        })
         .h(HEADER_HEIGHT)
         .px(px(18.))
         .justify_between()

@@ -207,6 +207,16 @@
     },
   },
   {
+    // Recent Files' Opened | Edited switch. The base keymap's context-less "tab"
+    // (menu::SelectNext) would step the list; the switch's own context ties with it and, loaded
+    // later, wins (fork-findings.md:241). Tab and Shift-Tab walk filter <-> switch.
+    "context": "RecentFilesSwitch",
+    "bindings": {
+      "tab": "zenith_search::NextTab",
+      "shift-tab": "zenith_search::PreviousTab",
+    },
+  },
+  {
     // Find in Files toggles, as PhpStorm's Match Case, Words, Regex and File mask.
     // The query box is an Editor inside this context; no Editor binding uses these keys on macOS
     // or in the JetBrains keymaps (theirs are in BufferSearchBar and ProjectSearchBar).
