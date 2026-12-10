@@ -12,7 +12,7 @@ use fuzzy_nucleo::{
 };
 use gpui::{
     Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Render,
-    SharedString, Task, WeakEntity, Window, actions,
+    Role, SharedString, Task, WeakEntity, Window, actions,
 };
 use language::SymbolKind;
 use open_path_prompt::file_finder_settings::FileFinderSettings;
@@ -36,12 +36,13 @@ use std::{
 mod find_in_files;
 mod mask_history;
 mod popup;
+mod se_view;
 mod style;
 mod usages;
 use popup::{Frame, PopupKind};
 use style::{popup_band, popup_surface};
 use text::Point;
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, TintColor, prelude::*};
+use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
 use util::{
     ResultExt as _,
     paths::{PathStyle, PathWithPosition},
@@ -396,7 +397,12 @@ fn tool_windows(workspace: &Workspace, window: &Window, cx: &App) -> Vec<ToolWin
     .collect()
 }
 
-impl ModalView for SearchEverywhere {}
+impl ModalView for SearchEverywhere {
+    // The boards dim the window behind the popup (UI-14 §10 Q1, owner 2026-12-09).
+    fn fade_out_background(&self) -> bool {
+        true
+    }
+}
 impl EventEmitter<DismissEvent> for SearchEverywhere {}
 
 impl Focusable for SearchEverywhere {
@@ -536,30 +542,32 @@ impl SearchEverywhere {
 impl Render for SearchEverywhere {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current_tab = self.picker.read(cx).delegate.tab;
-        let border = cx.theme().colors().border_variant;
         let header = match current_tab {
             Tab::Recent | Tab::Locations => {
                 self.render_popup_header(current_tab, cx).into_any_element()
             }
             _ => h_flex()
-                .p_1()
-                .gap_1()
-                .border_b_1()
-                .border_color(border)
-                .children(
-                    Tab::ORDER
-                        .into_iter()
-                        .filter(|tab| tab.is_ready())
-                        .map(|tab| {
-                            Button::new(tab.label(), tab.label())
-                                .label_size(LabelSize::Small)
-                                .toggle_state(tab == current_tab)
-                                .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                                .disabled(!tab.is_ready())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.switch_tab(tab, window, cx)
-                                }))
-                        }),
+                .pt(px(10.))
+                .px(px(12.))
+                .pb(px(6.))
+                .gap(px(2.))
+                .child(
+                    h_flex()
+                        .id("zenith-se-tabs")
+                        .role(Role::TabList)
+                        .aria_label("Search categories")
+                        .gap(px(2.))
+                        .children(Tab::ORDER.into_iter().map(|tab| {
+                            let enabled = tab.is_ready();
+                            se_view::tab(tab.label(), tab == current_tab, enabled, cx).when(
+                                enabled,
+                                |this| {
+                                    this.on_click(cx.listener(move |this, _, window, cx| {
+                                        this.switch_tab(tab, window, cx)
+                                    }))
+                                },
+                            )
+                        })),
                 )
                 .child(div().flex_1())
                 .when(current_tab == Tab::All, |this| {
@@ -1530,6 +1538,15 @@ impl PickerDelegate for SearchDelegate {
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
         self.tab.placeholder().into()
+    }
+
+    fn render_editor(
+        &self,
+        editor: &Arc<dyn picker::ErasedEditor>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Div> {
+        Some(se_view::search_row(editor, window, cx))
     }
 
     fn match_count(&self) -> usize {
@@ -2696,6 +2713,122 @@ mod tests {
                 .and_then(|item| item.project_path(cx))
                 .expect("a file is open");
             assert_eq!(opened.path.as_unix_str(), "src/main.rs");
+        });
+    }
+
+    async fn open_empty(
+        cx: &mut TestAppContext,
+        tab: Tab,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let app_state = init_test(cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        open_on(tab, &workspace, cx);
+        (workspace, cx)
+    }
+
+    /// UI-14 14.2a: the strip shows all six tabs; Hooks is there but disabled, and the
+    /// tab key cycle skips it.
+    #[gpui::test]
+    async fn test_six_tabs_hooks_disabled(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_empty(cx, Tab::All).await;
+        for selector in [
+            "zenith-se-tab-all",
+            "zenith-se-tab-classes",
+            "zenith-se-tab-files",
+            "zenith-se-tab-symbols",
+            "zenith-se-tab-hooks",
+            "zenith-se-tab-actions",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector} is drawn");
+        }
+        let picker = open_picker(&workspace, cx);
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            cx.dispatch_action(NextTab);
+            cx.run_until_parked();
+            seen.push(picker.read_with(cx, |picker, _| picker.delegate.tab));
+        }
+        assert_eq!(
+            seen,
+            [
+                Tab::Classes,
+                Tab::Files,
+                Tab::Symbols,
+                Tab::Actions,
+                Tab::All
+            ]
+        );
+    }
+
+    /// A click on an enabled tab switches to it; the disabled Hooks tab ignores clicks.
+    #[gpui::test]
+    async fn test_clicking_a_tab_switches_it_and_hooks_ignores_clicks(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_empty(cx, Tab::All).await;
+        let picker = open_picker(&workspace, cx);
+        let files = cx.debug_bounds("zenith-se-tab-files").expect("files tab");
+        cx.simulate_click(files.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| assert_eq!(picker.delegate.tab, Tab::Files));
+        let hooks = cx.debug_bounds("zenith-se-tab-hooks").expect("hooks tab");
+        cx.simulate_click(hooks.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| assert_eq!(picker.delegate.tab, Tab::Files));
+    }
+
+    /// The board's search row is 44 px high.
+    #[gpui::test]
+    async fn test_search_row_is_44_px(cx: &mut TestAppContext) {
+        let (_workspace, cx) = open_empty(cx, Tab::All).await;
+        let row = cx.debug_bounds("zenith-search-field").expect("search row");
+        assert_eq!(row.size.height, px(44.));
+    }
+
+    /// `esc` shows while the query is empty; once there is text an x clears it.
+    #[gpui::test]
+    async fn test_clear_button_empties_the_query(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_empty(cx, Tab::All).await;
+        let picker = open_picker(&workspace, cx);
+        assert!(
+            cx.debug_bounds("zenith-se-esc").is_some(),
+            "esc while empty"
+        );
+        assert!(cx.debug_bounds("zenith-se-clear").is_none());
+
+        cx.simulate_input("abc");
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, cx| assert_eq!(picker.query(cx), "abc"));
+        assert!(
+            cx.debug_bounds("zenith-se-esc").is_none(),
+            "no esc with text"
+        );
+        let clear = cx.debug_bounds("zenith-se-clear").expect("clear button");
+
+        cx.simulate_click(clear.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, cx| assert_eq!(picker.query(cx), ""));
+        assert!(cx.debug_bounds("zenith-se-esc").is_some(), "esc is back");
+        assert!(cx.debug_bounds("zenith-se-clear").is_none());
+    }
+
+    /// The window behind the popup is dimmed while it is open (the modal layer paints the
+    /// scrim from `fade_out_background`; it has no element id of its own).
+    #[gpui::test]
+    async fn test_dim_present(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_empty(cx, Tab::All).await;
+        workspace.update(cx, |workspace, cx| {
+            let modal = workspace
+                .active_modal::<SearchEverywhere>(cx)
+                .expect("open");
+            assert!(modal.read(cx).fade_out_background());
+        });
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
         });
     }
 

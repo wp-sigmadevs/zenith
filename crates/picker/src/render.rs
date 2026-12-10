@@ -226,6 +226,7 @@ impl<D: PickerDelegate> Picker<D> {
                 el.child(
                     v_flex()
                         .id("element-container")
+                        .role(gpui::Role::ListBox)
                         .relative()
                         .flex_grow_1()
                         .min_h_0()
