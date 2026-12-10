@@ -52,8 +52,8 @@ use workspace::{
     ModalView, Workspace,
     notifications::{NotifyResultExt as _, NotifyTaskExt as _},
 };
-use zenith_ui::KeyCaps;
 use zenith_ui::tokens::{MIN_ICON_CONTRAST, MIN_TEXT_CONTRAST, composite, readable_on_min, rgb};
+use zenith_ui::{KeyCaps, ZButton, ZCheckbox};
 
 pub use zed_actions::zenith_search::{GoToFile, RecentFiles, Toggle};
 
@@ -102,13 +102,19 @@ actions!(
         /// Moves to the next Search Everywhere tab.
         NextTab,
         /// Moves to the previous Search Everywhere tab.
-        PreviousTab
+        PreviousTab,
+        /// Includes or leaves out ignored files and symbols outside the project in the
+        /// open Search Everywhere popup.
+        ToggleNonProjectItems
     ]
 );
 
 const RECENT_FILES_LIMIT: usize = 20;
 const RECENT_LOCATIONS_LIMIT: usize = 50;
 const SYMBOL_QUERY_DEBOUNCE: Duration = Duration::from_millis(100);
+/// The longest Enter and clicks wait on the language server on All; after it the files and
+/// actions already listed can be picked, and a late answer still joins the list.
+const SYMBOL_WAIT_CAP: Duration = Duration::from_secs(2);
 /// Results per group on the All tab, so one source can't push the others off.
 const ALL_TAB_GROUP_LIMIT: usize = 8;
 
@@ -291,6 +297,9 @@ pub struct SearchEverywhere {
     init_modifiers: Option<gpui::Modifiers>,
     /// The card: dragging the header moves it, the corner grip resizes it.
     frame: Frame,
+    /// Clears `SearchDelegate::indexing` once every worktree that was still scanning is done;
+    /// dropping it (closing the popup) cancels the wait.
+    _scan: Task<()>,
 }
 
 struct ToolWindow {
@@ -437,6 +446,16 @@ impl SearchEverywhere {
             .map(|(project_path, _)| project_path)
             .collect();
         let recent_locations = recent_locations(workspace, cx);
+        // Worktrees still reading their files: the popup warns that results may be incomplete.
+        let scans = project
+            .read(cx)
+            .visible_worktrees(cx)
+            .filter_map(|worktree| {
+                let worktree = worktree.read(cx);
+                let scanning = worktree.scan_id() > worktree.completed_scan_id();
+                scanning.then(|| worktree.as_local().map(|local| local.scan_complete()))?
+            })
+            .collect::<Vec<_>>();
         // Deferred: some panels' `icon` (e.g. the terminal's) read the workspace,
         // which is mid-update here and would panic.
         let workspace_for_tools = workspace_handle.clone();
@@ -453,7 +472,7 @@ impl SearchEverywhere {
             }
         });
         workspace.toggle_modal(window, cx, move |window, cx| {
-            let this = Self::new(
+            let mut this = Self::new(
                 tab,
                 workspace_handle,
                 project,
@@ -466,6 +485,7 @@ impl SearchEverywhere {
             if tab == Tab::Locations {
                 this.load_closed_file_snippets(cx);
             }
+            this.watch_scans(scans, window, cx);
             this
         });
     }
@@ -509,19 +529,72 @@ impl SearchEverywhere {
             select_previous_file: false,
             all_filter: AllFilter::default(),
             focus: None,
+            include_non_project: false,
+            indexing: false,
+            searching: false,
+            symbol_cache: None,
+            symbol_task: Task::ready(()),
+            symbol_cap: Task::ready(()),
         };
-        let picker = cx.new(|cx| Picker::uniform_list(delegate, window, cx).embedded());
+        // A list, not a uniform list: the group headers are shorter than the rows.
+        let picker = cx.new(|cx| Picker::list(delegate, window, cx).embedded());
         Self {
             picker,
             tool_windows: Vec::new(),
             init_modifiers: None,
             frame: Frame::default(),
+            _scan: Task::ready(()),
         }
+    }
+
+    /// Shows the indexing warning until every scan in `scans` is done, then searches again
+    /// so the files read meanwhile count.
+    fn watch_scans(
+        &mut self,
+        scans: Vec<impl Future<Output = ()> + 'static>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if scans.is_empty() {
+            return;
+        }
+        self.picker
+            .update(cx, |picker, _| picker.delegate.indexing = true);
+        self._scan = cx.spawn_in(window, async move |this, cx| {
+            for scan in scans {
+                scan.await;
+            }
+            this.update_in(cx, |this, window, cx| {
+                this.picker.update(cx, |picker, cx| {
+                    picker.delegate.indexing = false;
+                    // Symbols asked for while the files were read may have been left out.
+                    picker.delegate.symbol_cache = None;
+                    // The Recent popups list history: a new search would only reset the pick.
+                    if picker.delegate.on_strip_tab() {
+                        picker.refresh(window, cx);
+                    }
+                    cx.notify();
+                });
+                cx.notify();
+            })
+            .log_err();
+        });
+    }
+
+    /// The popup's "Include non-project items": ignored files and symbols outside the project.
+    fn toggle_non_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker.update(cx, |picker, cx| {
+            picker.delegate.include_non_project = !picker.delegate.include_non_project;
+            picker.delegate.symbol_cache = None;
+            picker.refresh(window, cx);
+        });
+        cx.notify();
     }
 
     fn switch_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.picker.update(cx, |picker, cx| {
             picker.delegate.tab = tab;
+            picker.delegate.symbol_cache = None;
             picker.refresh_placeholder(window, cx);
             picker.refresh(window, cx);
         });
@@ -572,6 +645,29 @@ impl Render for SearchEverywhere {
                         })),
                 )
                 .child(div().flex_1())
+                .when(
+                    matches!(
+                        current_tab,
+                        Tab::All | Tab::Classes | Tab::Files | Tab::Symbols
+                    ),
+                    |this| {
+                        let include = self.picker.read(cx).delegate.include_non_project;
+                        this.child(
+                            div()
+                                .debug_selector(|| "zenith-se-non-project".into())
+                                .mr(px(8.))
+                                .child(
+                                    ZCheckbox::new("zenith-se-non-project-box", include.into())
+                                        .label("Include non-project items")
+                                        .on_click(cx.listener(
+                                            |this, _: &ui::ToggleState, window, cx| {
+                                                this.toggle_non_project(window, cx)
+                                            },
+                                        )),
+                                ),
+                        )
+                    },
+                )
                 .when(current_tab == Tab::All, |this| {
                     this.child(
                         div()
@@ -613,7 +709,10 @@ impl Render for SearchEverywhere {
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(1, window, cx)))
             .on_action(
                 cx.listener(|this, _: &PreviousTab, window, cx| this.cycle_tab(-1, window, cx)),
-            );
+            )
+            .on_action(cx.listener(|this, _: &ToggleNonProjectItems, window, cx| {
+                this.toggle_non_project(window, cx)
+            }));
         self.frame.render(
             kind,
             root,
@@ -881,6 +980,22 @@ enum SearchMatch {
         label: SharedString,
         positions: Vec<usize>,
     },
+    /// A group's caps heading on the All tab ("3 of 8"). Not a result: it cannot be picked
+    /// or opened.
+    Header {
+        kind: &'static str,
+        shown: usize,
+        total: usize,
+    },
+}
+
+/// What the language server answered for `query` on the All tab, kept so the search that
+/// follows its arrival (a `Picker::list` only recounts its rows on a new search) needs no
+/// second request.
+struct SymbolCache {
+    query: String,
+    symbols: Vec<Symbol>,
+    matches: Vec<StringMatch>,
 }
 
 /// A place visited: file and 0-based row, newest first in `recent_locations`.
@@ -979,6 +1094,18 @@ pub struct SearchDelegate {
     /// The query field's focus handle (set while the modal renders; the footer reads the
     /// keys bound in its context from it).
     focus: Option<FocusHandle>,
+    /// "Include non-project items": ignored files, and symbols outside the project.
+    include_non_project: bool,
+    /// A worktree was still scanning when the popup opened: results may be incomplete.
+    indexing: bool,
+    /// The latest query has not been answered yet, so an empty list is not "nothing found".
+    searching: bool,
+    symbol_cache: Option<SymbolCache>,
+    /// The All tab's language-server request; replacing it cancels the one before.
+    symbol_task: Task<()>,
+    /// Ends the wait on `symbol_task` after `SYMBOL_WAIT_CAP`; replacing it cancels the
+    /// timer of an older search.
+    symbol_cap: Task<()>,
 }
 
 impl SearchDelegate {
@@ -1039,6 +1166,7 @@ impl SearchDelegate {
         if query.is_empty() {
             return Task::ready(Default::default());
         }
+        let include_non_project = self.include_non_project;
         // rust-analyzer takes `path::Name` queries; rank on the last segment only.
         let filter_query = query
             .rsplit_once("::")
@@ -1068,9 +1196,19 @@ impl SearchDelegate {
                 symbols
                     .iter()
                     .map(|symbol| match &symbol.path {
-                        SymbolLocation::InProject(path) => project
-                            .entry_for_path(path, cx)
-                            .is_some_and(|entry| !entry.is_ignored),
+                        SymbolLocation::InProject(path) => {
+                            // A project inside a folder a parent repository ignores is still
+                            // the project (as `search_files` takes it).
+                            let ignored_root = project
+                                .worktree_for_id(path.worktree_id, cx)
+                                .and_then(|worktree| {
+                                    worktree.read(cx).root_entry().map(|e| e.is_ignored)
+                                })
+                                .unwrap_or(false);
+                            project
+                                .entry_for_path(path, cx)
+                                .is_some_and(|entry| ignored_root || !entry.is_ignored)
+                        }
                         SymbolLocation::OutsideProject { .. } => false,
                     })
                     .collect::<Vec<_>>()
@@ -1092,6 +1230,10 @@ impl SearchDelegate {
                 cx.background_executor().clone(),
             )
             .await;
+            // Out-of-project symbols only when asked for; they come last either way.
+            if !include_non_project {
+                matches.retain(|string_match| in_project[string_match.candidate_id]);
+            }
             // Stable: keeps fuzzy order within each group.
             matches.sort_by_key(|string_match| !in_project[string_match.candidate_id]);
             for string_match in &mut matches {
@@ -1235,6 +1377,7 @@ impl SearchDelegate {
         let worktrees = project.visible_worktrees(cx).collect::<Vec<_>>();
         let include_root_name = worktrees.len() > 1;
         let include_ignored = FileFinderSettings::get_global(cx).include_ignored;
+        let include_non_project = self.include_non_project;
 
         if query.is_empty() {
             let recent = self
@@ -1271,9 +1414,10 @@ impl SearchDelegate {
                 let worktree = worktree.read(cx);
                 PathMatchCandidateSet {
                     snapshot: worktree.snapshot(),
-                    include_ignored: include_ignored.unwrap_or_else(|| {
-                        worktree.root_entry().is_some_and(|entry| entry.is_ignored)
-                    }),
+                    include_ignored: include_non_project
+                        || include_ignored.unwrap_or_else(|| {
+                            worktree.root_entry().is_some_and(|entry| entry.is_ignored)
+                        }),
                     include_root_name,
                     candidates: Candidates::Files,
                 }
@@ -1332,7 +1476,99 @@ impl SearchDelegate {
         } else {
             self.selected_ix.min(self.matches.len().saturating_sub(1))
         };
+        // Never rest on a heading.
+        self.selected_ix = self.nearest_selectable(self.selected_ix);
+        self.searching = false;
         cx.notify();
+    }
+
+    /// `ix`, or the next row that is a result (the one before when none follows).
+    fn nearest_selectable(&self, ix: usize) -> usize {
+        let selectable =
+            |ix: &usize| !matches!(self.matches.get(*ix), Some(SearchMatch::Header { .. }));
+        (ix..self.matches.len())
+            .find(selectable)
+            .or_else(|| (0..ix.min(self.matches.len())).rev().find(selectable))
+            .unwrap_or(0)
+    }
+
+    /// The strip tabs (not Recent Files or Recent Locations) draw their own empty state.
+    fn on_strip_tab(&self) -> bool {
+        !matches!(self.tab, Tab::Recent | Tab::Locations)
+    }
+
+    /// The query was answered and nothing matched.
+    fn shows_empty_state(&self) -> bool {
+        self.on_strip_tab()
+            && !self.searching
+            && self.matches.is_empty()
+            && !self.latest_query.is_empty()
+    }
+
+    /// "Find in Files" from the empty state: closes this popup, then opens that one holding
+    /// the query. It stays open when the workspace is gone, and seeds only a popup it opened.
+    fn open_find_in_files(&mut self, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let query = self.latest_query.clone();
+        self.dismissed(window, cx);
+        // After the dismissal is handled, so the new popup remembers the editor's focus and
+        // not this popup's search box.
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                find_in_files::FindInFilesModal::open(workspace, false, window, cx);
+                if let Some(modal) = workspace.active_modal::<find_in_files::FindInFilesModal>(cx) {
+                    modal.update(cx, |modal, cx| modal.set_query(&query, window, cx));
+                }
+            });
+        });
+    }
+
+    /// The warning that the files are still being read, inset like a row.
+    fn render_indexing(&self) -> AnyElement {
+        div()
+            .px(px(6.))
+            .pb(px(6.))
+            .child(se_view::indexing_banner())
+            .into_any_element()
+    }
+
+    /// "Nothing found for …", with the buttons that go on: Include non-project items (where
+    /// that widens the search) and Find in Files (the same as Enter).
+    fn render_empty_state(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> AnyElement {
+        let picker = cx.entity().downgrade();
+        let modal = self.modal.clone();
+        let widens = matches!(
+            self.tab,
+            Tab::All | Tab::Classes | Tab::Files | Tab::Symbols
+        );
+        let include = (widens && !self.include_non_project).then(|| {
+            ZButton::secondary("zenith-se-include-button", "Include non-project items").on_click(
+                move |_, window, cx| {
+                    modal
+                        .update(cx, |modal, cx| modal.toggle_non_project(window, cx))
+                        .ok();
+                },
+            )
+        });
+        let mut find = ZButton::primary("zenith-se-find-button", "Find in Files")
+            .aria_description("Search the contents of every file for this text")
+            .on_click(move |_, window, cx| {
+                picker
+                    .update(cx, |picker, cx| {
+                        picker.delegate.open_find_in_files(window, cx)
+                    })
+                    .ok();
+            });
+        if let Some(keys) = ui::text_for_action(&FindInFiles, window, cx) {
+            find = find.key_hint(keys);
+        }
+        se_view::empty_state(&self.latest_query, include, find)
     }
 
     /// Short kind shown on each All-tab row.
@@ -1374,11 +1610,14 @@ impl SearchDelegate {
         self.dismissed(window, cx);
     }
 
+    /// The group a row belongs to. Only the tests ask since the group headings (14.3).
+    #[cfg(test)]
     fn kind_label(&self, search_match: &SearchMatch) -> &'static str {
         match search_match {
             SearchMatch::Action(_) => "Action",
             SearchMatch::File { .. } => "File",
             SearchMatch::Location { .. } => "Location",
+            SearchMatch::Header { .. } => "Header",
             SearchMatch::Symbol(string_match) => {
                 match self.symbols.get(string_match.candidate_id) {
                     Some(symbol) if is_class_like(symbol) => "Class",
@@ -1389,34 +1628,43 @@ impl SearchDelegate {
     }
 }
 
-/// The All tab: classes, files, other symbols, actions, as PhpStorm groups them.
+/// The All tab: classes, files, other symbols, actions, as PhpStorm groups them, each under
+/// a header counting its rows. `files_kind` names the files group ("Recent files" while
+/// nothing is typed).
 fn merge_all_tab(
     symbols: &[Symbol],
     symbol_matches: Vec<StringMatch>,
     files: Vec<SearchMatch>,
     actions: Vec<SearchMatch>,
     filter: AllFilter,
+    files_kind: &'static str,
 ) -> Vec<SearchMatch> {
     let (classes, other_symbols): (Vec<_>, Vec<_>) = symbol_matches
         .into_iter()
         .partition(|string_match| is_class_like(&symbols[string_match.candidate_id]));
-    let keep = |on: bool, group: Vec<SearchMatch>| {
-        if on {
-            group.into_iter().take(ALL_TAB_GROUP_LIMIT).collect()
-        } else {
-            Vec::new()
+    let mut merged = Vec::new();
+    let mut push_group = |on: bool, kind: &'static str, group: Vec<SearchMatch>| {
+        if on && !group.is_empty() {
+            merged.push(SearchMatch::Header {
+                kind,
+                shown: group.len().min(ALL_TAB_GROUP_LIMIT),
+                total: group.len(),
+            });
+            merged.extend(group.into_iter().take(ALL_TAB_GROUP_LIMIT));
         }
     };
-    let mut merged = keep(
+    push_group(
         filter.classes,
+        "Classes",
         classes.into_iter().map(SearchMatch::Symbol).collect(),
     );
-    merged.extend(keep(filter.files, files));
-    merged.extend(keep(
+    push_group(filter.files, files_kind, files);
+    push_group(
         filter.symbols,
+        "Symbols",
         other_symbols.into_iter().map(SearchMatch::Symbol).collect(),
-    ));
-    merged.extend(keep(filter.actions, actions));
+    );
+    push_group(filter.actions, "Actions", actions);
     merged
 }
 
@@ -1573,6 +1821,18 @@ impl PickerDelegate for SearchDelegate {
         false
     }
 
+    /// Group headings are not results: arrows skip them and a click on one does nothing.
+    fn can_select(&self, ix: usize, _: &mut Window, _: &mut Context<Picker<Self>>) -> bool {
+        !matches!(self.matches.get(ix), Some(SearchMatch::Header { .. }))
+    }
+
+    /// The strip tabs say it themselves once a query found nothing (the empty state in the
+    /// footer, or the hint under an empty All tab); the picker's plain line is for the rest.
+    fn no_matches_text(&self, _: &mut Window, _: &mut App) -> Option<SharedString> {
+        let own = self.on_strip_tab() && (!self.latest_query.is_empty() || self.tab == Tab::All);
+        (!own).then(|| "No matches".into())
+    }
+
     fn update_matches(
         &mut self,
         query: String,
@@ -1580,6 +1840,8 @@ impl PickerDelegate for SearchDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
         self.latest_query = query.clone();
+        // Until `set_matches` answers it, an empty list is not "nothing found".
+        self.searching = true;
         // Reset before the early returns, or a `file:12` typed on All sticks to other tabs.
         self.file_target = None;
         let tab = self.tab;
@@ -1623,34 +1885,113 @@ impl PickerDelegate for SearchDelegate {
         } else {
             Task::ready(Vec::new())
         };
-        let symbols = if matches!(tab, Tab::All | Tab::Classes | Tab::Symbols) {
-            self.search_symbols(query, tab == Tab::Classes, window, cx)
+        let all_filter = self.all_filter;
+        let files_kind = if is_empty_query {
+            "Recent files"
+        } else {
+            "Files"
+        };
+        let cached = (tab == Tab::All && !is_empty_query)
+            .then(|| {
+                self.symbol_cache
+                    .as_ref()
+                    .filter(|cache| cache.query == query)
+                    .map(|cache| (cache.symbols.clone(), cache.matches.clone()))
+            })
+            .flatten();
+        // With neither Classes nor Symbols shown, All has no use for the language server.
+        let shows_symbols = tab != Tab::All || all_filter.classes || all_filter.symbols;
+        let language_server_pending =
+            tab == Tab::All && !is_empty_query && cached.is_none() && shows_symbols;
+        let symbols = if let Some(cached) = cached {
+            Task::ready(cached)
+        } else if shows_symbols && matches!(tab, Tab::All | Tab::Classes | Tab::Symbols) {
+            self.search_symbols(query.clone(), tab == Tab::Classes, window, cx)
         } else {
             Task::ready(Default::default())
         };
-        let all_filter = self.all_filter;
+        if language_server_pending {
+            // Files and actions are local: list them now, then search again once the
+            // language server has answered (the answer is kept, so that search is quick).
+            // A server that is slow holds Enter for `SYMBOL_WAIT_CAP` only; its late answer
+            // still joins the list.
+            let cap_query = query.clone();
+            self.symbol_cap = cx.spawn_in(window, async move |picker, cx| {
+                cx.background_executor().timer(SYMBOL_WAIT_CAP).await;
+                picker
+                    .update(cx, |picker, cx| {
+                        let delegate = &mut picker.delegate;
+                        if delegate.tab == Tab::All
+                            && delegate.latest_query == cap_query
+                            && delegate.searching
+                        {
+                            delegate.searching = false;
+                            cx.notify();
+                        }
+                    })
+                    .log_err();
+            });
+            self.symbol_task = cx.spawn_in(window, async move |picker, cx| {
+                let (symbols, matches) = symbols.await;
+                picker
+                    .update_in(cx, |picker, window, cx| {
+                        if picker.delegate.latest_query == query {
+                            picker.delegate.symbol_cache = Some(SymbolCache {
+                                query,
+                                symbols,
+                                matches,
+                            });
+                            picker.refresh(window, cx);
+                        }
+                    })
+                    .log_err();
+            });
+            return cx.spawn_in(window, async move |picker, cx| {
+                let files = files.await;
+                let actions = actions.await;
+                let matches =
+                    merge_all_tab(&[], Vec::new(), files, actions, all_filter, files_kind);
+                picker
+                    .update(cx, |picker, cx| {
+                        picker.delegate.set_matches(Vec::new(), matches, true, cx);
+                        // The language server has not answered yet.
+                        picker.delegate.searching = true;
+                    })
+                    .log_err();
+            });
+        }
+        self.symbol_task = Task::ready(());
+        self.symbol_cap = Task::ready(());
         cx.spawn_in(window, async move |picker, cx| {
             let files = files.await;
             let actions = actions.await;
-            if tab == Tab::All && !is_empty_query {
-                // Files and actions are local; show them before the language server answers.
-                let matches =
-                    merge_all_tab(&[], Vec::new(), files.clone(), actions.clone(), all_filter);
-                picker
-                    .update(cx, |picker, cx| {
-                        picker.delegate.set_matches(Vec::new(), matches, true, cx)
-                    })
-                    .log_err();
-            }
             let (symbols, symbol_matches) = symbols.await;
             let matches = if tab == Tab::All {
-                merge_all_tab(&symbols, symbol_matches, files, actions, all_filter)
+                merge_all_tab(
+                    &symbols,
+                    symbol_matches,
+                    files,
+                    actions,
+                    all_filter,
+                    files_kind,
+                )
             } else {
-                files
+                let mut matches: Vec<_> = files
                     .into_iter()
                     .chain(symbol_matches.into_iter().map(SearchMatch::Symbol))
                     .chain(actions)
-                    .collect()
+                    .collect();
+                if tab == Tab::Files && is_empty_query && !matches.is_empty() {
+                    matches.insert(
+                        0,
+                        SearchMatch::Header {
+                            kind: "Recent files",
+                            shown: matches.len(),
+                            total: matches.len(),
+                        },
+                    );
+                }
+                matches
             };
             let reset_selection = tab != Tab::All || is_empty_query;
             picker
@@ -1664,8 +2005,17 @@ impl PickerDelegate for SearchDelegate {
     }
 
     fn confirm(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        // The list is still growing (symbols come last): a pick now could be another row
+        // by the time it is whole. Enter and clicks work again once it is.
+        if self.searching && self.tab == Tab::All {
+            return;
+        }
         match self.matches.get(self.selected_ix) {
+            // Nothing found: Enter takes the empty state's main way on, as its button does.
+            None if self.shows_empty_state() => self.open_find_in_files(window, cx),
             None => self.dismissed(window, cx),
+            // Not reachable (`can_select`), and never opened if it were.
+            Some(SearchMatch::Header { .. }) => {}
             Some(SearchMatch::Action(string_match)) => {
                 let Some(command) = self.commands.get(string_match.candidate_id) else {
                     return;
@@ -1780,7 +2130,43 @@ impl PickerDelegate for SearchDelegate {
         .into_iter()
         .flatten()
         .collect();
-        Some(se_view::footer(path, hints, cx))
+        let footer = se_view::footer(path, hints, cx);
+        let muted = Color::Custom(row_text_color(cx));
+        if !self.matches.is_empty() {
+            // Under the list: the hint while nothing is typed on All.
+            let hint = (self.tab == Tab::All && self.latest_query.is_empty())
+                .then(|| se_view::type_hint(muted));
+            return Some(if hint.is_some() {
+                v_flex().children(hint).child(footer).into_any_element()
+            } else {
+                footer
+            });
+        }
+        // No rows: the middle of the card is the warning, then the empty state or the hint.
+        let middle = if self.shows_empty_state() {
+            Some(self.render_empty_state(window, cx))
+        } else if self.on_strip_tab() && self.tab == Tab::All && self.latest_query.is_empty() {
+            Some(se_view::type_hint(muted))
+        } else {
+            None
+        };
+        if middle.is_none() && !self.indexing {
+            return Some(footer);
+        }
+        Some(
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .children(self.indexing.then(|| self.render_indexing()))
+                .child(div().flex_1().min_h_0().children(middle))
+                .child(footer)
+                .into_any_element(),
+        )
+    }
+
+    /// The warning under the search row while the files are still being read.
+    fn render_header(&self, _: &mut Window, _: &mut Context<Picker<Self>>) -> Option<AnyElement> {
+        self.indexing.then(|| self.render_indexing())
     }
 
     fn render_match(
@@ -1792,17 +2178,11 @@ impl PickerDelegate for SearchDelegate {
     ) -> Option<Self::ListItem> {
         let search_match = self.matches.get(ix)?;
         let muted = Color::Custom(row_text_color(cx));
-        // PhpStorm labels each group once, on its first row.
-        let kind = self.kind_label(search_match);
-        let group_starts = starts_group(
-            ix.checked_sub(1)
-                .and_then(|previous| self.matches.get(previous))
-                .map(|previous| self.kind_label(previous)),
-            kind,
-        );
-        let end = if self.tab == Tab::All && group_starts {
-            Some(se_view::kind_caps(ix, kind, muted))
-        } else if selected && matches!(search_match, SearchMatch::File { .. }) {
+        // PhpStorm labels each group once: the heading above its rows says which it is.
+        if let SearchMatch::Header { kind, shown, total } = search_match {
+            return Some(se_view::header(ix, kind, *shown, *total, muted));
+        }
+        let end = if selected && matches!(search_match, SearchMatch::File { .. }) {
             // PhpStorm marks the picked file with the split it would open in.
             Some(
                 Icon::new(IconName::ZenithColumns)
@@ -1878,6 +2258,7 @@ impl PickerDelegate for SearchDelegate {
                     Some(format!("{file_name}:{}", symbol.range.start.0.row + 1)),
                 )
             }
+            SearchMatch::Header { .. } => return None,
             SearchMatch::Location {
                 label, positions, ..
             }
@@ -1933,6 +2314,8 @@ impl PickerDelegate for SearchDelegate {
 }
 
 /// A row opens a group when the row before it is of another kind (or there is none).
+/// Since the group headings (UI-14 14.3) only the tests ask: no row carries a caps kind.
+#[cfg(test)]
 fn starts_group(previous_kind: Option<&str>, kind: &str) -> bool {
     previous_kind != Some(kind)
 }
@@ -2268,6 +2651,16 @@ mod tests {
         cx.run_until_parked();
     }
 
+    fn open_on_without_parking(
+        tab: Tab,
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) {
+        workspace.update_in(cx, |workspace, window, cx| {
+            SearchEverywhere::open(workspace, tab, window, cx)
+        });
+    }
+
     fn open_picker(
         workspace: &Entity<Workspace>,
         cx: &mut VisualTestContext,
@@ -2574,6 +2967,7 @@ mod tests {
                     SearchMatch::File { label, .. } => Some(label.to_string()),
                     SearchMatch::Action(_)
                     | SearchMatch::Symbol(_)
+                    | SearchMatch::Header { .. }
                     | SearchMatch::Location { .. } => None,
                 })
                 .collect::<Vec<_>>();
@@ -2844,7 +3238,8 @@ mod tests {
         assert!(cx.debug_bounds("zenith-se-hint-navigate").is_some());
     }
 
-    /// On the All tab the kind caps sit on a group's first row only.
+    /// On the All tab the kind caps sit on each group's header (14.3: the headers replaced the
+    /// caps on a group's first row), and no result row carries any.
     #[gpui::test]
     async fn test_kind_cap_only_on_first_row_of_group(cx: &mut TestAppContext) {
         let (workspace, cx) = open_with_tab_bound(
@@ -2865,26 +3260,739 @@ mod tests {
                 .collect();
             (kinds, delegate.matches.len().min(8))
         });
-        let firsts = (0..rows)
-            .filter(|&ix| starts_group(ix.checked_sub(1).map(|p| kinds[p]), kinds[ix]))
-            .count();
+        let headers = (0..rows).filter(|&ix| kinds[ix] == "Header").count();
         // Non-vacuous: two groups, and a group with more than one row.
-        assert!(firsts >= 2 && firsts < rows, "{kinds:?}");
+        assert!(headers >= 2 && headers < rows, "{kinds:?}");
         // `debug_bounds` wants a `'static` selector; a test may leak a few.
         let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
         for ix in 0..rows {
+            let header = kinds[ix] == "Header";
+            let drawn = if header { "header" } else { "row" };
             assert!(
-                cx.debug_bounds(leak(format!("zenith-se-row-{ix}")))
-                    .is_some()
+                cx.debug_bounds(leak(format!("zenith-se-{drawn}-{ix}")))
+                    .is_some(),
+                "{drawn} {ix} of {kinds:?}"
             );
-            let expected = starts_group(ix.checked_sub(1).map(|p| kinds[p]), kinds[ix]);
             assert_eq!(
                 cx.debug_bounds(leak(format!("zenith-se-kind-{ix}")))
                     .is_some(),
-                expected,
+                header,
                 "row {ix} of {kinds:?}"
             );
         }
+    }
+
+    /// Selected row of the open popup, and what kind each row is.
+    fn selection(
+        picker: &Entity<Picker<SearchDelegate>>,
+        cx: &mut VisualTestContext,
+    ) -> (usize, Vec<&'static str>) {
+        picker.read_with(cx, |picker, _| {
+            let delegate = &picker.delegate;
+            (
+                delegate.selected_ix,
+                delegate
+                    .matches
+                    .iter()
+                    .map(|m| delegate.kind_label(m))
+                    .collect(),
+            )
+        })
+    }
+
+    /// UI-14 14.3: each All-tab group sits under a header; the picker never rests on one,
+    /// skips it on the arrows, and a click on it does nothing.
+    #[gpui::test]
+    async fn test_all_tab_groups_have_headers(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(
+            cx,
+            Tab::All,
+            json!({ "a": { "CartService.php": "", "cart.js": "" } }),
+        )
+        .await;
+        cx.simulate_input("cart");
+        cx.run_until_parked();
+        let picker = open_picker(&workspace, cx);
+        picker.read_with(cx, |picker, _| {
+            assert!(matches!(
+                picker.delegate.matches.first(),
+                Some(SearchMatch::Header {
+                    kind: "Files",
+                    shown: 2,
+                    total: 2
+                })
+            ));
+        });
+        // The pick starts on the first result, not on the header.
+        let (selected, kinds) = selection(&picker, cx);
+        assert_eq!(
+            (selected, kinds[..3].to_vec()),
+            (1, vec!["Header", "File", "File"])
+        );
+        cx.dispatch_action(menu::SelectNext);
+        assert_eq!(selection(&picker, cx).0, 2);
+        cx.dispatch_action(menu::SelectPrevious);
+        assert_eq!(selection(&picker, cx).0, 1);
+        // Up from the first result goes past the header: to the last result.
+        cx.dispatch_action(menu::SelectPrevious);
+        let (selected, kinds) = selection(&picker, cx);
+        assert_eq!(selected, kinds.len() - 1, "{kinds:?}");
+        assert_ne!(kinds[selected], "Header");
+
+        // A click on the header neither moves the pick nor opens anything.
+        cx.dispatch_action(menu::SelectFirst);
+        let before = selection(&picker, cx).0;
+        let header = cx.debug_bounds("zenith-se-header-0").expect("header drawn");
+        cx.simulate_click(header.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(selection(&picker, cx).0, before);
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_some());
+        });
+        // Enter on a header (forced) opens nothing either.
+        picker.update(cx, |picker, _| picker.delegate.selected_ix = 0);
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_some());
+            assert!(workspace.active_item(cx).is_none());
+        });
+    }
+
+    /// UI-14 14.3: with nothing typed, the recent files sit under a "Recent files" header.
+    #[gpui::test]
+    async fn test_empty_query_shows_recent_header(cx: &mut TestAppContext) {
+        let (workspace, cx) =
+            open_with_tab_bound(cx, Tab::Files, json!({ "main.rs": "fn main() {}" })).await;
+        cx.simulate_input("main");
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        for tab in [Tab::All, Tab::Files] {
+            open_on(tab, &workspace, cx);
+            let picker = open_picker(&workspace, cx);
+            picker.read_with(cx, |picker, _| {
+                assert!(
+                    matches!(
+                        picker.delegate.matches.first(),
+                        Some(SearchMatch::Header {
+                            kind: "Recent files",
+                            shown: 1,
+                            total: 1
+                        })
+                    ),
+                    "{tab:?}"
+                );
+            });
+            assert_eq!(selection(&picker, cx).0, 1, "{tab:?}");
+            assert!(cx.debug_bounds("zenith-se-header-0").is_some());
+            cx.dispatch_action(menu::Cancel);
+            cx.run_until_parked();
+        }
+        // The hint line under the list, on All only.
+        open_on(Tab::All, &workspace, cx);
+        assert!(cx.debug_bounds("zenith-se-type-hint").is_some());
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        open_on(Tab::Files, &workspace, cx);
+        assert!(cx.debug_bounds("zenith-se-type-hint").is_none());
+    }
+
+    /// UI-14 14.3: an ignored file is found only once "Include non-project items" is on
+    /// (the checkbox and the action both flip it). The worktree does not read inside an
+    /// ignored folder, so `vendor/lib/Foo.php` stays unfound either way: the plan's example
+    /// could not be tested as written.
+    #[gpui::test]
+    async fn test_include_non_project_finds_ignored_files(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(
+            cx,
+            Tab::Files,
+            json!({
+                ".git": {},
+                ".gitignore": "vendor/\n*.log\n",
+                "vendor": { "lib": { "Foo.php": "" } },
+                "Foo.log": "",
+                "app.php": "",
+            }),
+        )
+        .await;
+        cx.simulate_input("Foo");
+        cx.run_until_parked();
+        let picker = open_picker(&workspace, cx);
+        assert_eq!(selection(&picker, cx).1, Vec::<&str>::new());
+
+        let checkbox = cx
+            .debug_bounds("zenith-se-non-project")
+            .expect("checkbox on the Files tab");
+        cx.simulate_click(checkbox.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(selection(&picker, cx).1, vec!["File"]);
+        picker.read_with(cx, |picker, _| assert!(picker.delegate.include_non_project));
+
+        cx.dispatch_action(ToggleNonProjectItems);
+        cx.run_until_parked();
+        assert_eq!(selection(&picker, cx).1, Vec::<&str>::new());
+        picker.read_with(cx, |picker, _| {
+            assert!(!picker.delegate.include_non_project)
+        });
+    }
+
+    /// UI-14 14.3: a query nothing matches shows the empty state, and "Find in Files" (the
+    /// button, and Enter) opens that popup holding the same query.
+    #[gpui::test]
+    async fn test_no_results_offers_find_in_files(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(cx, Tab::Files, json!({ "a.rs": "" })).await;
+        cx.simulate_input("zzzz");
+        cx.run_until_parked();
+        let picker = open_picker(&workspace, cx);
+        assert!(cx.debug_bounds("zenith-se-empty").is_some());
+        assert!(cx.debug_bounds("zenith-se-include").is_some());
+        // The picker's own "No matches" line would say it twice.
+        assert_eq!(
+            picker.update_in(cx, |picker, window, cx| picker
+                .delegate
+                .no_matches_text(window, cx)),
+            None
+        );
+        let find = cx
+            .debug_bounds("zenith-se-find")
+            .expect("Find in Files button");
+        cx.simulate_click(find.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+            let modal = workspace
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .expect("Find in Files is open");
+            assert_eq!(modal.read(cx).query_text(cx), "zzzz");
+        });
+        drop(picker);
+
+        // Enter does the same from the keyboard.
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        open_on(Tab::Files, &workspace, cx);
+        cx.simulate_input("yyyy");
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+            let modal = workspace
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .expect("Find in Files is open");
+            assert_eq!(modal.read(cx).query_text(cx), "yyyy");
+        });
+    }
+
+    /// The empty state waits for the answer: while the language server is still asked, an
+    /// empty list is not "nothing found". With "Include non-project items" already on, the
+    /// button that turns it on is gone.
+    #[gpui::test]
+    async fn test_empty_state_waits_for_the_search_to_finish(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(cx, Tab::Symbols, json!({ "a.rs": "" })).await;
+        cx.simulate_input("qq");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-se-empty").is_none());
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-se-empty").is_some());
+        assert!(cx.debug_bounds("zenith-se-include").is_some());
+        cx.dispatch_action(ToggleNonProjectItems);
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-se-empty").is_some());
+        assert!(cx.debug_bounds("zenith-se-include").is_none());
+        drop(workspace);
+    }
+
+    /// UI-14 14.3: a worktree still scanning when the popup opens shows the indexing
+    /// warning, which goes away when the scan is done.
+    #[gpui::test]
+    async fn test_indexing_banner_while_a_worktree_scans(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "a.rs": "" }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        // The worktree exists, but its first scan has not run.
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(path!("/root"), true, cx)
+            })
+            .await
+            .expect("worktree");
+        open_on_without_parking(Tab::All, &workspace, cx);
+        assert!(
+            open_picker(&workspace, cx).read_with(cx, |picker, _| picker.delegate.indexing),
+            "scanning when opened"
+        );
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-se-indexing").is_none());
+        assert!(!open_picker(&workspace, cx).read_with(cx, |picker, _| picker.delegate.indexing));
+    }
+
+    /// A project with a fake language server that answers every workspace-symbol request with
+    /// `symbols`. `project_root` is the folder opened (a folder inside `tree`, which is
+    /// inserted at `tree_root`); `file` is opened so the server starts.
+    async fn open_with_language_server<'a>(
+        cx: &'a mut TestAppContext,
+        tree_root: &str,
+        tree: serde_json::Value,
+        project_root: &str,
+        file: &str,
+        symbols: Vec<lsp::SymbolInformation>,
+    ) -> (
+        Entity<Project>,
+        Entity<Workspace>,
+        &'a mut VisualTestContext,
+    ) {
+        open_with_slow_language_server(
+            cx,
+            tree_root,
+            tree,
+            project_root,
+            file,
+            symbols,
+            Duration::ZERO,
+        )
+        .await
+    }
+
+    /// As `open_with_language_server`, but each answer comes `delay` after the request.
+    async fn open_with_slow_language_server<'a>(
+        cx: &'a mut TestAppContext,
+        tree_root: &str,
+        tree: serde_json::Value,
+        project_root: &str,
+        file: &str,
+        symbols: Vec<lsp::SymbolInformation>,
+        delay: Duration,
+    ) -> (
+        Entity<Project>,
+        Entity<Workspace>,
+        &'a mut VisualTestContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state.fs.as_fake().insert_tree(tree_root, tree).await;
+        let project = Project::test(app_state.fs.clone(), [project_root.as_ref()], cx).await;
+        let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+        language_registry.add(Arc::new(language::Language::new(
+            language::LanguageConfig {
+                name: "Rust".into(),
+                matcher: language::LanguageMatcher {
+                    path_suffixes: vec!["rs".into()],
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            },
+            None,
+        )));
+        let mut fake_servers = language_registry.register_fake_lsp(
+            "Rust",
+            language::FakeLspAdapter {
+                capabilities: lsp::ServerCapabilities {
+                    workspace_symbol_provider: Some(lsp::OneOf::Left(true)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let _buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(file, cx)
+            })
+            .await
+            .expect("buffer opens");
+        let fake_server = fake_servers.next().await.expect("language server starts");
+        fake_server.set_request_handler::<lsp::WorkspaceSymbolRequest, _, _>(move |_, cx| {
+            let symbols = symbols.clone();
+            let executor = cx.background_executor().clone();
+            async move {
+                if !delay.is_zero() {
+                    executor.timer(delay).await;
+                }
+                Ok(Some(lsp::WorkspaceSymbolResponse::Flat(symbols)))
+            }
+        });
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        (project, workspace, cx)
+    }
+
+    fn match_count(picker: &Entity<Picker<SearchDelegate>>, cx: &mut VisualTestContext) -> usize {
+        picker.read_with(cx, |picker, _| picker.delegate.matches.len())
+    }
+
+    /// Review fix: a project opened inside a folder that a parent repository ignores
+    /// (`site/.gitignore` has `plugins/`) is still the project: its symbols are kept.
+    #[gpui::test]
+    async fn test_symbols_are_kept_when_the_project_root_is_ignored(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open_with_language_server(
+            cx,
+            path!("/site"),
+            json!({
+                ".git": {},
+                ".gitignore": "plugins/\n",
+                "plugins": { "p": { "a.rs": "struct Widget;\n" } },
+            }),
+            path!("/site/plugins/p"),
+            path!("/site/plugins/p/a.rs"),
+            vec![symbol(
+                "Widget",
+                lsp::SymbolKind::STRUCT,
+                path!("/site/plugins/p/a.rs"),
+                0,
+            )],
+        )
+        .await;
+        // Non-vacuous: the root really is ignored, as the file finder's fallback assumes.
+        project.read_with(cx, |project, cx| {
+            let worktree = project.visible_worktrees(cx).next().expect("a worktree");
+            assert!(
+                worktree
+                    .read(cx)
+                    .root_entry()
+                    .is_some_and(|entry| entry.is_ignored)
+            );
+        });
+        open_on(Tab::Symbols, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        cx.simulate_input("Widget");
+        cx.run_until_parked();
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        assert_eq!(match_count(&picker, cx), 1);
+    }
+
+    /// Review fix: while the language server has not answered, Enter on All does nothing
+    /// (the list is not whole); once the final list is in, it opens the top row.
+    #[gpui::test]
+    async fn test_enter_on_all_while_searching_does_nothing(cx: &mut TestAppContext) {
+        let (_project, workspace, cx) = open_with_language_server(
+            cx,
+            path!("/root"),
+            json!({ "widget.rs": "fn helper() {}\nstruct Widget;\n" }),
+            path!("/root"),
+            path!("/root/widget.rs"),
+            vec![symbol(
+                "Widget",
+                lsp::SymbolKind::STRUCT,
+                path!("/root/widget.rs"),
+                1,
+            )],
+        )
+        .await;
+        open_on(Tab::All, &workspace, cx);
+        cx.simulate_input("widget");
+        cx.run_until_parked();
+        // The file is listed, the symbol is not: the server is still being waited for.
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(
+                workspace.active_modal::<SearchEverywhere>(cx).is_some(),
+                "Enter does nothing yet, the popup stays"
+            );
+            assert!(workspace.active_item(cx).is_none(), "nothing opened");
+        });
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        // Nothing was stored: the answer arriving opens nothing by itself.
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_some());
+            assert!(workspace.active_item(cx).is_none());
+        });
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        let editor = workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("the top row opens in an editor")
+        });
+        editor.update(cx, |editor, cx| {
+            let caret = editor
+                .selections
+                .all_adjusted(&editor.display_snapshot(cx))
+                .into_iter()
+                .next()
+                .expect("one caret");
+            assert_eq!(caret.start, Point::new(1, 0), "the symbol's line");
+        });
+    }
+
+    /// Review fix: an Enter given while searching is dropped, not kept: switching tab and
+    /// letting the search finish opens nothing.
+    #[gpui::test]
+    async fn test_enter_while_searching_is_dropped_on_tab_switch(cx: &mut TestAppContext) {
+        let (_project, workspace, cx) = open_with_language_server(
+            cx,
+            path!("/root"),
+            json!({ "widget.rs": "struct Widget;\n" }),
+            path!("/root"),
+            path!("/root/widget.rs"),
+            vec![symbol(
+                "Widget",
+                lsp::SymbolKind::STRUCT,
+                path!("/root/widget.rs"),
+                0,
+            )],
+        )
+        .await;
+        open_on(Tab::All, &workspace, cx);
+        cx.simulate_input("widget");
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Confirm);
+        cx.dispatch_action(NextTab);
+        cx.run_until_parked();
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_some());
+            assert!(workspace.active_item(cx).is_none());
+        });
+    }
+
+    /// A project whose language server answers "widget" after `delay`, opened on All.
+    async fn open_all_with_slow_server(
+        cx: &mut TestAppContext,
+        delay: Duration,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let (_project, workspace, cx) = open_with_slow_language_server(
+            cx,
+            path!("/root"),
+            json!({ "widget.rs": "fn helper() {}\nstruct Widget;\n" }),
+            path!("/root"),
+            path!("/root/widget.rs"),
+            vec![symbol(
+                "Widget",
+                lsp::SymbolKind::STRUCT,
+                path!("/root/widget.rs"),
+                1,
+            )],
+            delay,
+        )
+        .await;
+        open_on(Tab::All, &workspace, cx);
+        (workspace, cx)
+    }
+
+    fn searching(picker: &Entity<Picker<SearchDelegate>>, cx: &mut VisualTestContext) -> bool {
+        picker.read_with(cx, |picker, _| picker.delegate.searching)
+    }
+
+    /// Review fix (timeout): a language server that is slow to answer holds Enter for at most
+    /// `SYMBOL_WAIT_CAP`; then Enter opens the top row of what is listed.
+    #[gpui::test]
+    async fn test_enter_opens_the_top_row_after_the_symbol_wait_cap(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_all_with_slow_server(cx, Duration::from_secs(10)).await;
+        cx.simulate_input("widget");
+        cx.run_until_parked();
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_some());
+            assert!(workspace.active_item(cx).is_none(), "still within the cap");
+        });
+        cx.executor().advance_clock(SYMBOL_WAIT_CAP);
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        let editor = workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("the top file row opens")
+        });
+        // The late answer finds the popup closed: nothing more opens or moves.
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| {
+            let caret = editor
+                .selections
+                .all_adjusted(&editor.display_snapshot(cx))
+                .into_iter()
+                .next()
+                .expect("one caret");
+            assert_eq!(caret.start.row, 0, "the file, not the symbol's line");
+        });
+    }
+
+    /// Review fix (timeout): past the cap the answer still fills the list when it comes, and
+    /// opens nothing by itself.
+    #[gpui::test]
+    async fn test_late_symbol_answer_after_the_cap_fills_the_list(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_all_with_slow_server(cx, Duration::from_secs(10)).await;
+        let picker = open_picker(&workspace, cx);
+        cx.simulate_input("widget");
+        cx.run_until_parked();
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        assert!(searching(&picker, cx));
+        cx.executor().advance_clock(SYMBOL_WAIT_CAP);
+        cx.run_until_parked();
+        assert!(!searching(&picker, cx), "the cap ended the wait");
+        assert!(!selection(&picker, cx).1.contains(&"Class"));
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        assert!(
+            selection(&picker, cx).1.contains(&"Class"),
+            "the late answer"
+        );
+        picker.read_with(cx, |picker, _| {
+            assert!(picker.delegate.symbol_cache.is_some())
+        });
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_some());
+            assert!(workspace.active_item(cx).is_none());
+        });
+    }
+
+    /// Review fix (timeout): the cap of an old query never ends the wait of the new one.
+    #[gpui::test]
+    async fn test_symbol_wait_cap_of_an_old_query_leaves_a_new_search_waiting(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, cx) = open_all_with_slow_server(cx, Duration::from_secs(60)).await;
+        let picker = open_picker(&workspace, cx);
+        cx.simulate_input("widget");
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(SYMBOL_WAIT_CAP - Duration::from_millis(500));
+        cx.run_until_parked();
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        // Past the first query's cap, before the second's.
+        cx.executor().advance_clock(Duration::from_millis(1000));
+        cx.run_until_parked();
+        assert!(
+            searching(&picker, cx),
+            "the new query is still being waited for"
+        );
+        cx.executor().advance_clock(SYMBOL_WAIT_CAP);
+        cx.run_until_parked();
+        assert!(!searching(&picker, cx), "its own cap ends it");
+    }
+
+    /// Review fix (filter): with Classes and Symbols unticked the language server is not asked
+    /// and Enter does not wait for it.
+    #[gpui::test]
+    async fn test_enter_does_not_wait_when_no_symbol_group_is_shown(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_all_with_slow_server(cx, Duration::from_secs(60)).await;
+        let picker = open_picker(&workspace, cx);
+        picker.update(cx, |picker, _| {
+            picker.delegate.all_filter.classes = false;
+            picker.delegate.all_filter.symbols = false;
+        });
+        cx.simulate_input("widget");
+        cx.run_until_parked();
+        assert!(!searching(&picker, cx));
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+            assert!(workspace.active_item_as::<Editor>(cx).is_some());
+        });
+    }
+
+    /// Review fix: symbols dropped while the files were still being read (cached as absent)
+    /// come back when the scan finishes, because the scan's search asks the server again.
+    #[gpui::test]
+    async fn test_scan_finish_asks_the_language_server_again(cx: &mut TestAppContext) {
+        let (_project, workspace, cx) = open_with_language_server(
+            cx,
+            path!("/root"),
+            json!({ "widget.rs": "struct Widget;\n" }),
+            path!("/root"),
+            path!("/root/widget.rs"),
+            vec![symbol(
+                "Widget",
+                lsp::SymbolKind::STRUCT,
+                path!("/root/widget.rs"),
+                0,
+            )],
+        )
+        .await;
+        open_on(Tab::All, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        cx.simulate_input("widget");
+        cx.run_until_parked();
+        let has_symbol = |cx: &mut VisualTestContext| selection(&picker, cx).1.contains(&"Class");
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        assert!(has_symbol(cx), "the server answers");
+        // An answer given while the scan was still running: nothing known yet.
+        picker.update_in(cx, |picker, window, cx| {
+            picker.delegate.symbol_cache = Some(SymbolCache {
+                query: "widget".into(),
+                symbols: Vec::new(),
+                matches: Vec::new(),
+            });
+            picker.refresh(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(!has_symbol(cx), "the stale answer is used");
+        workspace.update_in(cx, |workspace, window, cx| {
+            let modal = workspace
+                .active_modal::<SearchEverywhere>(cx)
+                .expect("open");
+            modal.update(cx, |modal, cx| {
+                modal.watch_scans(vec![std::future::ready(())], window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        assert!(has_symbol(cx), "the scan's search asked again");
+    }
+
+    /// Review fix: the scan finishing does not search again on the Recent popups (the pick
+    /// would jump back to the top).
+    #[gpui::test]
+    async fn test_scan_finish_leaves_the_recent_popup_alone(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(cx, Tab::Recent, json!({ "a.rs": "" })).await;
+        let picker = open_picker(&workspace, cx);
+        let worktree_id = workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project().read(cx);
+            project
+                .visible_worktrees(cx)
+                .next()
+                .expect("a worktree")
+                .read(cx)
+                .id()
+        });
+        // A recent file appears after the popup was opened: only a new search would list it.
+        picker.update(cx, |picker, _| {
+            picker.delegate.recent_files = vec![ProjectPath {
+                worktree_id,
+                path: util::rel_path::rel_path("a.rs").into(),
+            }];
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            let modal = workspace
+                .active_modal::<SearchEverywhere>(cx)
+                .expect("open");
+            modal.update(cx, |modal, cx| {
+                modal.watch_scans(vec![std::future::ready(())], window, cx)
+            });
+        });
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| {
+            assert!(!picker.delegate.indexing, "the warning is gone");
+        });
+        assert_eq!(match_count(&picker, cx), 0, "no new search on Recent Files");
     }
 
     /// `esc` shows while the query is empty; once there is text an x clears it.
@@ -3402,6 +4510,13 @@ mod tests {
                             path!("/root/widget_trait.php"),
                             1,
                         ),
+                        // Outside the project: left out until "Include non-project items".
+                        symbol(
+                            "WidgetElsewhere",
+                            lsp::SymbolKind::CLASS,
+                            path!("/elsewhere/widget.rs"),
+                            0,
+                        ),
                     ])))
                 }
             }
@@ -3510,23 +4625,46 @@ mod tests {
                     .collect::<Vec<_>>()
             })
         };
+        let asked = requests.load(Ordering::SeqCst);
         cx.simulate_input("widget");
         cx.run_until_parked();
         // Files show before the language server answers.
         let early = kinds(&picker, cx);
-        assert_eq!(early[..2], ["File", "File"]);
+        assert_eq!(early[..3], ["Header", "File", "File"]);
         assert!(!early.contains(&"Class") && !early.contains(&"Symbol"));
 
         cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
         cx.run_until_parked();
         let all = kinds(&picker, cx);
         assert_eq!(
-            all[..7],
+            all[..10],
             [
-                "Class", "Class", "Class", "File", "File", "Symbol", "Symbol"
+                "Header", "Class", "Class", "Class", "Header", "File", "File", "Header", "Symbol",
+                "Symbol"
             ]
         );
-        assert!(all[7..].iter().all(|kind| *kind == "Action"));
+        // Whatever follows is the actions group, under its header.
+        if let Some((header, actions)) = all[10..].split_first() {
+            assert_eq!(*header, "Header");
+            assert!(actions.iter().all(|kind| *kind == "Action"));
+        }
+        // Showing the answer after the files did not ask the language server again.
+        assert_eq!(requests.load(Ordering::SeqCst), asked + 1);
+
+        // A symbol outside the project joins, after the others, once asked for.
+        cx.dispatch_action(ToggleNonProjectItems);
+        cx.run_until_parked();
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        let with_outside = kinds(&picker, cx);
+        assert_eq!(
+            with_outside.iter().filter(|kind| **kind == "Class").count(),
+            4
+        );
+        assert_eq!(
+            with_outside[..5],
+            ["Header", "Class", "Class", "Class", "Class"]
+        );
     }
 
     #[gpui::test]
@@ -5703,6 +6841,7 @@ mod zenith_filter_tests {
             .map(|search_match| match search_match {
                 SearchMatch::File { .. } => "file",
                 SearchMatch::Action(_) => "action",
+                SearchMatch::Header { .. } => "header",
                 _ => "other",
             })
             .collect()
@@ -5716,8 +6855,9 @@ mod zenith_filter_tests {
             vec![file("a")],
             vec![action("b")],
             AllFilter::default(),
+            "Files",
         );
-        assert_eq!(kinds(&all), ["file", "action"]);
+        assert_eq!(kinds(&all), ["header", "file", "header", "action"]);
         let no_files = AllFilter {
             files: false,
             ..AllFilter::default()
@@ -5728,7 +6868,8 @@ mod zenith_filter_tests {
             vec![file("a")],
             vec![action("b")],
             no_files,
+            "Files",
         );
-        assert_eq!(kinds(&filtered), ["action"]);
+        assert_eq!(kinds(&filtered), ["header", "action"]);
     }
 }

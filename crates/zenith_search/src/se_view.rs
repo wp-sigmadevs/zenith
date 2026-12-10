@@ -8,7 +8,7 @@ use gpui::{
 };
 use picker::ErasedEditor;
 use ui::{HighlightedLabel, IconButton, IconName, IconSize, Tooltip, prelude::*};
-use zenith_ui::{KeyCap, KeyCaps, tokens as T};
+use zenith_ui::{EmptyState, KeyCap, KeyCaps, Spinner, Tone, ZBanner, ZButton, tokens as T};
 
 /// Tooltip and accessible description of the disabled Hooks tab.
 pub(crate) const NO_WORDPRESS: &str = "No WordPress code in this project";
@@ -226,5 +226,103 @@ pub(crate) fn footer(path: Option<String>, hints: Vec<Hint>, cx: &App) -> AnyEle
                         )
                 })),
         )
+        .into_any_element()
+}
+
+/// Height of a group header row (the board's caps row).
+pub(crate) const HEADER_HEIGHT: Pixels = px(24.);
+
+/// The line under the empty All tab. Hooks join the list in UI-14 chunk 14.4.
+pub(crate) const TYPE_HINT: &str = "Type to search classes, files, symbols and actions.";
+
+/// A group header of the All tab: the kind in caps, then "3 of 8" (and how to see them all).
+/// It is a heading, never a result: the picker skips it and `confirm` ignores it.
+pub(crate) fn header(
+    ix: usize,
+    kind: &'static str,
+    shown: usize,
+    total: usize,
+    color: Color,
+) -> AnyElement {
+    let count = if shown < total {
+        format!("{shown} of {total}, press \u{21e5} for all")
+    } else {
+        format!("{shown} of {total}")
+    };
+    h_flex()
+        .id(("zenith-se-header", ix))
+        .debug_selector(|| format!("zenith-se-header-{ix}"))
+        .role(Role::Heading)
+        .aria_label(format!("{kind}, {count}"))
+        .h(HEADER_HEIGHT)
+        .px(px(18.))
+        .justify_between()
+        .child(kind_caps(ix, kind, color))
+        .child(
+            Label::new(count)
+                .size(LabelSize::Custom(T::FS_SMALL))
+                .color(color),
+        )
+        .into_any_element()
+}
+
+/// The hint under an empty query on All.
+pub(crate) fn type_hint(color: Color) -> AnyElement {
+    h_flex()
+        .debug_selector(|| "zenith-se-type-hint".into())
+        .h(px(28.))
+        .px(px(18.))
+        .child(
+            Label::new(TYPE_HINT)
+                .size(LabelSize::Custom(T::FS_SMALL))
+                .color(color)
+                .truncate(),
+        )
+        .into_any_element()
+}
+
+/// The warning under the search row while the project's files are still being read.
+pub(crate) fn indexing_banner() -> AnyElement {
+    div()
+        .debug_selector(|| "zenith-se-indexing".into())
+        .child(
+            ZBanner::new(Tone::Warn, "Indexing files, results may be incomplete.")
+                .action(Spinner::new("Indexing")),
+        )
+        .into_any_element()
+}
+
+/// "Nothing found" with the ways on: widen the search (when it can be widened), or search
+/// the file contents.
+pub(crate) fn empty_state(query: &str, include: Option<ZButton>, find: ZButton) -> AnyElement {
+    let description = if include.is_some() {
+        "Check the spelling, turn on Include non-project items, or search the file contents."
+    } else {
+        "Check the spelling, or search the file contents."
+    };
+    let mut state = EmptyState::new(
+        IconName::MagnifyingGlass,
+        format!(
+            "Nothing found for \u{201c}{}\u{201d}",
+            util::truncate_and_trailoff(query, 40)
+        ),
+    )
+    .description(description);
+    if let Some(include) = include {
+        state = state.action(
+            div()
+                .debug_selector(|| "zenith-se-include".into())
+                .child(include),
+        );
+    }
+    state = state.action(div().debug_selector(|| "zenith-se-find".into()).child(find));
+    v_flex()
+        .id("zenith-se-empty")
+        .debug_selector(|| "zenith-se-empty".into())
+        .role(Role::Status)
+        .size_full()
+        .items_center()
+        .justify_center()
+        .child(state)
         .into_any_element()
 }

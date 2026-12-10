@@ -937,7 +937,7 @@ impl FindInFilesModal {
         summary(matches, files.len(), self.capped)
     }
 
-    #[cfg(test)]
+    /// Replaces the search box's text (Search Everywhere's "Find in Files" hands its query over).
     pub(crate) fn set_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.query
             .update(cx, |editor, cx| editor.set_text(query, window, cx));
