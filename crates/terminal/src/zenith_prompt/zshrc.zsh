@@ -64,7 +64,7 @@ if [[ "$_zenith_prompt" == on ]]; then
   # Stash count into REPLY, read from files only (no git process): the nearest .git is a directory,
   # or a file "gitdir: <path>" (worktree, submodule) whose "commondir" names the shared directory
   # that holds logs/refs/stash. Every read is bounded (a repo can ship a huge file): 4 KiB for a
-  # first line, 16 KiB for the stash log; the count stops at 99.
+  # first line, 64 KiB for the stash log (real lines are ~200 bytes, so 99 fit); the count stops at 99.
   zmodload -F zsh/system b:sysread 2>/dev/null
   _zenith_stashes() {
     emulate -L zsh
@@ -76,7 +76,7 @@ if [[ "$_zenith_prompt" == on ]]; then
         g="$d/.git"
         break
       elif [[ -f "$d/.git" && -r "$d/.git" ]]; then
-        { sysread -s 4096 buf } < "$d/.git" 2>/dev/null
+        { builtin sysread -s 4096 buf } < "$d/.git" 2>/dev/null
         line="${buf%%$'\n'*}"
         [[ "$line" == "gitdir: "* ]] || return 0
         g="${line#gitdir: }"
@@ -89,7 +89,7 @@ if [[ "$_zenith_prompt" == on ]]; then
     [[ -n "$g" ]] || return 0
     if [[ -f "$g/commondir" && -r "$g/commondir" ]]; then
       buf=""
-      { sysread -s 4096 buf } < "$g/commondir" 2>/dev/null
+      { builtin sysread -s 4096 buf } < "$g/commondir" 2>/dev/null
       line="${buf%%$'\n'*}"
       if [[ -n "$line" ]]; then
         [[ "$line" == /* ]] && g="$line" || g="$g/$line"
@@ -97,7 +97,7 @@ if [[ "$_zenith_prompt" == on ]]; then
     fi
     [[ -f "$g/logs/refs/stash" && -r "$g/logs/refs/stash" ]] || return 0
     buf=""
-    { sysread -s 16384 buf } < "$g/logs/refs/stash" 2>/dev/null
+    { builtin sysread -s 65536 buf } < "$g/logs/refs/stash" 2>/dev/null
     n=${#${buf//[^$'\n']/}}
     (( n > 99 )) && n=99
     REPLY=$n

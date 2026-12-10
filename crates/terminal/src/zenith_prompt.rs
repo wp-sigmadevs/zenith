@@ -755,18 +755,28 @@ mod tests {
         };
         let log = repo.join(".git/logs/refs");
         std::fs::create_dir_all(&log).unwrap();
-        std::fs::write(log.join("stash"), vec![b'a'; 64 << 20]).unwrap();
+        // Three real lines first, then a 64 MiB blob with no newline: the count must still be 3.
+        let mut content = "0 1 t <t@t> 1 +0000\tWIP\n".repeat(3).into_bytes();
+        content.extend(vec![b'a'; 64 << 20]);
+        std::fs::write(log.join("stash"), content).unwrap();
         // A watchdog kills the precmd job after 5 s: a hang shows as rc=137.
         let out = sandbox.zsh_in(
             &repo,
             &["-i"],
             &[],
-            "{ _zenith_precmd } & p=$!; { sleep 5; kill -9 $p } >/dev/null 2>&1 & wait $p; print -r -- rc=$?",
+            "{ _zenith_precmd; print -r -- $_zenith_git_prompt } & p=$!; { sleep 5; kill -9 $p } >/dev/null 2>&1 & w=$!; wait $p; r=$?; kill $w 2>/dev/null; print -r -- rc=$r",
         );
         let Some(out) = out else {
             return;
         };
-        assert_eq!(out, "rc=0");
+        let lines: Vec<_> = out.lines().collect();
+        assert!(
+            lines
+                .first()
+                .is_some_and(|shown| shown.trim_end().ends_with(" main *3")),
+            "{out:?}"
+        );
+        assert_eq!(lines.last(), Some(&"rc=0"), "{out:?}");
     }
 
     #[test]
@@ -775,7 +785,14 @@ mod tests {
         let Some(repo) = make_repo(&sandbox, "main") else {
             return;
         };
-        write_stash_log(&repo, 150);
+        // Real reflog lines are ~200 bytes: 120 of them must still count to the cap.
+        let log = repo.join(".git/logs/refs");
+        std::fs::create_dir_all(&log).unwrap();
+        std::fs::write(
+            log.join("stash"),
+            format!("{}\n", "x".repeat(199)).repeat(120),
+        )
+        .unwrap();
         let Some(out) = left_prompt(&sandbox, &repo, ":", ":") else {
             return;
         };
