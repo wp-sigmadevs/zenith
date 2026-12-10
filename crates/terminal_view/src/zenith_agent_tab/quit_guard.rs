@@ -3,7 +3,7 @@
 //! Registered as the app's `workspace::ZenithCloseGuard` by `init`. Never reads or writes
 //! `has_bell` or `is_dirty`: a Waiting agent must not make Cmd-Q ask "save all changes?".
 
-use gpui::{App, AppContext as _, PromptLevel, Task, Window};
+use gpui::{App, PromptLevel, Task, Window};
 use settings::SettingsStore;
 use terminal::TaskStatus;
 use workspace::{CloseIntent, Workspace};
@@ -42,8 +42,15 @@ fn classify(
 ) -> Option<Busy> {
     if let Some(agent) = agent {
         // Idle and Waiting never count; Waiting must never prompt.
-        return (agent.state == AgentState::Working && !agent.waiting)
-            .then_some(Busy::Agent(agent.kind));
+        // `snapshot` builds `kind` from the foreground command only, and Claude Code runs as
+        // `node` or a version-named binary, so it comes back `Unknown` while its title glyph
+        // (the only way a snapshot exists; the table was captured from Claude Code) is present.
+        // shortcut: assumes Claude for an unnamed agent, drop when `build` detects from argv.
+        let kind = match agent.kind {
+            AgentKind::Unknown => AgentKind::Claude,
+            known => known,
+        };
+        return (agent.state == AgentState::Working && !agent.waiting).then_some(Busy::Agent(kind));
     }
     let name = |raw: Option<&str>| {
         let clean: String = sanitize(raw.unwrap_or_default())
@@ -190,7 +197,8 @@ pub fn check(
         &[verb, "Cancel"],
         cx,
     );
-    // Only the first button confirms; Cancel, Esc or a replaced prompt (Err) all mean no.
+    // Only the first button confirms (owner 2026-12-08: Enter answers Quit); Cancel, Esc or a
+    // replaced prompt (Err) all mean no.
     Some(cx.spawn(async move |_| matches!(answer.await, Ok(0))))
 }
 
@@ -198,7 +206,7 @@ pub fn check(
 mod tests {
     use super::super::{TestForeground, init};
     use super::*;
-    use gpui::{Entity, TestAppContext, UpdateGlobal as _, WindowHandle};
+    use gpui::{AppContext as _, Entity, TestAppContext, UpdateGlobal as _, WindowHandle};
     use project::Project;
     use settings::ZenithTerminalSettingsContent;
     use terminal::Terminal;
@@ -263,6 +271,11 @@ mod tests {
                 Some("5 terminals are still running a, b, c and 2 more. Quit anyway?"),
             ),
             (
+                vec![proc("a"), proc("b"), proc("c"), proc("d")],
+                true,
+                Some("4 terminals are still running a, b, c and 1 more. Quit anyway?"),
+            ),
+            (
                 vec![c()],
                 false,
                 Some("Claude is still working in 1 terminal. Close anyway?"),
@@ -309,6 +322,13 @@ mod tests {
                 "{ignored}"
             );
         }
+        // The foreground command was `node` or a version-named binary: kind unknown, name Claude.
+        let mut unnamed = claude(AgentState::Working, false);
+        unnamed.kind = AgentKind::Unknown;
+        assert_eq!(
+            classify(Some(&unnamed), None, true, true, Some("node")),
+            agent
+        );
         // An agent process with no title snapshot: state unknown, never counts.
         assert_eq!(classify(None, None, true, true, Some("claude")), None);
         assert_eq!(classify(None, None, true, true, None), None);
@@ -473,6 +493,22 @@ mod tests {
         cx.simulate_prompt_answer("Quit");
         cx.run_until_parked();
         assert!(task.await.unwrap());
+    }
+
+    #[gpui::test]
+    async fn agent_run_by_node_is_still_named_claude(cx: &mut TestAppContext) {
+        // The owner's screenshot: Claude Code's foreground command is not `claude`.
+        let env = env(cx, "node").await;
+        let (terminal, _) = add(&env, true, cx);
+        title(cx, &terminal, RUNNING);
+        let task = close(&env, CloseIntent::Quit, cx);
+        assert_eq!(
+            cx.pending_prompt().map(|p| p.0),
+            Some("Claude is still working in 1 terminal. Quit anyway?".into())
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!task.await.unwrap());
     }
 
     #[gpui::test]
