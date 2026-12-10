@@ -901,7 +901,12 @@ impl SecurityModal {
         parents.dedup();
         parents
             .into_iter()
-            .map(|parent| self.shorten_path(parent, path_style).display().to_string().into())
+            .map(|parent| {
+                self.shorten_path(parent, path_style)
+                    .display()
+                    .to_string()
+                    .into()
+            })
             .collect()
     }
     pub fn zenith_is_single(&self) -> bool {
