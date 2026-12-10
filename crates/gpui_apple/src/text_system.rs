@@ -1165,6 +1165,22 @@ mod zenith_tests {
     }
 
     #[test]
+    fn bundled_nerd_font_has_the_prompt_glyphs() {
+        // The built-in terminal prompt: arrows, branch, apple, folder, clock. Lilex has its own
+        // powerline glyphs, so the bundled pair must cover all of them with no system fallback.
+        for ch in [
+            '\u{e0b0}', '\u{e0b2}', '\u{e0a0}', '\u{f179}', '\u{f07c}', '\u{f017}',
+        ] {
+            let names = shaped_with(false, FontWeight::NORMAL, "Symbols Nerd Font Mono", ch);
+            assert!(
+                names == ["SymbolsNFM"] || names == ["Lilex-Regular"],
+                "U+{:04X} {names:?}",
+                ch as u32
+            );
+        }
+    }
+
+    #[test]
     fn bundled_fallback_face_follows_primary_weight() {
         // U+0232 is in JetBrains Mono but not in Lilex.
         for owned in [false, true] {

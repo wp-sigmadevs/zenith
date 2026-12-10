@@ -285,8 +285,9 @@ mod tests {
 
     impl Sandbox {
         fn new(name: &str) -> Self {
-            let base =
-                std::env::temp_dir().join(format!("zenith-prompt-{name}-{}", std::process::id()));
+            // Canonical, so a path under HOME shows as `~/..` (macOS temp dirs are symlinked).
+            let tmp = std::env::temp_dir().canonicalize().unwrap();
+            let base = tmp.join(format!("zenith-prompt-{name}-{}", std::process::id()));
             std::fs::remove_dir_all(&base).ok();
             let home = base.join("home");
             std::fs::create_dir_all(&home).unwrap();
@@ -528,6 +529,165 @@ mod tests {
         Some(repo)
     }
 
+    const ARROW: char = '\u{e0b0}';
+    const BRANCH: char = '\u{e0a0}';
+    const APPLE: char = '\u{f179}';
+    const FOLDER: char = '\u{f07c}';
+
+    fn strip_ansi(text: &str) -> String {
+        let mut out = String::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// Runs `setup` (which may `cd`), then the precmd hook, then `after`, and returns the left
+    /// prompt as `print -P` shows it, colours removed, between `<` and `>` (zsh output is trimmed).
+    fn left_prompt(sandbox: &Sandbox, cwd: &Path, setup: &str, after: &str) -> Option<String> {
+        let command = format!("{setup}; _zenith_precmd; {after}; print -rP -- \"<$PROMPT>\"");
+        let out = sandbox.zsh_in(cwd, &["-i"], &[("TERM", "xterm-256color")], &command)?;
+        Some(strip_ansi(&out))
+    }
+
+    fn git(sandbox: &Sandbox, args: &str) {
+        sandbox.zsh(
+            &["-f"],
+            &[],
+            &format!("/usr/bin/git -c user.name=t -c user.email=t@t {args}"),
+        );
+    }
+
+    fn write_stash_log(repo: &Path, lines: usize) {
+        let log = repo.join(".git/logs/refs");
+        std::fs::create_dir_all(&log).unwrap();
+        std::fs::write(
+            log.join("stash"),
+            "0 1 t <t@t> 1 +0000\tWIP\n".repeat(lines),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn outside_a_repo_the_prompt_is_apple_and_path_only() {
+        let sandbox = Sandbox::new("plain");
+        let cwd = sandbox.home.join("proj");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let Some(out) = left_prompt(&sandbox, &cwd, ":", ":") else {
+            return;
+        };
+        assert_eq!(out, format!("< {APPLE} {ARROW} {FOLDER} ~/proj {ARROW} >"));
+        let raw = sandbox.zsh_in(
+            &cwd,
+            &["-i"],
+            &[],
+            "_zenith_precmd; print -r -- \"[$_zenith_git_prompt]\"",
+        );
+        assert_eq!(raw.as_deref(), Some("[]"));
+    }
+
+    #[test]
+    fn a_repo_shows_branch_and_stash_count() {
+        let sandbox = Sandbox::new("stash");
+        let Some(repo) = make_repo(&sandbox, "staging") else {
+            return;
+        };
+        let Some(none) = left_prompt(&sandbox, &repo, ":", ":") else {
+            return;
+        };
+        assert!(
+            none.ends_with(&format!("{ARROW} {BRANCH} staging {ARROW} >")),
+            "{none}"
+        );
+        assert!(!none.contains('*'), "{none}");
+
+        write_stash_log(&repo, 3);
+        let Some(three) = left_prompt(&sandbox, &repo, ":", ":") else {
+            return;
+        };
+        assert!(
+            three.ends_with(&format!("{ARROW} {BRANCH} staging *3 {ARROW} >")),
+            "{three}"
+        );
+        let raw = sandbox.zsh_in(
+            &repo,
+            &["-i"],
+            &[],
+            "_zenith_precmd; print -r -- $_zenith_git_prompt",
+        );
+        assert!(raw.is_some_and(|raw| raw.starts_with("%K{178}%F{31}")));
+    }
+
+    #[test]
+    fn a_detached_head_shows_seven_characters_of_the_hash() {
+        let sandbox = Sandbox::new("detached");
+        let Some(repo) = make_repo(&sandbox, "main") else {
+            return;
+        };
+        git(
+            &sandbox,
+            &format!("-C '{}' commit -q --allow-empty -m x", repo.display()),
+        );
+        git(
+            &sandbox,
+            &format!("-C '{}' checkout -q --detach", repo.display()),
+        );
+        let hash = sandbox
+            .zsh(
+                &["-f"],
+                &[],
+                &format!("/usr/bin/git -C '{}' rev-parse HEAD", repo.display()),
+            )
+            .unwrap_or_default();
+        assert_eq!(hash.len(), 40, "{hash}");
+        let Some(out) = left_prompt(&sandbox, &repo, ":", ":") else {
+            return;
+        };
+        assert!(
+            out.ends_with(&format!("{BRANCH} {} {ARROW} >", &hash[..7])),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_worktree_counts_the_stashes_of_the_common_dir() {
+        let sandbox = Sandbox::new("worktree");
+        let Some(repo) = make_repo(&sandbox, "main") else {
+            return;
+        };
+        git(
+            &sandbox,
+            &format!("-C '{}' commit -q --allow-empty -m x", repo.display()),
+        );
+        let wt = sandbox.base.join("wt");
+        git(
+            &sandbox,
+            &format!(
+                "-C '{}' worktree add -q '{}' -b feature",
+                repo.display(),
+                wt.display()
+            ),
+        );
+        assert!(wt.join(".git").is_file());
+        write_stash_log(&repo, 2);
+        let Some(out) = left_prompt(&sandbox, &wt, ":", ":") else {
+            return;
+        };
+        assert!(
+            out.ends_with(&format!("{BRANCH} feature *2 {ARROW} >")),
+            "{out}"
+        );
+    }
+
     #[test]
     fn a_percent_in_a_branch_name_prints_as_itself() {
         let sandbox = Sandbox::new("percent");
@@ -538,18 +698,143 @@ mod tests {
             "cd '{}' && _zenith_precmd && print -r -- $_zenith_git_prompt && print -rP -- $_zenith_git_prompt",
             repo.display()
         );
-        let Some(out) = sandbox.zsh(&["-i"], &[], &command) else {
+        let Some(out) = sandbox.zsh(&["-i"], &[("TERM", "xterm-256color")], &command) else {
             return;
         };
         let lines: Vec<_> = out.lines().collect();
-        assert_eq!(
-            lines.first(),
-            Some(&"%F{blue}git:(%F{red}a%%Fb%F{blue})%f ")
+        assert!(
+            lines
+                .first()
+                .is_some_and(|raw| raw.ends_with(&format!("{BRANCH} a%%Fb "))),
+            "{lines:?}"
         );
-        assert_eq!(
-            lines.get(1).map(|line| line.trim_end()),
-            Some("\u{1b}[34mgit:(\u{1b}[31ma%Fb\u{1b}[34m)\u{1b}[39m")
+        assert!(
+            lines.get(1).is_some_and(|shown| strip_ansi(shown)
+                .trim_end()
+                .ends_with(&format!("{BRANCH} a%Fb"))),
+            "{lines:?}"
         );
+    }
+
+    #[test]
+    fn repo_and_path_text_is_never_expanded() {
+        let sandbox = Sandbox::new("inject");
+        let branch = "a$(touch${IFS}PWN)`touch${IFS}PWN2`%F{r}";
+        let Some(repo) = make_repo(&sandbox, branch) else {
+            return;
+        };
+        let dir = repo.join("s$(touch${IFS}PWN3)%F{r}");
+        std::fs::create_dir_all(&dir).unwrap();
+        let Some(out) = left_prompt(&sandbox, &dir, "COLUMNS=200", ":") else {
+            return;
+        };
+        assert!(out.contains(&format!("{BRANCH} {branch} ")), "{out}");
+        assert!(out.contains("/s$(touch${IFS}PWN3)%F{r} "), "{out}");
+        for marker in ["PWN", "PWN2", "PWN3"] {
+            for place in [&dir, &repo, &sandbox.home] {
+                assert!(!place.join(marker).exists(), "{marker} ran in {place:?}");
+            }
+        }
+        // The prompt strings themselves are fixed text: repo text only ever sits in variables.
+        let fixed = sandbox.zsh_in(&dir, &["-i"], &[], "print -r -- $PROMPT $RPROMPT");
+        assert!(fixed.is_some_and(|fixed| !fixed.contains("PWN") && !fixed.contains("touch")));
+    }
+
+    #[test]
+    fn a_long_path_is_cut_in_the_middle_to_fit_half_the_width() {
+        let sandbox = Sandbox::new("long");
+        let cwd = sandbox.home.join("aaaa/bbbb/cccc/dddd/eeee/ffff/gggg");
+        std::fs::create_dir_all(&cwd).unwrap();
+        for (columns, expected) in [
+            (200, "~/aaaa/bbbb/cccc/dddd/eeee/ffff/gggg"),
+            (60, "~/\u{2026}/ffff/gggg"),
+            (30, "\u{2026}/gggg"),
+        ] {
+            let Some(out) = left_prompt(&sandbox, &cwd, &format!("COLUMNS={columns}"), ":") else {
+                return;
+            };
+            assert_eq!(
+                out,
+                format!("< {APPLE} {ARROW} {FOLDER} {expected} {ARROW} >"),
+                "{columns}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_right_prompt_shows_the_result_and_a_clock() {
+        let sandbox = Sandbox::new("right");
+        let command = "_zenith_precmd; false; print -rP -- \"<$RPROMPT>\"; true; print -rP -- \"<$RPROMPT>\"; print -r -- $RPROMPT";
+        let Some(out) = sandbox.zsh(&["-i"], &[("TERM", "xterm-256color")], command) else {
+            return;
+        };
+        let lines: Vec<_> = out.lines().map(strip_ansi).collect();
+        assert_eq!(
+            lines.get(2).map(String::as_str),
+            Some(
+                "%(?:%F{70}\u{2714}:%F{196}\u{2718} %?) %F{254}\u{e0b2}%K{254}%F{0} %D{%I:%M:%S %p} \u{f017} %k%f"
+            )
+        );
+        let failed = lines.first().cloned().unwrap_or_default();
+        let ok = lines.get(1).cloned().unwrap_or_default();
+        assert!(failed.starts_with("<\u{2718} 1 \u{e0b2} "), "{failed}");
+        assert!(ok.starts_with("<\u{2714} \u{e0b2} "), "{ok}");
+        // 12-hour clock "hh:mm:ss AM|PM" then the clock glyph.
+        let clock = ok
+            .trim_end_matches(" \u{f017} >")
+            .rsplit(' ')
+            .take(2)
+            .collect::<Vec<_>>();
+        let (ampm, time) = (
+            clock.first().copied().unwrap_or(""),
+            clock.get(1).copied().unwrap_or(""),
+        );
+        assert!(ampm == "AM" || ampm == "PM", "{ok}");
+        let shape: String = time
+            .chars()
+            .map(|c| if c.is_ascii_digit() { '9' } else { c })
+            .collect();
+        assert_eq!(shape, "99:99:99", "{ok}");
+    }
+
+    #[test]
+    fn a_user_prompt_is_left_alone_even_with_powerlevel10k_settings() {
+        let sandbox = Sandbox::new("p10k-alone");
+        sandbox.write(
+            ".zshrc",
+            "POWERLEVEL9K_MODE=nerdfont\nPROMPT='mine> '\nRPROMPT='right'\n",
+        );
+        let Some(out) = sandbox.zsh(
+            &["-i"],
+            &[],
+            "print -r -- $PROMPT $RPROMPT ${+functions[_zenith_precmd]} $_zenith_prompt",
+        ) else {
+            return;
+        };
+        assert_eq!(out, "mine>  right 0 off");
+    }
+
+    #[test]
+    fn the_glyph_bytes_in_the_script_match_their_codepoints() {
+        for (name, ch) in [
+            ("arrow", '\u{e0b0}'),
+            ("larrow", '\u{e0b2}'),
+            ("branch", '\u{e0a0}'),
+            ("apple", '\u{f179}'),
+            ("folder", '\u{f07c}'),
+            ("clock", '\u{f017}'),
+        ] {
+            let mut buf = [0u8; 4];
+            let escaped: String = ch
+                .encode_utf8(&mut buf)
+                .bytes()
+                .map(|b| format!("\\x{b:02x}"))
+                .collect();
+            assert!(
+                ZSHRC.contains(&format!("_zenith_g_{name}=$'{escaped}'")),
+                "{name} {escaped}"
+            );
+        }
     }
 
     #[test]
@@ -576,9 +861,9 @@ mod tests {
             let Some(out) = sandbox.zsh_in(&repo, &["-i"], &[("PATH", path)], &command) else {
                 return;
             };
-            assert_eq!(
-                out, "/usr/bin/git %F{blue}git:(%F{red}main%F{blue})%f",
-                "{path}"
+            assert!(
+                out.starts_with("/usr/bin/git ") && out.ends_with(" main"),
+                "{path}: {out}"
             );
             for mark in ["bin-git-ran", "cwd-git-ran"] {
                 assert!(!sandbox.base.join(mark).exists(), "{mark} with PATH={path}");
