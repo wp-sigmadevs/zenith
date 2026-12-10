@@ -57,22 +57,27 @@ if [[ "$_zenith_prompt" == on ]]; then
     fi
   done
   unset _zenith_d
-  # Nerd Font glyphs as raw UTF-8 bytes (the same in any locale): U+E0B0 and U+E0B2 powerline
-  # arrows, U+E0A0 branch, U+F179 apple, U+F07C folder, U+F017 clock.
+  # Nerd Font glyphs as raw UTF-8 bytes, so defining them needs no UTF-8 locale (measuring them
+  # does): U+E0B0 and U+E0B2 powerline arrows, U+E0A0 branch, U+F179 apple, U+F07C folder, U+F017 clock.
   _zenith_g_arrow=$'\xee\x82\xb0' _zenith_g_larrow=$'\xee\x82\xb2' _zenith_g_branch=$'\xee\x82\xa0'
   _zenith_g_apple=$'\xef\x85\xb9' _zenith_g_folder=$'\xef\x81\xbc' _zenith_g_clock=$'\xef\x80\x97'
   # Stash count into REPLY, read from files only (no git process): the nearest .git is a directory,
   # or a file "gitdir: <path>" (worktree, submodule) whose "commondir" names the shared directory
-  # that holds logs/refs/stash. Stops counting at 99.
+  # that holds logs/refs/stash. Every read is bounded (a repo can ship a huge file): 4 KiB for a
+  # first line, 16 KiB for the stash log; the count stops at 99.
+  zmodload -F zsh/system b:sysread 2>/dev/null
   _zenith_stashes() {
-    local d=$PWD g="" line="" n=0
+    emulate -L zsh
+    local d=$PWD g="" line="" buf="" n=0
     REPLY=0
+    (( ${+builtins[sysread]} )) || return 0
     while [[ -n "$d" ]]; do
       if [[ -d "$d/.git" ]]; then
         g="$d/.git"
         break
       elif [[ -f "$d/.git" && -r "$d/.git" ]]; then
-        { IFS= read -r line } < "$d/.git" 2>/dev/null
+        { sysread -s 4096 buf } < "$d/.git" 2>/dev/null
+        line="${buf%%$'\n'*}"
         [[ "$line" == "gitdir: "* ]] || return 0
         g="${line#gitdir: }"
         [[ "$g" == /* ]] || g="$d/$g"
@@ -83,16 +88,18 @@ if [[ "$_zenith_prompt" == on ]]; then
     done
     [[ -n "$g" ]] || return 0
     if [[ -f "$g/commondir" && -r "$g/commondir" ]]; then
-      line=""
-      { IFS= read -r line } < "$g/commondir" 2>/dev/null
+      buf=""
+      { sysread -s 4096 buf } < "$g/commondir" 2>/dev/null
+      line="${buf%%$'\n'*}"
       if [[ -n "$line" ]]; then
         [[ "$line" == /* ]] && g="$line" || g="$g/$line"
       fi
     fi
     [[ -f "$g/logs/refs/stash" && -r "$g/logs/refs/stash" ]] || return 0
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      (( ++n >= 99 )) && break
-    done < "$g/logs/refs/stash" 2>/dev/null
+    buf=""
+    { sysread -s 16384 buf } < "$g/logs/refs/stash" 2>/dev/null
+    n=${#${buf//[^$'\n']/}}
+    (( n > 99 )) && n=99
     REPLY=$n
   }
   # Every git call below is hardened: a crafted .git/config (core.fsmonitor) or hook in an
@@ -101,7 +108,10 @@ if [[ "$_zenith_prompt" == on ]]; then
   # The prompt strings are fixed; only the variables below carry repo and path text, with every
   # % doubled and control characters replaced, so nothing in them is ever read as an escape.
   _zenith_precmd() {
-    local branch="" shown="" suffix="" bg=70 gw=0 max d s head last lead
+    # Under PROMPT_BANG a "!" is the history number: double it then (before emulate resets options).
+    local pb=0 branch="" shown="" suffix="" bg=70 gw=0 max d s head last lead REPLY
+    [[ -o prompt_bang ]] && pb=1
+    emulate -L zsh
     local w=${COLUMNS:-80} bmax
     local -a parts
     _zenith_git_prompt=""
@@ -116,14 +126,15 @@ if [[ "$_zenith_prompt" == on ]]; then
     if [[ -n "$branch" ]]; then
       branch="${branch//[[:cntrl:]]/?}"
       (( bmax = w / 4 < 10 ? 10 : (w / 4 > 40 ? 40 : w / 4) ))
-      (( ${#branch} > bmax )) && branch="${branch[1,bmax-1]}…"
+      (( ${(m)#branch} > bmax )) && branch="${branch[1,bmax-1]}…"
       _zenith_stashes
       if (( REPLY > 0 )); then
         suffix=" *$REPLY"
         bg=178
       fi
-      gw=$(( ${#branch} + ${#suffix} + 5 ))
+      gw=$(( ${(m)#branch} + ${#suffix} + 5 ))
       shown="${branch//\%/%%}"
+      (( pb )) && shown="${shown//!/!!}"
       _zenith_git_prompt="%K{$bg}%F{31}${_zenith_g_arrow}%F{0} ${_zenith_g_branch} ${shown}${suffix} "
       _zenith_tail="%k%F{$bg}${_zenith_g_arrow}%f "
     fi
@@ -132,14 +143,14 @@ if [[ "$_zenith_prompt" == on ]]; then
     (( max < 8 )) && max=8
     d="${(%):-%~}"
     d="${d//[[:cntrl:]]/?}"
-    if (( ${#d} > max )); then
+    if (( ${(m)#d} > max )); then
       parts=("${(@s:/:)d}")
       parts=("${(@)parts:#}")
       lead=""
       [[ "$d" == /* ]] && lead="/"
       s="${lead}${parts[1]}/…/${parts[-2]}/${parts[-1]}"
-      (( ${#parts} < 4 || ${#s} > max )) && s="…/${parts[-1]}"
-      (( ${#s} > max )) && s="…${parts[-1][-max,-1]}"
+      (( ${#parts} < 4 || ${(m)#s} > max )) && s="…/${parts[-1]}"
+      (( ${(m)#s} > max )) && s="…${parts[-1][-max,-1]}"
       d="$s"
     fi
     if [[ "$d" == */* ]]; then
@@ -149,7 +160,9 @@ if [[ "$_zenith_prompt" == on ]]; then
       head=""
       last="$d"
     fi
-    _zenith_dir="%F{250}${head//\%/%%}%B%F{255}${last//\%/%%}%b"
+    head="${head//\%/%%}" last="${last//\%/%%}"
+    (( pb )) && head="${head//!/!!}" last="${last//!/!!}"
+    _zenith_dir="%F{250}${head}%B%F{255}${last}%b"
   }
   autoload -Uz add-zsh-hook
   add-zsh-hook precmd _zenith_precmd

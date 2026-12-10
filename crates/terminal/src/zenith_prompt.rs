@@ -633,6 +633,11 @@ mod tests {
         let Some(repo) = make_repo(&sandbox, "main") else {
             return;
         };
+        // git itself prints 12 characters here: the prompt must cut to 7.
+        git(
+            &sandbox,
+            &format!("-C '{}' config core.abbrev 12", repo.display()),
+        );
         git(
             &sandbox,
             &format!("-C '{}' commit -q --allow-empty -m x", repo.display()),
@@ -719,25 +724,124 @@ mod tests {
     #[test]
     fn repo_and_path_text_is_never_expanded() {
         let sandbox = Sandbox::new("inject");
-        let branch = "a$(touch${IFS}PWN)`touch${IFS}PWN2`%F{r}";
+        let branch = "a$(touch${IFS}P1)`touch${IFS}P2`%F{r}";
+        // Well under the 40-character branch cap, so nothing here depends on the cut.
+        assert!(branch.len() < 40);
         let Some(repo) = make_repo(&sandbox, branch) else {
             return;
         };
-        let dir = repo.join("s$(touch${IFS}PWN3)%F{r}");
+        let dir = repo.join("s$(touch${IFS}P3)%F{r}");
         std::fs::create_dir_all(&dir).unwrap();
         let Some(out) = left_prompt(&sandbox, &dir, "COLUMNS=200", ":") else {
             return;
         };
         assert!(out.contains(&format!("{BRANCH} {branch} ")), "{out}");
-        assert!(out.contains("/s$(touch${IFS}PWN3)%F{r} "), "{out}");
-        for marker in ["PWN", "PWN2", "PWN3"] {
+        assert!(out.contains("/s$(touch${IFS}P3)%F{r} "), "{out}");
+        for marker in ["P1", "P2", "P3"] {
             for place in [&dir, &repo, &sandbox.home] {
                 assert!(!place.join(marker).exists(), "{marker} ran in {place:?}");
             }
         }
         // The prompt strings themselves are fixed text: repo text only ever sits in variables.
         let fixed = sandbox.zsh_in(&dir, &["-i"], &[], "print -r -- $PROMPT $RPROMPT");
-        assert!(fixed.is_some_and(|fixed| !fixed.contains("PWN") && !fixed.contains("touch")));
+        assert!(fixed.is_some_and(|fixed| !fixed.contains("touch")));
+    }
+
+    #[test]
+    fn a_huge_stash_log_without_newlines_does_not_hang_the_prompt() {
+        let sandbox = Sandbox::new("huge");
+        let Some(repo) = make_repo(&sandbox, "main") else {
+            return;
+        };
+        let log = repo.join(".git/logs/refs");
+        std::fs::create_dir_all(&log).unwrap();
+        std::fs::write(log.join("stash"), vec![b'a'; 64 << 20]).unwrap();
+        // A watchdog kills the precmd job after 5 s: a hang shows as rc=137.
+        let out = sandbox.zsh_in(
+            &repo,
+            &["-i"],
+            &[],
+            "{ _zenith_precmd } & p=$!; { sleep 5; kill -9 $p } >/dev/null 2>&1 & wait $p; print -r -- rc=$?",
+        );
+        let Some(out) = out else {
+            return;
+        };
+        assert_eq!(out, "rc=0");
+    }
+
+    #[test]
+    fn the_stash_count_stops_at_99() {
+        let sandbox = Sandbox::new("cap");
+        let Some(repo) = make_repo(&sandbox, "main") else {
+            return;
+        };
+        write_stash_log(&repo, 150);
+        let Some(out) = left_prompt(&sandbox, &repo, ":", ":") else {
+            return;
+        };
+        assert!(
+            out.ends_with(&format!("{BRANCH} main *99 {ARROW} >")),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn the_precmd_hook_leaves_reply_alone() {
+        let sandbox = Sandbox::new("reply");
+        let Some(repo) = make_repo(&sandbox, "main") else {
+            return;
+        };
+        write_stash_log(&repo, 2);
+        let out = sandbox.zsh_in(
+            &repo,
+            &["-i"],
+            &[],
+            "REPLY=keep; _zenith_precmd; print -r -- $REPLY",
+        );
+        let Some(out) = out else {
+            return;
+        };
+        assert_eq!(out, "keep");
+    }
+
+    #[test]
+    fn control_characters_in_a_directory_name_never_reach_the_prompt() {
+        let sandbox = Sandbox::new("cntrl");
+        let dir = sandbox.home.join("a\u{1b}]0;x\u{7}b\nc");
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = sandbox.zsh_in(
+            &dir,
+            &["-i"],
+            &[],
+            "COLUMNS=200; _zenith_precmd; print -r -- $_zenith_dir",
+        );
+        let Some(out) = out else {
+            return;
+        };
+        // zsh itself shows ESC as ^[ and BEL as ^G; the script replaces any control byte left over.
+        assert!(out.ends_with("a^[]0;x^Gb\\nc%b"), "{out:?}");
+        assert!(!out.chars().any(char::is_control), "{out:?}");
+    }
+
+    #[test]
+    fn an_exclamation_mark_is_doubled_only_under_prompt_bang() {
+        for (name, option, expected) in [
+            ("bang-off", ":", "a!b"),
+            ("bang-on", "setopt PROMPT_BANG", "a!!b"),
+        ] {
+            let sandbox = Sandbox::new(name);
+            let Some(repo) = make_repo(&sandbox, "a!b") else {
+                return;
+            };
+            let command = format!("{option}; _zenith_precmd; print -r -- $_zenith_git_prompt");
+            let Some(out) = sandbox.zsh_in(&repo, &["-i"], &[], &command) else {
+                return;
+            };
+            assert!(
+                out.ends_with(&format!("{BRANCH} {expected}")),
+                "{name}: {out:?}"
+            );
+        }
     }
 
     #[test]
