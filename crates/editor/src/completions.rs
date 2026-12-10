@@ -105,6 +105,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.zenith_typed_block_comment_opener(text, window, cx) {
+            return;
+        }
         let completions_source = self
             .context_menu
             .borrow()
@@ -1608,5 +1611,35 @@ pub(crate) fn snippet_candidate_suffixes<'a>(
 impl Editor {
     pub fn zenith_completion_provider(&self) -> Option<Rc<dyn CompletionProvider>> {
         self.completion_provider.clone()
+    }
+}
+
+// Zenith: `/*` opens a block comment; a completion menu there would eat the Enter that continues it.
+impl Editor {
+    /// True (menu hidden, no server asked) when `text` is the `*` that completed `/*` but not `/**`.
+    fn zenith_typed_block_comment_opener(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if text != "*" {
+            return false;
+        }
+        let head = self
+            .selections
+            .newest::<Point>(&self.display_snapshot(cx))
+            .head();
+        let before = self
+            .buffer
+            .read(cx)
+            .snapshot(cx)
+            .text_for_range(Point::new(head.row, 0)..head)
+            .collect::<String>();
+        if !before.ends_with("/*") || before.ends_with("/**") {
+            return false;
+        }
+        self.hide_context_menu(window, cx);
+        true
     }
 }

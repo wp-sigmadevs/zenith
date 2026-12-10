@@ -52363,6 +52363,95 @@ async fn test_zenith_newline_block_comment_scss_like(cx: &mut TestAppContext) {
     zenith_enter(&mut cx, "* a; // bˇc", "* a; // b\nˇc").await;
 }
 
+async fn zenith_scss_completion_context(
+    cx: &mut TestAppContext,
+) -> (
+    EditorLspTestContext,
+    Arc<AtomicUsize>,
+    futures::channel::mpsc::UnboundedReceiver<()>,
+) {
+    init_test(cx, |settings| {
+        settings.defaults.tab_size = NonZeroU32::new(4)
+    });
+    let language = Language::new(
+        LanguageConfig {
+            name: "ScssLike".into(),
+            matcher: Arc::new(LanguageMatcher {
+                path_suffixes: vec!["scss".into()],
+                ..LanguageMatcher::default()
+            }),
+            ..zenith_block_comment_config(false, "", 0)
+        },
+        Some(tree_sitter_c::LANGUAGE.into()),
+    );
+    let cx = EditorLspTestContext::new(
+        language,
+        lsp::ServerCapabilities {
+            completion_provider: Some(lsp::CompletionOptions {
+                trigger_characters: Some(vec!["/".to_string(), "*".to_string()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        cx,
+    )
+    .await;
+    let counter = Arc::new(AtomicUsize::new(0));
+    let requests = counter.clone();
+    let handler = cx.set_request_handler::<lsp::request::Completion, _, _>(move |_, _, _| {
+        requests.fetch_add(1, atomic::Ordering::Release);
+        async move {
+            Ok(Some(lsp::CompletionResponse::Array(vec![
+                lsp::CompletionItem {
+                    label: ".is-disabled".to_string(),
+                    ..Default::default()
+                },
+            ])))
+        }
+    });
+    (cx, counter, handler)
+}
+
+#[gpui::test]
+async fn test_zenith_no_completions_on_block_comment_opener(cx: &mut TestAppContext) {
+    let (mut cx, counter, _handler) = zenith_scss_completion_context(cx).await;
+    cx.set_state("ˇ");
+
+    // `/` alone still asks the server.
+    cx.simulate_keystroke("/");
+    cx.run_until_parked();
+    assert!(cx.update_editor(|e, _, _| e.context_menu_visible()));
+    assert_eq!(counter.load(atomic::Ordering::Acquire), 1);
+
+    // `/*` hides the menu, asks nobody, and Enter continues the comment.
+    cx.simulate_keystroke("*");
+    cx.run_until_parked();
+    assert!(!cx.update_editor(|e, _, _| e.context_menu_visible()));
+    assert_eq!(counter.load(atomic::Ordering::Acquire), 1);
+    cx.assert_editor_state("/*ˇ");
+    cx.update_editor(|e, window, cx| e.newline(&Newline, window, cx));
+    cx.assert_editor_state("/*\n * ˇ");
+}
+
+#[gpui::test]
+async fn test_zenith_completions_still_open_for_other_stars(cx: &mut TestAppContext) {
+    let (mut cx, counter, _handler) = zenith_scss_completion_context(cx).await;
+
+    // `/**` (doc comment): the second `*` reaches the server.
+    cx.set_state("/*ˇ");
+    cx.simulate_keystroke("*");
+    cx.run_until_parked();
+    assert!(cx.update_editor(|e, _, _| e.context_menu_visible()));
+    assert_eq!(counter.load(atomic::Ordering::Acquire), 1);
+
+    // A multiplication `*` after a non-`/` still opens the menu.
+    cx.set_state("2 ˇ");
+    cx.simulate_keystroke("*");
+    cx.run_until_parked();
+    assert!(cx.update_editor(|e, _, _| e.context_menu_visible()));
+    assert_eq!(counter.load(atomic::Ordering::Acquire), 2);
+}
+
 #[gpui::test]
 async fn test_zenith_newline_block_comment_guards(cx: &mut TestAppContext) {
     init_test(cx, |settings| {
