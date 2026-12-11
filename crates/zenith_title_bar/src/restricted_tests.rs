@@ -5,8 +5,8 @@
 use std::{path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
-    AppContext as _, BorrowAppContext as _, Entity, KeyBinding, Modifiers, MouseButton,
-    TestAppContext, VisualTestContext, WeakEntity, point, px, size,
+    AppContext as _, BorrowAppContext as _, Entity, Modifiers, MouseButton, TestAppContext,
+    VisualTestContext, WeakEntity, point, px, size,
 };
 use project::{
     Project,
@@ -19,7 +19,8 @@ use workspace::{AppState, MultiWorkspace, Workspace, security_modal::SecurityMod
 use zenith_ui::tokens as T;
 
 use crate::restricted::{
-    OpenPopover, RecentlyTrusted, Slot, badge_colours, chip_colours, restricted_badge, slot,
+    OpenPopover, RecentlyTrusted, Slot, badge_colours, chip_colours, intro_colour,
+    restricted_badge, slot,
 };
 
 /// Renders the badge slot the way `TitleBar::render` does.
@@ -37,6 +38,21 @@ impl Render for Host {
             // pushed back into the window and no longer sits under the badge.
             .pl(px(80.))
             .children(restricted_badge(&self.project, &self.workspace, cx))
+    }
+}
+
+/// Draws `host` cached, as a real view is: it repaints only when it is notified or the windows
+/// refresh, so a test that forgets the refresh sees a stale badge.
+struct Shell {
+    host: Entity<Host>,
+    style: gpui::StyleRefinement,
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w_full()
+            .child(self.host.clone().cached(self.style.clone()))
     }
 }
 
@@ -96,7 +112,11 @@ async fn open(
             project: project.clone(),
             workspace: this,
         });
-        workspace.set_titlebar_item(host.into(), window, cx);
+        let mut style = gpui::StyleRefinement::default();
+        style.size.width = Some(gpui::relative(1.).into());
+        style.size.height = Some(px(30.).into());
+        let shell = cx.new(|_| Shell { host, style });
+        workspace.set_titlebar_item(shell.into(), window, cx);
     });
     cx.run_until_parked();
     (project, workspace, cx)
@@ -108,6 +128,13 @@ fn draw(cx: &mut VisualTestContext) {
         window.refresh();
         window.draw(cx).clear(cx)
     });
+}
+
+/// A draw as the platform does it: no forced refresh, so a cached view repaints only if it was
+/// notified or the windows were refreshed.
+fn draw_plain(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
 /// A popover takes two frames to be focused.
@@ -180,13 +207,25 @@ fn focus_badge(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// Binds the real keymap files, as the app does: Tab, Enter, Esc, Space and Ctrl-Cmd-S come
+/// from them.
 fn bind_keys(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        cx.bind_keys([
-            KeyBinding::new("enter", menu::Confirm, None),
-            KeyBinding::new("escape", menu::Cancel, None),
-            KeyBinding::new("tab", zenith_ui::FocusNextControl, Some("ZenithDialog")),
-        ]);
+        for json in [
+            include_str!("../../../assets/keymaps/default-macos.json"),
+            include_str!("../../../assets/keymaps/zenith.json"),
+        ] {
+            let bindings = match settings::KeymapFile::load(json, cx) {
+                settings::KeymapFileLoadResult::Success { key_bindings }
+                | settings::KeymapFileLoadResult::SomeFailedToLoad { key_bindings, .. } => {
+                    key_bindings
+                }
+                settings::KeymapFileLoadResult::JsonParseFailure { error } => {
+                    panic!("{error:#}")
+                }
+            };
+            cx.bind_keys(bindings);
+        }
     });
 }
 
@@ -460,11 +499,13 @@ async fn manage_dispatches_settings(cx: &mut TestAppContext) {
     );
 }
 
+const THEMES: [&str; 4] = ["One Dark", "One Light", "Zenith Dark", "Driftwood"];
+
 #[gpui::test]
 async fn badge_contrast(cx: &mut TestAppContext) {
     let app_state = init_app(Store::Empty, cx);
     let (_, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
-    for name in ["One Dark", "One Light"] {
+    for name in THEMES {
         set_theme(name, &mut cx);
         cx.update(|_, cx| {
             let (bg, _, fg) = badge_colours(cx);
@@ -474,6 +515,38 @@ async fn badge_contrast(cx: &mut TestAppContext) {
             let ratio = T::contrast(fg, bg);
             assert!(ratio >= T::MIN_TEXT_CONTRAST, "{name}: chip text {ratio}");
             assert!(ratio >= T::MIN_ICON_CONTRAST, "{name}: chip icon {ratio}");
+            let ratio = T::contrast(intro_colour(cx), cx.theme().colors().background);
+            assert!(
+                ratio >= T::MIN_TEXT_CONTRAST,
+                "{name}: popover intro {ratio}"
+            );
+        });
+    }
+}
+
+/// The focus ring is drawn on the title bar: it must be 3:1 there (WCAG 1.4.11).
+#[gpui::test]
+async fn badge_focus_ring_contrast_on_title_bar(cx: &mut TestAppContext) {
+    let app_state = init_app(Store::Empty, cx);
+    let (_, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    for name in THEMES {
+        set_theme(name, &mut cx);
+        cx.update(|_, cx| {
+            let colors = cx.theme().colors();
+            // The ring colour `FocusRingExt::focus_ring` paints: tuned against the page.
+            let ring = T::readable_on_min(
+                colors.border_focused,
+                colors.background,
+                T::MIN_ICON_CONTRAST,
+            );
+            let ratio = T::contrast(
+                ring,
+                T::composite(colors.title_bar_background, colors.background),
+            );
+            assert!(
+                ratio >= T::MIN_ICON_CONTRAST,
+                "{name}: focus ring on the title bar {ratio}"
+            );
         });
     }
 }
@@ -483,9 +556,9 @@ async fn badge_theme_and_size_matrix(cx: &mut TestAppContext) {
     bind_keys(cx);
     let app_state = init_app(Store::Empty, cx);
     let (_, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
-    for name in ["One Dark", "One Light"] {
+    for name in THEMES {
         set_theme(name, &mut cx);
-        for (w, h) in [(1000., 700.), (640., 500.), (1000., 420.)] {
+        for (w, h) in [(1000., 700.), (640., 500.), (1000., 420.), (1000., 200.)] {
             let window = size(px(w), px(h));
             cx.simulate_resize(window);
             draw(&mut cx);
@@ -512,12 +585,16 @@ async fn badge_theme_and_size_matrix(cx: &mut TestAppContext) {
                 "{name} {w}x{h}: popover opens under the badge {popover:?} {badge:?}"
             );
             assert!(popover.origin.x >= px(0.), "{name} {w}x{h}: {popover:?}");
-            let trust = cx.debug_bounds("zenith-restricted-trust").expect("Trust");
-            let area = gpui::Bounds::new(point(px(0.), px(0.)), window);
-            assert!(
-                area.contains(&trust.origin) && area.contains(&trust.bottom_right()),
-                "{name} {w}x{h}: Trust inside the window {trust:?}"
-            );
+            // A window too short for the content scrolls the popover; the buttons are then
+            // reached by scrolling or Tab.
+            if h >= 420. {
+                let trust = cx.debug_bounds("zenith-restricted-trust").expect("Trust");
+                let area = gpui::Bounds::new(point(px(0.), px(0.)), window);
+                assert!(
+                    area.contains(&trust.origin) && area.contains(&trust.bottom_right()),
+                    "{name} {w}x{h}: Trust inside the window {trust:?}"
+                );
+            }
             focus_popover(&mut cx);
             cx.simulate_keystrokes("escape");
             settle(&mut cx);
@@ -527,4 +604,217 @@ async fn badge_theme_and_size_matrix(cx: &mut TestAppContext) {
             );
         }
     }
+}
+
+/// The popover is a screen-reader dialog: its intro is a labelled text and the three rows are
+/// list items. The test platform builds no accessibility tree (an assistive technology must
+/// connect first), so this checks the rows are drawn one by one and that the source names the
+/// roles; the owner's VoiceOver pass checks the announcement.
+#[gpui::test]
+async fn popover_body_is_exposed(cx: &mut TestAppContext) {
+    let app_state = init_app(Store::Empty, cx);
+    let (_, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    click("zenith-restricted-badge", &mut cx);
+    for ix in 0..3 {
+        let selector: &'static str =
+            Box::leak(format!("zenith-restricted-off-{ix}").into_boxed_str());
+        assert!(shown(selector, &mut cx), "{selector}");
+    }
+    let source = include_str!("restricted.rs");
+    for role in ["Role::Label)", "Role::List)", "Role::ListItem)"] {
+        assert!(source.contains(&format!(".role({role}")), "{role}");
+    }
+}
+
+/// Space presses the badge like Enter (the keymap's `ZenithRestrictedBadge` block).
+#[gpui::test]
+async fn badge_space_opens_popover(cx: &mut TestAppContext) {
+    bind_keys(cx);
+    let app_state = init_app(Store::Empty, cx);
+    let (_, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    focus_badge(&mut cx);
+    assert!(!shown("zenith-restricted-popover", &mut cx));
+    cx.simulate_keystrokes("space");
+    settle(&mut cx);
+    assert!(shown("zenith-restricted-popover", &mut cx));
+}
+
+/// With the popover closed, Esc on the badge hands focus to the editor.
+#[gpui::test]
+async fn escape_on_closed_badge_focuses_the_editor(cx: &mut TestAppContext) {
+    bind_keys(cx);
+    let app_state = init_app(Store::Empty, cx);
+    let (_, workspace, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    workspace.update_in(&mut cx, |workspace, window, cx| {
+        let item = cx.new(workspace::item::test::TestItem::new);
+        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+    });
+    focus_badge(&mut cx);
+    let editor_focused = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            workspace
+                .read(cx)
+                .active_item(cx)
+                .expect("an item")
+                .item_focus_handle(cx)
+                .is_focused(window)
+        })
+    };
+    assert!(!editor_focused(&mut cx), "the badge has focus");
+    cx.simulate_keystrokes("escape");
+    settle(&mut cx);
+    assert!(editor_focused(&mut cx), "Esc leaves the title bar");
+}
+
+/// The chip ends by itself: nothing but the timer repaints the window.
+#[gpui::test]
+async fn chip_expiry_repaints(cx: &mut TestAppContext) {
+    let app_state = init_app(Store::Empty, cx);
+    let (project, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    draw(&mut cx);
+    assert!(cx.debug_bounds("zenith-restricted-badge").is_some());
+    trust(&project, None, &mut cx);
+    draw_plain(&mut cx);
+    assert!(
+        cx.debug_bounds("zenith-trusted-chip").is_some(),
+        "chip appears"
+    );
+    cx.executor().advance_clock(Duration::from_secs(5));
+    draw_plain(&mut cx);
+    assert!(
+        cx.debug_bounds("zenith-trusted-chip").is_none(),
+        "the chip goes without anyone redrawing it"
+    );
+}
+
+/// A second trust restarts the 4 s: the first timer must not end the chip early.
+#[gpui::test]
+async fn second_trust_restarts_the_chip(cx: &mut TestAppContext) {
+    let app_state = init_app(Store::Empty, cx);
+    let (project, _, mut cx) = open(&app_state, &[path!("/dl/shop"), path!("/dl/other")], cx).await;
+    trust(&project, Some(0), &mut cx);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    trust(&project, Some(1), &mut cx);
+    assert_eq!(slot_of(&project, &mut cx), Some(Slot::Chip));
+    // 5 s after the first trust, 2 s after the second.
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(
+        slot_of(&project, &mut cx),
+        Some(Slot::Chip),
+        "4 s from the second"
+    );
+    cx.executor().advance_clock(Duration::from_millis(2100));
+    cx.run_until_parked();
+    assert_eq!(slot_of(&project, &mut cx), None);
+}
+
+/// Shift-Tab from Trust wraps to Manage trust.
+#[gpui::test]
+async fn popover_shift_tab_wraps_to_manage(cx: &mut TestAppContext) {
+    bind_keys(cx);
+    let app_state = init_app(Store::Empty, cx);
+    let seen = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    cx.update(|cx| {
+        let seen = seen.clone();
+        cx.on_action(move |action: &zed_actions::OpenSettingsAt, _| {
+            seen.borrow_mut().push(action.path.clone())
+        });
+    });
+    let (_, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    click("zenith-restricted-badge", &mut cx);
+    focus_popover(&mut cx);
+    cx.simulate_keystrokes("shift-tab");
+    settle(&mut cx);
+    cx.simulate_keystrokes("enter");
+    settle(&mut cx);
+    assert_eq!(*seen.borrow(), ["session.trust_all_projects"]);
+}
+
+/// Tab from Manage trust wraps back to Trust.
+#[gpui::test]
+async fn popover_tab_wraps_back_to_trust(cx: &mut TestAppContext) {
+    bind_keys(cx);
+    let app_state = init_app(Store::Empty, cx);
+    let (_, workspace, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    click("zenith-restricted-badge", &mut cx);
+    focus_popover(&mut cx);
+    cx.simulate_keystrokes("tab tab");
+    settle(&mut cx);
+    cx.simulate_keystrokes("enter");
+    settle(&mut cx);
+    let modal = workspace.read_with(&cx, |workspace, cx| {
+        workspace.active_modal::<SecurityModal>(cx)
+    });
+    assert!(modal.is_some(), "Trust again: the dialog opens");
+}
+
+/// The badge's tooltip names Ctrl-Cmd-S: it opens the trust dialog.
+#[gpui::test]
+async fn ctrl_cmd_s_opens_the_trust_dialog(cx: &mut TestAppContext) {
+    bind_keys(cx);
+    let app_state = init_app(Store::Empty, cx);
+    let (project, workspace, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    workspace.update_in(&mut cx, |workspace, window, cx| {
+        let item = cx.new(workspace::item::test::TestItem::new);
+        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+        workspace.focus_center_pane(window, cx);
+    });
+    let open = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.active_modal::<SecurityModal>(cx).is_some()
+        })
+    };
+    assert!(!open(&mut cx));
+    cx.simulate_keystrokes("ctrl-cmd-s");
+    settle(&mut cx);
+    assert!(open(&mut cx));
+    assert!(restricted(&project, &mut cx));
+}
+
+/// A window too short for the popover scrolls it: Trust is out of view until scrolled to.
+#[gpui::test]
+async fn short_window_scrolls_the_popover(cx: &mut TestAppContext) {
+    let app_state = init_app(Store::Empty, cx);
+    let (_, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    cx.simulate_resize(size(px(1000.), px(200.)));
+    click("zenith-restricted-badge", &mut cx);
+    let popover = cx
+        .debug_bounds("zenith-restricted-popover")
+        .expect("popover");
+    let trust = cx.debug_bounds("zenith-restricted-trust").expect("Trust");
+    assert!(
+        trust.bottom() > popover.bottom(),
+        "clipped: {trust:?} {popover:?}"
+    );
+    cx.simulate_event(gpui::ScrollEvent {
+        position: popover.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-600.))),
+        ..Default::default()
+    });
+    settle(&mut cx);
+    let trust = cx.debug_bounds("zenith-restricted-trust").expect("Trust");
+    assert!(
+        trust.bottom() <= popover.bottom(),
+        "scrolled into view: {trust:?} {popover:?}"
+    );
+}
+
+/// A theme whose muted text is nearly the page colour still gets a readable intro line.
+#[gpui::test]
+async fn popover_intro_readable_on_a_faint_theme(cx: &mut TestAppContext) {
+    let app_state = init_app(Store::Empty, cx);
+    let (_, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    cx.update(|_, cx| {
+        let mut theme = (**cx.theme()).clone();
+        let background = theme.styles.colors.background;
+        let mut faint = background;
+        faint.l = (faint.l + 0.1).min(1.);
+        theme.styles.colors.text_muted = faint;
+        assert!(T::contrast(faint, background) < T::MIN_TEXT_CONTRAST);
+        theme::GlobalTheme::update_theme(cx, Arc::new(theme));
+        let ratio = T::contrast(intro_colour(cx), cx.theme().colors().background);
+        assert!(ratio >= T::MIN_TEXT_CONTRAST, "intro {ratio}");
+    });
 }

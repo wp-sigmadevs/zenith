@@ -319,6 +319,13 @@
     },
   },
   {
+    // The title-bar Restricted Mode badge (zenith_title_bar): Space presses it like Enter does.
+    "context": "ZenithRestrictedBadge",
+    "bindings": {
+      "space": "menu::Confirm",
+    },
+  },
+  {
     // The Zenith welcome screen. Without this the base keymap's context-less "tab"
     // (menu::SelectNext) swallows Tab; the nav, header buttons and search then never get it.
     "context": "ZenithWelcome",

@@ -552,3 +552,25 @@ Deviations from the chunk text (code wins):
 - A project with no open tab shows only the badge (toolbar needs an active item). Collab guests see neither (upstream never tracks trust for guests); accepted by security review.
 - Test matrix uses One Dark/One Light at 640x500 and 360x480, not Zenith Dark / 1000x420. Dev-dep `recent_projects` (test-support) is required for the gate to compile (E0004 otherwise); the reviewer called it unused, so do not remove it without running the gate.
 - Open: no named action/keybinding for dismiss; banner text colour contrast checked in One Dark/One Light only, not Driftwood.
+
+## Chunk 9.3a status + deviations (2026-12-11)
+
+Built in `2d12306028` (crate) and `b48a025ff2` (the one upstream hook, `title_bar.rs:349`), R1 fixes in the commit after them (local, unpushed). Only `crates/zenith_title_bar/src/restricted.rs` plus one `assets/keymaps/zenith.json` block (Space on the badge). No `trusted_worktrees.rs` edit, no Revoke, no "Trusted via" (9.3b).
+
+Deviations from the chunk text (code wins):
+
+- `Anchor::TopLeft`, not `TopRight`: the badge sits at the left edge, so TopRight pushes the popover off or back to the window edge (a test with the badge 80 px in fails on TopRight).
+- State is `RecentlyTrusted(HashMap<EntityId, Task<()>>)`, not `Instant`s: the `Task` is the 4 s timer (`background_executor().timer`, so tests use `advance_clock`); a second trust replaces the entry and cancels the old timer. No `Subscribed` marker global: each `Workspace` subscribes in `observe_new` and records only its OWN worktree store on `Trusted` (the subscription dies with the workspace).
+- `restricted_badge(project, workspace, cx: &App)` (not `&mut App`); `slot()` is the single decision point and reads `zenith.title_bar.enabled` only after a branch matched.
+- Tooltip is `Tooltip::with_meta("Restricted Mode", ToggleWorktreeSecurity, "This project is not trusted")` so it shows the binding, not `Tooltip::text`.
+- Popover focus: `PopoverMenu` focuses the root, an `on_focus` listener forwards to the Trust button (`trust_focus`); the view takes no `window.focus` of its own. Width is `340/16 rem`, `max_h` is the viewport minus 64 px with `overflow_y_scroll`.
+- Test-only `#[cfg(test)] OpenPopover` global: the test platform runs no frame request, so `PopoverMenu`'s two next-frame hops never focus the popover; tests focus it through this handle. Real-app focus-on-open is therefore only owner-checked.
+- R1 (a11y): intro is a `Role::Label` div, the rows a `Role::List` of `Role::ListItem`; Space opens the badge (`ZenithRestrictedBadge` key context); Esc on a closed badge focuses the centre pane (`Workspace::focus_center_pane`); intro text is `readable_on(text_muted, background)`; contrast and size matrices cover One Dark, One Light, Zenith Dark and Driftwood (focus ring on `title_bar_background` is >= 3:1 in all four, no `focus_ring_on` variant needed). The test platform builds no accessibility tree, so roles are checked by row presence plus a source guard, not by reading the tree.
+
+Known gaps and owner questions:
+
+- The "Trusted" chip is `Role::Status` but is likely NOT announced: gpui has no live-region API. Needs a lead decision (a gpui hook, or a toast/announcement).
+- The chip also shows after trust that did not come from the popover or dialog: a git worktree opened under a trusted folder, `auto_trust_all` (`session.trust_all_worktrees`) and remote trust events. Owner to confirm that is wanted.
+- The popover omits the dialog's Prettier warning, and its tasks row names only `.zenith/`. Both fail safe (the dialog is one click away). Owner to confirm the copy; the popover wording is the builder's ("Zed Agent skills" per the plan).
+- Owner VoiceOver steps (a11y review): (1) Tab to the badge: it is read as a button, "Restricted Mode", collapsed. (2) Space and Enter both open it; focus lands on "Trust Project…"; the dialog reads "Restricted Mode", the intro line, then a list of three items. (3) Tab and Shift-Tab cycle Trust, Manage trust and wrap; Esc closes and returns to the badge. (4) With the popover closed, Esc on the badge moves to the editor. (5) After trusting, check whether "Trusted" is announced (expected: not). (6) Repeat in Zenith Dark, Driftwood and One Light, and in a short window (the popover scrolls).
+- Visual check (§7) still open: the badge, popover and chip were never rendered in the app.

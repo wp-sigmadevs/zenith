@@ -30,6 +30,8 @@ const TRUSTED_CHIP: Duration = Duration::from_secs(4);
 /// Board 14: the badge popover is 340 px wide.
 const W_POPOVER: Rems = rems(340. / 16.);
 const BADGE_HEIGHT: f32 = 22.;
+/// Key context of the badge button; the keymap adds Space.
+const BADGE_CONTEXT: &str = "ZenithRestrictedBadge";
 
 #[cfg(test)]
 pub(crate) fn popover_width(window: &Window) -> gpui::Pixels {
@@ -110,7 +112,7 @@ pub fn restricted_badge(
         Slot::Badge => {
             let workspace = workspace.clone();
             PopoverMenu::new("zenith-restricted-popover")
-                .trigger(RestrictedTrigger::default())
+                .trigger(RestrictedTrigger::new(workspace.clone()))
                 .menu(move |window, cx| {
                     Some(cx.new(|cx| RestrictedPopover::new(workspace.clone(), window, cx)))
                 })
@@ -135,6 +137,13 @@ pub(crate) fn badge_colours(cx: &App) -> (Hsla, Hsla, Hsla) {
         theme.status().warning_border,
         T::readable_on(T::warn_soft(cx), bg),
     )
+}
+
+/// The popover's muted intro line: `text_muted` darkened or lightened until it reads (4.5:1) on
+/// the popover background.
+pub(crate) fn intro_colour(cx: &App) -> Hsla {
+    let colors = cx.theme().colors();
+    T::readable_on(colors.text_muted, colors.background)
 }
 
 /// The same for the "Trusted" chip, in the success tone.
@@ -180,10 +189,21 @@ fn chip(cx: &App) -> impl IntoElement {
 }
 
 /// The badge button, shaped as a `PopoverMenu` trigger like `zenith_ui::Select`.
-#[derive(IntoElement, Default)]
+#[derive(IntoElement)]
 struct RestrictedTrigger {
+    workspace: WeakEntity<Workspace>,
     open: bool,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+}
+
+impl RestrictedTrigger {
+    fn new(workspace: WeakEntity<Workspace>) -> Self {
+        Self {
+            workspace,
+            open: false,
+            on_click: None,
+        }
+    }
 }
 
 impl Clickable for RestrictedTrigger {
@@ -208,6 +228,7 @@ impl RenderOnce for RestrictedTrigger {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (bg, border, fg) = badge_colours(cx);
         let open = self.open;
+        let workspace = self.workspace;
         let visual = h_flex()
             .debug_selector(|| "zenith-restricted-badge".into())
             .h(px(BADGE_HEIGHT))
@@ -231,12 +252,21 @@ impl RenderOnce for RestrictedTrigger {
             );
         div()
             .id("zenith-restricted-trigger")
+            // `assets/keymaps/zenith.json` binds Space to `menu::Confirm` in this context.
+            .key_context(BADGE_CONTEXT)
             .role(Role::Button)
             .aria_label("Restricted Mode")
             .aria_expanded(open)
             .tab_index(0)
             .focus_ring(T::R_BADGE, cx)
             .cursor_pointer()
+            // With the popover closed, Esc leaves the badge for the editor instead of leaving
+            // keyboard focus stuck in the title bar. (An open popover handles its own Esc.)
+            .on_action(move |_: &menu::Cancel, window, cx| {
+                workspace
+                    .update(cx, |workspace, cx| workspace.focus_center_pane(window, cx))
+                    .ok();
+            })
             .when(!open, |d| {
                 d.tooltip(|_, cx| {
                     Tooltip::with_meta(
@@ -255,6 +285,8 @@ impl RenderOnce for RestrictedTrigger {
             .child(visual)
     }
 }
+
+const INTRO: &str = "This project is not trusted. Disabled here:";
 
 /// What Restricted Mode turns off, as the popover lists it.
 const DISABLED: [&str; 3] = [
@@ -309,13 +341,15 @@ impl Focusable for RestrictedPopover {
 impl Render for RestrictedPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
-        let (background, border, muted) = (colors.background, colors.border, colors.text_muted);
+        let (background, border) = (colors.background, colors.border);
+        let muted = intro_colour(cx);
         let error = T::readable_on_min(
             cx.theme().status().error,
             colors.background,
             T::MIN_ICON_CONTRAST,
         );
-        let max_height = (window.viewport_size().height - px(32.)).max(px(0.));
+        // Under a title bar about 40 px high, with a margin below.
+        let max_height = (window.viewport_size().height - px(64.)).max(px(0.));
         let this = cx.weak_entity();
         let workspace = self.workspace.clone();
         let (trust_this, manage_this) = (this.clone(), this);
@@ -338,6 +372,8 @@ impl Render for RestrictedPopover {
             .on_mouse_down_out(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(DismissEvent)))
             .w(W_POPOVER)
             .max_h(max_height)
+            // A short window scrolls the popover instead of clipping its buttons.
+            .overflow_y_scroll()
             .bg(background)
             .rounded(T::R_POPOVER)
             .border_1()
@@ -352,27 +388,45 @@ impl Render for RestrictedPopover {
                     .weight(FontWeight::SEMIBOLD),
             )
             .child(
-                Label::new("This project is not trusted. Disabled here:")
-                    .size(LabelSize::Custom(T::FS_SMALL))
-                    .color(Color::Custom(muted)),
+                // `Label` draws plain text with no role: this names it for a screen reader.
+                div()
+                    .id("zenith-restricted-intro")
+                    .role(Role::Label)
+                    .aria_label(INTRO)
+                    .child(
+                        Label::new(INTRO)
+                            .size(LabelSize::Custom(T::FS_SMALL))
+                            .color(Color::Custom(muted)),
+                    ),
             )
-            .children(DISABLED.map(|text| {
-                h_flex()
+            .child(
+                v_flex()
+                    .id("zenith-restricted-off")
+                    .role(Role::List)
+                    .aria_label("Disabled in Restricted Mode")
                     .gap(px(8.))
-                    .items_start()
-                    .child(
-                        Icon::new(IconName::Close)
-                            .size(IconSize::XSmall)
-                            .color(Color::Custom(error)),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Label::new(text)
-                                .size(LabelSize::Custom(T::FS_SMALL))
-                                .color(Color::Default),
-                        ),
-                    )
-            }))
+                    .children(DISABLED.iter().enumerate().map(|(ix, text)| {
+                        h_flex()
+                            .id(("zenith-restricted-off", ix))
+                            .debug_selector(move || format!("zenith-restricted-off-{ix}"))
+                            .role(Role::ListItem)
+                            .aria_label(*text)
+                            .gap(px(8.))
+                            .items_start()
+                            .child(
+                                Icon::new(IconName::Close)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Custom(error)),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Label::new(*text)
+                                        .size(LabelSize::Custom(T::FS_SMALL))
+                                        .color(Color::Default),
+                                ),
+                            )
+                    })),
+            )
             .child(
                 h_flex()
                     .pt(px(4.))
