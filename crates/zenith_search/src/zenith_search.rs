@@ -9222,60 +9222,70 @@ mod tests {
         modal
     }
 
-    /// "Open results in new tab" is ticked and Enter pressed: the hand-off to the search tab.
-    fn hand_off(modal: &Entity<find_in_files::FindInFilesModal>, cx: &mut VisualTestContext) {
-        modal.update(cx, |m, _| m.set_open_in_tab(true));
-        cx.dispatch_action(menu::Confirm);
+    /// "Open in Find Window" (the secondary confirm key): the hand-off to the search tab.
+    fn hand_off(cx: &mut VisualTestContext) {
+        cx.dispatch_action(menu::SecondaryConfirm);
         cx.run_until_parked();
     }
 
     #[gpui::test]
-    async fn test_hand_off_includes_ignored_files_only_for_libraries(cx: &mut TestAppContext) {
+    async fn test_hand_off_is_unchanged_for_project_libraries_and_directory(
+        cx: &mut TestAppContext,
+    ) {
         use find_in_files::Scope;
         let (workspace, _, cx) = open_find_in_files(
             serde_json::json!({
                 ".gitignore": "vendor/\n",
-                "a.php": "needle\n",
+                "inc": { "a.php": "needle\n" },
                 "vendor": { "b.php": "needle\n" },
             }),
             cx,
         )
         .await;
         let deployed = capture_deploys(cx);
-        for (scope, expected) in [
-            (Scope::Project, false),
-            (Scope::ProjectAndLibraries, true),
-            (Scope::Project, false),
-        ] {
-            let modal = reopen_find(&workspace, scope, cx);
-            hand_off(&modal, cx);
-            let last = deployed.borrow().last().cloned().expect("handed over");
-            assert_eq!(last.include_ignored, Some(expected), "{scope:?}");
-            assert_eq!(last.included_files, None);
-        }
+        let last = |deployed: &Rc<RefCell<Vec<workspace::DeploySearch>>>| {
+            deployed.borrow().last().cloned().expect("handed over")
+        };
+        let modal = reopen_find(&workspace, Scope::Project, cx);
+        hand_off(cx);
+        let action = last(&deployed);
+        assert_eq!(action.included_files.as_deref(), Some(""));
+        assert_eq!(action.include_ignored, Some(false));
+        assert_eq!(action.query.as_deref(), Some("needle"));
+        drop(modal);
+        // The mask goes over; the next time, without it, the includes are sent empty again.
+        let modal = reopen_find(&workspace, Scope::Project, cx);
+        modal.update_in(cx, |m, window, cx| m.set_mask("*.php", window, cx));
+        cx.run_until_parked();
+        hand_off(cx);
+        assert_eq!(last(&deployed).included_files.as_deref(), Some("*.php"));
+        reopen_find(&workspace, Scope::Project, cx);
+        hand_off(cx);
+        assert_eq!(last(&deployed).included_files.as_deref(), Some(""));
+        reopen_find(&workspace, Scope::ProjectAndLibraries, cx);
+        hand_off(cx);
+        assert_eq!(last(&deployed).include_ignored, Some(true));
+        let modal = reopen_find(&workspace, Scope::Directory, cx);
+        modal.update_in(cx, |m, window, cx| m.set_directory("inc", window, cx));
+        cx.run_until_parked();
+        hand_off(cx);
+        assert_eq!(last(&deployed).included_files.as_deref(), Some("inc"));
+        assert_eq!(deployed.borrow().len(), 5);
     }
 
+    /// A search tab has no buffer set: for the two file-list scopes the hand-off does nothing.
     #[gpui::test]
-    async fn test_hand_off_of_open_files_names_exactly_those_files(cx: &mut TestAppContext) {
+    async fn test_hand_off_does_nothing_for_open_files_and_changed_files(cx: &mut TestAppContext) {
         use find_in_files::Scope;
-        let (workspace, _, cx) = open_find_in_files(
-            serde_json::json!({
-                "a.php": "needle\n",
-                "b.php": "needle\n",
-                "sub": { "a.php": "needle\n" },
-            }),
-            cx,
-        )
-        .await;
-        let deployed = capture_deploys(cx);
-        // Nothing open: nothing to hand over, and the popup stays.
-        let modal = reopen_find(&workspace, Scope::OpenFiles, cx);
-        hand_off(&modal, cx);
-        assert!(deployed.borrow().is_empty());
-        assert!(workspace.read_with(cx, |w, cx| {
-            w.active_modal::<find_in_files::FindInFilesModal>(cx)
-                .is_some()
-        }));
+        let (modal, cx) = open_find_with_changes(cx).await;
+        let workspace = cx.update(|window, cx| {
+            window
+                .root::<MultiWorkspace>()
+                .flatten()
+                .map(|mw| mw.read(cx).workspace().clone())
+                .expect("root")
+        });
+        drop(modal);
         workspace
             .update_in(cx, |workspace, window, cx| {
                 workspace.open_abs_path(
@@ -9287,67 +9297,34 @@ mod tests {
             })
             .await
             .unwrap();
-        let modal = reopen_find(&workspace, Scope::OpenFiles, cx);
-        hand_off(&modal, cx);
-        let action = deployed.borrow().last().cloned().expect("handed over");
-        let included = action.included_files.expect("the open file");
-        assert_eq!(included, "[a].php");
-        // Fixed lists include ignored files, so a tab of vendor/ is not dropped.
-        assert_eq!(action.include_ignored, Some(true));
-        let matcher =
-            util::paths::PathMatcher::new([&included], util::paths::PathStyle::Unix).unwrap();
-        let matches = |path: &str| matcher.is_match(util::rel_path::rel_path(path));
-        assert!(matches("a.php"));
-        assert!(!matches("b.php") && !matches("sub/a.php"));
-    }
-
-    #[gpui::test]
-    async fn test_hand_off_of_changed_files_names_the_changed_ones_the_mask_leaves(
-        cx: &mut TestAppContext,
-    ) {
-        use find_in_files::Scope;
-        let (modal, cx) = open_find_with_changes(cx).await;
-        let workspace = cx.update(|window, cx| {
-            window
-                .root::<MultiWorkspace>()
-                .flatten()
-                .map(|mw| mw.read(cx).workspace().clone())
-                .expect("root")
-        });
         let deployed = capture_deploys(cx);
-        modal.update_in(cx, |m, window, cx| {
-            m.set_query("needle", window, cx);
-            m.pick_scope(Scope::Changed, window, cx);
-        });
-        cx.run_until_parked();
-        hand_off(&modal, cx);
-        let action = deployed.borrow().last().cloned().expect("handed over");
-        assert_eq!(action.included_files.as_deref(), Some("[a].php,[c].php"));
-        // The mask narrows the list: a tab cannot AND a mask with a file list.
-        let modal = reopen_find(&workspace, Scope::Changed, cx);
-        modal.update_in(cx, |m, window, cx| m.set_mask("c*", window, cx));
-        cx.run_until_parked();
-        hand_off(&modal, cx);
-        let action = deployed.borrow().last().cloned().expect("handed over");
-        assert_eq!(action.included_files.as_deref(), Some("[c].php"));
-    }
-
-    #[test]
-    fn test_exact_glob_matches_the_path_and_nothing_else() {
-        use util::paths::{PathMatcher, PathStyle};
-        use util::rel_path::rel_path;
-        for path in ["a.php", "src/a,b[1].php", "w*/{x}?.php", "back\\slash.php"] {
-            let glob = find_in_files::exact_glob(path);
-            // The include field splits on commas outside braces, and `\` escapes one.
+        for scope in [Scope::OpenFiles, Scope::Changed] {
+            let modal = reopen_find(&workspace, scope, cx);
             assert!(
-                !glob.replace("\\,", "").replace("\\\\", "").contains(','),
-                "{glob}"
+                !modal.read_with(cx, |m, _| m.hit_labels().is_empty()),
+                "{scope:?}"
             );
-            let matcher = PathMatcher::new([&glob], PathStyle::Unix).unwrap();
-            let matches = |p: &str| matcher.is_match(rel_path(p));
-            assert!(matches(path), "{glob} must match {path}");
-            assert!(!matches(&format!("x/{path}")), "{glob} matched x/{path}");
-            assert!(!matches(&format!("{path}/y")), "{glob} matched {path}/y");
+            hand_off(cx);
+            assert!(deployed.borrow().is_empty(), "{scope:?}");
+            assert!(
+                workspace.read_with(cx, |w, cx| {
+                    w.active_modal::<find_in_files::FindInFilesModal>(cx)
+                        .is_some()
+                }),
+                "{scope:?}: the popup stays open"
+            );
+            // Enter with "Open results in new tab" ticked opens the hit instead.
+            modal.update(cx, |m, _| m.set_open_in_tab(true));
+            cx.dispatch_action(menu::Confirm);
+            cx.run_until_parked();
+            assert!(deployed.borrow().is_empty(), "{scope:?}");
+            assert!(
+                workspace.read_with(cx, |w, cx| {
+                    w.active_modal::<find_in_files::FindInFilesModal>(cx)
+                        .is_none()
+                }),
+                "{scope:?}: Enter opened the hit"
+            );
         }
     }
 

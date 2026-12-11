@@ -544,50 +544,6 @@ impl FindInFilesModal {
         self.scope == Scope::Changed && self.changed_count > MAX_CHANGED_FILES
     }
 
-    /// The files an Open Files or Changed Files search covers, as globs that match each of
-    /// them and nothing else, for a search tab that has no buffer set. `None` for the other
-    /// scopes; an empty list when the file mask leaves nothing.
-    fn scope_file_globs(&self, cx: &App) -> Option<Vec<String>> {
-        let buffers = self.scope_buffers()?;
-        let mask = self
-            .mask_enabled
-            .then(|| include_globs(&self.mask.read(cx).text(cx), ""))
-            .filter(|globs| !globs.is_empty())
-            .map(|globs| PathMatcher::new(globs, self.project.read(cx).path_style(cx)));
-        let project = self.project.read(cx);
-        // The tab matches against `<worktree name>/<path>` once there are several roots.
-        let several = project.visible_worktrees(cx).count() > 1;
-        let mut globs = Vec::new();
-        for buffer in buffers {
-            let Some(file) = buffer.read(cx).file() else {
-                continue;
-            };
-            let path = file.path();
-            match &mask {
-                Some(Ok(mask)) if !mask.is_match(path) => continue,
-                // A mask that does not parse finds nothing in the popup either.
-                Some(Err(_)) => continue,
-                _ => {}
-            }
-            let Some(worktree) = project.worktree_for_id(file.worktree_id(cx), cx) else {
-                continue;
-            };
-            let worktree = worktree.read(cx);
-            if !worktree.is_visible() {
-                continue;
-            }
-            let path = path.as_unix_str();
-            globs.push(exact_glob(&if several {
-                format!("{}/{path}", worktree.root_name_str())
-            } else {
-                path.to_string()
-            }));
-        }
-        globs.sort();
-        globs.dedup();
-        Some(globs)
-    }
-
     /// Forgets the changed files: they are opened only while their scope is picked.
     fn drop_changed(&mut self) {
         self.changed_buffers.clear();
@@ -1080,7 +1036,7 @@ impl FindInFilesModal {
             self.reset_splitter(cx);
             return;
         }
-        if self.open_in_tab {
+        if self.open_in_tab && self.can_hand_off() {
             self.open_in_find_window(window, cx);
             return;
         }
@@ -1112,20 +1068,24 @@ impl FindInFilesModal {
         }
     }
 
+    /// A search tab cannot hold a buffer set, and naming the files as globs risks escaping and
+    /// same-named worktree roots widening what Replace All edits: the two file-list scopes
+    /// do not hand off.
+    fn can_hand_off(&self) -> bool {
+        !matches!(self.scope, Scope::OpenFiles | Scope::Changed)
+    }
+
     /// Hands the query to the project search tab, which also does replacing.
     fn open_in_find_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The search tab has no buffer set: the two file-list scopes go over as exact paths.
-        // With no file to name, handing over would search (and Replace All edit) everything.
-        let included = match self.scope_file_globs(cx) {
-            Some(globs) if globs.is_empty() => return,
-            Some(globs) => globs.join(","),
-            None => self.include_globs(cx).join(","),
-        };
+        if !self.can_hand_off() {
+            return;
+        }
         self.remember_mask(cx);
         let action = DeploySearch {
             replace_enabled: self.replace.is_some(),
-            included_files: (!included.is_empty()).then_some(included),
-            include_ignored: Some(self.include_ignored()),
+            // Always sent, even empty: a reused tab must not keep the includes of the last time.
+            included_files: Some(self.include_globs(cx).join(",")),
+            include_ignored: Some(self.scope == Scope::ProjectAndLibraries),
             query: Some(self.query.read(cx).text(cx)),
             regex: Some(self.regex),
             case_sensitive: Some(self.case_sensitive),
@@ -2300,6 +2260,7 @@ impl FindInFilesModal {
                     .child(
                         Button::new("zenith-find-window", "Open in Find Window")
                             .style(ButtonStyle::Outlined)
+                            .disabled(!self.can_hand_off())
                             .label_size(LabelSize::Small)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_in_find_window(window, cx)
@@ -2648,29 +2609,6 @@ fn escape_glob(text: &str) -> String {
         }
         out
     })
-}
-
-/// A glob that matches `path` and nothing else, as one item of a comma-separated include
-/// field. A plain path would also match `x/path` (the matcher takes it as a prefix or suffix),
-/// so at least one character is always bracketed.
-pub(crate) fn exact_glob(path: &str) -> String {
-    let escaped = path.chars().fold(String::new(), |mut out, c| {
-        match c {
-            '[' | ']' | '*' | '?' | '{' | '}' => out.push_str(&format!("[{c}]")),
-            '\\' => out.push_str("\\\\"),
-            ',' => out.push_str("\\,"),
-            _ => out.push(c),
-        }
-        out
-    });
-    if escaped != path {
-        return escaped;
-    }
-    let mut chars = path.chars();
-    match chars.next() {
-        Some(first) => format!("[{first}]{}", chars.as_str()),
-        None => escaped,
-    }
 }
 
 /// The directory as the search wants it, and whether it starts with a worktree name.
