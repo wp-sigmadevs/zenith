@@ -533,12 +533,8 @@ async fn badge_focus_ring_contrast_on_title_bar(cx: &mut TestAppContext) {
         set_theme(name, &mut cx);
         cx.update(|_, cx| {
             let colors = cx.theme().colors();
-            // The ring colour `FocusRingExt::focus_ring` paints: tuned against the page.
-            let ring = T::readable_on_min(
-                colors.border_focused,
-                colors.background,
-                T::MIN_ICON_CONTRAST,
-            );
+            // The ring colour `FocusRingExt::focus_ring` paints.
+            let ring = zenith_ui::focus::ring_accent(colors);
             let ratio = T::contrast(
                 ring,
                 T::composite(colors.title_bar_background, colors.background),
@@ -585,16 +581,13 @@ async fn badge_theme_and_size_matrix(cx: &mut TestAppContext) {
                 "{name} {w}x{h}: popover opens under the badge {popover:?} {badge:?}"
             );
             assert!(popover.origin.x >= px(0.), "{name} {w}x{h}: {popover:?}");
-            // A window too short for the content scrolls the popover; the buttons are then
-            // reached by scrolling or Tab.
-            if h >= 420. {
-                let trust = cx.debug_bounds("zenith-restricted-trust").expect("Trust");
-                let area = gpui::Bounds::new(point(px(0.), px(0.)), window);
-                assert!(
-                    area.contains(&trust.origin) && area.contains(&trust.bottom_right()),
-                    "{name} {w}x{h}: Trust inside the window {trust:?}"
-                );
-            }
+            // The buttons stay in view whatever the height: only the list above them scrolls.
+            let trust = cx.debug_bounds("zenith-restricted-trust").expect("Trust");
+            let area = gpui::Bounds::new(point(px(0.), px(0.)), window);
+            assert!(
+                area.contains(&trust.origin) && area.contains(&trust.bottom_right()),
+                "{name} {w}x{h}: Trust inside the window {trust:?}"
+            );
             focus_popover(&mut cx);
             cx.simulate_keystrokes("escape");
             settle(&mut cx);
@@ -615,7 +608,7 @@ async fn popover_body_is_exposed(cx: &mut TestAppContext) {
     let app_state = init_app(Store::Empty, cx);
     let (_, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
     click("zenith-restricted-badge", &mut cx);
-    for ix in 0..3 {
+    for ix in 0..4 {
         let selector: &'static str =
             Box::leak(format!("zenith-restricted-off-{ix}").into_boxed_str());
         assert!(shown(selector, &mut cx), "{selector}");
@@ -773,9 +766,10 @@ async fn ctrl_cmd_s_opens_the_trust_dialog(cx: &mut TestAppContext) {
     assert!(restricted(&project, &mut cx));
 }
 
-/// A window too short for the popover scrolls it: Trust is out of view until scrolled to.
+/// In a window too short for the popover, the buttons stay in view and the list above them
+/// scrolls: its last row is clipped until scrolled to.
 #[gpui::test]
-async fn short_window_scrolls_the_popover(cx: &mut TestAppContext) {
+async fn short_window_scrolls_the_list_not_the_buttons(cx: &mut TestAppContext) {
     let app_state = init_app(Store::Empty, cx);
     let (_, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
     cx.simulate_resize(size(px(1000.), px(200.)));
@@ -783,21 +777,77 @@ async fn short_window_scrolls_the_popover(cx: &mut TestAppContext) {
     let popover = cx
         .debug_bounds("zenith-restricted-popover")
         .expect("popover");
+    let scroll = cx
+        .debug_bounds("zenith-restricted-scroll")
+        .expect("list area");
     let trust = cx.debug_bounds("zenith-restricted-trust").expect("Trust");
+    let manage = cx.debug_bounds("zenith-restricted-manage").expect("Manage");
     assert!(
-        trust.bottom() > popover.bottom(),
-        "clipped: {trust:?} {popover:?}"
+        trust.bottom() <= popover.bottom(),
+        "Trust in view: {trust:?} {popover:?}"
+    );
+    assert!(
+        manage.bottom() <= popover.bottom(),
+        "Manage in view: {manage:?} {popover:?}"
+    );
+    assert!(
+        trust.top() >= scroll.bottom(),
+        "buttons below the list area: {trust:?} {scroll:?}"
+    );
+    let last = cx
+        .debug_bounds("zenith-restricted-off-3")
+        .expect("last row");
+    assert!(
+        last.bottom() > scroll.bottom(),
+        "last row clipped: {last:?} {scroll:?}"
     );
     cx.simulate_event(gpui::ScrollEvent {
-        position: popover.center(),
+        position: scroll.center(),
         delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-600.))),
         ..Default::default()
     });
     settle(&mut cx);
-    let trust = cx.debug_bounds("zenith-restricted-trust").expect("Trust");
+    let last = cx
+        .debug_bounds("zenith-restricted-off-3")
+        .expect("last row");
+    let scroll = cx
+        .debug_bounds("zenith-restricted-scroll")
+        .expect("list area");
     assert!(
-        trust.bottom() <= popover.bottom(),
-        "scrolled into view: {trust:?} {popover:?}"
+        last.bottom() <= scroll.bottom(),
+        "scrolled into view: {last:?} {scroll:?}"
+    );
+    let trust_after = cx.debug_bounds("zenith-restricted-trust").expect("Trust");
+    assert_eq!(trust_after, trust, "the buttons did not move");
+}
+
+/// An open popover owns Esc: the badge must not also hand focus to the editor.
+#[gpui::test]
+async fn escape_with_open_popover_leaves_the_editor_alone(cx: &mut TestAppContext) {
+    bind_keys(cx);
+    let app_state = init_app(Store::Empty, cx);
+    let (_, workspace, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    workspace.update_in(&mut cx, |workspace, window, cx| {
+        let item = cx.new(workspace::item::test::TestItem::new);
+        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+    });
+    // A click opens the popover and leaves focus on the badge (the test platform never runs
+    // the frames that move it into the popover).
+    click("zenith-restricted-badge", &mut cx);
+    assert!(shown("zenith-restricted-popover", &mut cx));
+    cx.simulate_keystrokes("escape");
+    settle(&mut cx);
+    let editor_focused = cx.update(|window, cx| {
+        workspace
+            .read(cx)
+            .active_item(cx)
+            .expect("an item")
+            .item_focus_handle(cx)
+            .is_focused(window)
+    });
+    assert!(
+        !editor_focused,
+        "Esc with the popover open did not move focus to the editor"
     );
 }
 

@@ -260,13 +260,6 @@ impl RenderOnce for RestrictedTrigger {
             .tab_index(0)
             .focus_ring(T::R_BADGE, cx)
             .cursor_pointer()
-            // With the popover closed, Esc leaves the badge for the editor instead of leaving
-            // keyboard focus stuck in the title bar. (An open popover handles its own Esc.)
-            .on_action(move |_: &menu::Cancel, window, cx| {
-                workspace
-                    .update(cx, |workspace, cx| workspace.focus_center_pane(window, cx))
-                    .ok();
-            })
             .when(!open, |d| {
                 d.tooltip(|_, cx| {
                     Tooltip::with_meta(
@@ -275,6 +268,14 @@ impl RenderOnce for RestrictedTrigger {
                         "This project is not trusted",
                         cx,
                     )
+                })
+                // With the popover closed, Esc leaves the badge for the editor instead of
+                // leaving keyboard focus stuck in the title bar. With it open, Esc belongs to
+                // the popover and must not also move focus to the editor.
+                .on_action(move |_: &menu::Cancel, window, cx| {
+                    workspace
+                        .update(cx, |workspace, cx| workspace.focus_center_pane(window, cx))
+                        .ok();
                 })
             })
             .when_some(self.on_click, |d, f| {
@@ -288,12 +289,16 @@ impl RenderOnce for RestrictedTrigger {
 
 const INTRO: &str = "This project is not trusted. Disabled here:";
 
-/// What Restricted Mode turns off, as the popover lists it.
+/// What Restricted Mode turns off, as the popover lists it (wording as the trust dialog's).
 const DISABLED: [&str; 3] = [
     "Tasks and debug configurations in .zenith/",
     "Project language servers",
     "Project settings, Zed Agent skills and project MCP servers",
 ];
+/// What it does not turn off (the dialog says so too): worded as a fact, with a warning icon
+/// and "Not disabled", so it is not read as one more thing that is off.
+const NOT_DISABLED: &str =
+    "Not disabled: formatting can still run a project's own Prettier or other project-local tools";
 
 /// The popover opened last: a test platform runs no frame request, so `PopoverMenu`'s two
 /// next-frame hops never focus it and the tests do it.
@@ -349,6 +354,11 @@ impl Render for RestrictedPopover {
             T::MIN_ICON_CONTRAST,
         );
         // Under a title bar about 40 px high, with a margin below.
+        let warn = T::readable_on_min(T::warn_soft(cx), colors.background, T::MIN_ICON_CONTRAST);
+        let rows = DISABLED
+            .map(|text| (IconName::Close, error, text))
+            .into_iter()
+            .chain([(IconName::Warning, warn, NOT_DISABLED)]);
         let max_height = (window.viewport_size().height - px(64.)).max(px(0.));
         let this = cx.weak_entity();
         let workspace = self.workspace.clone();
@@ -372,8 +382,6 @@ impl Render for RestrictedPopover {
             .on_mouse_down_out(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(DismissEvent)))
             .w(W_POPOVER)
             .max_h(max_height)
-            // A short window scrolls the popover instead of clipping its buttons.
-            .overflow_y_scroll()
             .bg(background)
             .rounded(T::R_POPOVER)
             .border_1()
@@ -387,48 +395,58 @@ impl Render for RestrictedPopover {
                     .size(LabelSize::Custom(T::FS_BASE))
                     .weight(FontWeight::SEMIBOLD),
             )
+            // Only this area scrolls in a short window: the buttons below always stay in view.
             .child(
-                // `Label` draws plain text with no role: this names it for a screen reader.
-                div()
-                    .id("zenith-restricted-intro")
-                    .role(Role::Label)
-                    .aria_label(INTRO)
+                v_flex()
+                    .id("zenith-restricted-scroll")
+                    .debug_selector(|| "zenith-restricted-scroll".into())
+                    .gap(px(8.))
+                    .overflow_y_scroll()
                     .child(
-                        Label::new(INTRO)
-                            .size(LabelSize::Custom(T::FS_SMALL))
-                            .color(Color::Custom(muted)),
+                        // `Label` draws plain text with no role: this names it for a screen
+                        // reader.
+                        div()
+                            .id("zenith-restricted-intro")
+                            .role(Role::Label)
+                            .aria_label(INTRO)
+                            .child(
+                                Label::new(INTRO)
+                                    .size(LabelSize::Custom(T::FS_SMALL))
+                                    .color(Color::Custom(muted)),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .id("zenith-restricted-off")
+                            .role(Role::List)
+                            .aria_label("Restricted Mode: what is and is not disabled")
+                            .gap(px(8.))
+                            .children(rows.enumerate().map(|(ix, (icon, color, text))| {
+                                h_flex()
+                                    .id(("zenith-restricted-off", ix))
+                                    .debug_selector(move || format!("zenith-restricted-off-{ix}"))
+                                    .role(Role::ListItem)
+                                    .aria_label(text)
+                                    .gap(px(8.))
+                                    .items_start()
+                                    .child(
+                                        Icon::new(icon)
+                                            .size(IconSize::XSmall)
+                                            .color(Color::Custom(color)),
+                                    )
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Label::new(text)
+                                                .size(LabelSize::Custom(T::FS_SMALL))
+                                                .color(Color::Default),
+                                        ),
+                                    )
+                            })),
                     ),
             )
             .child(
-                v_flex()
-                    .id("zenith-restricted-off")
-                    .role(Role::List)
-                    .aria_label("Disabled in Restricted Mode")
-                    .gap(px(8.))
-                    .children(DISABLED.iter().enumerate().map(|(ix, text)| {
-                        h_flex()
-                            .id(("zenith-restricted-off", ix))
-                            .debug_selector(move || format!("zenith-restricted-off-{ix}"))
-                            .role(Role::ListItem)
-                            .aria_label(*text)
-                            .gap(px(8.))
-                            .items_start()
-                            .child(
-                                Icon::new(IconName::Close)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Custom(error)),
-                            )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Label::new(*text)
-                                        .size(LabelSize::Custom(T::FS_SMALL))
-                                        .color(Color::Default),
-                                ),
-                            )
-                    })),
-            )
-            .child(
                 h_flex()
+                    .flex_none()
                     .pt(px(4.))
                     .gap(px(8.))
                     .child(
