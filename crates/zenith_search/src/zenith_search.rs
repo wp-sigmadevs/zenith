@@ -33,6 +33,7 @@ use std::{
     },
     time::Duration,
 };
+mod agent_files;
 mod find_in_files;
 mod mask_history;
 mod popup;
@@ -55,6 +56,7 @@ use workspace::{
 use zenith_ui::tokens::{MIN_ICON_CONTRAST, MIN_TEXT_CONTRAST, composite, readable_on_min, rgb};
 use zenith_ui::{KeyCaps, ZButton, ZCheckbox};
 
+pub use agent_files::{AgentBuffersSource, set_agent_buffers_source};
 pub use zed_actions::zenith_search::{GoToFile, RecentFiles, Toggle};
 
 actions!(
@@ -591,7 +593,7 @@ impl SearchEverywhere {
             commands,
             symbols: Vec::new(),
             tool_windows: Vec::new(),
-            agent_buffers: HashSet::new(),
+            agent_buffers: agent_files::agent_buffers(project.entity_id(), cx),
             matches: Vec::new(),
             selected_ix: 0,
             latest_query: String::new(),
@@ -1466,8 +1468,8 @@ pub struct SearchDelegate {
     header_width: Option<Pixels>,
     /// Recent Files' tool-window rows (the panels; set once the workspace can be read).
     tool_windows: Vec<ToolWindow>,
-    /// Buffers an agent changed and nobody reviewed yet; the "agent" tag. Filled from the
-    /// review queue by chunk 16.3.
+    /// Buffers an agent changed and nobody reviewed yet; the "agent" tag. Read once when the
+    /// popup opens, from the source the umbrella installs (`agent_files`).
     agent_buffers: HashSet<text::BufferId>,
 
     /// Switcher: start on the second recent file (the one before the current).
@@ -1972,7 +1974,7 @@ impl SearchDelegate {
         })
     }
 
-    /// Recent Files' footer hints, each with the key bound in the filter's context; one with no
+    /// Recent Files' and Recent Locations' footer hints, each with the key bound in the filter's context; one with no
     /// key is left out.
     fn recent_hints(&self, window: &Window) -> Vec<se_view::Hint> {
         let keys = |action: &dyn Action| {
@@ -1990,7 +1992,7 @@ impl SearchDelegate {
             keys(&menu::SecondaryConfirm).map(|keys| ("split", keys, "open in split")),
             // ⌘⌫ clears a filter that has text: only an empty one lets it remove.
             keys(&RemoveFromRecent)
-                .filter(|_| self.latest_query.is_empty())
+                .filter(|_| self.tab == Tab::Recent && self.latest_query.is_empty())
                 .map(|keys| ("remove", keys, "remove from list")),
             Some((
                 "close",
@@ -2712,6 +2714,10 @@ impl PickerDelegate for SearchDelegate {
             return self
                 .shows_recent_empty()
                 .then(|| self.render_recent_empty(cx));
+        }
+        if self.tab == Tab::Locations {
+            // Recent Files' band: hints only, no path line.
+            return Some(se_view::recent_footer(self.recent_hints(window), cx));
         }
         let path = match self.matches.get(self.selected_ix) {
             Some(SearchMatch::File { project_path, .. }) => self
@@ -5580,6 +5586,88 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("zenith-se-tag-agent").is_some());
+    }
+
+    /// The source `set_agent_buffers_source` is given in the test below: one project, one buffer.
+    static AGENT_PENDING: std::sync::OnceLock<(gpui::EntityId, text::BufferId)> =
+        std::sync::OnceLock::new();
+
+    fn test_agent_source(project_id: gpui::EntityId, _: &App) -> HashSet<text::BufferId> {
+        AGENT_PENDING
+            .get()
+            .filter(|(project, _)| *project == project_id)
+            .map(|(_, buffer)| *buffer)
+            .into_iter()
+            .collect()
+    }
+
+    /// The tag's source is installed from outside: the popup reads it for its project when it
+    /// opens, and tags that file "agent".
+    #[gpui::test]
+    async fn test_agent_tag_from_source(cx: &mut TestAppContext) {
+        let (workspace, _, _, cx) = workspace_with_files(
+            cx,
+            json!({ "a.php": "<?php echo 1;\n", "b.php": "<?php echo 2;\n" }),
+            &["a.php", "b.php"],
+        )
+        .await;
+        // Nothing installed: nothing is tagged.
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        picker.read_with(cx, |picker, _| {
+            assert!(picker.delegate.agent_buffers.is_empty())
+        });
+        assert!(cx.debug_bounds("zenith-se-tag-agent").is_none());
+        workspace.update_in(cx, |w, window, cx| w.hide_modal(window, cx));
+
+        let (project_id, buffer_id) = workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project();
+            let path = workspace
+                .recent_navigation_history(None, cx)
+                .into_iter()
+                .map(|(path, _)| path)
+                .find(|path| path.path.as_unix_str() == "a.php")
+                .expect("a.php");
+            let buffer = project.read(cx).get_open_buffer(&path, cx).expect("open");
+            (project.entity_id(), buffer.read(cx).remote_id())
+        });
+        AGENT_PENDING.set((project_id, buffer_id)).unwrap();
+        cx.update(|_, cx| set_agent_buffers_source(test_agent_source, cx));
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(picker.delegate.agent_buffers, HashSet::from([buffer_id]));
+        });
+        assert!(cx.debug_bounds("zenith-se-tag-agent").is_some());
+    }
+
+    /// Recent Locations wears Recent Files' footer: the board's 34 px band of hints with no
+    /// path line, and only the keys that apply (no "remove from list").
+    #[gpui::test]
+    async fn test_recent_locations_footer_is_the_hint_strip(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace_with_recent_files(cx).await;
+        cx.update(|_, cx| {
+            cx.bind_keys(KeymapFile::load_panic_on_failure(
+                r#"[{ "context": "Picker > Editor", "bindings": { "alt-enter": "menu::SecondaryConfirm", "escape": "menu::Cancel" } }]"#,
+                cx,
+            ));
+            let zenith = zenith_keymap(cx);
+            cx.bind_keys(zenith);
+        });
+        open_on(Tab::Locations, &workspace, cx);
+        let card = cx.debug_bounds("zenith-popup-drag").expect("card");
+        let footer = cx.debug_bounds("zenith-popup-footer").expect("footer");
+        assert_eq!(footer.size.height, se_view::RECENT_FOOTER_HEIGHT);
+        assert_eq!(footer.size.width, card.size.width);
+        for hint in [
+            "zenith-se-hint-navigate",
+            "zenith-se-hint-open",
+            "zenith-se-hint-split",
+            "zenith-se-hint-close",
+        ] {
+            assert!(cx.debug_bounds(hint).is_some(), "{hint}");
+        }
+        assert!(cx.debug_bounds("zenith-se-hint-remove").is_none());
     }
 
     /// A workspace over `tree` with `files` opened in order (each stays open).

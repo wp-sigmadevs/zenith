@@ -19,8 +19,8 @@ use workspace::{AppState, MultiWorkspace, Workspace};
 use zenith_title_bar::{AgentChip, AgentCounts, agent_chip_label};
 
 use crate::{
-    AgentReview, AgentReviewPanel, ReviewStatus, Summary, ToggleFocus, keep_all, revert_turn,
-    status::status_text,
+    AgentReview, AgentReviewPanel, ReviewStatus, Summary, ToggleFocus, keep_all,
+    pending_buffer_ids, revert_turn, status::status_text,
 };
 
 struct Setup {
@@ -668,4 +668,46 @@ async fn test_selection_follows_its_row_when_rows_shift(cx: &mut TestAppContext)
     };
     assert_eq!(pending(&setup.thread, cx), 0, "B's file was kept");
     assert_eq!(pending(&thread_a, cx), 2, "A's files are untouched");
+}
+
+#[gpui::test]
+async fn test_pending_buffer_ids_empty_without_threads(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    // A thread exists, but no agent has edited anything; another project has no thread.
+    let project_id = setup.project.entity_id();
+    assert!(
+        cx.update(|cx| pending_buffer_ids(project_id, cx))
+            .is_empty()
+    );
+    assert!(
+        cx.update(|cx| pending_buffer_ids(setup.thread.entity_id(), cx))
+            .is_empty()
+    );
+}
+
+#[gpui::test]
+async fn test_pending_buffer_ids_lists_the_agent_changed_file_until_kept(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    run_turn(&setup, "one\n", cx).await;
+    let a = buffer(&setup, cx).await;
+    let b = open(&setup, "/dir/b.txt", cx).await;
+    let project_id = setup.project.entity_id();
+
+    let pending = cx.update(|cx| pending_buffer_ids(project_id, cx));
+    let a_id = a.read_with(cx, |buffer, _| buffer.remote_id());
+    let b_id = b.read_with(cx, |buffer, _| buffer.remote_id());
+    assert!(pending.contains(&a_id));
+    assert!(!pending.contains(&b_id), "b.txt was not touched");
+    // Another project's reviews are not this project's.
+    assert!(
+        cx.update(|cx| pending_buffer_ids(setup.thread.entity_id(), cx))
+            .is_empty()
+    );
+
+    cx.update(|cx| keep_all(&setup.thread, cx));
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| pending_buffer_ids(project_id, cx))
+            .is_empty()
+    );
 }

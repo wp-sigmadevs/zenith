@@ -77,6 +77,8 @@ pub fn init(cx: &mut App) {
     zenith_external_libraries::init(cx);
     #[cfg(feature = "agent_review")]
     zenith_agent_review::init(cx);
+    #[cfg(all(feature = "search", feature = "agent_review"))]
+    zenith_search::set_agent_buffers_source(zenith_agent_review::pending_buffer_ids, cx);
     #[cfg(feature = "ide_server")]
     zenith_ide_server::init(cx);
     #[cfg(feature = "navbar")]
