@@ -40,3 +40,4 @@
 - [Agent tag source facts](gpui-agent-tag-source-facts.md) — std vs collections HashSet, agent_review test -p trap, Locations footer (zenith_search 16.3)
 - [UI-15 15.1 facts](gpui-find-15-1-facts.md) — Role::Button toggles, Anchor, body min height 82px top, Tab-order test conflict (zenith_search)
 - [UI-15 15.2 facts](gpui-find-15-2-facts.md) — git status -> project paths, FakeFs git test recipe, scope cycle-order trap, menu counts (zenith_search)
+- [UI-15 15.3 facts](gpui-find-15-3-facts.md) — uniform_list equal rows, split_drag clear, hit selector width, buffer font API (zenith_search)
