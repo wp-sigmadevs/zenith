@@ -8492,21 +8492,25 @@ mod tests {
                 (m.query_focused(window, cx), m.splitter_focused(window))
             })
         };
-        // Tab from the query box reaches the splitter: eight stops (three chips, scope, mask
-        // toggle, mask, history) are between.
+        let at = |cx: &mut VisualTestContext| {
+            modal.update_in(cx, |m, window, cx| m.focused_control(window, cx))
+        };
+        // Tab from the query box reaches the splitter: seven stops (three chips, scope, mask
+        // toggle, mask, history) are between, so eight Tabs.
         assert_eq!(focus(cx), (true, false));
         cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
         assert_eq!(focus(cx), (false, true));
         cx.simulate_keystrokes("up");
         let grown = preview_height_of(cx);
-        // Tab goes on to the preview and does not resize it.
+        // Tab goes on to the query box and does not resize the preview.
         cx.simulate_keystrokes("tab");
-        assert_eq!(focus(cx), (false, false));
+        assert_eq!(focus(cx), (true, false));
         assert_eq!(preview_height_of(cx), grown);
         // Shift-Tab goes back, to the control before the splitter.
-        modal.update_in(cx, |m, window, cx| m.focus_splitter(window, cx));
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
+        assert_eq!(focus(cx), (false, true));
         cx.simulate_keystrokes("shift-tab");
-        assert_eq!(focus(cx), (false, false));
+        assert_eq!(at(cx), Some("history"));
         assert_eq!(preview_height_of(cx), grown);
     }
 
@@ -9039,6 +9043,107 @@ mod tests {
         cx.simulate_click(button, gpui::Modifiers::none());
         cx.run_until_parked();
         assert!(modal.read_with(cx, |m, _| m.scope_menu_open()));
+    }
+
+    // ---- UI-15 15.1 R1 ----
+
+    /// Tab indents the real file in the preview and closing saves it: Tab must never go there.
+    #[gpui::test]
+    async fn test_tab_never_enters_the_preview(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_with_hit(cx).await;
+        bind_find_keys(cx);
+        let preview = modal
+            .read_with(cx, |m, _| m.preview_editor())
+            .expect("preview");
+        let in_preview = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                preview
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+            })
+        };
+        modal.update_in(cx, |m, window, cx| m.focus_control("splitter", window, cx));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused_control(&modal, cx), Some("query"));
+        for _ in 0..12 {
+            cx.simulate_keystrokes("tab");
+            assert!(!in_preview(cx));
+        }
+        assert!(
+            !modal.read_with(cx, |m, _| m.preview_edited()),
+            "the preview was typed in"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_directory_follows_history_in_the_tab_order(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        bind_find_keys(cx);
+        modal.update_in(cx, |m, window, cx| {
+            m.pick_scope(find_in_files::Scope::Directory, window, cx);
+            m.focus_query(window, cx);
+        });
+        for expected in [
+            "case",
+            "word",
+            "regex",
+            "scope",
+            "mask-toggle",
+            "mask",
+            "history",
+            "directory",
+            "splitter",
+            "query",
+        ] {
+            cx.simulate_keystrokes("tab");
+            assert_eq!(focused_control(&modal, cx), Some(expected));
+        }
+    }
+
+    #[gpui::test]
+    async fn test_picking_from_a_menu_puts_the_keyboard_in_the_box(cx: &mut TestAppContext) {
+        let (_, modal, cx) =
+            open_find_in_files(serde_json::json!({ "a.php": "needle\n" }), cx).await;
+        cx.update(|_, cx| mask_history::remember("*.php", cx));
+        // The mask history: open it with the mouse, pick, then typing reaches the mask.
+        let history = cx
+            .debug_bounds("zenith-find-mask-history")
+            .expect("history")
+            .center();
+        cx.simulate_click(history, gpui::Modifiers::none());
+        cx.run_until_parked();
+        modal.update_in(cx, |m, window, cx| m.pick_history_entry(0, window, cx));
+        cx.run_until_parked();
+        assert_eq!(focused_control(&modal, cx), Some("mask"));
+        cx.simulate_input("x");
+        assert_eq!(modal.read_with(cx, |m, cx| m.mask_text(cx)), "*.phpx");
+        // The scope menu: a scope that has no box of its own returns to the query.
+        modal.update_in(cx, |m, window, cx| m.focus_control("scope", window, cx));
+        modal.update_in(cx, |m, window, cx| {
+            m.pick_scope(find_in_files::Scope::OpenFiles, window, cx)
+        });
+        assert_eq!(focused_control(&modal, cx), Some("query"));
+        modal.update_in(cx, |m, window, cx| {
+            m.pick_scope(find_in_files::Scope::Directory, window, cx)
+        });
+        assert_eq!(focused_control(&modal, cx), Some("directory"));
+    }
+
+    #[gpui::test]
+    async fn test_directory_row_leaves_the_list_its_rows_in_a_small_popup(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_with_hit(cx).await;
+        modal.update_in(cx, |m, window, cx| {
+            m.pick_scope(find_in_files::Scope::Directory, window, cx)
+        });
+        cx.run_until_parked();
+        let grip = cx.debug_bounds("zenith-popup-resize").unwrap().center();
+        modal.update_in(cx, |m, window, cx| {
+            m.resize_between(grip, grip - gpui::point(px(0.), px(9000.)), window, cx)
+        });
+        cx.run_until_parked();
+        let list = cx.debug_bounds("zenith-find-results").unwrap().size.height;
+        assert!(list >= px(3. * 26.) - px(0.5), "{list:?}");
     }
 }
 

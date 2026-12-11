@@ -808,9 +808,13 @@ impl FindInFilesModal {
 
     fn set_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle(window, cx, |this| this.scope = scope);
-        if scope == Scope::Directory {
-            window.focus(&self.directory.read(cx).focus_handle(cx), cx);
-        }
+        // The menu that picked it closes after this: the keyboard goes to the box that fits.
+        let target = if scope == Scope::Directory {
+            self.directory.read(cx).focus_handle(cx)
+        } else {
+            self.query.read(cx).focus_handle(cx)
+        };
+        window.focus(&target, cx);
     }
 
     fn cycle_context(&mut self, _: &CycleFindContext, window: &mut Window, cx: &mut Context<Self>) {
@@ -844,18 +848,16 @@ impl FindInFilesModal {
                 .map(|e| ("replace", e.read(cx).focus_handle(cx))),
         );
         controls.push(("scope", self.scope_focus.clone()));
-        if self.scope == Scope::Directory {
-            controls.push(("directory", self.directory.read(cx).focus_handle(cx)));
-        }
         controls.push(("mask-toggle", self.mask_toggle_focus.clone()));
         controls.push(("mask", self.mask.read(cx).focus_handle(cx)));
         controls.push(("history", self.history_focus.clone()));
+        // The Directory row is drawn under the Include row.
+        if self.scope == Scope::Directory {
+            controls.push(("directory", self.directory.read(cx).focus_handle(cx)));
+        }
+        // The splitter is the last stop: the preview is not one (Tab indents the real file there
+        // and closing saves it), so Tab wraps to the query.
         controls.push(("splitter", self.splitter_focus.clone()));
-        controls.extend(
-            self.preview
-                .iter()
-                .map(|e| ("preview", e.read(cx).focus_handle(cx))),
-        );
         controls
     }
 
@@ -1057,7 +1059,7 @@ impl FindInFilesModal {
     /// The splitter pressed at `y`. Nothing changes until the pointer moves: a
     /// bare click must not pin the popup or store a height for the session.
     fn start_splitter_drag(&mut self, y: Pixels, window: &Window, cx: &mut Context<Self>) {
-        let height = preview_height(self.frame.replace_row, window, cx);
+        let height = preview_height(self.frame.extra_rows(), window, cx);
         self.split_drag = Some(SplitDrag {
             y,
             height,
@@ -1107,7 +1109,7 @@ impl FindInFilesModal {
 
     /// The arrow keys on the focused splitter: `by` grows the preview.
     fn nudge_splitter(&mut self, by: Pixels, window: &Window, cx: &mut Context<Self>) {
-        let height = preview_height(self.frame.replace_row, window, cx);
+        let height = preview_height(self.frame.extra_rows(), window, cx);
         let max = self.pin_for_resize(height, window, cx);
         set_preview_height(clamp_preview(height + by, max), cx);
         cx.notify();
@@ -1321,6 +1323,11 @@ impl FindInFilesModal {
     }
 
     #[cfg(test)]
+    pub(crate) fn preview_edited(&self) -> bool {
+        self.preview_edited
+    }
+
+    #[cfg(test)]
     pub(crate) fn case_sensitive(&self) -> bool {
         self.case_sensitive
     }
@@ -1510,6 +1517,7 @@ impl FindInFilesModal {
         let handle = self.mask_menu.clone();
         let open_with_enter = handle.clone();
         div()
+            .debug_selector(|| "zenith-find-mask-history".into())
             .key_context(CONTROL_CONTEXT)
             // Enter would otherwise open the picked result.
             .on_action(move |_: &menu::Confirm, window, cx| open_with_enter.toggle(window, cx))
@@ -1573,6 +1581,8 @@ impl FindInFilesModal {
     fn pick_mask(&mut self, mask: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.mask
             .update(cx, |editor, cx| editor.set_text(mask, window, cx));
+        // The menu that picked it closes after this: typing goes on in the mask.
+        window.focus(&self.mask.read(cx).focus_handle(cx), cx);
     }
 
     fn toggle_mask_history(
@@ -1922,7 +1932,7 @@ impl FindInFilesModal {
     /// double-click to reset it.
     fn render_splitter(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = cx.theme().colors();
-        let height = preview_height(self.frame.replace_row, window, cx);
+        let height = preview_height(self.frame.extra_rows(), window, cx);
         let max = self.list.get().map_or(height, |list| {
             list.size.height + height - px(ROW_HEIGHT * MIN_LIST_ROWS)
         });
@@ -2009,7 +2019,7 @@ impl FindInFilesModal {
             .child(
                 div()
                     .debug_selector(|| "zenith-find-preview".into())
-                    .h(preview_height(self.frame.replace_row, window, cx))
+                    .h(preview_height(self.frame.extra_rows(), window, cx))
                     .overflow_hidden()
                     .map(|this| match &self.preview {
                         Some(editor) => this.child(editor.clone()),
@@ -2068,6 +2078,7 @@ impl FindInFilesModal {
 
 impl Render for FindInFilesModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.frame.directory_row = self.scope == Scope::Directory;
         let (_, height) = self.frame.size(PopupKind::Find, window, cx);
         let header = self.render_header(cx);
         let search = self.render_search_box(window, cx);
