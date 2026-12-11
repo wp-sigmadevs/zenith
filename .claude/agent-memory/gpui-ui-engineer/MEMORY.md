@@ -44,3 +44,4 @@
 - [UI-15 15.4 facts](gpui-find-15-4-facts.md) — fancy_regex error text, persistent ContextMenu rebuild rows, EmptyState too tall, flex_wrap hint clip (zenith_search)
 - [Trust banner facts](gpui-trust-banner-facts.md) — restricted-mode banner/badge: store-removal emits no trust event, re-exports, rem 14 trap, sabotage harness (zenith_trust 9.2)
 - [Trust title badge facts](gpui-trust-title-badge-facts.md) — set_titlebar_item host, PopoverMenu focus needs platform frame, per-store chip, TopLeft anchor (zenith_title_bar 9.3a)
+- [Trust revoke facts](gpui-trust-revoke-facts.md) — zenith_revoke_trust, DB seeding in tests, prompt/restart/toast APIs, utime-now restore (zenith_title_bar 9.3b ii)

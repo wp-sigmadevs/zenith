@@ -5,8 +5,10 @@
 use std::path::Path;
 
 use gpui::{App, Entity, PromptLevel, WeakEntity, Window};
+use project::project_settings::ProjectSettings;
 use project::worktree_store::WorktreeStore;
 use project::{Project, trusted_worktrees::TrustSource, trusted_worktrees::TrustedWorktrees};
+use settings::Settings as _;
 use util::paths::PathExt as _;
 use workspace::{Toast, Workspace, notifications::NotificationId, security_modal};
 
@@ -14,7 +16,10 @@ const REVOKE: &str = "Revoke and Restart";
 const CANCEL: &str = "Cancel";
 
 /// Marks the "could not save" toast.
-struct RevokeFailed;
+pub(crate) struct RevokeFailed;
+
+/// Marks the "nothing was revoked" toast (the store refused: trust-all is on).
+pub(crate) struct RevokeRefused;
 
 /// The saved trust covering this project, read live from the trust store on every call.
 /// `None` for a remote project (its trust is kept on the host), or when nothing above a visible
@@ -49,6 +54,9 @@ pub(crate) fn failure_message(path: &Path) -> String {
     )
 }
 
+pub(crate) const REFUSED_MESSAGE: &str =
+    "Trust is set to all projects, so nothing was revoked and Zenith did not restart.";
+
 /// Asks, then revokes `source` and saves it before restarting. A cancelled prompt does nothing;
 /// a revoke that was refused or not saved shows a toast and does not restart.
 pub(crate) fn revoke(
@@ -81,16 +89,22 @@ pub(crate) fn revoke(
                 }
                 Err(error) => {
                     log::warn!("could not revoke trust for {:?}: {error:#}", source.path());
+                    // The store refuses a revoke only while trust-all is on (the fork flow always
+                    // passes a local store and an absolute path); everything else is a save that
+                    // did not happen.
+                    let refused = cx
+                        .update(|_, cx| ProjectSettings::get_global(cx).session.trust_all_worktrees)
+                        .unwrap_or(false);
+                    let toast = if refused {
+                        Toast::new(NotificationId::unique::<RevokeRefused>(), REFUSED_MESSAGE)
+                    } else {
+                        Toast::new(
+                            NotificationId::unique::<RevokeFailed>(),
+                            failure_message(source.path()),
+                        )
+                    };
                     workspace
-                        .update(cx, |workspace, cx| {
-                            workspace.show_toast(
-                                Toast::new(
-                                    NotificationId::unique::<RevokeFailed>(),
-                                    failure_message(source.path()),
-                                ),
-                                cx,
-                            )
-                        })
+                        .update(cx, |workspace, cx| workspace.show_toast(toast, cx))
                         .ok();
                 }
             }

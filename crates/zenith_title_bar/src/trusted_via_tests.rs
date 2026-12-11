@@ -11,13 +11,17 @@ use std::{
 use gpui::{BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
 use project::{
     Project,
-    trusted_worktrees::{DbTrustedPaths, PathTrust, TrustSource, TrustedWorktrees},
+    trusted_worktrees::{
+        DbTrustedPaths, PathTrust, TrustSource, TrustedWorktrees, TrustedWorktreesEvent,
+    },
 };
 use serde_json::json;
 use util::path;
-use workspace::{AppState, MultiWorkspace, Workspace, WorkspaceDb, security_modal};
+use workspace::{
+    AppState, MultiWorkspace, Workspace, WorkspaceDb, notifications::NotificationId, security_modal,
+};
 
-use crate::trusted_via::{self, failure_message, prompt_message, source};
+use crate::trusted_via::{self, prompt_message, source};
 
 fn init_app(saved: &[&str], cx: &mut TestAppContext) -> Arc<AppState> {
     cx.update(|cx| {
@@ -81,7 +85,8 @@ fn trust_path(project: &Entity<Project>, abs: &str, cx: &mut VisualTestContext) 
         trusted.trust(&store, [PathTrust::AbsPath(abs)].into_iter().collect(), cx)
     });
     // Past the save throttle.
-    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.executor()
+        .advance_clock(workspace::SERIALIZATION_THROTTLE_TIME + Duration::from_millis(50));
     cx.run_until_parked();
 }
 
@@ -160,7 +165,6 @@ async fn revoke_replaced_save_is_err_no_restart(cx: &mut TestAppContext) {
     let (project, _workspace, mut cx) = covered(cx).await;
     let store = project.read_with(&cx, |project, _| project.worktree_store());
     let trusted = cx.update(|_, cx| TrustedWorktrees::try_get_global(cx).expect("trust store"));
-    let mut restart = cx.expect_restart();
     // A trust event in the same turn replaces the pending save with its own.
     let revoked = cx.update(|_, cx| {
         let revoked = security_modal::zenith_revoke_trust(&store, Path::new(path!("/dl")), cx);
@@ -177,6 +181,43 @@ async fn revoke_replaced_save_is_err_no_restart(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(revoked.await.is_err(), "a replaced save is not a save");
+}
+
+/// The whole flow: the revoke's own `Restricted` event makes something trust `/z/w` before the
+/// save ran, and the workspace's save of that replaces ours.
+#[gpui::test]
+async fn revoke_flow_replaced_save_shows_toast_no_restart(cx: &mut TestAppContext) {
+    let (project, workspace, mut cx) = covered(cx).await;
+    let store = project.read_with(&cx, |project, _| project.worktree_store());
+    let trusted = cx.update(|_, cx| TrustedWorktrees::try_get_global(cx).expect("trust store"));
+    cx.update(|_, cx| {
+        let store = store.clone();
+        cx.subscribe(&trusted, move |trusted, event, cx| {
+            if matches!(event, TrustedWorktreesEvent::Restricted(..)) {
+                trusted.update(cx, |trusted, cx| {
+                    trusted.trust(
+                        &store,
+                        [PathTrust::AbsPath(PathBuf::from(path!("/z/w")))]
+                            .into_iter()
+                            .collect(),
+                        cx,
+                    )
+                });
+            }
+        })
+        .detach();
+    });
+    let mut restart = cx.expect_restart();
+    start_revoke(&project, &workspace, &mut cx);
+    cx.simulate_prompt_answer("Revoke and Restart");
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(workspace::SERIALIZATION_THROTTLE_TIME + Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(
+        workspace.read_with(&cx, |workspace, _| workspace.notification_ids()),
+        vec![NotificationId::unique::<trusted_via::RevokeFailed>()]
+    );
     assert!(matches!(restart.try_recv(), Ok(None)), "no restart");
 }
 
@@ -200,24 +241,19 @@ async fn revoke_refused_shows_toast_no_restart(cx: &mut TestAppContext) {
     cx.simulate_prompt_answer("Revoke and Restart");
     cx.run_until_parked();
     assert_eq!(
-        workspace.read_with(&cx, |workspace, _| workspace.notification_ids().len()),
-        1,
-        "toast: {}",
-        failure_message(Path::new(path!("/dl")))
+        workspace.read_with(&cx, |workspace, _| workspace.notification_ids()),
+        vec![NotificationId::unique::<trusted_via::RevokeRefused>()]
     );
     assert_eq!(saved(&mut cx), paths(&[path!("/dl"), path!("/x/y")]));
     assert!(matches!(restart.try_recv(), Ok(None)), "no restart");
 }
 
-/// A remote project keeps its trust on the host, so the local table has nothing to revoke.
-#[test]
-fn source_is_none_for_remote() {
-    let code = include_str!("trusted_via.rs");
-    let source_fn = &code[code.find("fn source(").expect("source fn")..];
-    let guard = source_fn.find("is_local()").expect("is_local guard");
-    let first_read = source_fn.find("try_get_global").expect("trust read");
-    assert!(
-        guard < first_read,
-        "the remote check comes before any trust read"
-    );
+/// A remote (collab) project keeps its trust on the host: nothing local to revoke, even though a
+/// saved `/dl` covers its worktree.
+#[gpui::test]
+async fn source_is_none_for_remote(cx: &mut TestAppContext) {
+    let (project, _workspace, mut cx) = covered(cx).await;
+    assert!(cx.update(|_, cx| source(&project, cx)).is_some());
+    project.update(&mut cx, |project, _| project.mark_as_collab_for_testing());
+    assert_eq!(cx.update(|_, cx| source(&project, cx)), None);
 }

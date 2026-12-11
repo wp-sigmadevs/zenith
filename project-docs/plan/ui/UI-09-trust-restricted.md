@@ -367,7 +367,7 @@ Verified facts (2026-12-03): the trust store has no read or revoke API for one f
 
 - Files: upstream `crates/project/src/trusted_worktrees.rs` (NEW appended block, 1 site), upstream `crates/workspace/src/security_modal.rs` (grow the existing appended block), `crates/zenith_title_bar/src/restricted.rs`.
 - Steps:
-  1. Built in (i), `trusted_worktrees.rs` appended block: `TrustedWorktreesStore::trusted_via(&self, &Entity<WorktreeStore>, WorktreeId, &App) -> Option<TrustSource>` (the broadest saved path strictly above a visible folder worktree; `None` under `trust_all_worktrees`) and `revoke(&mut self, &Entity<WorktreeStore>, &Path, cx, serialize) -> anyhow::Result<()>` (removes the path and everything under it from every local store and from `db_trusted_paths`, re-restricts, then `schedule_serialization`). `TrustSource::path()` is what `revoke` takes: the type forces the covering path, not an arbitrary one. Paths compare by components (`/dl2/x` is not under `/dl`).
+  1. Built in (i), `trusted_worktrees.rs` appended block: `TrustedWorktreesStore::trusted_via(&self, &Entity<WorktreeStore>, WorktreeId, &App) -> Option<TrustSource>` (the broadest saved path strictly above a visible folder worktree; `None` under `trust_all_worktrees`) and `revoke(&mut self, &Entity<WorktreeStore>, &Path, cx, serialize) -> anyhow::Result<()>` (removes the path and everything under it from every local store and from `db_trusted_paths`, re-restricts, then `schedule_serialization`). `TrustSource::path()` is what `revoke` takes (a path deeper than the one that grants the trust is `Ok` but changes nothing; revoking only ever removes trust, so a wrong path is harmless). Paths compare by components (`/dl2/x` is not under `/dl`).
   2. In the `security_modal.rs` appended block (built in (ii)):
      ```rust
      pub fn zenith_revoke_trust(worktree_store: &Entity<WorktreeStore>, path: &Path, cx: &mut App) -> Task<anyhow::Result<()>>
@@ -389,7 +389,7 @@ Verified facts (2026-12-03): the trust store has no read or revoke API for one f
 | `test_trusted_via_theme_and_size_matrix` | 2 themes × 3 sizes | chip bounds `Some`, `right <= viewport.width`; popover `bottom <= viewport.height`; chip icon = literal row 4 |
 
   Revoke is local only (`trusted_via::source` is `None` for a remote project). Error toast: "Could not save the revoke for ~/X, so Zenith did not restart. Projects in it are restricted for now but may be trusted again after a restart." Copy never says "every" (a single-file worktree can stay trusted).
-- (ii) tests, `zenith_title_bar/src/trusted_via_tests.rs`: `revoke_confirmed_saves_then_restarts` (saved `/dl` + trusted `/x/y`, confirm: DB `{/x/y}`, restricted, restart), `revoke_cancelled_prompt_changes_nothing`, `revoke_replaced_save_is_err_no_restart` (a trust event in the same turn replaces the save), `revoke_refused_shows_toast_no_restart` (trust-all on), `source_is_none_for_remote` (source guard: the `is_local()` check precedes any trust read).
+- (ii) tests, `zenith_title_bar/src/trusted_via_tests.rs`: `revoke_confirmed_saves_then_restarts` (saved `/dl` + trusted `/x/y`, confirm: DB `{/x/y}`, restricted, restart), `revoke_cancelled_prompt_changes_nothing`, `revoke_replaced_save_is_err_no_restart` (a trust event in the same turn replaces the save), `revoke_flow_replaced_save_shows_toast_no_restart` (whole flow: a subscriber trusts `/z/w` on the revoke's own `Restricted` event, the workspace's save replaces ours: `RevokeFailed` toast, no restart), `revoke_refused_shows_toast_no_restart` (trust-all on: `RevokeRefused` toast, "Trust is set to all projects, so nothing was revoked and Zenith did not restart."), `source_is_none_for_remote` (a collab project via `mark_as_collab_for_testing`: `source` is `None` although `/dl` covers it).
 - Gate: `cargo nextest run -p project -E 'test(trusted)' -p workspace -E 'test(security) + test(zenith)' -p zenith_title_bar`; clippy `-p zenith_title_bar`; `cargo check -p zenith`.
 - Commit: `feat(zenith_title_bar): Trusted via <folder> chip with Revoke`
 - Reviewers (T2): Opus plan check of this sub-chunk, Opus R1 full diff, `security-engineer` (revoke completeness: no path under the folder survives in memory or DB on any store of the host; save before restart), `accessibility-engineer`.
@@ -573,8 +573,10 @@ Deviations from the chunk text (code wins):
 - `zenith_revoke_trust` returns `Ok` only once the save ran and succeeded; the restart happens in the fork flow, not upstream.
 - Prompt is `window.prompt` (Warning, "Revoke and Restart" / "Cancel"); Esc cancels. The restart is `workspace::reload`, so `confirm_quit` or a dirty buffer can still let the user cancel the restart.
 - Tests cannot seed the database directly (`save_trusted_worktrees` is `pub(crate)`): they trust `/x/y` through the store and advance the clock past the 200 ms throttle, which saves `{/dl, /x/y}`.
-- The replaced-save case is tested on `zenith_revoke_trust` itself; the flow's `Err` branch is covered by the refused-revoke (trust-all) test. A trust event cannot be interposed between the prompt answer and the save in the deterministic executor.
-- Remote guard is tested by a source guard; a remote project in a title-bar test is unverified.
+- The replaced-save case is tested on `zenith_revoke_trust` and through the whole flow (a `Restricted` subscriber trusts another path during the revoke, so the workspace's `Trusted` save replaces ours).
+- Refused vs not saved: the flow reads `trust_all_worktrees` when the task is `Err`; on it the toast is `RevokeRefused` ("nothing was revoked"), otherwise `RevokeFailed` ("may be trusted again after a restart"). The store refuses only under trust-all for the local store and absolute path the flow always passes.
+- Remote guard is tested with a collab project (`mark_as_collab_for_testing`); a real SSH remote project is unverified.
+- Test save waits use `workspace::SERIALIZATION_THROTTLE_TIME` plus 50 ms.
 
 Risks:
 
@@ -582,4 +584,6 @@ Risks:
 - A concurrent trust event replaces our pending save. We then report `Err` and skip the restart although the replacing save persists the revoke; the toast says "may be trusted again".
 - Revoke does not stop running language servers or applied project settings; the restart does. If the user cancels the restart (`confirm_quit`, dirty buffers), the project shows Restricted but features stay on until a restart (the prompt says so).
 - A single-file worktree under the folder can stay trusted while any other path is trusted (`can_trust`); the copy avoids "every".
+- Low-confidence race (security review): `save_trusted_worktrees` clears then inserts, not in one transaction, so a just-dropped older save (cancelled but already running on the background executor) could re-insert `/dl` after our clear, in a window of about 200 ms. Upstream fix: one transaction. Not reproduced.
+- The window can close between the save and `reload`: negligible (the revoke is already saved, the next start is restricted).
 - Visual check still open (no UI in (ii)); the prompt rendering is the platform's.
