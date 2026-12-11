@@ -4,11 +4,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, App, Div, FocusHandle, FontWeight, MouseButton, Pixels, Role, Stateful, Toggled,
-    Window, div, px,
+    Action, App, Div, FocusHandle, FontWeight, MouseButton, Pixels, Role, SharedString, Stateful,
+    Toggled, Window, div, px,
 };
 use ui::{IconName, Tooltip, prelude::*};
-use zenith_ui::{FocusRingExt as _, Pill, tokens as T};
+use zenith_ui::{FocusRingExt as _, KeyCaps, Pill, tokens as T};
 
 use crate::style::FIND_LABEL_WIDTH;
 
@@ -28,6 +28,28 @@ pub(crate) fn format_count(count: usize) -> String {
         out.push(digit);
     }
     out
+}
+
+/// "1,284 files", "1 file".
+pub(crate) fn plural_files(count: usize) -> String {
+    format!(
+        "{} {}",
+        format_count(count),
+        if count == 1 { "file" } else { "files" }
+    )
+}
+
+/// The reason out of a regex compile error, which spans several lines (the pattern, a caret,
+/// then `error: unclosed group`): "unclosed group".
+pub(crate) fn short_pattern_error(error: &str) -> String {
+    error
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("error: "))
+        .or_else(|| error.lines().next())
+        .unwrap_or(error)
+        .trim()
+        .to_string()
 }
 
 /// "9 in 5 files": the count inside the Find field. A capped search adds a plus.
@@ -185,4 +207,78 @@ pub(crate) fn toggle_chip(
                     .bg(c.text_accent),
             )
         })
+}
+
+/// The list's message card (no query, no match, bad pattern): a 32 px icon box, a title and a
+/// line under it. Compact on purpose: `zenith_ui::EmptyState` pads 24 px all round, which does
+/// not fit the 7 rows the list shows before it is resized.
+pub(crate) fn state_card(
+    icon: IconName,
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    cx: &App,
+) -> Div {
+    v_flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(24.))
+        .max_w_full()
+        .child(
+            h_flex()
+                .justify_center()
+                .size(px(32.))
+                .rounded(T::R_ISLAND)
+                .bg(T::bg_field(cx))
+                .child(Icon::new(icon).size(IconSize::Medium).color(Color::Muted)),
+        )
+        .child(
+            div().max_w(px(520.)).min_w_0().child(
+                Label::new(title)
+                    .size(LabelSize::Custom(T::FS_BASE))
+                    .weight(FontWeight::SEMIBOLD)
+                    .truncate(),
+            ),
+        )
+        .when_some(description, |card, text| {
+            card.child(
+                div().max_w(px(520.)).min_w_0().child(
+                    Label::new(text)
+                        .size(LabelSize::Custom(T::FS_SMALL))
+                        .color(Color::Muted)
+                        .truncate(),
+                ),
+            )
+        })
+}
+
+/// A footer hint: the key and what it does.
+pub(crate) fn footer_hint(keys: KeyCaps, label: &'static str) -> Div {
+    h_flex().flex_none().gap(px(6.)).child(keys).child(
+        Label::new(label)
+            .size(LabelSize::Custom(T::FS_SMALL))
+            .color(Color::Muted),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_plural_files_is_singular_for_one() {
+        assert_eq!(plural_files(1), "1 file");
+        assert_eq!(plural_files(1284), "1,284 files");
+        assert_eq!(plural_files(0), "0 files");
+    }
+
+    #[test]
+    fn test_short_pattern_error_keeps_only_the_reason() {
+        let parse = "regex parse error:\n    add_(action|filter(\n                      ^\nerror: unclosed group";
+        assert_eq!(short_pattern_error(parse), "unclosed group");
+        // No `error:` line (a size limit, say): the first line stands.
+        assert_eq!(
+            short_pattern_error("Compiled regex exceeds size limit"),
+            "Compiled regex exceeds size limit"
+        );
+    }
 }

@@ -9,6 +9,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use editor::{
@@ -40,14 +41,16 @@ use workspace::{
     DismissDecision, ModalView, Workspace, pane::DeploySearch, searchable::SearchableItem,
 };
 
-use zenith_ui::{Badge, Count, Pill, Tone, ZButton, ZButtonVariant, tokens as T};
+use zenith_ui::{
+    Badge, Count, InlineMessage, KeyCaps, Pill, Tone, ZButton, ZButtonVariant, tokens as T,
+};
 
 use super::{
     CycleFindContext, CycleFindScope, FocusPreviousField, ToggleFileMaskHistory, ToggleFindCase,
     ToggleFindMask, ToggleFindRegex, ToggleFindWord, TogglePinFindPopup,
     find_view::{
-        CONTROL_CONTEXT, Chip, ChipFace, count_text, files_pill, row_label, splitter_label,
-        toggle_chip,
+        CONTROL_CONTEXT, Chip, ChipFace, count_text, files_pill, footer_hint, plural_files,
+        row_label, short_pattern_error, splitter_label, state_card, toggle_chip,
     },
     mask_history,
     popup::{Frame, NoDragPreview, PopupKind, preview_height, set_preview_height},
@@ -179,6 +182,17 @@ impl Scope {
     }
 }
 
+/// What the result list says while it has no rows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ListState {
+    /// Nothing typed.
+    Ready,
+    Searching,
+    /// The regex does not compile.
+    PatternError,
+    NoMatches,
+}
+
 /// What a match sits in, by the line heuristic of [`span_at`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Span {
@@ -291,6 +305,11 @@ pub struct FindInFilesModal {
     search: Task<()>,
     /// A search is running: the header and an empty list say so instead of "No matches".
     searching: bool,
+    /// How long the last finished search took: the footer's "38 ms". Cleared when a search starts.
+    searched_in: Option<Duration>,
+    /// Why the query does not compile as a regex (regex on only): the field turns red, the list
+    /// says what is wrong.
+    pattern_error: Option<String>,
     /// The card: dragging the header moves it, the corner grip resizes it.
     frame: Frame,
     /// The splitter, so the arrow keys can resize the preview.
@@ -475,6 +494,8 @@ impl FindInFilesModal {
             open_in_tab: false,
             search: Task::ready(()),
             searching: false,
+            searched_in: None,
+            pattern_error: None,
             frame: Frame::with_replace_row(replace),
             splitter_focus: cx.focus_handle(),
             case_focus: cx.focus_handle(),
@@ -631,6 +652,10 @@ impl FindInFilesModal {
         let context = self.context;
         // The hits of the previous query stay until the new ones arrive.
         self.search = Task::ready(());
+        self.searched_in = None;
+        self.pattern_error = None;
+        let started = cx.background_executor().now();
+        let executor = cx.background_executor().clone();
         // The changed files are still being opened: say so rather than "No matches"; the
         // search runs once they are.
         if self.changed_loading && !query.trim().is_empty() {
@@ -638,12 +663,13 @@ impl FindInFilesModal {
             self.searching = true;
             return;
         }
+        let mut pattern_error = None;
         let built = (!query.trim().is_empty())
             .then(|| PathMatcher::new(globs, path_style).ok())
             .flatten()
             .and_then(|include| {
                 if self.regex {
-                    SearchQuery::regex(
+                    match SearchQuery::regex(
                         query,
                         self.whole_word,
                         self.case_sensitive,
@@ -653,7 +679,13 @@ impl FindInFilesModal {
                         PathMatcher::default(),
                         full_paths,
                         buffers,
-                    )
+                    ) {
+                        Ok(built) => Some(built),
+                        Err(error) => {
+                            pattern_error = Some(short_pattern_error(&error.to_string()));
+                            None
+                        }
+                    }
                 } else {
                     SearchQuery::text(
                         query,
@@ -665,10 +697,10 @@ impl FindInFilesModal {
                         full_paths,
                         buffers,
                     )
+                    .ok()
                 }
-                // An unfinished regex is not an error worth showing while typing.
-                .ok()
             });
+        self.pattern_error = pattern_error;
         let Some(built) = built else {
             self.set_hits(Vec::new(), false, window, cx);
             return;
@@ -707,7 +739,9 @@ impl FindInFilesModal {
                     .then(a.point.row.cmp(&b.point.row))
             });
             this.update_in(cx, |this, window, cx| {
-                this.set_hits(hits, capped, window, cx)
+                this.set_hits(hits, capped, window, cx);
+                this.searched_in = Some(executor.now().saturating_duration_since(started));
+                cx.notify();
             })
             .ok();
         });
@@ -1209,6 +1243,47 @@ impl FindInFilesModal {
         summary(matches, files, self.capped || self.changed_capped())
     }
 
+    /// The footer's left text: "Ready" before a query, "Pattern error" while the regex does not
+    /// compile, else the summary ("4 matches in 1 file", "0 matches in 0 files").
+    pub(crate) fn footer_text(&self, cx: &App) -> String {
+        if self.pattern_error.is_some() {
+            "Pattern error".to_string()
+        } else if self.query.read(cx).text(cx).trim().is_empty() {
+            "Ready".to_string()
+        } else {
+            self.summary(cx)
+        }
+    }
+
+    /// What the list shows while it has no rows.
+    fn list_state(&self, cx: &App) -> ListState {
+        if self.query.read(cx).text(cx).trim().is_empty() {
+            ListState::Ready
+        } else if self.pattern_error.is_some() {
+            ListState::PatternError
+        } else if self.searching {
+            ListState::Searching
+        } else {
+            ListState::NoMatches
+        }
+    }
+
+    /// The mask that narrows the search right now, for the "no matches" card.
+    fn active_mask(&self, cx: &App) -> Option<String> {
+        let mask = self.mask.read(cx).text(cx).trim().to_string();
+        (self.mask_enabled && !mask.is_empty()).then_some(mask)
+    }
+
+    /// "Clear mask" on the "no matches" card: the mask goes, the search runs again.
+    fn clear_mask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Off first: emptying the box searches again, and must do it without the mask.
+        self.mask_enabled = false;
+        self.mask
+            .update(cx, |editor, cx| editor.set_text("", window, cx));
+        window.focus(&self.query.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
     /// Matching lines' matches, and the files they are in.
     fn counts(&self) -> (usize, usize) {
         let matches = self.hits.iter().map(|hit| hit.matches.len()).sum();
@@ -1219,7 +1294,10 @@ impl FindInFilesModal {
 
     /// "9 in 5 files" for the Find field: nothing until a search has finished.
     pub(crate) fn count_text(&self, cx: &App) -> Option<String> {
-        if self.query.read(cx).text(cx).trim().is_empty() || self.searching {
+        if self.query.read(cx).text(cx).trim().is_empty()
+            || self.searching
+            || self.pattern_error.is_some()
+        {
             return None;
         }
         let (matches, files) = self.counts();
@@ -1608,6 +1686,16 @@ impl FindInFilesModal {
     }
 
     #[cfg(test)]
+    pub(crate) fn pattern_error(&self) -> Option<&str> {
+        self.pattern_error.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn searched_in(&self) -> Option<Duration> {
+        self.searched_in
+    }
+
+    #[cfg(test)]
     pub(crate) fn case_sensitive(&self) -> bool {
         self.case_sensitive
     }
@@ -1845,16 +1933,78 @@ impl FindInFilesModal {
                     .menu(move |window, cx| {
                         let modal = modal.clone();
                         let current = current.clone();
-                        let masks = mask_history::entries(cx);
-                        Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                            for mask in masks {
-                                let modal = modal.clone();
+                        // Persistent, so that removing a mask redraws the list in place.
+                        Some(ContextMenu::build_persistent(window, cx, move |menu, _, cx| {
+                            let menu_entity = cx.entity().downgrade();
+                            let saved = !mask_history::is_default(cx);
+                            let mut menu = menu.keep_open_on_confirm(false).header("Recent masks");
+                            for mask in mask_history::entries(cx) {
+                                let (modal, menu_entity) = (modal.clone(), menu_entity.clone());
                                 let picked = mask.clone();
-                                menu = menu.toggleable_entry(
-                                    mask.clone(),
-                                    mask == current,
-                                    IconPosition::Start,
-                                    None,
+                                let is_current = mask == current;
+                                menu = menu.custom_entry(
+                                    move |_, cx| {
+                                        let (mask, menu_entity) = (mask.clone(), menu_entity.clone());
+                                        h_flex()
+                                            .w_full()
+                                            .gap(px(8.))
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .when(!is_current, |slot| slot.invisible())
+                                                    .child(Icon::new(IconName::Check).size(IconSize::Small)),
+                                            )
+                                            .child(
+                                                Icon::new(IconName::HistoryRerun)
+                                                    .size(IconSize::Small)
+                                                    .color(Color::Muted),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .debug_selector({
+                                                        let mask = mask.clone();
+                                                        move || format!("zenith-find-mask-row-{mask}")
+                                                    })
+                                                    .font(theme::theme_settings(cx).buffer_font(cx).clone())
+                                                    .child(mask.clone()),
+                                            )
+                                            // Nothing saved yet: the defaults are not the user's to remove.
+                                            .when(saved, |row| {
+                                                row.child(
+                                                    div()
+                                                        .debug_selector({
+                                                            let mask = mask.clone();
+                                                            move || format!("zenith-find-mask-forget-{mask}")
+                                                        })
+                                                        .child(
+                                                            IconButton::new(
+                                                                SharedString::from(format!(
+                                                                    "zenith-find-mask-forget-{mask}"
+                                                                )),
+                                                                IconName::Close,
+                                                            )
+                                                            .icon_size(IconSize::XSmall)
+                                                            .tooltip(Tooltip::text(
+                                                                "Remove from history",
+                                                            ))
+                                                            .on_click({
+                                                                let mask = mask.clone();
+                                                                move |_, window, cx| {
+                                                                    mask_history::forget(&mask, cx);
+                                                                    menu_entity
+                                                                        .update(cx, |menu, cx| {
+                                                                            menu.rebuild(window, cx)
+                                                                        })
+                                                                        .ok();
+                                                                }
+                                                            }),
+                                                        ),
+                                                )
+                                            })
+                                            .into_any_element()
+                                    },
                                     move |window, cx| {
                                         modal
                                             .update(cx, |modal, cx| {
@@ -1864,7 +2014,11 @@ impl FindInFilesModal {
                                     },
                                 );
                             }
-                            menu
+                            menu.separator().item(
+                                ContextMenuEntry::new("Clear history")
+                                    .disabled(!saved)
+                                    .handler(|_, cx| mask_history::clear(cx)),
+                            )
                         }))
                     }),
             )
@@ -1947,7 +2101,7 @@ impl FindInFilesModal {
             .gap(px(6.))
             .child(
                 row().child(row_label("Find")).child(
-                    self.field_with(&self.query, false, window, cx)
+                    self.field_with(&self.query, self.pattern_error.is_some(), window, cx)
                         .debug_selector(|| "zenith-find-query".into())
                         .flex_1()
                         .min_w_0()
@@ -2125,29 +2279,7 @@ impl FindInFilesModal {
             .when(sized, |list| list.flex_1().min_h_0())
             .when(!sized, |list| list.h(px(ROW_HEIGHT * VISIBLE_ROWS)));
         if self.hits.is_empty() {
-            // Centred in the list, like the preview's "No results to preview".
-            let text = self.empty_text(cx);
-            return list
-                .child(
-                    h_flex()
-                        .debug_selector(|| "zenith-find-empty".into())
-                        .size_full()
-                        .items_center()
-                        .justify_center()
-                        .gap_2()
-                        .when(text == SEARCHING, |this| {
-                            this.child(
-                                div().debug_selector(|| "zenith-find-spinner".into()).child(
-                                    Icon::new(IconName::LoadCircle)
-                                        .size(IconSize::Small)
-                                        .color(Color::Muted)
-                                        .with_rotate_animation(2),
-                                ),
-                            )
-                        })
-                        .child(Label::new(text).color(Color::Muted)),
-                )
-                .into_any_element();
+            return list.child(self.render_empty(window, cx)).into_any_element();
         }
         list.child(
             uniform_list(
@@ -2173,6 +2305,210 @@ impl FindInFilesModal {
             cx,
         )
         .into_any_element()
+    }
+
+    /// The list while it has no rows, centred in it, like the preview's "No results to preview".
+    fn render_empty(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let state = self.list_state(cx);
+        let query = self.query.read(cx).text(cx).trim().to_string();
+        let files = self.files_in_scope(cx);
+        let query_focus = self.query.read(cx).focus_handle(cx);
+        let shell = |label: SharedString| {
+            v_flex()
+                .id("zenith-find-empty-state")
+                .debug_selector(|| "zenith-find-empty".into())
+                .role(Role::Status)
+                .aria_label(label)
+                .size_full()
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+        };
+        match state {
+            ListState::Searching => {
+                let text = self.empty_text(cx);
+                shell(text.into())
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div().debug_selector(|| "zenith-find-spinner".into()).child(
+                                    Icon::new(IconName::LoadCircle)
+                                        .size(IconSize::Small)
+                                        .color(Color::Muted)
+                                        .with_rotate_animation(2),
+                                ),
+                            )
+                            .child(Label::new(text).color(Color::Muted)),
+                    )
+                    .into_any_element()
+            }
+            ListState::Ready => {
+                let title = format!("Search {}", plural_files(files));
+                let key = |action: &dyn gpui::Action| {
+                    KeyCaps::for_action_in(action, &query_focus, window)
+                };
+                let legend = |id: &'static str,
+                              face: &'static str,
+                              name: &'static str,
+                              keys: Option<KeyCaps>| {
+                    h_flex()
+                        .debug_selector(move || id.to_string())
+                        .gap(px(6.))
+                        .child(
+                            Label::new(face)
+                                .size(LabelSize::Custom(T::FS_SMALL))
+                                .weight(gpui::FontWeight::SEMIBOLD)
+                                .color(Color::Muted),
+                        )
+                        .child(
+                            Label::new(name)
+                                .size(LabelSize::Custom(T::FS_SMALL))
+                                .color(Color::Muted),
+                        )
+                        .children(keys)
+                };
+                shell(format!("{title}. Results update as you type.").into())
+                    .child(
+                        state_card(
+                            IconName::MagnifyingGlass,
+                            title,
+                            Some("Results update as you type.".into()),
+                            cx,
+                        )
+                        .debug_selector(|| "zenith-find-state-card".into())
+                        .child(
+                            h_flex()
+                                .debug_selector(|| "zenith-find-legend".into())
+                                .pt(px(4.))
+                                .gap(px(14.))
+                                .child(legend(
+                                    "zenith-find-legend-case",
+                                    "Aa",
+                                    "Match case",
+                                    key(&ToggleFindCase),
+                                ))
+                                .child(legend(
+                                    "zenith-find-legend-word",
+                                    "ab",
+                                    "Whole words",
+                                    key(&ToggleFindWord),
+                                ))
+                                .child(legend(
+                                    "zenith-find-legend-regex",
+                                    ".*",
+                                    "Regular expression",
+                                    key(&ToggleFindRegex),
+                                )),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            ListState::PatternError => {
+                let reason = self.pattern_error.clone().unwrap_or_default();
+                shell(format!("Invalid regular expression: {reason}").into())
+                    .child(
+                        v_flex()
+                            .debug_selector(|| "zenith-find-state-card".into())
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(24.))
+                            .max_w_full()
+                            .child(
+                                div()
+                                    .debug_selector(|| "zenith-find-pattern-error".into())
+                                    .child(InlineMessage::new(
+                                        Tone::Error,
+                                        "Invalid regular expression",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(520.))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .font(theme::theme_settings(cx).buffer_font(cx).clone())
+                                    .text_size(T::FS_BASE)
+                                    .child(query),
+                            )
+                            .child(
+                                Label::new(reason)
+                                    .size(LabelSize::Custom(T::FS_SMALL))
+                                    .color(Color::Muted),
+                            )
+                            .child(
+                                Label::new("Showing no results until the pattern is valid.")
+                                    .size(LabelSize::Custom(T::FS_SMALL))
+                                    .color(Color::Muted),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            ListState::NoMatches => {
+                let mask = self.active_mask(cx);
+                let description = match &mask {
+                    Some(mask) => format!("Searched {} with mask {mask}.", plural_files(files)),
+                    None => format!("Searched {}.", plural_files(files)),
+                };
+                let title = format!("No matches for \u{201c}{query}\u{201d}");
+                let libraries = self.scope != Scope::ProjectAndLibraries;
+                shell(format!("{title}. {description}").into())
+                    .child(
+                        state_card(
+                            IconName::MagnifyingGlass,
+                            title,
+                            Some(description.into()),
+                            cx,
+                        )
+                        .debug_selector(|| "zenith-find-state-card".into())
+                        .when(libraries || mask.is_some(), |card| {
+                            card.child(
+                                h_flex()
+                                    .pt(px(4.))
+                                    .gap(px(8.))
+                                    .when(libraries, |row| {
+                                        row.child(
+                                            div()
+                                                .debug_selector(|| {
+                                                    "zenith-find-include-libs".into()
+                                                })
+                                                .child(
+                                                    ZButton::secondary(
+                                                        "zenith-find-include-libs-button",
+                                                        "Include External Libraries",
+                                                    )
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.set_scope(
+                                                            Scope::ProjectAndLibraries,
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    })),
+                                                ),
+                                        )
+                                    })
+                                    .when(mask.is_some(), |row| {
+                                        row.child(
+                                            div()
+                                                .debug_selector(|| "zenith-find-clear-mask".into())
+                                                .child(
+                                                    ZButton::secondary(
+                                                        "zenith-find-clear-mask-button",
+                                                        "Clear mask",
+                                                    )
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.clear_mask(window, cx)
+                                                    })),
+                                                ),
+                                        )
+                                    }),
+                            )
+                        }),
+                    )
+                    .into_any_element()
+            }
+        }
     }
 
     /// A file's header: chevron, icon, name, folder and how many matches it holds.
@@ -2526,32 +2862,81 @@ impl FindInFilesModal {
             )
     }
 
-    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_footer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let query_focus = self.query.read(cx).focus_handle(cx);
+        let summary = self.footer_text(cx);
+        let timing = self.searched_in;
+        // Open and Close with the keys the keymap gives them in the query box.
+        let open = KeyCaps::for_action_in(&menu::Confirm, &query_focus, window)
+            .unwrap_or_else(|| KeyCaps::new(vec!["\u{21a9}".into()]));
+        let close = KeyCaps::for_action_in(&menu::Cancel, &query_focus, window)
+            .unwrap_or_else(|| KeyCaps::new(vec!["esc".into()]));
         h_flex()
             .debug_selector(|| "zenith-popup-footer".into())
             .h(FOOTER_HEIGHT)
             .px(PADDING)
-            .gap_2()
-            .justify_between()
+            .gap(px(14.))
             .bg(popup_band(cx))
             .border_t_1()
             .border_color(cx.theme().colors().border_variant)
             .child(
-                Checkbox::new("zenith-find-new-tab", self.open_in_tab.into())
-                    .label("Open results in new tab")
-                    .label_size(LabelSize::Small)
-                    .label_color(Color::Default)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_in_tab = !this.open_in_tab;
-                        cx.notify();
-                    })),
+                // The summary and then as many hints as fit: a hint that does not fit wraps to a
+                // second line the fixed height cuts off, so none is ever half drawn.
+                h_flex()
+                    .debug_selector(|| "zenith-find-footer-left".into())
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(20.))
+                    .flex_wrap()
+                    .gap_x(px(14.))
+                    .gap_y(px(8.))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("zenith-find-footer-summary")
+                            .debug_selector(|| "zenith-find-footer-summary".into())
+                            .role(Role::Status)
+                            .aria_label(summary.clone())
+                            .flex_none()
+                            .child(
+                                Label::new(summary)
+                                    .size(LabelSize::Small)
+                                    .weight(gpui::FontWeight::MEDIUM),
+                            ),
+                    )
+                    .child(footer_hint(
+                        KeyCaps::new(vec!["\u{2191}".into(), "\u{2193}".into()]),
+                        "navigate",
+                    ))
+                    .child(footer_hint(open, "open"))
+                    .child(footer_hint(close, "close")),
             )
             .child(
                 h_flex()
+                    .flex_none()
                     .gap_2()
+                    .when_some(timing, |right, took| {
+                        right.child(
+                            div().debug_selector(|| "zenith-find-timing".into()).child(
+                                Label::new(format!("{} ms", took.as_millis()))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                        )
+                    })
+                    .child(
+                        Checkbox::new("zenith-find-new-tab", self.open_in_tab.into())
+                            .label("Open results in new tab")
+                            .label_size(LabelSize::Small)
+                            .label_color(Color::Default)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_in_tab = !this.open_in_tab;
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         Label::new(if cfg!(target_os = "macos") {
-                            "⌘↵"
+                            "\u{2318}\u{21b5}"
                         } else {
                             "Ctrl+Enter"
                         })
@@ -2583,7 +2968,7 @@ impl Render for FindInFilesModal {
         let results = self.render_results(height.is_some(), window, cx);
         let splitter = self.render_splitter(window, cx);
         let preview = self.render_preview(window, cx);
-        let footer = self.render_footer(cx);
+        let footer = self.render_footer(window, cx);
         let body = v_flex()
             .size_full()
             .child(

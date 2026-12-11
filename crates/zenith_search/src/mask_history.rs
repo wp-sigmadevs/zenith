@@ -47,6 +47,20 @@ impl MaskHistory {
         true
     }
 
+    /// Drops one mask. Returns whether the list changed.
+    fn remove(&mut self, mask: &str) -> bool {
+        let before = self.masks.len();
+        self.masks.retain(|known| known != mask);
+        self.masks.len() != before
+    }
+
+    /// Forgets everything. Returns whether the list changed.
+    fn clear(&mut self) -> bool {
+        let changed = !self.masks.is_empty();
+        self.masks.clear();
+        changed
+    }
+
     /// What the dropdown lists: the history, or the defaults while there is none.
     fn entries(&self) -> Vec<String> {
         if self.masks.is_empty() {
@@ -81,10 +95,32 @@ pub(crate) fn entries(cx: &App) -> Vec<String> {
         .map_or_else(|| MaskHistory::default().entries(), MaskHistory::entries)
 }
 
+/// Whether the dropdown is offering the defaults: nothing has been remembered, so there is
+/// nothing to forget.
+pub(crate) fn is_default(cx: &App) -> bool {
+    cx.try_global::<MaskHistory>()
+        .is_none_or(|history| history.masks.is_empty())
+}
+
 /// Remembers a mask a search was confirmed with.
 pub(crate) fn remember(mask: &str, cx: &mut App) {
+    edit(cx, |history| history.record(mask));
+}
+
+/// Takes one mask out of the dropdown.
+pub(crate) fn forget(mask: &str, cx: &mut App) {
+    edit(cx, |history| history.remove(mask));
+}
+
+/// Empties the dropdown back to the defaults.
+pub(crate) fn clear(cx: &mut App) {
+    edit(cx, MaskHistory::clear);
+}
+
+/// Applies `change` and, when it changed the list, saves it.
+fn edit(cx: &mut App, change: impl FnOnce(&mut MaskHistory) -> bool) {
     let history = history(cx);
-    if !history.record(mask) {
+    if !change(history) {
         return;
     }
     let saved = history.serialize();
@@ -143,6 +179,25 @@ mod tests {
         );
         // Once something is recorded the defaults go away.
         assert_eq!(recorded(&["*.rs"]).entries(), ["*.rs"]);
+    }
+
+    #[test]
+    fn test_forget_removes_one_mask() {
+        let mut history = recorded(&["*.php", "*.js", "*.ts"]);
+        assert!(history.remove("*.js"));
+        assert_eq!(history.entries(), ["*.ts", "*.php"]);
+        // Not in the list: nothing to save.
+        assert!(!history.remove("*.js"));
+        assert_eq!(history.entries(), ["*.ts", "*.php"]);
+    }
+
+    #[test]
+    fn test_clear_leaves_the_defaults() {
+        let mut history = recorded(&["*.rs", "*.toml"]);
+        assert!(history.clear());
+        assert_eq!(history.entries(), ["*.php", "*.js", "*.ts", "*.blade.php"]);
+        // Already empty: nothing to save.
+        assert!(!history.clear());
     }
 
     #[test]

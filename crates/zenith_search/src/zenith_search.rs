@@ -9153,6 +9153,187 @@ mod tests {
         }));
     }
 
+    // ---- UI-15 15.4: footer, empty and error states, mask history edit ----
+
+    /// Draws the popup again (a state change alone does not repaint a test window).
+    fn redraw(cx: &mut VisualTestContext, step: u8) {
+        cx.simulate_resize(gpui::size(px(900. + f32::from(step)), px(700.)));
+    }
+
+    /// The state card sits wholly inside the result list (a card taller than the list is cut).
+    fn assert_card_fits_the_list(cx: &mut VisualTestContext) {
+        let list = cx.debug_bounds("zenith-find-results").expect("list");
+        let card = cx.debug_bounds("zenith-find-state-card").expect("card");
+        assert!(
+            card.top() >= list.top() && card.bottom() <= list.bottom(),
+            "{card:?} in {list:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_invalid_regex_shows_pattern_error(cx: &mut TestAppContext) {
+        let (_, modal, cx) =
+            open_find_in_files(serde_json::json!({ "a.php": "add_action('x');\n" }), cx).await;
+        cx.dispatch_action(ToggleFindRegex);
+        modal.update_in(cx, |m, window, cx| {
+            m.set_query("add_(action|filter(", window, cx)
+        });
+        cx.run_until_parked();
+        let error = modal.read_with(cx, |m, _| m.pattern_error().map(str::to_string));
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|text| text.contains("without closing parenthesis")),
+            "{error:?}"
+        );
+        assert_eq!(
+            modal.read_with(cx, |m, cx| m.footer_text(cx)),
+            "Pattern error"
+        );
+        // The count belongs to a search that ran: none while the pattern is bad.
+        assert_eq!(modal.read_with(cx, |m, cx| m.count_text(cx)), None);
+        redraw(cx, 0);
+        assert!(cx.debug_bounds("zenith-find-pattern-error").is_some());
+        assert_card_fits_the_list(cx);
+        // A pattern that compiles clears it and searches.
+        modal.update_in(cx, |m, window, cx| m.set_query("add_(action)", window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            modal.read_with(cx, |m, _| m.pattern_error().is_none()),
+            true
+        );
+        assert_eq!(
+            modal.read_with(cx, |m, cx| m.footer_text(cx)),
+            "1 match in 1 file"
+        );
+        // The same text with the regex off is only text: no error.
+        modal.update_in(cx, |m, window, cx| m.set_query("add_(", window, cx));
+        cx.dispatch_action(ToggleFindRegex);
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.pattern_error().is_none()));
+        assert_eq!(modal.read_with(cx, |m, _| m.match_count()), 0);
+    }
+
+    #[gpui::test]
+    async fn test_no_results_offers_libraries_and_clear_mask(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(
+            serde_json::json!({ "a.php": "needle\n", "b.js": "needle\n" }),
+            cx,
+        )
+        .await;
+        modal.update_in(cx, |m, window, cx| m.set_mask("*.php", window, cx));
+        modal.update_in(cx, |m, window, cx| m.set_query("zzzz", window, cx));
+        cx.run_until_parked();
+        redraw(cx, 0);
+        assert!(modal.read_with(cx, |m, _| m.mask_enabled()));
+        assert!(cx.debug_bounds("zenith-find-include-libs").is_some());
+        assert!(cx.debug_bounds("zenith-find-clear-mask").is_some());
+        assert_card_fits_the_list(cx);
+        // Clear mask: the mask goes, the search runs again without it.
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        assert_eq!(modal.read_with(cx, |m, _| m.match_count()), 1);
+        modal.update_in(cx, |m, window, cx| m.set_query("zzzz", window, cx));
+        cx.run_until_parked();
+        redraw(cx, 1);
+        let clear = cx.debug_bounds("zenith-find-clear-mask").expect("clear");
+        cx.simulate_click(clear.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!modal.read_with(cx, |m, _| m.mask_enabled()));
+        assert_eq!(modal.read_with(cx, |m, cx| m.mask_text(cx)), "");
+        redraw(cx, 2);
+        // No mask left to clear; Libraries is still on offer.
+        assert!(cx.debug_bounds("zenith-find-clear-mask").is_none());
+        let libraries = cx.debug_bounds("zenith-find-include-libs").expect("libs");
+        cx.simulate_click(libraries.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            modal.read_with(cx, |m, _| m.scope()),
+            find_in_files::Scope::ProjectAndLibraries
+        );
+        redraw(cx, 3);
+        assert!(cx.debug_bounds("zenith-find-include-libs").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_ready_state_names_the_files_and_the_toggle_keys(cx: &mut TestAppContext) {
+        let (_, modal, cx) =
+            open_find_in_files(serde_json::json!({ "a.php": "x\n", "b.php": "y\n" }), cx).await;
+        redraw(cx, 0);
+        assert_eq!(modal.read_with(cx, |m, cx| m.footer_text(cx)), "Ready");
+        for id in [
+            "zenith-find-legend-case",
+            "zenith-find-legend-word",
+            "zenith-find-legend-regex",
+        ] {
+            assert!(cx.debug_bounds(id).is_some(), "{id}");
+        }
+        assert_card_fits_the_list(cx);
+    }
+
+    #[gpui::test]
+    async fn test_footer_reports_search_time(cx: &mut TestAppContext) {
+        let (_, modal, cx) =
+            open_find_in_files(serde_json::json!({ "a.php": "needle\n" }), cx).await;
+        redraw(cx, 0);
+        assert!(modal.read_with(cx, |m, _| m.searched_in().is_none()));
+        assert!(cx.debug_bounds("zenith-find-timing").is_none());
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        // Still running: no time yet.
+        assert_eq!(modal.read_with(cx, |m, cx| m.footer_text(cx)), "Searching…");
+        assert!(modal.read_with(cx, |m, _| m.searched_in().is_none()));
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.searched_in().is_some()));
+        assert_eq!(
+            modal.read_with(cx, |m, cx| m.footer_text(cx)),
+            "1 match in 1 file"
+        );
+        redraw(cx, 1);
+        assert!(cx.debug_bounds("zenith-find-timing").is_some());
+        // Back to nothing typed: "Ready" again, and no stale time.
+        modal.update_in(cx, |m, window, cx| m.set_query("", window, cx));
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.searched_in().is_none()));
+        assert_eq!(modal.read_with(cx, |m, cx| m.footer_text(cx)), "Ready");
+    }
+
+    #[gpui::test]
+    async fn test_mask_history_rows_can_be_removed_and_cleared(cx: &mut TestAppContext) {
+        let (_, modal, cx) =
+            open_find_in_files(serde_json::json!({ "a.php": "needle\n" }), cx).await;
+        cx.update(|_, cx| {
+            mask_history::clear(cx);
+            mask_history::remember("*.php", cx);
+            mask_history::remember("*.js", cx);
+        });
+        assert_eq!(
+            cx.update(|_, cx| mask_history::entries(cx)),
+            ["*.js", "*.php"]
+        );
+        cx.dispatch_action(ToggleFileMaskHistory);
+        redraw(cx, 0);
+        assert!(modal.read_with(cx, |m, _| m.mask_menu_open()));
+        let forget = cx
+            .debug_bounds("zenith-find-mask-forget-*.js")
+            .expect("remove button");
+        cx.simulate_click(forget.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| mask_history::entries(cx)), ["*.php"]);
+        // The menu stays open and lists what is left.
+        assert!(modal.read_with(cx, |m, _| m.mask_menu_open()));
+        redraw(cx, 1);
+        assert!(cx.debug_bounds("zenith-find-mask-row-*.js").is_none());
+        assert!(cx.debug_bounds("zenith-find-mask-row-*.php").is_some());
+        // Clear history: back to the defaults, menu closed.
+        let clear = cx
+            .debug_bounds("MENU_ITEM-Clear history")
+            .expect("clear history");
+        cx.simulate_click(clear.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| mask_history::is_default(cx)));
+        assert!(!modal.read_with(cx, |m, _| m.mask_menu_open()));
+    }
+
     #[gpui::test]
     async fn test_find_rows_have_the_board_sizes_and_the_include_row_follows(
         cx: &mut TestAppContext,
