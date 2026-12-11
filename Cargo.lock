@@ -24012,11 +24012,13 @@ name = "zenith_trust"
 version = "0.1.0"
 dependencies = [
  "assets",
+ "collections",
  "editor",
  "fs",
  "gpui",
  "menu",
  "project",
+ "recent_projects",
  "serde_json",
  "settings",
  "theme",

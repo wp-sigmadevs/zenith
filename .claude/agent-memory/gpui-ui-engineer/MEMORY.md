@@ -42,3 +42,4 @@
 - [UI-15 15.2 facts](gpui-find-15-2-facts.md) — git status -> project paths, FakeFs git test recipe, scope cycle-order trap, menu counts (zenith_search)
 - [UI-15 15.3 facts](gpui-find-15-3-facts.md) — uniform_list equal rows, split_drag clear, hit selector width, buffer font API (zenith_search)
 - [UI-15 15.4 facts](gpui-find-15-4-facts.md) — fancy_regex error text, persistent ContextMenu rebuild rows, EmptyState too tall, flex_wrap hint clip (zenith_search)
+- [Trust banner facts](gpui-trust-banner-facts.md) — restricted-mode banner/badge: store-removal emits no trust event, re-exports, rem 14 trap, sabotage harness (zenith_trust 9.2)

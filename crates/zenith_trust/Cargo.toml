@@ -13,8 +13,10 @@ path = "src/zenith_trust.rs"
 doctest = false
 
 [dependencies]
+collections.workspace = true
 gpui.workspace = true
 menu.workspace = true
+project.workspace = true
 ui.workspace = true
 workspace.workspace = true
 zenith_ui.workspace = true
@@ -25,6 +27,7 @@ editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
+recent_projects = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 theme.workspace = true
 settings = { workspace = true, features = ["test-support"] }
