@@ -77,7 +77,6 @@ impl PopupKind {
     }
 }
 
-/// The Replace row's height (a search box) and the gap above it.
 /// A Replace or Directory row: a 32 px field and the 6 px gap above it.
 const EXTRA_ROW: f32 = 32. + 6.;
 
