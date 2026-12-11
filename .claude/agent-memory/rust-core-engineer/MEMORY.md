@@ -16,3 +16,4 @@
 - [sccache stale DEVELOPER_DIR](sccache-stale-developer-dir.md) — ring build fails via old sccache server; SCCACHE_SERVER_PORT=4999 workaround, serde derive feature
 - [phpantom missing-binary facts](phpantom-missing-binary-facts.md) — sync/notify_missing location, Disable list semantics, Install = clear path + extension download
 - [dap binary redaction](dap-binary-redaction-facts.md) — redacted()/Debug design, siblings left, hook trap on dummy secrets, workspace mid-edit breakage
+- [trust revoke facts](trust-revoke-facts.md) — trusted_via/revoke API, serialize-closure param, save rewrites whole map, test recipe
