@@ -212,3 +212,8 @@ cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
 - Not seen in the running app: everything above since the owner's second look. The stamped bundle (alpha.9) is at `/Applications/Zenith.app`.
 - Decided 2026-12-05 (owner): `zenith_core` is not built; shared UI lives in `zenith_ui`, other helpers in their feature crate (plan 15 superseded, `CLAUDE.md` updated). Hot exit stays upstream behaviour. `choice_picker` duplicate stays drift until a third user. 32 px tone tile stays.
 - Current state, failures and reproduce commands: the single `.claude/handoff-*.md` brief.
+
+## 2026-12-12 status (home machine): Trust 9.2-9.3 built
+- `ui/00-design-tokens`: 9.2 banner + status badge (`zenith_trust`), 9.3a Restricted badge/popover/Trusted chip, 9.3b `trusted_via`/`revoke` (`project`, appended block), Revoke-and-restart flow (`zenith_revoke_trust` in `security_modal.rs`, `zenith_title_bar/src/trusted_via.rs`), "Trusted via ~/X" chip + `RevokeTrustedVia` action. Pushed to `ebeda224c9`; 10 later commits (9.3a R2 to handoff) are local, unpushed. All Opus code/security/a11y rounds ship with no open MUST. Upstream hook sites used: 6 (owner Q1).
+- NOT SEEN IN THE APP: everything from 9.2 on; installed `/Applications/Zenith.app` predates 9.2. Owner: rebundle, run UI-09 §7 and the VoiceOver steps in the 9.3a/9.3b sections.
+- Next: 9.4 (verify built in `3e015e3380`), 9.5 (optional upstream-diff shrink). Details: `UI-09-trust-restricted.md`; review lessons in `.claude/agent-memory/{gpui-ui-engineer,rust-core-engineer}/gpui-trust-*-facts.md`, `trust-revoke-facts.md`.
