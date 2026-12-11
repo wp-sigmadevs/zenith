@@ -35,6 +35,7 @@ use std::{
 };
 mod agent_files;
 mod find_in_files;
+mod find_view;
 mod mask_history;
 mod popup;
 mod se_view;
@@ -8471,24 +8472,39 @@ mod tests {
     async fn test_tab_leaves_the_splitter_and_moves_no_height(cx: &mut TestAppContext) {
         let (_, modal, cx) = open_with_hit(cx).await;
         bind_splitter_keys(cx);
+        // Plan UI-15 D6: the chips, scope, mask toggle and history are Tab stops before the splitter.
+        cx.update(|_, cx| {
+            cx.bind_keys([
+                gpui::KeyBinding::new(
+                    "tab",
+                    picker::ConfirmCompletion,
+                    Some(find_view::CONTROL_CONTEXT),
+                ),
+                gpui::KeyBinding::new(
+                    "shift-tab",
+                    FocusPreviousField,
+                    Some(find_view::CONTROL_CONTEXT),
+                ),
+            ])
+        });
         let focus = |cx: &mut VisualTestContext| {
             modal.update_in(cx, |m, window, cx| {
                 (m.query_focused(window, cx), m.splitter_focused(window))
             })
         };
-        // Tab from the query box reaches the splitter: the file mask is between.
+        // Tab from the query box reaches the splitter: eight stops (three chips, scope, mask
+        // toggle, mask, history) are between.
         assert_eq!(focus(cx), (true, false));
-        cx.simulate_keystrokes("tab tab");
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
         assert_eq!(focus(cx), (false, true));
         cx.simulate_keystrokes("up");
         let grown = preview_height_of(cx);
-        // Tab goes on to the query box and does not resize the preview.
+        // Tab goes on to the preview and does not resize it.
         cx.simulate_keystrokes("tab");
-        assert_eq!(focus(cx), (true, false));
+        assert_eq!(focus(cx), (false, false));
         assert_eq!(preview_height_of(cx), grown);
-        // Shift-Tab goes back, to the box before the splitter.
-        cx.simulate_keystrokes("tab tab");
-        assert_eq!(focus(cx), (false, true));
+        // Shift-Tab goes back, to the control before the splitter.
+        modal.update_in(cx, |m, window, cx| m.focus_splitter(window, cx));
         cx.simulate_keystrokes("shift-tab");
         assert_eq!(focus(cx), (false, false));
         assert_eq!(preview_height_of(cx), grown);
@@ -8832,6 +8848,197 @@ mod tests {
                 }
             }
         });
+    }
+
+    // ---- UI-15 15.1: header, Find row, Include row ----
+
+    #[test]
+    fn test_format_count_adds_thousands_separators() {
+        assert_eq!(find_view::format_count(9602), "9,602");
+        assert_eq!(find_view::format_count(12), "12");
+        assert_eq!(find_view::format_count(0), "0");
+        assert_eq!(find_view::format_count(1_234_567), "1,234,567");
+    }
+
+    /// The base keymap's context-less keys the popup meets, then Zenith's own file: the
+    /// Tab blocks live in `assets/keymaps/zenith.json`.
+    fn bind_find_keys(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            cx.bind_keys([
+                gpui::KeyBinding::new("tab", menu::SelectNext, None),
+                gpui::KeyBinding::new("shift-tab", menu::SelectPrevious, None),
+                gpui::KeyBinding::new("tab", picker::ConfirmCompletion, Some("Picker > Editor")),
+            ]);
+            let bindings = zenith_keymap(cx);
+            cx.bind_keys(bindings);
+        });
+    }
+
+    fn focused_control(
+        modal: &Entity<find_in_files::FindInFilesModal>,
+        cx: &mut VisualTestContext,
+    ) -> Option<&'static str> {
+        modal.update_in(cx, |m, window, cx| m.focused_control(window, cx))
+    }
+
+    #[gpui::test]
+    async fn test_find_header_shows_files_pill_and_close(cx: &mut TestAppContext) {
+        let (workspace, modal, cx) = open_find_in_files(
+            serde_json::json!({ "a.php": "x\n", "b.php": "y\n", "c.php": "z\n" }),
+            cx,
+        )
+        .await;
+        assert!(cx.debug_bounds("zenith-find-files").is_some());
+        assert_eq!(modal.read_with(cx, |m, cx| m.files_in_scope(cx)), 3);
+        let close = cx
+            .debug_bounds("zenith-find-close")
+            .expect("close")
+            .center();
+        cx.simulate_click(close, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |w, cx| {
+            w.active_modal::<find_in_files::FindInFilesModal>(cx)
+                .is_none()
+        }));
+    }
+
+    #[gpui::test]
+    async fn test_find_rows_have_the_board_sizes_and_the_include_row_follows(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        let query = cx.debug_bounds("zenith-find-query").expect("query");
+        assert_eq!(query.size.height, px(32.));
+        let mask = cx.debug_bounds("zenith-find-mask-field").expect("mask");
+        assert_eq!(mask.size.height, px(32.));
+        assert!(mask.top() >= query.bottom(), "{mask:?} under {query:?}");
+        // The mask left the header: no Directory row until that scope is picked.
+        assert!(cx.debug_bounds("zenith-find-directory").is_none());
+        modal.update_in(cx, |m, window, cx| {
+            m.pick_scope(find_in_files::Scope::Directory, window, cx)
+        });
+        cx.run_until_parked();
+        let directory = cx.debug_bounds("zenith-find-directory").expect("directory");
+        assert_eq!(directory.size.height, px(32.));
+        assert!(
+            directory.top() >= mask.bottom(),
+            "{directory:?} under {mask:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_find_field_counts_matches_and_files(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(
+            serde_json::json!({ "a.php": "needle\nneedle\n", "b.php": "needle\n" }),
+            cx,
+        )
+        .await;
+        assert_eq!(modal.read_with(cx, |m, cx| m.count_text(cx)), None);
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            modal.read_with(cx, |m, cx| m.count_text(cx)).as_deref(),
+            Some("3 in 2 files")
+        );
+        assert!(cx.debug_bounds("zenith-find-count").is_some());
+    }
+
+    #[gpui::test]
+    async fn test_tab_walks_query_toggles_scope_mask(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        bind_find_keys(cx);
+        assert_eq!(focused_control(&modal, cx), Some("query"));
+        for expected in [
+            "case",
+            "word",
+            "regex",
+            "scope",
+            "mask-toggle",
+            "mask",
+            "history",
+            "splitter",
+            "query",
+        ] {
+            cx.simulate_keystrokes("tab");
+            assert_eq!(focused_control(&modal, cx), Some(expected));
+        }
+        // Shift-Tab walks back, also from a chip.
+        cx.simulate_keystrokes("tab tab");
+        assert_eq!(focused_control(&modal, cx), Some("word"));
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(focused_control(&modal, cx), Some("case"));
+        // The chips moved nothing else.
+        assert!(!modal.read_with(cx, |m, _| m.case_sensitive()));
+    }
+
+    #[gpui::test]
+    async fn test_space_on_case_chip_toggles_case(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        modal.update_in(cx, |m, window, cx| m.focus_control("case", window, cx));
+        assert!(!modal.read_with(cx, |m, _| m.case_sensitive()));
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        assert!(modal.read_with(cx, |m, _| m.case_sensitive()));
+        // The chip keeps the focus: a typed key did not reach the query.
+        assert_eq!(focused_control(&modal, cx), Some("case"));
+    }
+
+    #[gpui::test]
+    async fn test_enter_on_a_chip_toggles_it_and_opens_no_hit(cx: &mut TestAppContext) {
+        let (workspace, modal, cx) = open_with_hit(cx).await;
+        modal.update_in(cx, |m, window, cx| m.focus_control("case", window, cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.case_sensitive()));
+        assert!(
+            workspace.read_with(cx, |w, cx| w
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .is_some()),
+            "Enter opened the hit instead"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_chip_click_toggles_and_keeps_the_query_focused(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        let regex = cx.debug_bounds("zenith-find-regex").expect("chip").center();
+        cx.simulate_click(regex, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.regex_on()));
+        assert_eq!(focused_control(&modal, cx), Some("query"));
+    }
+
+    #[gpui::test]
+    async fn test_include_row_mask_icon_toggles_the_mask(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        modal.update_in(cx, |m, window, cx| m.set_mask("*.php", window, cx));
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.mask_enabled()));
+        let icon = cx
+            .debug_bounds("zenith-find-mask-on")
+            .expect("mask icon")
+            .center();
+        cx.simulate_click(icon, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!modal.read_with(cx, |m, _| m.mask_enabled()));
+        cx.simulate_click(icon, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.mask_enabled()));
+    }
+
+    #[gpui::test]
+    async fn test_scope_button_opens_the_scope_menu(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        assert!(!modal.read_with(cx, |m, _| m.scope_menu_open()));
+        let button = cx
+            .debug_bounds("zenith-find-scope")
+            .expect("scope")
+            .center();
+        cx.simulate_click(button, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.scope_menu_open()));
     }
 }
 

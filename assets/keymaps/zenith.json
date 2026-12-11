@@ -71,6 +71,15 @@
     },
   },
   {
+    // The Find in Files controls that are not editors (toggle chips, scope and history buttons):
+    // the base keymap's context-less "tab" (menu::SelectNext) would move the picked result.
+    "context": "FindInFilesControl",
+    "bindings": {
+      "tab": "picker::ConfirmCompletion",
+      "shift-tab": "zenith_search::FocusPreviousField",
+    },
+  },
+  {
     // The Deployment dialog. Tab and Shift-Tab move between its controls; the base keymap's
     // context-less "tab" (menu::SelectNext) does nothing there. Enter on a button, tab or row is
     // handled by the control itself (menu::Confirm on it), not here.
