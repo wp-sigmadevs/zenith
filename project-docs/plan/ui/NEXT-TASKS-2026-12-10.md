@@ -76,3 +76,15 @@ Gutter menu UI-57; soft wrap; shared dialog styling pass; beta.4 (upstream sync 
 ## 5. Resume prompt for the home session
 
 Resume Zenith (repo ~/GithubRepos/zenith, branch ui/00-design-tokens). Read CLAUDE.md, project-docs/plan/ui/NEXT-TASKS-2026-12-10.md and .claude/handoff-ae9f32b2-58ae-4890-a838-30c6e73dcd3a.md, then the memory index. Standing rules as listed at the top of the first file. First check git status and log against origin and `df -h ~` (at least 30 GiB) and report. I will give my app-check results; then start lane A (UI-16 16.2), and lane B (UI-07b B3) in parallel only if I say go.
+
+## 6. Status 2026-12-11 (home machine, autopilot session)
+
+Done, all LOCAL (19 commits ahead of `origin/ui/00-design-tokens`, nothing pushed), gates after each: `cargo check -p zenith`, `cargo test -p zenith_search` (209 pass), clippy `--tests -D warnings`, rustfmt. Opus reviewed every chunk (T1 cap 2 rounds):
+- A1 UI-16 16.2 `4525d37ef6` + R1 `bc9efc529c` + R2 `9cf5841385`. Not fixed: remove-from-list does not survive restart (needs a public `workspace.rs` method, owner call); Tab does not reach list/preview; `open_buffer`-failure clear untested.
+- A2 UI-16 16.3 `ade5c87417`. Agent tag read once at popup creation (stale after switching tabs).
+- A3 UI-15 15.1 `4e3021dffc` + R1 `f8271e529a` (Tab no longer enters the preview: Tab there indented the file and close auto-saved). Edited existing test `test_tab_leaves_the_splitter_and_moves_no_height` (plan D6 vs old order), owner-delegated, flag it.
+- UI-15 15.2 `7eb5b9dae5` + R1 `58b291b4ff` + R2 `04b566f3ca` (R2 unreviewed: deleted the exact-glob hand-off; Open Files/Changed do not hand off). Scope cycle order differs from menu order (`Scope::CYCLE`).
+- UI-15 15.3 `203329afc3` + R1 `c63b406d55`; 15.4 `891b5bddc1` + R1 `cc4fa5adb9` (footer stays 48 px, board says 34).
+- Lane B (UI-07b B3-B8) BLOCKED: B1/B2 branch `worktree-agent-a8caac8c51a6ef136` exists only on the work machine; push it from there on the owner's word, or redo B1-B3 here.
+- Never rendered: UI-14.3, 16.1-16.3, 15.1-15.4. Owner checks are in each chunk's report in the commit bodies/plan §7.
+- Open (owner): push word (separate command); remove-from-list upstream method; kb access for mask-history ×; mask bad-glob error card; empty-state buttons Tab stops; accessibility review of 15.x rows; chunk 4.4 Q1; Trust 9.2-9.5 (T2, Opus plan first); item F 55.5; Bangla terminal (item C).
