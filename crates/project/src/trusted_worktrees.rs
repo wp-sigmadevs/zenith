@@ -815,28 +815,27 @@ fn find_worktree_in_store(
 /// The saved trust that makes a worktree trusted, see [`TrustedWorktreesStore::trusted_via`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrustSource {
-    /// This trusted path is the worktree's own root, or a parent of it.
+    /// A trusted path strictly above the worktree's root.
     Covering(PathBuf),
-    /// A single file worktree, trusted because this other path is trusted on its host.
-    SingleFileVia(PathBuf),
 }
 
 impl TrustSource {
     /// The trusted path that [`TrustedWorktreesStore::revoke`] takes to withdraw this trust.
     pub fn path(&self) -> &Path {
         match self {
-            Self::Covering(path) | Self::SingleFileVia(path) => path,
+            Self::Covering(path) => path,
         }
     }
 }
 
 impl TrustedWorktreesStore {
-    /// Why `worktree_id` is trusted: the saved trusted path covering it. Read-only, never emits.
+    /// Why a folder worktree is trusted: the saved trusted path strictly above its root that
+    /// covers it. Read-only, never emits.
     ///
-    /// `None` when the worktree is restricted or unknown, and also when there is no saved path to
-    /// name: `trust_all_worktrees` is on, or the worktree is invisible (internal to Zed).
-    /// With several covering paths the broadest one is named, so that revoking it ends all
-    /// of them (a path covering the worktree itself is preferred to a single-file source).
+    /// `None` when there is no such path to name: the worktree is restricted, unknown, a single
+    /// file or invisible (internal to Zed), it is trusted by its own path, or
+    /// `trust_all_worktrees` is on.
+    /// With several covering paths the broadest one is named, so that revoking it ends all of them.
     pub fn trusted_via(
         &self,
         worktree_store: &Entity<WorktreeStore>,
@@ -850,6 +849,7 @@ impl TrustedWorktreesStore {
         let store = worktree_store.read(cx);
         let worktree = store.worktree_for_id(worktree_id, cx)?.read(cx);
         if !worktree.is_visible()
+            || worktree.is_single_file()
             || self
                 .restricted
                 .get(&weak_worktree_store)
@@ -859,9 +859,12 @@ impl TrustedWorktreesStore {
         }
         let worktree_path = worktree.abs_path();
         let path_style = worktree.path_style();
-        let is_file = worktree.is_single_file();
+        let strictly_above = |trusted_abs_path: &Path| {
+            path_style.starts_with(&worktree_path, trusted_abs_path)
+                && !path_style.starts_with(trusted_abs_path, &worktree_path)
+        };
 
-        // Mirrors the auto-trust rules of `can_trust`.
+        // Mirrors the parent rule of `can_trust`.
         self.trusted_paths
             .get(&weak_worktree_store)?
             .iter()
@@ -869,29 +872,14 @@ impl TrustedWorktreesStore {
                 PathTrust::Worktree(trusted_id) => {
                     let trusted = store.worktree_for_id(*trusted_id, cx)?.read(cx);
                     let trusted_abs_path = trusted.abs_path();
-                    if *trusted_id == worktree_id
-                        || path_style.starts_with(&worktree_path, &trusted_abs_path)
-                    {
-                        Some(TrustSource::Covering(trusted_abs_path.to_path_buf()))
-                    } else if is_file && !trusted.is_single_file() {
-                        Some(TrustSource::SingleFileVia(trusted_abs_path.to_path_buf()))
-                    } else {
-                        None
-                    }
+                    strictly_above(&trusted_abs_path)
+                        .then(|| TrustSource::Covering(trusted_abs_path.to_path_buf()))
                 }
-                PathTrust::AbsPath(trusted_abs_path) => {
-                    if path_style.starts_with(&worktree_path, trusted_abs_path) {
-                        Some(TrustSource::Covering(trusted_abs_path.clone()))
-                    } else if is_file {
-                        Some(TrustSource::SingleFileVia(trusted_abs_path.clone()))
-                    } else {
-                        None
-                    }
-                }
+                PathTrust::AbsPath(trusted_abs_path) => strictly_above(trusted_abs_path)
+                    .then(|| TrustSource::Covering(trusted_abs_path.clone())),
             })
             .min_by_key(|source| {
                 (
-                    matches!(source, TrustSource::SingleFileVia(_)),
                     source.path().components().count(),
                     source.path().to_path_buf(),
                 )
@@ -904,8 +892,14 @@ impl TrustedWorktreesStore {
     /// with `serialize`, which replaces a pending one. Never trusts anything.
     ///
     /// `worktree_store` is the caller's store: refused with an error unless it is a local one
-    /// tracked for trust (remote hosts and collab guests keep their trust elsewhere).
+    /// tracked for trust (remote hosts and collab guests keep their trust elsewhere), and also
+    /// refused while `trust_all_worktrees` is on, which would hide the revoke.
+    /// Only a trusted path that actually exists is removed: a `path` deeper than the parent that
+    /// grants the trust is `Ok` but changes nothing, so pass the path from [`TrustSource::path`].
     /// Paths are compared as spelled, there is no case folding or symlink resolution.
+    ///
+    /// `serialize` runs synchronously inside this call (it must not read [`TrustedWorktrees`]).
+    /// A save that gets cancelled before it ran did not save: the caller must not restart it.
     pub fn revoke<S>(
         &mut self,
         worktree_store: &Entity<WorktreeStore>,
@@ -926,27 +920,33 @@ impl TrustedWorktreesStore {
                 .is_some_and(|store_data| store_data.host.is_none()),
             "trust can only be revoked on a local worktree store tracked for trust"
         );
+        anyhow::ensure!(
+            !ProjectSettings::get_global(cx).session.trust_all_worktrees,
+            "trust cannot be revoked while all worktrees are trusted"
+        );
         let path_style = worktree_store.read(cx).path_style();
         anyhow::ensure!(
             path_style.is_absolute(path),
             "cannot revoke trust of non-absolute path {path:?}"
         );
 
-        let local_stores = self
+        let local_store_keys = self
             .worktree_stores
             .iter()
             .filter(|(_, store_data)| store_data.host.is_none())
-            .filter_map(|(worktree_store, _)| worktree_store.upgrade())
+            .map(|(worktree_store, _)| worktree_store.clone())
             .collect::<Vec<_>>();
-        for local_store in &local_stores {
-            let Some(trusted_paths) = self.trusted_paths.get_mut(&local_store.downgrade()) else {
+        // Closed stores too: their entries are still saved by `trusted_paths_for_serialization`.
+        for weak_store in &local_store_keys {
+            let Some(trusted_paths) = self.trusted_paths.get_mut(weak_store) else {
                 continue;
             };
+            let local_store = weak_store.upgrade();
             trusted_paths.retain(|trusted_path| match trusted_path {
                 PathTrust::AbsPath(abs_path) => !path_style.starts_with(abs_path, path),
                 PathTrust::Worktree(worktree_id) => local_store
-                    .read(cx)
-                    .worktree_for_id(*worktree_id, cx)
+                    .as_ref()
+                    .and_then(|local_store| local_store.read(cx).worktree_for_id(*worktree_id, cx))
                     .is_none_or(|worktree| {
                         !path_style.starts_with(worktree.read(cx).abs_path(), path)
                     }),
@@ -957,7 +957,7 @@ impl TrustedWorktreesStore {
             db_trusted_paths.retain(|trusted_path| !path_style.starts_with(trusted_path, path));
         }
 
-        for local_store in &local_stores {
+        for local_store in local_store_keys.iter().filter_map(|store| store.upgrade()) {
             let worktree_ids = local_store
                 .read(cx)
                 .worktrees()
@@ -965,7 +965,7 @@ impl TrustedWorktreesStore {
                 .collect::<Vec<_>>();
             for worktree_id in worktree_ids {
                 // Restricts, and emits, what is not trusted anymore.
-                self.can_trust(local_store, worktree_id, cx);
+                self.can_trust(&local_store, worktree_id, cx);
             }
         }
 

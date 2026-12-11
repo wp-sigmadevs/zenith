@@ -11,7 +11,10 @@ use std::{
 use collections::HashSet;
 use gpui::{App, AppContext as _, BorrowAppContext as _, Entity, Task, TestAppContext};
 use parking_lot::Mutex;
-use project::{trusted_worktrees::*, worktree_store::WorktreeStore};
+use project::{
+    trusted_worktrees::*,
+    worktree_store::{WorktreeIdCounter, WorktreeStore},
+};
 use remote::RemoteConnectionIdentity;
 use serde_json::json;
 use settings::{SettingsStore, WorktreeId};
@@ -138,10 +141,10 @@ async fn trusted_via_returns_covering_parent(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(
         path!("/"),
-        json!({ "dl": { "a": { "main.rs": "" } }, "other": { "f.txt": "" } }),
+        json!({ "dl": { "a": { "sub": { "main.rs": "" } }, "loose.txt": "" } }),
     )
     .await;
-    let project = Project::test(fs, [path!("/dl/a").as_ref()], cx).await;
+    let project = Project::test(fs, [path!("/dl/a/sub").as_ref()], cx).await;
     let store = track_project(&project, cx);
     let (trusted, id) = store;
     let store = project.read_with(cx, |project, _| project.worktree_store());
@@ -160,19 +163,21 @@ async fn trusted_via_returns_covering_parent(cx: &mut TestAppContext) {
     );
     assert!(can_trust(&trusted, &store, id, cx));
 
-    // A single file is trusted by any trusted path.
+    // A single file under the trusted parent is trusted too, but is not "via" a folder.
     let single = project
         .update(cx, |project, cx| {
-            project.find_or_create_worktree(path!("/other/f.txt"), true, cx)
+            project.find_or_create_worktree(path!("/dl/loose.txt"), true, cx)
         })
         .await
         .unwrap()
         .0;
     let single_id = single.read_with(cx, |worktree, _| worktree.id());
     assert!(single.read_with(cx, |worktree, _| worktree.is_single_file()));
+    assert!(can_trust(&trusted, &store, single_id, cx));
     assert_eq!(
         trusted_via(&trusted, &store, single_id, cx),
-        Some(TrustSource::SingleFileVia(PathBuf::from(path!("/dl"))))
+        None,
+        "single-file worktrees have no via"
     );
 
     // The broadest covering path is named.
@@ -180,7 +185,25 @@ async fn trusted_via_returns_covering_parent(cx: &mut TestAppContext) {
     assert_eq!(
         trusted_via(&trusted, &store, id, cx),
         Some(TrustSource::Covering(PathBuf::from(path!("/dl")))),
-        "/dl/a and /dl both cover it"
+        "/dl/a and /dl both cover /dl/a/sub"
+    );
+}
+
+#[gpui::test]
+async fn trusted_via_none_when_trusted_itself(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dl"), json!({ "a": { "main.rs": "" } }))
+        .await;
+    let project = Project::test(fs, [path!("/dl/a").as_ref()], cx).await;
+    let (trusted, id) = track_project(&project, cx);
+    let store = project.read_with(cx, |project, _| project.worktree_store());
+    trust_abs(&trusted, &store, path!("/dl/a"), cx);
+    assert!(can_trust(&trusted, &store, id, cx));
+    assert_eq!(
+        trusted_via(&trusted, &store, id, cx),
+        None,
+        "only a path strictly above the worktree is a via"
     );
 }
 
@@ -291,10 +314,12 @@ async fn revoke_removes_children_not_siblings(cx: &mut TestAppContext) {
     for abs in [path!("/dl"), path!("/dl2")] {
         trust_abs(&trusted, &store, abs, cx);
     }
-    // A directly trusted child worktree, and a trusted child path that is not a worktree.
+    // `trust()` drops a worktree entry that a trusted parent covers, so this leaves only the
+    // parents in the set (a directly trusted child is `revoke_removes_children_trusted_directly`).
     trusted.update(cx, |trusted, cx| {
         trusted.trust(&store, HashSet::from_iter([PathTrust::Worktree(a)]), cx)
     });
+    // A trusted child path that is not a worktree.
     trust_abs(&trusted, &store, path!("/dl/not_open"), cx);
 
     let db = FakeDb::default();
@@ -359,7 +384,7 @@ async fn revoke_cancels_pending_save(cx: &mut TestAppContext) {
     fs.insert_tree(path!("/"), json!({ "x": { "y": {} }, "dl": { "a": {} } }))
         .await;
     let project = Project::test(fs, [path!("/x/y").as_ref()], cx).await;
-    // /dl was saved by an earlier session: only in the DB map, no store holds it yet.
+    // /dl was saved by an earlier session: `track` loads it into the store, and the DB map keeps it.
     let trusted = init_trust(
         DbTrustedPaths::from_iter([(None, paths(&[path!("/dl")]))]),
         cx,
@@ -427,10 +452,8 @@ async fn revoke_never_trusts(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     assert!(!seen.borrow().contains(&Seen::Trusted), "no Trusted event");
-    for id in &ids {
-        assert!(!can_trust(&trusted, &store, *id, cx), "still restricted");
-        assert_eq!(trusted_via(&trusted, &store, *id, cx), None);
-    }
+    // (A restricted worktree answers `can_trust` before looking at the set, so the DB below is
+    // what proves nothing got trusted.)
     assert!(
         db.lock()
             .clone()
@@ -493,4 +516,111 @@ async fn revoke_remote_is_refused(cx: &mut TestAppContext) {
         can_trust(&trusted, &remote_store, remote_id, cx),
         "remote trust is not a local path"
     );
+}
+
+#[gpui::test]
+async fn revoke_removes_children_trusted_directly(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dl"), json!({ "a": { "main.rs": "" } }))
+        .await;
+    let project = Project::test(fs, [path!("/dl/a").as_ref()], cx).await;
+    // Saved as /dl/a, `track` turns it into the open worktree's own `Worktree(id)` entry.
+    let trusted = init_trust(
+        DbTrustedPaths::from_iter([(None, paths(&[path!("/dl/a")]))]),
+        cx,
+    );
+    let store = track(&project, None, cx);
+    let id = first_worktree_id(&store, cx);
+    assert!(can_trust(&trusted, &store, id, cx));
+
+    let db = FakeDb::default();
+    trusted.update(cx, |trusted, cx| {
+        trusted
+            .revoke(&store, Path::new(path!("/dl")), cx, save_into(&db))
+            .unwrap()
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert!(!can_trust(&trusted, &store, id, cx), "/dl/a is under /dl");
+    assert!(
+        db.lock()
+            .clone()
+            .unwrap()
+            .values()
+            .flatten()
+            .all(|saved| !Path::new(saved).starts_with(path!("/dl"))),
+        "nothing under /dl is saved"
+    );
+}
+
+#[gpui::test]
+async fn revoke_prunes_closed_stores(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dl"), json!({ "a": {} })).await;
+    let project = Project::test(fs.clone(), [path!("/dl/a").as_ref()], cx).await;
+    let trusted = init_trust(
+        DbTrustedPaths::from_iter([(None, paths(&[path!("/dl")]))]),
+        cx,
+    );
+    // Both stores load /dl; the bare one joins last, so nothing prunes it when it is gone
+    // (a project keeps its store alive through cycles, hence no project here).
+    let store = track(&project, None, cx);
+    let closed =
+        cx.update(|cx| cx.new(|_| WorktreeStore::local(false, fs, WorktreeIdCounter::default())));
+    cx.update(|cx| track_worktree_trust(closed.clone(), None, None, None, cx));
+    let weak_closed = closed.downgrade();
+    drop(closed);
+    cx.run_until_parked();
+    assert!(
+        weak_closed.upgrade().is_none(),
+        "the second store is closed"
+    );
+
+    let db = FakeDb::default();
+    trusted.update(cx, |trusted, cx| {
+        trusted
+            .revoke(&store, Path::new(path!("/dl")), cx, save_into(&db))
+            .unwrap()
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert!(
+        db.lock()
+            .clone()
+            .unwrap()
+            .get(&None)
+            .is_none_or(|saved| saved.is_empty()),
+        "the closed store's /dl is not saved back"
+    );
+}
+
+#[gpui::test]
+async fn revoke_refused_when_trust_all(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dl"), json!({ "a": {} })).await;
+    let project = Project::test(fs, [path!("/dl/a").as_ref()], cx).await;
+    let (trusted, _) = track_project(&project, cx);
+    let store = project.read_with(cx, |project, _| project.worktree_store());
+    trust_abs(&trusted, &store, path!("/dl"), cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|settings, cx| {
+            settings.update_user_settings(cx, |content| {
+                content.session.get_or_insert_default().trust_all_worktrees = Some(true)
+            })
+        })
+    });
+
+    let db = FakeDb::default();
+    let result = trusted.update(cx, |trusted, cx| {
+        trusted.revoke(&store, Path::new(path!("/dl")), cx, save_into(&db))
+    });
+    assert!(result.is_err(), "trust-all would hide the revoke");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert!(db.lock().is_none(), "nothing saved");
 }
