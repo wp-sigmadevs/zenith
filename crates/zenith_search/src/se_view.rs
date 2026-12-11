@@ -97,13 +97,16 @@ pub(crate) fn search_row(editor: &Arc<dyn ErasedEditor>, window: &mut Window, cx
 
 /// Recent Files' and Recent Locations' whole header row (the picker's editor slot): title,
 /// the 32 px filter field, the Opened | Edited switch (Recent Files only) and the key that
-/// opens the popup. 52 px, lines below.
+/// opens the popup. 52 px, lines below. `width` is the popup's whole inner width when the
+/// picker holding this row is narrower (Recent Files: the list column), so the row spans the
+/// popup and overflows its column.
 pub(crate) fn recent_header(
     title: &'static str,
     filter_label: &'static str,
     editor: &Arc<dyn ErasedEditor>,
     switch: Option<Segmented>,
     keys: Option<KeyCaps>,
+    width: Option<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
@@ -112,6 +115,7 @@ pub(crate) fn recent_header(
     h_flex()
         .debug_selector(|| "zenith-popup-header".into())
         .flex_none()
+        .when_some(width, |this, width| this.w(width))
         .h(px(52.))
         .pl(px(16.))
         .pr(px(12.))
@@ -323,6 +327,17 @@ pub(crate) type Hint = (&'static str, KeyCaps, &'static str);
 /// The footer, always shown: the picked file's path (when there is one), then one keycap
 /// group and label per hint.
 pub(crate) fn footer(path: Option<String>, hints: Vec<Hint>, cx: &App) -> AnyElement {
+    footer_with(path, hints, px(30.), cx)
+}
+
+/// Recent Files' footer: the board's 34 px band (33 and its top line), hints only.
+pub(crate) const RECENT_FOOTER_HEIGHT: Pixels = px(34.);
+
+pub(crate) fn recent_footer(hints: Vec<Hint>, cx: &App) -> AnyElement {
+    footer_with(None, hints, RECENT_FOOTER_HEIGHT - px(1.), cx)
+}
+
+fn footer_with(path: Option<String>, hints: Vec<Hint>, row: Pixels, cx: &App) -> AnyElement {
     let c = cx.theme().colors();
     v_flex()
         .debug_selector(|| "zenith-popup-footer".into())
@@ -339,7 +354,7 @@ pub(crate) fn footer(path: Option<String>, hints: Vec<Hint>, cx: &App) -> AnyEle
         }))
         .child(
             h_flex()
-                .h(px(30.))
+                .h(row)
                 .px(px(12.))
                 .gap(px(14.))
                 .overflow_hidden()
@@ -461,5 +476,87 @@ pub(crate) fn empty_state(query: &str, include: Option<ZButton>, find: ZButton) 
         .items_center()
         .justify_center()
         .child(state)
+        .into_any_element()
+}
+
+/// Recent Files with a filter that matched nothing: in the list column, with the way back.
+pub(crate) fn recent_empty_state(query: &str, clear: ZButton) -> AnyElement {
+    let state = EmptyState::new(
+        IconName::MagnifyingGlass,
+        format!(
+            "Nothing matches \u{201c}{}\u{201d}",
+            util::truncate_and_trailoff(query, 40)
+        ),
+    )
+    .description("No recent file or tool window has that name.")
+    .action(
+        div()
+            .debug_selector(|| "zenith-recent-clear".into())
+            .child(clear),
+    );
+    v_flex()
+        .id("zenith-recent-empty")
+        .debug_selector(|| "zenith-recent-empty".into())
+        .role(Role::Status)
+        .flex_1()
+        .min_h_0()
+        .items_center()
+        .justify_center()
+        .child(state)
+        .into_any_element()
+}
+
+/// The preview's 30 px header: the file's icon and name, its folder, and what the preview
+/// shows ("line 24 · last position"), the pill at the right end.
+pub(crate) fn preview_header(
+    icon: Option<AnyElement>,
+    name: SharedString,
+    folder: Option<String>,
+    pill: String,
+    muted: Color,
+    cx: &App,
+) -> AnyElement {
+    h_flex()
+        .debug_selector(|| "zenith-recent-preview-header".into())
+        .flex_none()
+        .h(px(30.))
+        .px(px(14.))
+        .gap(px(8.))
+        .border_b_1()
+        .border_color(cx.theme().colors().border_variant)
+        .children(icon)
+        .child(
+            div().flex_none().child(
+                Label::new(name)
+                    .size(LabelSize::Custom(T::FS_BASE))
+                    .weight(FontWeight::SEMIBOLD),
+            ),
+        )
+        .children(folder.map(|folder| {
+            HighlightedLabel::new(folder, Vec::new())
+                .size(LabelSize::Custom(T::FS_SMALL))
+                .color(muted)
+                .truncate_middle()
+        }))
+        .child(div().flex_1())
+        .child(
+            div()
+                .debug_selector(|| "zenith-recent-preview-pill".into())
+                .flex_none()
+                .child(zenith_ui::Pill::new("zenith-recent-preview-pill", pill)),
+        )
+        .into_any_element()
+}
+
+/// What the preview shows when nothing is to be shown: a tool window is picked, or no rows.
+pub(crate) fn no_preview() -> AnyElement {
+    v_flex()
+        .id("zenith-recent-no-preview")
+        .debug_selector(|| "zenith-recent-no-preview".into())
+        .role(Role::Status)
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .child(EmptyState::new(IconName::File, "No preview"))
         .into_any_element()
 }

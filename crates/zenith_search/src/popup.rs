@@ -37,7 +37,8 @@ impl PopupKind {
     fn default_width(self) -> Rems {
         match self {
             Self::Search => rems(40.),
-            Self::Recent => rems(48.),
+            // The 372 px list column and the preview beside it (UI-16 D8).
+            Self::Recent => rems(70.),
             Self::Find => rems(44.),
             Self::Usages => rems(40.),
         }
@@ -46,9 +47,18 @@ impl PopupKind {
     fn min_width(self) -> Rems {
         match self {
             Self::Search => rems(28.),
-            Self::Recent => rems(34.),
+            Self::Recent => rems(48.),
             Self::Find => rems(36.),
             Self::Usages => rems(30.),
+        }
+    }
+
+    /// The body's height until the user drags the grip, for the popups whose body is a fixed
+    /// frame (the list column beside the preview) and cannot grow with its rows.
+    fn default_body_height(self) -> Option<Pixels> {
+        match self {
+            Self::Recent => Some(px(600.)),
+            Self::Search | Self::Find | Self::Usages => None,
         }
     }
 
@@ -56,7 +66,9 @@ impl PopupKind {
     fn min_body_height(self) -> Pixels {
         match self {
             // The search box and two rows.
-            Self::Search | Self::Recent => px(120.),
+            Self::Search => px(120.),
+            // The 52 px header, three 32 px rows and the 34 px footer.
+            Self::Recent => px(182.),
             // The query fields, three result rows, the default preview and the footer.
             Self::Find => px(445.),
             // Three rows and the footer.
@@ -196,9 +208,10 @@ impl Frame {
             .try_global::<PopupSizes>()
             .and_then(|sizes| sizes.cards.get(&kind))
             .copied();
+        let default_height = kind.default_body_height();
         let wanted = size(
             stored.map_or(kind.default_width().to_pixels(rem), |size| size.width),
-            stored.map_or(Pixels::ZERO, |size| size.height),
+            stored.map_or(default_height.unwrap_or(Pixels::ZERO), |size| size.height),
         );
         let clamped = clamp_size(
             kind,
@@ -207,7 +220,10 @@ impl Frame {
             max,
             rem,
         );
-        (clamped.width, stored.map(|_| clamped.height))
+        (
+            clamped.width,
+            (stored.is_some() || default_height.is_some()).then_some(clamped.height),
+        )
     }
 
     /// Fixes the popup at the height it is painted at, if the user has not sized

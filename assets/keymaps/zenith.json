@@ -204,6 +204,9 @@
       // Switcher: more ⌃Tab steps down the list, ⌃⇧Tab back up.
       "ctrl-tab": "zenith_search::Switcher",
       "ctrl-shift-tab": "menu::SelectPrevious",
+      // Recent Files: drops the picked file from the list (PhpStorm uses plain Backspace,
+      // which the filter needs). Anywhere else it falls through to the editor's own meaning.
+      "secondary-backspace": "zenith_search::RemoveFromRecent",
     },
   },
   {
