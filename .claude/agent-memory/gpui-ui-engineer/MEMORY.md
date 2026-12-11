@@ -36,3 +36,4 @@
 - [Zoomed overlay vs rails facts](gpui-zoomed-overlay-rails-facts.md) — absolute overlay ignores rail padding, selectors, test recipe (2026-12-06)
 - [Newline comment facts](gpui-newline-comment-facts.md) — hook location, doc-comment test setup, pre-existing editor test timeouts (zenith editor hook)
 - [Consent modal facts](gpui-consent-modal-facts.md) — non-dismissable ModalView, test db global, real-socket test, forget mechanism (zenith_ide_server 06.5c)
+- [Recent preview facts](gpui-recent-preview-facts.md) — header-overflow layout, selected_index_changed lease trap, persisted history hide, sabotage mtime trap (zenith_search 16.2)
