@@ -170,8 +170,8 @@ Fork rule: README.md must start with the `> [!IMPORTANT]` review line; add it if
   5. `mask_history.rs`: add `pub(crate) fn forget(mask: &str, cx: &mut App)` and `pub(crate) fn clear(cx: &mut App)` that edit the list and write it like `remember` (`:85-97`). Unit tests beside the existing ones: `test_forget_removes_one_mask`, `test_clear_leaves_the_defaults` (empty history offers `DEFAULT_MASKS`, `:139`).
   6. `render_mask_history` `:1278`: menu `header("Recent masks")`, each entry `IconName::HistoryRerun` + mono mask + an end × button that calls `forget` (use `ContextMenu::custom_entry` with a row element if `toggleable_entry` cannot hold a button; check `context_menu.rs` for `custom_entry`, cite it), separator, "Clear history" entry (disabled when the list equals the defaults).
 - Tests:
-  - `test_invalid_regex_shows_pattern_error`: regex on, query `add_(action|filter(`; `pattern_error()` is `Some` and contains "unclosed"; footer summary is "Pattern error".
-  - `test_no_results_offers_libraries_and_clear_mask`: query "zzzz" with mask `*.php` on; `debug_bounds("zenith-find-include-libs")` and `("zenith-find-clear-mask")` are `Some`; click clear mask → `mask_enabled()` false.
+  - `test_invalid_regex_shows_pattern_error`: regex on, query `add_(action|filter(`; `pattern_error()` is `Some` and contains "without closing parenthesis" (the text is fancy_regex's one-line "Parsing error at position N: ...", not "unclosed"); footer summary is "Pattern error".
+  - `test_no_results_offers_libraries_and_clear_mask`: query "zzzz" with mask `*.php` on; `debug_bounds("zenith-find-include-libs")` and `("zenith-find-clear-mask")` are `Some`; click clear mask → `mask_enabled()` false and the typed mask text is kept (Clear mask only unticks).
   - `test_footer_reports_search_time`: after a search, `searched_in` is `Some`.
 - Commit: `feat(zenith_search): Find in Files footer, empty, no-result and pattern-error states`
 - Reviewers: `code-reviewer`, `accessibility-engineer`.

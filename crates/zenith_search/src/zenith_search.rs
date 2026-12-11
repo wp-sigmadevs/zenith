@@ -9240,7 +9240,8 @@ mod tests {
         cx.simulate_click(clear.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         assert!(!modal.read_with(cx, |m, _| m.mask_enabled()));
-        assert_eq!(modal.read_with(cx, |m, cx| m.mask_text(cx)), "");
+        // Only switched off: the typed mask stays, for the icon to turn back on.
+        assert_eq!(modal.read_with(cx, |m, cx| m.mask_text(cx)), "*.php");
         redraw(cx, 2);
         // No mask left to clear; Libraries is still on offer.
         assert!(cx.debug_bounds("zenith-find-clear-mask").is_none());

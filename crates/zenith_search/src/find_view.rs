@@ -39,8 +39,9 @@ pub(crate) fn plural_files(count: usize) -> String {
     )
 }
 
-/// The reason out of a regex compile error, which spans several lines (the pattern, a caret,
-/// then `error: unclosed group`): "unclosed group".
+/// The reason out of a regex compile error. A plain `regex` error spans several lines (the
+/// pattern, a caret, then `error: unclosed group`) and fancy_regex wraps it as a compile error:
+/// both give the reason alone. A fancy_regex parse error is one line and stands as it is.
 pub(crate) fn short_pattern_error(error: &str) -> String {
     error
         .lines()

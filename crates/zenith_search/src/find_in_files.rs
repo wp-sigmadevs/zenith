@@ -1274,14 +1274,11 @@ impl FindInFilesModal {
         (self.mask_enabled && !mask.is_empty()).then_some(mask)
     }
 
-    /// "Clear mask" on the "no matches" card: the mask goes, the search runs again.
+    /// "Clear mask" on the "no matches" card: the mask is switched off and the search runs again.
+    /// The typed mask stays in its box (it may not be in the history yet): the icon turns it back on.
     fn clear_mask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Off first: emptying the box searches again, and must do it without the mask.
-        self.mask_enabled = false;
-        self.mask
-            .update(cx, |editor, cx| editor.set_text("", window, cx));
+        self.toggle(window, cx, |this| this.mask_enabled = false);
         window.focus(&self.query.read(cx).focus_handle(cx), cx);
-        cx.notify();
     }
 
     /// Matching lines' matches, and the files they are in.
