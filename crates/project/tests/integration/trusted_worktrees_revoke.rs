@@ -533,6 +533,11 @@ async fn revoke_removes_children_trusted_directly(cx: &mut TestAppContext) {
     let store = track(&project, None, cx);
     let id = first_worktree_id(&store, cx);
     assert!(can_trust(&trusted, &store, id, cx));
+    assert_eq!(
+        trusted_via(&trusted, &store, id, cx),
+        None,
+        "trusted by its own entry, no parent to name"
+    );
 
     let db = FakeDb::default();
     trusted.update(cx, |trusted, cx| {
@@ -604,7 +609,7 @@ async fn revoke_refused_when_trust_all(cx: &mut TestAppContext) {
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(path!("/dl"), json!({ "a": {} })).await;
     let project = Project::test(fs, [path!("/dl/a").as_ref()], cx).await;
-    let (trusted, _) = track_project(&project, cx);
+    let (trusted, id) = track_project(&project, cx);
     let store = project.read_with(cx, |project, _| project.worktree_store());
     trust_abs(&trusted, &store, path!("/dl"), cx);
     cx.update(|cx| {
@@ -623,4 +628,60 @@ async fn revoke_refused_when_trust_all(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
     assert!(db.lock().is_none(), "nothing saved");
+
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|settings, cx| {
+            settings.update_user_settings(cx, |content| {
+                content.session.get_or_insert_default().trust_all_worktrees = Some(false)
+            })
+        })
+    });
+    assert!(
+        trusted_via(&trusted, &store, id, cx).is_some(),
+        "the refused revoke removed nothing in memory"
+    );
+}
+
+/// Upstream `can_trust` trusts a single file while any other path on the host is trusted, so
+/// revoking the folder over it does not restrict it (and emits nothing for it).
+#[gpui::test]
+async fn revoke_keeps_single_files_while_other_path_trusted(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/"),
+        json!({ "dl": { "a": {}, "loose.txt": "" }, "other": {} }),
+    )
+    .await;
+    let project = Project::test(fs, [path!("/dl/a").as_ref()], cx).await;
+    let (trusted, id) = track_project(&project, cx);
+    let store = project.read_with(cx, |project, _| project.worktree_store());
+    trust_abs(&trusted, &store, path!("/dl"), cx);
+    trust_abs(&trusted, &store, path!("/other"), cx);
+    let loose = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path!("/dl/loose.txt"), true, cx)
+        })
+        .await
+        .unwrap()
+        .0;
+    let loose_id = loose.read_with(cx, |worktree, _| worktree.id());
+    assert!(loose.read_with(cx, |worktree, _| worktree.is_single_file()));
+    assert!(can_trust(&trusted, &store, loose_id, cx));
+
+    let db = FakeDb::default();
+    trusted.update(cx, |trusted, cx| {
+        trusted
+            .revoke(&store, Path::new(path!("/dl")), cx, save_into(&db))
+            .unwrap()
+    });
+
+    assert!(
+        !can_trust(&trusted, &store, id, cx),
+        "the folder is restricted"
+    );
+    assert!(
+        can_trust(&trusted, &store, loose_id, cx),
+        "the single file stays trusted: /other is still trusted on this host"
+    );
 }

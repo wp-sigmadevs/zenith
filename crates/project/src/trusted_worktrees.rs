@@ -898,6 +898,12 @@ impl TrustedWorktreesStore {
     /// grants the trust is `Ok` but changes nothing, so pass the path from [`TrustSource::path`].
     /// Paths are compared as spelled, there is no case folding or symlink resolution.
     ///
+    /// Caveats, both upstream behaviour:
+    /// * A single file worktree under `path` stays trusted while any other path on the host is
+    ///   trusted (`can_trust`), with no event and no error.
+    /// * Language servers that already run and project settings that were already applied are not
+    ///   stopped or unloaded: the caller has to prompt for a restart.
+    ///
     /// `serialize` runs synchronously inside this call (it must not read [`TrustedWorktrees`]).
     /// A save that gets cancelled before it ran did not save: the caller must not restart it.
     pub fn revoke<S>(
