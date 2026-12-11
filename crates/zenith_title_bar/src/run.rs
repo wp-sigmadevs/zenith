@@ -370,7 +370,7 @@ pub fn init(cx: &mut App) {
 
 /// Whether running project code is off: a worktree is restricted, or the trust state cannot
 /// be read (no store), which fails closed.
-fn is_restricted(project: &Entity<Project>, cx: &App) -> bool {
+pub(crate) fn is_restricted(project: &Entity<Project>, cx: &App) -> bool {
     TrustedWorktrees::try_get_global(cx).is_none_or(|store| {
         store
             .read(cx)
