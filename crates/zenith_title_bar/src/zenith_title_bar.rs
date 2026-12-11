@@ -6,6 +6,10 @@ mod restricted;
 mod restricted_tests;
 mod run;
 mod switcher_rows;
+#[cfg_attr(not(test), allow(dead_code))] // the chip in (iii) calls it
+mod trusted_via;
+#[cfg(test)]
+mod trusted_via_tests;
 
 use std::collections::HashMap;
 
