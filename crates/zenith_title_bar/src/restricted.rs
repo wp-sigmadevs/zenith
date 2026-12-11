@@ -1,4 +1,5 @@
-//! The title-bar Restricted Mode badge, its popover and the 4 s "Trusted" chip (UI-09 9.3a).
+//! The title-bar Restricted Mode badge, its popover and the 4 s "Trusted" chip (UI-09 9.3a), and
+//! the "Trusted via ~/X" chip with its Revoke popover (9.3b iii).
 //!
 //! State is read from the trust store every render (`TrustedWorktrees::has_restricted_worktrees`);
 //! the only stored state is `RecentlyTrusted`, one timer per worktree store that was trusted in
@@ -7,13 +8,13 @@
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, FontWeight, Global, Hsla, MouseDownEvent, Rems, Render, Role, Task,
-    WeakEntity, Window,
+    Anchor, AnyElement, App, ClickEvent, Context, DismissEvent, Div, Entity, EntityId,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Global, Hsla, MouseDownEvent, Rems, Render,
+    Role, SharedString, Stateful, Task, WeakEntity, Window,
 };
 use project::{
     Project,
-    trusted_worktrees::{TrustedWorktrees, TrustedWorktreesEvent},
+    trusted_worktrees::{TrustSource, TrustedWorktrees, TrustedWorktreesEvent},
 };
 use settings::Settings as _;
 use ui::{PopoverMenu, StatefulInteractiveElement as _, Tooltip, prelude::*};
@@ -23,15 +24,22 @@ use zenith_ui::{
     tokens as T,
 };
 
-use crate::{ZenithTitleBarSettings, run};
+use crate::{ZenithTitleBarSettings, run, trusted_via};
 
 /// How long the "Trusted" chip stays after a project is trusted.
 const TRUSTED_CHIP: Duration = Duration::from_secs(4);
 /// Board 14: the badge popover is 340 px wide.
 const W_POPOVER: Rems = rems(340. / 16.);
 const BADGE_HEIGHT: f32 = 22.;
+/// The "Trusted via" chip is at most this wide, whatever the folder.
+const VIA_MAX_WIDTH: Rems = rems(16.);
 /// Key context of the badge button; the keymap adds Space.
 const BADGE_CONTEXT: &str = "ZenithRestrictedBadge";
+
+#[cfg(test)]
+pub(crate) fn via_max_width(window: &Window) -> gpui::Pixels {
+    VIA_MAX_WIDTH.to_pixels(window.rem_size())
+}
 
 #[cfg(test)]
 pub(crate) fn popover_width(window: &Window) -> gpui::Pixels {
@@ -45,11 +53,13 @@ pub(crate) struct RecentlyTrusted(pub(crate) HashMap<EntityId, Task<()>>);
 
 impl Global for RecentlyTrusted {}
 
-/// What the title bar shows in the badge slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the title bar shows in the badge slot. `Via` comes last: it stays hidden while anything is
+/// restricted and during the 4 s "Trusted" chip.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Slot {
     Badge,
     Chip,
+    Via(TrustSource),
 }
 
 pub(crate) fn init(cx: &mut App) {
@@ -81,8 +91,9 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-/// Which of the badge or the chip the title bar shows for `project`, if either. The setting is
-/// read only once one of them applies, so the common (trusted, quiet) path reads nothing else.
+/// Which of the badge, the chip or the "Trusted via" chip the title bar shows for `project`, if
+/// any. The setting is read only once one of them applies, so the common (trusted, quiet) path
+/// reads nothing else.
 pub(crate) fn slot(project: &Entity<Project>, cx: &App) -> Option<Slot> {
     let store = project.read(cx).worktree_store();
     let slot = if TrustedWorktrees::has_restricted_worktrees(&store, cx) {
@@ -93,6 +104,8 @@ pub(crate) fn slot(project: &Entity<Project>, cx: &App) -> Option<Slot> {
         && !run::is_restricted(project, cx)
     {
         Slot::Chip
+    } else if let Some(source) = trusted_via::source(project, cx) {
+        Slot::Via(source)
     } else {
         return None;
     };
@@ -112,7 +125,7 @@ pub fn restricted_badge(
         Slot::Badge => {
             let workspace = workspace.clone();
             PopoverMenu::new("zenith-restricted-popover")
-                .trigger(RestrictedTrigger::new(workspace.clone()))
+                .trigger(RestrictedTrigger::new(workspace.clone(), Kind::Restricted))
                 .menu(move |window, cx| {
                     Some(cx.new(|cx| RestrictedPopover::new(workspace.clone(), window, cx)))
                 })
@@ -121,7 +134,61 @@ pub fn restricted_badge(
                 .into_any_element()
         }
         Slot::Chip => chip(cx).into_any_element(),
+        Slot::Via(source) => {
+            let folder = trusted_via::via_label(source.path());
+            let (workspace, project) = (workspace.clone(), project.clone());
+            PopoverMenu::new("zenith-trusted-via-popover")
+                .trigger(RestrictedTrigger::new(
+                    workspace.clone(),
+                    Kind::Via(folder.clone()),
+                ))
+                .menu(move |window, cx| {
+                    Some(cx.new(|cx| {
+                        TrustedViaPopover::new(
+                            workspace.clone(),
+                            project.clone(),
+                            folder.clone(),
+                            window,
+                            cx,
+                        )
+                    }))
+                })
+                .anchor(Anchor::TopLeft)
+                .into_any_element()
+        }
     })
+}
+
+/// The words of the "Trusted via" chip and popover for the folder `~/X`. The tooltip never says
+/// "every": a single-file worktree under the folder can stay trusted.
+pub(crate) struct ViaCopy {
+    pub(crate) chip: String,
+    pub(crate) tooltip: String,
+    pub(crate) title: String,
+    pub(crate) body: String,
+}
+
+impl ViaCopy {
+    pub(crate) fn new(folder: &str) -> Self {
+        Self {
+            chip: format!("Trusted via {folder}"),
+            tooltip: format!("Trusted because {folder} is trusted"),
+            title: format!("Trusted via {folder}"),
+            body: format!("Projects in {folder} are trusted, so this one is too."),
+        }
+    }
+}
+
+/// `(border, text, check icon)` of the "Trusted via" chip. It is neutral (no wash): text and icon
+/// are checked against the title bar they are drawn on.
+pub(crate) fn via_colours(cx: &App) -> (Hsla, Hsla, Hsla) {
+    let theme = cx.theme();
+    let bar = theme.colors().title_bar_background;
+    (
+        theme.colors().border_variant,
+        T::readable_on(theme.colors().text_muted, bar),
+        T::readable_on_min(theme.status().success, bar, T::MIN_ICON_CONTRAST),
+    )
 }
 
 /// `(background, border, text and icon)` of the badge: the warning wash composited on the title
@@ -188,18 +255,27 @@ fn chip(cx: &App) -> impl IntoElement {
         )
 }
 
+/// Which chip a `RestrictedTrigger` is: look, label and tooltip differ, behaviour is shared.
+enum Kind {
+    Restricted,
+    /// The folder (`~/X`) whose trust covers this project.
+    Via(String),
+}
+
 /// The badge button, shaped as a `PopoverMenu` trigger like `zenith_ui::Select`.
 #[derive(IntoElement)]
 struct RestrictedTrigger {
     workspace: WeakEntity<Workspace>,
+    kind: Kind,
     open: bool,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
 impl RestrictedTrigger {
-    fn new(workspace: WeakEntity<Workspace>) -> Self {
+    fn new(workspace: WeakEntity<Workspace>, kind: Kind) -> Self {
         Self {
             workspace,
+            kind,
             open: false,
             on_click: None,
         }
@@ -226,53 +302,49 @@ impl Toggleable for RestrictedTrigger {
 
 impl RenderOnce for RestrictedTrigger {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (bg, border, fg) = badge_colours(cx);
         let open = self.open;
         let workspace = self.workspace;
-        let visual = h_flex()
-            .debug_selector(|| "zenith-restricted-badge".into())
-            .h(px(BADGE_HEIGHT))
-            .px(px(8.))
-            .gap(px(4.))
-            .items_center()
-            .rounded(T::R_BADGE)
-            .bg(bg)
-            .border_1()
-            .border_color(border)
-            .child(
-                Icon::new(IconName::Warning)
-                    .size(IconSize::XSmall)
-                    .color(Color::Custom(fg)),
-            )
-            .child(
-                Label::new("Restricted Mode")
-                    .size(LabelSize::Custom(T::FS_SMALL))
-                    .weight(FontWeight::SEMIBOLD)
-                    .color(Color::Custom(fg)),
-            );
+        let (visual, aria_label, tooltip) = match &self.kind {
+            Kind::Restricted => (
+                restricted_visual(cx).into_any_element(),
+                SharedString::new_static("Restricted Mode"),
+                None,
+            ),
+            Kind::Via(folder) => {
+                let copy = ViaCopy::new(folder);
+                (
+                    via_visual(&copy.chip, cx).into_any_element(),
+                    SharedString::from(copy.chip),
+                    Some(copy.tooltip),
+                )
+            }
+        };
         div()
             .id("zenith-restricted-trigger")
             // `assets/keymaps/zenith.json` binds Space to `menu::Confirm` in this context.
             .key_context(BADGE_CONTEXT)
             .role(Role::Button)
-            .aria_label("Restricted Mode")
+            .aria_label(aria_label)
             .aria_expanded(open)
             .tab_index(0)
             .focus_ring(T::R_BADGE, cx)
             .cursor_pointer()
             .when(!open, |d| {
-                d.tooltip(|_, cx| {
-                    Tooltip::with_meta(
-                        "Restricted Mode",
-                        Some(&ToggleWorktreeSecurity),
-                        "This project is not trusted",
-                        cx,
-                    )
-                })
+                let d = match tooltip {
+                    None => d.tooltip(|_, cx| {
+                        Tooltip::with_meta(
+                            "Restricted Mode",
+                            Some(&ToggleWorktreeSecurity),
+                            "This project is not trusted",
+                            cx,
+                        )
+                    }),
+                    Some(text) => d.tooltip(Tooltip::text(text)),
+                };
                 // With the popover closed, Esc leaves the badge for the editor instead of
                 // leaving keyboard focus stuck in the title bar. With it open, Esc belongs to
                 // the popover and must not also move focus to the editor.
-                .on_action(move |_: &menu::Cancel, window, cx| {
+                d.on_action(move |_: &menu::Cancel, window, cx| {
                     workspace
                         .update(cx, |workspace, cx| workspace.focus_center_pane(window, cx))
                         .ok();
@@ -287,6 +359,65 @@ impl RenderOnce for RestrictedTrigger {
     }
 }
 
+fn restricted_visual(cx: &App) -> impl IntoElement {
+    let (bg, border, fg) = badge_colours(cx);
+    h_flex()
+        .debug_selector(|| "zenith-restricted-badge".into())
+        .h(px(BADGE_HEIGHT))
+        .px(px(8.))
+        .gap(px(4.))
+        .items_center()
+        .rounded(T::R_BADGE)
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .child(
+            Icon::new(IconName::Warning)
+                .size(IconSize::XSmall)
+                .color(Color::Custom(fg)),
+        )
+        .child(
+            Label::new("Restricted Mode")
+                .size(LabelSize::Custom(T::FS_SMALL))
+                .weight(FontWeight::SEMIBOLD)
+                .color(Color::Custom(fg)),
+        )
+}
+
+/// "Trusted via ~/X": a neutral outline chip. A long folder is cut with an ellipsis (the full
+/// path is in the tooltip and the screen-reader label) so the chip never pushes the title bar
+/// out of the window.
+fn via_visual(text: &str, cx: &App) -> impl IntoElement {
+    let (border, fg, icon) = via_colours(cx);
+    h_flex()
+        .debug_selector(|| "zenith-trusted-via".into())
+        .h(px(BADGE_HEIGHT))
+        .max_w(VIA_MAX_WIDTH)
+        .px(px(8.))
+        .gap(px(4.))
+        .items_center()
+        .rounded(T::R_BADGE)
+        .border_1()
+        .border_color(border)
+        .child(
+            Icon::new(IconName::Check)
+                .size(IconSize::XSmall)
+                .color(Color::Custom(icon)),
+        )
+        .child(
+            div()
+                .debug_selector(|| "zenith-trusted-via-text".into())
+                .min_w_0()
+                .overflow_hidden()
+                .child(
+                    Label::new(text.to_string())
+                        .size(LabelSize::Custom(T::FS_SMALL))
+                        .color(Color::Custom(fg))
+                        .truncate(),
+                ),
+        )
+}
+
 const INTRO: &str = "This project is not trusted. Disabled here:";
 
 /// What Restricted Mode turns off, as the popover lists it (wording as the trust dialog's).
@@ -299,6 +430,45 @@ const DISABLED: [&str; 3] = [
 /// and "Not disabled", so it is not read as one more thing that is off.
 const NOT_DISABLED: &str =
     "Not disabled: formatting can still run a project's own Prettier or other project-local tools";
+
+/// The popover frame both popovers share: a dialog 340 px wide that closes on Esc and on a click
+/// outside it, keeps Tab inside, and is never taller than the window.
+pub(crate) fn popover_shell<V: EventEmitter<DismissEvent> + 'static>(
+    id: &'static str,
+    selector: &'static str,
+    label: impl Into<SharedString>,
+    focus_handle: &FocusHandle,
+    window: &Window,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let colors = cx.theme().colors();
+    let (background, border) = (colors.background, colors.border);
+    // Under a title bar about 40 px high, with a margin below.
+    let max_height = (window.viewport_size().height - px(64.)).max(px(0.));
+    let (forward, back) = (focus_handle.clone(), focus_handle.clone());
+    v_flex()
+        .id(id)
+        .debug_selector(move || selector.into())
+        .key_context(DIALOG_CONTEXT)
+        .role(Role::Dialog)
+        .aria_label(label)
+        .tab_group()
+        .track_focus(focus_handle)
+        .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
+        .on_action(move |_: &FocusNextControl, w, cx| move_focus(&forward, true, w, cx))
+        .on_action(move |_: &FocusPreviousControl, w, cx| move_focus(&back, false, w, cx))
+        // A popover has no layer to close it on an outside click.
+        .on_mouse_down_out(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(DismissEvent)))
+        .w(W_POPOVER)
+        .max_h(max_height)
+        .bg(background)
+        .rounded(T::R_POPOVER)
+        .border_1()
+        .border_color(border)
+        .shadow(T::shadow_popup())
+        .px(px(14.))
+        .py(px(12.))
+}
 
 /// The popover opened last: a test platform runs no frame request, so `PopoverMenu`'s two
 /// next-frame hops never focus it and the tests do it.
@@ -345,148 +515,257 @@ impl Focusable for RestrictedPopover {
 
 impl Render for RestrictedPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
-        let (background, border) = (colors.background, colors.border);
+        let background = cx.theme().colors().background;
         let muted = intro_colour(cx);
-        let error = T::readable_on_min(
-            cx.theme().status().error,
-            colors.background,
-            T::MIN_ICON_CONTRAST,
-        );
-        let warn = T::readable_on_min(T::warn_soft(cx), colors.background, T::MIN_ICON_CONTRAST);
+        let error = T::readable_on_min(cx.theme().status().error, background, T::MIN_ICON_CONTRAST);
+        let warn = T::readable_on_min(T::warn_soft(cx), background, T::MIN_ICON_CONTRAST);
         let rows = DISABLED
             .map(|text| (IconName::Close, error, text))
             .into_iter()
             .chain([(IconName::Warning, warn, NOT_DISABLED)]);
-        // Under a title bar about 40 px high, with a margin below.
-        let max_height = (window.viewport_size().height - px(64.)).max(px(0.));
         let this = cx.weak_entity();
         let workspace = self.workspace.clone();
         let (trust_this, manage_this) = (this.clone(), this);
-        let handle = self.focus_handle.clone();
-        let handle_back = handle.clone();
-        v_flex()
-            .id("zenith-restricted-popover-view")
-            .debug_selector(|| "zenith-restricted-popover".into())
-            .key_context(DIALOG_CONTEXT)
-            .role(Role::Dialog)
-            .aria_label("Restricted Mode")
-            .tab_group()
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
-            .on_action(move |_: &FocusNextControl, w, cx| move_focus(&handle, true, w, cx))
-            .on_action(move |_: &FocusPreviousControl, w, cx| {
-                move_focus(&handle_back, false, w, cx)
-            })
-            // A popover has no layer to close it on an outside click.
-            .on_mouse_down_out(cx.listener(|_, _: &MouseDownEvent, _, cx| cx.emit(DismissEvent)))
-            .w(W_POPOVER)
-            .max_h(max_height)
-            .bg(background)
-            .rounded(T::R_POPOVER)
-            .border_1()
-            .border_color(border)
-            .shadow(T::shadow_popup())
-            .px(px(14.))
-            .py(px(12.))
-            .gap(px(8.))
-            .child(
-                Label::new("Restricted Mode")
+        popover_shell(
+            "zenith-restricted-popover-view",
+            "zenith-restricted-popover",
+            "Restricted Mode",
+            &self.focus_handle,
+            window,
+            cx,
+        )
+        .gap(px(8.))
+        .child(
+            Label::new("Restricted Mode")
+                .size(LabelSize::Custom(T::FS_BASE))
+                .weight(FontWeight::SEMIBOLD),
+        )
+        // Only this area scrolls in a short window: the buttons below always stay in view.
+        .child(
+            v_flex()
+                .id("zenith-restricted-scroll")
+                .debug_selector(|| "zenith-restricted-scroll".into())
+                .gap(px(8.))
+                .overflow_y_scroll()
+                .child(
+                    // `Label` draws plain text with no role: this names it for a screen
+                    // reader.
+                    div()
+                        .id("zenith-restricted-intro")
+                        .role(Role::Label)
+                        .aria_label(INTRO)
+                        .child(
+                            Label::new(INTRO)
+                                .size(LabelSize::Custom(T::FS_SMALL))
+                                .color(Color::Custom(muted)),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .id("zenith-restricted-off")
+                        .role(Role::List)
+                        .aria_label("Restricted Mode: what is and is not disabled")
+                        .gap(px(8.))
+                        .children(rows.enumerate().map(|(ix, (icon, color, text))| {
+                            h_flex()
+                                .id(("zenith-restricted-off", ix))
+                                .debug_selector(move || format!("zenith-restricted-off-{ix}"))
+                                .role(Role::ListItem)
+                                .aria_label(text)
+                                .gap(px(8.))
+                                .items_start()
+                                .child(
+                                    Icon::new(icon)
+                                        .size(IconSize::XSmall)
+                                        .color(Color::Custom(color)),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Label::new(text)
+                                            .size(LabelSize::Custom(T::FS_SMALL))
+                                            .color(Color::Default),
+                                    ),
+                                )
+                        })),
+                ),
+        )
+        .child(
+            h_flex()
+                .flex_none()
+                .pt(px(4.))
+                .gap(px(8.))
+                .child(
+                    div()
+                        .debug_selector(|| "zenith-restricted-trust".into())
+                        .child(
+                            ZButton::primary("zenith-restricted-trust", "Trust Project…")
+                                .tab_index(0)
+                                .track_focus(&self.trust_focus)
+                                .on_click(move |_, window, cx| {
+                                    // Opens the dialog; the dialog's own buttons decide.
+                                    workspace
+                                        .update(cx, |workspace, cx| {
+                                            workspace.show_worktree_trust_security_modal(
+                                                true, window, cx,
+                                            )
+                                        })
+                                        .ok();
+                                    trust_this.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "zenith-restricted-manage".into())
+                        .child(
+                            ZButton::secondary("zenith-restricted-manage", "Manage trust")
+                                .tab_index(1)
+                                .on_click(move |_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(zed_actions::OpenSettingsAt {
+                                            path: "session.trust_all_projects".into(),
+                                            target: None,
+                                        }),
+                                        cx,
+                                    );
+                                    manage_this.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                                }),
+                        ),
+                ),
+        )
+    }
+}
+
+/// The via popover opened last (see [`OpenPopover`]).
+#[cfg(test)]
+pub(crate) struct OpenViaPopover(pub(crate) WeakEntity<TrustedViaPopover>);
+
+#[cfg(test)]
+impl Global for OpenViaPopover {}
+
+/// Opened by the "Trusted via ~/X" chip: says why the project is trusted and offers Revoke.
+pub(crate) struct TrustedViaPopover {
+    workspace: WeakEntity<Workspace>,
+    project: Entity<Project>,
+    copy: ViaCopy,
+    /// The whole view: what `PopoverMenu` focuses and restores focus from.
+    focus_handle: FocusHandle,
+    /// "Revoke…", where focus lands on open.
+    revoke_focus: FocusHandle,
+}
+
+impl TrustedViaPopover {
+    fn new(
+        workspace: WeakEntity<Workspace>,
+        project: Entity<Project>,
+        folder: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus_handle = cx.focus_handle();
+        let revoke_focus = cx.focus_handle();
+        cx.on_focus(&focus_handle, window, |this, window, cx| {
+            this.revoke_focus.focus(window, cx)
+        })
+        .detach();
+        #[cfg(test)]
+        cx.set_global(OpenViaPopover(cx.weak_entity()));
+        Self {
+            workspace,
+            project,
+            copy: ViaCopy::new(&folder),
+            focus_handle,
+            revoke_focus,
+        }
+    }
+}
+
+impl EventEmitter<DismissEvent> for TrustedViaPopover {}
+
+impl Focusable for TrustedViaPopover {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for TrustedViaPopover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = intro_colour(cx);
+        let this = cx.weak_entity();
+        let (revoke_this, manage_this) = (this.clone(), this);
+        let (workspace, project) = (self.workspace.clone(), self.project.clone());
+        popover_shell(
+            "zenith-trusted-via-popover-view",
+            "zenith-trusted-via-popover",
+            self.copy.title.clone(),
+            &self.focus_handle,
+            window,
+            cx,
+        )
+        .gap(px(8.))
+        .child(
+            div().min_w_0().overflow_hidden().child(
+                Label::new(self.copy.title.clone())
                     .size(LabelSize::Custom(T::FS_BASE))
-                    .weight(FontWeight::SEMIBOLD),
-            )
-            // Only this area scrolls in a short window: the buttons below always stay in view.
-            .child(
-                v_flex()
-                    .id("zenith-restricted-scroll")
-                    .debug_selector(|| "zenith-restricted-scroll".into())
-                    .gap(px(8.))
-                    .overflow_y_scroll()
-                    .child(
-                        // `Label` draws plain text with no role: this names it for a screen
-                        // reader.
-                        div()
-                            .id("zenith-restricted-intro")
-                            .role(Role::Label)
-                            .aria_label(INTRO)
-                            .child(
-                                Label::new(INTRO)
-                                    .size(LabelSize::Custom(T::FS_SMALL))
-                                    .color(Color::Custom(muted)),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .id("zenith-restricted-off")
-                            .role(Role::List)
-                            .aria_label("Restricted Mode: what is and is not disabled")
-                            .gap(px(8.))
-                            .children(rows.enumerate().map(|(ix, (icon, color, text))| {
-                                h_flex()
-                                    .id(("zenith-restricted-off", ix))
-                                    .debug_selector(move || format!("zenith-restricted-off-{ix}"))
-                                    .role(Role::ListItem)
-                                    .aria_label(text)
-                                    .gap(px(8.))
-                                    .items_start()
-                                    .child(
-                                        Icon::new(icon)
-                                            .size(IconSize::XSmall)
-                                            .color(Color::Custom(color)),
-                                    )
-                                    .child(
-                                        div().flex_1().min_w_0().child(
-                                            Label::new(text)
-                                                .size(LabelSize::Custom(T::FS_SMALL))
-                                                .color(Color::Default),
-                                        ),
-                                    )
-                            })),
+                    .weight(FontWeight::SEMIBOLD)
+                    .truncate(),
+            ),
+        )
+        .child(
+            // `Label` draws plain text with no role: this names it for a screen reader.
+            div()
+                .id("zenith-trusted-via-body")
+                .role(Role::Label)
+                .aria_label(self.copy.body.clone())
+                .child(
+                    Label::new(self.copy.body.clone())
+                        .size(LabelSize::Custom(T::FS_SMALL))
+                        .color(Color::Custom(muted)),
+                ),
+        )
+        .child(
+            h_flex()
+                .flex_none()
+                .pt(px(4.))
+                .gap(px(8.))
+                .child(
+                    div().debug_selector(|| "zenith-trust-revoke".into()).child(
+                        ZButton::danger("zenith-trust-revoke", "Revoke…")
+                            .tab_index(0)
+                            .track_focus(&self.revoke_focus)
+                            .on_click(move |_, window, cx| {
+                                // Close first: the confirmation is a prompt, not this popover.
+                                revoke_this.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                                // Read live: the covering folder may have changed since open.
+                                if let Some(source) = trusted_via::source(&project, cx) {
+                                    let store = project.read(cx).worktree_store();
+                                    trusted_via::revoke(
+                                        workspace.clone(),
+                                        store,
+                                        source,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }),
                     ),
-            )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .pt(px(4.))
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .debug_selector(|| "zenith-restricted-trust".into())
-                            .child(
-                                ZButton::primary("zenith-restricted-trust", "Trust Project…")
-                                    .tab_index(0)
-                                    .track_focus(&self.trust_focus)
-                                    .on_click(move |_, window, cx| {
-                                        // Opens the dialog; the dialog's own buttons decide.
-                                        workspace
-                                            .update(cx, |workspace, cx| {
-                                                workspace.show_worktree_trust_security_modal(
-                                                    true, window, cx,
-                                                )
-                                            })
-                                            .ok();
-                                        trust_this.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                )
+                .child(
+                    div().debug_selector(|| "zenith-trust-manage".into()).child(
+                        ZButton::secondary("zenith-trust-manage", "Manage trust")
+                            .tab_index(1)
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(zed_actions::OpenSettingsAt {
+                                        path: "session.trust_all_projects".into(),
+                                        target: None,
                                     }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "zenith-restricted-manage".into())
-                            .child(
-                                ZButton::secondary("zenith-restricted-manage", "Manage trust")
-                                    .tab_index(1)
-                                    .on_click(move |_, window, cx| {
-                                        window.dispatch_action(
-                                            Box::new(zed_actions::OpenSettingsAt {
-                                                path: "session.trust_all_projects".into(),
-                                                target: None,
-                                            }),
-                                            cx,
-                                        );
-                                        manage_this.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
-                                    }),
-                            ),
+                                    cx,
+                                );
+                                manage_this.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                            }),
                     ),
-            )
+                ),
+        )
     }
 }

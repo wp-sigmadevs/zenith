@@ -10,7 +10,7 @@ use gpui::{
 };
 use project::{
     Project,
-    trusted_worktrees::{DbTrustedPaths, PathTrust, TrustedWorktrees},
+    trusted_worktrees::{DbTrustedPaths, PathTrust, TrustSource, TrustedWorktrees},
 };
 use serde_json::json;
 use ui::prelude::*;
@@ -19,9 +19,10 @@ use workspace::{AppState, MultiWorkspace, Workspace, security_modal::SecurityMod
 use zenith_ui::tokens as T;
 
 use crate::restricted::{
-    OpenPopover, RecentlyTrusted, Slot, badge_colours, chip_colours, intro_colour,
-    restricted_badge, slot,
+    OpenPopover, OpenViaPopover, RecentlyTrusted, Slot, ViaCopy, badge_colours, chip_colours,
+    intro_colour, restricted_badge, slot, via_colours,
 };
+use crate::trusted_via;
 
 /// Renders the badge slot the way `TitleBar::render` does.
 struct Host {
@@ -867,4 +868,381 @@ async fn popover_intro_readable_on_a_faint_theme(cx: &mut TestAppContext) {
         let ratio = T::contrast(intro_colour(cx), cx.theme().colors().background);
         assert!(ratio >= T::MIN_TEXT_CONTRAST, "intro {ratio}");
     });
+}
+
+// ---- UI-09 9.3b (iii): the "Trusted via ~/X" chip and its Revoke popover --------------------
+
+/// Like `init_app`, with a database (a confirmed revoke saves to it) and `saved` trusted from an
+/// earlier session.
+fn init_via(saved: &str, cx: &mut TestAppContext) -> Arc<AppState> {
+    cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+    init_app(Store::Saved(PathBuf::from(saved)), cx)
+}
+
+fn covering(path: &str) -> Option<Slot> {
+    Some(Slot::Via(TrustSource::Covering(PathBuf::from(path))))
+}
+
+/// Does what `PopoverMenu`'s next-frame hops do on a real platform: focuses the open via popover.
+fn focus_via_popover(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        let popover = cx
+            .global::<OpenViaPopover>()
+            .0
+            .upgrade()
+            .expect("a via popover is open");
+        gpui::Focusable::focus_handle(popover.read(cx), cx).focus(window, cx);
+    });
+    settle(cx);
+}
+
+fn focus_via_chip(cx: &mut VisualTestContext) {
+    draw(cx);
+    let bounds = cx
+        .debug_bounds("zenith-trusted-via")
+        .expect("chip is drawn");
+    cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn open_settings_paths(cx: &mut TestAppContext) -> Rc<std::cell::RefCell<Vec<String>>> {
+    let seen = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    cx.update(|cx| {
+        let seen = seen.clone();
+        cx.on_action(move |action: &zed_actions::OpenSettingsAt, _| {
+            seen.borrow_mut().push(action.path.clone())
+        });
+    });
+    seen
+}
+
+#[gpui::test]
+async fn via_chip_shows_under_trusted_parent(cx: &mut TestAppContext) {
+    let app_state = init_via(path!("/dl"), cx);
+    let (project, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    assert!(!restricted(&project, &mut cx));
+    assert_eq!(slot_of(&project, &mut cx), covering(path!("/dl")));
+    assert!(shown("zenith-trusted-via", &mut cx));
+    assert!(!shown("zenith-restricted-badge", &mut cx));
+    assert!(!shown("zenith-trusted-chip", &mut cx));
+    let folder = trusted_via::via_label(std::path::Path::new(path!("/dl")));
+    assert_eq!(ViaCopy::new(&folder).chip, "Trusted via /dl");
+}
+
+/// A restricted folder next to a covered one: the badge wins, "trusted via" would be half a lie.
+#[gpui::test]
+async fn via_chip_hidden_when_restricted(cx: &mut TestAppContext) {
+    let app_state = init_via(path!("/dl"), cx);
+    let (project, _, mut cx) = open(&app_state, &[path!("/dl/shop"), path!("/other/p")], cx).await;
+    assert!(restricted(&project, &mut cx));
+    assert_eq!(slot_of(&project, &mut cx), Some(Slot::Badge));
+    assert!(shown("zenith-restricted-badge", &mut cx));
+    assert!(!shown("zenith-trusted-via", &mut cx));
+}
+
+#[gpui::test]
+async fn no_via_when_trusted_directly(cx: &mut TestAppContext) {
+    let app_state = init_via(path!("/dl/shop"), cx);
+    let (project, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(slot_of(&project, &mut cx), None);
+    assert!(!shown("zenith-trusted-via", &mut cx));
+}
+
+/// Trusting with the parent box ticked: the 4 s "Trusted" chip first, then "Trusted via".
+#[gpui::test]
+async fn via_after_trusted_chip(cx: &mut TestAppContext) {
+    let app_state = init_app(Store::Empty, cx);
+    let (project, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    let store = project.read_with(&cx, |project, _| project.worktree_store());
+    let trusted = cx.update(|_, cx| TrustedWorktrees::try_get_global(cx).expect("trust store"));
+    trusted.update(&mut cx, |trusted, cx| {
+        trusted.trust(
+            &store,
+            [PathTrust::AbsPath(PathBuf::from(path!("/dl")))]
+                .into_iter()
+                .collect(),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(!restricted(&project, &mut cx));
+    assert_eq!(slot_of(&project, &mut cx), Some(Slot::Chip));
+    assert!(shown("zenith-trusted-chip", &mut cx));
+    assert!(!shown("zenith-trusted-via", &mut cx));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(slot_of(&project, &mut cx), covering(path!("/dl")));
+    assert!(shown("zenith-trusted-via", &mut cx));
+    assert!(!shown("zenith-trusted-chip", &mut cx));
+}
+
+/// Revoke… only asks: nothing is revoked, closed or restarted until the prompt is answered.
+#[gpui::test]
+async fn via_revoke_button_prompts_only(cx: &mut TestAppContext) {
+    let app_state = init_via(path!("/dl"), cx);
+    let (project, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    let mut restart = cx.expect_restart();
+    click("zenith-trusted-via", &mut cx);
+    assert!(shown("zenith-trusted-via-popover", &mut cx));
+    click("zenith-trust-revoke", &mut cx);
+    assert!(cx.has_pending_prompt(), "the confirmation is asked");
+    let (message, _) = cx.pending_prompt().expect("prompt");
+    assert_eq!(message, "Revoke trust for /dl?");
+    assert!(
+        !shown("zenith-trusted-via-popover", &mut cx),
+        "popover closes"
+    );
+    assert_eq!(slot_of(&project, &mut cx), covering(path!("/dl")));
+    assert!(!restricted(&project, &mut cx));
+    assert!(matches!(restart.try_recv(), Ok(None)), "no restart yet");
+}
+
+#[gpui::test]
+async fn via_confirm_restricts_and_restarts(cx: &mut TestAppContext) {
+    let app_state = init_via(path!("/dl"), cx);
+    let (project, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    let mut restart = cx.expect_restart();
+    click("zenith-trusted-via", &mut cx);
+    click("zenith-trust-revoke", &mut cx);
+    cx.simulate_prompt_answer("Revoke and Restart");
+    cx.run_until_parked();
+    assert!(restricted(&project, &mut cx));
+    assert_eq!(slot_of(&project, &mut cx), Some(Slot::Badge));
+    assert!(shown("zenith-restricted-badge", &mut cx));
+    assert!(!shown("zenith-trusted-via", &mut cx));
+    assert!(matches!(restart.try_recv(), Ok(Some(_))), "restarted");
+}
+
+#[gpui::test]
+async fn via_cancelled_prompt_keeps_trust(cx: &mut TestAppContext) {
+    let app_state = init_via(path!("/dl"), cx);
+    let (project, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    let mut restart = cx.expect_restart();
+    click("zenith-trusted-via", &mut cx);
+    click("zenith-trust-revoke", &mut cx);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(slot_of(&project, &mut cx), covering(path!("/dl")));
+    assert!(!restricted(&project, &mut cx));
+    assert!(matches!(restart.try_recv(), Ok(None)), "no restart");
+}
+
+#[gpui::test]
+async fn via_escape_closes_still_trusted(cx: &mut TestAppContext) {
+    bind_keys(cx);
+    let app_state = init_via(path!("/dl"), cx);
+    let (project, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    focus_via_chip(&mut cx);
+    let chip = cx
+        .update(|window, cx| window.focused(cx))
+        .expect("chip focused");
+    cx.simulate_keystrokes("enter");
+    settle(&mut cx);
+    assert!(shown("zenith-trusted-via-popover", &mut cx));
+    focus_via_popover(&mut cx);
+    cx.simulate_keystrokes("escape");
+    settle(&mut cx);
+    assert!(
+        !shown("zenith-trusted-via-popover", &mut cx),
+        "popover closes"
+    );
+    assert_eq!(slot_of(&project, &mut cx), covering(path!("/dl")));
+    assert!(!cx.has_pending_prompt(), "Esc asks nothing");
+    assert_eq!(
+        cx.update(|window, cx| window.focused(cx)).as_ref(),
+        Some(&chip),
+        "focus is back on the chip"
+    );
+}
+
+/// Space opens the chip, focus starts on Revoke…, Tab goes to Manage trust and wraps back.
+#[gpui::test]
+async fn via_keyboard_order(cx: &mut TestAppContext) {
+    bind_keys(cx);
+    let app_state = init_via(path!("/dl"), cx);
+    let seen = open_settings_paths(cx);
+    let (_, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    focus_via_chip(&mut cx);
+    assert!(
+        !shown("zenith-trusted-via-popover", &mut cx),
+        "focus alone opens nothing"
+    );
+    cx.simulate_keystrokes("space");
+    settle(&mut cx);
+    assert!(shown("zenith-trusted-via-popover", &mut cx));
+    focus_via_popover(&mut cx);
+    // Tab: Revoke… -> Manage trust.
+    cx.simulate_keystrokes("tab");
+    settle(&mut cx);
+    cx.simulate_keystrokes("enter");
+    settle(&mut cx);
+    assert_eq!(*seen.borrow(), ["session.trust_all_projects"]);
+    assert!(!cx.has_pending_prompt(), "Tab left Revoke…");
+    // Reopen: Enter on the first control revokes (asks), and so does Tab twice (wrap).
+    click("zenith-trusted-via", &mut cx);
+    focus_via_popover(&mut cx);
+    cx.simulate_keystrokes("tab tab");
+    settle(&mut cx);
+    cx.simulate_keystrokes("enter");
+    settle(&mut cx);
+    assert!(cx.has_pending_prompt(), "wrapped back to Revoke…");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    click("zenith-trusted-via", &mut cx);
+    focus_via_popover(&mut cx);
+    cx.simulate_keystrokes("shift-tab");
+    settle(&mut cx);
+    cx.simulate_keystrokes("enter");
+    settle(&mut cx);
+    assert_eq!(
+        seen.borrow().len(),
+        2,
+        "Shift-Tab from Revoke… wraps to Manage trust"
+    );
+    click("zenith-trusted-via", &mut cx);
+    focus_via_popover(&mut cx);
+    cx.simulate_keystrokes("enter");
+    settle(&mut cx);
+    assert!(cx.has_pending_prompt(), "focus starts on Revoke…");
+}
+
+#[gpui::test]
+async fn via_manage_opens_settings(cx: &mut TestAppContext) {
+    let app_state = init_via(path!("/dl"), cx);
+    let seen = open_settings_paths(cx);
+    let (project, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    click("zenith-trusted-via", &mut cx);
+    click("zenith-trust-manage", &mut cx);
+    assert_eq!(*seen.borrow(), ["session.trust_all_projects"]);
+    assert!(
+        !shown("zenith-trusted-via-popover", &mut cx),
+        "popover closes"
+    );
+    assert_eq!(slot_of(&project, &mut cx), covering(path!("/dl")));
+}
+
+/// The words, literally: "Trusted via ~/X" and never "every".
+#[test]
+fn via_copy_literals() {
+    let copy = ViaCopy::new("~/Sites");
+    assert_eq!(copy.chip, "Trusted via ~/Sites");
+    assert_eq!(copy.title, "Trusted via ~/Sites");
+    assert_eq!(copy.tooltip, "Trusted because ~/Sites is trusted");
+    assert_eq!(
+        copy.body,
+        "Projects in ~/Sites are trusted, so this one is too."
+    );
+    for text in [&copy.chip, &copy.tooltip, &copy.title, &copy.body] {
+        assert!(!text.contains("every"), "{text}");
+    }
+}
+
+const LONG: &str = "/dl/a client folder with a very long name that keeps going on and on and on";
+
+#[gpui::test]
+async fn via_theme_and_size_matrix(cx: &mut TestAppContext) {
+    bind_keys(cx);
+    let app_state = init_via(LONG, cx);
+    let child = format!("{LONG}/shop");
+    let (_, _, mut cx) = open(&app_state, &[child.as_str()], cx).await;
+    for name in THEMES {
+        set_theme(name, &mut cx);
+        cx.update(|_, cx| {
+            let colors = cx.theme().colors();
+            let (_, text, icon) = via_colours(cx);
+            let ratio = T::contrast(text, colors.title_bar_background);
+            assert!(ratio >= T::MIN_TEXT_CONTRAST, "{name}: via text {ratio}");
+            let ratio = T::contrast(icon, colors.title_bar_background);
+            assert!(ratio >= T::MIN_ICON_CONTRAST, "{name}: via icon {ratio}");
+            let ratio = T::contrast(intro_colour(cx), colors.background);
+            assert!(ratio >= T::MIN_TEXT_CONTRAST, "{name}: via body {ratio}");
+        });
+        for (w, h) in [(1000., 700.), (640., 500.), (1000., 200.)] {
+            let window = size(px(w), px(h));
+            cx.simulate_resize(window);
+            draw(&mut cx);
+            let chip = cx
+                .debug_bounds("zenith-trusted-via")
+                .unwrap_or_else(|| panic!("{name} {w}x{h}: chip drawn"));
+            assert!(chip.right() <= window.width, "{name} {w}x{h}: {chip:?}");
+            let max = cx.update(|window, _| super::restricted::via_max_width(window));
+            assert!(chip.size.width <= max, "{name} {w}x{h}: {chip:?}");
+            // One line: a text that wrapped would be taller than the chip.
+            let text = cx
+                .debug_bounds("zenith-trusted-via-text")
+                .unwrap_or_else(|| panic!("{name} {w}x{h}: text drawn"));
+            assert!(
+                text.size.height <= chip.size.height && text.right() <= chip.right(),
+                "{name} {w}x{h}: text {text:?} chip {chip:?}"
+            );
+            click("zenith-trusted-via", &mut cx);
+            let popover = cx
+                .debug_bounds("zenith-trusted-via-popover")
+                .unwrap_or_else(|| panic!("{name} {w}x{h}: popover drawn"));
+            let width = cx.update(|window, _| super::restricted::popover_width(window));
+            assert_eq!(popover.size.width, width, "{name} {w}x{h}: {popover:?}");
+            assert!(
+                popover.bottom() <= window.height,
+                "{name} {w}x{h}: {popover:?}"
+            );
+            assert!(
+                popover.right() <= window.width,
+                "{name} {w}x{h}: {popover:?}"
+            );
+            assert!(
+                (popover.left() - chip.left()).abs() <= px(12.),
+                "{name} {w}x{h}: popover opens under the chip {popover:?} {chip:?}"
+            );
+            let area = gpui::Bounds::new(point(px(0.), px(0.)), window);
+            for button in ["zenith-trust-revoke", "zenith-trust-manage"] {
+                let b = cx.debug_bounds(button).expect(button);
+                assert!(
+                    area.contains(&b.origin) && area.contains(&b.bottom_right()),
+                    "{name} {w}x{h}: {button} inside the window {b:?}"
+                );
+            }
+            focus_via_popover(&mut cx);
+            cx.simulate_keystrokes("escape");
+            settle(&mut cx);
+            assert!(
+                !shown("zenith-trusted-via-popover", &mut cx),
+                "{name} {w}x{h}"
+            );
+        }
+    }
+}
+
+/// The test platform builds no accessibility tree, so the roles are checked by the drawn pieces
+/// plus a source guard; the owner's VoiceOver pass checks the announcement.
+#[gpui::test]
+async fn via_roles_are_in_the_source(cx: &mut TestAppContext) {
+    let app_state = init_via(path!("/dl"), cx);
+    let (_, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    click("zenith-trusted-via", &mut cx);
+    for selector in [
+        "zenith-trusted-via-popover",
+        "zenith-trust-revoke",
+        "zenith-trust-manage",
+    ] {
+        assert!(shown(selector, &mut cx), "{selector}");
+    }
+    let source = include_str!("restricted.rs");
+    let body = &source[source.find("\"zenith-trusted-via-body\"").expect("body id")..];
+    assert!(
+        body[..200].contains(".role(Role::Label)"),
+        "body is a label"
+    );
+    assert!(body[..200].contains(".aria_label("), "body is named");
+    // The chip is the shared button trigger: role, name and expanded state, with the via text.
+    assert!(source.contains(".role(Role::Button)") && source.contains(".aria_expanded(open)"));
+    assert!(
+        source.contains("SharedString::from(copy.chip)"),
+        "chip is named by its text"
+    );
+    assert!(
+        source.contains(".role(Role::Dialog)"),
+        "popover is a dialog"
+    );
 }

@@ -587,3 +587,22 @@ Risks:
 - Low-confidence race (security review): `save_trusted_worktrees` clears then inserts, not in one transaction, so a just-dropped older save (cancelled but already running on the background executor) could re-insert `/dl` after our clear, in a window of about 200 ms. Upstream fix: one transaction. Not reproduced.
 - The window can close between the save and `reload`: negligible (the revoke is already saved, the next start is restricted).
 - Visual check still open (no UI in (ii)); the prompt rendering is the platform's.
+
+## Chunk 9.3b (iii) status + deviations (2026-12-12)
+
+Built: the "Trusted via ~/X" chip and its Revoke popover, in `zenith_title_bar/src/restricted.rs` only (no upstream edit, no keymap change, no new dependency). `trusted_via` is no longer `allow(dead_code)`. 9.3b is complete in code; visual check and the owner's VoiceOver pass are open.
+
+Deviations from the chunk text (code wins):
+
+- `Slot` gains `Via(TrustSource)` (no longer `Copy`). Order Badge, then 4 s Chip, then Via, so Via is hidden while anything is restricted and during the "Trusted" chip, and appears when the chip ends. `slot()` reads `trusted_via::source` live on every render (nothing cached); it is `None` for remote, trust-all, a path trusted directly and a single-file worktree.
+- The chip reuses `RestrictedTrigger` (`Kind::Restricted | Kind::Via(folder)`): same Space/Enter, Esc-to-centre-pane when closed, tab stop and focus ring; only the look, aria label ("Trusted via ~/X") and tooltip ("Trusted because ~/X is trusted") differ. The look is an outline chip, no wash: text is `readable_on(text_muted, title_bar_background)`, the check icon is the success colour made 3:1 on the title bar (`via_colours`). Max width 16 rem, single line with an ellipsis; the full folder is in the tooltip and the label.
+- The popover frame is shared: `popover_shell` (dialog role, `DIALOG_CONTEXT`, Tab group, Esc and click-outside close, 340 px, height capped), used by `RestrictedPopover` and the new `TrustedViaPopover`. Focus starts on "Revoke…" (tab 0), then "Manage trust" (tab 1). Popover id `zenith-trusted-via-popover`, anchor `TopLeft`.
+- Revoke… emits `DismissEvent` first, then reads `trusted_via::source` again (live) and calls `trusted_via::revoke` (prompt "Revoke and Restart" / "Cancel"). Nothing is revoked, saved or restarted before the answer. If the covering folder vanished meanwhile, the click only closes.
+- Copy is in `ViaCopy` (one place for chip, tooltip, title, body); it never says "every".
+- Tests are in `restricted_tests.rs` (they need its host and keymap helpers) and `trusted_via_tests.rs` (`via_label_shortens_home`). The matrix covers One Dark, One Light, Zenith Dark and Driftwood at 1000x700, 640x500 and 1000x200 with a long folder with spaces (the label must stay one line inside the chip).
+- The test platform builds no accessibility tree: roles are proven by selector presence plus a source guard (`via_roles_are_in_the_source`). Real-app focus-on-open (PopoverMenu's next-frame hops) is test-simulated through `OpenViaPopover`, as in 9.3a.
+- The two-button tab order cannot be told apart from its reverse (a two-element cycle); the tests prove the stops exist, the wrap, Shift-Tab and the initial focus on Revoke….
+
+Owner VoiceOver steps: (1) Tab to the chip: read as a button "Trusted via ~/X", collapsed. (2) Space or Enter opens it; focus lands on "Revoke…"; the dialog reads "Trusted via ~/X" and the body line. (3) Tab and Shift-Tab cycle Revoke… and Manage trust; Esc closes and returns to the chip. (4) Revoke… closes the popover and the system confirmation appears; Cancel changes nothing. (5) With the chip closed, Esc moves to the editor. (6) Repeat in Zenith Dark, Driftwood and One Light.
+
+Visual check (§7) still open: chip and popover never rendered in the app. `cargo run`, open a project under a saved trusted folder (trust a parent with the box ticked, wait 4 s), screenshot the chip and the open popover.

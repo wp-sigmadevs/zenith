@@ -257,3 +257,16 @@ async fn source_is_none_for_remote(cx: &mut TestAppContext) {
     project.update(&mut cx, |project, _| project.mark_as_collab_for_testing());
     assert_eq!(cx.update(|_, cx| source(&project, cx)), None);
 }
+
+/// The folder as the user knows it: the home prefix is `~`.
+#[test]
+fn via_label_shortens_home() {
+    assert_eq!(
+        trusted_via::via_label(&util::paths::home_dir().join("Sites")),
+        "~/Sites"
+    );
+    assert_eq!(
+        trusted_via::via_label(Path::new(path!("/dl"))),
+        path!("/dl")
+    );
+}
