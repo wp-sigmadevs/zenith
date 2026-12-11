@@ -699,12 +699,13 @@ impl SearchEverywhere {
             return;
         }
         self.wanted = target.clone();
-        self.preview = None;
         cx.notify();
         let Some(target) = target else {
+            self.preview = None;
             self._preview_load = Task::ready(());
             return;
         };
+        // The old editor stays until the new one replaces it: no blank flash between files.
         let project = self.project.clone();
         self._preview_load = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(PREVIEW_DEBOUNCE).await;
@@ -717,6 +718,14 @@ impl SearchEverywhere {
                 project.open_buffer(target.project_path.clone(), cx)
             });
             let Some(buffer) = open.await.log_err() else {
+                // The old editor is another file's: better none than a wrong one.
+                this.update(cx, |this, cx| {
+                    if this.wanted.as_ref() == Some(&target) {
+                        this.preview = None;
+                        cx.notify();
+                    }
+                })
+                .log_err();
                 return;
             };
             this.update_in(cx, |this, window, cx| {
@@ -738,9 +747,10 @@ impl SearchEverywhere {
         if self.wanted.as_ref() != Some(&target) {
             return;
         }
-        let project = self.project.clone();
+        // No project: the preview is for looking, so no language server is told about the file
+        // and a right-click has no menu to take the keyboard.
         let editor = cx.new(|cx| {
-            let mut editor = Editor::for_buffer(buffer, Some(project), window, cx);
+            let mut editor = Editor::for_buffer(buffer, None, window, cx);
             editor.set_read_only(true);
             editor
         });
@@ -779,6 +789,11 @@ impl SearchEverywhere {
     /// panes' history) until it is opened again; a file still open in a tab is open, so it
     /// comes back.
     fn remove_from_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // With text in the filter ⌘⌫ keeps its macOS meaning: it clears the filter.
+        if !self.picker.read(cx).query(cx).is_empty() {
+            cx.propagate();
+            return;
+        }
         let removed = self.picker.update(cx, |picker, _| {
             let delegate = &mut picker.delegate;
             if delegate.tab != Tab::Recent {
@@ -792,6 +807,13 @@ impl SearchEverywhere {
             let project_path = project_path.clone();
             delegate.recent_files.retain(|path| *path != project_path);
             delegate.keep_selection_once = true;
+            // The row below slides up into this one; with no file below, the pick goes up.
+            if !matches!(
+                delegate.matches.get(delegate.selected_ix + 1),
+                Some(SearchMatch::File { .. })
+            ) {
+                delegate.selected_ix = delegate.selected_ix.saturating_sub(1);
+            }
             Some(project_path)
         });
         let Some(project_path) = removed else {
@@ -1383,7 +1405,10 @@ fn live_paths(workspace: &Workspace, cx: &App) -> HashSet<ProjectPath> {
 /// The cursor's row in every file open in an editor of any pane (the active pane's first).
 fn open_cursor_rows(workspace: &Workspace, cx: &App) -> Vec<(ProjectPath, u32)> {
     let mut rows = Vec::new();
-    for pane in workspace.panes() {
+    let active = workspace.active_pane();
+    let panes =
+        std::iter::once(active).chain(workspace.panes().iter().filter(|pane| *pane != active));
+    for pane in panes {
         for item in pane.read(cx).items() {
             let (Some(editor), Some(project_path)) =
                 (item.act_as::<Editor>(cx), item.project_path(cx))
@@ -1963,7 +1988,10 @@ impl SearchDelegate {
             )),
             keys(&menu::Confirm).map(|keys| ("open", keys, "open")),
             keys(&menu::SecondaryConfirm).map(|keys| ("split", keys, "open in split")),
-            keys(&RemoveFromRecent).map(|keys| ("remove", keys, "remove from list")),
+            // ⌘⌫ clears a filter that has text: only an empty one lets it remove.
+            keys(&RemoveFromRecent)
+                .filter(|_| self.latest_query.is_empty())
+                .map(|keys| ("remove", keys, "remove from list")),
             Some((
                 "close",
                 keys(&menu::Cancel).unwrap_or_else(|| KeyCaps::new(vec!["esc".into()])),
@@ -5743,6 +5771,221 @@ mod tests {
         cx.simulate_keystrokes("secondary-backspace");
         cx.run_until_parked();
         picker.read_with(cx, |picker, cx| assert_eq!(picker.query(cx), ""));
+    }
+
+    /// R1: with text in the filter, ⌘⌫ keeps its macOS meaning (it clears the filter); the
+    /// file is removed only from an empty filter, and the footer offers "remove" only then.
+    #[gpui::test]
+    async fn test_remove_from_recent_with_a_filter_clears_the_filter_instead(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _, _, cx) = workspace_with_files(
+            cx,
+            json!({ "a.php": "<?php\n", "b.php": "<?php\n" }),
+            &["a.php", "b.php"],
+        )
+        .await;
+        cx.update(|_, cx| {
+            cx.bind_keys(KeymapFile::load_panic_on_failure(
+                r#"[{ "context": "Editor", "bindings": { "secondary-backspace": "editor::DeleteToBeginningOfLine" } }]"#,
+                cx,
+            ));
+            let zenith = zenith_keymap(cx);
+            cx.bind_keys(zenith);
+        });
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        assert!(
+            cx.debug_bounds("zenith-se-hint-remove").is_some(),
+            "an empty filter offers remove"
+        );
+        picker.update_in(cx, |picker, window, cx| picker.set_query("a", window, cx));
+        cx.run_until_parked();
+        pick_file(&picker, "a.php", cx);
+        assert!(
+            cx.debug_bounds("zenith-se-hint-remove").is_none(),
+            "a filter in the way: no remove hint"
+        );
+        cx.simulate_keystrokes("secondary-backspace");
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, cx| assert_eq!(picker.query(cx), ""));
+        assert!(
+            recent_rows(&picker, cx)
+                .iter()
+                .any(|row| row.ends_with("a.php")),
+            "the file is still listed"
+        );
+    }
+
+    /// Three files and a tool window: rows are heading, c, b, a, heading, tool.
+    async fn three_files_with_a_panel(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let (workspace, _, _, cx) = workspace_with_files(
+            cx,
+            json!({ "a.php": "<?php\n", "b.php": "<?php\n", "c.php": "<?php\n" }),
+            &["a.php", "b.php", "c.php"],
+        )
+        .await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            let weak_workspace = cx.entity().downgrade();
+            let panel = cx.new(|cx| WorkspaceReadingPanel {
+                workspace: weak_workspace,
+                focus_handle: cx.focus_handle(),
+            });
+            workspace.add_panel(panel, window, cx);
+        });
+        (workspace, cx)
+    }
+
+    /// R1: removing the last file picks the file above it, not the first tool window.
+    #[gpui::test]
+    async fn test_remove_from_recent_last_file_picks_the_file_above(cx: &mut TestAppContext) {
+        let (workspace, cx) = three_files_with_a_panel(cx).await;
+        cx.update(|_, cx| {
+            let zenith = zenith_keymap(cx);
+            cx.bind_keys(zenith);
+        });
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        pick_file(&picker, "a.php", cx);
+        cx.simulate_keystrokes("secondary-backspace");
+        cx.run_until_parked();
+        let picked = picker.read_with(cx, |picker, _| {
+            match picker.delegate.matches.get(picker.delegate.selected_ix) {
+                Some(SearchMatch::File { label, .. }) => label.to_string(),
+                _ => "not a file".to_string(),
+            }
+        });
+        assert!(picked.ends_with("b.php"), "{picked}");
+        // A removal that leaves a file below keeps the row.
+        pick_file(&picker, "c.php", cx);
+        cx.simulate_keystrokes("secondary-backspace");
+        cx.run_until_parked();
+        let picked = picker.read_with(cx, |picker, _| {
+            match picker.delegate.matches.get(picker.delegate.selected_ix) {
+                Some(SearchMatch::File { label, .. }) => label.to_string(),
+                _ => "not a file".to_string(),
+            }
+        });
+        assert!(picked.ends_with("b.php"), "{picked}");
+    }
+
+    /// R1: moving the pick keeps the old preview until the new one is ready (no blank
+    /// flash); a pick with nothing to show clears it at once.
+    #[gpui::test]
+    async fn test_recent_preview_stays_until_the_next_one_is_ready(cx: &mut TestAppContext) {
+        let (workspace, cx) = three_files_with_a_panel(cx).await;
+        open_on(Tab::Recent, &workspace, cx);
+        rest(cx);
+        let picker = open_picker(&workspace, cx);
+        let modal = modal_of(&workspace, cx);
+        let shown = |modal: &Entity<SearchEverywhere>, cx: &mut VisualTestContext| {
+            modal.read_with(cx, |modal, _| {
+                modal
+                    .preview
+                    .as_ref()
+                    .map(|preview| preview.editor.entity_id())
+            })
+        };
+        let first = shown(&modal, cx).expect("the first file is previewed");
+        pick_file(&picker, "a.php", cx);
+        assert_eq!(
+            shown(&modal, cx),
+            Some(first),
+            "old preview kept while loading"
+        );
+        rest(cx);
+        let second = shown(&modal, cx).expect("the new file is previewed");
+        assert_ne!(second, first);
+        // A tool window has no file to show.
+        let tool = picker.read_with(cx, |picker, _| {
+            picker
+                .delegate
+                .matches
+                .iter()
+                .position(|row| matches!(row, SearchMatch::ToolWindow(_)))
+                .expect("a tool window")
+        });
+        picker.update_in(cx, |picker, window, cx| {
+            picker.set_selected_index(tool, None, true, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(&modal, cx), None, "nothing to show: cleared at once");
+    }
+
+    /// R1: a file open in several panes previews at the active pane's cursor.
+    #[gpui::test]
+    async fn test_open_cursor_rows_lists_the_active_pane_first(cx: &mut TestAppContext) {
+        let text = (0..20)
+            .map(|row| format!("line {row}\n"))
+            .collect::<String>();
+        let (workspace, _, items, cx) =
+            workspace_with_files(cx, json!({ "a.php": text }), &["a.php"]).await;
+        let first = items[0].clone().downcast::<Editor>().expect("an editor");
+        first.update_in(cx, |editor, window, cx| {
+            editor.go_to_singleton_buffer_range(Point::new(5, 0)..Point::new(5, 0), window, cx)
+        });
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let split = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.split_and_clone(pane, workspace::SplitDirection::Right, window, cx)
+            })
+            .await
+            .expect("the file splits");
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate_pane_in_direction(workspace::SplitDirection::Right, window, cx);
+        });
+        cx.run_until_parked();
+        let active_is_split =
+            workspace.read_with(cx, |workspace, _| workspace.active_pane() == &split);
+        assert!(active_is_split, "the new pane is the active one");
+        split.update_in(cx, |pane, window, cx| {
+            let editor = pane
+                .active_item()
+                .and_then(|item| item.act_as::<Editor>(cx))
+                .expect("an editor");
+            editor.update(cx, |editor, cx| {
+                editor.go_to_singleton_buffer_range(Point::new(2, 0)..Point::new(2, 0), window, cx)
+            });
+        });
+        let rows = workspace.read_with(cx, |workspace, cx| open_cursor_rows(workspace, cx));
+        assert_eq!(
+            rows.iter().map(|(_, row)| *row).collect::<Vec<_>>(),
+            [2, 5],
+            "the active pane's cursor first"
+        );
+    }
+
+    /// R1: the preview is for looking: a right-click neither opens a menu nor moves the
+    /// keyboard out of the filter, and its editor has no project (no language server sees it).
+    #[gpui::test]
+    async fn test_right_clicking_the_preview_keeps_the_filter_focused(cx: &mut TestAppContext) {
+        let (workspace, _, _, cx) =
+            workspace_with_files(cx, json!({ "a.php": "<?php echo 1;\n" }), &["a.php"]).await;
+        open_on(Tab::Recent, &workspace, cx);
+        rest(cx);
+        let picker = open_picker(&workspace, cx);
+        let filter = picker.read_with(cx, |picker, cx| picker.focus_handle(cx));
+        let modal = modal_of(&workspace, cx);
+        let editor = modal.read_with(cx, |modal, _| {
+            modal
+                .preview
+                .as_ref()
+                .expect("the preview is open")
+                .editor
+                .clone()
+        });
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.project().is_none(), "no project: no language server")
+        });
+        let preview = cx.debug_bounds("zenith-recent-preview").expect("preview");
+        let at = preview.center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(filter));
+        editor.read_with(cx, |editor, _| assert!(!editor.has_mouse_context_menu()));
     }
 
     #[gpui::test]
