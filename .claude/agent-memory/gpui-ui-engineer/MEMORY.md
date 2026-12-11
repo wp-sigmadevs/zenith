@@ -38,3 +38,4 @@
 - [Consent modal facts](gpui-consent-modal-facts.md) — non-dismissable ModalView, test db global, real-socket test, forget mechanism (zenith_ide_server 06.5c)
 - [Recent preview facts](gpui-recent-preview-facts.md) — header-overflow layout, selected_index_changed lease trap, persisted history hide, sabotage mtime trap (zenith_search 16.2)
 - [Agent tag source facts](gpui-agent-tag-source-facts.md) — std vs collections HashSet, agent_review test -p trap, Locations footer (zenith_search 16.3)
+- [UI-15 15.1 facts](gpui-find-15-1-facts.md) — Role::Button toggles, Anchor, body min height 82px top, Tab-order test conflict (zenith_search)
