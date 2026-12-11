@@ -8490,6 +8490,98 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_clicking_a_first_hit_does_not_scroll_the_list(cx: &mut TestAppContext) {
+        let files: serde_json::Map<String, serde_json::Value> = (0..40)
+            .map(|ix| (format!("f{ix:02}.php"), "needle\n".into()))
+            .collect();
+        let (workspace, modal, cx) = open_find_in_files(files.into(), cx).await;
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        // The selection is below the row that gets clicked.
+        cx.dispatch_action(menu::SelectLast);
+        cx.run_until_parked();
+        // Hit 10 (row 21) at the top edge, its file's header just above the viewport.
+        modal.update(cx, |m, cx| {
+            m.set_list_offset(px(-21. * 26.));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = modal.read_with(cx, |m, _| m.list_offset());
+        let at = cx
+            .debug_bounds("zenith-find-hit-10")
+            .expect("hit 10 at the top edge")
+            .center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(modal.read_with(cx, |m, _| m.selected_index()), 10);
+        // The row stays under the pointer, so the second click of a double-click lands on it.
+        assert_eq!(modal.read_with(cx, |m, _| m.list_offset()), before);
+        let double = |cx: &mut VisualTestContext| {
+            cx.simulate_event(gpui::MouseDownEvent {
+                position: at,
+                modifiers: gpui::Modifiers::none(),
+                button: gpui::MouseButton::Left,
+                click_count: 2,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position: at,
+                modifiers: gpui::Modifiers::none(),
+                button: gpui::MouseButton::Left,
+                click_count: 2,
+            });
+        };
+        double(cx);
+        cx.run_until_parked();
+        assert!(workspace.update(cx, |w, cx| {
+            w.active_modal::<find_in_files::FindInFilesModal>(cx)
+                .is_none()
+        }));
+    }
+
+    #[gpui::test]
+    async fn test_a_long_file_name_keeps_the_count_and_editable_pills_inside(
+        cx: &mut TestAppContext,
+    ) {
+        let name = format!("{}.php", "long_".repeat(400));
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ name: "needle\n" }), cx).await;
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("zenith-find-file-0").expect("group row");
+        let count = cx.debug_bounds("zenith-find-file-count-0").expect("count");
+        assert!(count.right() <= row.right(), "{count:?} {row:?}");
+        assert!(count.size.width > px(0.), "{count:?}");
+        // The name shortens on one line instead of wrapping or pushing the pill out.
+        let name = cx.debug_bounds("zenith-find-file-name-0").expect("name");
+        assert!(name.size.height < px(24.), "{name:?}");
+        assert!(name.right() <= count.left(), "{name:?} {count:?}");
+        let preview_name = cx.debug_bounds("zenith-find-preview-name").expect("name");
+        assert!(preview_name.size.height < px(24.), "{preview_name:?}");
+        let header = cx
+            .debug_bounds("zenith-find-preview-header")
+            .expect("header");
+        let editable = cx.debug_bounds("zenith-find-editable").expect("pill");
+        assert!(
+            editable.right() <= header.right(),
+            "{editable:?} {header:?}"
+        );
+        assert!(editable.size.width > px(0.), "{editable:?}");
+    }
+
+    #[gpui::test]
+    async fn test_splitter_shows_focus_only_for_keyboard_focus(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_with_hit(cx).await;
+        modal.update_in(cx, |m, window, cx| m.focus_splitter(window, cx));
+        cx.simulate_keystrokes("left");
+        assert!(modal.update_in(cx, |m, window, _| m.splitter_focus_visible(window)));
+        // The pointer takes over: focus stays, the accent does not.
+        let at = cx.debug_bounds("zenith-find-results").unwrap().center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        assert!(modal.update_in(cx, |m, window, _| m.splitter_focused(window)));
+        assert!(!modal.update_in(cx, |m, window, _| m.splitter_focus_visible(window)));
+    }
+
+    #[gpui::test]
     async fn test_preview_header_names_the_line(cx: &mut TestAppContext) {
         let (_, modal, cx) = open_find_in_files(
             serde_json::json!({ "src": { "a.php": "needle\nx\nx\nx\nx\nneedle\n" } }),

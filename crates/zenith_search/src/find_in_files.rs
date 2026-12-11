@@ -730,7 +730,6 @@ impl FindInFilesModal {
 
     fn select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let moved_up = ix < self.selected;
-        self.selected = ix;
         if let Some(row) = self.row_of_hit(ix) {
             // Going up into a file's first hit (or to the very first) shows its header too.
             let header = matches!(self.rows.get(row.wrapping_sub(1)), Some(Row::File { .. }))
@@ -738,6 +737,13 @@ impl FindInFilesModal {
             self.scroll
                 .scroll_to_item(if header { row - 1 } else { row }, ScrollStrategy::Nearest);
         }
+        self.pick(ix, window, cx);
+    }
+
+    /// Makes hit `ix` the picked one without moving the list: a click is on a row that is
+    /// already under the pointer, and the second click of a double-click must land on it.
+    fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = ix;
         self.update_preview(window, cx);
         cx.notify();
     }
@@ -758,6 +764,20 @@ impl FindInFilesModal {
         } else {
             format!("{} · line {line}", hit.directory)
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn list_offset(&self) -> gpui::Point<Pixels> {
+        self.scroll.0.borrow().base_handle.offset()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_list_offset(&self, y: Pixels) {
+        self.scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(gpui::point(px(0.), y));
     }
 
     #[cfg(test)]
@@ -1367,6 +1387,12 @@ impl FindInFilesModal {
     fn reset_splitter(&mut self, cx: &mut Context<Self>) {
         set_preview_height(px(PREVIEW_HEIGHT), cx);
         cx.notify();
+    }
+
+    /// The splitter shows its focus (accent line and grip) only for keyboard focus, as its
+    /// background does: a press never focuses it, but the pointer can take over after Tab.
+    pub(crate) fn splitter_focus_visible(&self, window: &Window) -> bool {
+        self.splitter_focus.is_focused(window) && window.last_input_was_keyboard()
     }
 
     #[cfg(test)]
@@ -2189,10 +2215,17 @@ impl FindInFilesModal {
                     .color(Color::Muted),
             )
             .children(icon)
+            // A long name shortens before it pushes the count out.
             .child(
-                Label::new(hit.file_name.clone())
-                    .size(LabelSize::Custom(T::FS_BASE))
-                    .weight(gpui::FontWeight::MEDIUM),
+                div()
+                    .debug_selector(move || format!("zenith-find-file-name-{row_ix}"))
+                    .min_w_0()
+                    .child(
+                        Label::new(hit.file_name.clone())
+                            .size(LabelSize::Custom(T::FS_BASE))
+                            .weight(gpui::FontWeight::MEDIUM)
+                            .truncate(),
+                    ),
             )
             .child(
                 div().flex_1().min_w_0().child(
@@ -2202,7 +2235,12 @@ impl FindInFilesModal {
                         .truncate(),
                 ),
             )
-            .child(Count::new(count))
+            .child(
+                div()
+                    .debug_selector(move || format!("zenith-find-file-count-{row_ix}"))
+                    .flex_none()
+                    .child(Count::new(count)),
+            )
     }
 
     /// One matching line: its number, then the code with the match in a chip. The file
@@ -2240,7 +2278,7 @@ impl FindInFilesModal {
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 // Back from the preview, so the arrows walk the list again.
                 window.focus(&this.query.read(cx).focus_handle(cx), cx);
-                this.select(ix, window, cx);
+                this.pick(ix, window, cx);
                 if event.click_count() > 1 {
                     this.confirm(&menu::Confirm, window, cx);
                 }
@@ -2285,7 +2323,7 @@ impl FindInFilesModal {
     fn render_splitter(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = cx.theme().colors();
         let height = preview_height(self.frame.extra_rows(), window, cx);
-        let focused = self.splitter_focus.is_focused(window);
+        let focused = self.splitter_focus_visible(window);
         let max = self.list.get().map_or(height, |list| {
             list.size.height + height - px(ROW_HEIGHT * MIN_LIST_ROWS)
         });
@@ -2441,9 +2479,15 @@ impl FindInFilesModal {
                     .when_some(hit, |this, hit| {
                         this.children(icon)
                             .child(
-                                Label::new(hit.file_name.clone())
-                                    .size(LabelSize::Custom(T::FS_SMALL))
-                                    .weight(gpui::FontWeight::MEDIUM),
+                                div()
+                                    .debug_selector(|| "zenith-find-preview-name".into())
+                                    .min_w_0()
+                                    .child(
+                                        Label::new(hit.file_name.clone())
+                                            .size(LabelSize::Custom(T::FS_SMALL))
+                                            .weight(gpui::FontWeight::MEDIUM)
+                                            .truncate(),
+                                    ),
                             )
                             .child(
                                 div().flex_1().min_w_0().child(
