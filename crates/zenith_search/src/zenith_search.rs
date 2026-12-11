@@ -80,7 +80,8 @@ actions!(
         ReplaceInFiles,
         /// Pins the Find in Files popup: it stays open when focus leaves it.
         TogglePinFindPopup,
-        /// Moves Find in Files to the next scope tab: In Project, Module, Directory, Scope.
+        /// Moves Find in Files to the next scope: Project, Libraries, Module, Directory, Changed Files,
+        /// Open Files (the dropdown lists them in the board's order instead).
         CycleFindScope,
         /// Moves Find in Files to the next search context: Anywhere, In Comments,
         /// In String Literals and the "Except" ones.
@@ -9180,6 +9181,310 @@ mod tests {
         assert_eq!(count(Scope::Project), Some("3"));
         // Nothing cheap to say about libraries.
         assert_eq!(count(Scope::ProjectAndLibraries), None);
+    }
+
+    // ---- UI-15 15.2 R1 ----
+
+    /// Every `DeploySearch` the app gets from now on.
+    fn capture_deploys(cx: &mut VisualTestContext) -> Rc<RefCell<Vec<workspace::DeploySearch>>> {
+        let deployed = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let deployed = deployed.clone();
+            cx.on_action(move |action: &workspace::DeploySearch, _| {
+                deployed.borrow_mut().push(action.clone())
+            });
+        });
+        deployed
+    }
+
+    /// Opens a fresh popup with "needle" typed in, in `scope`.
+    fn reopen_find(
+        workspace: &Entity<Workspace>,
+        scope: find_in_files::Scope,
+        cx: &mut VisualTestContext,
+    ) -> Entity<find_in_files::FindInFilesModal> {
+        // Opening an open popup closes it.
+        workspace.update_in(cx, |workspace, window, cx| workspace.hide_modal(window, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            find_in_files::FindInFilesModal::open(workspace, false, window, cx)
+        });
+        cx.run_until_parked();
+        let modal = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .expect("open")
+        });
+        modal.update_in(cx, |m, window, cx| {
+            m.set_query("needle", window, cx);
+            m.pick_scope(scope, window, cx);
+        });
+        cx.run_until_parked();
+        modal
+    }
+
+    /// "Open results in new tab" is ticked and Enter pressed: the hand-off to the search tab.
+    fn hand_off(modal: &Entity<find_in_files::FindInFilesModal>, cx: &mut VisualTestContext) {
+        modal.update(cx, |m, _| m.set_open_in_tab(true));
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_hand_off_includes_ignored_files_only_for_libraries(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let (workspace, _, cx) = open_find_in_files(
+            serde_json::json!({
+                ".gitignore": "vendor/\n",
+                "a.php": "needle\n",
+                "vendor": { "b.php": "needle\n" },
+            }),
+            cx,
+        )
+        .await;
+        let deployed = capture_deploys(cx);
+        for (scope, expected) in [
+            (Scope::Project, false),
+            (Scope::ProjectAndLibraries, true),
+            (Scope::Project, false),
+        ] {
+            let modal = reopen_find(&workspace, scope, cx);
+            hand_off(&modal, cx);
+            let last = deployed.borrow().last().cloned().expect("handed over");
+            assert_eq!(last.include_ignored, Some(expected), "{scope:?}");
+            assert_eq!(last.included_files, None);
+        }
+    }
+
+    #[gpui::test]
+    async fn test_hand_off_of_open_files_names_exactly_those_files(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let (workspace, _, cx) = open_find_in_files(
+            serde_json::json!({
+                "a.php": "needle\n",
+                "b.php": "needle\n",
+                "sub": { "a.php": "needle\n" },
+            }),
+            cx,
+        )
+        .await;
+        let deployed = capture_deploys(cx);
+        // Nothing open: nothing to hand over, and the popup stays.
+        let modal = reopen_find(&workspace, Scope::OpenFiles, cx);
+        hand_off(&modal, cx);
+        assert!(deployed.borrow().is_empty());
+        assert!(workspace.read_with(cx, |w, cx| {
+            w.active_modal::<find_in_files::FindInFilesModal>(cx)
+                .is_some()
+        }));
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    path!("/root/a.php").into(),
+                    workspace::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        let modal = reopen_find(&workspace, Scope::OpenFiles, cx);
+        hand_off(&modal, cx);
+        let action = deployed.borrow().last().cloned().expect("handed over");
+        let included = action.included_files.expect("the open file");
+        assert_eq!(included, "[a].php");
+        // Fixed lists include ignored files, so a tab of vendor/ is not dropped.
+        assert_eq!(action.include_ignored, Some(true));
+        let matcher =
+            util::paths::PathMatcher::new([&included], util::paths::PathStyle::Unix).unwrap();
+        let matches = |path: &str| matcher.is_match(util::rel_path::rel_path(path));
+        assert!(matches("a.php"));
+        assert!(!matches("b.php") && !matches("sub/a.php"));
+    }
+
+    #[gpui::test]
+    async fn test_hand_off_of_changed_files_names_the_changed_ones_the_mask_leaves(
+        cx: &mut TestAppContext,
+    ) {
+        use find_in_files::Scope;
+        let (modal, cx) = open_find_with_changes(cx).await;
+        let workspace = cx.update(|window, cx| {
+            window
+                .root::<MultiWorkspace>()
+                .flatten()
+                .map(|mw| mw.read(cx).workspace().clone())
+                .expect("root")
+        });
+        let deployed = capture_deploys(cx);
+        modal.update_in(cx, |m, window, cx| {
+            m.set_query("needle", window, cx);
+            m.pick_scope(Scope::Changed, window, cx);
+        });
+        cx.run_until_parked();
+        hand_off(&modal, cx);
+        let action = deployed.borrow().last().cloned().expect("handed over");
+        assert_eq!(action.included_files.as_deref(), Some("[a].php,[c].php"));
+        // The mask narrows the list: a tab cannot AND a mask with a file list.
+        let modal = reopen_find(&workspace, Scope::Changed, cx);
+        modal.update_in(cx, |m, window, cx| m.set_mask("c*", window, cx));
+        cx.run_until_parked();
+        hand_off(&modal, cx);
+        let action = deployed.borrow().last().cloned().expect("handed over");
+        assert_eq!(action.included_files.as_deref(), Some("[c].php"));
+    }
+
+    #[test]
+    fn test_exact_glob_matches_the_path_and_nothing_else() {
+        use util::paths::{PathMatcher, PathStyle};
+        use util::rel_path::rel_path;
+        for path in ["a.php", "src/a,b[1].php", "w*/{x}?.php", "back\\slash.php"] {
+            let glob = find_in_files::exact_glob(path);
+            // The include field splits on commas outside braces, and `\` escapes one.
+            assert!(
+                !glob.replace("\\,", "").replace("\\\\", "").contains(','),
+                "{glob}"
+            );
+            let matcher = PathMatcher::new([&glob], PathStyle::Unix).unwrap();
+            let matches = |p: &str| matcher.is_match(rel_path(p));
+            assert!(matches(path), "{glob} must match {path}");
+            assert!(!matches(&format!("x/{path}")), "{glob} matched x/{path}");
+            assert!(!matches(&format!("{path}/y")), "{glob} matched {path}/y");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_open_files_scope_searches_open_tabs_in_ignored_folders(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                serde_json::json!({
+                    ".gitignore": "vendor/\n",
+                    "a.php": "needle\n",
+                    "vendor": { "b.php": "needle\n" },
+                }),
+            )
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    path!("/root/vendor/b.php").into(),
+                    workspace::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        let modal = reopen_find(&workspace, Scope::OpenFiles, cx);
+        assert_eq!(
+            modal.read_with(cx, |m, _| m.hit_labels()),
+            ["b.php:1"],
+            "the open vendor tab is searched"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_changed_files_scope_searches_changed_files_in_ignored_folders(
+        cx: &mut TestAppContext,
+    ) {
+        use find_in_files::Scope;
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                serde_json::json!({
+                    ".git": {},
+                    ".gitignore": "vendor/\n",
+                    "vendor": { "b.php": "needle\n" },
+                }),
+            )
+            .await;
+        // Tracked in spite of the ignore rule (force-added), and edited since.
+        app_state.fs.as_fake().set_head_and_index_for_repo(
+            path!("/root/.git").as_ref(),
+            &[("vendor/b.php", "old\n".to_string())],
+        );
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        let modal = reopen_find(&workspace, Scope::Changed, cx);
+        assert_eq!(modal.read_with(cx, |m, _| m.hit_labels()), ["b.php:1"]);
+    }
+
+    #[gpui::test]
+    async fn test_changed_files_are_capped_and_say_so(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let app_state = init_test(cx);
+        let mut tree = serde_json::Map::new();
+        tree.insert(".git".into(), serde_json::json!({}));
+        let mut head = Vec::new();
+        for ix in 0..205 {
+            tree.insert(format!("f{ix:03}.php"), "needle\n".into());
+            head.push((format!("f{ix:03}.php"), "old\n".to_string()));
+        }
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), serde_json::Value::Object(tree))
+            .await;
+        let head: Vec<(&str, String)> = head.iter().map(|(p, c)| (p.as_str(), c.clone())).collect();
+        app_state
+            .fs
+            .as_fake()
+            .set_head_and_index_for_repo(path!("/root/.git").as_ref(), &head);
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        let modal = reopen_find(&workspace, Scope::Changed, cx);
+        assert_eq!(modal.read_with(cx, |m, cx| m.files_in_scope(cx)), 200);
+        let counts = modal.read_with(cx, |m, cx| m.scope_counts(cx));
+        assert!(counts.contains(&(Scope::Changed, "200+".to_string())));
+        assert_eq!(modal.read_with(cx, |m, _| m.hit_labels().len()), 200);
+        let count = modal.read_with(cx, |m, cx| m.count_text(cx)).expect("done");
+        assert_eq!(count, "200+ in 200+ files");
+    }
+
+    #[gpui::test]
+    async fn test_changed_files_say_searching_not_no_matches_while_they_open(
+        cx: &mut TestAppContext,
+    ) {
+        use find_in_files::Scope;
+        let (modal, cx) = open_find_with_changes(cx).await;
+        modal.update_in(cx, |m, window, cx| {
+            m.set_query("needle", window, cx);
+            m.pick_scope(Scope::Changed, window, cx);
+        });
+        // The files are not open yet.
+        let text = modal.read_with(cx, |m, cx| m.empty_text(cx));
+        assert_eq!(text, "Searching…");
+        // Typing meanwhile does not flip it to "No matches" either, at any step on the way.
+        modal.update_in(cx, |m, window, cx| m.set_query("needl", window, cx));
+        for _ in 0..200 {
+            let hits = modal.read_with(cx, |m, _| m.hit_labels().len());
+            let text = modal.read_with(cx, |m, cx| m.empty_text(cx));
+            assert!(hits > 0 || text == "Searching…", "{text}");
+            if !cx.executor().tick() {
+                break;
+            }
+        }
+        cx.run_until_parked();
+        assert_eq!(
+            modal.read_with(cx, |m, _| m.hit_labels()),
+            ["a.php:1", "c.php:1"]
+        );
     }
 
     // ---- UI-15 15.1 R1 ----

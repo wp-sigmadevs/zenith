@@ -245,6 +245,8 @@ pub struct FindInFilesModal {
     changed_buffers: Vec<Entity<language::Buffer>>,
     /// How many files git reports as changed when that scope was picked (before the cap).
     changed_count: usize,
+    /// The changed files are still being opened: a search now would find nothing.
+    changed_loading: bool,
     _changed_load: Task<()>,
     /// Enter sends the results to a project search tab instead of opening one hit.
     open_in_tab: bool,
@@ -429,6 +431,7 @@ impl FindInFilesModal {
             open_buffers: Vec::new(),
             changed_buffers: Vec::new(),
             changed_count: 0,
+            changed_loading: false,
             _changed_load: Task::ready(()),
             open_in_tab: false,
             search: Task::ready(()),
@@ -507,7 +510,17 @@ impl FindInFilesModal {
         }
     }
 
-    /// The files git reports as changed (modified, new, conflicted; not deleted or ignored).
+    /// Whether ignored files are searched. The two file lists are exact: a vendor tab that is
+    /// open, or a tracked file git ignores by folder, is meant to be searched.
+    fn include_ignored(&self) -> bool {
+        matches!(
+            self.scope,
+            Scope::ProjectAndLibraries | Scope::OpenFiles | Scope::Changed
+        )
+    }
+
+    /// The files git reports as changed (modified, new, conflicted; not deleted or ignored),
+    /// at most one more than [`MAX_CHANGED_FILES`]: enough to know the list is cut.
     fn changed_paths(&self, cx: &App) -> Vec<ProjectPath> {
         let mut paths: Vec<ProjectPath> = Vec::new();
         for repository in self.project.read(cx).repositories(cx).values() {
@@ -516,18 +529,77 @@ impl FindInFilesModal {
                 repository
                     .cached_status()
                     .filter(|entry| entry.status.has_changes() && !entry.status.is_deleted())
-                    .filter_map(|entry| repository.repo_path_to_project_path(&entry.repo_path, cx)),
+                    .filter_map(|entry| repository.repo_path_to_project_path(&entry.repo_path, cx))
+                    .take(MAX_CHANGED_FILES + 1),
             );
         }
         paths.sort();
         paths.dedup();
+        paths.truncate(MAX_CHANGED_FILES + 1);
         paths
+    }
+
+    /// Whether the Changed Files list is cut at [`MAX_CHANGED_FILES`].
+    fn changed_capped(&self) -> bool {
+        self.scope == Scope::Changed && self.changed_count > MAX_CHANGED_FILES
+    }
+
+    /// The files an Open Files or Changed Files search covers, as globs that match each of
+    /// them and nothing else, for a search tab that has no buffer set. `None` for the other
+    /// scopes; an empty list when the file mask leaves nothing.
+    fn scope_file_globs(&self, cx: &App) -> Option<Vec<String>> {
+        let buffers = self.scope_buffers()?;
+        let mask = self
+            .mask_enabled
+            .then(|| include_globs(&self.mask.read(cx).text(cx), ""))
+            .filter(|globs| !globs.is_empty())
+            .map(|globs| PathMatcher::new(globs, self.project.read(cx).path_style(cx)));
+        let project = self.project.read(cx);
+        // The tab matches against `<worktree name>/<path>` once there are several roots.
+        let several = project.visible_worktrees(cx).count() > 1;
+        let mut globs = Vec::new();
+        for buffer in buffers {
+            let Some(file) = buffer.read(cx).file() else {
+                continue;
+            };
+            let path = file.path();
+            match &mask {
+                Some(Ok(mask)) if !mask.is_match(path) => continue,
+                // A mask that does not parse finds nothing in the popup either.
+                Some(Err(_)) => continue,
+                _ => {}
+            }
+            let Some(worktree) = project.worktree_for_id(file.worktree_id(cx), cx) else {
+                continue;
+            };
+            let worktree = worktree.read(cx);
+            if !worktree.is_visible() {
+                continue;
+            }
+            let path = path.as_unix_str();
+            globs.push(exact_glob(&if several {
+                format!("{}/{path}", worktree.root_name_str())
+            } else {
+                path.to_string()
+            }));
+        }
+        globs.sort();
+        globs.dedup();
+        Some(globs)
+    }
+
+    /// Forgets the changed files: they are opened only while their scope is picked.
+    fn drop_changed(&mut self) {
+        self.changed_buffers.clear();
+        self.changed_loading = false;
+        self._changed_load = Task::ready(());
     }
 
     /// Opens the changed files, then searches them: nothing is opened before the scope is picked.
     fn load_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = self.changed_paths(cx);
         self.changed_count = paths.len();
+        self.changed_loading = true;
         let opening: Vec<_> = self.project.update(cx, |project, cx| {
             paths
                 .into_iter()
@@ -545,6 +617,7 @@ impl FindInFilesModal {
             }
             this.update_in(cx, |this, window, cx| {
                 this.changed_buffers = buffers;
+                this.changed_loading = false;
                 this.refresh(window, cx);
                 cx.notify();
             })
@@ -559,10 +632,17 @@ impl FindInFilesModal {
         let globs = self.include_globs(cx);
         let full_paths = self.match_full_paths(cx);
         let buffers = self.scope_buffers();
-        let include_ignored = self.scope == Scope::ProjectAndLibraries;
+        let include_ignored = self.include_ignored();
         let context = self.context;
         // The hits of the previous query stay until the new ones arrive.
         self.search = Task::ready(());
+        // The changed files are still being opened: say so rather than "No matches"; the
+        // search runs once they are.
+        if self.changed_loading && !query.trim().is_empty() {
+            self.set_hits(Vec::new(), false, window, cx);
+            self.searching = true;
+            return;
+        }
         let built = (!query.trim().is_empty())
             .then(|| PathMatcher::new(globs, path_style).ok())
             .flatten()
@@ -891,8 +971,11 @@ impl FindInFilesModal {
 
     fn set_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
         // The changed files are opened only while their scope is picked.
-        self.changed_buffers.clear();
-        self._changed_load = Task::ready(());
+        self.drop_changed();
+        if scope == Scope::Changed {
+            // Counted before the search runs, so that it waits for the files.
+            self.changed_loading = true;
+        }
         self.toggle(window, cx, |this| this.scope = scope);
         if scope == Scope::Changed {
             self.load_changed(window, cx);
@@ -1031,11 +1114,18 @@ impl FindInFilesModal {
 
     /// Hands the query to the project search tab, which also does replacing.
     fn open_in_find_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The search tab has no buffer set: the two file-list scopes go over as exact paths.
+        // With no file to name, handing over would search (and Replace All edit) everything.
+        let included = match self.scope_file_globs(cx) {
+            Some(globs) if globs.is_empty() => return,
+            Some(globs) => globs.join(","),
+            None => self.include_globs(cx).join(","),
+        };
         self.remember_mask(cx);
-        let included = self.include_globs(cx).join(",");
         let action = DeploySearch {
             replace_enabled: self.replace.is_some(),
             included_files: (!included.is_empty()).then_some(included),
+            include_ignored: Some(self.include_ignored()),
             query: Some(self.query.read(cx).text(cx)),
             regex: Some(self.regex),
             case_sensitive: Some(self.case_sensitive),
@@ -1068,7 +1158,7 @@ impl FindInFilesModal {
             return "Searching…".to_string();
         }
         let (matches, files) = self.counts();
-        summary(matches, files, self.capped)
+        summary(matches, files, self.capped || self.changed_capped())
     }
 
     /// Matching lines' matches, and the files they are in.
@@ -1085,7 +1175,11 @@ impl FindInFilesModal {
             return None;
         }
         let (matches, files) = self.counts();
-        Some(count_text(matches, files, self.capped))
+        Some(count_text(
+            matches,
+            files,
+            self.capped || self.changed_capped(),
+        ))
     }
 
     /// The files the header's pill says are searched. Module and Directory count the
@@ -1093,7 +1187,7 @@ impl FindInFilesModal {
     pub(crate) fn files_in_scope(&self, cx: &App) -> usize {
         match self.scope {
             Scope::OpenFiles => self.open_buffers.len(),
-            Scope::Changed => self.changed_count,
+            Scope::Changed => self.changed_count.min(MAX_CHANGED_FILES),
             Scope::Project | Scope::Module | Scope::Directory => self
                 .project
                 .read(cx)
@@ -1161,8 +1255,7 @@ impl FindInFilesModal {
         cx: &mut Context<Self>,
     ) {
         self.scope = Scope::Directory;
-        self.changed_buffers.clear();
-        self._changed_load = Task::ready(());
+        self.drop_changed();
         self.directory
             .update(cx, |editor, cx| editor.set_text(directory, window, cx));
         // Unchanged text fires no edit event, but the scope did change.
@@ -1530,7 +1623,7 @@ impl FindInFilesModal {
                         .weight(gpui::FontWeight::SEMIBOLD),
                 ),
             )
-            .child(files_pill(self.files_in_scope(cx)))
+            .child(files_pill(self.files_in_scope(cx), self.changed_capped()))
             .child(self.render_scope_button(cx))
             .child(
                 IconButton::new(
@@ -2555,6 +2648,29 @@ fn escape_glob(text: &str) -> String {
         }
         out
     })
+}
+
+/// A glob that matches `path` and nothing else, as one item of a comma-separated include
+/// field. A plain path would also match `x/path` (the matcher takes it as a prefix or suffix),
+/// so at least one character is always bracketed.
+pub(crate) fn exact_glob(path: &str) -> String {
+    let escaped = path.chars().fold(String::new(), |mut out, c| {
+        match c {
+            '[' | ']' | '*' | '?' | '{' | '}' => out.push_str(&format!("[{c}]")),
+            '\\' => out.push_str("\\\\"),
+            ',' => out.push_str("\\,"),
+            _ => out.push(c),
+        }
+        out
+    });
+    if escaped != path {
+        return escaped;
+    }
+    let mut chars = path.chars();
+    match chars.next() {
+        Some(first) => format!("[{first}]{}", chars.as_str()),
+        None => escaped,
+    }
 }
 
 /// The directory as the search wants it, and whether it starts with a worktree name.

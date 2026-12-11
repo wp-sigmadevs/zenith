@@ -53,11 +53,16 @@ pub(crate) fn row_label(text: &'static str) -> Div {
 }
 
 /// The header's "1,284 files" pill. The tooltip needs a stateful element, so it sits in one.
-pub(crate) fn files_pill(count: usize) -> Stateful<Div> {
+pub(crate) fn files_pill(count: usize, capped: bool) -> Stateful<Div> {
     let label = format!(
-        "{} {}",
+        "{}{} {}",
         format_count(count),
-        if count == 1 { "file" } else { "files" }
+        if capped { "+" } else { "" },
+        if count == 1 && !capped {
+            "file"
+        } else {
+            "files"
+        }
     );
     div()
         .id("zenith-find-files-tip")
