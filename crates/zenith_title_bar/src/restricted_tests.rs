@@ -599,7 +599,7 @@ async fn badge_theme_and_size_matrix(cx: &mut TestAppContext) {
     }
 }
 
-/// The popover is a screen-reader dialog: its intro is a labelled text and the three rows are
+/// The popover is a screen-reader dialog: its intro is a labelled text and the four rows are
 /// list items. The test platform builds no accessibility tree (an assistive technology must
 /// connect first), so this checks the rows are drawn one by one and that the source names the
 /// roles; the owner's VoiceOver pass checks the announcement.

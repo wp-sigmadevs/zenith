@@ -353,12 +353,12 @@ impl Render for RestrictedPopover {
             colors.background,
             T::MIN_ICON_CONTRAST,
         );
-        // Under a title bar about 40 px high, with a margin below.
         let warn = T::readable_on_min(T::warn_soft(cx), colors.background, T::MIN_ICON_CONTRAST);
         let rows = DISABLED
             .map(|text| (IconName::Close, error, text))
             .into_iter()
             .chain([(IconName::Warning, warn, NOT_DISABLED)]);
+        // Under a title bar about 40 px high, with a margin below.
         let max_height = (window.viewport_size().height - px(64.)).max(px(0.));
         let this = cx.weak_entity();
         let workspace = self.workspace.clone();
