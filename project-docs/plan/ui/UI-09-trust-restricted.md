@@ -538,3 +538,17 @@ Only `crates/zenith_trust/src/modal.rs` changed; zero upstream edits.
 - `folder_is_broad` also treats any ANCESTOR of the home folder as broad (`/Users`, `/home`, `C:\Users`: every account's home), compared component-wise with either separator (`/Users2` is not an ancestor of `/Users/me`). The check uses the local home folder (`std::env::home_dir`).
 - Enter and the Trust button go through `trust()`: if the box is ticked but `scope()` is `None` (not on screen), it is unticked first, so a hidden scope is never trusted. Nothing mutates in render.
 - Still open (owner decides; needs another upstream line): the modal's own home folder for REMOTE projects is private, so an ancestor of a remote home (`/home`) is not detected; the local home is only a fallback.
+
+## Chunk 9.2 status + deviations (2026-12-11)
+
+Built in `c6e08d5af2` (local): `zenith_trust/src/{banner.rs,status.rs,restricted_tests.rs}`, one fork-only line in `crates/zenith/src/status_order.rs` (badge first on the left). No upstream lines. Opus code review PASS (no MUST), security review ship (no findings). 13 new tests, all sabotage-proven. Owner visual check (§7) still open: never rendered.
+
+Deviations from the chunk text (code wins):
+
+- State: no stored `has_item` bool (the pane draws its toolbar only with an active item, `pane.rs:4623`); `location()` reads `has_restricted_worktrees` each time. `show_worktree_trust_security_modal` is `workspace.rs:9506`.
+- The `WorktreeStore` subscription reacts to `WorktreeAdded/Removed/Released` only (the only events that change the answer; reviewer checked). Needed because removing the last restricted folder emits no trust event.
+- Dismissal clears when a new restricted folder appears (Q9). Status badge is not hideable (`hide_setting` None) and not clickable (Q11).
+- Banner role is `Group` (label "Restricted Mode"), the badge is `Role::Status`; Warning icon and a primary "Trust…" button replace the plan's Lock icon and ghost "Trust Project…" (wording is the builder's; owner to confirm copy).
+- A project with no open tab shows only the badge (toolbar needs an active item). Collab guests see neither (upstream never tracks trust for guests); accepted by security review.
+- Test matrix uses One Dark/One Light at 640x500 and 360x480, not Zenith Dark / 1000x420. Dev-dep `recent_projects` (test-support) is required for the gate to compile (E0004 otherwise); the reviewer called it unused, so do not remove it without running the gate.
+- Open: no named action/keybinding for dismiss; banner text colour contrast checked in One Dark/One Light only, not Driftwood.
