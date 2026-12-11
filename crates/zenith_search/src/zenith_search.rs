@@ -8427,6 +8427,160 @@ mod tests {
         assert_eq!(preview_height_of(cx), px(210.));
     }
 
+    #[gpui::test]
+    async fn test_results_are_grouped_by_file(cx: &mut TestAppContext) {
+        use find_in_files::Row;
+        let (_, modal, cx) = open_find_in_files(
+            serde_json::json!({
+                "a.php": "needle\nx\nneedle\n",
+                "b.php": "needle\n",
+            }),
+            cx,
+        )
+        .await;
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            modal.read_with(cx, |m, _| m.rows().to_vec()),
+            [
+                Row::File {
+                    first_hit: 0,
+                    count: 2
+                },
+                Row::Hit(0),
+                Row::Hit(1),
+                Row::File {
+                    first_hit: 2,
+                    count: 1
+                },
+                Row::Hit(2),
+            ]
+        );
+        // The group rows are drawn, above their hits; the arrows skip them.
+        let file = cx.debug_bounds("zenith-find-file-0").expect("group row");
+        let hit = cx.debug_bounds("zenith-find-hit-0").expect("first hit");
+        assert!(file.bottom() <= hit.top(), "{file:?} {hit:?}");
+        assert!(cx.debug_bounds("zenith-find-file-3").is_some());
+        cx.dispatch_action(menu::SelectNext);
+        assert_eq!(modal.read_with(cx, |m, _| m.selected_index()), 1);
+        cx.dispatch_action(menu::SelectNext);
+        assert_eq!(modal.read_with(cx, |m, _| m.selected_index()), 2);
+    }
+
+    #[gpui::test]
+    async fn test_selection_scrolls_to_its_row_not_its_hit_index(cx: &mut TestAppContext) {
+        let files: serde_json::Map<String, serde_json::Value> = (0..40)
+            .map(|ix| (format!("f{ix:02}.php"), "needle\n".into()))
+            .collect();
+        let (_, modal, cx) = open_find_in_files(files.into(), cx).await;
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        cx.dispatch_action(menu::SelectLast);
+        cx.run_until_parked();
+        // 40 files make 80 rows: hit 39 is row 79, far below the first screen.
+        let list = cx.debug_bounds("zenith-find-results").expect("list");
+        let last = cx
+            .debug_bounds("zenith-find-hit-39")
+            .expect("the last hit is scrolled into view");
+        assert!(last.bottom() <= list.bottom() + px(1.), "{last:?} {list:?}");
+        // Back at the top its group row is in view too, not just the first hit.
+        cx.dispatch_action(menu::SelectFirst);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-find-file-0").is_some());
+    }
+
+    #[gpui::test]
+    async fn test_preview_header_names_the_line(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(
+            serde_json::json!({ "src": { "a.php": "needle\nx\nx\nx\nx\nneedle\n" } }),
+            cx,
+        )
+        .await;
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            modal.read_with(cx, |m, _| m.preview_title()),
+            "src · line 1"
+        );
+        cx.dispatch_action(menu::SelectNext);
+        cx.run_until_parked();
+        let title = modal.read_with(cx, |m, _| m.preview_title());
+        assert_eq!(title, "src · line 6");
+        // The header is on screen with the Editable pill, 28 px tall.
+        let header = cx
+            .debug_bounds("zenith-find-preview-header")
+            .expect("header");
+        assert_eq!(header.size.height, px(28.));
+        assert!(cx.debug_bounds("zenith-find-editable").is_some());
+        // No hit, no header text.
+        modal.update_in(cx, |m, window, cx| m.set_query("zzz", window, cx));
+        cx.run_until_parked();
+        assert_eq!(modal.read_with(cx, |m, _| m.preview_title()), "");
+        assert!(cx.debug_bounds("zenith-find-editable").is_none());
+    }
+
+    #[test]
+    fn test_splitter_label_names_the_height() {
+        assert_eq!(
+            find_view::splitter_label(px(213.6)),
+            "Resize preview, 214 pixels"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_splitter_has_a_grip_and_a_readout_only_while_dragging(cx: &mut TestAppContext) {
+        let (_, _modal, cx) = open_with_hit(cx).await;
+        let grip = cx.debug_bounds("zenith-find-splitter-grip").expect("grip");
+        assert_eq!((grip.size.width, grip.size.height), (px(36.), px(4.)));
+        assert!(cx.debug_bounds("zenith-find-split-readout").is_none());
+        let start = cx.debug_bounds("zenith-find-splitter").unwrap().center();
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, none);
+        for step in 1..=4 {
+            cx.simulate_mouse_move(
+                start - gpui::point(px(0.), px(5. * step as f32)),
+                gpui::MouseButton::Left,
+                none,
+            );
+        }
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-find-split-readout").is_some());
+        assert!(cx.debug_bounds("zenith-find-split-min").is_none());
+        cx.simulate_mouse_up(
+            start - gpui::point(px(0.), px(20.)),
+            gpui::MouseButton::Left,
+            none,
+        );
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-find-split-readout").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_splitter_at_the_floor_shows_the_min_tag(cx: &mut TestAppContext) {
+        let (_, _modal, cx) = open_with_hit(cx).await;
+        let start = cx.debug_bounds("zenith-find-splitter").unwrap().center();
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, none);
+        for step in 1..=4 {
+            cx.simulate_mouse_move(
+                start + gpui::point(px(0.), px(100. * step as f32)),
+                gpui::MouseButton::Left,
+                none,
+            );
+        }
+        cx.run_until_parked();
+        assert_eq!(preview_height_of(cx), px(80.));
+        assert!(cx.debug_bounds("zenith-find-split-min").is_some());
+        assert!(cx.debug_bounds("zenith-find-split-readout").is_none());
+        cx.simulate_mouse_up(
+            start + gpui::point(px(0.), px(400.)),
+            gpui::MouseButton::Left,
+            none,
+        );
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-find-split-min").is_none());
+    }
+
     /// The keymaps are not loaded in tests: binds the keys the splitter meets in the app,
     /// the base keymap's context-less ones and the `zenith.json` block for the splitter.
     fn bind_splitter_keys(cx: &mut VisualTestContext) {

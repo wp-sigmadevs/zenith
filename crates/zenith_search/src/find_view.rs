@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, App, Div, FocusHandle, FontWeight, MouseButton, Role, Stateful, Toggled, Window, div,
-    px,
+    Action, App, Div, FocusHandle, FontWeight, MouseButton, Pixels, Role, Stateful, Toggled,
+    Window, div, px,
 };
 use ui::{IconName, Tooltip, prelude::*};
 use zenith_ui::{FocusRingExt as _, Pill, tokens as T};
@@ -41,6 +41,11 @@ pub(crate) fn count_text(matches: usize, files: usize, capped: bool) -> String {
             "files"
         }
     )
+}
+
+/// The splitter's accessible name: it carries the height, since the value alone is not read.
+pub(crate) fn splitter_label(height: Pixels) -> String {
+    format!("Resize preview, {} pixels", f64::from(height).round())
 }
 
 /// The label column of a row ("Find", "Include"): 74 px, small, muted.

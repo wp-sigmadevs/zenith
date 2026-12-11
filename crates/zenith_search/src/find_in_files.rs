@@ -14,19 +14,21 @@ use std::{
 use editor::{
     Editor, EditorEvent, SelectionEffects, display_map::HighlightKey, scroll::Autoscroll,
 };
+use file_icons::FileIcons;
 use gpui::{
     AccessibleAction, App, Bounds, BoxShadow, ClickEvent, Context, DismissEvent, Div,
     DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle, IntoElement,
-    MouseButton, MouseDownEvent, Orientation, ParentElement, Pixels, Render, Role, ScrollStrategy,
-    SharedString, Styled, StyledText, Subscription, Task, UniformListScrollHandle, WeakEntity,
-    Window, canvas, div, prelude::*, px, uniform_list,
+    MouseButton, MouseDownEvent, MouseUpEvent, Orientation, ParentElement, Pixels, Render, Role,
+    ScrollStrategy, SharedString, Styled, StyledText, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, Window, canvas, div, prelude::*, px, uniform_list,
 };
 use language::{BufferEvent, BufferSnapshot, HighlightId, LanguageAwareStyling};
+use open_path_prompt::file_finder_settings::FileFinderSettings;
 use project::{
     Project, ProjectPath,
     search::{SearchQuery, SearchResult},
 };
-use settings::SeedQuerySetting;
+use settings::{SeedQuerySetting, Settings as _};
 use text::{Point, ToPoint as _};
 use ui::{
     Button, ButtonLike, ButtonStyle, Checkbox, CommonAnimationExt, ContextMenu, ContextMenuEntry,
@@ -38,12 +40,15 @@ use workspace::{
     DismissDecision, ModalView, Workspace, pane::DeploySearch, searchable::SearchableItem,
 };
 
-use zenith_ui::{ZButton, ZButtonVariant, tokens as T};
+use zenith_ui::{Badge, Count, Pill, Tone, ZButton, ZButtonVariant, tokens as T};
 
 use super::{
     CycleFindContext, CycleFindScope, FocusPreviousField, ToggleFileMaskHistory, ToggleFindCase,
     ToggleFindMask, ToggleFindRegex, ToggleFindWord, TogglePinFindPopup,
-    find_view::{CONTROL_CONTEXT, Chip, ChipFace, count_text, files_pill, row_label, toggle_chip},
+    find_view::{
+        CONTROL_CONTEXT, Chip, ChipFace, count_text, files_pill, row_label, splitter_label,
+        toggle_chip,
+    },
     mask_history,
     popup::{Frame, NoDragPreview, PopupKind, preview_height, set_preview_height},
     style::{
@@ -51,6 +56,9 @@ use super::{
         PADDING, PREVIEW_HEIGHT, ROW_HEIGHT, SPLITTER_HEIGHT, VISIBLE_ROWS, popup_band,
     },
 };
+
+/// Ties the splitter's hover line and grip to its hover.
+const SPLITTER_GROUP: &str = "zenith-find-splitter-group";
 
 /// Marks a splitter drag, which resizes the preview.
 struct ResizePreview;
@@ -62,6 +70,34 @@ struct SplitDrag {
     y: Pixels,
     height: Pixels,
     max: Option<Pixels>,
+}
+
+/// One line of the result list: a file's header, or one of its hits (by hit index).
+/// Only the list draws these; selection, tests and the preview use hit indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Row {
+    File { first_hit: usize, count: usize },
+    Hit(usize),
+}
+
+/// The list's rows: each run of hits from one file, under a header that counts them.
+/// `hits` are sorted by path, so a file's hits are next to each other.
+fn group_rows(hits: &[Hit]) -> Vec<Row> {
+    let mut rows = Vec::with_capacity(hits.len() + hits.len() / 2);
+    let mut first = 0;
+    while first < hits.len() {
+        let count = hits[first..]
+            .iter()
+            .take_while(|hit| hit.project_path == hits[first].project_path)
+            .count();
+        rows.push(Row::File {
+            first_hit: first,
+            count,
+        });
+        rows.extend((first..first + count).map(Row::Hit));
+        first += count;
+    }
+    rows
 }
 
 /// The preview height `wanted`, held between the least it keeps and `max`.
@@ -219,6 +255,8 @@ pub struct FindInFilesModal {
     _syntax_watch: Vec<Subscription>,
     scroll: UniformListScrollHandle,
     hits: Vec<Hit>,
+    /// `hits` grouped by file, built once per result set.
+    rows: Vec<Row>,
     selected: usize,
     /// The search stopped at [`MAX_HITS`].
     capped: bool,
@@ -416,6 +454,7 @@ impl FindInFilesModal {
             _syntax_watch: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             hits: Vec::new(),
+            rows: Vec::new(),
             selected: 0,
             capped: false,
             case_sensitive: false,
@@ -683,18 +722,47 @@ impl FindInFilesModal {
     ) {
         self.searching = false;
         self._syntax_watch = watch_syntax(&hits, cx);
+        self.rows = group_rows(&hits);
         self.hits = hits;
         self.capped = capped;
         self.select(0, window, cx);
     }
 
     fn select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let moved_up = ix < self.selected;
         self.selected = ix;
-        if !self.hits.is_empty() {
-            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        if let Some(row) = self.row_of_hit(ix) {
+            // Going up into a file's first hit (or to the very first) shows its header too.
+            let header = matches!(self.rows.get(row.wrapping_sub(1)), Some(Row::File { .. }))
+                && (moved_up || ix == 0);
+            self.scroll
+                .scroll_to_item(if header { row - 1 } else { row }, ScrollStrategy::Nearest);
         }
         self.update_preview(window, cx);
         cx.notify();
+    }
+
+    /// Where hit `ix` sits in the list: its position among the rows.
+    fn row_of_hit(&self, ix: usize) -> Option<usize> {
+        self.rows.iter().position(|row| *row == Row::Hit(ix))
+    }
+
+    /// The preview header's second line: the hit's folder and line, "" with no hit.
+    pub(crate) fn preview_title(&self) -> String {
+        let Some(hit) = self.hits.get(self.selected) else {
+            return String::new();
+        };
+        let line = hit.point.row + 1;
+        if hit.directory.is_empty() {
+            format!("line {line}")
+        } else {
+            format!("{} · line {line}", hit.directory)
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rows(&self) -> &[Row] {
+        &self.rows
     }
 
     /// Points the preview at the picked hit, saving what was typed in it first.
@@ -1239,6 +1307,13 @@ impl FindInFilesModal {
             height,
             max: None,
         });
+    }
+
+    /// The button is up: the readout goes away.
+    fn end_splitter_drag(&mut self, cx: &mut Context<Self>) {
+        if self.split_drag.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// Pins the popup at its painted height, so the preview takes its room from
@@ -2051,9 +2126,16 @@ impl FindInFilesModal {
         list.child(
             uniform_list(
                 "zenith-find-hits",
-                self.hits.len(),
+                self.rows.len(),
                 cx.processor(|this, range: Range<usize>, _, cx| {
-                    range.map(|ix| this.render_hit(ix, cx)).collect::<Vec<_>>()
+                    range
+                        .map(|row_ix| match this.rows[row_ix] {
+                            Row::File { first_hit, count } => this
+                                .render_file_row(row_ix, first_hit, count, cx)
+                                .into_any_element(),
+                            Row::Hit(ix) => this.render_hit(ix, cx).into_any_element(),
+                        })
+                        .collect::<Vec<_>>()
                 }),
             )
             .track_scroll(&self.scroll)
@@ -2067,7 +2149,64 @@ impl FindInFilesModal {
         .into_any_element()
     }
 
-    /// One matching line: the code with the match in a chip, the file and line on the right.
+    /// A file's header: chevron, icon, name, folder and how many matches it holds.
+    /// Not selectable; the arrows skip it. Same height as a hit (a uniform list).
+    fn render_file_row(
+        &self,
+        row_ix: usize,
+        first_hit: usize,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let hit = &self.hits[first_hit];
+        let icon = FileFinderSettings::get_global(cx)
+            .file_icons
+            .then(|| FileIcons::get_icon(Path::new(hit.file_name.as_ref()), cx))
+            .flatten()
+            .map(|icon| {
+                Icon::from_path(icon)
+                    .size(IconSize::Small)
+                    .color(Color::Muted)
+            });
+        h_flex()
+            .id(("zenith-find-file", row_ix))
+            .debug_selector(move || format!("zenith-find-file-{row_ix}"))
+            .role(Role::Group)
+            .aria_label(format!(
+                "{}, {count} {}",
+                hit.file_name,
+                if count == 1 { "match" } else { "matches" }
+            ))
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .pl(px(14.))
+            .pr(PADDING)
+            .gap(px(6.))
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(IconSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .children(icon)
+            .child(
+                Label::new(hit.file_name.clone())
+                    .size(LabelSize::Custom(T::FS_BASE))
+                    .weight(gpui::FontWeight::MEDIUM),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    Label::new(hit.directory.clone())
+                        .size(LabelSize::Custom(T::FS_SMALL))
+                        .color(Color::Placeholder)
+                        .truncate(),
+                ),
+            )
+            .child(Count::new(count))
+    }
+
+    /// One matching line: its number, then the code with the match in a chip. The file
+    /// is named by the group row above.
     fn render_hit(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let hit = &self.hits[ix];
         let colors = cx.theme().colors();
@@ -2078,24 +2217,26 @@ impl FindInFilesModal {
         let syntax = hit.syntax(cx);
         let syntax = cx.theme().syntax().resolve_runs(&syntax);
         let highlights = row_highlights(&hit.line, syntax, &hit.matches, chip);
-        let text_color = if is_comment_line(&hit.line) {
-            colors.text_muted
-        } else {
+        let selected = ix == self.selected;
+        let text_color = if selected {
             colors.text
+        } else {
+            colors.text_muted
         };
-        h_flex()
+        let line_number = hit.point.row + 1;
+        // The row element spans the card; the highlight inside it keeps a 6 px margin.
+        div()
             .id(("zenith-find-hit", ix))
             .debug_selector(move || format!("zenith-find-hit-{ix}"))
+            .role(Role::ListItem)
+            .aria_label(format!(
+                "{}, line {line_number}: {}",
+                hit.file_name, hit.line
+            ))
             .w_full()
             .h(px(ROW_HEIGHT))
-            .px_4()
-            .gap_3()
+            .px(px(6.))
             .flex_none()
-            .justify_between()
-            .when(ix == self.selected, |row| {
-                row.bg(colors.element_selection_background)
-            })
-            .hover(|row| row.bg(colors.ghost_element_hover))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 // Back from the preview, so the arrows walk the list again.
                 window.focus(&this.query.read(cx).focus_handle(cx), cx);
@@ -2105,19 +2246,37 @@ impl FindInFilesModal {
                 }
             }))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ui_sm(cx)
-                    .text_color(text_color)
-                    .child(StyledText::new(hit.line.clone()).with_highlights(highlights)),
-            )
-            .child(
-                Label::new(format!("{} {}", hit.file_name, hit.point.row + 1))
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
+                h_flex()
+                    .size_full()
+                    .pl(px(34.))
+                    .pr(PADDING)
+                    .gap(px(10.))
+                    .rounded(T::R_CTL)
+                    .when(selected, |row| row.bg(colors.element_selected))
+                    .when(!selected, |row| {
+                        row.hover(|row| row.bg(colors.ghost_element_hover))
+                    })
+                    .child(
+                        div()
+                            .debug_selector(move || format!("zenith-find-line-{ix}"))
+                            .w(px(30.))
+                            .flex_none()
+                            .text_right()
+                            .text_size(T::FS_SMALL)
+                            .text_color(colors.text_placeholder)
+                            .child(line_number.to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .font(theme::theme_settings(cx).buffer_font(cx).clone())
+                            .text_size(T::FS_BASE)
+                            .text_color(text_color)
+                            .child(StyledText::new(hit.line.clone()).with_highlights(highlights)),
+                    ),
             )
     }
 
@@ -2126,6 +2285,7 @@ impl FindInFilesModal {
     fn render_splitter(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = cx.theme().colors();
         let height = preview_height(self.frame.extra_rows(), window, cx);
+        let focused = self.splitter_focus.is_focused(window);
         let max = self.list.get().map_or(height, |list| {
             list.size.height + height - px(ROW_HEIGHT * MIN_LIST_ROWS)
         });
@@ -2133,7 +2293,7 @@ impl FindInFilesModal {
             .id("zenith-find-splitter")
             .debug_selector(|| "zenith-find-splitter".into())
             .role(Role::Splitter)
-            .aria_label("Resize preview")
+            .aria_label(splitter_label(height))
             .aria_orientation(Orientation::Horizontal)
             .aria_numeric_value(f64::from(height))
             .aria_min_numeric_value(f64::from(MIN_PREVIEW_HEIGHT))
@@ -2158,21 +2318,71 @@ impl FindInFilesModal {
             // Tab and Shift-Tab leave it: see the keymap's FindInFilesSplitter block.
             .key_context("FindInFilesSplitter")
             .track_focus(&self.splitter_focus)
+            .group(SPLITTER_GROUP)
+            .relative()
             .h(px(SPLITTER_HEIGHT))
             .w_full()
             .flex_none()
             .border_t_1()
             .border_color(colors.border_variant)
             .cursor_row_resize()
-            .hover(|splitter| {
-                splitter
-                    .bg(colors.border_focused)
-                    .border_color(colors.border_focused)
-            })
-            .focus_visible(|splitter| {
-                splitter
-                    .bg(colors.border_focused)
-                    .border_color(colors.border_focused)
+            .hover(|splitter| splitter.bg(colors.ghost_element_hover))
+            .focus_visible(|splitter| splitter.bg(colors.ghost_element_hover))
+            // Hover and focus: a 2 px accent line over the border; the layout does not move.
+            .child(
+                div()
+                    .absolute()
+                    .top(px(-1.))
+                    .left_0()
+                    .right_0()
+                    .h(px(2.))
+                    .when(focused, |bar| bar.bg(colors.border_focused))
+                    .group_hover(SPLITTER_GROUP, |bar| bar.bg(colors.border_focused)),
+            )
+            // The grip: 36 x 4, centred.
+            .child(
+                div()
+                    .debug_selector(|| "zenith-find-splitter-grip".into())
+                    .absolute()
+                    .top_0()
+                    .left_1_2()
+                    .ml(px(-18.))
+                    .w(px(36.))
+                    .h(px(4.))
+                    .rounded(T::R_HAIR)
+                    .bg(if focused {
+                        colors.text_accent
+                    } else {
+                        colors.text_disabled
+                    })
+                    .group_hover(SPLITTER_GROUP, |grip| grip.bg(colors.text_accent)),
+            )
+            // While dragging: the height, or the floor it stopped at.
+            .when(self.split_drag.is_some(), |splitter| {
+                splitter.child(
+                    div()
+                        .absolute()
+                        .bottom(px(10.))
+                        .right(px(14.))
+                        .when(height <= px(MIN_PREVIEW_HEIGHT), |tag| {
+                            tag.debug_selector(|| "zenith-find-split-min".into())
+                                .child(Badge::new(
+                                    format!("min {MIN_PREVIEW_HEIGHT} px"),
+                                    Tone::Warn,
+                                ))
+                        })
+                        .when(height > px(MIN_PREVIEW_HEIGHT), |tag| {
+                            tag.debug_selector(|| "zenith-find-split-readout".into())
+                                .px(px(6.))
+                                .rounded(T::R_BADGE)
+                                .bg(colors.element_selected)
+                                .child(
+                                    Label::new(format!("↕ {} px", f64::from(height).round()))
+                                        .size(LabelSize::Custom(T::FS_PILL))
+                                        .color(Color::Accent),
+                                )
+                        }),
+                )
             })
             .tooltip(Tooltip::text(
                 "Drag or use Up/Down to resize the preview. Double-click or Enter to reset",
@@ -2185,6 +2395,14 @@ impl FindInFilesModal {
                     window.prevent_default();
                     this.start_splitter_drag(event.position.y, window, cx)
                 }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_splitter_drag(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_splitter_drag(cx)),
             )
             .on_drag(ResizePreview, |_, _, _, cx| cx.new(|_| NoDragPreview))
             .on_drag_move::<ResizePreview>(cx.listener(
@@ -2201,14 +2419,53 @@ impl FindInFilesModal {
 
     fn render_preview(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let hit = self.hits.get(self.selected);
+        let icon = hit.and_then(|hit| {
+            FileFinderSettings::get_global(cx)
+                .file_icons
+                .then(|| FileIcons::get_icon(Path::new(hit.file_name.as_ref()), cx))
+                .flatten()
+                .map(|icon| {
+                    Icon::from_path(icon)
+                        .size(IconSize::Small)
+                        .color(Color::Muted)
+                })
+        });
+        let title = self.preview_title();
         v_flex()
-            .child(h_flex().h_8().px_4().gap_2().when_some(hit, |this, hit| {
-                this.child(Label::new(hit.file_name.clone())).child(
-                    Label::new(hit.directory.clone())
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-            }))
+            .child(
+                h_flex()
+                    .debug_selector(|| "zenith-find-preview-header".into())
+                    .h(px(28.))
+                    .px(PADDING)
+                    .gap_2()
+                    .when_some(hit, |this, hit| {
+                        this.children(icon)
+                            .child(
+                                Label::new(hit.file_name.clone())
+                                    .size(LabelSize::Custom(T::FS_SMALL))
+                                    .weight(gpui::FontWeight::MEDIUM),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Label::new(title)
+                                        .size(LabelSize::Custom(T::FS_SMALL))
+                                        .color(Color::Placeholder)
+                                        .truncate(),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .id("zenith-find-editable-tip")
+                                    .debug_selector(|| "zenith-find-editable".into())
+                                    .flex_none()
+                                    .tooltip(Tooltip::text("Edits are saved to the file"))
+                                    .child(
+                                        Pill::new("zenith-find-editable", "Editable")
+                                            .icon(IconName::Pencil),
+                                    ),
+                            )
+                    }),
+            )
             .child(
                 div()
                     .debug_selector(|| "zenith-find-preview".into())
