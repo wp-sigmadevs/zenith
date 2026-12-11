@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use gpui::{BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui::{AppContext as _, BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
 use project::{
     Project,
     trusted_worktrees::{
@@ -22,6 +22,23 @@ use workspace::{
 };
 
 use crate::trusted_via::{self, prompt_message, source};
+
+/// A focusable stand-in for the title-bar chip, which the test workspace does not have.
+struct TitleBarStop(gpui::FocusHandle);
+
+impl gpui::Render for TitleBarStop {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement as _, Styled as _};
+        gpui::div()
+            .id("title-bar-stop")
+            .track_focus(&self.0)
+            .size(gpui::px(10.))
+    }
+}
 
 fn init_app(saved: &[&str], cx: &mut TestAppContext) -> Arc<AppState> {
     cx.update(|cx| {
@@ -217,6 +234,65 @@ async fn revoke_flow_replaced_save_shows_toast_no_restart(cx: &mut TestAppContex
     assert_eq!(
         workspace.read_with(&cx, |workspace, _| workspace.notification_ids()),
         vec![NotificationId::unique::<trusted_via::RevokeFailed>()]
+    );
+    assert!(matches!(restart.try_recv(), Ok(None)), "no restart");
+}
+
+/// After a failed revoke the title-bar chip may flip to the badge: focus goes to the editor, not
+/// to a control that is gone.
+#[gpui::test]
+async fn revoke_failure_returns_focus_to_the_editor(cx: &mut TestAppContext) {
+    let (project, workspace, mut cx) = covered(cx).await;
+    let store = project.read_with(&cx, |project, _| project.worktree_store());
+    let trusted = cx.update(|_, cx| TrustedWorktrees::try_get_global(cx).expect("trust store"));
+    cx.update(|_, cx| {
+        let store = store.clone();
+        cx.subscribe(&trusted, move |trusted, event, cx| {
+            if matches!(event, TrustedWorktreesEvent::Restricted(..)) {
+                trusted.update(cx, |trusted, cx| {
+                    trusted.trust(
+                        &store,
+                        [PathTrust::AbsPath(PathBuf::from(path!("/z/w")))]
+                            .into_iter()
+                            .collect(),
+                        cx,
+                    )
+                });
+            }
+        })
+        .detach();
+    });
+    workspace.update_in(&mut cx, |workspace, window, cx| {
+        let item = cx.new(workspace::item::test::TestItem::new);
+        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+    });
+    // Focus is on the workspace itself (where the title-bar chip would have left it).
+    let elsewhere = workspace.update_in(&mut cx, |workspace, window, cx| {
+        let stop = cx.new(|cx| TitleBarStop(cx.focus_handle()));
+        let handle = stop.read(cx).0.clone();
+        workspace.set_titlebar_item(stop.into(), window, cx);
+        handle
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.focus(&elsewhere, cx));
+    assert!(cx.update(|window, _| elsewhere.is_focused(window)));
+    let mut restart = cx.expect_restart();
+    start_revoke(&project, &workspace, &mut cx);
+    cx.simulate_prompt_answer("Revoke and Restart");
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(workspace::SERIALIZATION_THROTTLE_TIME + Duration::from_millis(50));
+    cx.run_until_parked();
+    assert!(
+        cx.update(|window, cx| {
+            workspace
+                .read(cx)
+                .active_item(cx)
+                .expect("an item")
+                .item_focus_handle(cx)
+                .is_focused(window)
+        }),
+        "focus is in the editor"
     );
     assert!(matches!(restart.try_recv(), Ok(None)), "no restart");
 }

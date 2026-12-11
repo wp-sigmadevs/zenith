@@ -1,16 +1,24 @@
-//! UI-09 9.3b (ii): withdrawing the saved trust that covers an open project, then restarting.
-//!
-//! The title-bar chip and popover that call this arrive in (iii). Nothing here trusts a folder.
+//! UI-09 9.3b (ii, iii): withdrawing the saved trust that covers an open project, then
+//! restarting. The title-bar chip and popover (`restricted.rs`) call it through
+//! `RevokeTrustedVia`. Nothing here trusts a folder.
 
 use std::path::Path;
 
-use gpui::{App, Entity, PromptLevel, WeakEntity, Window};
+use gpui::{App, Entity, PromptLevel, WeakEntity, Window, actions};
 use project::project_settings::ProjectSettings;
 use project::worktree_store::WorktreeStore;
 use project::{Project, trusted_worktrees::TrustSource, trusted_worktrees::TrustedWorktrees};
 use settings::Settings as _;
 use util::paths::PathExt as _;
 use workspace::{Toast, Workspace, notifications::NotificationId, security_modal};
+
+actions!(
+    zenith_title_bar,
+    [
+        /// Revoke the saved trust of the folder that covers this project, then restart.
+        RevokeTrustedVia
+    ]
+);
 
 const REVOKE: &str = "Revoke and Restart";
 const CANCEL: &str = "Cancel";
@@ -103,8 +111,13 @@ pub(crate) fn revoke(
                             failure_message(source.path()),
                         )
                     };
+                    // The slot may flip from the chip to the badge: keep keyboard focus out of a
+                    // title-bar control that is about to disappear.
                     workspace
-                        .update(cx, |workspace, cx| workspace.show_toast(toast, cx))
+                        .update_in(cx, |workspace, window, cx| {
+                            workspace.show_toast(toast, cx);
+                            workspace.focus_center_pane(window, cx);
+                        })
                         .ok();
                 }
             }

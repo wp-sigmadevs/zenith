@@ -62,7 +62,7 @@ enum Store {
     Missing,
     Empty,
     /// This folder was trusted in an earlier session.
-    Saved(PathBuf),
+    Saved(Vec<PathBuf>),
 }
 
 fn init_app(store: Store, cx: &mut TestAppContext) -> Arc<AppState> {
@@ -75,8 +75,8 @@ fn init_app(store: Store, cx: &mut TestAppContext) -> Arc<AppState> {
         match store {
             Store::Missing => {}
             Store::Empty => project::trusted_worktrees::init(Default::default(), cx),
-            Store::Saved(path) => project::trusted_worktrees::init(
-                DbTrustedPaths::from_iter([(None, std::iter::once(path).collect())]),
+            Store::Saved(paths) => project::trusted_worktrees::init(
+                DbTrustedPaths::from_iter([(None, paths.into_iter().collect())]),
                 cx,
             ),
         }
@@ -96,6 +96,15 @@ async fn open(
             .insert_tree(dir, json!({ "a.php": "" }))
             .await;
     }
+    open_inserted(app_state, roots, cx).await
+}
+
+/// Like `open`, for roots already in the fake file system (a root may be a single file).
+async fn open_inserted(
+    app_state: &Arc<AppState>,
+    roots: &[&str],
+    cx: &mut TestAppContext,
+) -> (Entity<Project>, Entity<Workspace>, VisualTestContext) {
     let project = Project::test_with_worktree_trust(
         app_state.fs.clone(),
         roots.iter().map(std::path::Path::new),
@@ -352,7 +361,7 @@ async fn chip_only_in_trusted_window(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn no_chip_on_open_of_saved_project(cx: &mut TestAppContext) {
-    let app_state = init_app(Store::Saved(PathBuf::from(path!("/dl/shop"))), cx);
+    let app_state = init_app(Store::Saved(vec![PathBuf::from(path!("/dl/shop"))]), cx);
     let (project, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
     assert!(!restricted(&project, &mut cx), "trusted from the start");
     assert_eq!(slot_of(&project, &mut cx), None);
@@ -875,8 +884,12 @@ async fn popover_intro_readable_on_a_faint_theme(cx: &mut TestAppContext) {
 /// Like `init_app`, with a database (a confirmed revoke saves to it) and `saved` trusted from an
 /// earlier session.
 fn init_via(saved: &str, cx: &mut TestAppContext) -> Arc<AppState> {
+    init_via_many(&[saved], cx)
+}
+
+fn init_via_many(saved: &[&str], cx: &mut TestAppContext) -> Arc<AppState> {
     cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
-    init_app(Store::Saved(PathBuf::from(saved)), cx)
+    init_app(Store::Saved(saved.iter().map(PathBuf::from).collect()), cx)
 }
 
 fn covering(path: &str) -> Option<Slot> {
@@ -903,6 +916,24 @@ fn focus_via_chip(cx: &mut VisualTestContext) {
         .expect("chip is drawn");
     cx.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
+}
+
+fn add_editor_item(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        let item = cx.new(workspace::item::test::TestItem::new);
+        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+    });
+}
+
+fn editor_focused(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| {
+        workspace
+            .read(cx)
+            .active_item(cx)
+            .expect("an item")
+            .item_focus_handle(cx)
+            .is_focused(window)
+    })
 }
 
 fn open_settings_paths(cx: &mut TestAppContext) -> Rc<std::cell::RefCell<Vec<String>>> {
@@ -1063,8 +1094,29 @@ async fn via_keyboard_order(cx: &mut TestAppContext) {
     bind_keys(cx);
     let app_state = init_via(path!("/dl"), cx);
     let seen = open_settings_paths(cx);
-    let (_, _, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    let (_, workspace, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    add_editor_item(&workspace, &mut cx);
     focus_via_chip(&mut cx);
+    let chip = cx
+        .update(|window, cx| window.focused(cx))
+        .expect("chip focused");
+    // Reach the chip the way a keyboard user does: from the editor, with F6 (region navigation
+    // lands on the title bar's first control; Tab then steps through its controls).
+    workspace.update_in(&mut cx, |workspace, window, cx| {
+        workspace.focus_center_pane(window, cx)
+    });
+    for _ in 0..12 {
+        if cx.update(|window, cx| window.focused(cx)).as_ref() == Some(&chip) {
+            break;
+        }
+        cx.simulate_keystrokes("f6");
+        settle(&mut cx);
+    }
+    assert_eq!(
+        cx.update(|window, cx| window.focused(cx)).as_ref(),
+        Some(&chip),
+        "F6 from the editor reaches the chip"
+    );
     assert!(
         !shown("zenith-trusted-via-popover", &mut cx),
         "focus alone opens nothing"
@@ -1196,11 +1248,19 @@ async fn via_theme_and_size_matrix(cx: &mut TestAppContext) {
                 "{name} {w}x{h}: popover opens under the chip {popover:?} {chip:?}"
             );
             let area = gpui::Bounds::new(point(px(0.), px(0.)), window);
+            let scroll = cx
+                .debug_bounds("zenith-trusted-via-scroll")
+                .unwrap_or_else(|| panic!("{name} {w}x{h}: body area drawn"));
             for button in ["zenith-trust-revoke", "zenith-trust-manage"] {
                 let b = cx.debug_bounds(button).expect(button);
                 assert!(
                     area.contains(&b.origin) && area.contains(&b.bottom_right()),
                     "{name} {w}x{h}: {button} inside the window {b:?}"
+                );
+                // The buttons stay in the popover and below the body, which scrolls.
+                assert!(
+                    b.bottom() <= popover.bottom() && b.top() >= scroll.bottom(),
+                    "{name} {w}x{h}: {button} {b:?} popover {popover:?} body {scroll:?}"
                 );
             }
             focus_via_popover(&mut cx);
@@ -1229,20 +1289,195 @@ async fn via_roles_are_in_the_source(cx: &mut TestAppContext) {
         assert!(shown(selector, &mut cx), "{selector}");
     }
     let source = include_str!("restricted.rs");
+    // The body: from its id to its first child, it is a named label.
     let body = &source[source.find("\"zenith-trusted-via-body\"").expect("body id")..];
+    let body = body.split(".child(").next().expect("body head");
+    assert!(body.contains(".role(Role::Label)"), "body is a label");
+    assert!(body.contains(".aria_label("), "body is named");
+    // The popover dialog is named by the via title.
+    let shell = &source[source
+        .find("\"zenith-trusted-via-popover-view\"")
+        .expect("view id")..];
     assert!(
-        body[..200].contains(".role(Role::Label)"),
-        "body is a label"
+        shell
+            .get(..200)
+            .unwrap_or(shell)
+            .contains("self.copy.title"),
+        "dialog is named"
     );
-    assert!(body[..200].contains(".aria_label("), "body is named");
-    // The chip is the shared button trigger: role, name and expanded state, with the via text.
-    assert!(source.contains(".role(Role::Button)") && source.contains(".aria_expanded(open)"));
+    // The chip is named by its text and described by its tooltip.
     assert!(
         source.contains("SharedString::from(copy.chip)"),
         "chip is named by its text"
     );
     assert!(
-        source.contains(".role(Role::Dialog)"),
-        "popover is a dialog"
+        source.contains(".aria_description(tooltip.clone())"),
+        "tooltip is also the description"
+    );
+}
+
+/// Esc on a closed chip hands focus to the editor, like the badge's.
+#[gpui::test]
+async fn via_escape_closed_focuses_editor(cx: &mut TestAppContext) {
+    bind_keys(cx);
+    let app_state = init_via(path!("/dl"), cx);
+    let (_, workspace, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    add_editor_item(&workspace, &mut cx);
+    focus_via_chip(&mut cx);
+    assert!(!editor_focused(&workspace, &mut cx), "the chip has focus");
+    cx.simulate_keystrokes("escape");
+    settle(&mut cx);
+    assert!(
+        editor_focused(&workspace, &mut cx),
+        "Esc leaves the title bar"
+    );
+}
+
+fn focus_editor(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    add_editor_item(workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_center_pane(window, cx)
+    });
+    cx.run_until_parked();
+}
+
+/// The command (palette, shortcut): asks first, revokes nothing until the answer.
+#[gpui::test]
+async fn revoke_action_prompts_only(cx: &mut TestAppContext) {
+    let app_state = init_via(path!("/dl"), cx);
+    let (project, workspace, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    focus_editor(&workspace, &mut cx);
+    let mut restart = cx.expect_restart();
+    cx.dispatch_action(trusted_via::RevokeTrustedVia);
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "the confirmation is asked");
+    let (message, _) = cx.pending_prompt().expect("prompt");
+    assert_eq!(message, "Revoke trust for /dl?");
+    assert_eq!(slot_of(&project, &mut cx), covering(path!("/dl")));
+    assert!(!restricted(&project, &mut cx), "nothing revoked yet");
+    assert!(matches!(restart.try_recv(), Ok(None)), "no restart yet");
+}
+
+#[gpui::test]
+async fn revoke_action_without_source_does_nothing(cx: &mut TestAppContext) {
+    let app_state = init_via(path!("/dl"), cx);
+    let (project, workspace, mut cx) = open(&app_state, &[path!("/other/p")], cx).await;
+    focus_editor(&workspace, &mut cx);
+    assert!(restricted(&project, &mut cx));
+    cx.dispatch_action(trusted_via::RevokeTrustedVia);
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt(), "nothing covers this project");
+}
+
+/// The chip named /a when the popover opened; /a/x is gone now and /b covers what is left. The
+/// popover's title is stale, so Revoke… asks nothing and the chip names /b.
+#[gpui::test]
+async fn via_revoke_with_changed_folder_only_closes(cx: &mut TestAppContext) {
+    let app_state = init_via_many(&[path!("/a"), path!("/b")], cx);
+    let (project, _, mut cx) = open(&app_state, &[path!("/a/x"), path!("/b/y")], cx).await;
+    assert_eq!(slot_of(&project, &mut cx), covering(path!("/a")));
+    click("zenith-trusted-via", &mut cx);
+    assert!(shown("zenith-trusted-via-popover", &mut cx));
+    let first = project.read_with(&cx, |project, cx| {
+        project
+            .worktrees(cx)
+            .next()
+            .expect("worktree")
+            .read(cx)
+            .id()
+    });
+    project.update(&mut cx, |project, cx| project.remove_worktree(first, cx));
+    cx.run_until_parked();
+    assert_eq!(slot_of(&project, &mut cx), covering(path!("/b")));
+    click("zenith-trust-revoke", &mut cx);
+    assert!(
+        !cx.has_pending_prompt(),
+        "no prompt for a folder the title did not name"
+    );
+    assert!(
+        !shown("zenith-trusted-via-popover", &mut cx),
+        "popover closes"
+    );
+    assert!(!restricted(&project, &mut cx));
+}
+
+/// A folder so long its sentence cannot fit a 200 px-high window: the body area scrolls, the
+/// buttons stay in the popover below it.
+#[gpui::test]
+async fn via_long_body_scrolls_buttons_stay(cx: &mut TestAppContext) {
+    let folder = format!(
+        "/dl/{}",
+        "a very long client folder name ".repeat(24).trim_end()
+    );
+    let app_state = init_via(&folder, cx);
+    let child = format!("{folder}/shop");
+    let (_, _, mut cx) = open(&app_state, &[child.as_str()], cx).await;
+    cx.simulate_resize(size(px(1000.), px(200.)));
+    click("zenith-trusted-via", &mut cx);
+    let popover = cx
+        .debug_bounds("zenith-trusted-via-popover")
+        .expect("popover");
+    let scroll = cx
+        .debug_bounds("zenith-trusted-via-scroll")
+        .expect("body area");
+    assert!(popover.bottom() <= px(200.), "{popover:?}");
+    assert!(
+        scroll.bottom() <= popover.bottom(),
+        "{scroll:?} {popover:?}"
+    );
+    for button in ["zenith-trust-revoke", "zenith-trust-manage"] {
+        let b = cx.debug_bounds(button).expect(button);
+        assert!(
+            b.bottom() <= popover.bottom() && b.top() >= scroll.bottom(),
+            "{button} {b:?} popover {popover:?} body {scroll:?}"
+        );
+    }
+}
+
+/// A single-file worktree under a trusted folder can be trusted, but it is not "trusted via".
+#[gpui::test]
+async fn single_file_under_trusted_folder_has_no_via_chip(cx: &mut TestAppContext) {
+    let app_state = init_via(path!("/dl"), cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/dl"), json!({ "one.php": "" }))
+        .await;
+    let (project, _, mut cx) = open_inserted(&app_state, &[path!("/dl/one.php")], cx).await;
+    assert!(
+        project.read_with(&cx, |project, cx| project
+            .worktrees(cx)
+            .all(|worktree| worktree.read(cx).is_single_file())),
+        "the root is a single file"
+    );
+    assert!(!restricted(&project, &mut cx), "trusted");
+    assert_eq!(slot_of(&project, &mut cx), None);
+    assert!(!shown("zenith-trusted-via", &mut cx));
+    assert!(!shown("zenith-restricted-badge", &mut cx));
+}
+
+#[gpui::test]
+async fn via_none_when_setting_off(cx: &mut TestAppContext) {
+    let app_state = init_via(path!("/dl"), cx);
+    let (project, workspace, mut cx) = open(&app_state, &[path!("/dl/shop")], cx).await;
+    assert_eq!(slot_of(&project, &mut cx), covering(path!("/dl")));
+    let weak = workspace.downgrade();
+    cx.update(|_, cx| {
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.zenith = Some(settings::ZenithSettingsContent {
+                    title_bar: Some(settings::ZenithTitleBarSettingsContent {
+                        enabled: Some(false),
+                    }),
+                    ..Default::default()
+                });
+            });
+        });
+        assert!(restricted_badge(&project, &weak, cx).is_none());
+    });
+    assert_eq!(slot_of(&project, &mut cx), None);
+    assert!(
+        !shown("zenith-trusted-via", &mut cx),
+        "upstream's title bar shows"
     );
 }

@@ -24,7 +24,7 @@ use zenith_ui::{
     tokens as T,
 };
 
-use crate::{ZenithTitleBarSettings, run, trusted_via};
+use crate::{ZenithTitleBarSettings, run, trusted_via, trusted_via::RevokeTrustedVia};
 
 /// How long the "Trusted" chip stays after a project is trusted.
 const TRUSTED_CHIP: Duration = Duration::from_secs(4);
@@ -65,6 +65,14 @@ pub(crate) enum Slot {
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(RecentlyTrusted::default());
     cx.observe_new(|workspace: &mut Workspace, _, cx| {
+        workspace.register_action(|workspace, _: &RevokeTrustedVia, window, cx| {
+            // Read live: the folder that covers this project may have changed since the chip drew.
+            let project = workspace.project().clone();
+            if let Some(source) = trusted_via::source(&project, cx) {
+                let store = project.read(cx).worktree_store();
+                trusted_via::revoke(workspace.weak_handle(), store, source, window, cx);
+            }
+        });
         let Some(trusted) = TrustedWorktrees::try_get_global(cx) else {
             return;
         };
@@ -115,7 +123,8 @@ pub(crate) fn slot(project: &Entity<Project>, cx: &App) -> Option<Slot> {
         .then_some(slot)
 }
 
-/// The Zenith badge or chip, or `None` (upstream's badge then renders).
+/// The Zenith badge, the "Trusted" chip or the "Trusted via" chip, or `None` (upstream's badge
+/// then renders).
 pub fn restricted_badge(
     project: &Entity<Project>,
     workspace: &WeakEntity<Workspace>,
@@ -136,21 +145,12 @@ pub fn restricted_badge(
         Slot::Chip => chip(cx).into_any_element(),
         Slot::Via(source) => {
             let folder = trusted_via::via_label(source.path());
-            let (workspace, project) = (workspace.clone(), project.clone());
+            let project = project.clone();
             PopoverMenu::new("zenith-trusted-via-popover")
-                .trigger(RestrictedTrigger::new(
-                    workspace.clone(),
-                    Kind::Via(folder.clone()),
-                ))
+                .trigger(RestrictedTrigger::new(workspace.clone(), Kind::Via(folder)))
                 .menu(move |window, cx| {
                     Some(cx.new(|cx| {
-                        TrustedViaPopover::new(
-                            workspace.clone(),
-                            project.clone(),
-                            folder.clone(),
-                            window,
-                            cx,
-                        )
+                        TrustedViaPopover::new(project.clone(), source.clone(), window, cx)
                     }))
                 })
                 .anchor(Anchor::TopLeft)
@@ -234,7 +234,7 @@ fn chip(cx: &App) -> impl IntoElement {
         .debug_selector(|| "zenith-trusted-chip".into())
         .role(Role::Status)
         .aria_label("Project trusted")
-        .h(px(BADGE_HEIGHT))
+        .min_h(px(BADGE_HEIGHT))
         .px(px(8.))
         .gap(px(4.))
         .items_center()
@@ -304,18 +304,19 @@ impl RenderOnce for RestrictedTrigger {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let open = self.open;
         let workspace = self.workspace;
-        let (visual, aria_label, tooltip) = match &self.kind {
+        let kind = self.kind;
+        let (visual, aria_label, tooltip) = match &kind {
             Kind::Restricted => (
                 restricted_visual(cx).into_any_element(),
                 SharedString::new_static("Restricted Mode"),
-                None,
+                SharedString::new_static("This project is not trusted"),
             ),
             Kind::Via(folder) => {
                 let copy = ViaCopy::new(folder);
                 (
                     via_visual(&copy.chip, cx).into_any_element(),
                     SharedString::from(copy.chip),
-                    Some(copy.tooltip),
+                    SharedString::from(copy.tooltip),
                 )
             }
         };
@@ -325,13 +326,14 @@ impl RenderOnce for RestrictedTrigger {
             .key_context(BADGE_CONTEXT)
             .role(Role::Button)
             .aria_label(aria_label)
+            .aria_description(tooltip.clone())
             .aria_expanded(open)
             .tab_index(0)
             .focus_ring(T::R_BADGE, cx)
             .cursor_pointer()
             .when(!open, |d| {
-                let d = match tooltip {
-                    None => d.tooltip(|_, cx| {
+                let d = match kind {
+                    Kind::Restricted => d.tooltip(|_, cx| {
                         Tooltip::with_meta(
                             "Restricted Mode",
                             Some(&ToggleWorktreeSecurity),
@@ -339,7 +341,7 @@ impl RenderOnce for RestrictedTrigger {
                             cx,
                         )
                     }),
-                    Some(text) => d.tooltip(Tooltip::text(text)),
+                    Kind::Via(_) => d.tooltip(Tooltip::text(tooltip)),
                 };
                 // With the popover closed, Esc leaves the badge for the editor instead of
                 // leaving keyboard focus stuck in the title bar. With it open, Esc belongs to
@@ -363,7 +365,7 @@ fn restricted_visual(cx: &App) -> impl IntoElement {
     let (bg, border, fg) = badge_colours(cx);
     h_flex()
         .debug_selector(|| "zenith-restricted-badge".into())
-        .h(px(BADGE_HEIGHT))
+        .min_h(px(BADGE_HEIGHT))
         .px(px(8.))
         .gap(px(4.))
         .items_center()
@@ -391,7 +393,7 @@ fn via_visual(text: &str, cx: &App) -> impl IntoElement {
     let (border, fg, icon) = via_colours(cx);
     h_flex()
         .debug_selector(|| "zenith-trusted-via".into())
-        .h(px(BADGE_HEIGHT))
+        .min_h(px(BADGE_HEIGHT))
         .max_w(VIA_MAX_WIDTH)
         .px(px(8.))
         .gap(px(4.))
@@ -645,8 +647,9 @@ impl Global for OpenViaPopover {}
 
 /// Opened by the "Trusted via ~/X" chip: says why the project is trusted and offers Revoke.
 pub(crate) struct TrustedViaPopover {
-    workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
+    /// The covering folder this popover was opened for, which its title names.
+    source: TrustSource,
     copy: ViaCopy,
     /// The whole view: what `PopoverMenu` focuses and restores focus from.
     focus_handle: FocusHandle,
@@ -656,9 +659,8 @@ pub(crate) struct TrustedViaPopover {
 
 impl TrustedViaPopover {
     fn new(
-        workspace: WeakEntity<Workspace>,
         project: Entity<Project>,
-        folder: String,
+        source: TrustSource,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -671,9 +673,9 @@ impl TrustedViaPopover {
         #[cfg(test)]
         cx.set_global(OpenViaPopover(cx.weak_entity()));
         Self {
-            workspace,
             project,
-            copy: ViaCopy::new(&folder),
+            copy: ViaCopy::new(&trusted_via::via_label(source.path())),
+            source,
             focus_handle,
             revoke_focus,
         }
@@ -693,7 +695,7 @@ impl Render for TrustedViaPopover {
         let muted = intro_colour(cx);
         let this = cx.weak_entity();
         let (revoke_this, manage_this) = (this.clone(), this);
-        let (workspace, project) = (self.workspace.clone(), self.project.clone());
+        let (project, source) = (self.project.clone(), self.source.clone());
         popover_shell(
             "zenith-trusted-via-popover-view",
             "zenith-trusted-via-popover",
@@ -711,16 +713,23 @@ impl Render for TrustedViaPopover {
                     .truncate(),
             ),
         )
+        // Only this area scrolls in a short window: the buttons below always stay in view.
         .child(
-            // `Label` draws plain text with no role: this names it for a screen reader.
-            div()
-                .id("zenith-trusted-via-body")
-                .role(Role::Label)
-                .aria_label(self.copy.body.clone())
+            v_flex()
+                .id("zenith-trusted-via-scroll")
+                .debug_selector(|| "zenith-trusted-via-scroll".into())
+                .overflow_y_scroll()
                 .child(
-                    Label::new(self.copy.body.clone())
-                        .size(LabelSize::Custom(T::FS_SMALL))
-                        .color(Color::Custom(muted)),
+                    // `Label` draws plain text with no role: this names it for a screen reader.
+                    div()
+                        .id("zenith-trusted-via-body")
+                        .role(Role::Label)
+                        .aria_label(self.copy.body.clone())
+                        .child(
+                            Label::new(self.copy.body.clone())
+                                .size(LabelSize::Custom(T::FS_SMALL))
+                                .color(Color::Custom(muted)),
+                        ),
                 ),
         )
         .child(
@@ -736,16 +745,10 @@ impl Render for TrustedViaPopover {
                             .on_click(move |_, window, cx| {
                                 // Close first: the confirmation is a prompt, not this popover.
                                 revoke_this.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
-                                // Read live: the covering folder may have changed since open.
-                                if let Some(source) = trusted_via::source(&project, cx) {
-                                    let store = project.read(cx).worktree_store();
-                                    trusted_via::revoke(
-                                        workspace.clone(),
-                                        store,
-                                        source,
-                                        window,
-                                        cx,
-                                    );
+                                // The title named `source`. If the covering folder changed since,
+                                // ask nothing: the chip now names the new one.
+                                if trusted_via::source(&project, cx).as_ref() == Some(&source) {
+                                    window.dispatch_action(Box::new(RevokeTrustedVia), cx);
                                 }
                             }),
                     ),

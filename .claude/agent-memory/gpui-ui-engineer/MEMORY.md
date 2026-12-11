@@ -45,3 +45,4 @@
 - [Trust banner facts](gpui-trust-banner-facts.md) — restricted-mode banner/badge: store-removal emits no trust event, re-exports, rem 14 trap, sabotage harness (zenith_trust 9.2)
 - [Trust title badge facts](gpui-trust-title-badge-facts.md) — set_titlebar_item host, PopoverMenu focus needs platform frame, per-store chip, TopLeft anchor (zenith_title_bar 9.3a)
 - [Trust revoke facts](gpui-trust-revoke-facts.md) — zenith_revoke_trust, DB seeding in tests, prompt/restart/toast APIs, utime-now restore (zenith_title_bar 9.3b ii)
+- [Trust via chip facts](gpui-trust-via-chip-facts.md) — shared popover_shell, label-wrap truncate test, 2-button tab-order trap (zenith_title_bar 9.3b iii)

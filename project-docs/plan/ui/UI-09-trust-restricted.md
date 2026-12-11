@@ -606,3 +606,14 @@ Deviations from the chunk text (code wins):
 Owner VoiceOver steps: (1) Tab to the chip: read as a button "Trusted via ~/X", collapsed. (2) Space or Enter opens it; focus lands on "Revoke…"; the dialog reads "Trusted via ~/X" and the body line. (3) Tab and Shift-Tab cycle Revoke… and Manage trust; Esc closes and returns to the chip. (4) Revoke… closes the popover and the system confirmation appears; Cancel changes nothing. (5) With the chip closed, Esc moves to the editor. (6) Repeat in Zenith Dark, Driftwood and One Light.
 
 Visual check (§7) still open: chip and popover never rendered in the app. `cargo run`, open a project under a saved trusted folder (trust a parent with the box ticked, wait 4 s), screenshot the chip and the open popover.
+
+### Chunk 9.3b (iii) review round 1 (2026-12-12)
+
+- Revoke has a command: `zenith_title_bar::RevokeTrustedVia` (`trusted_via.rs`, no default keybinding, palette only). It is registered per workspace in `restricted::init`, reads the covering folder live and calls `trusted_via::revoke` (which prompts); with no covering folder it does nothing. The popover's "Revoke…" closes the popover and dispatches it.
+- Stale title: the popover keeps the `TrustSource` it opened with. If the live source differs when "Revoke…" is pressed, nothing is asked and the popover closes (the chip names the new folder). A popover whose folder vanished altogether cannot be clicked: the chip, and so the popover, leaves the tree on the next frame, so that case is covered by the action's own "no source, no prompt" test.
+- A single-file worktree under a trusted folder shows no chip (`single_file_under_trusted_folder_has_no_via_chip`; sabotaged with the upstream `is_single_file` guard in `trusted_via` removed).
+- A failed or refused revoke now also focuses the centre pane after the toast, so focus is not left on a chip that flips to the badge.
+- Both chips carry the tooltip text as `aria_description`; both use `min_h` (not a fixed height). The via popover body scrolls (`zenith-trusted-via-scroll`), the buttons stay below it (`via_long_body_scrolls_buttons_stay`). Not done: a `ui_font_size` row in the matrix (needs a font-size settings path per theme; left for the owner's visual pass).
+- Keyboard: the chip is reached with F6 (region navigation into the title-bar toolbar) from the editor; Tab only steps between the title bar's controls. Esc on a closed chip focuses the editor.
+- Multi-root: only the first covering folder is named. After Revoke and Restart another root can still be trusted (by its own saved path or another folder); the chip then names that one, or the badge shows if a root is restricted.
+
