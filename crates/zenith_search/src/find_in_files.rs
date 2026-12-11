@@ -29,9 +29,9 @@ use project::{
 use settings::SeedQuerySetting;
 use text::{Point, ToPoint as _};
 use ui::{
-    Button, ButtonLike, ButtonStyle, Checkbox, CommonAnimationExt, ContextMenu, IconButton,
-    IconPosition, Label, PopoverMenu, PopoverMenuHandle, ScrollAxes, Scrollbars, TintColor,
-    Tooltip, WithScrollbar, prelude::*,
+    Button, ButtonLike, ButtonStyle, Checkbox, CommonAnimationExt, ContextMenu, ContextMenuEntry,
+    DocumentationSide, IconButton, IconPosition, Label, PopoverMenu, PopoverMenuHandle, ScrollAxes,
+    Scrollbars, TintColor, Tooltip, WithScrollbar, prelude::*,
 };
 use util::paths::PathMatcher;
 use workspace::{
@@ -78,22 +78,43 @@ const SPLITTER_MAX_NUDGE: f32 = 100_000.;
 
 const MAX_HITS: usize = 300;
 
-/// Where the search looks: PhpStorm's In Project | Module | Directory | Scope tabs.
+/// Changed Files opens this many files at most; more are searched no further.
+const MAX_CHANGED_FILES: usize = 200;
+
+/// Where the search looks: the scope dropdown's entries.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Scope {
     Project,
+    /// The project plus the ignored folders libraries live in (`vendor/`, `node_modules/`).
+    ProjectAndLibraries,
     /// The worktree of the file that was active when the popup opened.
     Module,
-    Directory,
     /// PhpStorm's named scopes; "Open Files" is the one this popup offers.
     OpenFiles,
+    /// The files git reports as changed.
+    Changed,
+    Directory,
 }
 
 impl Scope {
-    const ALL: [Self; 4] = [
+    /// The dropdown's order, as the board draws it.
+    const ALL: [Self; 6] = [
         Self::Project,
+        Self::ProjectAndLibraries,
+        Self::Module,
+        Self::OpenFiles,
+        Self::Changed,
+        Self::Directory,
+    ];
+
+    /// The order the cycle key walks: the built order (Open Files last, so the cycle still
+    /// wraps from it to Project) with the two new scopes slotted in.
+    const CYCLE: [Self; 6] = [
+        Self::Project,
+        Self::ProjectAndLibraries,
         Self::Module,
         Self::Directory,
+        Self::Changed,
         Self::OpenFiles,
     ];
 
@@ -101,9 +122,11 @@ impl Scope {
     fn label(self) -> &'static str {
         match self {
             Self::Project => "Project Files",
+            Self::ProjectAndLibraries => "Project and External Libraries",
             Self::Module => "Module",
             Self::Directory => "Directory…",
             Self::OpenFiles => "Open Files",
+            Self::Changed => "Changed Files (Git)",
         }
     }
 
@@ -111,9 +134,11 @@ impl Scope {
     fn short_label(self) -> &'static str {
         match self {
             Self::Project => "Project",
+            Self::ProjectAndLibraries => "Libraries",
             Self::Module => "Module",
             Self::Directory => "Directory",
             Self::OpenFiles => "Open Files",
+            Self::Changed => "Changed Files",
         }
     }
 }
@@ -216,6 +241,11 @@ pub struct FindInFilesModal {
     module_root: Option<String>,
     /// The tabs open at that moment: what the Scope tab searches.
     open_buffers: Vec<Entity<language::Buffer>>,
+    /// What the Changed Files scope searches: the changed files, opened. Empty in other scopes.
+    changed_buffers: Vec<Entity<language::Buffer>>,
+    /// How many files git reports as changed when that scope was picked (before the cap).
+    changed_count: usize,
+    _changed_load: Task<()>,
     /// Enter sends the results to a project search tab instead of opening one hit.
     open_in_tab: bool,
     search: Task<()>,
@@ -397,6 +427,9 @@ impl FindInFilesModal {
             closing: false,
             module_root: None,
             open_buffers: Vec::new(),
+            changed_buffers: Vec::new(),
+            changed_count: 0,
+            _changed_load: Task::ready(()),
             open_in_tab: false,
             search: Task::ready(()),
             searching: false,
@@ -465,9 +498,58 @@ impl FindInFilesModal {
         directory_target(&self.directory.read(cx).text(cx), &roots)
     }
 
-    /// The Scope tab searches the tabs that were open, nothing else.
+    /// Open Files searches the tabs that were open, Changed Files the changed files, nothing else.
     fn scope_buffers(&self) -> Option<Vec<Entity<language::Buffer>>> {
-        (self.scope == Scope::OpenFiles).then(|| self.open_buffers.clone())
+        match self.scope {
+            Scope::OpenFiles => Some(self.open_buffers.clone()),
+            Scope::Changed => Some(self.changed_buffers.clone()),
+            _ => None,
+        }
+    }
+
+    /// The files git reports as changed (modified, new, conflicted; not deleted or ignored).
+    fn changed_paths(&self, cx: &App) -> Vec<ProjectPath> {
+        let mut paths: Vec<ProjectPath> = Vec::new();
+        for repository in self.project.read(cx).repositories(cx).values() {
+            let repository = repository.read(cx);
+            paths.extend(
+                repository
+                    .cached_status()
+                    .filter(|entry| entry.status.has_changes() && !entry.status.is_deleted())
+                    .filter_map(|entry| repository.repo_path_to_project_path(&entry.repo_path, cx)),
+            );
+        }
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
+    /// Opens the changed files, then searches them: nothing is opened before the scope is picked.
+    fn load_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.changed_paths(cx);
+        self.changed_count = paths.len();
+        let opening: Vec<_> = self.project.update(cx, |project, cx| {
+            paths
+                .into_iter()
+                .take(MAX_CHANGED_FILES)
+                .map(|path| project.open_buffer(path, cx))
+                .collect()
+        });
+        self._changed_load = cx.spawn_in(window, async move |this, cx| {
+            let mut buffers = Vec::new();
+            for open in opening {
+                // A file that vanished since git looked is simply not searched.
+                if let Ok(buffer) = open.await {
+                    buffers.push(buffer);
+                }
+            }
+            this.update_in(cx, |this, window, cx| {
+                this.changed_buffers = buffers;
+                this.refresh(window, cx);
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     /// Searches again with the current query, options and scope.
@@ -477,6 +559,7 @@ impl FindInFilesModal {
         let globs = self.include_globs(cx);
         let full_paths = self.match_full_paths(cx);
         let buffers = self.scope_buffers();
+        let include_ignored = self.scope == Scope::ProjectAndLibraries;
         let context = self.context;
         // The hits of the previous query stay until the new ones arrive.
         self.search = Task::ready(());
@@ -489,7 +572,7 @@ impl FindInFilesModal {
                         query,
                         self.whole_word,
                         self.case_sensitive,
-                        false,
+                        include_ignored,
                         false,
                         include,
                         PathMatcher::default(),
@@ -501,7 +584,7 @@ impl FindInFilesModal {
                         query,
                         self.whole_word,
                         self.case_sensitive,
-                        false,
+                        include_ignored,
                         include,
                         PathMatcher::default(),
                         full_paths,
@@ -798,7 +881,7 @@ impl FindInFilesModal {
 
     fn cycle_scope(&mut self, _: &CycleFindScope, window: &mut Window, cx: &mut Context<Self>) {
         let usable = |scope: &Scope| *scope != Scope::Module || self.module_root.is_some();
-        let tabs: Vec<Scope> = Scope::ALL.into_iter().filter(usable).collect();
+        let tabs: Vec<Scope> = Scope::CYCLE.into_iter().filter(usable).collect();
         let ix = tabs
             .iter()
             .position(|scope| *scope == self.scope)
@@ -807,7 +890,13 @@ impl FindInFilesModal {
     }
 
     fn set_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
+        // The changed files are opened only while their scope is picked.
+        self.changed_buffers.clear();
+        self._changed_load = Task::ready(());
         self.toggle(window, cx, |this| this.scope = scope);
+        if scope == Scope::Changed {
+            self.load_changed(window, cx);
+        }
         // The menu that picked it closes after this: the keyboard goes to the box that fits.
         let target = if scope == Scope::Directory {
             self.directory.read(cx).focus_handle(cx)
@@ -1004,13 +1093,43 @@ impl FindInFilesModal {
     pub(crate) fn files_in_scope(&self, cx: &App) -> usize {
         match self.scope {
             Scope::OpenFiles => self.open_buffers.len(),
+            Scope::Changed => self.changed_count,
             Scope::Project | Scope::Module | Scope::Directory => self
                 .project
                 .read(cx)
                 .visible_worktrees(cx)
                 .map(|worktree| worktree.read(cx).snapshot().visible_file_count())
                 .sum(),
+            // ponytail: ignored folders are scanned lazily, so this undercounts libraries.
+            Scope::ProjectAndLibraries => self
+                .project
+                .read(cx)
+                .visible_worktrees(cx)
+                .map(|worktree| worktree.read(cx).snapshot().file_count())
+                .sum(),
         }
+    }
+
+    /// The numbers the scope menu shows next to its entries (none where counting is not cheap).
+    pub(crate) fn scope_counts(&self, cx: &App) -> Vec<(Scope, String)> {
+        let mut counts = vec![(Scope::OpenFiles, self.open_buffers.len().to_string())];
+        let changed = self.changed_paths(cx).len();
+        counts.push((
+            Scope::Changed,
+            if changed > MAX_CHANGED_FILES {
+                format!("{MAX_CHANGED_FILES}+")
+            } else {
+                changed.to_string()
+            },
+        ));
+        let project: usize = self
+            .project
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|worktree| worktree.read(cx).snapshot().visible_file_count())
+            .sum();
+        counts.push((Scope::Project, project.to_string()));
+        counts
     }
 
     /// Replaces the search box's text (Search Everywhere's "Find in Files" hands its query over).
@@ -1042,6 +1161,8 @@ impl FindInFilesModal {
         cx: &mut Context<Self>,
     ) {
         self.scope = Scope::Directory;
+        self.changed_buffers.clear();
+        self._changed_load = Task::ready(());
         self.directory
             .update(cx, |editor, cx| editor.set_text(directory, window, cx));
         // Unchanged text fires no edit event, but the scope did change.
@@ -1243,6 +1364,11 @@ impl FindInFilesModal {
 
     pub(crate) fn is_replace(&self) -> bool {
         self.replace.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn changed_buffer_count(&self) -> usize {
+        self.changed_buffers.len()
     }
 
     #[cfg(test)]
@@ -1482,6 +1608,11 @@ impl FindInFilesModal {
                     )
                     .menu(move |window, cx| {
                         let modal = modal.clone();
+                        // Counted when the menu opens, not on every render.
+                        let counts = modal
+                            .upgrade()
+                            .map(|modal| modal.read(cx).scope_counts(cx))
+                            .unwrap_or_default();
                         Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                             menu = menu.header("Search in");
                             for scope in Scope::ALL {
@@ -1489,19 +1620,28 @@ impl FindInFilesModal {
                                     continue;
                                 }
                                 let modal = modal.clone();
-                                menu = menu.toggleable_entry(
-                                    scope.label(),
-                                    scope == current,
-                                    IconPosition::Start,
-                                    None,
-                                    move |window, cx| {
+                                let label = match counts.iter().find(|(s, _)| *s == scope) {
+                                    Some((_, count)) => format!("{}  {count}", scope.label()),
+                                    None => scope.label().to_string(),
+                                };
+                                let mut entry = ContextMenuEntry::new(label)
+                                    .toggleable(IconPosition::Start, scope == current)
+                                    .handler(move |window, cx| {
                                         modal
                                             .update(cx, |modal, cx| {
                                                 modal.set_scope(scope, window, cx)
                                             })
                                             .ok();
-                                    },
-                                );
+                                    });
+                                if scope == Scope::ProjectAndLibraries {
+                                    entry = entry.documentation_aside(DocumentationSide::Left, |_| {
+                                        Label::new(
+                                            "Includes ignored folders such as vendor/ and node_modules/",
+                                        )
+                                        .into_any_element()
+                                    });
+                                }
+                                menu = menu.item(entry);
                             }
                             menu
                         }))

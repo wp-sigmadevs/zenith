@@ -9045,6 +9045,143 @@ mod tests {
         assert!(modal.read_with(cx, |m, _| m.scope_menu_open()));
     }
 
+    // ---- UI-15 15.2 ----
+
+    #[gpui::test]
+    async fn test_scope_libraries_searches_ignored_files(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let (_, modal, cx) = open_find_in_files(
+            serde_json::json!({
+                ".gitignore": "vendor/\n",
+                "a.php": "needle\n",
+                "vendor": { "b.php": "needle\n" },
+            }),
+            cx,
+        )
+        .await;
+        let rows = |cx: &mut VisualTestContext| modal.read_with(cx, |m, _| m.hit_labels());
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), ["a.php:1"], "Project skips the ignored vendor/");
+        modal.update_in(cx, |m, window, cx| {
+            m.pick_scope(Scope::ProjectAndLibraries, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(rows(cx), ["a.php:1", "b.php:1"]);
+        modal.update_in(cx, |m, window, cx| m.pick_scope(Scope::Project, window, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), ["a.php:1"]);
+    }
+
+    /// A project with a git repo where `a.php` is modified, `b.php` is clean and `c.php` is new.
+    async fn open_find_with_changes(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<find_in_files::FindInFilesModal>,
+        &mut VisualTestContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                serde_json::json!({
+                    ".git": {},
+                    "a.php": "needle\n",
+                    "b.php": "needle\n",
+                    "c.php": "needle\n",
+                }),
+            )
+            .await;
+        app_state.fs.as_fake().set_head_and_index_for_repo(
+            path!("/root/.git").as_ref(),
+            &[
+                ("a.php", "old\n".to_string()),
+                ("b.php", "needle\n".to_string()),
+            ],
+        );
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            find_in_files::FindInFilesModal::open(workspace, false, window, cx)
+        });
+        cx.run_until_parked();
+        let modal = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .expect("open")
+        });
+        (modal, cx)
+    }
+
+    #[gpui::test]
+    async fn test_scope_changed_searches_only_changed_files(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let (modal, cx) = open_find_with_changes(cx).await;
+        let rows = |cx: &mut VisualTestContext| modal.read_with(cx, |m, _| m.hit_labels());
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), ["a.php:1", "b.php:1", "c.php:1"]);
+        modal.update_in(cx, |m, window, cx| m.pick_scope(Scope::Changed, window, cx));
+        cx.run_until_parked();
+        // The modified and the new file; the clean one is out.
+        assert_eq!(rows(cx), ["a.php:1", "c.php:1"]);
+        assert_eq!(modal.read_with(cx, |m, cx| m.files_in_scope(cx)), 2);
+        // Leaving the scope lets the opened buffers go.
+        modal.update_in(cx, |m, window, cx| m.pick_scope(Scope::Project, window, cx));
+        cx.run_until_parked();
+        assert_eq!(modal.read_with(cx, |m, _| m.changed_buffer_count()), 0);
+        assert_eq!(rows(cx).len(), 3);
+    }
+
+    #[gpui::test]
+    async fn test_cycle_scope_reaches_libraries_and_changed_files(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        let mut seen = vec![modal.read_with(cx, |m, _| m.scope())];
+        for _ in 0..6 {
+            cx.dispatch_action(CycleFindScope);
+            cx.run_until_parked();
+            seen.push(modal.read_with(cx, |m, _| m.scope()));
+        }
+        assert_eq!(
+            seen,
+            [
+                Scope::Project,
+                Scope::ProjectAndLibraries,
+                Scope::Module,
+                Scope::Directory,
+                Scope::Changed,
+                Scope::OpenFiles,
+                Scope::Project,
+            ]
+        );
+    }
+
+    /// The numbers beside the menu entries (the menu itself cannot be keyboard-driven in a test).
+    #[gpui::test]
+    async fn test_scope_menu_counts_changed_and_project_files(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let (modal, cx) = open_find_with_changes(cx).await;
+        let counts = modal.read_with(cx, |m, cx| m.scope_counts(cx));
+        let count = |scope: Scope| {
+            counts
+                .iter()
+                .find(|(s, _)| *s == scope)
+                .map(|(_, n)| n.as_str())
+        };
+        assert_eq!(count(Scope::Changed), Some("2"));
+        assert_eq!(count(Scope::OpenFiles), Some("0"));
+        // a, b, c (the .git folder's contents are not project files).
+        assert_eq!(count(Scope::Project), Some("3"));
+        // Nothing cheap to say about libraries.
+        assert_eq!(count(Scope::ProjectAndLibraries), None);
+    }
+
     // ---- UI-15 15.1 R1 ----
 
     /// Tab indents the real file in the preview and closing saves it: Tab must never go there.
