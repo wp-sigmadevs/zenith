@@ -949,3 +949,35 @@ impl SecurityModal {
         self.stay_restricted_and_dismiss(cx)
     }
 }
+
+/// Revokes trust in `path` (pass `TrustSource::path`) on the local `worktree_store` and saves the
+/// trust table now, without the throttle. `Ok` only once that save ran and succeeded; a refused
+/// revoke, a failed save, or a save cancelled by a newer one is `Err`. Never trusts, never
+/// restarts: the caller restarts on `Ok`.
+pub fn zenith_revoke_trust(
+    worktree_store: &Entity<WorktreeStore>,
+    path: &Path,
+    cx: &mut gpui::App,
+) -> Task<anyhow::Result<()>> {
+    let Some(trusted_worktrees) = TrustedWorktrees::try_get_global(cx) else {
+        return Task::ready(Err(anyhow::anyhow!("trust is not tracked")));
+    };
+    let db = WorkspaceDb::global(cx);
+    let (saved_tx, saved_rx) = futures::channel::oneshot::channel();
+    let revoked = trusted_worktrees.update(cx, |trusted_worktrees, cx| {
+        // Runs inside this update: must not read `TrustedWorktrees`.
+        trusted_worktrees.revoke(worktree_store, path, cx, move |trusted_paths, cx| {
+            cx.background_spawn(async move {
+                saved_tx
+                    .send(db.save_trusted_worktrees(trusted_paths).await)
+                    .ok();
+            })
+        })
+    });
+    cx.background_spawn(async move {
+        revoked?;
+        saved_rx
+            .await
+            .map_err(|_| anyhow::anyhow!("the trust save was cancelled before it finished"))?
+    })
+}
