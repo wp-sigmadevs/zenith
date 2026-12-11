@@ -699,13 +699,13 @@ impl SearchEverywhere {
             return;
         }
         self.wanted = target.clone();
+        // At once: the header names `wanted`, so an old file's text must not sit under it.
+        self.preview = None;
         cx.notify();
         let Some(target) = target else {
-            self.preview = None;
             self._preview_load = Task::ready(());
             return;
         };
-        // The old editor stays until the new one replaces it: no blank flash between files.
         let project = self.project.clone();
         self._preview_load = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(PREVIEW_DEBOUNCE).await;
@@ -3047,6 +3047,7 @@ mod tests {
     use crate::style::popup_band;
     use futures::StreamExt as _;
     use gpui::{TestAppContext, VisualTestContext};
+    use project::ProjectItem as _;
     use serde_json::json;
     use settings::KeymapFile;
     use std::{cell::RefCell, rc::Rc};
@@ -5871,33 +5872,44 @@ mod tests {
         assert!(picked.ends_with("b.php"), "{picked}");
     }
 
-    /// R1: moving the pick keeps the old preview until the new one is ready (no blank
-    /// flash); a pick with nothing to show clears it at once.
+    /// R2: a new pick clears the preview at once, and a header never sits over another
+    /// file's text.
     #[gpui::test]
-    async fn test_recent_preview_stays_until_the_next_one_is_ready(cx: &mut TestAppContext) {
+    async fn test_recent_preview_clears_at_once_and_never_shows_another_file(
+        cx: &mut TestAppContext,
+    ) {
         let (workspace, cx) = three_files_with_a_panel(cx).await;
         open_on(Tab::Recent, &workspace, cx);
         rest(cx);
         let picker = open_picker(&workspace, cx);
         let modal = modal_of(&workspace, cx);
-        let shown = |modal: &Entity<SearchEverywhere>, cx: &mut VisualTestContext| {
-            modal.read_with(cx, |modal, _| {
-                modal
-                    .preview
-                    .as_ref()
-                    .map(|preview| preview.editor.entity_id())
+        // The editor shown, and whether its file is the one the header names.
+        let shown = |cx: &mut VisualTestContext| {
+            modal.read_with(cx, |modal, cx| {
+                let editor = modal.preview.as_ref()?.editor.clone();
+                let path = editor
+                    .read(cx)
+                    .buffer()
+                    .read(cx)
+                    .as_singleton()
+                    .and_then(|buffer| buffer.read(cx).project_path(cx));
+                Some(
+                    path == modal
+                        .wanted
+                        .as_ref()
+                        .map(|target| target.project_path.clone()),
+                )
             })
         };
-        let first = shown(&modal, cx).expect("the first file is previewed");
+        assert_eq!(shown(cx), Some(true), "the first file is previewed");
         pick_file(&picker, "a.php", cx);
         assert_eq!(
-            shown(&modal, cx),
-            Some(first),
-            "old preview kept while loading"
+            shown(cx),
+            None,
+            "cleared at once, not left under the new header"
         );
         rest(cx);
-        let second = shown(&modal, cx).expect("the new file is previewed");
-        assert_ne!(second, first);
+        assert_eq!(shown(cx), Some(true), "the new file is previewed");
         // A tool window has no file to show.
         let tool = picker.read_with(cx, |picker, _| {
             picker
@@ -5911,7 +5923,46 @@ mod tests {
             picker.set_selected_index(tool, None, true, window, cx)
         });
         cx.run_until_parked();
-        assert_eq!(shown(&modal, cx), None, "nothing to show: cleared at once");
+        assert_eq!(shown(cx), None, "nothing to show");
+    }
+
+    /// R2: removing the only file leaves the pick on a row that can be picked.
+    #[gpui::test]
+    async fn test_remove_from_recent_only_file_leaves_a_selectable_pick(cx: &mut TestAppContext) {
+        let (workspace, _, _, cx) =
+            workspace_with_files(cx, json!({ "a.php": "<?php\n" }), &["a.php"]).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            let weak_workspace = cx.entity().downgrade();
+            let panel = cx.new(|cx| WorkspaceReadingPanel {
+                workspace: weak_workspace,
+                focus_handle: cx.focus_handle(),
+            });
+            workspace.add_panel(panel, window, cx);
+        });
+        cx.update(|_, cx| {
+            let zenith = zenith_keymap(cx);
+            cx.bind_keys(zenith);
+        });
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        pick_file(&picker, "a.php", cx);
+        cx.simulate_keystrokes("secondary-backspace");
+        cx.run_until_parked();
+        rest(cx);
+        picker.read_with(cx, |picker, _| {
+            let delegate = &picker.delegate;
+            assert!(
+                !delegate
+                    .matches
+                    .iter()
+                    .any(|row| matches!(row, SearchMatch::File { .. })),
+                "the file is gone"
+            );
+            assert!(matches!(
+                delegate.matches.get(delegate.selected_ix),
+                Some(SearchMatch::ToolWindow(_))
+            ));
+        });
     }
 
     /// R1: a file open in several panes previews at the active pane's cursor.
