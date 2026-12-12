@@ -12,6 +12,9 @@ workspace = true
 path = "src/zenith_title_bar.rs"
 doctest = false
 
+[features]
+test-support = ["recent_projects/test-support"]
+
 [dependencies]
 db.workspace = true
 fs.workspace = true

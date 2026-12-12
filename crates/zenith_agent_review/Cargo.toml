@@ -30,6 +30,7 @@ zenith_title_bar.workspace = true
 zenith_ui.workspace = true
 
 [dev-dependencies]
+zenith_title_bar = { workspace = true, features = ["test-support"] }
 acp_thread = { workspace = true, features = ["test-support"] }
 agent-client-protocol.workspace = true
 editor = { workspace = true, features = ["test-support"] }
