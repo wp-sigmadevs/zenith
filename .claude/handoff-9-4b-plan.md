@@ -20,7 +20,8 @@ Upstream routes still run project code while restricted: `task::Spawn`/`Rerun`, 
 - 15 fail-first tests in `zenith_trust/src/run_gate_tests.rs` (schedule_task, Spawn::ByName, Rerun after restrict, runnable Cancelled, restrict-during-save, debug start, debugger Rerun no panic, start confirm, RerunSession with build, trusted control, no store fails closed, no gate = upstream, invisible worktree, init registers gate, loose-file window). Sabotage: remove hook lines; move tasks line to fn top (row 5 must fail); drop registration (row 14).
 - Gates: `cargo nextest run -p zenith_trust -p workspace -p tasks_ui -p debugger_ui -p zenith_title_bar -p zenith_scratches`; `./script/clippy -p zenith_trust -p workspace -p debugger_ui`; `cargo check -p zenith`; numstat of tasks.rs/debugger_panel.rs vs upstream = `1 0` and `3 0`. Reviewers: Opus code-reviewer + security-engineer. T2.
 
-### Open questions for owner (recommended answer first; NOT yet answered)
+### Owner decisions 2026-12-12: Q1-Q4 ALL ACCEPTED ("go with your recommendation"); build 9.4b as planned. Popover copy confirm (9.3) still open.
+(Questions, for the record:)
 1. Scratch file run outside project folder now refused while restricted: accept.
 2. Restart of an already-running debug session (`running.rs:1877`) and child sessions not gated: accept (started while trusted).
 3. `trust` feature off = tasks ungated (upstream behaviour): accept.
@@ -39,7 +40,7 @@ Also: confirm popover copy "other project-local tools" (9.3).
 `export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`; `cargo check -p zenith`; `cargo nextest run -p zenith_title_bar`; `cargo clippy -p zenith_title_bar --tests -- -D warnings`.
 
 ### Resume With
-Resume Zenith on `ui/00-design-tokens`. Read CLAUDE.md, this brief, and the 9.4 status section at the end of `project-docs/plan/ui/UI-09-trust-restricted.md`. Check `git status`, `git log origin/ui/00-design-tokens..HEAD`, `df -h ~`. Get the owner's answers to the 4 questions, then build 9.4b per the plan above (Sonnet builder, Opus reviews).
+Resume Zenith on `ui/00-design-tokens`. Read CLAUDE.md, this brief, and the 9.4 status section at the end of `project-docs/plan/ui/UI-09-trust-restricted.md`. Check `git status`, `git log origin/ui/00-design-tokens..HEAD`, `df -h ~`. Owner accepted Q1-Q4; build 9.4b per the plan above (Sonnet builder, Opus reviews).
 
 ### Start With
-Ask the owner the 4 questions (recommend accept on all), then spawn one Sonnet gpui/rust builder for 9.4b step 1.
+Spawn one Sonnet gpui/rust builder for 9.4b step 1.
