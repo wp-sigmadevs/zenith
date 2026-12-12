@@ -232,7 +232,7 @@ cargo clippy -p zenith_menus -p zenith --tests -- -D warnings
 - **B3. File + Edit specs, 3 rounds** (one commit per round; T1 Opus code-reviewer each round; owner §7 check after R3). Extend `tests.rs:842 bar_items_follow_phpstorm_order` with literal label lists for both menus and their submenus. New actions from crates the tests do not link go in the UNLINKED list in `zenith_menus` tests; add `"zenith_search"` to `linked()` in `crates/zenith/src/zenith.rs:139` (other new prefixes too).
   - **R1 File. BUILT 1facf96c8a.** New actions: `NewScratchFile`, `NewPhpClass`, `NewFromTemplate`, `ShowFileHistory`, `RecoverDeletedFiles`. Claims 10.
   - **R2 Edit. BUILT 2026-12-12 (see its commit).** Claims + 8 new: `DeployReplace`, `UndoSelection`, `ReplaceInFiles`, `ShowUsages`, `CopyPath`, `CopyFileName`, `CopyRelativePath`, `SplitSelectionIntoLines`.
-  - **R3 Edit.** 5 new: `JoinLines`, `Rewrap`, `SortLinesCaseSensitive`, `ReverseLines`, `ToggleCase`.
+  - **R3 Edit. BUILT 2026-12-12 (see its commit).** 5 new: `JoinLines`, `Rewrap`, `SortLinesCaseSensitive`, `ReverseLines`, `ToggleCase`.
   - Accepted: with search/local_history off, Replace in Files, Show Usages and Local History grey (same as Tools); with scratches/templates off, New › Scratch File / PHP Class… / From Template… are dropped (their actions do not resolve).
   - Known gap: "Replace…" shows no glyph (⌘R is bound to `Deploy { replace_enabled: true }`, not `DeployReplace`); B6 will catch it.
 - **B4. View + Navigate specs.** Same tests.

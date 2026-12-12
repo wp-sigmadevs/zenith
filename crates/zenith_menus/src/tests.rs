@@ -950,7 +950,12 @@ fn bar_items_follow_phpstorm_order() {
             "editor::SelectSmallerSyntaxNode",
             "[Multiple Carets]",
             "-",
+            "editor::JoinLines",
+            "editor::Rewrap",
             "editor::DuplicateLineDown",
+            "editor::SortLinesCaseSensitive",
+            "editor::ReverseLines",
+            "editor::ToggleCase",
         ]
     );
     assert_eq!(
@@ -965,7 +970,12 @@ fn bar_items_follow_phpstorm_order() {
             "Select All",
             "Extend Selection",
             "Shrink Selection",
+            "Join Lines",
+            "Fill Paragraph",
             "Duplicate Line or Selection",
+            "Sort Lines",
+            "Reverse Lines",
+            "Toggle Case",
         ]
     );
     let find_menu = submenu(edit, "Find");

@@ -268,7 +268,12 @@ fn edit() -> Vec<Spec> {
             ],
         ),
         Separator,
+        Item("Join Lines", "editor::JoinLines"),
+        Item("Fill Paragraph", "editor::Rewrap"),
         Item("Duplicate Line or Selection", "editor::DuplicateLineDown"),
+        Item("Sort Lines", "editor::SortLinesCaseSensitive"),
+        Item("Reverse Lines", "editor::ReverseLines"),
+        Item("Toggle Case", "editor::ToggleCase"),
     ]
 }
 
