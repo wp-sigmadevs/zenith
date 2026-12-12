@@ -16,6 +16,7 @@ use gpui::{App, AppContext as _, DismissEvent, Global, Menu};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::{Settings as _, SettingsStore};
+use ui::{Color, IconName};
 use workspace::notifications::{
     NotificationId, show_app_notification, simple_message_notification::MessageNotification,
 };
@@ -158,12 +159,18 @@ pub(crate) fn restart_notice_text(feature: &Feature) -> String {
 fn show_restart_notice(feature: &'static Feature, cx: &mut App) {
     show_app_notification(restart_notice_id(feature), cx, move |cx| {
         cx.new(|cx| {
-            MessageNotification::new(restart_notice_text(feature), cx)
-                .primary_message("Restart")
-                .primary_on_click(|_, cx| {
-                    cx.emit(DismissEvent);
-                    workspace::reload(cx);
-                })
+            MessageNotification::zenith(
+                restart_notice_text(feature),
+                None,
+                IconName::Info,
+                Color::Accent,
+                cx,
+            )
+            .primary_message("Restart")
+            .primary_on_click(|_, cx| {
+                cx.emit(DismissEvent);
+                workspace::reload(cx);
+            })
         })
     });
 }

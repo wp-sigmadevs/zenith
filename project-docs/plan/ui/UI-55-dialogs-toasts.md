@@ -12,19 +12,19 @@
 
 Written by lead-engineer (Opus) 2026-12-03; re-verified against code @ `0cc933bd5f` (§0). Owner answers are in §12 and are folded into the chunks. `c.` = `cx.theme().colors()`, `T::` = `zenith_ui::tokens::`.
 
-Status (git log 2026-12-05): 55.1 `3025b4e8fd`, 55.2 `8f277d0322`, 55.3 `5fb4038b7f`, 55.4 `f2ffddabea` built; 55.6 built (uncommitted, 2026-12-05); 55.5 and 55.7 not built. Built, not yet checked in the app. Sizes of `AlertDialog` and the prompt changed by owner feedback 2026-12-05 (see §12).
+Status (git log 2026-12-05): 55.1 `3025b4e8fd`, 55.2 `8f277d0322`, 55.3 `5fb4038b7f`, 55.4 `f2ffddabea` built; 55.6 `8871b80950` and 55.7 `4b3b59f5f7` committed; only 55.5 is left (in flight 2026-12-12). Open: no record that 55.2 (T2) had the Opus and security review. Built, not yet checked in the app. Sizes of `AlertDialog` and the prompt changed by owner feedback 2026-12-05 (see §12).
 
 ## 0. Verification (2026-12-03)
 
 Checked every path, line and API against `0cc933bd5f` (working tree has a builder's uncommitted light-theme edits in `zenith_ui`, `zenith_trust`, `workspace.rs`; line numbers below are HEAD's and moved by at most 1-4 lines there).
 
-Correct as written: `App::set_prompt_builder` `app.rs:3259` (+ `reset_prompt_builder` :3276), `App::prompt_for_paths` :2189; `Window::prompt` `window.rs:7317`, `unreachable!` :7330, custom path `build_custom_prompt` :7355; `"use_system_prompts": true` `default.json:312`; `ui_prompt.rs` init/observer :13-27, renderer :31-54, Cancel-by-label :70-74, render :112-180, `EventEmitter`/`Focusable` :208-214; `main.rs:743` `ui_prompt::init` before `:788` `zenith::init` (which calls `zenith_look::init`, `zenith.rs:48`); `PromptButton` `platform.rs:3058` (Ok/Cancel/Other); `PromptHandle::with_view` `window/prompts.rs:34` exists and **restores the previous focus** after an answer (:41-52); `show_toast` `notifications.rs:163`; LanguageServerPrompt render :328, frame `.elevation_3` :353 on a `Stateful<Div>`; MessageNotification `new_from_builder` :718, `content_icon` :914, render :1027, primary `button_style` :1106, secondary :1126, frame `.elevation_3` :1238 (`v_flex().id(..)` = `Stateful<Div>`, inside `mod simple_message_notification` so `super::` is right); `ButtonStyle` default is `Subtle` (`button_like.rs:146`); `render_notifications` `workspace.rs:7219` (`w_112`, `right_3`); `ToastLayer` `toast_layer.rs:98`; kit `DialogFrame` `surface.rs:23-137`, root :116-130, `ZBanner` :145, `ToastCard` :261-372 (strip in flow, no lead icon), `test_dialog_tab_wraps` :500; `Tone::colors` `badge.rs:22` (doc said :21), `Tone::mark` :36; tokens `R_MODAL` 12, `R_ISLAND` 10, `R_CARD` 8, `R_HAIR` 2, `FS_TITLE` 16, `FS_BASE` 13, `shadow_popup`; `ZButton::primary/secondary/large/key_hint/tab_index/on_click`; `motion::dialog_in`; `DIALOG_CONTEXT` = "ZenithDialog"; `aria_label`/`aria_description` (`div.rs:1379,1388`); `Role::AlertDialog` (accesskit 0.24.1); `IconName::Download/Folder/XCircle/Check/Info/Warning` exist; trust modal frame :92-100, footer spacer :443, buttons :445-459, test `open()` :476, key bindings :493-503; all 7 fork `.elevation_3(cx)` lines in 55.7; all fork `window.prompt` lines in §2; `zenith_look` lib file is `zenith_look.rs`, deps include `workspace`, `ui`, `theme`, `settings`, `markdown`; it had no `zenith_ui` and no `menu` dependency: 55.2 added both (and the dev-dep `ui_prompt`); `assets` dev-dep present. UI-18 D2.4 = `render_notifications` hook `workspace.rs:7236` (UI-18 :72) confirmed.
+Correct as written: `App::set_prompt_builder` `app.rs:3267` (+ `reset_prompt_builder` :3276), `App::prompt_for_paths` :2189; `Window::prompt` `window.rs:7317`, `unreachable!` :7330, custom path `build_custom_prompt` :7355; `"use_system_prompts": true` `default.json:317`; `ui_prompt.rs` init/observer :13-27, renderer :31-54, Cancel-by-label :70-74, render :112-180, `EventEmitter`/`Focusable` :208-214; `main.rs:743` `ui_prompt::init` before `:788` `zenith::init` (which calls `zenith_look::init`, `zenith.rs:48`); `PromptButton` `platform.rs:3058` (Ok/Cancel/Other); `PromptHandle::with_view` `window/prompts.rs:34` exists and **restores the previous focus** after an answer (:41-52); `show_toast` `notifications.rs:163`; LanguageServerPrompt render :328, frame `.elevation_3` :353 on a `Stateful<Div>`; MessageNotification `new_from_builder` :719, `content_icon` :915, render :1027, primary `button_style` :1108, secondary :1128, frame `.elevation_3` :1240 (`v_flex().id(..)` = `Stateful<Div>`, inside `mod simple_message_notification` so `super::` is right); `ButtonStyle` default is `Subtle` (`button_like.rs:146`); `render_notifications` `workspace.rs:7219` (`w_112`, `right_3`); `ToastLayer` `toast_layer.rs:98`; kit `DialogFrame` `surface.rs:23-137`, root :116-130, `ZBanner` :145, `ToastCard` :261-372 (strip in flow, no lead icon), `test_dialog_tab_wraps` :500; `Tone::colors` `badge.rs:22` (doc said :21), `Tone::mark` :36; tokens `R_MODAL` 12, `R_ISLAND` 10, `R_CARD` 8, `R_HAIR` 2, `FS_TITLE` 16, `FS_BASE` 13, `shadow_popup`; `ZButton::primary/secondary/large/key_hint/tab_index/on_click`; `motion::dialog_in`; `DIALOG_CONTEXT` = "ZenithDialog"; `aria_label`/`aria_description` (`div.rs:1379,1388`); `Role::AlertDialog` (accesskit 0.24.1); `IconName::Download/Folder/XCircle/Check/Info/Warning` exist; trust modal frame :92-100, footer spacer :443, buttons :445-459, test `open()` :476, key bindings :493-503; all 7 fork `.elevation_3(cx)` lines in 55.7; all fork `window.prompt` lines in §2; `zenith_look` lib file is `zenith_look.rs`, deps include `workspace`, `ui`, `theme`, `settings`, `markdown`; it had no `zenith_ui` and no `menu` dependency: 55.2 added both (and the dev-dep `ui_prompt`); `assets` dev-dep present. UI-18 D2.4 = `render_notifications` hook `workspace.rs:7236` (UI-18 :72) confirmed.
 
 Wrong or missing, fixed below:
 1. **Owner answers not applied:** header still said "§10 not answered"; D2/D6 pointed at §10. Now §12; 55.3 and 55.4 marked as owner-approved.
 2. **No real-size or theme tests.** Every chunk now has a literal fail-first table at 1000×700, 1400×900, 1000×420 and in a light (`One Light`) and dark (`Zenith Dark`) theme. There is no `Zenith Light` in `assets/themes/zenith/zenith.json` at HEAD (builder is adding one): tests use `One Light` until it lands, then switch the name only. Colours come from `cx.theme()` only; each colour test asserts the light and dark values differ (catches a hard-coded colour).
 3. **55.6 Open Project:** the root has only a `menu::Cancel` handler (`dialog.rs:140`), not Confirm; Enter works because `default_focus` is tracked on the This Window button (:187) and focused at open (:35, tested `open_choice/tests.rs:311-321`). `ZButton` has no `track_focus`, so swapping to `ZButton` would break that test. 55.1 now adds `ZButton::track_focus`.
-4. **55.5 grep list incomplete:** besides `zenith_php_tools.rs:1182` (banner; `show_notification` at :1180, not the `MessageNotification::new` line) there are `zenith_php_tools.rs:1228,1261,1279,1313`, `zenith_inspections.rs:1025,1051,1132`, `zenith_menus.rs:161`.
+4. **55.5 grep list incomplete:** superseded by the 55.5 site list below (HEAD 175e60f908).
 5. **Toast padding:** board `.toast` is `padding:10px 10px 10px 12px` (`g9.css:159`), not 12.
 6. **55.2 missed T2 cases:** Enter on a focused non-default button, a second prompt in the same window, cmd-. (native Cancel), long detail at 1000×420, prompt in a background window. Added (§5 55.2, §8).
 7. `MessageNotification::with_title` (`notifications.rs:906`) exists; not used because upstream draws the title as a plain `Label` and the board wants it bold. Recorded, no change.
@@ -41,11 +41,11 @@ Still *verify* at build time: observer order (pinned by a test), `SettingsStore:
 
 | Surface | Where | Native / GPUI | Look today |
 |---|---|---|---|
-| Every `window.prompt` from upstream (save/close unsaved, quit, delete file) | `Window::prompt` `crates/gpui/src/window.rs:7317` | **Native NSAlert on macOS**: `"use_system_prompts": true` `assets/settings/default.json:312`; otherwise `ui_prompt` | Native, or ui_prompt's card with full-width stacked buttons (`crates/ui_prompt/src/ui_prompt.rs:112-180`) |
+| Every `window.prompt` from upstream (save/close unsaved, quit, delete file) | `Window::prompt` `crates/gpui/src/window.rs:7317` | **Native NSAlert on macOS**: `"use_system_prompts": true` `assets/settings/default.json:317`; otherwise `ui_prompt` | Native, or ui_prompt's card with full-width stacked buttons (`crates/ui_prompt/src/ui_prompt.rs:112-180`) |
 | Fork prompts | `zenith_agent_review/src/panel.rs:438,460,517`; `zenith_deploy/src/dialog.rs:858`, `panel.rs:877,1169,1370`; `zenith_php_tools/src/zenith_php_tools.rs:1364`, `php_modal.rs:350,367`; `zenith_todo/src/zenith_todo.rs:1473` | Same as above | Same as above |
 | Open Project dialog (owner screenshot) | `zenith_welcome/src/open_choice/dialog.rs:116-222` | GPUI `ModalView` | `elevation_3` (:149), `Headline` Small, `rems(32)` width, `ui::Button` Outlined/Tinted, `ui::Checkbox`. Plain. |
 | Trust dialog | `zenith_trust/src/modal.rs:28-126` | GPUI | Board 14. Reference look. Not touched. |
-| Notification cards, incl. `show_toast` (`notifications.rs:163`) and the WordPress "Install/Never" banner (`zenith_php_tools.rs:1180-1207`) | `MessageNotification` render `crates/workspace/src/notifications.rs:1027-1257` | GPUI | Frame `.elevation_3(cx)` (:1238). Buttons use `button_style`, `None` by default (:1106, :1126) = Subtle, so they look like text. Plain title; no strip; icon only if `content_icon` was set. |
+| Notification cards, incl. `show_toast` (`notifications.rs:163`) and the WordPress "Install/Never" banner (`zenith_php_tools.rs:1180-1207`) | `MessageNotification` render `crates/workspace/src/notifications.rs:1027-1257` | GPUI | Frame `.elevation_3(cx)` (:1240). Buttons use `button_style`, `None` by default (:1108, :1128) = Subtle, so they look like text. Plain title; no strip; icon only if `content_icon` was set. |
 | Language server prompts | `LanguageServerPrompt` render `notifications.rs:328`, frame :353 | GPUI | Level icon + server name, upstream card |
 | Notification stack | `render_notifications` `crates/workspace/src/workspace.rs:7219-7240` | GPUI | Column `w_112` (448 px), `right_3 bottom_3`, gap 8 |
 | Undo/status toast | `ToastLayer` `toast_layer.rs:98` | GPUI | OUT here (UI-18 Q4) |
@@ -55,11 +55,11 @@ Still *verify* at build time: observer order (pinned by a test), `SettingsStore:
 
 ## 3. Decisions
 
-- **D1. Prompts: replace the renderer, not the callers.** `App::set_prompt_builder` (`app.rs:3259`) is public. `ui_prompt::init` (`main.rs:743`) calls it and re-applies it on every settings change (`ui_prompt.rs:13-27`). `zenith_look` registers the same kind of observer later (`zenith::init` at `main.rs:788` → `zenith_look::init`), so Zenith's renderer is applied last and wins. When `use_system_prompts` is true on a non-Linux system, Zenith leaves the native prompt alone. 0 hook lines. Rejected: a hook in `ui_prompt`; editing every caller.
+- **D1. Prompts: replace the renderer, not the callers.** `App::set_prompt_builder` (`app.rs:3267`) is public. `ui_prompt::init` (`main.rs:743`) calls it and re-applies it on every settings change (`ui_prompt.rs:13-27`). `zenith_look` registers the same kind of observer later (`zenith::init` at `main.rs:788` → `zenith_look::init`), so Zenith's renderer is applied last and wins. When `use_system_prompts` is true on a non-Linux system, Zenith leaves the native prompt alone. 0 hook lines. Rejected: a hook in `ui_prompt`; editing every caller.
 - **D2. Default `use_system_prompts` to false** (1 line in `default.json`; owner §12 Q1), so Save/Don't Save, quit and delete prompts become Zenith dialogs. The setting stays as the escape hatch; upstream already supports false (the Linux path).
 - **D3. Prompt content is plain text**, like the native alert: `message` → title, `detail` → message. Rejected: ui_prompt's Markdown.
 - **D4. Answer order and keys.** Buttons right-aligned in reverse order, so `answers[0]` (the default, as on NSAlert) is rightmost and primary. Each click emits the button's *original* index. Tab order follows the visual order left to right and wraps. Enter on the dialog root answers 0; Enter or Space on a focused button answers that button. Esc and cmd-. answer the first `PromptButton::Cancel(_)`, otherwise the first answer labelled "Cancel" (as `ui_prompt.rs:70-74`), otherwise nothing. Esc must never pick a destructive answer. Focus returns to the previous element after any answer (upstream `PromptHandle::with_view`, `prompts.rs:41-52`).
-- **D5. Toasts: restyle the frame, keep upstream's behaviour** (owner §12 Q2 (a)). `.elevation_3(cx)` becomes a call through a `ZenithToastChrome` global in two places (MessageNotification :1238, LanguageServerPrompt :353). The primary button gets a default style through one more line (:1106). Auto-hide, suppress, copy, more-info and the secondary menu stay upstream's. Without the global, the look is exactly upstream's. UI-18 D2.4 (`workspace.rs:7236` card hook) is dropped. Rejected: re-rendering MessageNotification in the fork (~230 duplicated lines).
+- **D5. Toasts: restyle the frame, keep upstream's behaviour** (owner §12 Q2 (a)). `.elevation_3(cx)` becomes a call through a `ZenithToastChrome` global in two places (MessageNotification :1240, LanguageServerPrompt :353). The primary button gets a default style through one more line (:1108). Auto-hide, suppress, copy, more-info and the secondary menu stay upstream's. Without the global, the look is exactly upstream's. UI-18 D2.4 (`workspace.rs:7236` card hook) is dropped. Rejected: re-rendering MessageNotification in the fork (~230 duplicated lines).
 - **D6. Toast width stays the upstream 448 px column** (owner §12 Q3).
 - **D7. `MessageNotification::zenith(title, message, icon, color, cx)`** in the appended block builds bold title + muted message with `new_from_builder` and sets `content_icon`. All Zenith notices use it; UI-18's `zenith_notify` fallback should reuse it.
 - **D8. Two kit pieces, one frame language.** `AlertDialog` (board 14) for confirms and prompts; `DialogFrame` (board 53, exists) for form dialogs; `dialog_surface()` gives remaining fork modals the shared frame in one line each (owner §12 Q4). Their full board layouts stay with their own plans.
@@ -80,7 +80,7 @@ Still *verify* at build time: observer order (pinned by a test), `SettingsStore:
 
 Gate preamble (every chunk):
 ```
-export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=$PWD/target
+export CARGO_INCREMENTAL=0 DEVELOPER_DIR=<look up Xcode path per machine> CARGO_TARGET_DIR=$PWD/target
 df -h ~        # stop if less than 30 GiB free
 cargo check -p zenith
 ```
@@ -160,7 +160,7 @@ Test harness (all chunks):
 - Gate: `cargo nextest run -p zenith_look`, clippy. Reviewers: Opus (data-loss path, T2 R1 full diff, R2 fix diff, cap 3), accessibility-engineer.
 
 ### 55.3 Default to Zenith prompts (upstream line 1/4; owner §12 Q1)
-- `assets/settings/default.json:312`: `"use_system_prompts": true,` → `false,`.
+- `assets/settings/default.json:317`: `"use_system_prompts": true,` → `false,`.
 
 | Test | Expected |
 |---|---|
@@ -195,7 +195,7 @@ Test harness (all chunks):
       }
   }
   ```
-- Hook lines (each ends `// Zenith UI-55`): `:1238` MessageNotification `.elevation_3(cx)` → `.map(|this| super::zenith_toast_frame(this, self.content_icon_color, cx))`; `:353` LanguageServerPrompt → `.map(|this| zenith_lsp_frame(this, Some(color), cx))` (`zenith_lsp_frame` = the chrome frame, then `.p_0()`, because the prompt's inner column has its own `p_3`); `:1106` primary `.when_some(self.button_style, ..)` → `.map(|b| super::zenith_primary(b, self.button_style, cx))` (`zenith_primary` applies `zenith_primary_style`; one line so rustfmt does not wrap the hook).
+- Hook lines (each ends `// Zenith UI-55`): `:1240` MessageNotification `.elevation_3(cx)` → `.map(|this| super::zenith_toast_frame(this, self.content_icon_color, cx))`; `:353` LanguageServerPrompt → `.map(|this| zenith_lsp_frame(this, Some(color), cx))` (`zenith_lsp_frame` = the chrome frame, then `.p_0()`, because the prompt's inner column has its own `p_3`); `:1108` primary `.when_some(self.button_style, ..)` → `.map(|b| super::zenith_primary(b, self.button_style, cx))` (`zenith_primary` applies `zenith_primary_style`; one line so rustfmt does not wrap the hook).
 - `zenith_look/src/toasts.rs`: `init` sets `ZenithToastChrome { frame, primary_button: ButtonStyle::Outlined }`; `frame` = `relative()`, bg, R_CARD, border_variant, shadow_popup, padding 10 10 10 12 + absolute 3 px strip (`debug_selector("zenith-toast-strip")`, left 0, top/bottom 8 from the border's inner edge, R_HAIR, `tone_of(color).mark`). `tone_of`: Error→Error, Warning→Warn, Success→Ok, else Info. `pub(crate) fn toast_colors(color: Option<Color>, theme) -> (bg, border, strip)`.
 
 | Test | Setup | Expected |
@@ -203,22 +203,26 @@ Test harness (all chunks):
 | `test_primary_style_none_without_chrome` (workspace block) | no global | `zenith_primary_style(None, cx) == None` |
 | `test_primary_style_outlined_with_chrome` | global set | `Some(ButtonStyle::Outlined)`; explicit `Some(Filled)` stays `Filled` |
 | `test_tone_of` | Error, Warning, Success, Muted, None | Error, Warn, Ok, Info, Info |
-| `test_toast_has_strip` (fails without hook :1238) | `show_notification(MessageNotification::zenith("Set up WordPress tools?", ..))` | `debug_bounds("zenith-toast-strip")` width 3.0, x = card x + 1, top = card top + 9, bottom = card bottom − 9 (8 px from the inner edge of the 1 px border) |
+| `test_toast_has_strip` (fails without hook :1240) | `show_notification(MessageNotification::zenith("Set up WordPress tools?", ..))` | `debug_bounds("zenith-toast-strip")` width 3.0, x = card x + 1, top = card top + 9, bottom = card bottom − 9 (8 px from the inner edge of the 1 px border) |
 | `test_lsp_prompt_has_strip` (fails without hook :353) | a `LanguageServerPrompt` Warning | strip present |
 | `test_lsp_prompt_keeps_upstream_padding` (fails without `.p_0()` in `zenith_lsp_frame`) | the same prompt under a bare `elevation_3` chrome, then under the real chrome | card height and width equal (a doubled padding adds 20 px) |
 | `test_toast_size_at_real_windows` | REAL_SIZES × {LIGHT, DARK} | card width 448.0 (column `w_112`), right edge = window w − 12, bottom ≤ h − 12, inside the window |
 | `test_toast_colors_follow_theme` | `toast_colors(Some(Color::Warning), theme)` LIGHT, DARK | bg == `colors().background`, border == `border_variant`, strip == `status().warning`; LIGHT.bg != DARK.bg |
 
-- The primary-button hook (:1106) has no automated test: a button's style cannot be read from a rendered element. Only `zenith_primary_style` is tested; the hook is covered by the manual check in §7 (WordPress banner: "Install" outlined).
+- The primary-button hook (:1108) has no automated test: a button's style cannot be read from a rendered element. Only `zenith_primary_style` is tested; the hook is covered by the manual check in §7 (WordPress banner: "Install" outlined).
 - Gate: `cargo nextest run -p workspace notifications -p zenith_look`, clippy, `git diff --numstat develop -- crates/workspace` (3 changed lines + the block). Two commits (hooks; toasts.rs). Reviewer: code-reviewer (hook budget).
 
 ### 55.5 Zenith notices use `MessageNotification::zenith`
-- Every `grep -rn "MessageNotification::new" crates/zenith_*` hit at HEAD: `zenith_php_tools.rs:1182` (banner), `:1228` ("Installing PHP tools…", Info), `:1261`, `:1279`, `:1313`; `zenith_inspections.rs:1025,1051,1132`; `zenith_menus.rs:161` (restart notice). WordPress banner: title `"Set up {name}?"`, message = current text without the label, `IconName::Download`, `Color::Accent`. Failures `XCircle`/`Error`; done `Check`/`Success`; progress/other `Info`/`Accent`. Keep every `NotificationId`.
+- Sites (`grep -rn "MessageNotification::new" crates/zenith_*` at HEAD): `zenith_php_tools.rs` :1220 (install banner) and :1335 (`notice()` helper, 8 callers); `zenith_inspections.rs` :1025 (failures), :1051 (`notify_once`), :1132 (`notify`, 7 callers); `zenith_menus.rs:161` (restart notice); `zenith_about/src/check.rs` :714 and :767. Exclude `php_tools/src/toasts.rs` and `phpantom.rs` (already `new_from_builder`). WordPress banner: title `"Set up {name}?"`, message = current text without the label, `IconName::Download`, `Color::Accent`. Failures `XCircle`/`Error`; done `Check`/`Success`; progress/other `Info`/`Accent`. Keep every `NotificationId`.
+- Appended block adds `fn zenith_announcement(title, message, color)`: gives `MessageNotification::zenith` a role (Error → Alert, else Status) and `aria_label` "{title} {first line of message}" (". " separator unless the title ends in `.`, `?` or `!`; empty message → title only). `zenith_inspections` gets `ui.workspace = true`.
 
 | Test | Expected |
 |---|---|
-| `test_install_banner_title` | pure `banner_title(Profile::WordPress)` == `"Set up WordPress tools?"`; `Laravel` → `"Set up Laravel tools?"`; `Php` → `"Set up PHP tools?"` |
-| `test_install_banner_shows` at 1000×700 in LIGHT and DARK | notification id present; `zenith-toast-strip` present (zenith_look init in the test) |
+| `test_install_banner_text` | pure `banner_text(profile, needs_composer)`: titles `"Set up WordPress tools?"`, `"Set up Laravel tools?"`, `"Set up PHP tools?"`; message names the tools, mentions Composer only when `needs_composer` |
+| `test_notice_icon_follows_tone` | `notice_icon`: Error → XCircle, Success → Check, Warning → Warning, else Info |
+| `test_inspection_failure_parts` | `failure_parts(["a","b"])` == `("PHP inspections failed", "a\nb")` |
+| `test_zenith_toast_announcement` (workspace) | Error → `Alert`, else `Status`; label "{title}. {first line of message}" (no extra full stop after `.?!`; empty message → title) |
+| `test_install_banner_shows` at 1000×700 | `show_install_banner` → `has_notification(InstallBanner id)` (strip covered by 55.4 `test_toast_has_strip`) |
 | touched crates' existing `has_notification` tests | green |
 
 ### 55.6 Open Project dialog on `AlertDialog` (owner §12 Q4 applies to the rest)
@@ -246,13 +250,13 @@ Test harness (all chunks):
 
 | File | Anchor | Change | Why not in a fork crate |
 |---|---|---|---|
-| `assets/settings/default.json:312` | `"use_system_prompts": true,` | `false` | The default lives there |
-| `crates/workspace/src/notifications.rs:1238` | MessageNotification `.elevation_3(cx)` | `.map(zenith_toast_frame)` | Frame drawn inside upstream's render |
+| `assets/settings/default.json:317` | `"use_system_prompts": true,` | `false` | The default lives there |
+| `crates/workspace/src/notifications.rs:1240` | MessageNotification `.elevation_3(cx)` | `.map(zenith_toast_frame)` | Frame drawn inside upstream's render |
 | same `:353` | LanguageServerPrompt `.elevation_3(cx)` | `.map(zenith_lsp_frame)` (chrome frame, then `.p_0()`: the prompt's inner column already has `p_3`) | Same |
-| same `:1106` | primary `.when_some(self.button_style, ..)` | `.map(|b| super::zenith_primary(b, self.button_style, cx))` (one line) | Default button style is private to the render |
+| same `:1108` | primary `.when_some(self.button_style, ..)` | `.map(|b| super::zenith_primary(b, self.button_style, cx))` (one line) | Default button style is private to the render |
 | same, end of file | appended block (~50 lines) | global, 2 fns, `MessageNotification::zenith`, tests | Needs crate-visible types |
 
-Total 4 lines + 1 block. UI-18 D2.4 (`workspace.rs:7236`) is dropped (owner §12 Q2).
+Total at HEAD: `notifications.rs` has 5 hook lines (:353, :1108, :1240 for UI-55; :382, :1070 close-button `aria_label`, commit `0917177ee0`) and 2 appended blocks (:2138, :2234). UI-18 plans 3 more lines (= 8): record as a plan-13 sync cost. Original UI-55 budget: 4 lines + 1 block. UI-18 D2.4 (`workspace.rs:7236`) is dropped (owner §12 Q2).
 
 ## 7. Visual acceptance (rendered app, in LIGHT and DARK, at 1000×700 and 1000×420)
 - [ ] Close a dirty tab: Zenith dialog, warning tile, title, detail, buttons right-aligned, "Save" primary with ↵ on the right. Esc and cmd-. = Cancel. Tab left to right and wraps. Focus ring on every button. Focus back in the editor after.
@@ -271,13 +275,15 @@ Total 4 lines + 1 block. UI-18 D2.4 (`workspace.rs:7236`) is dropped (owner §12
 - **T2: no window.** Every prompt goes through `Window::prompt`, so a prompt always has a window; file pickers stay native (`prompt_for_paths`). Nothing to build; recorded.
 - **T2: focus.** `with_view` focuses the prompt and restores focus after an answer; a prompt dropped without an answer (window closed) does not restore, as upstream.
 - LSP prompt strip scrolls with long content (cosmetic).
-- `notifications.rs` is a hot upstream file: re-check the 3 lines on every sync (plan 13).
+- **Known (55.5): toast buttons are not Tab-reachable.** Upstream `MessageNotification` has no focus handle, so Install, Never and the close X are mouse-only (the screen-reader role and name on the toast body are set, but nothing moves focus there).
+- **Follow-up (55.5): live region.** The toast's `Alert`/`Status` role and name are read only when a screen reader reaches the toast; gpui has no `aria_live` (live-region) support, so nothing is spoken on arrival. Needs a lead-engineer plan-02 hook decision before anyone touches gpui.
+- `notifications.rs` is a hot upstream file: re-check all hook lines (5 now, 8 with UI-18) on every sync (plan 13).
 - A host that also `track_focus`es the handle AlertDialog tracks breaks focus (`surface.rs:21`).
 - Light theme: no bundled `Zenith Light` at `0cc933bd5f`; tests use `One Light` until it lands.
 
 ## 9. Builder prompt
 ```
-You are a Rust/GPUI implementer on Zenith (a Zed fork). Repo /Users/radiustheme/GithubRepos/zenith; branch ui/00-design-tokens (main clone).
+You are a Rust/GPUI implementer on Zenith (a Zed fork). Repo root (this clone); branch ui/00-design-tokens (main clone).
 Follow project-docs/plan/ui/UI-55-dialogs-toasts.md, one chunk only, then stop and report.
 Rules: upstream edits only those in §6, each line ending "// Zenith UI-55". New code in zenith_ui / zenith_look. Nothing user-visible says "Zed". Colours from cx.theme() or zenith_ui::tokens only; every visual test runs in a light and a dark theme at 1000x700, 1400x900, 1000x420. Write the chunk's test table first and show it failing. Never push, never delete or weaken a test. If an API in the plan does not compile, STOP and report.
 Gates per §5, unpiped, report exit codes.

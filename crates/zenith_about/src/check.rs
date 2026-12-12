@@ -19,6 +19,7 @@ use http_client::{
     AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Request, StatusCode,
 };
 use settings::{RegisterSetting, Settings, SettingsStore};
+use ui::{Color, IconName};
 use util::ResultExt as _;
 use workspace::notifications::{
     NotificationId, dismiss_app_notification, show_app_notification,
@@ -711,21 +712,27 @@ fn show_toast(release: &Release, cx: &mut App) {
         move |cx| {
             let (version, notes, release) = (version.clone(), notes.clone(), release.clone());
             cx.new(|cx| {
-                MessageNotification::new(format!("Zenith {version} is available"), cx)
-                    .primary_message("Install and Restart")
-                    .primary_on_click({
-                        let release = release.clone();
-                        move |_, cx| {
-                            install_from_toast(&release, cx);
-                            cx.emit(DismissEvent);
-                        }
-                    })
-                    .secondary_message("Release notes")
-                    .secondary_on_click(move |_, cx| {
-                        cx.open_url(&notes);
+                MessageNotification::zenith(
+                    format!("Zenith {version} is available"),
+                    None,
+                    IconName::Download,
+                    Color::Accent,
+                    cx,
+                )
+                .primary_message("Install and Restart")
+                .primary_on_click({
+                    let release = release.clone();
+                    move |_, cx| {
+                        install_from_toast(&release, cx);
                         cx.emit(DismissEvent);
-                    })
-                    .show_suppress_button(false)
+                    }
+                })
+                .secondary_message("Release notes")
+                .secondary_on_click(move |_, cx| {
+                    cx.open_url(&notes);
+                    cx.emit(DismissEvent);
+                })
+                .show_suppress_button(false)
             })
         },
     );
@@ -764,15 +771,21 @@ fn show_installed_toast(version: &semver::Version, cx: &mut App) {
         move |cx| {
             let version = version.clone();
             cx.new(|cx| {
-                MessageNotification::new(installed_text(&version), cx)
-                    .primary_message("Restart Now")
-                    .primary_on_click(|_, cx| {
-                        cx.emit(DismissEvent);
-                        restart_now(cx);
-                    })
-                    .secondary_message("Later")
-                    .secondary_on_click(|_, cx| cx.emit(DismissEvent))
-                    .show_suppress_button(false)
+                MessageNotification::zenith(
+                    installed_text(&version),
+                    None,
+                    IconName::Check,
+                    Color::Success,
+                    cx,
+                )
+                .primary_message("Restart Now")
+                .primary_on_click(|_, cx| {
+                    cx.emit(DismissEvent);
+                    restart_now(cx);
+                })
+                .secondary_message("Later")
+                .secondary_on_click(|_, cx| cx.emit(DismissEvent))
+                .show_suppress_button(false)
             })
         },
     );

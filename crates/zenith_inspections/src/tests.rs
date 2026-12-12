@@ -866,7 +866,13 @@ async fn test_folder_php_files_skip_other_folders_and_ignored(cx: &mut TestAppCo
     );
 }
 
-fn suppressed(analyzer: Analyzer, text: &str, row: u32, column: u32, rule: Option<&str>) -> Option<String> {
+fn suppressed(
+    analyzer: Analyzer,
+    text: &str,
+    row: u32,
+    column: u32,
+    rule: Option<&str>,
+) -> Option<String> {
     suppression_edit(analyzer, text, row, column, rule).map(|(range, comment)| {
         let mut text = text.to_string();
         text.replace_range(range, &comment);
@@ -878,7 +884,14 @@ fn suppressed(analyzer: Analyzer, text: &str, row: u32, column: u32, rule: Optio
 fn test_suppress_comment_goes_on_the_line_above_with_its_indent() {
     let text = "<?php\nfunction f() {\n\techo $x;\n}\n";
     assert_eq!(
-        suppressed(Analyzer::Phpcs, text, 2, 1, Some("WordPress.Security.EscapeOutput.OutputNotEscaped")).unwrap(),
+        suppressed(
+            Analyzer::Phpcs,
+            text,
+            2,
+            1,
+            Some("WordPress.Security.EscapeOutput.OutputNotEscaped")
+        )
+        .unwrap(),
         "<?php\nfunction f() {\n\t// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped\n\techo $x;\n}\n"
     );
     assert_eq!(
@@ -915,7 +928,10 @@ fn test_suppress_adds_to_an_ignore_comment_above() {
     );
     // Already there: nothing to do.
     let text = "<?php\n// phpcs:ignore A.B.C, D.E.F\necho $x;\n";
-    assert_eq!(suppression_edit(Analyzer::Phpcs, text, 2, 0, Some("D.E.F")), None);
+    assert_eq!(
+        suppression_edit(Analyzer::Phpcs, text, 2, 0, Some("D.E.F")),
+        None
+    );
     // Another tool's comment above is left alone.
     let text = "<?php\n// phpcs:ignore A.B.C\nfoo();\n";
     assert_eq!(
@@ -952,8 +968,14 @@ fn test_suppress_in_templates_stays_inside_the_php_block() {
 #[test]
 fn test_no_suppress_inside_a_docblock() {
     let text = "<?php\n/**\n * Summary\n */\nfunction f() {}\n";
-    assert_eq!(suppression_edit(Analyzer::Phpcs, text, 2, 3, Some("X.Y")), None);
-    assert_eq!(suppression_edit(Analyzer::Phpcs, text, 9, 0, Some("X.Y")), None);
+    assert_eq!(
+        suppression_edit(Analyzer::Phpcs, text, 2, 3, Some("X.Y")),
+        None
+    );
+    assert_eq!(
+        suppression_edit(Analyzer::Phpcs, text, 9, 0, Some("X.Y")),
+        None
+    );
 }
 
 #[gpui::test]
@@ -970,7 +992,9 @@ async fn test_suppress_actions_for_findings_on_the_cursor_line(cx: &mut TestAppC
     .await;
     let project = Project::test(fs, [Path::new("/project")], cx).await;
     let buffer = project
-        .update(cx, |project, cx| project.open_local_buffer("/project/a.php", cx))
+        .update(cx, |project, cx| {
+            project.open_local_buffer("/project/a.php", cx)
+        })
         .await
         .unwrap();
     let problem = |line, rule: Option<&str>| Problem {
@@ -984,7 +1008,14 @@ async fn test_suppress_actions_for_findings_on_the_cursor_line(cx: &mut TestAppC
     project.update(cx, |project, cx| {
         project.lsp_store().update(cx, |lsp_store, cx| {
             let path = PathBuf::from("/project/a.php");
-            push_diagnostics(lsp_store, Analyzer::Phpcs, &path, &[problem(2, Some("A.B")), problem(3, Some("C.D"))], cx).unwrap();
+            push_diagnostics(
+                lsp_store,
+                Analyzer::Phpcs,
+                &path,
+                &[problem(2, Some("A.B")), problem(3, Some("C.D"))],
+                cx,
+            )
+            .unwrap();
             push_diagnostics(lsp_store, Analyzer::Phpstan, &path, &[problem(2, None)], cx).unwrap();
         })
     });
@@ -995,12 +1026,22 @@ async fn test_suppress_actions_for_findings_on_the_cursor_line(cx: &mut TestAppC
         let at = snapshot.anchor_before(text::Point::new(1, 2));
         SuppressProvider::actions(&buffer, at..at, cx)
     });
-    let titles: Vec<_> = actions.iter().map(|action| action.lsp_action.title().to_string()).collect();
-    assert_eq!(titles, ["Suppress A.B for this line (PHPCS)", "Suppress PHPStan for this line"]);
+    let titles: Vec<_> = actions
+        .iter()
+        .map(|action| action.lsp_action.title().to_string())
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Suppress A.B for this line (PHPCS)",
+            "Suppress PHPStan for this line"
+        ]
+    );
 
     // A line typed above after the menu opened: the comment still lands on the finding.
     buffer.update(cx, |buffer, cx| buffer.edit([(6..6, "// new\n")], None, cx));
-    cx.update(|cx| SuppressProvider::apply(&buffer, &actions[0], true, cx)).unwrap();
+    cx.update(|cx| SuppressProvider::apply(&buffer, &actions[0], true, cx))
+        .unwrap();
     assert_eq!(
         buffer.read_with(cx, |buffer, _| buffer.text()),
         "<?php\n// new\n// phpcs:ignore A.B\necho $a;\necho $b;\n"
@@ -1025,7 +1066,8 @@ async fn test_project_php_files_cover_every_folder(cx: &mut TestAppContext) {
         }),
     )
     .await;
-    fake.insert_tree("/two", serde_json::json!({ "d.php": "<?php" })).await;
+    fake.insert_tree("/two", serde_json::json!({ "d.php": "<?php" }))
+        .await;
     let project = Project::test(fake, [Path::new("/one"), Path::new("/two")], cx).await;
     cx.run_until_parked();
     let (files, untrusted) = cx.update(|cx| project_php_files(&project, cx));
@@ -1059,7 +1101,10 @@ async fn dispatched_inspection(
     let marker = root.join("phpcs-ran");
     fs::write(
         bin.join("phpcs"),
-        format!("#!/bin/sh\n: > '{}'\necho '{report}'\nexit 2\n", marker.display()),
+        format!(
+            "#!/bin/sh\n: > '{}'\necho '{report}'\nexit 2\n",
+            marker.display()
+        ),
     )
     .unwrap();
     fs::set_permissions(bin.join("phpcs"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -1094,15 +1139,24 @@ async fn dispatched_inspection(
     app_state
         .fs
         .as_fake()
-        .insert_tree(&root_path, serde_json::json!({ "a.php": "<?php\nfunction foo() {}\n" }))
+        .insert_tree(
+            &root_path,
+            serde_json::json!({ "a.php": "<?php\nfunction foo() {}\n" }),
+        )
         .await;
     let project = Project::test(app_state.fs.clone(), [Path::new(&root_path)], cx).await;
-    let (multi_workspace, cx) =
-        cx.add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project.clone(), window, cx));
+    let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+        workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+    });
     let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
     let item = workspace
         .update_in(cx, |workspace, window, cx| {
-            workspace.open_abs_path(root.join("a.php"), workspace::OpenOptions::default(), window, cx)
+            workspace.open_abs_path(
+                root.join("a.php"),
+                workspace::OpenOptions::default(),
+                window,
+                cx,
+            )
         })
         .await
         .unwrap();
@@ -1138,7 +1192,10 @@ async fn dispatched_inspection(
 async fn test_inspect_current_file_action(cx: &mut TestAppContext) {
     assert_eq!(
         dispatched_inspection(cx, Box::new(InspectCurrentFile), true).await,
-        (vec![(text::Point::new(1, 0), "Missing doc comment".to_string())], true)
+        (
+            vec![(text::Point::new(1, 0), "Missing doc comment".to_string())],
+            true
+        )
     );
 }
 
@@ -1146,7 +1203,10 @@ async fn test_inspect_current_file_action(cx: &mut TestAppContext) {
 async fn test_inspect_project_action(cx: &mut TestAppContext) {
     assert_eq!(
         dispatched_inspection(cx, Box::new(InspectProject), true).await,
-        (vec![(text::Point::new(1, 0), "Missing doc comment".to_string())], true)
+        (
+            vec![(text::Point::new(1, 0), "Missing doc comment".to_string())],
+            true
+        )
     );
 }
 
@@ -1966,4 +2026,12 @@ async fn test_a_single_file_inside_a_trusted_folder_gets_its_folders_tool(cx: &m
     assert_ne!(id, env.trusted_id);
     env.inspect(id, &env.trusted_file, cx).await;
     assert!(ToolTrustEnv::ran(&env.trusted_file));
+}
+
+#[test]
+fn test_inspection_failure_parts() {
+    assert_eq!(
+        failure_parts(&["a".to_string(), "b".to_string()]),
+        ("PHP inspections failed", "a\nb".to_string())
+    );
 }

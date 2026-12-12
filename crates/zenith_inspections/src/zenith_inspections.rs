@@ -15,6 +15,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
+use ui::{Color, IconName};
 use util::ResultExt as _;
 use workspace::Workspace;
 use zenith_php_tools::{ProjectKind, Tool};
@@ -137,7 +138,7 @@ pub fn fix_outcome(code: Option<i32>) -> Result<FixOutcome> {
         Some(0) => Ok(FixOutcome::Nothing),
         Some(1) => Ok(FixOutcome::Fixed),
         Some(2) => Ok(FixOutcome::FixedSome),
-        other => anyhow::bail!("phpcbf failed (exit code {other:?})"),
+        other => anyhow::bail!("exit code {other:?}"),
     }
 }
 
@@ -653,6 +654,7 @@ fn inspect_changed_files(
         return notify(
             workspace,
             "PHP tools run on local projects only.".into(),
+            Color::Accent,
             cx,
         );
     }
@@ -681,12 +683,12 @@ fn inspect_changed_files(
         })
         .collect();
     if trusted.is_empty() {
-        let message = if worktrees.is_empty() {
-            "Open a folder first."
+        let (message, color) = if worktrees.is_empty() {
+            ("Open a folder first.", Color::Accent)
         } else {
-            "Trust this project to run its PHP tools."
+            ("Trust this project to run its PHP tools.", Color::Warning)
         };
-        return notify(workspace, message.into(), cx);
+        return notify(workspace, message.into(), color, cx);
     }
     let max_parallel = InspectionSettings::get_global(cx).max_parallel;
     cx.spawn_in(window, async move |workspace, cx| {
@@ -770,7 +772,9 @@ async fn inspect_files(
     cx: &mut gpui::AsyncWindowContext,
 ) {
     workspace
-        .update(cx, |workspace, cx| notify(workspace, message, cx))
+        .update(cx, |workspace, cx| {
+            notify(workspace, message, Color::Accent, cx)
+        })
         .log_err();
     // One base lookup per folder for the whole batch, not one per file.
     let folders: std::collections::HashSet<WorktreeId> = files.iter().map(|(id, _)| *id).collect();
@@ -845,6 +849,7 @@ fn inspect_folder(
         return notify(
             workspace,
             "PHP tools run on local projects only.".into(),
+            Color::Accent,
             cx,
         );
     }
@@ -852,6 +857,7 @@ fn inspect_folder(
         return notify(
             workspace,
             "Trust this project to run its PHP tools.".into(),
+            Color::Warning,
             cx,
         );
     }
@@ -887,6 +893,7 @@ fn inspect_current_file(
         return notify(
             workspace,
             "PHP tools run on local projects only.".into(),
+            Color::Accent,
             cx,
         );
     }
@@ -897,17 +904,23 @@ fn inspect_current_file(
         return;
     };
     if project_path.path.extension() != Some("php") {
-        return notify(workspace, "PHPCS and PHPStan inspect PHP files.".into(), cx);
+        return notify(
+            workspace,
+            "PHPCS and PHPStan inspect PHP files.".into(),
+            Color::Accent,
+            cx,
+        );
     }
     if item.is_dirty(cx) {
         return notify(
             workspace,
             "Save the file first; the tools read the saved file.".into(),
+            Color::Accent,
             cx,
         );
     }
     if let Some(message) = untrusted_message(&project, project_path.worktree_id, cx) {
-        return notify(workspace, message.into(), cx);
+        return notify(workspace, message.into(), Color::Warning, cx);
     }
     let Some(abs_path) = project.read(cx).absolute_path(&project_path, cx) else {
         return;
@@ -969,6 +982,7 @@ fn inspect_project(
         return notify(
             workspace,
             "PHP tools run on local projects only.".into(),
+            Color::Accent,
             cx,
         );
     }
@@ -977,6 +991,7 @@ fn inspect_project(
         return notify(
             workspace,
             "Trust this project to run its PHP tools.".into(),
+            Color::Warning,
             cx,
         );
     }
@@ -1008,6 +1023,11 @@ pub struct Report {
     pub notes: Vec<String>,
 }
 
+/// Title and message of the failures toast.
+fn failure_parts(errors: &[String]) -> (&'static str, String) {
+    ("PHP inspections failed", errors.join("\n"))
+}
+
 /// Shows each distinct tool failure and notice once per session, so a broken
 /// ruleset does not raise a notification on every save.
 fn report_run(workspace: &mut Workspace, report: Report, cx: &mut gpui::Context<Workspace>) {
@@ -1022,8 +1042,12 @@ fn report_run(workspace: &mut Workspace, report: Report, cx: &mut gpui::Context<
             cx,
             |cx| {
                 cx.new(|cx| {
-                    workspace::notifications::simple_message_notification::MessageNotification::new(
-                        format!("PHP inspections failed: {}", new.join("\n")),
+                    let (title, message) = failure_parts(&new);
+                    workspace::notifications::simple_message_notification::MessageNotification::zenith(
+                        title,
+                        Some(message.into()),
+                        IconName::XCircle,
+                        Color::Error,
                         cx,
                     )
                 })
@@ -1048,8 +1072,12 @@ fn notify_once<Id: 'static>(
         cx,
         |cx| {
             cx.new(|cx| {
-                workspace::notifications::simple_message_notification::MessageNotification::new(
-                    message, cx,
+                workspace::notifications::simple_message_notification::MessageNotification::zenith(
+                    message,
+                    None,
+                    IconName::Info,
+                    Color::Accent,
+                    cx,
                 )
             })
         },
@@ -1123,14 +1151,23 @@ fn tool_environment(cx: &App) -> ToolEnvironment {
         })
 }
 
-fn notify(workspace: &mut Workspace, message: String, cx: &mut gpui::Context<Workspace>) {
+fn notify(
+    workspace: &mut Workspace,
+    message: String,
+    color: Color,
+    cx: &mut gpui::Context<Workspace>,
+) {
     workspace.show_notification(
         workspace::notifications::NotificationId::unique::<FixFileWithPhpcbf>(),
         cx,
         |cx| {
             cx.new(|cx| {
-                workspace::notifications::simple_message_notification::MessageNotification::new(
-                    message, cx,
+                workspace::notifications::simple_message_notification::MessageNotification::zenith(
+                    message,
+                    None,
+                    zenith_php_tools::notice_icon(color),
+                    color,
+                    cx,
                 )
             })
         },
@@ -1147,6 +1184,7 @@ fn fix_current_file(
         return notify(
             workspace,
             "PHP tools run on local projects only.".into(),
+            Color::Accent,
             cx,
         );
     }
@@ -1157,18 +1195,24 @@ fn fix_current_file(
         return;
     };
     if project_path.path.extension() != Some("php") {
-        return notify(workspace, "PHPCBF fixes PHP files.".into(), cx);
+        return notify(
+            workspace,
+            "PHPCBF fixes PHP files.".into(),
+            Color::Accent,
+            cx,
+        );
     }
     if item.is_dirty(cx) {
         return notify(
             workspace,
             "Save the file first; PHPCBF fixes the saved file.".into(),
+            Color::Accent,
             cx,
         );
     }
     let worktree_id = project_path.worktree_id;
     if let Some(message) = untrusted_message(&project, worktree_id, cx) {
-        return notify(workspace, message.into(), cx);
+        return notify(workspace, message.into(), Color::Warning, cx);
     }
     let (Some(abs_path), Some(worktree)) = (
         project.read(cx).absolute_path(&project_path, cx),
@@ -1205,17 +1249,21 @@ fn fix_current_file(
                 }
             })
             .await;
-        let message = match &result {
-            Ok(FixOutcome::Nothing) => "PHPCBF found nothing it can fix.".to_string(),
-            Ok(FixOutcome::Fixed) => "PHPCBF fixed the file.".to_string(),
-            Ok(FixOutcome::FixedSome) => {
-                "PHPCBF fixed what it could; some problems need a hand.".to_string()
-            }
-            Err(error) => format!("{error:#}"),
+        let (message, color) = match &result {
+            Ok(FixOutcome::Nothing) => (
+                "PHPCBF found nothing it can fix.".to_string(),
+                Color::Accent,
+            ),
+            Ok(FixOutcome::Fixed) => ("PHPCBF fixed the file.".to_string(), Color::Success),
+            Ok(FixOutcome::FixedSome) => (
+                "PHPCBF fixed what it could; some problems need a hand.".to_string(),
+                Color::Success,
+            ),
+            Err(error) => (format!("PHPCBF failed: {error:#}"), Color::Error),
         };
         workspace
             .update(cx, |workspace, cx| {
-                notify(workspace, message, cx);
+                notify(workspace, message, color, cx);
                 if matches!(result, Ok(FixOutcome::Fixed | FixOutcome::FixedSome)) {
                     let run = inspect_path(&project, worktree_id, abs_path, cx);
                     cx.spawn(async move |workspace, cx| {

@@ -2181,6 +2181,29 @@ pub(crate) fn zenith_primary(button: Button, style: Option<ButtonStyle>, cx: &Ap
     }
 }
 
+/// Role and name a screen reader reads when it reaches a Zenith toast (Alert for errors, Status
+/// otherwise). Not spoken on arrival: gpui has no live-region support yet. The name carries the
+/// first line of the message only; the full message stays visible.
+fn zenith_announcement(title: &str, message: &str, color: Color) -> (gpui::Role, String) {
+    let role = if color == Color::Error {
+        gpui::Role::Alert
+    } else {
+        gpui::Role::Status
+    };
+    let first_line = message.lines().next().unwrap_or("");
+    let label = if first_line.is_empty() {
+        title.to_string()
+    } else {
+        let separator = if title.ends_with(['.', '?', '!']) {
+            " "
+        } else {
+            ". "
+        };
+        format!("{title}{separator}{first_line}")
+    };
+    (role, label)
+}
+
 impl simple_message_notification::MessageNotification {
     /// Zenith toast body: tone icon, bold title, muted message.
     pub fn zenith(
@@ -2192,7 +2215,15 @@ impl simple_message_notification::MessageNotification {
     ) -> Self {
         let title = title.into();
         Self::new_from_builder(cx, move |_, _| {
+            let (role, label) = zenith_announcement(
+                &title,
+                message.as_ref().map_or("", |message| message.as_ref()),
+                color,
+            );
             v_flex()
+                .id("zenith-toast-body")
+                .role(role)
+                .aria_label(label)
                 .gap_1()
                 .child(Label::new(title.clone()).weight(gpui::FontWeight::SEMIBOLD))
                 .when_some(message.clone(), |this, message| {
@@ -2211,6 +2242,36 @@ impl simple_message_notification::MessageNotification {
 #[cfg(test)]
 mod zenith_toast_tests {
     use super::*;
+
+    #[test]
+    fn test_zenith_toast_announcement() {
+        assert_eq!(
+            zenith_announcement("PHP inspections failed", "a", Color::Error),
+            (gpui::Role::Alert, "PHP inspections failed. a".to_string())
+        );
+        assert_eq!(
+            zenith_announcement("Set up PHP tools?", "", Color::Accent),
+            (gpui::Role::Status, "Set up PHP tools?".to_string())
+        );
+        // A title that ends a sentence needs no extra full stop.
+        assert_eq!(
+            zenith_announcement("Set up PHP tools?", "Installs PHPStan.", Color::Accent),
+            (gpui::Role::Status, "Set up PHP tools? Installs PHPStan.".to_string())
+        );
+        assert_eq!(
+            zenith_announcement("Done", "ok", Color::Success).0,
+            gpui::Role::Status
+        );
+        assert_eq!(
+            zenith_announcement("Careful", "ok", Color::Warning).0,
+            gpui::Role::Status
+        );
+        // Only the first line is spoken.
+        assert_eq!(
+            zenith_announcement("PHP inspections failed", "a\nb", Color::Error).1,
+            "PHP inspections failed. a"
+        );
+    }
 
     #[gpui::test]
     fn test_primary_style_none_without_chrome(cx: &mut App) {
