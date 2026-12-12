@@ -17,3 +17,6 @@
 - [phpantom missing-binary facts](phpantom-missing-binary-facts.md) — sync/notify_missing location, Disable list semantics, Install = clear path + extension download
 - [dap binary redaction](dap-binary-redaction-facts.md) — redacted()/Debug design, siblings left, hook trap on dummy secrets, workspace mid-edit breakage
 - [trust revoke facts](trust-revoke-facts.md) — trusted_via/revoke API, serialize-closure param, save rewrites whole map, test recipe
+- [run gate facts](run-gate-facts.md) — 9.4b ZenithRunGate design, hook sites, fake terminal test recipe, sed -i trap
+- [menus B3 Edit facts](menus-b3-edit-facts.md) — edit() spec, UNLINKED exact names, FindAllReferences leaves Navigate, zsh pipestatus
+- [menus B4 R1 facts](menus-b4-r1-facts.md) — View Tool Windows built; AI_ONLY, minimap lead interim, terminal_panel linked() unsabotageable
