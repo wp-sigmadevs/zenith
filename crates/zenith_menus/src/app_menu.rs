@@ -2,7 +2,7 @@
 
 use gpui::{Menu, MenuItem, SharedString};
 
-use crate::bar_items::Extras;
+use crate::{bar_items::Extras, editor_menu::ALTERNATES};
 
 const BAR: [&str; 12] = [
     "Zenith", "File", "Edit", "View", "Navigate", "Code", "Refactor", "Run", "Tools", "Git",
@@ -31,6 +31,14 @@ const ABOUT: &str = "zed::About";
 /// extra's label, args intact (`claim`). Empty menus are left out, and no upstream action
 /// survives except through the DROP list.
 pub(crate) fn arrange(mut upstream: Vec<Menu>, tools: Menu, mut extras: Extras) -> Vec<Menu> {
+    // A Zenith action that made it into the bar replaces its upstream twin (`ALTERNATES`).
+    for (zenith, twin) in ALTERNATES {
+        if extras.iter().any(|(_, items)| has_action(items, zenith)) {
+            upstream
+                .iter_mut()
+                .find_map(|menu| take(&mut menu.items, twin));
+        }
+    }
     claim(&mut upstream, &mut extras);
     // The "Zenith" extras do not lead the app menu: they follow its About row.
     let mut after_about = extras
@@ -122,6 +130,13 @@ fn claim(upstream: &mut [Menu], extras: &mut Extras) {
     }
 }
 
+fn has_action(items: &[MenuItem], name: &str) -> bool {
+    items.iter().any(|item| match item {
+        MenuItem::Submenu(submenu) => has_action(&submenu.items, name),
+        _ => action_name(item) == name,
+    })
+}
+
 fn claim_items(upstream: &mut [Menu], items: &mut [MenuItem]) {
     for item in items {
         if let MenuItem::Submenu(submenu) = &mut *item {
@@ -164,20 +179,23 @@ fn take(items: &mut Vec<MenuItem>, name: &str) -> Option<MenuItem> {
     None
 }
 
-/// Drops leading, trailing and repeated separators.
+/// Drops leading, trailing and repeated separators, in submenus too.
 pub(crate) fn tidy(items: Vec<MenuItem>) -> Vec<MenuItem> {
-    let mut tidy: Vec<MenuItem> = Vec::new();
-    for item in items {
+    let mut out: Vec<MenuItem> = Vec::new();
+    for mut item in items {
+        if let MenuItem::Submenu(submenu) = &mut item {
+            submenu.items = tidy(std::mem::take(&mut submenu.items));
+        }
         let is_separator = matches!(item, MenuItem::Separator);
-        let after_separator = matches!(tidy.last(), None | Some(MenuItem::Separator));
+        let after_separator = matches!(out.last(), None | Some(MenuItem::Separator));
         if !(is_separator && after_separator) {
-            tidy.push(item);
+            out.push(item);
         }
     }
-    if matches!(tidy.last(), Some(MenuItem::Separator)) {
-        tidy.pop();
+    if matches!(out.last(), Some(MenuItem::Separator)) {
+        out.pop();
     }
-    tidy
+    out
 }
 
 fn action_name(item: &MenuItem) -> &'static str {

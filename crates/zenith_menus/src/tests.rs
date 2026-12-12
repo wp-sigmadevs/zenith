@@ -10,6 +10,7 @@ use crate::{
     ToggleFeature,
     app_menu::arrange as arrange_with,
     bar_items::{self, Extras},
+    editor_menu::{ALTERNATES, Entry, SEP, Spec, Sub, entries, spec_names},
     flatten::for_platform,
     restart_notice_id, restart_notice_text, toggle_feature,
     tools::{
@@ -1055,10 +1056,10 @@ fn claims_reach_submenus_and_drop_an_emptied_one() {
                 item("Project Panel", "project_panel::ToggleFocus"),
                 MenuItem::submenu(menu(
                     "Editor Layout",
-                    vec![MenuItem::action(
-                        "Split Up",
-                        Valued("workspace::SplitUp", 1),
-                    )],
+                    vec![
+                        MenuItem::action("Split Up", Valued("workspace::SplitUp", 1)),
+                        MenuItem::separator(),
+                    ],
                 )),
             ],
         ),
@@ -1088,6 +1089,169 @@ fn claims_reach_submenus_and_drop_an_emptied_one() {
         },
         _ => panic!("Window does not lead with Editor Tabs"),
     }
+}
+
+/// The submenu named `name` among `menu`'s items.
+fn submenu<'a>(menu: &'a Menu, name: &str) -> &'a Menu {
+    menu.items
+        .iter()
+        .find_map(|item| match item {
+            MenuItem::Submenu(sub) if sub.name == name => Some(sub),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no {name} submenu in {:?}", shape(menu)))
+}
+
+#[test]
+fn submenu_separators_are_tidied() {
+    // A spec submenu: SEP rows collapse like top-level separators (none leads, trails or
+    // doubles, none stands where an unresolved item was), and one with nothing left is dropped.
+    let spec = [
+        Spec::Menu(
+            "Mine",
+            vec![
+                SEP,
+                ("A", "x::A"),
+                SEP,
+                SEP,
+                ("Gone", "x::Gone"),
+                SEP,
+                ("B", "x::B"),
+                SEP,
+            ],
+        ),
+        Spec::Menu("Empty", vec![("Gone", "x::Gone"), SEP, ("Gone", "x::Gone")]),
+    ];
+    let direct = entries(&spec, |name| (name != "x::Gone").then(|| name.to_string()));
+    assert_eq!(
+        direct,
+        [Entry::Menu(
+            "Mine",
+            vec![
+                Sub::Item("A", "x::A".to_string()),
+                Sub::Separator,
+                Sub::Item("B", "x::B".to_string()),
+            ]
+        )]
+    );
+    let rows = entries(&spec, |name| (name != "x::Gone").then(|| fake(name)));
+    // An upstream submenu with items taken out by claims leaves stray separators behind.
+    let upstream = vec![
+        menu("Zed", vec![item("About Zed", "zed::About")]),
+        menu(
+            "View",
+            vec![MenuItem::submenu(menu(
+                "Editor Layout",
+                vec![
+                    item("Up", "workspace::SplitUp"),
+                    MenuItem::separator(),
+                    item("Down", "workspace::SplitDown"),
+                    MenuItem::separator(),
+                    item("Left", "workspace::SplitLeft"),
+                    MenuItem::separator(),
+                    item("Right", "workspace::SplitRight"),
+                ],
+            ))],
+        ),
+    ];
+    let moved = [
+        "workspace::SplitUp",
+        "workspace::SplitDown",
+        "workspace::SplitRight",
+    ];
+    let extras: Extras = vec![
+        ("Window", rows.into_iter().map(bar_items::item).collect()),
+        (
+            "Edit",
+            moved
+                .into_iter()
+                .map(|name| bar_items::action("Moved", fake(name)))
+                .collect(),
+        ),
+    ];
+    let arranged = arrange_with(upstream, Menu::new("Tools"), extras);
+    assert_eq!(shape(find(&arranged, "Window")), ["[Mine]"]);
+    assert_eq!(
+        shape(submenu(find(&arranged, "Window"), "Mine")),
+        ["x::A", "-", "x::B"]
+    );
+    assert_eq!(
+        shape(submenu(find(&arranged, "View"), "Editor Layout")),
+        ["workspace::SplitLeft"]
+    );
+}
+
+/// Edit as `arrange` leaves it with `Find in Files…` on the Zenith action (or, unlinked, its
+/// upstream twin) and upstream's own `pane::DeploySearch` carrying a value.
+fn edit_with_find_in_files(zenith_linked: bool) -> Vec<Menu> {
+    let spec = [Spec::Item("Find in Files…", "zenith_search::FindInFiles")];
+    let rows = entries(&spec, |name| {
+        (zenith_linked || name != "zenith_search::FindInFiles").then(|| fake(name))
+    });
+    let upstream = vec![
+        menu("Zed", vec![item("About Zed", "zed::About")]),
+        menu(
+            "Edit",
+            vec![MenuItem::action(
+                "Find in Project",
+                Valued("pane::DeploySearch", 7),
+            )],
+        ),
+    ];
+    let extras: Extras = vec![("Edit", rows.into_iter().map(bar_items::item).collect())];
+    arrange_with(upstream, Menu::new("Tools"), extras)
+}
+
+#[test]
+fn alternate_prefers_zenith_then_upstream() {
+    let linked = edit_with_find_in_files(true);
+    assert_eq!(shape(find(&linked, "Edit")), ["zenith_search::FindInFiles"]);
+    assert_eq!(count_of(&linked, "pane::DeploySearch"), 0);
+
+    let unlinked = edit_with_find_in_files(false);
+    let edit = find(&unlinked, "Edit");
+    assert_eq!(shape(edit), ["pane::DeploySearch"]);
+    assert_eq!(labels(edit), ["Find in Files…"]);
+    match edit.items.first() {
+        Some(MenuItem::Action { action, .. }) => {
+            assert!(action.partial_eq(&Valued("pane::DeploySearch", 7)));
+        }
+        _ => panic!("Edit holds no action"),
+    }
+}
+
+/// Twins whose crate this one does not link (`diagnostics`); `diagnostics::Deploy` is checked
+/// by grep: `crates/diagnostics/src/diagnostics.rs` `actions!(diagnostics, [Deploy, ..])`.
+const UNLINKED_TWINS: &[&str] = &["diagnostics::"];
+
+#[gpui::test]
+fn alternate_twins_are_registered_action_names(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let missing: Vec<&str> = ALTERNATES
+            .iter()
+            .map(|(_, twin)| *twin)
+            .filter(|twin| !UNLINKED_TWINS.iter().any(|prefix| twin.starts_with(prefix)))
+            .filter(|twin| cx.build_action(twin, None).is_err())
+            .collect();
+        assert!(missing.is_empty(), "no such action: {missing:?}");
+    });
+}
+
+#[test]
+fn spec_names_list_the_twin_of_an_alternate() {
+    let names = spec_names(vec![
+        Spec::Item("Find in Files…", "zenith_search::FindInFiles"),
+        Spec::Menu("M", vec![("File…", "zenith_search::GoToFile")]),
+    ]);
+    assert_eq!(
+        names,
+        [
+            "zenith_search::FindInFiles",
+            "pane::DeploySearch",
+            "zenith_search::GoToFile",
+            "file_finder::Toggle"
+        ]
+    );
 }
 
 #[test]

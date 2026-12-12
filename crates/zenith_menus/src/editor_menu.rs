@@ -17,7 +17,21 @@ use ui::{Color, ContextMenu, ContextMenuEntry, ContextMenuSubmenu, IconName, Ico
 
 use crate::{FeatureToggles, tools};
 
-/// One row of the menu layout: submenus are one level deep, items are `(label, action name)`.
+/// A submenu item that stands for a separator (not an action): `Spec::Menu` item lists may hold
+/// it, and `entries` collapses it like a top-level `Spec::Separator`.
+pub(crate) const SEP: (&str, &str) = ("", "-");
+
+/// `(Zenith action, upstream twin)`. Where the Zenith action resolves, the twin is not built and
+/// `arrange` drops upstream's copy; where it does not, the twin takes its slot.
+pub(crate) const ALTERNATES: &[(&str, &str)] = &[
+    ("zenith_search::FindInFiles", "pane::DeploySearch"),
+    ("zenith_problems::ToggleFocus", "diagnostics::Deploy"),
+    ("zenith_search::GoToFile", "file_finder::Toggle"),
+    ("zenith_search::GoToSymbol", "project_symbols::Toggle"),
+];
+
+/// One row of the menu layout: submenus are one level deep, items are `(label, action name)`
+/// or `SEP`.
 pub(crate) enum Spec {
     Item(&'static str, &'static str),
     Menu(&'static str, Vec<(&'static str, &'static str)>),
@@ -28,16 +42,30 @@ pub(crate) enum Spec {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Entry<T> {
     Item(&'static str, T),
-    Menu(&'static str, Vec<(&'static str, T)>),
+    Menu(&'static str, Vec<Sub<T>>),
     Separator,
 }
 
-/// Resolves every name, drops unresolved items and submenus left empty, and collapses
-/// separators so none leads, trails or doubles.
+/// A row of a submenu once its action names are resolved.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Sub<T> {
+    Item(&'static str, T),
+    Separator,
+}
+
+/// Resolves every name (an `ALTERNATES` twin stands in for a Zenith action that does not
+/// resolve), drops unresolved items and submenus left empty, and collapses separators, in
+/// submenus too, so none leads, trails or doubles.
 pub(crate) fn entries<T>(
     spec: &[Spec],
     mut resolve: impl FnMut(&str) -> Option<T>,
 ) -> Vec<Entry<T>> {
+    let mut resolve = |name: &str| {
+        resolve(name).or_else(|| {
+            let (_, twin) = ALTERNATES.iter().find(|(zenith, _)| *zenith == name)?;
+            resolve(twin)
+        })
+    };
     let mut out = Vec::new();
     let mut separator_due = false;
     for row in spec {
@@ -48,11 +76,19 @@ pub(crate) fn entries<T>(
             }
             Spec::Item(label, name) => resolve(name).map(|action| Entry::Item(label, action)),
             Spec::Menu(label, items) => {
-                let items: Vec<_> = items
-                    .iter()
-                    .filter_map(|(label, name)| Some((*label, resolve(name)?)))
-                    .collect();
-                (!items.is_empty()).then_some(Entry::Menu(label, items))
+                let mut subs = Vec::new();
+                let mut separator_due = false;
+                for &(label, name) in items {
+                    if (label, name) == SEP {
+                        separator_due = !subs.is_empty();
+                    } else if let Some(action) = resolve(name) {
+                        if std::mem::take(&mut separator_due) {
+                            subs.push(Sub::Separator);
+                        }
+                        subs.push(Sub::Item(label, action));
+                    }
+                }
+                (!subs.is_empty()).then_some(Entry::Menu(label, subs))
             }
         };
         if let Some(entry) = entry {
@@ -70,8 +106,17 @@ pub(crate) fn spec_names(spec: Vec<Spec>) -> Vec<&'static str> {
     spec.into_iter()
         .flat_map(|row| match row {
             Spec::Item(_, name) => vec![name],
-            Spec::Menu(_, items) => items.into_iter().map(|(_, name)| name).collect(),
+            Spec::Menu(_, items) => items
+                .into_iter()
+                .filter(|item| *item != SEP)
+                .map(|(_, name)| name)
+                .collect(),
             Spec::Separator => vec![],
+        })
+        .flat_map(|name| {
+            // The twin of a listed name must exist too: it takes the slot when the name is absent.
+            let twin = ALTERNATES.iter().find(|(zenith, _)| *zenith == name);
+            std::iter::once(name).chain(twin.map(|(_, twin)| *twin))
         })
         .collect()
 }
@@ -415,8 +460,17 @@ fn fill(
                 let items = Rc::new(items);
                 let focus = focus.clone();
                 let mut submenu = ContextMenuSubmenu::new(label, move |mut sub, _, _| {
-                    for (label, (action, disabled)) in items.iter() {
-                        sub = sub.action_disabled_when(*disabled, *label, action.boxed_clone());
+                    for row in items.iter() {
+                        match row {
+                            Sub::Item(label, (action, disabled)) => {
+                                sub = sub.action_disabled_when(
+                                    *disabled,
+                                    *label,
+                                    action.boxed_clone(),
+                                );
+                            }
+                            Sub::Separator => sub = sub.separator(),
+                        }
                     }
                     with_context(sub, &focus)
                 });
@@ -477,7 +531,7 @@ pub(crate) mod tests {
             rows,
             vec![
                 Entry::Item("A", "x::A".to_string()),
-                Entry::Menu("M", vec![("D", "x::D".to_string())]),
+                Entry::Menu("M", vec![Sub::Item("D", "x::D".to_string())]),
             ]
         );
     }

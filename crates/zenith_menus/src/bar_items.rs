@@ -3,14 +3,14 @@
 //!
 //! Each menu is a `Spec` resolved by action name, as the editor menu is: an action whose
 //! feature is compiled out is skipped, a submenu left empty is dropped, and a submenu holds
-//! items only (one level deep). Not built, so not listed: Generate, Override / Implement
+//! items and separators only (one level deep). Not built, so not listed: Generate, Override / Implement
 //! Methods, Start SSH Session, Run Command.
 
 use gpui::{Action, App, Menu, MenuItem};
 use project::DisableAiSettings;
 use settings::Settings as _;
 
-use crate::editor_menu::{Entry, Spec, entries, spec_names};
+use crate::editor_menu::{Entry, Spec, Sub, entries, spec_names};
 
 /// Menu name and the items to put at its head.
 pub(crate) type Extras = Vec<(&'static str, Vec<MenuItem>)>;
@@ -233,16 +233,15 @@ pub(crate) fn action(label: &'static str, action: Box<dyn Action>) -> MenuItem {
     }
 }
 
-fn item(entry: Entry<Box<dyn Action>>) -> MenuItem {
+pub(crate) fn item(entry: Entry<Box<dyn Action>>) -> MenuItem {
     match entry {
         Entry::Separator => MenuItem::separator(),
         Entry::Item(label, resolved) => action(label, resolved),
-        Entry::Menu(label, items) => MenuItem::submenu(
-            Menu::new(label).items(
-                items
-                    .into_iter()
-                    .map(|(label, resolved)| action(label, resolved)),
-            ),
-        ),
+        Entry::Menu(label, items) => MenuItem::submenu(Menu::new(label).items(
+            items.into_iter().map(|row| match row {
+                Sub::Item(label, resolved) => action(label, resolved),
+                Sub::Separator => MenuItem::separator(),
+            }),
+        )),
     }
 }

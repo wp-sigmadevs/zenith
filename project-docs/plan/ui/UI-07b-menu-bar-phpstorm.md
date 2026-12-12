@@ -67,7 +67,7 @@ Status: **have** = already in the bar there; **move** = in the bar elsewhere or 
 | Find › Select All Occurrences ⌃⌘G | `editor::SelectAllMatches` | move |
 | Find › Add Selection for Next Occurrence ⌃G | `editor::SelectNext` (upstream, args kept) | move |
 | Find › Unselect Occurrence ⌃⇧G | `editor::UndoSelection` *verify semantics* | add |
-| Find › Find in Files… ⇧⌘F | `zenith_search::FindInFiles`, fallback upstream `workspace::DeploySearch` | move (alternate) |
+| Find › Find in Files… ⇧⌘F | `zenith_search::FindInFiles`, fallback upstream `pane::DeploySearch` | move (alternate) |
 | Find › Replace in Files… ⇧⌘R | `zenith_search::ReplaceInFiles` | add |
 | Find › Find Usages ⌥F7 | `editor::FindAllReferences` | move |
 | Find › Show Usages ⌥⌘F7 | `zenith_search::ShowUsages` | add |
@@ -114,7 +114,7 @@ Today View starts with Minimap and the sticky toggles (`43dd9249d3`, `d0518da9ba
 | Bookmarks › Toggle Bookmark F3, Toggle Bookmark with Label… ⌥F3, Edit Bookmark…, Next Bookmark, Previous Bookmark, Show All Bookmarks ⌘F3 | `editor::ToggleBookmark`, `ToggleBookmarkWithLabel` *verify args*, `EditBookmark`, `GoToNextBookmark`, `GoToPreviousBookmark`, `ViewBookmarks` | add |
 | Search Everywhere ⇧⇧ (*verify* PhpStorm location) | `zenith_search::Toggle` | add |
 | Class… ⌘O | `zenith_search::GoToClass` | add |
-| File… ⇧⌘O | `zenith_search::GoToFile`, fallback `workspace::ToggleFileFinder` | move (alternate) |
+| File… ⇧⌘O | `zenith_search::GoToFile`, fallback `file_finder::Toggle` | move (alternate) |
 | Symbol… ⌥⌘O | `zenith_search::GoToSymbol`, fallback `project_symbols::Toggle` *verify* | add |
 | Line:Column… ⌘L | `editor::ToggleGoToLine` | move |
 | Declaration or Usages ⌘B; Declaration | `editor::GoToDefinition`, `GoToDeclaration` | move |
@@ -226,7 +226,8 @@ cargo clippy -p zenith_menus -p zenith --tests -- -D warnings
   - Claims reach upstream submenus (Settings ›, Editor Layout ›) and our own submenus; an upstream submenu left with no items is dropped (§1's empty-submenu rule covers only spec submenus).
   - Visible change: upstream View "Git Panel" (`crates/zed/src/zed/app_menus.rs:55`) is claimed by Git › "Git Tool Window" (`bar_items.rs:120`); View has no Git Panel until B4 adds Tool Windows ›.
   Files: `app_menu.rs`, `tests.rs`.
-- **B2. Submenu separators + alternates (D3, D4).** Tests: `submenu_separators_are_tidied`, `alternate_prefers_zenith_then_upstream`. Files: `editor_menu.rs` (`entries`), `bar_items.rs`, `app_menu.rs` (`tidy` into submenus).
+- **B2. Submenu separators + alternates (D3, D4). BUILT 2026-12-12 (uncommitted until its commit).** Tests: `submenu_separators_are_tidied`, `alternate_prefers_zenith_then_upstream`. Files: `editor_menu.rs` (`entries`), `bar_items.rs`, `app_menu.rs` (`tidy` into submenus).
+- **B3 prerequisites (from B2 review round 2, latent until a spec uses an alternate):** (1) D3 "resolves" must mean the Zenith feature is live, not just `build_action` ok: with `zenith.search.enabled` off the Zenith item has no handler yet upstream's twin is dropped. Decide liveness from the feature state (e.g. `cx.has_global::<zed_actions::zenith_search::Active>()`; problems equivalent) and reword D3. (2) Check every `ALTERNATES` twin from `crates/zenith` (`diagnostics::Deploy` is only grep-verified; a typo passes every test until B4). (3) B4 adding `zenith_problems::ToggleFocus` needs `diagnostics::` in `linked_bar_item_actions_exist` UNLINKED prefixes. (4) Open question: the `entries` twin fallback also reaches the editor context menu.
 - **B3. File + Edit specs.** Extend `tests.rs:842 bar_items_follow_phpstorm_order` with literal label lists for both menus and their submenus. Add new crate prefixes to `linked()` in `crates/zenith/src/zenith.rs:139`.
 - **B4. View + Navigate specs.** Same tests.
 - **B5. Run, Window, Help, app menu.** New test `each_action_appears_once_outside_tools`: walk the tree and collect action names.
