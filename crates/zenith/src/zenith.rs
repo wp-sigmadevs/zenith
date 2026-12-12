@@ -163,6 +163,7 @@ mod menu_actions {
             "zenith_problems" => cfg!(feature = "problems"),
             "zenith_refactor" => cfg!(feature = "refactor"),
             "zenith_scratches" => cfg!(feature = "scratches"),
+            "zenith_search" => cfg!(feature = "search"),
             "zenith_templates" => cfg!(feature = "templates"),
             "zenith_todo" => cfg!(feature = "todo"),
             "zenith_wordpress" => cfg!(feature = "wordpress"),

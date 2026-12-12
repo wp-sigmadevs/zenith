@@ -872,6 +872,64 @@ fn bar_items_follow_phpstorm_order() {
             "Git", "Plugins", "Window", "Help"
         ]
     );
+    let file = find(&arranged, "File");
+    assert_eq!(
+        shape(file),
+        [
+            "[New]",
+            "workspace::Open",
+            "projects::OpenRecent",
+            "workspace::AddFolderToProject",
+            "workspace::CloseProject",
+            "-",
+            "projects::OpenRemote",
+            "-",
+            "[Local History]",
+            "-",
+            "workspace::SaveAll",
+            "workspace::Save",
+            "workspace::SaveAs",
+        ]
+    );
+    assert_eq!(
+        labels(file),
+        [
+            "Open…",
+            "Open Recent…",
+            "Add Folder to Project…",
+            "Close Project",
+            "Remote Development…",
+            "Save All",
+            "Save",
+            "Save As…",
+        ]
+    );
+    let new = submenu(file, "New");
+    assert_eq!(
+        shape(new),
+        [
+            "workspace::NewFile",
+            "zenith_scratches::NewScratchFile",
+            "zenith_templates::NewPhpClass",
+            "zenith_templates::NewFromTemplate",
+            "-",
+            "workspace::NewWindow",
+        ]
+    );
+    assert_eq!(
+        labels(new),
+        [
+            "File",
+            "Scratch File",
+            "PHP Class…",
+            "From Template…",
+            "Window"
+        ]
+    );
+    assert_eq!(
+        labels(submenu(file, "Local History")),
+        ["Show History", "Recover Deleted Files…"]
+    );
     assert_eq!(
         shape(find(&arranged, "Code")),
         [
@@ -1435,6 +1493,7 @@ const UNLINKED: &[&str] = &[
     "zenith_run::",
     "window::",
     "zenith_scratches::",
+    "zenith_templates::",
     "zenith_http::",
     "git::DiffBranch",
 ];

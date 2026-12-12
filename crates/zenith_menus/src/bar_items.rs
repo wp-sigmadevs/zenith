@@ -1,5 +1,5 @@
-//! Menu-bar items PhpStorm has and upstream's bar lacks: most of Code, all of Refactor and
-//! Git, and the head of Run (plan 44 item 14, chunk M2).
+//! Menu-bar items PhpStorm has and upstream's bar lacks: the File menu, most of Code, all of
+//! Refactor and Git, the head of Run and Window, and the app menu's Check for Updates (plan 44 item 14, chunk M2).
 //!
 //! Each menu is a `Spec` resolved by action name, as the editor menu is: an action whose
 //! feature is compiled out is skipped, a submenu left empty is dropped, and a submenu holds
@@ -10,7 +10,7 @@ use gpui::{Action, App, Menu, MenuItem};
 use project::DisableAiSettings;
 use settings::Settings as _;
 
-use crate::editor_menu::{ALTERNATES, Entry, Spec, Sub, entries, live_action, spec_names};
+use crate::editor_menu::{ALTERNATES, Entry, SEP, Spec, Sub, entries, live_action, spec_names};
 
 /// Menu name and the items to put at its head.
 pub(crate) type Extras = Vec<(&'static str, Vec<MenuItem>)>;
@@ -168,6 +168,44 @@ fn app() -> Vec<Spec> {
     )]
 }
 
+fn file() -> Vec<Spec> {
+    use Spec::{Item, Menu, Separator};
+    vec![
+        Menu(
+            "New",
+            vec![
+                ("File", "workspace::NewFile"),
+                ("Scratch File", "zenith_scratches::NewScratchFile"),
+                ("PHP Class…", "zenith_templates::NewPhpClass"),
+                ("From Template…", "zenith_templates::NewFromTemplate"),
+                SEP,
+                ("Window", "workspace::NewWindow"),
+            ],
+        ),
+        Item("Open…", "workspace::Open"),
+        Item("Open Recent…", "projects::OpenRecent"),
+        Item("Add Folder to Project…", "workspace::AddFolderToProject"),
+        Item("Close Project", "workspace::CloseProject"),
+        Separator,
+        Item("Remote Development…", "projects::OpenRemote"),
+        Separator,
+        Menu(
+            "Local History",
+            vec![
+                ("Show History", "zenith_local_history::ShowFileHistory"),
+                (
+                    "Recover Deleted Files…",
+                    "zenith_local_history::RecoverDeletedFiles",
+                ),
+            ],
+        ),
+        Separator,
+        Item("Save All", "workspace::SaveAll"),
+        Item("Save", "workspace::Save"),
+        Item("Save As…", "workspace::SaveAs"),
+    ]
+}
+
 fn window() -> Vec<Spec> {
     use Spec::Item;
     vec![
@@ -180,7 +218,7 @@ fn window() -> Vec<Spec> {
     ]
 }
 
-/// The five menus' items, in bar order. `resolve` turns an action name into an action.
+/// The seven menus' items, in bar order. `resolve` turns an action name into an action.
 pub(crate) fn build(
     mut resolve: impl FnMut(&str) -> Option<Box<dyn Action>>,
     ai_disabled: bool,
@@ -193,6 +231,7 @@ pub(crate) fn build(
     };
     [
         ("Zenith", app()),
+        ("File", file()),
         ("Code", code()),
         ("Refactor", refactor()),
         ("Run", run()),
@@ -207,11 +246,11 @@ pub(crate) fn build(
     .collect()
 }
 
-/// Every action name the Code, Refactor, Run, Git and Window menus look up, plus every
+/// Every action name the Zenith, File, Code, Refactor, Run, Git and Window menus look up, plus every
 /// `ALTERNATES` pair, for tests that check they exist.
 pub fn bar_action_names() -> Vec<&'static str> {
     let mut names = Vec::new();
-    for spec in [app(), code(), refactor(), run(), git(), window()] {
+    for spec in [app(), file(), code(), refactor(), run(), git(), window()] {
         names.extend(spec_names(spec));
     }
     // Every pair, listed in a menu or not, so a typo in one fails the name check now.

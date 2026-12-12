@@ -41,32 +41,33 @@ Status: **have** = already in the bar there; **move** = in the bar elsewhere or 
 ### File
 | PhpStorm | Zenith action | Status |
 |---|---|---|
-| New › Project… | `zenith_welcome::NewProject` | add |
+| New › Project… | `zenith_welcome::NewProject` | deferred: its handler exists only on the welcome view (`zenith_welcome/src/view.rs:370, bound at :790`); follow-up: workspace-level handler |
 | New › File | `workspace::NewFile` | move |
 | New › Scratch File ⇧⌘N | `zenith_scratches::NewScratchFile` | add |
 | New › PHP Class… | `zenith_templates::NewPhpClass` | add |
 | New › From Template… (PhpStorm New… ⌘N) | `zenith_templates::NewFromTemplate` | add |
 | New › Window | `workspace::NewWindow` | move |
 | Open… | `workspace::Open` | have |
-| Open Recent › | live list (B7, Q1); until then "Open Recent…" `zed_actions::OpenRecent` | have/gated |
-| Remote Development… | `zed_actions::OpenRemote` | have, relabel |
+| Open Recent › | live list (B7, Q1); until then "Open Recent…" `projects::OpenRecent` | have/gated |
 | Add Folder to Project… | `workspace::AddFolderToProject` | have |
 | Close Project | `workspace::CloseProject` | have |
-| Local History › Show History, Recover Deleted Files… | `zenith_local_history::ShowFileHistory`, `RecoverDeletedFiles` | add (Tools group stays, Q3) |
-| Save All ⌘S; Save; Save As… | `workspace::SaveAll`, `Save`, `SaveAs` (upstream items, args kept) | have |
+| (separator) Remote Development… | `projects::OpenRemote` | have, relabel |
+| (separator) Local History › Show History, Recover Deleted Files… | `zenith_local_history::ShowFileHistory`, `RecoverDeletedFiles` | add (Tools group stays, Q3) |
+| (separator) Save All ⌘S; Save; Save As… | `workspace::SaveAll`, `Save`, `SaveAs` (upstream items, args kept) | have |
 
 ### Edit
 | PhpStorm | Zenith action | Status |
 |---|---|---|
 | Undo, Redo, Cut, Copy, Paste | upstream os_action items | have |
-| Copy Path/Reference… › Absolute Path, Path From Content Root, File Name, Permalink to Line | `workspace::CopyPath` *verify*, `pane::CopyRelativePath` *verify ns*, `editor::CopyFileName`, `editor::CopyPermalinkToLine` | add/move |
+| Copy Path/Reference… › Absolute Path, Path From Content Root, File Name | `workspace::CopyPath`, `workspace::CopyRelativePath` (`zed_actions` lib.rs:286-292), `editor::CopyFileName` | add/move. Permalink to Line dropped (Git › Current File has `editor::CopyPermalinkToLine`, D6) |
 | Copy and Trim | `editor::CopyAndTrim` | have |
 | Find › Find… ⌘F | `buffer_search::Deploy` (upstream item, args kept) | move |
 | Find › Replace… ⌘R | `buffer_search::DeployReplace` | add |
-| Find › Find Next / Find Previous | `search::SelectNextMatch` / `SelectPreviousMatch` *verify* | add |
+| Find › Find Next / Find Previous | `search::SelectNextMatch` / `SelectPreviousMatch` | deferred: handler runs only with results (`buffer_search.rs:714-730`); `search` crate not linked in `zenith_menus` |
 | Find › Select All Occurrences ⌃⌘G | `editor::SelectAllMatches` | move |
 | Find › Add Selection for Next Occurrence ⌃G | `editor::SelectNext` (upstream, args kept) | move |
-| Find › Unselect Occurrence ⌃⇧G | `editor::UndoSelection` *verify semantics* | add |
+| Find › Add Selection for Previous Occurrence | `editor::SelectPrevious` | move (claimed) |
+| Find › Unselect Occurrence ⌃⇧G | `editor::UndoSelection` (verified: upstream jetbrains keymap uses it) | add |
 | Find › Find in Files… ⇧⌘F | `zenith_search::FindInFiles`, fallback upstream `pane::DeploySearch` | move (alternate) |
 | Find › Replace in Files… ⇧⌘R | `zenith_search::ReplaceInFiles` | add |
 | Find › Find Usages ⌥F7 | `editor::FindAllReferences` | move |
@@ -77,8 +78,8 @@ Status: **have** = already in the bar there; **move** = in the bar elsewhere or 
 | Fill Paragraph | `editor::Rewrap` | add |
 | Duplicate Line or Selection ⌘D | `editor::DuplicateLineDown` | move, relabel |
 | Sort Lines; Reverse Lines | `editor::SortLinesCaseSensitive`, `editor::ReverseLines` | add |
-| Toggle Case ⇧⌘U | `editor::ToggleCase` *verify behaviour* | add |
-| Emoji & Symbols | `editor::ShowCharacterPalette` | add |
+| Toggle Case ⇧⌘U | `editor::ToggleCase` (verified: upstream jetbrains keymap uses it) | add |
+| Emoji & Symbols | `editor::ShowCharacterPalette` | deferred: macOS may add its own; check in the bundle |
 
 ### View
 Today View starts with Minimap and the sticky toggles (`43dd9249d3`, `d0518da9ba`).
@@ -228,7 +229,12 @@ cargo clippy -p zenith_menus -p zenith --tests -- -D warnings
   Files: `app_menu.rs`, `tests.rs`.
 - **B2. Submenu separators + alternates (D3, D4). BUILT 2026-12-12 (uncommitted until its commit).** Tests: `submenu_separators_are_tidied`, `alternate_prefers_zenith_then_upstream`. Files: `editor_menu.rs` (`entries`), `bar_items.rs`, `app_menu.rs` (`tidy` into submenus).
 - **B3 prerequisites (from B2 review round 2, latent until a spec uses an alternate):** (1) DONE in B2b (`live_action`, tests `a_disabled_feature_keeps_the_upstream_twin`, `an_enabled_feature_drops_the_upstream_twin`; problems pair still `build_action`-only). Was: D3 "resolves" must mean the Zenith feature is live, not just `build_action` ok: with `zenith.search.enabled` off the Zenith item has no handler yet upstream's twin is dropped. Decide liveness from the feature state (e.g. `cx.has_global::<zed_actions::zenith_search::Active>()`; problems equivalent) and reword D3. (2) DONE in B2b (`bar_action_names` lists every pair; `every_menu_action_name_resolves` covers `diagnostics::Deploy`). Was: check every `ALTERNATES` twin from `crates/zenith` (`diagnostics::Deploy` is only grep-verified; a typo passes every test until B4). (3) NOT NEEDED (B2b review): `linked_bar_item_actions_exist` builds through `bar_item_names` with `fake`, so twins never reach it and `zenith_problems::` is already in UNLINKED. (4) DONE in B2b (context menu falls back too; accepted). Open for B3/B4: `live_action` could return None for any `zenith_search::` name while `Active` is absent (context menu "Go To › Class..." is dead-but-enabled when search is off, pre-existing); B2b tests cover `live_action`, not the `resolve`/`deploy` call sites.
-- **B3. File + Edit specs.** Extend `tests.rs:842 bar_items_follow_phpstorm_order` with literal label lists for both menus and their submenus. Add new crate prefixes to `linked()` in `crates/zenith/src/zenith.rs:139`.
+- **B3. File + Edit specs, 3 rounds** (one commit per round; T1 Opus code-reviewer each round; owner §7 check after R3). Extend `tests.rs:842 bar_items_follow_phpstorm_order` with literal label lists for both menus and their submenus. New actions from crates the tests do not link go in the UNLINKED list in `zenith_menus` tests; add `"zenith_search"` to `linked()` in `crates/zenith/src/zenith.rs:139` (other new prefixes too).
+  - **R1 File. IN PROGRESS.** New actions: `NewScratchFile`, `NewPhpClass`, `NewFromTemplate`, `ShowFileHistory`, `RecoverDeletedFiles`. Claims 10.
+  - **R2 Edit.** Claims + 8 new: `DeployReplace`, `UndoSelection`, `ReplaceInFiles`, `ShowUsages`, `CopyPath`, `CopyFileName`, `CopyRelativePath`, `SplitSelectionIntoLines`.
+  - **R3 Edit.** 5 new: `JoinLines`, `Rewrap`, `SortLinesCaseSensitive`, `ReverseLines`, `ToggleCase`.
+  - Accepted: with search/local_history off, Replace in Files, Show Usages and Local History grey (same as Tools); with scratches/templates off, New › Scratch File / PHP Class… / From Template… are dropped (their actions do not resolve).
+  - Known gap: "Replace…" shows no glyph (⌘R is bound to `Deploy { replace_enabled: true }`, not `DeployReplace`); B6 will catch it.
 - **B4. View + Navigate specs.** Same tests.
 - **B5. Run, Window, Help, app menu.** New test `each_action_appears_once_outside_tools`: walk the tree and collect action names.
 - **B6. Glyph audit** (`crates/zenith` test). Load the default macOS, JetBrains and zenith keymaps (loader *unverified*: check `settings::KeymapFile`). For each bar action, pick the binding the way `platform.rs:349-370` does; assert those keystrokes, in the Workspace>Pane>Editor context, dispatch to the same action (`Keymap::bindings_for_input` *verify*). Fix failures by building the item with the keymap's args; remaining failures go to Q5.
