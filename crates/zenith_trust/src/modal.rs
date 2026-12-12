@@ -9,7 +9,7 @@ use ui::{ToggleState, prelude::*};
 use workspace::security_modal::SecurityModal;
 use zenith_ui::{Badge, FocusRingExt as _, InlineMessage, Tone, ZButton, ZCheckbox, tokens as T};
 
-const BULLET_TASKS: &str = "Tasks and debug configurations in .zenith/ do not load";
+const BULLET_TASKS: &str = "Tasks and debug sessions do not start";
 const BULLET_LSP: &str = "Project language servers stay off";
 const BULLET_SETTINGS: &str =
     "Project settings, Zed Agent skills and project MCP servers are ignored";

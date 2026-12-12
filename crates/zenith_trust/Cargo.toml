@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 collections.workspace = true
 gpui.workspace = true
+log.workspace = true
 menu.workspace = true
 project.workspace = true
 ui.workspace = true
@@ -22,7 +23,9 @@ workspace.workspace = true
 zenith_ui.workspace = true
 
 [dev-dependencies]
+anyhow.workspace = true
 assets.workspace = true
+debugger_ui = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
@@ -31,6 +34,8 @@ recent_projects = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 theme.workspace = true
 settings = { workspace = true, features = ["test-support"] }
+task.workspace = true
+tasks_ui.workspace = true
 theme_settings.workspace = true
 util = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }

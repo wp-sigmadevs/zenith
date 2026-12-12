@@ -7,7 +7,7 @@
 | Depends on | UI-00 (0.1, 0.2), UI-01 (1.1 focus, 1.2 `ZButton`, 1.3 `Badge`, 1.4 `ZCheckbox`, 1.5 `InlineMessage`). UI-02 owns where the title-bar badge sits; this plan supplies the badge. |
 | Tier | **T2** (UI of a security gate: what the dialog says and which folders a click trusts). Opus plan = this file; gates; Opus review R1 full diff + `security-engineer` + `accessibility-engineer`; R2 fix diff only; cap 3. |
 | Size | M, 4 chunks (+1 optional), about 10 builder-hours |
-| Upstream lines | 6 sites with 9.3b (+ `trusted_worktrees.rs` appended block); 9.1-9.4 without 9.3b: 5 sites: `security_modal.rs` 1 hook line + 1 appended block, `title_bar.rs` 1 line, root `Cargo.toml` 2 lines (new crate) |
+| Upstream lines | 8 sites with 9.3b and 9.4b (9.3b: `trusted_worktrees.rs` appended block; 9.4b: `tasks.rs` 1 line, `debugger_panel.rs` 3 lines); 9.1-9.4 without those: 5 sites: `security_modal.rs` 1 hook line + 1 appended block, `title_bar.rs` 1 line, root `Cargo.toml` 2 lines (new crate) |
 | Crates | NEW `zenith_trust`; `zenith_title_bar` (existing); `zenith` umbrella (feature `trust`); upstream `workspace`, `title_bar` hooked |
 
 Verified against `~/GithubRepos/zenith`, branch `ui/00-design-tokens` (first pass `e18075c028`; re-verified 2026-12-02, see below). `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
@@ -43,7 +43,7 @@ Owner answers 2026-12-02: Q4 true claims only; Q5 start focus on the dialog root
 - Header, padding 22 24 6, gap 14: 40×40 icon tile (radius 10 `T::R_ISLAND`, bg `s.warning_background`, shield icon `T::WARN_SOFT_2`); title "Trust this project?" (`FS_TITLE` 16 semibold); under it a path chip 24 high, radius 5 (`T::R_BADGE`), bg `T::BG_FIELD`, folder icon + `~/Downloads/larkspur-shop-main` (mono `FS_SMALL`, `c.text_muted`), margin-top 6.
 - Body, padding 10 24 4, `FS_BASE` `c.text_muted`: "Zenith can run code that comes with a project. Only trust it if you know where it came from. In Restricted Mode you can still read and edit files."
 - Three bullets, padding 8 24 6, gap 10. Each: 22×22 tile (radius 6, bg `T::BG_FIELD`, icon `T::WARN_SOFT_2`) + title `FS_BASE` `c.text` + sub `FS_SMALL` `c.text_muted`:
-  1. play icon: "Tasks and debug configurations in .zenith/ do not load" (no sub-label)
+  1. play icon: "Tasks and debug sessions do not start" (no sub-label; 9.4b, was "Tasks and debug configurations in .zenith/ do not load")
   2. gear icon: "Project language servers stay off" (no sub-label)
   3. lock icon: "Project settings, agent skills and MCP servers are ignored" / ".zenith/settings.json"
   Owner Q4 (2026-12-02): only claims backed by code. Dropped from the board: Composer scripts, run configurations, `.claude` hooks, Prettier, formatters (none is trust-gated: `json.rs:103-123` tasks, `run.rs:351-358`, no reader of `.claude/settings.json`, `prettier_store.rs`).
@@ -93,7 +93,7 @@ Decoration: editor content, project tree, the "AS" project badge.
 - **D7. Esc = Stay in Restricted Mode** (board), via `menu::Cancel` on the modal root before the workspace's cancel handler (`workspace.rs:9398`). Behaviour change from upstream (Esc did nothing). Security: staying restricted is the safe default, so this is fail-closed. Esc saves `keep_worktrees_restricted` (`security_modal.rs:84-85`), so the prompt does not return on the next open; document this in the release notes.
 - **D8. Banner is a local strip, not `ZBanner`.** `ZBanner` is a rounded card (UI-01 §4); the board's banner is a full-width strip with a bottom border. One use: rendered inline in `zenith_trust`; extract on a second use.
 - **D9. Learn more is hidden until a URL exists** (Q2). Never link to an upstream page with the other product's name.
-- **D10. Run / Debug** (corrected 2026-12-02: upstream does NOT gate Run). Chunk 9.4 gates Zenith's own `launch` (`run.rs:371`): when the project is restricted it opens the trust modal instead of running. Fork code only. The buttons show the tooltip "Run is off in Restricted Mode. Trust the project to enable it."
+- **D10. Run / Debug** (corrected 2026-12-02: upstream does NOT gate Run). Chunk 9.4 gates Zenith's own `launch` (`run.rs:371`): when the project is restricted it opens the trust modal instead of running. Fork code only. Not enough alone: upstream routes (`task::Spawn`, `Rerun`, runnables, `debugger::Start`) skip `launch`, so 9.4b adds a last-line gate at 2 upstream sites (see 9.4b section). The buttons show the tooltip "Run is off in Restricted Mode. Trust the project to enable it."
 
 ## 4. Design → code mapping
 
@@ -429,8 +429,10 @@ Verified facts (2026-12-03): the trust store has no read or revoke API for one f
 | `crates/title_bar/src/title_bar.rs` | `.children(self.render_restricted_mode(cx))` (line 349) | replaced by `zenith_title_bar::restricted_badge(..).or_else(..)` | Badge sits inside upstream's title-bar section |
 | `Cargo.toml` (root) | `members`, after `"crates/zenith_todo",` | `"crates/zenith_trust",` | new crate |
 | `Cargo.toml` (root) | `[workspace.dependencies]`, after `zenith_todo = …` | `zenith_trust = { path = "crates/zenith_trust" }` | new crate |
+| `crates/workspace/src/tasks.rs` (9.4b, site 7) | after the save step in `schedule_resolved_task_internal` (~`:137`) | 1 line: `workspace.zenith_run_gate(window, cx)?;` | Every task route (Spawn, Rerun, runnables) ends here |
+| `crates/debugger_ui/src/debugger_panel.rs` (9.4b, site 8) | top of `start_session` | 3 lines: `if workspace::security_modal::zenith_refuse(..) { return; }` (rustfmt split it) | Every debug start (F4, start modal, rerun) ends here |
 
-Total: 5 sites (the appended block counts as one); 6 with 9.3b. Upstream-PR candidate (plan 16 A2): a generic `SecurityModal` render override.
+Total: 5 sites (the appended block counts as one); 6 with 9.3b; 8 with 9.4b (the `ZenithRunGate` block is appended to `security_modal.rs`, an already counted site). Upstream-PR candidate (plan 16 A2): a generic `SecurityModal` render override.
 
 ## 7. Visual acceptance
 
@@ -624,3 +626,30 @@ Visual check (§7) still open: chip and popover never rendered in the app. `carg
 - Restricted buttons stay enabled; the click opens the modal. Tooltip is the plain sentence for `zenith-run`, `zenith-debug` and (R1) `zenith-rerun`; the same sentence is the button's aria label. `zenith-stop` is untouched.
 - Review round 1 fixes: test that a restricted click stops at the first gate (a test-only counter where the refresh starts; fails with the first gate removed); hover tests that the tooltip text the button builds is the restricted sentence or "Run"/"Debug"/"Rerun" (the test platform has no accessibility tree and its tooltip glyphs are unreadable, so the tests check the text that the helpers `named`, `restricted_tip` and `action_tip` record and apply from one variable each: the aria label at the point it is applied, the tooltip text when hover shows it; neither proves the drawn pixels); the race test is renamed `test_a_worktree_restricted_between_the_click_and_the_refresh_is_gated` (it restricts the worktree after the click, it does not add one).
 - Not seen in the running app: no bundle check yet. Owner step: open a project never trusted, click the run triangle, expect the trust modal and no task started; hover the triangle for the tooltip; Trust, click again, the task runs.
+
+## Chunk 9.4b status + deviations (2026-12-12)
+
+Built, uncommitted at the time of writing. Closes the hole the 9.4 security review found: upstream task and debug routes ran project code while restricted.
+
+- Gate: a fn-pointer global `ZenithRunGate` in the appended block of `crates/workspace/src/security_modal.rs` (no new upstream site for it), registered by `zenith_trust::init` (`crates/zenith_trust/src/run_gate.rs`). No gate registered (upstream tests, `trust` feature off) = upstream behaviour.
+- Sites 7 and 8: `tasks.rs` 1 line (`workspace.zenith_run_gate(window, cx)?;` after the save step; a refusal falls to the existing cancelled branch) and `debugger_panel.rs` `start_session` 3 lines. Upstream sites now 8.
+- Fail-closed: no trust store counts as restricted. The modal is shown through `window.defer` so the workspace is not updated re-entrantly.
+- Deviation: the helper is `zenith_refuse`, not `zenith_refuse_run` (the longer name made rustfmt split the line).
+- Copy: banner "Restricted Mode: tasks, debugging and project language servers are off until you trust this project."; modal bullet 1 "Tasks and debug sessions do not start".
+- Tests: 16 in `crates/zenith_trust/src/run_gate_tests.rs` (the 15 planned plus a trusted debug control).
+- Owner Q1-Q4 accepted (2026-12-12): a scratch file outside the project is refused while restricted; restart of a running debug session and child sessions are not gated (started while trusted); `trust` feature off = ungated; collab guest and vim `:!` are not gated.
+- Known risk: a refused task still enters task history (upstream records history before the gate); a rerun from history is gated.
+- Open: popover copy in `crates/zenith_title_bar/src/restricted.rs` still says "Tasks and debug configurations"; owner confirm open. Not seen in the running app.
+
+### Review round 1 (Opus code + security, 2026-12-12)
+
+No MUST and no exploitable bypass found.
+
+- Tests: 16. The open-dialog test was removed: a guard against toggle-closing the modal was a no-op because `SecurityModal::on_before_dismiss` returns `Dismiss(false)`, so the guard and its test were dropped. The save-step, invisible-worktree and rerun tests were strengthened and sabotage-proven (each fails with the fix removed). Round 2: the invisible-worktree test now uses a directory worktree (a single-file worktree is auto-trusted once any folder is trusted, which hid the check); the partial-trust test is renamed `a_partly_trusted_project_with_an_invisible_worktree_is_refused`. Round 2 review: no MUST.
+- Gates after the last edit: nextest 671 pass; clippy and `cargo check -p zenith` exit 0.
+- OPEN owner decisions. Each needs a 9th upstream line in `crates/debugger_ui/src/session/running.rs`; not approved.
+  - (a) `rerun_session` (~1854) `take()`s `scenario`/`scenario_context` before `start_debug_session`. After a refusal the second Rerun falls into `restart_session` (the accepted ungated path), and rebuild-on-rerun is lost after re-trust. Fix: gate before `take()`, or restore on refusal.
+  - (b) The debug build has no re-check after the PID picker/save step (~1217-1225), unlike `tasks.rs`. Not exploitable: it needs the user to revoke trust or add an untrusted folder during the wait.
+- Lower confidence, unconfirmed upstream trust-model items (not verified against upstream by this review):
+  - Single-file auto-trust (`trusted_worktrees.rs` ~599-616) lets a file dragged into a trusted window offer that folder's `package.json` scripts or cargo `build.rs`.
+  - Task context building (`cargo metadata`, `rust.rs` ~1230) runs before the gate.

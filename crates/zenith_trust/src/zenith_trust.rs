@@ -5,6 +5,9 @@ mod banner;
 mod modal;
 #[cfg(test)]
 mod restricted_tests;
+mod run_gate;
+#[cfg(test)]
+mod run_gate_tests;
 mod status;
 
 pub use status::RestrictedStatus;
@@ -13,6 +16,7 @@ pub fn init(cx: &mut gpui::App) {
     cx.set_global(workspace::security_modal::SecurityModalRenderer(
         modal::render,
     ));
+    run_gate::init(cx);
     banner::init(cx);
     status::init(cx);
 }

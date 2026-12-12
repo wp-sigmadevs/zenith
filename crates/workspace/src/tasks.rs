@@ -135,6 +135,7 @@ impl Workspace {
                 Self::save_for_task(&workspace, spawn_in_terminal.save, cx).await;
 
                 let spawn_task = workspace.update_in(cx, |workspace, window, cx| {
+                    workspace.zenith_run_gate(window, cx)?;
                     workspace
                         .terminal_provider
                         .as_ref()

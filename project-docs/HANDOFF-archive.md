@@ -149,3 +149,8 @@ Owner decisions 2026-11-22: plan 42 approved; plans 14/34 fork-only parts; batch
 - Decided 2026-12-05 (owner): `zenith_core` is not built; shared UI lives in `zenith_ui`, other helpers in their feature crate (plan 15 superseded, `CLAUDE.md` updated). Hot exit stays upstream behaviour. `choice_picker` duplicate stays drift until a third user. 32 px tone tile stays.
 - Current state, failures and reproduce commands: the single `.claude/handoff-*.md` brief.
 
+## Archived from §2 (2026-12-12, trim)
+
+Rebrand leftovers: Windows instance names still `Zed-Editor-*`. Old Zed data can be copied over a fresh Zenith data dir (Zenith quit) if history is wanted.
+
+| Branch `ui/00-design-tokens` | see 2026-12-12 status below; brief `.claude/handoff-*.md` |

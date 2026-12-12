@@ -190,6 +190,9 @@ impl DebugPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if workspace::security_modal::zenith_refuse(&self.project, &self.workspace, window, cx) {
+            return;
+        }
         let dap_store = self.project.read(cx).dap_store();
         let Some(adapter) = DapRegistry::global(cx).adapter(&scenario.adapter) else {
             return;

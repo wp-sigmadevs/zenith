@@ -981,3 +981,32 @@ pub fn zenith_revoke_trust(
             .map_err(|_| anyhow::anyhow!("the trust save was cancelled before it finished"))?
     })
 }
+
+// ---- Zenith (UI-09 9.4b): run gate for tasks and debug sessions. ----
+
+/// Set by `zenith_trust::init`. Called with the project and workspace about to run project code;
+/// returns true to refuse (it also shows the trust dialog, deferred). No global = upstream
+/// behaviour: nothing is refused.
+pub struct ZenithRunGate(
+    pub fn(&Entity<project::Project>, &WeakEntity<crate::Workspace>, &mut Window, &mut App) -> bool,
+);
+impl gpui::Global for ZenithRunGate {}
+
+/// True when the run gate refuses to start project code. False when no gate is registered.
+pub fn zenith_refuse(
+    project: &Entity<project::Project>,
+    workspace: &WeakEntity<crate::Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let gate = cx.try_global::<ZenithRunGate>().map(|gate| gate.0);
+    gate.is_some_and(|gate| gate(project, workspace, window, cx))
+}
+
+impl crate::Workspace {
+    /// `None` when the run gate refuses: `?` in a task path falls to its cancelled branch.
+    pub fn zenith_run_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<()> {
+        let (project, workspace) = (self.project().clone(), cx.weak_entity());
+        (!zenith_refuse(&project, &workspace, window, cx)).then_some(())
+    }
+}

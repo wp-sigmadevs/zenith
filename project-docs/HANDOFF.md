@@ -55,10 +55,7 @@ One line per area; full rows and shas in the archive (§2). Code wins over this 
 | Known gaps | plan 39 M3 + hook 5; `apply_to_disk` not transactional; `read_regular` duplicated (laravel/nextjs); redirect check misses loopback hostnames; wordpress scans 4 KiB per line; fish quoting untested; stale `test_zenith_panel_chrome`; `zenith_agent_review` tests not compilable; licences link role; `zenith_look` prompt-hint defect; old tooltips keep old radius; phpstan detection misses transitive packages; `handle_missing` stats disk on main thread |
 | IDE server (plan 06) 2026-12-07 | 🔨 06.1-06.6 built, 06.7a/b built + Opus-reviewed. First app check FAILED: `/ide` "Couldn't connect to Zenith." (lead hypothesis: `mcp` WebSocket subprotocol not echoed, fix unverified). 06.8a/06.9 not built (blocked behind `ws.rs`). Owner sign-offs pending; manual `/ide` gate for 06.1-06.6 pending |
 | Settings sync (UI-56) | 🔨 56.1-56.4 built; 56.5-56.7 planned. Not seen in an app. PENDING: confirm GitHub OAuth App "Expire user access tokens" is off |
-| Branch `ui/00-design-tokens` | see 2026-12-12 status below; brief `.claude/handoff-*.md` |
 | Toolchain | Rust 1.98.1 (repo pin), Xcode 26.5 (work machine also 27.2; set `DEVELOPER_DIR`, see fork-findings), cmake 4.5. Machine facts: PHP 8.5, Composer 2.10, Node 22, phpcs + WPCS (phpcs pinned 3.13.6) in `~/.composer/vendor/bin`, Valet, fswatch; no Xdebug, no Intelephense licence |
-
-Rebrand leftovers: Windows instance names still `Zed-Editor-*`. Old Zed data can be copied over a fresh Zenith data dir (Zenith quit) if history is wanted.
 
 ## 3. Owner decisions (2026-11-23, all approved)
 
@@ -106,6 +103,7 @@ cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
 ```
 
 ## 2026-12-12 status (home machine): Trust 9.2-9.3 built
-- `ui/00-design-tokens`: 9.2 banner + status badge (`zenith_trust`), 9.3a Restricted badge/popover/Trusted chip, 9.3b `trusted_via`/`revoke` (`project`, appended block), Revoke-and-restart flow (`zenith_revoke_trust` in `security_modal.rs`, `zenith_title_bar/src/trusted_via.rs`), "Trusted via ~/X" chip + `RevokeTrustedVia` action. Pushed to `ebeda224c9`; 10 later commits (9.3a R2 to handoff) are local, unpushed. All Opus code/security/a11y rounds ship with no open MUST. Upstream hook sites used: 6 (owner Q1).
+- `ui/00-design-tokens`: 9.2 banner + status badge (`zenith_trust`), 9.3a Restricted badge/popover/Trusted chip, 9.3b `trusted_via`/`revoke` (`project`, appended block), Revoke-and-restart flow (`zenith_revoke_trust` in `security_modal.rs`, `zenith_title_bar/src/trusted_via.rs`), "Trusted via ~/X" chip + `RevokeTrustedVia` action. Pushed to `ebeda224c9`; 10 later commits (9.3a R2 to handoff) are local, unpushed. All Opus code/security/a11y rounds ship with no open MUST. Upstream hook sites used: 6 (8 with 9.4b).
 - NOT SEEN IN THE APP: everything from 9.2 on; installed `/Applications/Zenith.app` predates 9.2. Owner: rebundle, run UI-09 §7 and the VoiceOver steps in the 9.3a/9.3b sections.
-- Next: 9.4 (verify built in `3e015e3380`), 9.5 (optional upstream-diff shrink). Details: `UI-09-trust-restricted.md`; review lessons in `.claude/agent-memory/{gpui-ui-engineer,rust-core-engineer}/gpui-trust-*-facts.md`, `trust-revoke-facts.md`.
+- 9.4 built `3e015e3380`; 9.4b (task + debug run gate, upstream sites 7-8 = 8 total, `zenith_trust/src/run_gate.rs`) built, uncommitted, not seen in the app. Opus review r1: no MUST, no exploitable bypass; nextest 671, clippy and `cargo check -p zenith` exit 0. OPEN owner decisions (each a 9th upstream line, `debugger_ui/src/session/running.rs`): (a) `rerun_session` `take()`s scenario before the gate, so the 2nd Rerun after a refusal is ungated; (b) no re-check after the PID picker/save step (not exploitable). Detail: UI-09 §9.4b.
+- Next: 9.4b owner decisions (a)/(b), 9.5 (optional upstream-diff shrink). Details: `UI-09-trust-restricted.md`; review lessons in `.claude/agent-memory/{gpui-ui-engineer,rust-core-engineer}/gpui-trust-*-facts.md`, `trust-revoke-facts.md`.

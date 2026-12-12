@@ -19,8 +19,7 @@ use workspace::{
 };
 use zenith_ui::{ZButton, ZButtonVariant, tokens as T};
 
-const TEXT: &str =
-    "Restricted Mode: features that run code from this project are turned off until you trust it.";
+const TEXT: &str = "Restricted Mode: tasks, debugging and project language servers are off until you trust this project.";
 const DISMISS: &str = "Dismiss banner (the badge stays)";
 
 /// Worktree stores whose banner the user dismissed this session. Keyed by the store (one per

@@ -24011,16 +24011,21 @@ dependencies = [
 name = "zenith_trust"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "assets",
  "collections",
+ "debugger_ui",
  "editor",
  "fs",
  "gpui",
+ "log",
  "menu",
  "project",
  "recent_projects",
  "serde_json",
  "settings",
+ "task",
+ "tasks_ui",
  "theme",
  "theme_settings",
  "ui",
