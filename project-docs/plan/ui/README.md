@@ -60,7 +60,7 @@ Counted from code and git log, not plan status lines. Partial work counts as 0; 
 | UI-05 status bar | 3/3 | |
 | UI-06 narrow layouts | 3/4 | 6.4 gated |
 | UI-07 menus | 3/4 | 7.3 monochrome icons gated |
-| UI-07b menu bar | 0/8 | planned 2026-12-03 |
+| UI-07b menu bar | 0/7 | planned 2026-12-03 |
 | UI-08 welcome | 6/6 | owner app check 2026-12-03 found layout bugs, fixed |
 | UI-09 trust | 1/5 | 9.1 only |
 | UI-10 to UI-27 | 0/94 | many features exist in the old look (search, PHP tools, templates, refactor, WordPress, Laravel); none rebuilt on the kit |

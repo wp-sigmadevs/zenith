@@ -6,21 +6,21 @@
 | Feature plan | plan 44 item 14 (bar order + Tools menu, BUILT); UI-07 (branding, context menus) |
 | Owner request | 2026-12-03 "organize the full top menu with nested submenus like PhpStorm" |
 | Depends on | none. B5 touches `bar_items.rs` `run()`, which UI-48 (run configurations) also changes |
-| Tier | T1 (B8: T1 + security note) |
-| Size | M: 6 chunks + 2 gated |
-| Upstream lines | 0 new (hooks exist: `crates/zed/src/main.rs:861`, `crates/zed/src/zed.rs:2351`). Gated: B8 +1 in `crates/zed/build.rs`; B6 fallback: 1 changed in `crates/gpui_macos/src/platform.rs:351` |
+| Tier | T1 |
+| Size | M: 6 chunks + 1 gated (B6 fallback) |
+| Upstream lines | 0 new (hooks exist: `crates/zed/src/main.rs:861`, `crates/zed/src/zed.rs:2351`). Gated: B6 fallback only: 1 changed in `crates/gpui_macos/src/platform.rs:351` |
 | Crates | `zenith_menus` (all chunks), `zenith` (tests) |
 
-Code @ `8b6e3345f8`. Paths are relative to the repo root. Written by lead-engineer (Opus), 2026-12-03; open questions in §10 are not answered yet.
+Code @ `437949be43` (re-checked 2026-12-12). Paths are relative to the repo root. Written by lead-engineer (Opus), 2026-12-03; open questions in §10 are answered in §12.
 
 ## 1. Today (verified in code)
 
-- Bar pipeline: `zenith::app_menus` (`crates/zenith/src/zenith.rs:88-97`, `brand::rebrand_menus` on both feature branches) → `zenith_menus::app_menus` (`crates/zenith_menus/src/zenith_menus.rs:105-120`) → `app_menu::arrange` (`app_menu.rs:39-126`). Steps: upstream menus are moved into `BAR` order (`:7`); `DROP` (`:14`); Edit→Code moves (`CODE`, `:28`, `:85-99`); Zenith extras lead their menus (`bar_items.rs:176-200`); Tools is replaced (`tools.rs:401-445`); then `flatten::for_platform` (`flatten.rs:12`).
+- Bar pipeline: `zenith::app_menus` (`crates/zenith/src/zenith.rs:96-104`, `brand::rebrand_menus` on both feature branches) → `zenith_menus::app_menus` (`crates/zenith_menus/src/zenith_menus.rs:106-121`) → `app_menu::arrange` (`app_menu.rs:39-135`). Steps: upstream menus are moved into `BAR` order (`:7`); `DROP` (`:15`); Zenith bar items claim matching upstream items (`claim`, `app_menu.rs:119-165`; B1 built, replaces the old `CODE` move); Zenith extras lead their menus (`bar_items::build` `:184-208`, inserted at `app_menu.rs:109-117`); Tools is replaced (`tools_menu`, `tools.rs:402`, swapped in at `app_menu.rs:118-120`); then `flatten::for_platform` (`flatten.rs:12`).
 - Submenus today: Zenith › Settings, View › Editor Layout (upstream); Code › Code Completion, Folding, Inspect Code; Refactor › Extract / Introduce; Git › Branches, Uncommitted Changes, Current File; Tools › one per feature + IDE Features. Flat: File, Edit (+ upstream Selection), View, Navigate (upstream Go), Run, Window, Help.
-- Specs: `editor_menu.rs:21-75` `Spec::{Item, Menu, Separator}`, resolved by action name. An unresolved item is skipped and an empty submenu is dropped. Submenus hold items only (no separators). Depth ≤ 1 is enforced by `tests.rs:1040`.
-- Name test: `crates/zenith/src/zenith.rs:166-182` `every_menu_action_name_resolves` over `bar_action_names()` + tools + editor menu, with `linked()` per feature.
+- Specs: `editor_menu.rs:21-75` `Spec::{Item, Menu, Separator}`, resolved by action name. An unresolved item is skipped and an empty submenu is dropped. Submenus hold items only (no separators). Depth ≤ 1 is enforced by `tests.rs:1041`.
+- Name test: `crates/zenith/src/zenith.rs:176` `every_menu_action_name_resolves` over `bar_action_names()` + tools + editor menu, with `linked()` (`:139`) per feature.
 - macOS: submenus nest recursively (`crates/gpui_macos/src/platform.rs:442-457`). The shortcut glyph is the earliest binding for the action whose context matches Workspace>Pane>Editor (`:349-370`, earlier bindings win on purpose, zed#23621). Only single-keystroke bindings get a glyph (`:385-430`). `bindings_for_action` compares the action value (`crates/gpui/src/keymap.rs:95-109`), so an item built with other args than the keymap shows no glyph. Items with no handler in focus are greyed (`crates/gpui/src/platform/app_menu.rs:341`).
-- Keymaps: `base_keymap` "JetBrains" (`assets/settings/default.json:39`) + `assets/keymaps/zenith.json`; the default keymap loads first.
+- Keymaps: `base_keymap` "JetBrains" (`assets/settings/default.json:44`) + `assets/keymaps/zenith.json`; the default keymap loads first.
 - Off macOS: `flatten.rs` turns each submenu into "Sub: item" rows.
 
 ## 2. Target menus and mapping
@@ -31,10 +31,11 @@ Status: **have** = already in the bar there; **move** = in the bar elsewhere or 
 | PhpStorm | Zenith action | Status |
 |---|---|---|
 | About Zenith | `zed_actions::About` | have |
-| Check for Updates… | `zenith_about::CheckForUpdates` | new (UI-13 13.3) |
+| Check for Updates… | `zenith_about::CheckForUpdates` | have (`b6cab2bdec`) |
 | Settings… ⌘, | `zed_actions::OpenSettings` | move (out of Settings ›) |
 | Settings Files › (Settings File, Project Settings, Project Settings File, Default Settings, Keymap, Keymap File, Default Key Bindings) | upstream Settings › items | have, renamed (Q2) |
 | Extensions… | `zed_actions::Extensions` | have |
+| Install CLI | `cli::InstallCliBinary` | have (`abebc80d66`; Tools has the launcher) |
 | Services ›, Hide, Hide Others, Show All, Quit | upstream | have |
 
 ### File
@@ -80,6 +81,8 @@ Status: **have** = already in the bar there; **move** = in the bar elsewhere or 
 | Emoji & Symbols | `editor::ShowCharacterPalette` | add |
 
 ### View
+Today View starts with Minimap and the sticky toggles (`43dd9249d3`, `d0518da9ba`).
+
 | PhpStorm | Zenith action | Status |
 |---|---|---|
 | Tool Windows › Project ⌘1 | `project_panel::ToggleFocus` | move |
@@ -163,7 +166,7 @@ Keep `bar_items.rs:101-148`, with two changes:
 | Editor Tabs › Unsplit All | `pane::JoinAll` | add |
 | Editor Tabs › Maximize Editor | `workspace::ToggleZoom` *verify ns* | add |
 | Active Tool Window › Hide Active Tool Window, Hide All Tool Windows ⇧⌘F12, Left Dock, Right Dock, Bottom Dock | `workspace::CloseActiveDock`, `ToggleAllDocks`, `ToggleLeftDock`, `ToggleRightDock`, `ToggleBottomDock` | move/add |
-| Next/Previous Project Window; Merge All Project Windows | have | have |
+| Next/Previous Project Window; Merge All Project Windows | have (`e82542dc0f`) | have |
 | Close Window | `workspace::CloseWindow` | move from File |
 
 ### Help
@@ -178,16 +181,16 @@ Keep `bar_items.rs:101-148`, with two changes:
 ## 3. Decisions
 
 - **D1.** Keep the spec architecture. File, Edit, View, Navigate, Help, the app menu and the Run/Window additions become `Spec` lists in `bar_items.rs`. No new crate. 0 new upstream lines.
-- **D2. Claim pool.** A spec item whose action name equals an upstream item's takes that upstream item itself and relabels it, and the upstream copy is removed. Taking the item keeps its exact args, so the keymap glyph matches, and it covers actions `build_action(name, None)` cannot build the same way (`Spawn::ViaModal`, `Save { save_intent: None }`). This generalises `CODE` (`app_menu.rs:28,85-99`), which is then deleted. Upstream items no spec claims stay after the Zenith items in their menu, so an upstream sync never loses an item (`tests.rs:213`).
+- **D2. Claim pool.** A spec item whose action name equals an upstream item's takes that upstream item itself and relabels it, and the upstream copy is removed. Taking the item keeps its exact args, so the keymap glyph matches, and it covers actions `build_action(name, None)` cannot build the same way (`Spawn::ViaModal`, `Save { save_intent: None }`). This generalises `CODE` (`app_menu.rs:27,94-108`), which is then deleted. Upstream items no spec claims stay after the Zenith items in their menu, so an upstream sync never loses an item (`tests.rs:212`).
 - **D3. Alternates.** One table `ALTERNATES: &[(&str, &str)]` (Zenith action, upstream twin). If the Zenith action resolves, the twin is dropped; otherwise the twin takes the slot.
-- **D4. Separators in submenus** via a `SEP` sentinel in `Spec::Menu` item lists; `tidy` also cleans submenus. Rejected: a recursive `Spec::Menu(Vec<Spec>)`, because it also changes the editor context menu. Depth stays 1 (`tests.rs:1040` unchanged).
-- **D5. Check marks** only for settings-backed toggles the crate already reads (FeatureToggles, minimap, sticky). Per-editor toggles get none, because the bar is app-global and only rebuilds on settings change (`zenith_menus.rs:75-92`).
+- **D4. Separators in submenus** via a `SEP` sentinel in `Spec::Menu` item lists; `tidy` also cleans submenus. Rejected: a recursive `Spec::Menu(Vec<Spec>)`, because it also changes the editor context menu. Depth stays 1 (`tests.rs:1041` unchanged).
+- **D5. Check marks** only for settings-backed toggles the crate already reads (FeatureToggles, minimap, sticky). Per-editor toggles get none, because the bar is app-global and only rebuilds on settings change (`zenith_menus.rs:76-93`).
 - **D6.** Tools stays as is. An action may appear in its Tools feature group and in its PhpStorm place (Q3). Every other action appears once.
 - **D7.** No glyph code of our own; macOS draws glyphs from the keymap. Chords show none (platform limit). The B6 audit catches glyphs that the JetBrains/zenith keymaps shadow.
 - **D8.** Linux/Windows keep `flatten.rs`; more submenus mean more "Find: …" rows there. Accepted.
 - **D9. App-menu name.** macOS titles the app menu from the bundle (CFBundleName), not from `Menu.name`. Bundles say Zenith (`crates/zed/Cargo.toml:292-322`). `cargo run` starts the unbundled `zed` binary (`Cargo.toml:58-59`), so the menu says "zed". Options:
   - (a) Accept it as dev-only. Recommended.
-  - (b) B8: embed a dev Info.plist in debug builds (CFBundleName "Zenith Dev", no CFBundleIdentifier) with one `cargo:rustc-link-arg-bin=zed=-Wl,-sectcreate,__TEXT,__info_plist,<file>` line in `crates/zed/build.rs`. *Unverified* that AppKit uses it for the menu title.
+  - (b) Dropped (Q4): embed a dev Info.plist in debug builds (CFBundleName "Zenith Dev", no CFBundleIdentifier) with one `cargo:rustc-link-arg-bin=zed=-Wl,-sectcreate,__TEXT,__info_plist,<file>` line in `crates/zed/build.rs`. *Unverified* that AppKit uses it for the menu title.
   - (c) Rename the binary. Rejected: the scripts, the CLI and the bundler expect `zed`.
 
 ## 4. Missing (left out of the menu, never shown as dead items)
@@ -206,23 +209,30 @@ Keep `bar_items.rs:101-148`, with two changes:
 
 ## 5. Build chunks
 
-Gates (run unpiped, check exit codes; target dir per HANDOFF machine setup):
+Gates (run unpiped, check exit codes; target dir per HANDOFF machine setup; the `DEVELOPER_DIR` Xcode path is per machine, look it up, HANDOFF.md:58 is the work Mac only):
 ```
-export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer
+export CARGO_INCREMENTAL=0
 df -h ~            # stop if less than 30 GiB free
 cargo check -p zenith
 cargo nextest run -p zenith_menus -p zenith
 cargo clippy -p zenith_menus -p zenith --tests -- -D warnings
 ```
 
-- **B1. Claim pool (D2).** Fail-first test `spec_claims_upstream_item_with_its_args`: a test action carrying a value; after `arrange` it appears once, in the spec slot, with the spec label and its original value (`partial_eq`). Delete `CODE`. If `tests.rs:958 upstream_items_the_bar_items_repeat_stay_single_and_keep_their_place` contradicts D2, stop and report; do not edit the test. Files: `app_menu.rs`, `bar_items.rs`, `tests.rs`.
+- **B1. Claim pool (D2). BUILT 2026-12-12 (uncommitted until its commit); open: add a separator after Split Up in the upstream Editor Layout submenu of `claims_reach_submenus_and_drop_an_emptied_one` so the separators-only drop is tested (needs a build; disk was 21 GiB).** Fail-first test `spec_claims_upstream_item_with_its_args`: a test action carrying a value; after `arrange` it appears once, in the spec slot, with the spec label and its original value (`partial_eq`). Delete `CODE`; `bar_items.rs` is not needed. Deleting `CODE` breaks three tests; `tests.rs:959 upstream_items_the_bar_items_repeat_stay_single_and_keep_their_place` still passes and becomes the claim regression test. Approved test updates:
+  - `arrange_bar_order` (`:234`): names → `[Zenith, File, Edit, View, Navigate, Run, Tools, Plugins, Window, Help]`; Edit shape → `[editor::Undo, -, editor::ToggleComments, -, editor::SelectAll, -, editor::MoveLineUp, editor::MoveLineDown, editor::DuplicateLineDown]`.
+  - `arrange_moves_and_relabels` (`:265-272`): assert the menu names do not contain "Code".
+  - `unresolved_bar_items_are_skipped` (`:1004-1020`), "none" case: same names list; assert Edit's shape instead of Code's.
+  - Add `spec_claims_upstream_item_with_its_args` and `claims_reach_submenus_and_drop_an_emptied_one` (test-only action `Valued(&'static str, u32)`).
+  - Claims reach upstream submenus (Settings ›, Editor Layout ›) and our own submenus; an upstream submenu left with no items is dropped (§1's empty-submenu rule covers only spec submenus).
+  - Visible change: upstream View "Git Panel" (`crates/zed/src/zed/app_menus.rs:55`) is claimed by Git › "Git Tool Window" (`bar_items.rs:120`); View has no Git Panel until B4 adds Tool Windows ›.
+  Files: `app_menu.rs`, `tests.rs`.
 - **B2. Submenu separators + alternates (D3, D4).** Tests: `submenu_separators_are_tidied`, `alternate_prefers_zenith_then_upstream`. Files: `editor_menu.rs` (`entries`), `bar_items.rs`, `app_menu.rs` (`tidy` into submenus).
-- **B3. File + Edit specs.** Extend `tests.rs:841 bar_items_follow_phpstorm_order` with literal label lists for both menus and their submenus. Add new crate prefixes to `linked()` in `crates/zenith/src/zenith.rs:131`.
+- **B3. File + Edit specs.** Extend `tests.rs:842 bar_items_follow_phpstorm_order` with literal label lists for both menus and their submenus. Add new crate prefixes to `linked()` in `crates/zenith/src/zenith.rs:139`.
 - **B4. View + Navigate specs.** Same tests.
 - **B5. Run, Window, Help, app menu.** New test `each_action_appears_once_outside_tools`: walk the tree and collect action names.
 - **B6. Glyph audit** (`crates/zenith` test). Load the default macOS, JetBrains and zenith keymaps (loader *unverified*: check `settings::KeymapFile`). For each bar action, pick the binding the way `platform.rs:349-370` does; assert those keystrokes, in the Workspace>Pane>Editor context, dispatch to the same action (`Keymap::bindings_for_input` *verify*). Fix failures by building the item with the keymap's args; remaining failures go to Q5.
-- **B7 (gated Q1). Open Recent › live list.** ≤ 10 recent projects + "Manage Projects…", read off the main thread (`workspace` persistence *verify*). New action `zenith_menus::OpenRecentProject { path }`. Rebuild the bar after each project open. Test: the list → items, cap 10.
-- **B8 (gated Q4). Dev app name.** New `crates/zenith/resources/dev-Info.plist` + 1 line in `crates/zed/build.rs`, guarded to the debug profile. Owner check: `cargo run`, the app menu reads "Zenith Dev".
+- **B7 (Q1 answered yes, not gated). Open Recent › live list.** ≤ 10 recent projects + "Manage Projects…", read off the main thread (`workspace` persistence *verify*). New action `zenith_menus::OpenRecentProject { path }`. Rebuild the bar after each project open. Test: the list → items, cap 10.
+- **B8.** Dropped (Q4): dev `cargo run` keeps the "zed" app-menu name.
 
 ## 6. Upstream hooks
 
@@ -230,10 +240,9 @@ cargo clippy -p zenith_menus -p zenith --tests -- -D warnings
 |---|---|---|---|
 | `crates/zed/src/main.rs` | `:861` `zenith::app_menus(app_menus, cx)` | bar swap | exists |
 | `crates/zed/src/zed.rs` | `:2351` same | bar rebuild | exists |
-| `crates/zed/build.rs` | appended 1 line | dev plist (B8) | gated |
 | `crates/gpui_macos/src/platform.rs` | `:351` prefer the last matching binding | glyph fix (Q5) | gated, upstream-PR candidate |
 
-New: 0/5; worst case 2/5.
+New: 0/5 (B8 dropped); worst case 1/5 (B6 fallback hook only).
 
 ## 7. Visual acceptance (bundled Zenith Dev, macOS)
 
@@ -248,7 +257,6 @@ New: 0/5; worst case 2/5.
 - Glyph shadowing (B6). Upstream moving an item to new args drops its glyph silently (B6 catches it).
 - Linux/Windows rows get longer (D8).
 - B7 rebuilds the menu on the main thread after each project open; keep the list read in `background_spawn`.
-- B8 gives the dev binary a bundle identity; leaving out CFBundleIdentifier avoids sharing keychain/TCC state with the bundled app (*verify*).
 
 ## 9. Builder prompt
 
@@ -269,11 +277,12 @@ Gates: §5, unpiped, report exit codes.
 
 ## 11. Doc fixes found while planning (not applied yet)
 
-- `UI-07-menus.md` §2 and chunk 7.1: `brand::rebrand_menus` already wraps both branches (`crates/zenith/src/zenith.rs:88-97`), so 7.1 is BUILT.
-- `UI-07-menus.md` §9: the "Plan:" path points at a scratchpad; it should be `project-docs/plan/ui/UI-07-menus.md`.
+- `UI-07-menus.md:31-32` (§2 and chunk 7.1): `brand::rebrand_menus` already wraps both branches (`crates/zenith/src/zenith.rs:96-104`), so 7.1 is BUILT (`zenith.rs:99,103`).
+- `UI-07-menus.md:198`: the "Plan:" path points at a scratchpad; it should be `project-docs/plan/ui/UI-07-menus.md`.
 - `02-fork-architecture.md:26` still says the app-menu swap is planned; it is built (`main.rs:861`, `zed.rs:2351`).
 - `fork-findings.md:200`: `zed.rs:2343` should be `:2351`.
 - `project-docs/plan/ui/README.md` build order: add UI-07b.
+- B5 changes `run()` in `bar_items.rs`; UI-48 may conflict.
 
 ## 12. Owner answers (2026-12-03, "all go" on the recommendations)
 Q1 B7 live Open Recent list · Q2 yes · Q3 yes · Q4 accept "zed" in dev builds (no B8) · Q5 run B6 first, decide with the list.
