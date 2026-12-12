@@ -10,7 +10,7 @@ use gpui::{Action, App, Menu, MenuItem};
 use project::DisableAiSettings;
 use settings::Settings as _;
 
-use crate::editor_menu::{Entry, Spec, Sub, entries, spec_names};
+use crate::editor_menu::{ALTERNATES, Entry, Spec, Sub, entries, live_action, spec_names};
 
 /// Menu name and the items to put at its head.
 pub(crate) type Extras = Vec<(&'static str, Vec<MenuItem>)>;
@@ -207,20 +207,26 @@ pub(crate) fn build(
     .collect()
 }
 
-/// Every action name the Code, Refactor, Run, Git and Window menus look up, for tests that check they
-/// exist.
+/// Every action name the Code, Refactor, Run, Git and Window menus look up, plus every
+/// `ALTERNATES` pair, for tests that check they exist.
 pub fn bar_action_names() -> Vec<&'static str> {
     let mut names = Vec::new();
     for spec in [app(), code(), refactor(), run(), git(), window()] {
         names.extend(spec_names(spec));
     }
+    // Every pair, listed in a menu or not, so a typo in one fails the name check now.
+    names.extend(
+        ALTERNATES
+            .iter()
+            .flat_map(|(zenith, twin, _)| [*zenith, *twin]),
+    );
     names
 }
 
 /// `build` with real actions and the live `disable_ai` setting.
 pub(crate) fn resolve(cx: &App) -> Extras {
     let ai_disabled = DisableAiSettings::get_global(cx).disable_ai;
-    build(|name| cx.build_action(name, None).ok(), ai_disabled)
+    build(|name| live_action(name, cx), ai_disabled)
 }
 
 pub(crate) fn action(label: &'static str, action: Box<dyn Action>) -> MenuItem {

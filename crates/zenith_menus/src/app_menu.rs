@@ -32,7 +32,7 @@ const ABOUT: &str = "zed::About";
 /// survives except through the DROP list.
 pub(crate) fn arrange(mut upstream: Vec<Menu>, tools: Menu, mut extras: Extras) -> Vec<Menu> {
     // A Zenith action that made it into the bar replaces its upstream twin (`ALTERNATES`).
-    for (zenith, twin) in ALTERNATES {
+    for (zenith, twin, _) in ALTERNATES {
         if extras.iter().any(|(_, items)| has_action(items, zenith)) {
             upstream
                 .iter_mut()

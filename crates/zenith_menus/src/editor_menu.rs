@@ -21,14 +21,50 @@ use crate::{FeatureToggles, tools};
 /// it, and `entries` collapses it like a top-level `Spec::Separator`.
 pub(crate) const SEP: (&str, &str) = ("", "-");
 
-/// `(Zenith action, upstream twin)`. Where the Zenith action resolves, the twin is not built and
-/// `arrange` drops upstream's copy; where it does not, the twin takes its slot.
-pub(crate) const ALTERNATES: &[(&str, &str)] = &[
-    ("zenith_search::FindInFiles", "pane::DeploySearch"),
-    ("zenith_problems::ToggleFocus", "diagnostics::Deploy"),
-    ("zenith_search::GoToFile", "file_finder::Toggle"),
-    ("zenith_search::GoToSymbol", "project_symbols::Toggle"),
+/// `(Zenith action, upstream twin, is the Zenith feature live)`. Where the Zenith action is live
+/// (`live_action`), the twin is not built and `arrange` drops upstream's copy; where it is not,
+/// the twin takes its slot. Live means the action resolves and its feature is enabled: a disabled
+/// feature registers no handler, so its item would do nothing.
+pub(crate) const ALTERNATES: &[(&str, &str, fn(&App) -> bool)] = &[
+    (
+        "zenith_search::FindInFiles",
+        "pane::DeploySearch",
+        search_on,
+    ),
+    // ponytail: zenith_problems has no enabled switch or marker global, so build_action alone decides.
+    (
+        "zenith_problems::ToggleFocus",
+        "diagnostics::Deploy",
+        always,
+    ),
+    ("zenith_search::GoToFile", "file_finder::Toggle", search_on),
+    (
+        "zenith_search::GoToSymbol",
+        "project_symbols::Toggle",
+        search_on,
+    ),
 ];
+
+/// `zenith_search::init` sets this marker only while `zenith.search.enabled` is on.
+fn search_on(cx: &App) -> bool {
+    cx.has_global::<zed_actions::zenith_search::Active>()
+}
+
+fn always(_: &App) -> bool {
+    true
+}
+
+/// The action called `name`, if it resolves and, for the Zenith side of an `ALTERNATES` pair, its
+/// feature is enabled. The resolver for every menu that lists a Zenith action with an upstream twin.
+pub(crate) fn live_action(name: &str, cx: &App) -> Option<Box<dyn Action>> {
+    let off = ALTERNATES
+        .iter()
+        .any(|(zenith, _, live)| *zenith == name && !live(cx));
+    if off {
+        return None;
+    }
+    cx.build_action(name, None).ok()
+}
 
 /// One row of the menu layout: submenus are one level deep, items are `(label, action name)`
 /// or `SEP`.
@@ -62,7 +98,7 @@ pub(crate) fn entries<T>(
 ) -> Vec<Entry<T>> {
     let mut resolve = |name: &str| {
         resolve(name).or_else(|| {
-            let (_, twin) = ALTERNATES.iter().find(|(zenith, _)| *zenith == name)?;
+            let (_, twin, _) = ALTERNATES.iter().find(|(zenith, ..)| *zenith == name)?;
             resolve(twin)
         })
     };
@@ -115,8 +151,8 @@ pub(crate) fn spec_names(spec: Vec<Spec>) -> Vec<&'static str> {
         })
         .flat_map(|name| {
             // The twin of a listed name must exist too: it takes the slot when the name is absent.
-            let twin = ALTERNATES.iter().find(|(zenith, _)| *zenith == name);
-            std::iter::once(name).chain(twin.map(|(_, twin)| *twin))
+            let twin = ALTERNATES.iter().find(|(zenith, ..)| *zenith == name);
+            std::iter::once(name).chain(twin.map(|(_, twin, _)| *twin))
         })
         .collect()
 }
@@ -390,7 +426,7 @@ pub(crate) fn deploy(
 
     let facts = facts(editor, point, cx);
     let rows = entries(&spec(), |name| -> Option<Resolved> {
-        let action = cx.build_action(name, None).ok()?;
+        let action = live_action(name, cx)?;
         let handled = window.is_action_available(&*action, cx);
         match state(name, &facts, handled) {
             State::Hidden => None,

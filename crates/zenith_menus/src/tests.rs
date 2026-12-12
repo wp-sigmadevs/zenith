@@ -10,7 +10,7 @@ use crate::{
     ToggleFeature,
     app_menu::arrange as arrange_with,
     bar_items::{self, Extras},
-    editor_menu::{ALTERNATES, Entry, SEP, Spec, Sub, entries, spec_names},
+    editor_menu::{ALTERNATES, Entry, SEP, Spec, Sub, entries, live_action, spec_names},
     flatten::for_platform,
     restart_notice_id, restart_notice_text, toggle_feature,
     tools::{
@@ -1221,7 +1221,7 @@ fn alternate_prefers_zenith_then_upstream() {
 }
 
 /// Twins whose crate this one does not link (`diagnostics`); `diagnostics::Deploy` is checked
-/// by grep: `crates/diagnostics/src/diagnostics.rs` `actions!(diagnostics, [Deploy, ..])`.
+/// by `zenith`'s `every_menu_action_name_resolves`, which `bar_action_names` feeds every twin.
 const UNLINKED_TWINS: &[&str] = &["diagnostics::"];
 
 #[gpui::test]
@@ -1229,12 +1229,63 @@ fn alternate_twins_are_registered_action_names(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let missing: Vec<&str> = ALTERNATES
             .iter()
-            .map(|(_, twin)| *twin)
+            .map(|(_, twin, _)| *twin)
             .filter(|twin| !UNLINKED_TWINS.iter().any(|prefix| twin.starts_with(prefix)))
             .filter(|twin| cx.build_action(twin, None).is_err())
             .collect();
         assert!(missing.is_empty(), "no such action: {missing:?}");
     });
+}
+
+/// Stands in for the action `zenith_search` registers, which this crate does not link.
+mod search_actions {
+    gpui::actions!(
+        zenith_search,
+        [
+            /// Test-only twin of the real action.
+            FindInFiles
+        ]
+    );
+}
+
+/// Edit as the real resolver (`live_action`) and `arrange` leave it, with the search feature
+/// on (its marker global set, as `zenith_search::init` does) or off.
+fn edit_with_search(search_on: bool, cx: &mut TestAppContext) -> Vec<Menu> {
+    cx.update(|cx| {
+        if search_on {
+            cx.set_global(zed_actions::zenith_search::Active);
+        }
+        let spec = [Spec::Item("Find in Files…", "zenith_search::FindInFiles")];
+        let rows = entries(&spec, |name| live_action(name, cx));
+        let upstream = vec![
+            menu("Zed", vec![item("About Zed", "zed::About")]),
+            menu(
+                "Edit",
+                vec![MenuItem::action(
+                    "Find in Project",
+                    Valued("pane::DeploySearch", 7),
+                )],
+            ),
+        ];
+        let extras: Extras = vec![("Edit", rows.into_iter().map(bar_items::item).collect())];
+        arrange_with(upstream, Menu::new("Tools"), extras)
+    })
+}
+
+#[gpui::test]
+fn a_disabled_feature_keeps_the_upstream_twin(cx: &mut TestAppContext) {
+    // The action resolves, but with the feature off nothing handles it.
+    cx.update(|cx| assert!(cx.build_action("zenith_search::FindInFiles", None).is_ok()));
+    let off = edit_with_search(false, cx);
+    assert_eq!(shape(find(&off, "Edit")), ["pane::DeploySearch"]);
+    assert_eq!(count_of(&off, "zenith_search::FindInFiles"), 0);
+}
+
+#[gpui::test]
+fn an_enabled_feature_drops_the_upstream_twin(cx: &mut TestAppContext) {
+    let on = edit_with_search(true, cx);
+    assert_eq!(shape(find(&on, "Edit")), ["zenith_search::FindInFiles"]);
+    assert_eq!(count_of(&on, "pane::DeploySearch"), 0);
 }
 
 #[test]
