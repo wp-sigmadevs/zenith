@@ -1851,6 +1851,9 @@ impl RunningState {
     }
 
     pub fn rerun_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.zenith_refuses_rerun(window, cx) {
+            return;
+        }
         if let Some((scenario, context)) = self.scenario.take().zip(self.scenario_context.take())
             && scenario.build.is_some()
         {
@@ -2165,5 +2168,18 @@ mod tests {
                 cx,
             );
         });
+    }
+}
+
+impl RunningState {
+    /// Zenith: a rerun that rebuilds is refused while the project is restricted, before the
+    /// stored scenario is taken, so a refusal keeps it for the rerun after re-trust.
+    fn zenith_refuses_rerun(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.scenario
+            .as_ref()
+            .is_some_and(|scenario| scenario.build.is_some())
+            && self.project.upgrade().is_some_and(|project| {
+                workspace::security_modal::zenith_refuse(&project, &self.workspace, window, cx)
+            })
     }
 }

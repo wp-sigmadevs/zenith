@@ -624,4 +624,15 @@ async fn rerun_session_with_a_build_task_is_refused(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(sessions(&project, cx), started);
     assert!(modal_open(&workspace, cx));
+
+    // A refusal keeps the scenario: after trusting again the rerun still rebuilds (a new
+    // session), instead of falling into the plain restart of the running one.
+    trust_all(&project, cx);
+    session.update_in(cx, |session, window, cx| {
+        session
+            .running_state()
+            .update(cx, |running, cx| running.rerun_session(window, cx))
+    });
+    cx.run_until_parked();
+    assert_eq!(sessions(&project, cx), started + 1);
 }
