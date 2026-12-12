@@ -930,6 +930,113 @@ fn bar_items_follow_phpstorm_order() {
         labels(submenu(file, "Local History")),
         ["Show History", "Recover Deleted Files…"]
     );
+    let edit = find(&arranged, "Edit");
+    assert_eq!(
+        shape(edit),
+        [
+            "editor::Undo",
+            "editor::Redo",
+            "-",
+            "editor::Cut",
+            "editor::Copy",
+            "editor::CopyAndTrim",
+            "[Copy Path/Reference]",
+            "editor::Paste",
+            "-",
+            "[Find]",
+            "-",
+            "editor::SelectAll",
+            "editor::SelectLargerSyntaxNode",
+            "editor::SelectSmallerSyntaxNode",
+            "[Multiple Carets]",
+            "-",
+            "editor::DuplicateLineDown",
+        ]
+    );
+    assert_eq!(
+        labels(edit),
+        [
+            "Undo",
+            "Redo",
+            "Cut",
+            "Copy",
+            "Copy and Trim",
+            "Paste",
+            "Select All",
+            "Extend Selection",
+            "Shrink Selection",
+            "Duplicate Line or Selection",
+        ]
+    );
+    let find_menu = submenu(edit, "Find");
+    assert_eq!(
+        shape(find_menu),
+        [
+            "buffer_search::Deploy",
+            "buffer_search::DeployReplace",
+            "-",
+            "editor::SelectAllMatches",
+            "editor::SelectNext",
+            "editor::SelectPrevious",
+            "editor::UndoSelection",
+            "-",
+            "zenith_search::FindInFiles",
+            "zenith_search::ReplaceInFiles",
+            "-",
+            "editor::FindAllReferences",
+            "zenith_search::ShowUsages",
+        ]
+    );
+    assert_eq!(
+        labels(find_menu),
+        [
+            "Find…",
+            "Replace…",
+            "Select All Occurrences",
+            "Add Selection for Next Occurrence",
+            "Add Selection for Previous Occurrence",
+            "Unselect Occurrence",
+            "Find in Files…",
+            "Replace in Files…",
+            "Find Usages",
+            "Show Usages",
+        ]
+    );
+    let copy_path = submenu(edit, "Copy Path/Reference");
+    assert_eq!(
+        shape(copy_path),
+        [
+            "workspace::CopyPath",
+            "editor::CopyFileName",
+            "workspace::CopyRelativePath"
+        ]
+    );
+    assert_eq!(
+        labels(copy_path),
+        ["Absolute Path", "File Name", "Path From Content Root"]
+    );
+    let carets = submenu(edit, "Multiple Carets");
+    assert_eq!(
+        shape(carets),
+        [
+            "editor::AddSelectionAbove",
+            "editor::AddSelectionBelow",
+            "editor::SplitSelectionIntoLines",
+            "-",
+            "editor::SelectNextSyntaxNode",
+            "editor::SelectPreviousSyntaxNode",
+        ]
+    );
+    assert_eq!(
+        labels(carets),
+        [
+            "Add Caret Above",
+            "Add Caret Below",
+            "Add Carets to Ends of Selected Lines",
+            "Select Next Sibling",
+            "Select Previous Sibling",
+        ]
+    );
     assert_eq!(
         shape(find(&arranged, "Code")),
         [
@@ -1496,6 +1603,9 @@ const UNLINKED: &[&str] = &[
     "zenith_templates::",
     "zenith_http::",
     "git::DiffBranch",
+    // `zenith_search` is not linked; `FindInFiles` is covered by `search_actions` below.
+    "zenith_search::ReplaceInFiles",
+    "zenith_search::ShowUsages",
 ];
 
 #[gpui::test]

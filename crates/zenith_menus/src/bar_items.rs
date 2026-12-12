@@ -1,4 +1,4 @@
-//! Menu-bar items PhpStorm has and upstream's bar lacks: the File menu, most of Code, all of
+//! Menu-bar items PhpStorm has and upstream's bar lacks: the File and Edit menus, most of Code, all of
 //! Refactor and Git, the head of Run and Window, and the app menu's Check for Updates (plan 44 item 14, chunk M2).
 //!
 //! Each menu is a `Spec` resolved by action name, as the editor menu is: an action whose
@@ -206,6 +206,72 @@ fn file() -> Vec<Spec> {
     ]
 }
 
+fn edit() -> Vec<Spec> {
+    use Spec::{Item, Menu, Separator};
+    vec![
+        Item("Undo", "editor::Undo"),
+        Item("Redo", "editor::Redo"),
+        Separator,
+        Item("Cut", "editor::Cut"),
+        Item("Copy", "editor::Copy"),
+        Item("Copy and Trim", "editor::CopyAndTrim"),
+        Menu(
+            "Copy Path/Reference",
+            vec![
+                ("Absolute Path", "workspace::CopyPath"),
+                ("File Name", "editor::CopyFileName"),
+                ("Path From Content Root", "workspace::CopyRelativePath"),
+            ],
+        ),
+        Item("Paste", "editor::Paste"),
+        Separator,
+        Menu(
+            "Find",
+            vec![
+                ("Find…", "buffer_search::Deploy"),
+                ("Replace…", "buffer_search::DeployReplace"),
+                SEP,
+                ("Select All Occurrences", "editor::SelectAllMatches"),
+                ("Add Selection for Next Occurrence", "editor::SelectNext"),
+                (
+                    "Add Selection for Previous Occurrence",
+                    "editor::SelectPrevious",
+                ),
+                ("Unselect Occurrence", "editor::UndoSelection"),
+                SEP,
+                ("Find in Files…", "zenith_search::FindInFiles"),
+                ("Replace in Files…", "zenith_search::ReplaceInFiles"),
+                SEP,
+                ("Find Usages", "editor::FindAllReferences"),
+                ("Show Usages", "zenith_search::ShowUsages"),
+            ],
+        ),
+        Separator,
+        Item("Select All", "editor::SelectAll"),
+        Item("Extend Selection", "editor::SelectLargerSyntaxNode"),
+        Item("Shrink Selection", "editor::SelectSmallerSyntaxNode"),
+        Menu(
+            "Multiple Carets",
+            vec![
+                ("Add Caret Above", "editor::AddSelectionAbove"),
+                ("Add Caret Below", "editor::AddSelectionBelow"),
+                (
+                    "Add Carets to Ends of Selected Lines",
+                    "editor::SplitSelectionIntoLines",
+                ),
+                SEP,
+                ("Select Next Sibling", "editor::SelectNextSyntaxNode"),
+                (
+                    "Select Previous Sibling",
+                    "editor::SelectPreviousSyntaxNode",
+                ),
+            ],
+        ),
+        Separator,
+        Item("Duplicate Line or Selection", "editor::DuplicateLineDown"),
+    ]
+}
+
 fn window() -> Vec<Spec> {
     use Spec::Item;
     vec![
@@ -218,7 +284,7 @@ fn window() -> Vec<Spec> {
     ]
 }
 
-/// The seven menus' items, in bar order. `resolve` turns an action name into an action.
+/// The eight menus' items, in bar order. `resolve` turns an action name into an action.
 pub(crate) fn build(
     mut resolve: impl FnMut(&str) -> Option<Box<dyn Action>>,
     ai_disabled: bool,
@@ -232,6 +298,7 @@ pub(crate) fn build(
     [
         ("Zenith", app()),
         ("File", file()),
+        ("Edit", edit()),
         ("Code", code()),
         ("Refactor", refactor()),
         ("Run", run()),
@@ -246,11 +313,20 @@ pub(crate) fn build(
     .collect()
 }
 
-/// Every action name the Zenith, File, Code, Refactor, Run, Git and Window menus look up, plus every
+/// Every action name the Zenith, File, Edit, Code, Refactor, Run, Git and Window menus look up, plus every
 /// `ALTERNATES` pair, for tests that check they exist.
 pub fn bar_action_names() -> Vec<&'static str> {
     let mut names = Vec::new();
-    for spec in [app(), file(), code(), refactor(), run(), git(), window()] {
+    for spec in [
+        app(),
+        file(),
+        edit(),
+        code(),
+        refactor(),
+        run(),
+        git(),
+        window(),
+    ] {
         names.extend(spec_names(spec));
     }
     // Every pair, listed in a menu or not, so a typo in one fails the name check now.
