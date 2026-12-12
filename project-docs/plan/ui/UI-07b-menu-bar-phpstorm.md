@@ -16,7 +16,7 @@ Code @ `437949be43` (re-checked 2026-12-12). Paths are relative to the repo root
 ## 1. Today (verified in code)
 
 - Bar pipeline: `zenith::app_menus` (`crates/zenith/src/zenith.rs:96-104`, `brand::rebrand_menus` on both feature branches) → `zenith_menus::app_menus` (`crates/zenith_menus/src/zenith_menus.rs:106-121`) → `app_menu::arrange` (`app_menu.rs:39-135`). Steps: upstream menus are moved into `BAR` order (`:7`); `DROP` (`:15`); Zenith bar items claim matching upstream items (`claim`, `app_menu.rs:119-165`; B1 built, replaces the old `CODE` move); Zenith extras lead their menus (`bar_items::build` `:288-314`, inserted at `app_menu.rs:109-117`); Tools is replaced (`tools_menu`, `tools.rs:402`, swapped in at `app_menu.rs:118-120`); then `flatten::for_platform` (`flatten.rs:12`).
-- Submenus today: Zenith › Settings, View › Editor Layout (upstream); Code › Code Completion, Folding, Inspect Code; Refactor › Extract / Introduce; Git › Branches, Uncommitted Changes, Current File; Tools › one per feature + IDE Features. File › New, Local History (B3 R1); Edit › Copy Path/Reference, Find, Multiple Carets (B3 R2). Flat: View, Navigate (upstream Go), Run, Window, Help.
+- Submenus today: Zenith › Settings, View › Editor Layout (upstream); Code › Code Completion, Folding, Inspect Code; Refactor › Extract / Introduce; Git › Branches, Uncommitted Changes, Current File; Tools › one per feature + IDE Features. File › New, Local History (B3 R1); Edit › Copy Path/Reference, Find, Multiple Carets (B3 R2). Flat: View, Navigate (upstream Go), Run, Window, Help (after B4, View and Navigate are no longer flat).
 - Specs: `editor_menu.rs:21-75` `Spec::{Item, Menu, Separator}`, resolved by action name. An unresolved item is skipped and an empty submenu is dropped. Submenus hold items only (no separators). Depth ≤ 1 is enforced by `tests.rs:1041`.
 - Name test: `crates/zenith/src/zenith.rs:176` `every_menu_action_name_resolves` over `bar_action_names()` + tools + editor menu, with `linked()` (`:139`) per feature.
 - macOS: submenus nest recursively (`crates/gpui_macos/src/platform.rs:442-457`). The shortcut glyph is the earliest binding for the action whose context matches Workspace>Pane>Editor (`:349-370`, earlier bindings win on purpose, zed#23621). Only single-keystroke bindings get a glyph (`:385-430`). `bindings_for_action` compares the action value (`crates/gpui/src/keymap.rs:95-109`), so an item built with other args than the keymap shows no glyph. Items with no handler in focus are greyed (`crates/gpui/src/platform/app_menu.rs:341`).
@@ -87,15 +87,14 @@ Today View starts with Minimap and the sticky toggles (`43dd9249d3`, `d0518da9ba
 | PhpStorm | Zenith action | Status |
 |---|---|---|
 | Tool Windows › Project ⌘1 | `project_panel::ToggleFocus` | move |
-| Tool Windows › Bookmarks ⌘2 | `editor::ViewBookmarks` *verify what it opens* | add |
 | Tool Windows › Debug ⌘5 | `debug_panel::ToggleFocus` | move |
 | Tool Windows › Problems ⌘6 | `zenith_problems::ToggleFocus`, fallback `diagnostics::Deploy` | move (alternate) |
 | Tool Windows › Structure ⌘7 | `outline_panel::ToggleFocus` | move |
 | Tool Windows › Git ⌘9 | `git_panel::ToggleFocus` (Git › Git Tool Window removed) | move |
 | Tool Windows › Terminal ⌥F12 | `terminal_panel::Toggle` | move |
 | Tool Windows › TODO, Scratches, Remote Host, WordPress Hooks, Laravel, Next.js, Agent Review | `zenith_todo::ToggleFocus`, `zenith_scratches::ToggleFocus`, `zenith_deploy::ToggleFocus`, `zenith_wordpress::ToggleWpHooksPanel`, `zenith_laravel::ToggleLaravelPanel`, `zenith_nextjs::ToggleNextJsPanel`, `zenith_agent_review::ToggleFocus` | add |
-| Tool Windows › Agent (AI on only) | `assistant::ToggleFocus` (upstream conditional item) | move |
-| Appearance › Enter Full Screen ⌃⌘F | `zed::ToggleFullScreen` | add |
+| Tool Windows › Agent (AI on only) | `agent::ToggleFocus` (`zed_actions` lib.rs:663-669; `assistant::ToggleFocus` is a deprecated alias) | move |
+| Appearance › Enter Full Screen ⌃⌘F | `zed::ToggleFullScreen` | deferred: it lives in the zed binary crate (`zed.rs:143`); AppKit may add its own |
 | Appearance › Centered Layout (PhpStorm Distraction-Free; not equal) | `workspace::ToggleCenteredLayout` | add |
 | Appearance › Zoom In / Zoom Out / Reset Zoom / Reset All Zoom | upstream zoom items (args kept) | move |
 | Appearance › Navigation Bar ✓, Tool Window Bars ✓, Islands ✓ | `zenith_features::ToggleNavbar`, `ToggleToolWindowRails`, `ToggleIslands`, checked from `FeatureToggles` | add |
@@ -111,25 +110,25 @@ Today View starts with Minimap and the sticky toggles (`43dd9249d3`, `d0518da9ba
 | PhpStorm | Zenith action | Status |
 |---|---|---|
 | Back ⌘[; Forward ⌘] | `workspace::GoBack`, `GoForward` | have |
-| Last Edit Location ⇧⌘⌫; Next Edit Location | `editor::GoToPreviousChange`, `GoToNextChange` *verify* | add |
-| Bookmarks › Toggle Bookmark F3, Toggle Bookmark with Label… ⌥F3, Edit Bookmark…, Next Bookmark, Previous Bookmark, Show All Bookmarks ⌘F3 | `editor::ToggleBookmark`, `ToggleBookmarkWithLabel` *verify args*, `EditBookmark`, `GoToNextBookmark`, `GoToPreviousBookmark`, `ViewBookmarks` | add |
+| Last Edit Location ⇧⌘⌫; Next Edit Location | `editor::GoToPreviousChange`, `GoToNextChange` (verified; current file only) | add |
+| Bookmarks › Toggle Bookmark F3, Toggle Bookmark with Label… ⌥F3, Edit Bookmark…, Next Bookmark, Previous Bookmark, Show All Bookmarks ⌘F3 | `editor::ToggleBookmark`, `ToggleBookmarkWithLabel` (unit action), `EditBookmark`, `GoToNextBookmark`, `GoToPreviousBookmark`, `ViewBookmarks` (opens a tab; appears only here, D6) | add |
 | Search Everywhere ⇧⇧ (*verify* PhpStorm location) | `zenith_search::Toggle` | add |
 | Class… ⌘O | `zenith_search::GoToClass` | add |
 | File… ⇧⌘O | `zenith_search::GoToFile`, fallback `file_finder::Toggle` | move (alternate) |
 | Symbol… ⌥⌘O | `zenith_search::GoToSymbol`, fallback `project_symbols::Toggle` *verify* | add |
-| Line:Column… ⌘L | `editor::ToggleGoToLine` | move |
+| Line/Column… ⌘L | `go_to_line::Toggle` (`editor/src/actions.rs:407-413`) | move |
 | Declaration or Usages ⌘B; Declaration | `editor::GoToDefinition`, `GoToDeclaration` | move |
 | Implementation(s) ⌥⌘B | `editor::GoToImplementation` | add |
 | Type Declaration ⌃⇧B | `editor::GoToTypeDefinition` | move |
-| File Structure ⌘F12 | `outline::ToggleOutline` | move, relabel |
+| File Structure ⌘F12 | `outline::Toggle` (`zed_actions` lib.rs:797-800) | move, relabel |
 | Call Hierarchy › Incoming Calls, Outgoing Calls | `call_hierarchy::ShowIncomingCalls`, `ShowOutgoingCalls` | move |
 | Next Highlighted Error F2; Previous ⇧F2 | `editor::GoToDiagnostic`, `GoToPreviousDiagnostic` | move |
 | Select in Project View | `pane::RevealInProjectPanel` *verify ns/args* | add |
-| Reveal in Finder | `zed_actions::RevealInFileManager` *verify name* | add |
-| Jump to Navigation Bar ⌘↑ | the `JumpToNavigationBar` action bound in zenith.json *verify namespace* | add |
+| Reveal in Finder | `editor::RevealInFileManager` (`zed_actions` lib.rs:239); label `ui::utils::reveal_in_file_manager_label(false)` | add |
+| Jump to Navigation Bar ⌘↑ | `zenith::JumpToNavigationBar` (`zenith_navbar.rs:32-38`; navbar feature) | add |
 
 ### Code
-Keep `bar_items.rs:29-78` as is, except Parameter Info moves to View.
+Keep `bar_items.rs:29-78` as is, except Parameter Info moves to View (R3). Code › Code Completion keeps Basic and Word Completion.
 
 ### Refactor
 Keep `bar_items.rs:80-96` as is.
@@ -152,7 +151,7 @@ Unchanged (plan 44 item 14, `tools.rs`).
 ### Git
 Keep `bar_items.rs:101-148`, with two changes:
 - New **GitHub ›** submenu: Create Pull Request (`git::CreatePullRequest`, moved out of Branches ›), Open on GitHub (`editor::OpenPermalinkToLine`), Copy Link (`editor::CopyPermalinkToLine`, moved out of Current File ›).
-- Remove Git Tool Window (it is now under View › Tool Windows).
+- Remove Git Tool Window (R1; it is now under View › Tool Windows).
 
 ### Window
 | PhpStorm | Zenith action | Status |
@@ -235,7 +234,30 @@ cargo clippy -p zenith_menus -p zenith --tests -- -D warnings
   - **R3 Edit. BUILT 2026-12-12 (see its commit).** 5 new: `JoinLines`, `Rewrap`, `SortLinesCaseSensitive`, `ReverseLines`, `ToggleCase`.
   - Accepted: with search/local_history off, Replace in Files, Show Usages and Local History grey (same as Tools); with scratches/templates off, New › Scratch File / PHP Class… / From Template… are dropped (their actions do not resolve).
   - Known gap: "Replace…" shows no glyph (⌘R is bound to `Deploy { replace_enabled: true }`, not `DeployReplace`); B6 will catch it.
-- **B4. View + Navigate specs.** Same tests.
+- **B4. View + Navigate specs, 5 rounds** (one commit each; T1; Opus code-reviewer each round; accessibility review + owner §7 bundle check after R5). 0 upstream lines. Files: `crates/zenith_menus` `bar_items.rs` (`view()`, `navigate()`, `build()`, `bar_action_names()`, doc comments), `zenith_menus.rs` (`menu_bar`, check-mark pass in R2), `minimap.rs`/`sticky.rs` (delete `menu_item(s)` in R2), `tests.rs`; `crates/zenith/src/zenith.rs` `linked()` only.
+  - Gates every round: `df -h ~` >= 30 GiB; `CARGO_INCREMENTAL=0 cargo check -p zenith`; `cargo nextest run -p zenith_menus`; `cargo clippy -p zenith_menus --tests -- -D warnings` (R1 and R4 add `-p zenith`); `cargo nextest run -p zenith every_menu_action_name_resolves`; `cargo fmt -p zenith_menus -p zenith -- --check`. Sabotage every new or extended assertion (cp backup + trap restore).
+  - **R1 View › Tool Windows** (8 new, 6 claims, 1 move from Git).
+    - `bar_items.rs`: `pub(crate) const AGENT_PANEL: &str = "agent::ToggleFocus"; const AI_ONLY: [&str;2] = [COMMIT_MESSAGE, AGENT_PANEL];`. `build` hides `AI_ONLY` names when AI is off. Remove `Item("Git Tool Window","git_panel::ToggleFocus")` from `git()`.
+    - `view()`: `Menu("Tool Windows", [` ("Project","project_panel::ToggleFocus") claim; ("Debug","debug_panel::ToggleFocus") claim; ("Problems","zenith_problems::ToggleFocus") ALTERNATES→`diagnostics::Deploy` (always); ("Structure","outline_panel::ToggleFocus") claim; ("Git","git_panel::ToggleFocus") claim, moved; ("Terminal","terminal_panel::Toggle") claim; SEP; ("Agent",AGENT_PANEL) claim, AI only; ("Agent Review","zenith_agent_review::ToggleFocus"); ("Laravel","zenith_laravel::ToggleLaravelPanel"); ("Next.js","zenith_nextjs::ToggleNextJsPanel"); ("Remote Host","zenith_deploy::ToggleFocus"); ("Scratches","zenith_scratches::ToggleFocus"); ("TODO","zenith_todo::ToggleFocus"); ("WordPress Hooks","zenith_wordpress::ToggleWpHooksPanel") `])`.
+    - Tests: `bar_items_follow_phpstorm_order` `shape(View)==["[Tool Windows]"]`; Tool Windows shape and labels exact as listed; Git expected shape loses `git_panel::ToggleFocus` (approved, item moved; `count_of(git_panel::ToggleFocus)==1`); new `agent_tool_window_is_hidden_without_ai` (count of `agent::ToggleFocus` 1 with AI on, 0 off).
+    - UNLINKED additions: `"outline_panel::"`, `"terminal_panel::"`, `"zenith_todo::"`, `"zenith_deploy::"`, `"zenith_wordpress::"`, `"zenith_laravel::"`, `"zenith_nextjs::"`, `"zenith_agent_review::"`. `linked()`: `"outline_panel" => false` (linked by the zed binary only); `"terminal_panel" => cfg!(feature = "terminal_agent_tabs")`.
+    - Interim: Minimap and Sticky still lead View until R2.
+  - **R2 View › Appearance + check marks** (4 new, 6 claims, 3 moves).
+    - `Menu("Appearance", [` ("Zoom In","zed::IncreaseBufferFontSize"); ("Zoom Out","zed::DecreaseBufferFontSize"); ("Reset Zoom","zed::ResetBufferFontSize"); ("Reset All Zoom","zed::ResetAllZoom"); SEP; ("Centered Layout","workspace::ToggleCenteredLayout"); SEP; ("Navigation Bar","zenith_features::ToggleNavbar"); ("Tool Window Bars","zenith_features::ToggleToolWindowRails"); ("Islands","zenith_features::ToggleIslands"); SEP; ("Minimap","zenith_menus::ToggleMinimap"); ("Sticky Lines in Editor","zenith_menus::ToggleStickyLinesInEditor"); ("Sticky Folders in Project","zenith_menus::ToggleStickyFoldersInProject"); SEP; ("Quick Switch Theme…","theme_selector::Toggle"); ("Icon Theme…","icon_theme_selector::Toggle") `])`. Zoom and theme items are claimed; `persist:false` kept.
+    - Check marks: `bar_items::check(items:&mut [MenuItem], marks:&[(&str,bool)])` walks items and submenus, setting `checked` where `action.name()` matches. In `menu_bar`, call it on every extras entry with six marks, names taken from the actions (`ToggleNavbar.name()` etc.). Navbar, rails and islands read `toggles[feature(key) index]` (unset = on); the others read `minimap::is_shown`, `sticky::editor_on`, `sticky::project_on`. Delete the `extras.push(("View",view))` lines, `minimap::menu_item`, `sticky::menu_items`.
+    - Tests: `shape(View)==["[Tool Windows]","[Appearance]"]`; Appearance shape and labels exact; `minimap_checked`/`view_checked` recurse into View submenus and match the label or `"…: {label}"` (Linux flattening), asserted values unchanged (approved); new `appearance_navbar_check_follows_the_setting` (gpui test via `crate::app_menus(fake_upstream)`: default true; after `set_feature(content,"navbar",false)` false).
+  - **R3 rest of View** (8 new, 1 move out of Code).
+    - Append to `view()`: Separator; Item("Quick Documentation","editor::Hover"); Item("Parameter Info","editor::ShowSignatureHelp"); Separator; Item("Recent Files","zenith_search::RecentFiles"); Item("Recent Locations","zenith_search::RecentLocations"); Separator; Item("Compare with Clipboard","editor::DiffClipboardWithSelection"); Separator; Menu("Active Editor", [("Soft-Wrap","editor::ToggleSoftWrap"), ("Show Line Numbers","editor::ToggleLineNumbers"), ("Show Indent Guides","editor::ToggleIndentGuides"), ("Show Inlay Hints","editor::ToggleInlayHints")]).
+    - `code()`: remove ("Parameter Info","editor::ShowSignatureHelp") from Code Completion.
+    - Tests: View shape `["[Tool Windows]","[Appearance]","-","editor::Hover","editor::ShowSignatureHelp","-","zenith_search::RecentFiles","zenith_search::RecentLocations","-","editor::DiffClipboardWithSelection","-","[Active Editor]"]`; labels `["Quick Documentation","Parameter Info","Recent Files","Recent Locations","Compare with Clipboard"]`; Active Editor shape and labels; `labels(submenu(code,"Code Completion"))==["Basic","Word Completion"]`; `count_of(editor::ShowSignatureHelp)==1`. UNLINKED: `"zenith_search::RecentLocations"`.
+  - **R4 Navigate claims, search, reveal** (8 new, 11 claims).
+    - `navigate()` added to `build()` and `bar_action_names()`: Item("Back","workspace::GoBack"); Item("Forward","workspace::GoForward"); Separator; Item("Search Everywhere","zenith_search::Toggle"); Item("Class…","zenith_search::GoToClass"); Item("File…","zenith_search::GoToFile") ALTERNATES→`file_finder::Toggle` (claims upstream "Go to File..."); Item("Symbol…","zenith_search::GoToSymbol") ALTERNATES→`project_symbols::Toggle` (built); Item("Line/Column…","go_to_line::Toggle"); Separator; Item("Select in Project View","pane::RevealInProjectPanel"); Item(`ui::utils::reveal_in_file_manager_label(false)`,"editor::RevealInFileManager"); Item("Jump to Navigation Bar","zenith::JumpToNavigationBar"); Separator; Item("Declaration or Usages","editor::GoToDefinition"); Item("Declaration","editor::GoToDeclaration"); Item("Implementation(s)","editor::GoToImplementation"); Item("Type Declaration","editor::GoToTypeDefinition"); Separator; Item("File Structure","outline::Toggle"); Menu("Call Hierarchy", [("Incoming Calls","call_hierarchy::ShowIncomingCalls"), ("Outgoing Calls","call_hierarchy::ShowOutgoingCalls")]); Separator; Item("Next Highlighted Error","editor::GoToDiagnostic"); Item("Previous Highlighted Error","editor::GoToPreviousDiagnostic"). Find All References stays out (D6, Edit › Find Usages).
+    - Tests: Navigate shape and labels exactly in this order (`"-"` separators, `"[Call Hierarchy]"`); new `navigate_falls_back_to_upstream_finders_without_search` (`extras_where(|n| !n.starts_with("zenith_search::"), false)`: shape has `file_finder::Toggle` and `project_symbols::Toggle`; labels contain "File…" and "Symbol…", not "Go to File..."; `count_of(file_finder::Toggle)==1`).
+    - UNLINKED: `"zenith_search::GoToClass"`, `"zenith_search::GoToSymbol"`, `"zenith::JumpToNavigationBar"`. `linked()`: exact name `"zenith::JumpToNavigationBar" => cfg!(feature = "navbar")` next to `git::DiffBranch`.
+  - **R5 Navigate changes + Bookmarks** (8 new).
+    - After Forward insert: Item("Last Edit Location","editor::GoToPreviousChange"); Item("Next Edit Location","editor::GoToNextChange"); Separator; Menu("Bookmarks", [("Toggle Bookmark","editor::ToggleBookmark"), ("Toggle Bookmark with Label…","editor::ToggleBookmarkWithLabel"), ("Edit Bookmark…","editor::EditBookmark"), SEP, ("Next Bookmark","editor::GoToNextBookmark"), ("Previous Bookmark","editor::GoToPreviousBookmark"), SEP, ("Show All Bookmarks","editor::ViewBookmarks")]). The Separator before Search Everywhere stays.
+    - Tests: Navigate shape and labels updated; Bookmarks shape and labels.
+  - Notes: AI off hides Agent like `COMMIT_MESSAGE`. Not built in B4: Enter Full Screen, Window/Run/Help/app menu (B5). Upstream leftovers stay in View until B5 (docks, Editor Layout ›, GPUI Inspector). `outline_panel::ToggleFocus` is grep-verified only (neither test crate can resolve it). Search-dependent rows grey when search is off (accepted as B3). Last/Next Edit Location is current-file only. Open: `editor_menu.rs` "assistant::InlineAssist" may be a deprecated alias.
 - **B5. Run, Window, Help, app menu.** New test `each_action_appears_once_outside_tools`: walk the tree and collect action names.
 - **B6. Glyph audit** (`crates/zenith` test). Load the default macOS, JetBrains and zenith keymaps (loader *unverified*: check `settings::KeymapFile`). For each bar action, pick the binding the way `platform.rs:349-370` does; assert those keystrokes, in the Workspace>Pane>Editor context, dispatch to the same action (`Keymap::bindings_for_input` *verify*). Fix failures by building the item with the keymap's args; remaining failures go to Q5.
 - **B7 (Q1 answered yes, not gated). Open Recent › live list.** ≤ 10 recent projects + "Manage Projects…", read off the main thread (`workspace` persistence *verify*). New action `zenith_menus::OpenRecentProject { path }`. Rebuild the bar after each project open. Test: the list → items, cap 10.
@@ -255,7 +277,7 @@ New: 0/5 (B8 dropped); worst case 1/5 (B6 fallback hook only).
 
 - [ ] Each menu matches §2 order; submenus open with →; no item reads "Zed" except "Zed Agent".
 - [ ] With an editor focused, no item is permanently grey except debugger items while not debugging.
-- [ ] Glyphs: Find in Files ⇧⌘F, Recent Files ⌘E, Go to Class ⌘O, Line:Column ⌘L, Toggle Bookmark F3; pressing each runs the same item.
+- [ ] Glyphs: Find in Files ⇧⌘F, Recent Files ⌘E, Go to Class ⌘O, Line/Column ⌘L, Toggle Bookmark F3; pressing each runs the same item.
 - [ ] Appearance › Navigation Bar check mark follows Tools › IDE Features.
 - [ ] VoiceOver reads each submenu name and item with its shortcut.
 
