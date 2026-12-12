@@ -407,6 +407,8 @@ fn launch(
     if refuse_if_restricted(workspace, window, cx) {
         return;
     }
+    #[cfg(test)]
+    tests::PAST_FIRST_GATE.with(|past| past.set(past.get() + 1));
     let Some(model) = RunModel::for_project(workspace.project(), cx) else {
         return;
     };
@@ -652,7 +654,7 @@ pub(crate) fn run_controls(
                         IconName::RotateCw,
                         "Rerun",
                         Box::new(RerunLast),
-                        None,
+                        restricted_tooltip("zenith-rerun", restricted),
                     )),
             )
         })
@@ -666,36 +668,81 @@ fn restricted_tooltip(id: &str, restricted: bool) -> Option<&'static str> {
     match id {
         "zenith-run" => Some("Run is off in Restricted Mode. Trust the project to enable it."),
         "zenith-debug" => Some("Debug is off in Restricted Mode. Trust the project to enable it."),
+        "zenith-rerun" => Some("Rerun is off in Restricted Mode. Trust the project to enable it."),
         _ => None,
     }
 }
 
+/// `restricted` is the sentence shown instead of the action tooltip; it is also the label a
+/// screen reader announces, so the off state is never conveyed by the tooltip alone.
 fn run_button(
     id: &'static str,
     icon: IconName,
     title: &'static str,
     action: Box<dyn Action>,
-    tooltip: Option<&'static str>,
+    restricted: Option<&'static str>,
 ) -> IconButton {
     let button = IconButton::new(id, icon)
         .icon_size(crate::BUTTON_ICON)
         .tab_index(0isize)
-        .aria_label(title)
         .on_click(crate::dispatch(action.boxed_clone()));
+    let button = named(button, id, restricted.unwrap_or(title));
+    match restricted {
+        Some(text) => button.tooltip(restricted_tip(id, text)),
+        None => button.tooltip(action_tip(id, title, action)),
+    }
+}
+
+/// The one place a run button's screen-reader label is applied; the test records `label`
+/// here, so what it checks is what is announced.
+#[cfg_attr(not(test), allow(unused_variables))]
+fn named(button: IconButton, id: &'static str, label: &'static str) -> IconButton {
     #[cfg(test)]
-    tests::TOOLTIPS.with(|seen| seen.borrow_mut().push((id, tooltip)));
-    match tooltip {
-        Some(text) => button.tooltip(Tooltip::text(text)),
-        None => button.tooltip(crate::action_tooltip(title, action)),
+    tests::ARIA.with(|seen| seen.borrow_mut().push((id, label)));
+    button.aria_label(label)
+}
+
+/// The restricted tooltip: `text` is both what is built and what the test records, when
+/// the tooltip is shown.
+#[cfg_attr(not(test), allow(unused_variables))]
+fn restricted_tip(
+    id: &'static str,
+    text: &'static str,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    let build = Tooltip::text(text);
+    move |window, cx| {
+        #[cfg(test)]
+        tests::SHOWN.with(|seen| seen.borrow_mut().push((id, text)));
+        build(window, cx)
+    }
+}
+
+/// The trusted tooltip (title and key binding); `title` is what the test records.
+#[cfg_attr(not(test), allow(unused_variables))]
+fn action_tip(
+    id: &'static str,
+    title: &'static str,
+    action: Box<dyn Action>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    let build = crate::action_tooltip(title, action);
+    move |window, cx| {
+        #[cfg(test)]
+        tests::SHOWN.with(|seen| seen.borrow_mut().push((id, title)));
+        build(window, cx)
     }
 }
 
 #[cfg(test)]
 mod tests {
     thread_local! {
-        /// The tooltip override each `run_button` call was given, in render order.
-        pub(super) static TOOLTIPS: std::cell::RefCell<Vec<(&'static str, Option<&'static str>)>> =
+        /// The tooltip text each run button built when its tooltip was shown (hovered).
+        pub(super) static SHOWN: std::cell::RefCell<Vec<(&'static str, &'static str)>> =
             const { std::cell::RefCell::new(Vec::new()) };
+        /// The aria label each `run_button` call applied, in render order.
+        pub(super) static ARIA: std::cell::RefCell<Vec<(&'static str, &'static str)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+        /// How many launches got past the first trust gate (where the refresh starts).
+        pub(super) static PAST_FIRST_GATE: Cell<usize> = const { Cell::new(0) };
     }
 
     use std::{cell::Cell, path::Path, rc::Rc};
@@ -1189,43 +1236,168 @@ mod tests {
         }
     }
 
+    /// Hovers `id`, waits out the tooltip delay and returns what was shown for it.
+    fn hover(id: &'static str, cx: &mut VisualTestContext) -> Vec<&'static str> {
+        super::tests::SHOWN.with(|seen| seen.borrow_mut().clear());
+        // Away first, so the next hover starts a fresh tooltip.
+        cx.simulate_mouse_move(gpui::point(px(5.), px(400.)), None, gpui::Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        let at = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("{id} shown"))
+            .center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        super::tests::SHOWN.with(|seen| {
+            seen.borrow()
+                .iter()
+                .filter(|(shown, _)| *shown == id)
+                .map(|(_, text)| *text)
+                .collect()
+        })
+    }
+
+    const RUN_OFF: &str = "Run is off in Restricted Mode. Trust the project to enable it.";
+    const DEBUG_OFF: &str = "Debug is off in Restricted Mode. Trust the project to enable it.";
+    const RERUN_OFF: &str = "Rerun is off in Restricted Mode. Trust the project to enable it.";
+
+    /// The text recorded is the one `restricted_tip` / `action_tip` build the tooltip view
+    /// from, when gpui shows it on hover (the helpers record and build from one variable).
+    /// The drawn glyphs are not readable in the test platform.
     #[gpui::test]
-    async fn test_run_controls_pass_the_tooltips_for_the_trust_state(cx: &mut TestAppContext) {
+    async fn test_hovering_the_buttons_shows_the_tooltip_for_the_trust_state(
+        cx: &mut TestAppContext,
+    ) {
         let (project, workspace, _, mut cx) = setup_trust("/gate-tooltips", true, cx).await;
         let widget = cx.update(|_, cx| cx.new(|_| Widget(project.clone())));
         workspace.update_in(&mut cx, |workspace, window, cx| {
             workspace.set_titlebar_item(widget.clone().into(), window, cx)
         });
-        let rendered = |cx: &mut VisualTestContext| {
-            super::tests::TOOLTIPS.with(|seen| seen.borrow_mut().clear());
+        let model = model(&project, &mut cx);
+        model.update(&mut cx, |model, cx| {
+            model.started("task:Build".into(), false, Some(TaskId("build".into())), cx)
+        });
+        let render = |cx: &mut VisualTestContext| {
             widget.update(cx, |_, cx| cx.notify());
             cx.run_until_parked();
-            super::tests::TOOLTIPS.with(|seen| seen.borrow().clone())
         };
-        let seen = rendered(&mut cx);
-        assert!(
-            seen.contains(&(
-                "zenith-run",
-                Some("Run is off in Restricted Mode. Trust the project to enable it.")
-            )) && seen.contains(&(
-                "zenith-debug",
-                Some("Debug is off in Restricted Mode. Trust the project to enable it.")
-            )),
-            "restricted: {seen:?}"
+        render(&mut cx);
+        assert_eq!(hover("zenith-run", &mut cx), [RUN_OFF], "restricted run");
+        assert_eq!(
+            hover("zenith-debug", &mut cx),
+            [DEBUG_OFF],
+            "restricted debug"
         );
+        assert_eq!(
+            hover("zenith-rerun", &mut cx),
+            [RERUN_OFF],
+            "restricted rerun"
+        );
+        assert_eq!(
+            hover("zenith-stop", &mut cx),
+            ["Stop"],
+            "stop is never gated"
+        );
+
         trust(&project, &mut cx);
-        let seen = rendered(&mut cx);
-        assert!(
-            seen.contains(&("zenith-run", None)) && seen.contains(&("zenith-debug", None)),
-            "trusted: {seen:?}"
+        render(&mut cx);
+        // "Run (running)": the model is running, so ▶ is in its running state.
+        assert_eq!(
+            hover("zenith-run", &mut cx),
+            ["Run (running)"],
+            "trusted run"
+        );
+        assert_eq!(hover("zenith-debug", &mut cx), ["Debug"], "trusted debug");
+        assert_eq!(hover("zenith-rerun", &mut cx), ["Rerun"], "trusted rerun");
+    }
+
+    /// The label is the one `named` applies (it records and applies the same variable); the
+    /// test platform builds no accessibility tree to read it back from.
+    #[gpui::test]
+    async fn test_restricted_buttons_are_announced_with_the_restricted_sentence(
+        cx: &mut TestAppContext,
+    ) {
+        let (project, workspace, _, mut cx) = setup_trust("/gate-aria", true, cx).await;
+        let widget = cx.update(|_, cx| cx.new(|_| Widget(project.clone())));
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            workspace.set_titlebar_item(widget.clone().into(), window, cx)
+        });
+        let model = model(&project, &mut cx);
+        model.update(&mut cx, |model, cx| {
+            model.started("task:Build".into(), false, Some(TaskId("build".into())), cx)
+        });
+        let labels = |cx: &mut VisualTestContext| {
+            super::tests::ARIA.with(|seen| seen.borrow_mut().clear());
+            widget.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            super::tests::ARIA.with(|seen| seen.borrow().clone())
+        };
+        let seen = labels(&mut cx);
+        for expected in [
+            ("zenith-run", RUN_OFF),
+            ("zenith-debug", DEBUG_OFF),
+            ("zenith-rerun", RERUN_OFF),
+            ("zenith-stop", "Stop"),
+        ] {
+            assert!(
+                seen.contains(&expected),
+                "restricted: {expected:?} in {seen:?}"
+            );
+        }
+        trust(&project, &mut cx);
+        let seen = labels(&mut cx);
+        for expected in [
+            ("zenith-run", "Run (running)"),
+            ("zenith-debug", "Debug"),
+            ("zenith-rerun", "Rerun"),
+        ] {
+            assert!(
+                seen.contains(&expected),
+                "trusted: {expected:?} in {seen:?}"
+            );
+        }
+    }
+
+    /// A restricted click must stop at the first gate, before the refresh and the task
+    /// contexts (which load the shell environment). The second gate alone would also stop
+    /// it, only later.
+    #[gpui::test]
+    async fn test_a_restricted_click_stops_before_the_refresh(cx: &mut TestAppContext) {
+        let (project, _workspace, _, mut cx) = setup_trust("/gate-first", true, cx).await;
+        super::tests::PAST_FIRST_GATE.with(|past| past.set(0));
+        cx.dispatch_action(RunSelected);
+        cx.dispatch_action(DebugSelected);
+        cx.dispatch_action(RerunLast);
+        cx.run_until_parked();
+        assert_eq!(
+            super::tests::PAST_FIRST_GATE.with(Cell::get),
+            0,
+            "restricted"
+        );
+
+        trust(&project, &mut cx);
+        cx.dispatch_action(RunSelected);
+        cx.run_until_parked();
+        assert_eq!(
+            super::tests::PAST_FIRST_GATE.with(Cell::get),
+            1,
+            "trusted: the counter does move"
         );
     }
 
     #[gpui::test]
-    async fn test_a_worktree_added_during_the_refresh_is_gated(cx: &mut TestAppContext) {
+    async fn test_a_worktree_restricted_between_the_click_and_the_refresh_is_gated(
+        cx: &mut TestAppContext,
+    ) {
         let (project, workspace, fallbacks, mut cx) = setup_trust("/gate-race", true, cx).await;
+        super::tests::PAST_FIRST_GATE.with(|past| past.set(0));
         trust(&project, &mut cx);
-        // Trusted at the click; restricted before the refresh lands.
+        // Trusted at the click; restricted before the queued launch task first runs, so only
+        // the gate after the refresh can stop it.
         cx.update(|window, cx| window.dispatch_action(Box::new(RunSelected), cx));
         cx.update(|_, cx| {
             let store = TrustedWorktrees::try_get_global(cx).expect("store");
@@ -1240,6 +1412,11 @@ mod tests {
             });
         });
         cx.run_until_parked();
+        assert_eq!(
+            super::tests::PAST_FIRST_GATE.with(Cell::get),
+            1,
+            "the click passed the first gate"
+        );
         assert_eq!(fallbacks.counts(), (0, 0), "nothing starts");
         assert!(trust_modal(&workspace, &mut cx).is_some(), "trust modal");
     }
@@ -1256,7 +1433,8 @@ mod tests {
         );
         assert_eq!(restricted_tooltip("zenith-run", false), None);
         assert_eq!(restricted_tooltip("zenith-debug", false), None);
-        assert_eq!(restricted_tooltip("zenith-rerun", true), None);
+        assert_eq!(restricted_tooltip("zenith-rerun", true), Some(RERUN_OFF));
+        assert_eq!(restricted_tooltip("zenith-rerun", false), None);
         assert_eq!(restricted_tooltip("zenith-stop", true), None);
     }
 
