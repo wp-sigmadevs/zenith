@@ -42,6 +42,30 @@ impl Action for Fake {
     }
 }
 
+/// Like `Fake`, but carries a value, so a test can tell two items of one action name apart.
+struct Valued(&'static str, u32);
+
+impl Action for Valued {
+    fn boxed_clone(&self) -> Box<dyn Action> {
+        Box::new(Valued(self.0, self.1))
+    }
+    fn partial_eq(&self, other: &dyn Action) -> bool {
+        other
+            .as_any()
+            .downcast_ref::<Valued>()
+            .is_some_and(|other| other.0 == self.0 && other.1 == self.1)
+    }
+    fn name(&self) -> &'static str {
+        self.0
+    }
+    fn name_for_type() -> &'static str {
+        "Valued"
+    }
+    fn build(_: serde_json::Value) -> anyhow::Result<Box<dyn Action>> {
+        anyhow::bail!("Valued is test-only")
+    }
+}
+
 fn arrange(upstream: Vec<Menu>, tools: Menu) -> Vec<Menu> {
     arrange_with(upstream, tools, Vec::new())
 }
@@ -236,12 +260,13 @@ fn arrange_bar_order() {
         upstream(),
         Menu::new("Tools").items([item("T", "tools::T")]),
     );
-    // Refactor and Git have no items yet, so they are left out; the unknown menu sits before Window.
+    // Code, Refactor and Git have no items without extras, so they are left out; the unknown menu
+    // sits before Window.
     assert_eq!(
         names(&arranged),
         [
-            "Zenith", "File", "Edit", "View", "Navigate", "Code", "Run", "Tools", "Plugins",
-            "Window", "Help"
+            "Zenith", "File", "Edit", "View", "Navigate", "Run", "Tools", "Plugins", "Window",
+            "Help"
         ]
     );
     assert_eq!(
@@ -249,8 +274,12 @@ fn arrange_bar_order() {
         [
             "editor::Undo",
             "-",
+            "editor::ToggleComments",
+            "-",
             "editor::SelectAll",
             "-",
+            "editor::MoveLineUp",
+            "editor::MoveLineDown",
             "editor::DuplicateLineDown"
         ]
     );
@@ -262,14 +291,8 @@ fn arrange_moves_and_relabels() {
         upstream(),
         Menu::new("Tools").items([item("T", "tools::T")]),
     );
-    assert_eq!(
-        shape(find(&arranged, "Code")),
-        [
-            "editor::ToggleComments",
-            "editor::MoveLineUp",
-            "editor::MoveLineDown"
-        ]
-    );
+    // Without extras nothing moves to Code.
+    assert!(!names(&arranged).contains(&"Code".to_string()));
     assert_eq!(
         labels(find(&arranged, "Help")),
         ["Find Action…", "View Telemetry"]
@@ -974,6 +997,99 @@ fn upstream_items_the_bar_items_repeat_stay_single_and_keep_their_place() {
     );
 }
 
+fn count_of(menus: &[Menu], name: &str) -> usize {
+    let mut all = Vec::new();
+    all_action_names(menus, &mut all);
+    all.iter().filter(|n| *n == name).count()
+}
+
+#[test]
+fn spec_claims_upstream_item_with_its_args() {
+    let upstream = vec![
+        menu("Zed", vec![item("About Zed", "zed::About")]),
+        menu("Edit", vec![item("Undo", "editor::Undo")]),
+        menu(
+            "Go",
+            vec![
+                item("Back", "workspace::GoBack"),
+                MenuItem::os_action(
+                    "Select All",
+                    Valued("editor::SelectAll", 7),
+                    gpui::OsAction::SelectAll,
+                ),
+            ],
+        ),
+    ];
+    let extras: Extras = vec![(
+        "Edit",
+        vec![bar_items::action(
+            "Select Everything",
+            Box::new(Valued("editor::SelectAll", 0)),
+        )],
+    )];
+    let arranged = arrange_with(upstream, Menu::new("Tools"), extras);
+    assert_eq!(count_of(&arranged, "editor::SelectAll"), 1);
+    match find(&arranged, "Edit").items.first() {
+        Some(MenuItem::Action {
+            name,
+            action,
+            os_action,
+            ..
+        }) => {
+            assert_eq!(name.as_ref(), "Select Everything");
+            assert!(action.partial_eq(&Valued("editor::SelectAll", 7)));
+            assert!(matches!(os_action, Some(gpui::OsAction::SelectAll)));
+        }
+        _ => panic!("Edit does not lead with the claimed item"),
+    }
+    assert_eq!(shape(find(&arranged, "Navigate")), ["workspace::GoBack"]);
+}
+
+#[test]
+fn claims_reach_submenus_and_drop_an_emptied_one() {
+    let upstream = vec![
+        menu("Zed", vec![item("About Zed", "zed::About")]),
+        menu(
+            "View",
+            vec![
+                item("Project Panel", "project_panel::ToggleFocus"),
+                MenuItem::submenu(menu(
+                    "Editor Layout",
+                    vec![MenuItem::action(
+                        "Split Up",
+                        Valued("workspace::SplitUp", 1),
+                    )],
+                )),
+            ],
+        ),
+    ];
+    let extras: Extras = vec![(
+        "Window",
+        vec![MenuItem::submenu(menu(
+            "Editor Tabs",
+            vec![bar_items::action(
+                "Split Up",
+                Box::new(Valued("workspace::SplitUp", 0)),
+            )],
+        ))],
+    )];
+    let arranged = arrange_with(upstream, Menu::new("Tools"), extras);
+    assert_eq!(count_of(&arranged, "workspace::SplitUp"), 1);
+    assert_eq!(
+        shape(find(&arranged, "View")),
+        ["project_panel::ToggleFocus"]
+    );
+    match find(&arranged, "Window").items.first() {
+        Some(MenuItem::Submenu(tabs)) => match tabs.items.first() {
+            Some(MenuItem::Action { action, .. }) => {
+                assert!(action.partial_eq(&Valued("workspace::SplitUp", 1)));
+            }
+            _ => panic!("Editor Tabs holds no action"),
+        },
+        _ => panic!("Window does not lead with Editor Tabs"),
+    }
+}
+
 #[test]
 fn unresolved_bar_items_are_skipped() {
     // Nothing from the Zenith crates is linked: Refactor keeps only Rename, and the
@@ -1001,21 +1117,27 @@ fn unresolved_bar_items_are_skipped() {
         ]
     );
     assert_eq!(shape(find(&arranged, "Run")), ["task::Spawn"]);
-    // Nothing resolves: Refactor and Git are left out, Code is just the moved items.
+    // Nothing resolves: Code, Refactor and Git are left out; Edit keeps its upstream items.
     let none = with_extras(extras_where(|_| false, false));
     assert_eq!(
         names(&none),
         [
-            "Zenith", "File", "Edit", "View", "Navigate", "Code", "Run", "Tools", "Plugins",
-            "Window", "Help"
+            "Zenith", "File", "Edit", "View", "Navigate", "Run", "Tools", "Plugins", "Window",
+            "Help"
         ]
     );
     assert_eq!(
-        shape(find(&none, "Code")),
+        shape(find(&none, "Edit")),
         [
+            "editor::Undo",
+            "-",
             "editor::ToggleComments",
+            "-",
+            "editor::SelectAll",
+            "-",
             "editor::MoveLineUp",
-            "editor::MoveLineDown"
+            "editor::MoveLineDown",
+            "editor::DuplicateLineDown"
         ]
     );
 }

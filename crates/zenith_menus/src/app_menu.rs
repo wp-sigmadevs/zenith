@@ -23,20 +23,15 @@ const DROP: &[&str] = &[
     "collab_panel::ToggleFocus",
 ];
 
-/// Edit and Selection items that PhpStorm keeps in its Code menu.
-const CODE: &[&str] = &[
-    "editor::ToggleComments",
-    "editor::MoveLineUp",
-    "editor::MoveLineDown",
-];
-
 const COMMAND_PALETTE: &str = "command_palette::Toggle";
 const ABOUT: &str = "zed::About";
 
 /// Upstream menu bar plus the Tools menu, in PhpStorm order. `extras` lead their menus; where
-/// one repeats an upstream item that moved to Code, the upstream item takes its place. Empty
-/// menus are left out, and no upstream action survives except through the DROP list.
-pub(crate) fn arrange(upstream: Vec<Menu>, tools: Menu, mut extras: Extras) -> Vec<Menu> {
+/// one repeats an upstream item (same action name), that upstream item takes its place under the
+/// extra's label, args intact (`claim`). Empty menus are left out, and no upstream action
+/// survives except through the DROP list.
+pub(crate) fn arrange(mut upstream: Vec<Menu>, tools: Menu, mut extras: Extras) -> Vec<Menu> {
+    claim(&mut upstream, &mut extras);
     // The "Zenith" extras do not lead the app menu: they follow its About row.
     let mut after_about = extras
         .iter()
@@ -45,7 +40,6 @@ pub(crate) fn arrange(upstream: Vec<Menu>, tools: Menu, mut extras: Extras) -> V
         .unwrap_or_default();
     let mut bar: Vec<Menu> = BAR.iter().map(|name| Menu::new(*name)).collect();
     let mut extra = Vec::new();
-    let mut code = Vec::new();
     let mut help = Vec::new();
     for (index, menu) in upstream.into_iter().enumerate() {
         let is_app_menu = index == 0;
@@ -63,8 +57,6 @@ pub(crate) fn arrange(upstream: Vec<Menu>, tools: Menu, mut extras: Extras) -> V
             };
             if DROP.contains(&name) {
                 continue;
-            } else if CODE.contains(&name) {
-                code.push(item);
             } else if name == COMMAND_PALETTE {
                 help.push(relabel(item, "Find Action…"));
             } else if is_app_menu {
@@ -91,21 +83,8 @@ pub(crate) fn arrange(upstream: Vec<Menu>, tools: Menu, mut extras: Extras) -> V
             }),
         }
     }
-    let mut front: Vec<(&str, Vec<MenuItem>)> = vec![("Code", code), ("Help", help)];
-    for (name, mut items) in extras {
-        if name == "Code" {
-            for item in &mut items {
-                let label = label(item).cloned();
-                let moved = front[0].1.iter().position(|up| {
-                    !action_name(item).is_empty() && action_name(up) == action_name(item)
-                });
-                if let (Some(label), Some(at)) = (label, moved) {
-                    *item = relabel(front[0].1.remove(at), &label);
-                }
-            }
-        }
-        front.push((name, items));
-    }
+    let mut front: Vec<(&str, Vec<MenuItem>)> = vec![("Help", help)];
+    front.extend(extras);
     for (name, moved) in front {
         if let Some(slot) = bar.iter_mut().find(|slot| slot.name == name) {
             // Moved items lead; a separator keeps each group apart from what was already there.
@@ -132,6 +111,57 @@ pub(crate) fn arrange(upstream: Vec<Menu>, tools: Menu, mut extras: Extras) -> V
     // Only when Window is empty and so was left out above.
     arranged.append(&mut extra);
     arranged
+}
+
+/// Replaces each extra action with the first upstream item of the same action name (menus in
+/// order, submenus included), relabelled, so the extra keeps the upstream args and OS action. An
+/// upstream submenu left with only separators is removed.
+fn claim(upstream: &mut [Menu], extras: &mut Extras) {
+    for (_, items) in extras.iter_mut() {
+        claim_items(upstream, items);
+    }
+}
+
+fn claim_items(upstream: &mut [Menu], items: &mut [MenuItem]) {
+    for item in items {
+        if let MenuItem::Submenu(submenu) = &mut *item {
+            claim_items(upstream, &mut submenu.items);
+            continue;
+        }
+        let (key, Some(own)) = (action_name(item), label(item).cloned()) else {
+            continue;
+        };
+        if let Some(taken) = upstream
+            .iter_mut()
+            .find_map(|menu| take(&mut menu.items, key))
+        {
+            *item = relabel(taken, &own);
+        }
+    }
+}
+
+fn take(items: &mut Vec<MenuItem>, name: &str) -> Option<MenuItem> {
+    for at in 0..items.len() {
+        match items.get_mut(at) {
+            Some(MenuItem::Action { action, .. }) if action.name() == name => {
+                return Some(items.remove(at));
+            }
+            Some(MenuItem::Submenu(submenu)) => {
+                if let Some(taken) = take(&mut submenu.items, name) {
+                    if submenu
+                        .items
+                        .iter()
+                        .all(|item| matches!(item, MenuItem::Separator))
+                    {
+                        items.remove(at);
+                    }
+                    return Some(taken);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Drops leading, trailing and repeated separators.
