@@ -1,52 +1,60 @@
-## Handoff — Zenith — 2026-12-12 (home, `~/GithubProjects/zenith`, branch `ui/00-design-tokens`)
-Standing rules: push only on the owner's word; agents never push; commit named paths (`git commit --only`, `git add` untracked first); Sonnet builds, Opus plans and reviews every round, never Fable; main session runs gates unpiped; sabotage every new test (must FAIL at runtime); T2 cap 3 rounds; `df -h ~` >= 30 GiB before builds (68 GiB at last check); work only on this branch; owner edits settings.json.
+## Handoff — Zenith — 2026-12-13 (home, `~/GithubProjects/zenith`, branch `ui/00-design-tokens`)
 
-### Done
-- Trust 9.4b built, reviewed, committed AND PUSHED (owner said "push"; origin head `175e60f908`): `5493c80423` (gate: global `workspace::security_modal::ZenithRunGate`, `zenith_trust/src/run_gate.rs`, 16 tests in `run_gate_tests.rs`, copy fixes in `modal.rs`/`banner.rs`), `1852364e6c` (site 9, `debugger_ui/src/session/running.rs` `rerun_session`: 3-line hook + appended `zenith_refuses_rerun` block, test extended), `175e60f908` (HANDOFF.md 12287 B). Upstream sites now 9 (tasks.rs +1, debugger_panel.rs +3, running.rs hook+block, security_modal.rs appended block).
-- Gates after last code edit: nextest (zenith_trust, workspace, tasks_ui, debugger_ui, zenith_title_bar, zenith_scratches) 671 pass exit 0; `./script/clippy -p zenith_trust -p workspace -p debugger_ui` exit 0; `cargo check -p zenith` exit 0. Sabotage: every hook removal fails its tests at runtime.
-- Opus code + security review R1 (no MUST, no exploitable bypass), R2 fix diff (no MUST), delta review of site 9 (no MUST; its SHOULD applied). Docs: UI-09 §6 and 9.4b sections, HANDOFF.md §2, fork-findings updated.
+Standing rules: push only on the owner's word per batch, only this branch; agents never push; commit named paths (`git commit --only`, `git add` untracked first); Sonnet builds, Opus reviews every round (never Fable); main session runs gates unpiped after the last edit; every new test sabotaged (must FAIL at runtime). Autopilot ON (full, session) until 01:10 2026-12-13. Disk floor 30 GiB (`df -h ~`); 61 GiB free now.
+
+### Done (all pushed; origin = local = `fa65a97734`, tree clean)
+- UI-55 55.5 toasts → `MessageNotification::zenith` (`43b541a6ca`, docs `437949be43`); Opus + a11y review, no MUST. Toasts not spoken on arrival (gpui has no live region) and toast buttons not Tab-reachable: recorded in UI-55 §8.
+- UI-07b menu bar (`crates/zenith_menus`): B1 claim pool `61012dec2b`; B2 SEP + tidy `3ef2fbc79c`; B2b alternates live only when feature enabled `746ffb3a8a`; B3 Edit menu R1–R3 `1facf96c8a`, `fc73a7b1f3`, `e530db10de`; test-support manifest fix `4c24c131df`; B4 spec `95fabdd4ba`; B4 R1 View › Tool Windows `8f02925813`; docs `58ca657d09`.
+- Agent notes committed `fa65a97734` (`.claude/agent-memory/rust-core-engineer/`).
 
 ### In Flight
-- Opus `lead-engineer` read-only review of UI-55 (dialogs + toasts) running in background (agent ad94a621c48b42813); output = MUST fixes, what is built, exact chunk 55.1 for one Sonnet builder, open owner Qs. Not edited anything. If its report is lost: re-run it (cap scope to 55.1; UI-55.2 is T2).
+- UI-07b B4 (View + Navigate), R1 of 5 built. R2–R5 spec in `project-docs/plan/ui/UI-07b-menu-bar-phpstorm.md` §5 B4. No agents running.
 
 ### Decisions Made
-- 2026-12-12 owner: "go with your recommendation" on both open 9.4b items: (a) gate `rerun_session` before the scenario `take()` (built); (b) no re-check after the debug PID picker/save step (accepted; not exploitable, needs user to revoke trust mid-wait).
-- Round-1 guard against toggle-closing the trust dialog removed: no-op (`SecurityModal::on_before_dismiss` returns `Dismiss(false)`), its test could not fail.
-- Helper named `zenith_refuse` (not `zenith_refuse_run`): rustfmt would wrap the 3-line hook.
-- Owner 2026-12-12: hold the app check; push done.
+- B2b (owner): alternate counts live only when its Zenith feature is enabled; problems pair has no switch, stays build_action-only.
+- D6: each action appears once outside Tools. B3 excluded: New › Project, Permalink to Line, Find Next/Previous, Emoji & Symbols. B4 deferred: Enter Full Screen (`zed::ToggleFullScreen` lives in zed binary), Bookmarks tool-window row (stays under Navigate), Find All References (stays Edit › Find Usages).
+- Terminal row uses `terminal_panel::Toggle` to match upstream.
 
 ### What Failed
-- Opus security-engineer hit its 50-turn limit with no report; recovered with SendMessage ("deliver your report now"). Brief it to report by turn ~35.
-- First invisible-worktree test passed vacuously: project holds invisible worktrees weakly (keep the handle) and a single-file worktree is auto-trusted once any folder is trusted (use a directory worktree).
+- Disk fell below 30 GiB twice (21, 28 GiB); `rm -rf target/debug` on owner's word freed 72–81 GiB each time.
+- E0004 on `RemoteConnectionOptions::Mock` — manifest forward missing since `26445c9642`; fixed `4c24c131df` (memory: test-support-feature-forward).
+- My python replace mangled the UI-07b B3 R1 line; repaired `58ca657d09` (memory: doc-edits-use-edit-tool).
+- `cargo fmt --check` fails on `crates/zenith_about/src/window.rs` (old drift, not ours; do not reflow).
 
 ### Blockers
-- none. Owner-only: app check (held), popover copy confirm in `crates/zenith_title_bar/src/restricted.rs` ("Tasks and debug configurations"), 9.5 optional (Q1, recommend yes later).
+- none. Owner-only: app check ON HOLD (`script/bundle-mac -i`; UI-09 §7, VoiceOver, 55.5 toasts, UI-07b B1–B4 menus); popover copy confirm in `crates/zenith_title_bar/src/restricted.rs` ("Tasks and debug configurations"); optional UI-09 9.5; gpui `aria_live` follow-up needs lead-engineer plan-02 hook decision.
 
 ### Worktrees
 - none (main checkout only).
 
 ### Files Touched
-- Committed and pushed, see Done. Uncommitted: `.claude/agent-memory/rust-core-engineer/MEMORY.md` (M), `run-gate-facts.md` (untracked; may still call decision (a) open): agent notes, left alone. This brief replaces `.claude/handoff-9-4b-plan.md` (git rm).
+- `crates/zenith_menus/src/{bar_items,app_menu,editor_menu,tests}.rs`; `crates/zenith/src/zenith.rs` (`linked()`); `crates/zenith_title_bar/Cargo.toml` + two dev-dep lines; `crates/workspace/src/notifications.rs` (appended block); plan docs UI-07b, UI-55, README.
 
 ### Measurements
-- nextest 671 tests in ≈14 s warm; 9.4b numstat `tasks.rs` 1 0, `debugger_panel.rs` 3 0.
+- Gates at B4 R1: nextest `zenith_menus` 69/69; `every_menu_action_name_resolves` exit 0; clippy `-p zenith_menus -p zenith --tests -D warnings` exit 0; fmt exit 0; `cargo check -p zenith` exit 0. 55.5: nextest 828/828. Test-support fix: nextest `-p zenith -p zenith_menus` 81/81.
+- Upstream hook budget UI-07b: 5 lines, used 0.
 
 ### Rejected — do not rebuild
-- Per-task cwd/source exemption (bypass). Dedupe of three `is_restricted` copies (only if a 4th appears). Removing `run.rs`/scratches gates. Narrowing banner wording instead of gating.
-- A modal-already-open guard in `run_gate.rs` (no-op, see above).
+- Per-task cwd exemption (trust bypass); dedupe of `is_restricted` copies; modal-already-open guard (no-op).
+- Wiring an alternate on feature-off (owner B2b decision overrides).
 
 ### Dead ends
-- `Update Zed` in `crates/workspace/src/notifications.rs:1409` is a dev-only notification preview, not user-visible: leave. Feedback queue items 11/12 (Update label, ignored auto_update test) are already done in code (`#[ignore]` present).
+- IDE diagnostics stale after menu edits (`tidy_items`, tuple pattern, unused imports): cargo/clippy clean each time — trust cargo, not the IDE.
+- Cause of E0004 was NOT recent_projects source, menu changes, or combined `-p` flags.
 
 ### Open questions
-- UNVERIFIED in the running app: 9.2, 9.3, 9.4, 9.4b; installed bundle predates 9.2. Unconfirmed upstream trust items (not 9.4b bugs): single-file auto-trust (`trusted_worktrees.rs` ~599-616) may let a file dropped into a trusted window offer its folder's package.json scripts/build.rs; task context (`cargo metadata`, `rust.rs` ~1230) builds before the gate. Both in UI-09 §9.4b and fork-findings. Refused tasks still enter task history (known, accepted).
-- Owner checks: `script/bundle-mac -i`, UI-09 §7, VoiceOver, UI-14.3, UI-16.1-16.3, UI-15.1-15.4.
+- Feature-off panel rows (Laravel, TODO) stay listed in Tool Windows with no handler: owner call (unverified UX).
+- `"terminal_panel" => cfg!(feature="terminal_agent_tabs")` in `linked()` and `outline_panel::ToggleFocus` unproven by any test (not sabotage-able under default features).
+- Fake upstream View in tests lacks Git/Outline/Debug/Agent/Diagnostics rows; those claims only generic-tested.
+- Entries twin fallback also reaches the editor context menu: accepted, unverified.
+- No evidence T2 55.2 had Opus+security review (UI-55 doc open item).
+- None of the menu changes seen in the running app.
 
 ### Reproduce
-`export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`; `cargo nextest run -p zenith_trust -p workspace -p tasks_ui -p debugger_ui -p zenith_title_bar -p zenith_scratches`; `./script/clippy -p zenith_trust -p workspace -p debugger_ui`; `cargo check -p zenith`; `git diff --numstat origin/main -- crates/workspace/src/tasks.rs crates/debugger_ui/src/debugger_panel.rs`.
+- `CARGO_INCREMENTAL=0 cargo check -p zenith`; `cargo nextest run -p zenith_menus`; `cargo nextest run -p zenith every_menu_action_name_resolves`; `cargo clippy -p zenith_menus -p zenith --tests -- -D warnings`; `cargo fmt -p zenith_menus -p zenith -- --check`; `cargo check -p zenith_agent_review --tests`.
 
 ### Resume With
-Resume Zenith on `ui/00-design-tokens` (pushed at `175e60f908`). Read CLAUDE.md, this brief, `project-docs/HANDOFF.md` §2/§4. Collect the UI-55 lead-engineer review, apply its MUSTs to `project-docs/plan/ui/UI-55*.md`, then build 55.1 with one Sonnet builder (Opus reviews each round; push only on the owner's word).
+Resume Zenith (`~/GithubProjects/zenith`, `ui/00-design-tokens`). Read CLAUDE.md and this brief. Build UI-07b B4 R2 (View › Appearance + `bar_items::check` pass; delete `minimap::menu_item`, `sticky::menu_items`) with one Sonnet rust-core-engineer from plan §5 B4; run gates unpiped, Opus code-review, commit locally; push only on my word.
 
 ### Start With
-none (collect the UI-55 review first; `/sc-why` only if a guard blocks).
+none (check `df -h ~` ≥ 30 GiB before building). Later after R5: accessibility review + owner §7 bundle check, then B5 (Run/Window/Help/app menu; claim-About hazard, UI-48 `run()` merge conflict), B6 glyph audit, B7 Open Recent.
