@@ -4,7 +4,7 @@ Open the row for your task, then only the file it links.
 
 | Task | Where | Notes |
 |---|---|---|
-| What's built, what's next, machine setup | [HANDOFF.md](../../HANDOFF.md) | §2 state table + machine facts + plan-03 open issues, §4 next steps, §2b rebrand keep-as-"Zed" list |
+| What's built, what's next, machine setup | [HANDOFF.md](../../HANDOFF.md) | §2 short state + machine facts, §4 open next steps; old state rows, §2b rebrand keep-as-"Zed" list and dated statuses are in [HANDOFF-archive.md](../../HANDOFF-archive.md) |
 | Resume the last session | [.claude/handoff-*.md](../../../.claude) | Exactly one brief; newest session's state, failures, reproduce commands |
 | Roadmap, phases, plan status | [plan/README.md](../../plan/README.md) | Index of the 44 plan docs; status ⬜ 🟨 🔨 ⏸ ✅ (legend in the file) |
 | Plan status vs code, audit (2026-11-22) | [plan/status-2026-11-22.md](../../plan/status-2026-11-22.md), [plan/audit-2026-11-22.md](../../plan/audit-2026-11-22.md) | Snapshot: what's left per plan; security/code audit |
