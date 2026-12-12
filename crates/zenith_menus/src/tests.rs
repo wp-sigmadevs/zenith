@@ -1093,7 +1093,6 @@ fn bar_items_follow_phpstorm_order() {
             "git::Fetch",
             "-",
             "[Branches]",
-            "git_panel::ToggleFocus",
             "-",
             "[Uncommitted Changes]",
             "[Current File]",
@@ -1101,6 +1100,50 @@ fn bar_items_follow_phpstorm_order() {
             "git::Init",
             "git::Clone",
             "git::GenerateCommitMessage",
+        ]
+    );
+    assert_eq!(count_of(&arranged, "git_panel::ToggleFocus"), 1);
+    // Upstream's project and terminal panel rows are claimed into Tool Windows; its Collab Panel is dropped.
+    let view = find(&arranged, "View");
+    assert_eq!(shape(view), ["[Tool Windows]"]);
+    let tool_windows = submenu(view, "Tool Windows");
+    assert_eq!(
+        shape(tool_windows),
+        [
+            "project_panel::ToggleFocus",
+            "debug_panel::ToggleFocus",
+            "zenith_problems::ToggleFocus",
+            "outline_panel::ToggleFocus",
+            "git_panel::ToggleFocus",
+            "terminal_panel::Toggle",
+            "-",
+            "agent::ToggleFocus",
+            "zenith_agent_review::ToggleFocus",
+            "zenith_laravel::ToggleLaravelPanel",
+            "zenith_nextjs::ToggleNextJsPanel",
+            "zenith_deploy::ToggleFocus",
+            "zenith_scratches::ToggleFocus",
+            "zenith_todo::ToggleFocus",
+            "zenith_wordpress::ToggleWpHooksPanel",
+        ]
+    );
+    assert_eq!(
+        labels(tool_windows),
+        [
+            "Project",
+            "Debug",
+            "Problems",
+            "Structure",
+            "Git",
+            "Terminal",
+            "Agent",
+            "Agent Review",
+            "Laravel",
+            "Next.js",
+            "Remote Host",
+            "Scratches",
+            "TODO",
+            "WordPress Hooks",
         ]
     );
     // Ours lead, then upstream's own Run items.
@@ -1542,6 +1585,18 @@ fn commit_message_is_hidden_without_ai() {
     assert!(!has(true));
 }
 
+#[test]
+fn agent_tool_window_is_hidden_without_ai() {
+    let count = |ai_disabled| {
+        count_of(
+            &with_extras(extras_where(|_| true, ai_disabled)),
+            bar_items::AGENT_PANEL,
+        )
+    };
+    assert_eq!(count(false), 1);
+    assert_eq!(count(true), 0);
+}
+
 fn depth(item: &MenuItem) -> usize {
     match item {
         MenuItem::Submenu(menu) => 1 + menu.items.iter().map(depth).max().unwrap_or(0),
@@ -1612,6 +1667,14 @@ const UNLINKED: &[&str] = &[
     "zenith_scratches::",
     "zenith_templates::",
     "zenith_http::",
+    "outline_panel::",
+    "terminal_panel::",
+    "zenith_todo::",
+    "zenith_deploy::",
+    "zenith_wordpress::",
+    "zenith_laravel::",
+    "zenith_nextjs::",
+    "zenith_agent_review::",
     "git::DiffBranch",
     // `zenith_search` is not linked; `FindInFiles` is covered by `search_actions` below.
     "zenith_search::ReplaceInFiles",

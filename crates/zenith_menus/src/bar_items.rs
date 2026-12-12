@@ -1,4 +1,4 @@
-//! Menu-bar items PhpStorm has and upstream's bar lacks: the File and Edit menus, most of Code, all of
+//! Menu-bar items PhpStorm has and upstream's bar lacks: the File and Edit menus, View › Tool Windows, most of Code, all of
 //! Refactor and Git, the head of Run and Window, and the app menu's Check for Updates (plan 44 item 14, chunk M2).
 //!
 //! Each menu is a `Spec` resolved by action name, as the editor menu is: an action whose
@@ -95,8 +95,10 @@ fn refactor() -> Vec<Spec> {
     ]
 }
 
-/// The name of the one action hidden while AI is disabled.
 pub(crate) const COMMIT_MESSAGE: &str = "git::GenerateCommitMessage";
+pub(crate) const AGENT_PANEL: &str = "agent::ToggleFocus";
+/// The actions hidden while AI is disabled.
+const AI_ONLY: [&str; 2] = [COMMIT_MESSAGE, AGENT_PANEL];
 
 fn git() -> Vec<Spec> {
     use Spec::{Item, Menu, Separator};
@@ -117,7 +119,6 @@ fn git() -> Vec<Spec> {
                 ("Create Pull Request", "git::CreatePullRequest"),
             ],
         ),
-        Item("Git Tool Window", "git_panel::ToggleFocus"),
         Separator,
         Menu(
             "Uncommitted Changes",
@@ -145,6 +146,29 @@ fn git() -> Vec<Spec> {
         Item("Clone Repository…", "git::Clone"),
         Item("Generate Commit Message", COMMIT_MESSAGE),
     ]
+}
+
+fn view() -> Vec<Spec> {
+    vec![Spec::Menu(
+        "Tool Windows",
+        vec![
+            ("Project", "project_panel::ToggleFocus"),
+            ("Debug", "debug_panel::ToggleFocus"),
+            ("Problems", "zenith_problems::ToggleFocus"),
+            ("Structure", "outline_panel::ToggleFocus"),
+            ("Git", "git_panel::ToggleFocus"),
+            ("Terminal", "terminal_panel::Toggle"),
+            SEP,
+            ("Agent", AGENT_PANEL),
+            ("Agent Review", "zenith_agent_review::ToggleFocus"),
+            ("Laravel", "zenith_laravel::ToggleLaravelPanel"),
+            ("Next.js", "zenith_nextjs::ToggleNextJsPanel"),
+            ("Remote Host", "zenith_deploy::ToggleFocus"),
+            ("Scratches", "zenith_scratches::ToggleFocus"),
+            ("TODO", "zenith_todo::ToggleFocus"),
+            ("WordPress Hooks", "zenith_wordpress::ToggleWpHooksPanel"),
+        ],
+    )]
 }
 
 fn run() -> Vec<Spec> {
@@ -289,13 +313,13 @@ fn window() -> Vec<Spec> {
     ]
 }
 
-/// The eight menus' items, in bar order. `resolve` turns an action name into an action.
+/// The nine menus' items, in bar order. `resolve` turns an action name into an action.
 pub(crate) fn build(
     mut resolve: impl FnMut(&str) -> Option<Box<dyn Action>>,
     ai_disabled: bool,
 ) -> Extras {
     let mut resolve = |name: &str| {
-        if ai_disabled && name == COMMIT_MESSAGE {
+        if ai_disabled && AI_ONLY.contains(&name) {
             return None;
         }
         resolve(name)
@@ -304,6 +328,7 @@ pub(crate) fn build(
         ("Zenith", app()),
         ("File", file()),
         ("Edit", edit()),
+        ("View", view()),
         ("Code", code()),
         ("Refactor", refactor()),
         ("Run", run()),
@@ -318,7 +343,7 @@ pub(crate) fn build(
     .collect()
 }
 
-/// Every action name the Zenith, File, Edit, Code, Refactor, Run, Git and Window menus look up, plus every
+/// Every action name the Zenith, File, Edit, View, Code, Refactor, Run, Git and Window menus look up, plus every
 /// `ALTERNATES` pair, for tests that check they exist.
 pub fn bar_action_names() -> Vec<&'static str> {
     let mut names = Vec::new();
@@ -326,6 +351,7 @@ pub fn bar_action_names() -> Vec<&'static str> {
         app(),
         file(),
         edit(),
+        view(),
         code(),
         refactor(),
         run(),
