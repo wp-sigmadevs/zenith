@@ -150,11 +150,24 @@ fn upstream() -> Vec<Menu> {
         menu(
             "Go",
             vec![
-                item("Back", "workspace::GoBack"),
+                item("Back", "pane::GoBack"),
+                item("Forward", "pane::GoForward"),
                 MenuItem::separator(),
                 item("Command Palette...", "command_palette::Toggle"),
                 MenuItem::separator(),
                 item("Go to File...", "file_finder::Toggle"),
+                item("Go to Symbol in Editor...", "outline::Toggle"),
+                item("Go to Line/Column...", "go_to_line::Toggle"),
+                MenuItem::separator(),
+                item("Go to Definition", "editor::GoToDefinition"),
+                item("Go to Declaration", "editor::GoToDeclaration"),
+                item("Go to Type Definition", "editor::GoToTypeDefinition"),
+                item("Find All References", "editor::FindAllReferences"),
+                item("Show Incoming Calls", "call_hierarchy::ShowIncomingCalls"),
+                item("Show Outgoing Calls", "call_hierarchy::ShowOutgoingCalls"),
+                MenuItem::separator(),
+                item("Next Problem", "editor::GoToDiagnostic"),
+                item("Previous Problem", "editor::GoToPreviousDiagnostic"),
             ],
         ),
         menu("Run", vec![item("Spawn Task", "task::Spawn")]),
@@ -306,7 +319,21 @@ fn arrange_moves_and_relabels() {
     );
     assert_eq!(
         labels(find(&arranged, "Navigate")),
-        ["Back", "Go to File..."]
+        [
+            "Back",
+            "Forward",
+            "Go to File...",
+            "Go to Symbol in Editor...",
+            "Go to Line/Column...",
+            "Go to Definition",
+            "Go to Declaration",
+            "Go to Type Definition",
+            "Find All References",
+            "Show Incoming Calls",
+            "Show Outgoing Calls",
+            "Next Problem",
+            "Previous Problem",
+        ]
     );
     let app = find(&arranged, "Zenith");
     assert_eq!(labels(app), ["About Zenith", "Install CLI", "Quit Zenith"]);
@@ -1253,6 +1280,86 @@ fn bar_items_follow_phpstorm_order() {
             "Icon Theme…",
         ]
     );
+    // Upstream's Command Palette moved to Help, Find All References went to Edit › Find Usages and
+    // "Go to File..." yields to Search Everywhere's File… (an alternate); nothing else is left.
+    let navigate = find(&arranged, "Navigate");
+    assert_eq!(
+        shape(navigate),
+        [
+            "pane::GoBack",
+            "pane::GoForward",
+            "-",
+            "zenith_search::Toggle",
+            "zenith_search::GoToClass",
+            "zenith_search::GoToFile",
+            "zenith_search::GoToSymbol",
+            "go_to_line::Toggle",
+            "-",
+            "pane::RevealInProjectPanel",
+            "editor::RevealInFileManager",
+            "zenith::JumpToNavigationBar",
+            "-",
+            "editor::GoToDefinition",
+            "editor::GoToDeclaration",
+            "editor::GoToImplementation",
+            "editor::GoToTypeDefinition",
+            "-",
+            "outline::Toggle",
+            "[Call Hierarchy]",
+            "-",
+            "editor::GoToDiagnostic",
+            "editor::GoToPreviousDiagnostic",
+        ]
+    );
+    assert_eq!(
+        labels(navigate),
+        [
+            "Back",
+            "Forward",
+            "Search Everywhere",
+            "Class…",
+            "File…",
+            "Symbol…",
+            "Line/Column…",
+            "Select in Project View",
+            ui::utils::reveal_in_file_manager_label(false),
+            "Jump to Navigation Bar",
+            "Declaration or Usages",
+            "Declaration",
+            "Implementation(s)",
+            "Type Declaration",
+            "File Structure",
+            "Next Highlighted Error",
+            "Previous Highlighted Error",
+        ]
+    );
+    let call_hierarchy = submenu(navigate, "Call Hierarchy");
+    assert_eq!(
+        shape(call_hierarchy),
+        [
+            "call_hierarchy::ShowIncomingCalls",
+            "call_hierarchy::ShowOutgoingCalls"
+        ]
+    );
+    assert_eq!(labels(call_hierarchy), ["Incoming Calls", "Outgoing Calls"]);
+    // Each claimed upstream row appears once, under its PhpStorm label.
+    for name in [
+        "pane::GoBack",
+        "pane::GoForward",
+        "go_to_line::Toggle",
+        "outline::Toggle",
+        "editor::GoToDefinition",
+        "editor::GoToDeclaration",
+        "editor::GoToTypeDefinition",
+        "call_hierarchy::ShowIncomingCalls",
+        "call_hierarchy::ShowOutgoingCalls",
+        "editor::GoToDiagnostic",
+        "editor::GoToPreviousDiagnostic",
+        "editor::FindAllReferences",
+    ] {
+        assert_eq!(count_of(&arranged, name), 1, "{name}");
+    }
+    assert_eq!(count_of(&arranged, "file_finder::Toggle"), 0);
     // Ours lead, then upstream's own Run items.
     assert_eq!(
         shape(find(&arranged, "Run")),
@@ -1337,7 +1444,7 @@ fn spec_claims_upstream_item_with_its_args() {
         menu(
             "Go",
             vec![
-                item("Back", "workspace::GoBack"),
+                item("Back", "pane::GoBack"),
                 MenuItem::os_action(
                     "Select All",
                     Valued("editor::SelectAll", 7),
@@ -1368,7 +1475,7 @@ fn spec_claims_upstream_item_with_its_args() {
         }
         _ => panic!("Edit does not lead with the claimed item"),
     }
-    assert_eq!(shape(find(&arranged, "Navigate")), ["workspace::GoBack"]);
+    assert_eq!(shape(find(&arranged, "Navigate")), ["pane::GoBack"]);
 }
 
 #[test]
@@ -1704,6 +1811,37 @@ fn agent_tool_window_is_hidden_without_ai() {
     assert_eq!(count(true), 0);
 }
 
+#[test]
+fn navigate_falls_back_to_upstream_finders_without_search() {
+    let arranged = with_extras(extras_where(|n| !n.starts_with("zenith_search::"), false));
+    let navigate = find(&arranged, "Navigate");
+    let shape = shape(navigate);
+    for name in ["file_finder::Toggle", "project_symbols::Toggle"] {
+        assert!(shape.contains(&name.to_string()), "{name} in {shape:?}");
+    }
+    let labels = labels(navigate);
+    for label in ["File…", "Symbol…"] {
+        assert!(labels.contains(&label.to_string()), "{label} in {labels:?}");
+    }
+    assert!(!labels.contains(&"Go to File...".to_string()), "{labels:?}");
+    // Each label sits at its own action's row (a swapped pair would pass the checks above).
+    for (label, name) in [
+        ("File…", "file_finder::Toggle"),
+        ("Symbol…", "project_symbols::Toggle"),
+    ] {
+        let rows: Vec<&String> = shape.iter().filter(|x| *x != "-").collect();
+        let row = rows.iter().position(|x| *x == name);
+        assert_eq!(
+            labels.iter().position(|x| x == label),
+            row,
+            "{label} vs {name}"
+        );
+    }
+    assert_eq!(count_of(&arranged, "file_finder::Toggle"), 1);
+    assert_eq!(count_of(&arranged, "project_symbols::Toggle"), 1);
+    assert_eq!(count_of(&arranged, "zenith_search::GoToFile"), 0);
+}
+
 fn depth(item: &MenuItem) -> usize {
     match item {
         MenuItem::Submenu(menu) => 1 + menu.items.iter().map(depth).max().unwrap_or(0),
@@ -1787,6 +1925,9 @@ const UNLINKED: &[&str] = &[
     "zenith_search::ReplaceInFiles",
     "zenith_search::ShowUsages",
     "zenith_search::RecentLocations",
+    "zenith_search::GoToClass",
+    "zenith_search::GoToSymbol",
+    "zenith::JumpToNavigationBar",
 ];
 
 #[gpui::test]

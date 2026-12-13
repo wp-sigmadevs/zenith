@@ -142,6 +142,9 @@ mod menu_actions {
         if name == "git::DiffBranch" {
             return false;
         }
+        if name == "zenith::JumpToNavigationBar" {
+            return cfg!(feature = "navbar");
+        }
         let Some((krate, _)) = name.split_once("::") else {
             return true;
         };

@@ -1,4 +1,4 @@
-//! Menu-bar items PhpStorm has and upstream's bar lacks: the File and Edit menus, View (Appearance, Tool Windows, Quick Documentation through Active Editor), most of Code, all of
+//! Menu-bar items PhpStorm has and upstream's bar lacks: the File and Edit menus, View (Appearance, Tool Windows, Quick Documentation through Active Editor), Navigate (without its changes and bookmarks rows), most of Code, all of
 //! Refactor and Git, the head of Run and Window, and the app menu's Check for Updates (plan 44 item 14, chunk M2).
 //!
 //! Each menu is a `Spec` resolved by action name, as the editor menu is: an action whose
@@ -222,6 +222,47 @@ fn view() -> Vec<Spec> {
     ]
 }
 
+fn navigate() -> Vec<Spec> {
+    use Spec::{Item, Menu, Separator};
+    vec![
+        Item("Back", "pane::GoBack"),
+        Item("Forward", "pane::GoForward"),
+        Separator,
+        Item("Search Everywhere", "zenith_search::Toggle"),
+        Item("Class…", "zenith_search::GoToClass"),
+        Item("File…", "zenith_search::GoToFile"),
+        Item("Symbol…", "zenith_search::GoToSymbol"),
+        Item("Line/Column…", "go_to_line::Toggle"),
+        Separator,
+        Item("Select in Project View", "pane::RevealInProjectPanel"),
+        Item(
+            ui::utils::reveal_in_file_manager_label(false),
+            "editor::RevealInFileManager",
+        ),
+        Item("Jump to Navigation Bar", "zenith::JumpToNavigationBar"),
+        Separator,
+        Item("Declaration or Usages", "editor::GoToDefinition"),
+        Item("Declaration", "editor::GoToDeclaration"),
+        Item("Implementation(s)", "editor::GoToImplementation"),
+        Item("Type Declaration", "editor::GoToTypeDefinition"),
+        Separator,
+        Item("File Structure", "outline::Toggle"),
+        Menu(
+            "Call Hierarchy",
+            vec![
+                ("Incoming Calls", "call_hierarchy::ShowIncomingCalls"),
+                ("Outgoing Calls", "call_hierarchy::ShowOutgoingCalls"),
+            ],
+        ),
+        Separator,
+        Item("Next Highlighted Error", "editor::GoToDiagnostic"),
+        Item(
+            "Previous Highlighted Error",
+            "editor::GoToPreviousDiagnostic",
+        ),
+    ]
+}
+
 fn run() -> Vec<Spec> {
     use Spec::Item;
     vec![
@@ -364,7 +405,7 @@ fn window() -> Vec<Spec> {
     ]
 }
 
-/// The nine menus' items, in bar order. `resolve` turns an action name into an action.
+/// The ten menus' items, in bar order. `resolve` turns an action name into an action.
 pub(crate) fn build(
     mut resolve: impl FnMut(&str) -> Option<Box<dyn Action>>,
     ai_disabled: bool,
@@ -380,6 +421,7 @@ pub(crate) fn build(
         ("File", file()),
         ("Edit", edit()),
         ("View", view()),
+        ("Navigate", navigate()),
         ("Code", code()),
         ("Refactor", refactor()),
         ("Run", run()),
@@ -394,7 +436,7 @@ pub(crate) fn build(
     .collect()
 }
 
-/// Every action name the Zenith, File, Edit, View, Code, Refactor, Run, Git and Window menus look up, plus every
+/// Every action name the Zenith, File, Edit, View, Navigate, Code, Refactor, Run, Git and Window menus look up, plus every
 /// `ALTERNATES` pair, for tests that check they exist.
 pub fn bar_action_names() -> Vec<&'static str> {
     let mut names = Vec::new();
@@ -403,6 +445,7 @@ pub fn bar_action_names() -> Vec<&'static str> {
         file(),
         edit(),
         view(),
+        navigate(),
         code(),
         refactor(),
         run(),
