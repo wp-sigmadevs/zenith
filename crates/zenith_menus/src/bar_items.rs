@@ -205,7 +205,10 @@ fn view() -> Vec<Spec> {
         Item("Recent Files", "zenith_search::RecentFiles"),
         Item("Recent Locations", "zenith_search::RecentLocations"),
         Separator,
-        Item("Compare with Clipboard", "editor::DiffClipboardWithSelection"),
+        Item(
+            "Compare with Clipboard",
+            "editor::DiffClipboardWithSelection",
+        ),
         Separator,
         Spec::Menu(
             "Active Editor",
