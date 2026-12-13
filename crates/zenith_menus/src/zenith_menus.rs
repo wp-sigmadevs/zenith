@@ -63,6 +63,13 @@ struct UpstreamMenus(fn(&mut App) -> Vec<Menu>);
 
 impl Global for UpstreamMenus {}
 
+/// Whether the navbar was on when Zenith started: its Jump action is registered only then, so
+/// switching the navbar on later leaves Jump to Navigation Bar greyed until a restart.
+#[derive(Clone, Copy)]
+struct NavbarAtStartup(bool);
+
+impl Global for NavbarAtStartup {}
+
 pub fn init(cx: &mut App) {
     editor_menu::init(cx);
     minimap::init(cx);
@@ -73,14 +80,18 @@ pub fn init(cx: &mut App) {
         (feature.register)(cx);
     }
     let mut shown = FeatureToggles::get_global(cx).clone();
+    cx.set_global(NavbarAtStartup(feature_on("navbar", &shown.0)));
     let mut view_shown = view_state(cx);
+    let mut search_shown = editor_menu::search_on(cx);
     cx.observe_global::<SettingsStore>(move |cx| {
         let now = FeatureToggles::get_global(cx).clone();
         let view_now = view_state(cx);
-        if now == shown && view_now == view_shown {
+        let search_now = editor_menu::search_on(cx);
+        if now == shown && view_now == view_shown && search_now == search_shown {
             return;
         }
         view_shown = view_now;
+        search_shown = search_now;
         // The notice follows the settings actually changing, so a failed write shows none.
         for feature in changed_restart_features(&shown.0, &now.0) {
             show_restart_notice(feature, cx);
@@ -110,12 +121,15 @@ pub fn app_menus(upstream: fn(&mut App) -> Vec<Menu>, cx: &mut App) -> Vec<Menu>
     menu_bar(upstream, &toggles, cx)
 }
 
+fn feature_on(key: &str, toggles: &[bool]) -> bool {
+    feature(key).map_or(true, |(i, _)| toggles.get(i).copied().unwrap_or(true))
+}
+
 fn menu_bar(upstream: fn(&mut App) -> Vec<Menu>, toggles: &[bool], cx: &mut App) -> Vec<Menu> {
     let upstream = upstream(cx);
     let tools = tools_menu(toggles, |name| cx.build_action(name, None).ok());
     let mut extras = bar_items::resolve(cx);
-    let on =
-        |key: &str| feature(key).map_or(true, |(i, _)| toggles.get(i).copied().unwrap_or(true));
+    let on = |key: &str| feature_on(key, toggles);
     let marks = [
         (ToggleNavbar.name(), on("navbar")),
         (ToggleToolWindowRails.name(), on("rails")),
@@ -130,8 +144,14 @@ fn menu_bar(upstream: fn(&mut App) -> Vec<Menu>, toggles: &[bool], cx: &mut App)
             sticky::project_on(cx),
         ),
     ];
+    let search = editor_menu::search_on(cx);
+    // ponytail: startup state only; falls back to the live setting before `init` has run.
+    let navbar = cx
+        .try_global::<NavbarAtStartup>()
+        .map_or_else(|| on("navbar"), |startup| startup.0);
     for (_, items) in &mut extras {
         bar_items::check(items, &marks);
+        bar_items::gate(items, search, navbar);
     }
     let menus = app_menu::arrange(upstream, tools, extras);
     flatten::for_platform(menus, cfg!(target_os = "macos"))

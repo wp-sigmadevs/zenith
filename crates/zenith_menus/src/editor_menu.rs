@@ -46,7 +46,7 @@ pub(crate) const ALTERNATES: &[(&str, &str, fn(&App) -> bool)] = &[
 ];
 
 /// `zenith_search::init` sets this marker only while `zenith.search.enabled` is on.
-fn search_on(cx: &App) -> bool {
+pub(crate) fn search_on(cx: &App) -> bool {
     cx.has_global::<zed_actions::zenith_search::Active>()
 }
 

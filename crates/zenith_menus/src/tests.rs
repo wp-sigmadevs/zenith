@@ -1270,9 +1270,9 @@ fn bar_items_follow_phpstorm_order() {
             "Reset Zoom",
             "Reset All Zoom",
             "Centered Layout",
-            "Navigation Bar",
-            "Tool Window Bars",
-            "Islands",
+            "Navigation Bar (restart)",
+            "Tool Window Bars (restart)",
+            "Islands (restart)",
             "Minimap",
             "Sticky Lines in Editor",
             "Sticky Folders in Project",
@@ -1332,7 +1332,7 @@ fn bar_items_follow_phpstorm_order() {
             "Jump to Navigation Bar",
             "Declaration or Usages",
             "Declaration",
-            "Implementation(s)",
+            "Implementations",
             "Type Declaration",
             "File Structure",
             "Next Highlighted Error",
@@ -2201,8 +2201,9 @@ fn check_for_updates_follows_about() {
 
 #[gpui::test]
 fn appearance_navbar_check_follows_the_setting(cx: &mut TestAppContext) {
-    let checked =
-        |cx: &mut gpui::App| view_checked(&cx.get_menus().expect("menus"), "Navigation Bar");
+    let checked = |cx: &mut gpui::App| {
+        view_checked(&cx.get_menus().expect("menus"), "Navigation Bar (restart)")
+    };
     cx.update(|cx| {
         let settings = SettingsStore::test(cx);
         cx.set_global(settings);
@@ -2219,4 +2220,128 @@ fn appearance_navbar_check_follows_the_setting(cx: &mut TestAppContext) {
         });
     });
     cx.update(|cx| assert_eq!(checked(cx), Some(false)));
+}
+
+/// `(action name, disabled)` of every action in `items`, submenus included.
+fn disabled_flags(items: &[MenuItem], out: &mut Vec<(String, bool)>) {
+    for item in items {
+        match item {
+            MenuItem::Action {
+                action, disabled, ..
+            } => out.push((action.name().to_string(), *disabled)),
+            MenuItem::Submenu(menu) => disabled_flags(&menu.items, out),
+            _ => {}
+        }
+    }
+}
+
+fn disabled_names(extras: &Extras) -> Vec<String> {
+    let mut flags = Vec::new();
+    for (_, items) in extras {
+        disabled_flags(items, &mut flags);
+    }
+    flags
+        .into_iter()
+        .filter_map(|(name, disabled)| disabled.then_some(name))
+        .collect()
+}
+
+#[test]
+fn disable_marks_exact_and_prefix_names_in_submenus() {
+    let mut items = vec![
+        item("A", "x::A"),
+        item("B", "x::B"),
+        MenuItem::submenu(Menu::new("Sub").items([item("C", "y::C"), item("D", "x::D")])),
+    ];
+    bar_items::disable(&mut items, &["x::B", "y::*"]);
+    let mut flags = Vec::new();
+    disabled_flags(&items, &mut flags);
+    assert_eq!(
+        flags,
+        [
+            ("x::A".to_string(), false),
+            ("x::B".to_string(), true),
+            ("y::C".to_string(), true),
+            ("x::D".to_string(), false),
+        ]
+    );
+}
+
+#[test]
+fn gate_greys_search_and_navbar_rows_only_when_their_feature_is_off() {
+    let mut extras = extras_where(|_| true, false);
+    for (_, items) in &mut extras {
+        bar_items::gate(items, true, true);
+    }
+    assert_eq!(disabled_names(&extras), Vec::<String>::new());
+    for (_, items) in &mut extras {
+        bar_items::gate(items, false, false);
+    }
+    let disabled = disabled_names(&extras);
+    assert!(disabled.contains(&"zenith_search::Toggle".to_string()));
+    assert!(disabled.contains(&"zenith_search::RecentFiles".to_string()));
+    assert!(disabled.contains(&"zenith::JumpToNavigationBar".to_string()));
+    assert!(
+        disabled.iter().all(
+            |name| name.starts_with("zenith_search::") || name == "zenith::JumpToNavigationBar"
+        ),
+        "only search and navbar rows are greyed: {disabled:?}"
+    );
+    let mut search_only = extras_where(|_| true, false);
+    for (_, items) in &mut search_only {
+        bar_items::gate(items, false, true);
+    }
+    assert!(!disabled_names(&search_only).contains(&"zenith::JumpToNavigationBar".to_string()));
+}
+
+/// The `disabled` flag of the menu-bar row `label` (any menu, submenus included).
+fn row_disabled(menus: &[OwnedMenu], label: &str) -> Option<bool> {
+    fn walk(items: &[OwnedMenuItem], label: &str) -> Option<bool> {
+        items.iter().find_map(|item| match item {
+            OwnedMenuItem::Action { name, disabled, .. } if name == label => Some(*disabled),
+            OwnedMenuItem::Submenu(menu) => walk(&menu.items, label),
+            _ => None,
+        })
+    }
+    menus.iter().find_map(|menu| walk(&menu.items, label))
+}
+
+#[gpui::test]
+fn menu_bar_greys_search_rows_until_search_is_on(cx: &mut TestAppContext) {
+    let disabled =
+        |cx: &mut gpui::App| row_disabled(&cx.get_menus().expect("menus"), "Search Everywhere");
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        crate::init(cx);
+        let menus = crate::app_menus(fake_upstream, cx);
+        cx.set_menus(menus);
+        assert_eq!(disabled(cx), Some(true));
+    });
+    // The marker appears without any toggle changing: the next settings change must still
+    // rebuild the bar.
+    cx.update(|cx| {
+        cx.set_global(zed_actions::zenith_search::Active);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.editor.cursor_blink = Some(false);
+            });
+        });
+    });
+    cx.update(|cx| assert_eq!(disabled(cx), Some(false)));
+}
+
+#[test]
+fn flatten_keeps_a_disabled_row() {
+    let mut items = vec![MenuItem::submenu(
+        Menu::new("Sub").items([item("On", "x::On"), item("Off", "x::Off")]),
+    )];
+    bar_items::disable(&mut items, &["x::Off"]);
+    let flat = for_platform(vec![menu("M", items)], false);
+    let mut flags = Vec::new();
+    disabled_flags(&flat[0].items, &mut flags);
+    assert_eq!(
+        flags,
+        [("x::On".to_string(), false), ("x::Off".to_string(), true)]
+    );
 }

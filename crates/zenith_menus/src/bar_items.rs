@@ -180,9 +180,12 @@ fn view() -> Vec<Spec> {
                 SEP,
                 ("Centered Layout", "workspace::ToggleCenteredLayout"),
                 SEP,
-                ("Navigation Bar", "zenith_features::ToggleNavbar"),
-                ("Tool Window Bars", "zenith_features::ToggleToolWindowRails"),
-                ("Islands", "zenith_features::ToggleIslands"),
+                ("Navigation Bar (restart)", "zenith_features::ToggleNavbar"),
+                (
+                    "Tool Window Bars (restart)",
+                    "zenith_features::ToggleToolWindowRails",
+                ),
+                ("Islands (restart)", "zenith_features::ToggleIslands"),
                 SEP,
                 ("Minimap", "zenith_menus::ToggleMinimap"),
                 (
@@ -262,7 +265,7 @@ fn navigate() -> Vec<Spec> {
         Separator,
         Item("Declaration or Usages", "editor::GoToDefinition"),
         Item("Declaration", "editor::GoToDeclaration"),
-        Item("Implementation(s)", "editor::GoToImplementation"),
+        Item("Implementations", "editor::GoToImplementation"),
         Item("Type Declaration", "editor::GoToTypeDefinition"),
         Separator,
         Item("File Structure", "outline::Toggle"),
@@ -525,5 +528,39 @@ pub(crate) fn check(items: &mut [MenuItem], marks: &[(&str, bool)]) {
             MenuItem::Submenu(menu) => check(&mut menu.items, marks),
             _ => {}
         }
+    }
+}
+
+/// Greys every action in `items` (submenus included) named in `names`; a name ending in `*` is a
+/// prefix (`zenith_search::*`). The Linux and Windows in-window menu shows only this flag, so a
+/// row with no handler would look live there (macOS greys such rows itself).
+pub(crate) fn disable(items: &mut [MenuItem], names: &[&str]) {
+    for item in items {
+        match item {
+            MenuItem::Action {
+                action, disabled, ..
+            } => {
+                let name = action.name();
+                if names.iter().any(|pattern| match pattern.strip_suffix('*') {
+                    Some(prefix) => name.starts_with(prefix),
+                    None => *pattern == name,
+                }) {
+                    *disabled = true;
+                }
+            }
+            MenuItem::Submenu(menu) => disable(&mut menu.items, names),
+            _ => {}
+        }
+    }
+}
+
+/// Greys the rows whose feature registered no handler: Search Everywhere's `zenith_search::*`
+/// while search is off, and Jump to Navigation Bar unless the navbar was on at startup.
+pub(crate) fn gate(items: &mut [MenuItem], search: bool, navbar_at_startup: bool) {
+    if !search {
+        disable(items, &["zenith_search::*"]);
+    }
+    if !navbar_at_startup {
+        disable(items, &["zenith::JumpToNavigationBar"]);
     }
 }
