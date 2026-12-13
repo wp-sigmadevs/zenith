@@ -165,7 +165,8 @@ impl BatchedTextRun {
                 self.text.as_str().into(),
                 self.font_size.to_pixels(window.rem_size()),
                 std::slice::from_ref(&self.style),
-                Some(dimensions.cell_width),
+                // zenith: complex scripts skip gpui force-width (breaks clusters)
+                force_width_for(&self.text, dimensions.cell_width),
             )
             .paint(
                 pos,
@@ -560,6 +561,9 @@ impl TerminalElement {
                                 && batch.start_point.line == cell_point.line
                                 && batch.start_point.column + batch.cell_count as i32
                                     == cell_point.column
+                                // zenith: keep complex-script clusters in their own batch
+                                && batch.text.starts_with(is_complex_script)
+                                    == is_complex_script(character)
                             {
                                 batch.append_char(character);
                                 if let Some(chars) = zero_width_chars {
@@ -3123,5 +3127,74 @@ mod tests {
         // Negative: lines -7, -6, -5, -4
         assert_eq!(negative_filtered.first().unwrap().point.line, -7);
         assert_eq!(negative_filtered.last().unwrap().point.line, -4);
+    }
+}
+
+// zenith: Indic/Myanmar/Khmer clusters are shaped without gpui's per-glyph
+// force-width (it places glyphs by glyph count and breaks conjuncts).
+fn is_complex_script(c: char) -> bool {
+    matches!(c as u32, 0x0900..=0x0DFF | 0x1000..=0x109F | 0x1780..=0x17FF)
+}
+
+fn force_width_for(text: &str, cell_width: Pixels) -> Option<Pixels> {
+    (!text.starts_with(is_complex_script)).then_some(cell_width)
+}
+
+#[cfg(test)]
+mod zenith_complex_script_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[test]
+    fn is_complex_script_ranges() {
+        for c in ['\u{0995}', '\u{09CD}', '\u{0964}', '\u{0915}', '\u{0DFF}'] {
+            assert!(is_complex_script(c), "{c:?} should be complex");
+        }
+        for c in [
+            'a',
+            ' ',
+            '\u{08FF}',
+            '\u{0E00}',
+            '\u{0E01}',
+            '\u{4E2D}',
+            '\u{1F600}',
+        ] {
+            assert!(!is_complex_script(c), "{c:?} should not be complex");
+        }
+    }
+
+    #[test]
+    fn force_width_for_skips_complex_runs() {
+        assert_eq!(force_width_for("ls", px(8.)), Some(px(8.)));
+        assert_eq!(force_width_for("\u{0995}\u{09CD}\u{09B7}", px(8.)), None);
+        assert_eq!(force_width_for("", px(8.)), Some(px(8.)));
+    }
+
+    #[gpui::test]
+    async fn layout_grid_splits_batches_at_complex_script_boundary(cx: &mut TestAppContext) {
+        let (project, _, window) = crate::tests::init_test_with_window(cx).await;
+        let (_, terminal, _) =
+            crate::tests::add_display_only_terminal(&project, window, true, true, cx);
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        terminal.update(&mut cx, |terminal, cx| {
+            terminal.write_output("ab\u{0995}\u{09CD}\u{09B7}c".as_bytes(), cx);
+        });
+        cx.run_until_parked();
+        let cells = terminal.read_with(&cx, |terminal, _| terminal.last_content().cells.clone());
+        let (_, runs, _) = cx.update(|_, cx| {
+            TerminalElement::layout_grid(cells.iter(), 0, &TextStyle::default(), None, 0., cx)
+        });
+        let got = runs
+            .iter()
+            .map(|r| (r.text.as_str(), r.start_point.column(), r.cell_count))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            got,
+            [
+                ("ab", 0, 2),
+                ("\u{0995}\u{09CD}\u{09B7}", 2, 2),
+                ("c", 4, 1)
+            ]
+        );
     }
 }
