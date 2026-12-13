@@ -9,8 +9,10 @@ Supersedes the 2026-12-10 brief of this session id (in git history). Standing ru
 - `sync/upstream-9c4be02` (`d036891299`, beta.4 merge of upstream up to `9c4be0217f`) pushed as a new branch.
 
 ### In Flight
-- **B4 R3 (View rest + Active Editor)** is on branch `wip/ui-07b-b4-r3-unverified` (`d301194767`, pushed, NOT on `ui/00-design-tokens`). Owner cut the time box, so these were never run on the final tree: `cargo check -p zenith`, `cargo clippy -p zenith_menus --tests -- -D warnings`, `cargo nextest run -p zenith every_menu_action_name_resolves`, `cargo fmt -p zenith_menus -p zenith -- --check`, and no Opus review. The builder reports an earlier run of `cargo nextest run -p zenith_menus` red then 70/70 rc=0 after its source edits (builder's claim, I did not re-run it) and 8 sabotage mutations all red. The last thing it did after that was only the `UNLINKED` entry and test rows, so re-run everything.
-- B4 R4 and R5 not started. Spec: `project-docs/plan/ui/UI-07b-menu-bar-phpstorm.md` §5 B4.
+- **UPDATE 2026-12-14 (end of day, home):** B4 R3, R4, R5, R6 all built, Opus-reviewed (no MUST), gated and on `ui/00-design-tokens`; B5 R1 (`full_upstream()` fixture + `each_action_appears_once_outside_tools`) committed `bea28ba491`. origin = `bea28ba491` (R1 reached origin without a push from me: receipts show only my 01:01 push; check reflog/ls-remote). `wip/ui-07b-b4-r3-unverified` and merged `wip/ui-11-3-settings-rows` on origin are redundant, delete only on the owner's word.
+- **B5 plan** (read-only planner, 6 rounds): R2 Run (8 new, 11 claims), R3 Window (10 new, 12 claims), R4 app menu (9 claims), R5 Help + dev-only GPUI Inspector row (needs `release_channel` dep in `zenith_menus`, owner Q4 default yes) + `view_keeps_no_upstream_leftovers`, R6 docs/a11y/bundle. Defaults pending owner OK: OpenKeymap in Help only; Enable/Disable Breakpoint instead of ToggleEnableBreakpoint; Enter Full Screen deferred; keep Run "Stop, Rerun Last". Plan-doc name fixes wanted: `task::Spawn`, `debugger::*`, `pane::CloseActiveItem`, `pane::Split*`, `zed::ShowWelcome`. 16-19 action names are grep-verified only; owner call: `debugger_ui` dev-dependency of `crates/zenith`.
+- Open: R3-R6 and B5 R1 never seen rendered; VoiceOver steps from the a11y review owed; owner declined a debug bundle on 2026-12-14; B6 must add bindings for ToggleBookmark/ViewBookmarks (F3) and the Replace... glyph. Dependabot `rsa` (Marvin, not exploitable: one decrypt per fresh key) and `qs` (script/danger dev tooling): recommend dismiss, not done.
+- Bangla upstream issue search found nothing matching (nearest #46028, #62901); filing needs the owner's word.
 
 ### Decisions Made
 - Bangla: Option 2 (skip force_width for complex-script runs AND split batches), not the plain option A, because a mixed run like `আমার.txt` would otherwise lose grid correction for `.txt`. Kept the two `// zenith:` comments: 6 upstream lines against a budget of 5 (code is 4).
@@ -76,5 +78,5 @@ none. (`/sc-autopilot` is session-scoped; re-enable at home if wanted.)
 - Upstream drift: `git fetch upstream` (slow: run in background), `git rev-list --count 9c4be0217f..upstream/main`.
 - Glyph gate (still not run): `cargo nextest run -p gpui_apple --features font-kit bundled_`.
 
-### Next queue (after R3)
-B4 R4, R5 (+ accessibility review + owner §7 bundle check), B5 Run/Window/Help/app menu, B6 glyph audit, B7 Open Recent. E 4.4 breadcrumb is gated on owner Q1. Beta.4: merge `sync/upstream-9c4be02`, then the 33 newer upstream commits; re-check both `terminal_element.rs` hooks at that merge.
+### Next queue
+B5 R2..R6, B6 glyph audit, owner bundle check, B7 Open Recent. E 4.4 breadcrumb is gated on owner Q1. Beta.4: merge `sync/upstream-9c4be02`, then the 33 newer upstream commits; re-check both `terminal_element.rs` hooks at that merge.
