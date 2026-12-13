@@ -196,6 +196,225 @@ fn upstream() -> Vec<Menu> {
     ]
 }
 
+/// Every row of the real upstream menus (`crates/zed/src/zed/app_menus.rs`), under the real
+/// action names, with the same platform `cfg`s. Upstream's AI-only (Agent Panel) and Dev-only
+/// (GPUI Inspector) rows are always included, so every row is checked. Labels are not asserted on.
+fn full_upstream() -> Vec<Menu> {
+    vec![
+        menu(
+            "Zed",
+            vec![
+                item("About Zed", "zed::About"),
+                item("Check for Updates", "auto_update::Check"),
+                MenuItem::separator(),
+                MenuItem::submenu(menu(
+                    "Settings",
+                    vec![
+                        item("Open Settings", "zed::OpenSettings"),
+                        item("Open Settings File", "zed::OpenSettingsFile"),
+                        item("Open Project Settings", "zed::OpenProjectSettings"),
+                        item("Open Project Settings File", "zed::OpenProjectSettingsFile"),
+                        item("Open Default Settings", "zed::OpenDefaultSettings"),
+                        MenuItem::separator(),
+                        item("Open Keymap", "zed::OpenKeymap"),
+                        item("Open Keymap File", "zed::OpenKeymapFile"),
+                        item("Open Default Key Bindings", "zed::OpenDefaultKeymap"),
+                        MenuItem::separator(),
+                        item("Select Theme...", "theme_selector::Toggle"),
+                        item("Select Icon Theme...", "icon_theme_selector::Toggle"),
+                    ],
+                )),
+                MenuItem::separator(),
+                #[cfg(target_os = "macos")]
+                MenuItem::os_submenu("Services", gpui::SystemMenuType::Services),
+                MenuItem::separator(),
+                item("Extensions", "zed::Extensions"),
+                #[cfg(not(target_os = "windows"))]
+                item("Install CLI", "cli::InstallCliBinary"),
+                MenuItem::separator(),
+                #[cfg(target_os = "macos")]
+                item("Hide Zed", "zed::Hide"),
+                #[cfg(target_os = "macos")]
+                item("Hide Others", "zed::HideOthers"),
+                #[cfg(target_os = "macos")]
+                item("Show All", "zed::ShowAll"),
+                MenuItem::separator(),
+                item("Quit Zed", "zed::Quit"),
+            ],
+        ),
+        menu(
+            "File",
+            vec![
+                item("New", "workspace::NewFile"),
+                item("New Window", "workspace::NewWindow"),
+                MenuItem::separator(),
+                #[cfg(not(target_os = "macos"))]
+                item("Open File...", "workspace::OpenFiles"),
+                item("Open…", "workspace::Open"),
+                item("Open Recent…", "projects::OpenRecent"),
+                item("Open Remote…", "projects::OpenRemote"),
+                MenuItem::separator(),
+                item("Add Folder to Project…", "workspace::AddFolderToProject"),
+                MenuItem::separator(),
+                item("Save", "workspace::Save"),
+                item("Save As…", "workspace::SaveAs"),
+                item("Save All", "workspace::SaveAll"),
+                MenuItem::separator(),
+                item("Close Editor", "pane::CloseActiveItem"),
+                item("Close Project", "workspace::CloseProject"),
+                item("Close Window", "workspace::CloseWindow"),
+            ],
+        ),
+        menu(
+            "Edit",
+            vec![
+                item("Undo", "editor::Undo"),
+                item("Redo", "editor::Redo"),
+                MenuItem::separator(),
+                item("Cut", "editor::Cut"),
+                item("Copy", "editor::Copy"),
+                item("Copy and Trim", "editor::CopyAndTrim"),
+                item("Paste", "editor::Paste"),
+                MenuItem::separator(),
+                item("Find", "buffer_search::Deploy"),
+                item("Find in Project", "pane::DeploySearch"),
+                MenuItem::separator(),
+                item("Toggle Line Comment", "editor::ToggleComments"),
+            ],
+        ),
+        menu(
+            "Selection",
+            vec![
+                item("Select All", "editor::SelectAll"),
+                item("Expand Selection", "editor::SelectLargerSyntaxNode"),
+                item("Shrink Selection", "editor::SelectSmallerSyntaxNode"),
+                item("Select Next Sibling", "editor::SelectNextSyntaxNode"),
+                item(
+                    "Select Previous Sibling",
+                    "editor::SelectPreviousSyntaxNode",
+                ),
+                MenuItem::separator(),
+                item("Add Cursor Above", "editor::AddSelectionAbove"),
+                item("Add Cursor Below", "editor::AddSelectionBelow"),
+                item("Select Next Occurrence", "editor::SelectNext"),
+                item("Select Previous Occurrence", "editor::SelectPrevious"),
+                item("Select All Occurrences", "editor::SelectAllMatches"),
+                MenuItem::separator(),
+                item("Move Line Up", "editor::MoveLineUp"),
+                item("Move Line Down", "editor::MoveLineDown"),
+                item("Duplicate Selection", "editor::DuplicateLineDown"),
+            ],
+        ),
+        menu(
+            "View",
+            vec![
+                item("Zoom In", "zed::IncreaseBufferFontSize"),
+                item("Zoom Out", "zed::DecreaseBufferFontSize"),
+                item("Reset Zoom", "zed::ResetBufferFontSize"),
+                item("Reset All Zoom", "zed::ResetAllZoom"),
+                MenuItem::separator(),
+                item("Toggle Left Dock", "workspace::ToggleLeftDock"),
+                item("Toggle Right Dock", "workspace::ToggleRightDock"),
+                item("Toggle Bottom Dock", "workspace::ToggleBottomDock"),
+                item("Toggle All Docks", "workspace::ToggleAllDocks"),
+                MenuItem::submenu(menu(
+                    "Editor Layout",
+                    vec![
+                        item("Split Up", "pane::SplitUp"),
+                        item("Split Down", "pane::SplitDown"),
+                        item("Split Left", "pane::SplitLeft"),
+                        item("Split Right", "pane::SplitRight"),
+                    ],
+                )),
+                MenuItem::separator(),
+                item("Project Panel", "project_panel::ToggleFocus"),
+                item("Outline Panel", "outline_panel::ToggleFocus"),
+                item("Collab Panel", "collab_panel::ToggleFocus"),
+                item("Terminal Panel", "terminal_panel::Toggle"),
+                item("Debugger Panel", "debug_panel::ToggleFocus"),
+                item("Agent Panel", "agent::ToggleFocus"),
+                item("Git Panel", "git_panel::ToggleFocus"),
+                MenuItem::separator(),
+                item("Diagnostics", "diagnostics::Deploy"),
+                MenuItem::separator(),
+                item("Toggle GPUI Inspector", "dev::ToggleInspector"),
+                MenuItem::separator(),
+            ],
+        ),
+        menu(
+            "Go",
+            vec![
+                item("Back", "pane::GoBack"),
+                item("Forward", "pane::GoForward"),
+                MenuItem::separator(),
+                item("Command Palette...", "command_palette::Toggle"),
+                MenuItem::separator(),
+                item("Go to File...", "file_finder::Toggle"),
+                item("Go to Symbol in Editor...", "outline::Toggle"),
+                item("Go to Line/Column...", "go_to_line::Toggle"),
+                MenuItem::separator(),
+                item("Go to Definition", "editor::GoToDefinition"),
+                item("Go to Declaration", "editor::GoToDeclaration"),
+                item("Go to Type Definition", "editor::GoToTypeDefinition"),
+                item("Find All References", "editor::FindAllReferences"),
+                item("Show Incoming Calls", "call_hierarchy::ShowIncomingCalls"),
+                item("Show Outgoing Calls", "call_hierarchy::ShowOutgoingCalls"),
+                MenuItem::separator(),
+                item("Next Problem", "editor::GoToDiagnostic"),
+                item("Previous Problem", "editor::GoToPreviousDiagnostic"),
+            ],
+        ),
+        menu(
+            "Run",
+            vec![
+                item("Spawn Task", "task::Spawn"),
+                item("Start Debugger", "debugger::Start"),
+                MenuItem::separator(),
+                item("Edit tasks.json…", "zed::OpenProjectTasks"),
+                item("Edit debug.json…", "debugger::OpenProjectDebugTasks"),
+                MenuItem::separator(),
+                item("Continue", "debugger::Continue"),
+                item("Step Over", "debugger::StepOver"),
+                item("Step Into", "debugger::StepInto"),
+                item("Step Out", "debugger::StepOut"),
+                MenuItem::separator(),
+                item("Toggle Breakpoint", "editor::ToggleBreakpoint"),
+                item("Edit Breakpoint", "editor::EditLogBreakpoint"),
+                item("Clear All Breakpoints", "debugger::ClearAllBreakpoints"),
+            ],
+        ),
+        menu(
+            "Window",
+            vec![
+                item("Minimize", "zed::Minimize"),
+                item("Zoom", "zed::Zoom"),
+                MenuItem::separator(),
+            ],
+        ),
+        menu(
+            "Help",
+            vec![
+                item(
+                    "View Release Notes Locally",
+                    "auto_update::ViewReleaseNotesLocally",
+                ),
+                item("View Telemetry", "zed::OpenTelemetryLog"),
+                item("View Dependency Licenses", "zed::OpenLicenses"),
+                item("Show Welcome", "zed::ShowWelcome"),
+                MenuItem::separator(),
+                item("File Bug Report...", "feedback::FileBugReport"),
+                item("Request Feature...", "feedback::RequestFeature"),
+                item("Email Us...", "feedback::EmailZed"),
+                MenuItem::separator(),
+                item("Documentation", "zed::OpenBrowser"),
+                item("Zed Repository", "zed::OpenZedRepo"),
+                item("Zed Twitter", "zed::OpenBrowser"),
+                item("Join the Team", "zed::OpenBrowser"),
+            ],
+        ),
+    ]
+}
+
 fn names(menus: &[Menu]) -> Vec<String> {
     menus.iter().map(|menu| menu.name.to_string()).collect()
 }
@@ -1459,6 +1678,45 @@ fn upstream_items_the_bar_items_repeat_stay_single_and_keep_their_place() {
         labels(find(&arranged, "Code"))[3..5],
         ["Comment with Line Comment", "Comment with Block Comment"]
     );
+}
+
+/// Every action but the Tools switches shows up once across the arranged bar, however the
+/// features are switched: a second row would be a duplicate the user sees in two menus.
+#[test]
+fn each_action_appears_once_outside_tools() {
+    for keep_zenith in [true, false] {
+        for ai_disabled in [true, false] {
+            for search_on in [true, false] {
+                let extras = extras_where(
+                    |name| {
+                        (keep_zenith || !name.starts_with("zenith"))
+                            && (search_on || !name.starts_with("zenith_search::"))
+                    },
+                    ai_disabled,
+                );
+                let arranged = arrange_with(full_upstream(), tools(), extras);
+                let mut all = Vec::new();
+                all_action_names(
+                    &arranged
+                        .into_iter()
+                        .filter(|menu| menu.name != "Tools")
+                        .collect::<Vec<_>>(),
+                    &mut all,
+                );
+                all.sort();
+                let duplicates: Vec<&String> = all
+                    .windows(2)
+                    .filter(|pair| pair[0] == pair[1])
+                    .map(|pair| &pair[0])
+                    .collect();
+                assert!(
+                    duplicates.is_empty(),
+                    "action(s) listed twice outside Tools {duplicates:?} \
+                     (keep_zenith={keep_zenith}, ai_disabled={ai_disabled}, search_on={search_on})"
+                );
+            }
+        }
+    }
 }
 
 fn count_of(menus: &[Menu], name: &str) -> usize {
