@@ -139,6 +139,12 @@ fn upstream() -> Vec<Menu> {
                 item("Project Panel", "project_panel::ToggleFocus"),
                 item("Collab Panel", "collab_panel::ToggleFocus"),
                 item("Terminal Panel", "terminal_panel::Toggle"),
+                item("Zoom In", "zed::IncreaseBufferFontSize"),
+                item("Zoom Out", "zed::DecreaseBufferFontSize"),
+                item("Reset Zoom", "zed::ResetBufferFontSize"),
+                item("Reset All Zoom", "zed::ResetAllZoom"),
+                item("Theme", "theme_selector::Toggle"),
+                item("Icon Theme", "icon_theme_selector::Toggle"),
             ],
         ),
         menu(

@@ -1,4 +1,4 @@
-//! Menu-bar items PhpStorm has and upstream's bar lacks: the File and Edit menus, View › Tool Windows, most of Code, all of
+//! Menu-bar items PhpStorm has and upstream's bar lacks: the File and Edit menus, View (Appearance, Tool Windows, Quick Documentation through Active Editor), most of Code, all of
 //! Refactor and Git, the head of Run and Window, and the app menu's Check for Updates (plan 44 item 14, chunk M2).
 //!
 //! Each menu is a `Spec` resolved by action name, as the editor menu is: an action whose
