@@ -2,7 +2,7 @@
 //! user settings. The editor's own ⋮ menu toggles it for one editor only.
 
 use editor::{EditorSettings, ShowMinimap};
-use gpui::{App, MenuItem, actions};
+use gpui::{App, actions};
 use settings::Settings as _;
 
 actions!(
@@ -33,8 +33,4 @@ pub(crate) fn next_show(shown: bool) -> ShowMinimap {
     } else {
         ShowMinimap::Always
     }
-}
-
-pub(crate) fn menu_item(cx: &App) -> MenuItem {
-    crate::bar_items::action("Minimap", Box::new(ToggleMinimap)).checked(is_shown(cx))
 }

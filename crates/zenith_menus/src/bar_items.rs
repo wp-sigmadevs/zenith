@@ -149,26 +149,56 @@ fn git() -> Vec<Spec> {
 }
 
 fn view() -> Vec<Spec> {
-    vec![Spec::Menu(
-        "Tool Windows",
-        vec![
-            ("Project", "project_panel::ToggleFocus"),
-            ("Debug", "debug_panel::ToggleFocus"),
-            ("Problems", "zenith_problems::ToggleFocus"),
-            ("Structure", "outline_panel::ToggleFocus"),
-            ("Git", "git_panel::ToggleFocus"),
-            ("Terminal", "terminal_panel::Toggle"),
-            SEP,
-            ("Agent", AGENT_PANEL),
-            ("Agent Review", "zenith_agent_review::ToggleFocus"),
-            ("Laravel", "zenith_laravel::ToggleLaravelPanel"),
-            ("Next.js", "zenith_nextjs::ToggleNextJsPanel"),
-            ("Remote Host", "zenith_deploy::ToggleFocus"),
-            ("Scratches", "zenith_scratches::ToggleFocus"),
-            ("TODO", "zenith_todo::ToggleFocus"),
-            ("WordPress Hooks", "zenith_wordpress::ToggleWpHooksPanel"),
-        ],
-    )]
+    vec![
+        Spec::Menu(
+            "Tool Windows",
+            vec![
+                ("Project", "project_panel::ToggleFocus"),
+                ("Debug", "debug_panel::ToggleFocus"),
+                ("Problems", "zenith_problems::ToggleFocus"),
+                ("Structure", "outline_panel::ToggleFocus"),
+                ("Git", "git_panel::ToggleFocus"),
+                ("Terminal", "terminal_panel::Toggle"),
+                SEP,
+                ("Agent", AGENT_PANEL),
+                ("Agent Review", "zenith_agent_review::ToggleFocus"),
+                ("Laravel", "zenith_laravel::ToggleLaravelPanel"),
+                ("Next.js", "zenith_nextjs::ToggleNextJsPanel"),
+                ("Remote Host", "zenith_deploy::ToggleFocus"),
+                ("Scratches", "zenith_scratches::ToggleFocus"),
+                ("TODO", "zenith_todo::ToggleFocus"),
+                ("WordPress Hooks", "zenith_wordpress::ToggleWpHooksPanel"),
+            ],
+        ),
+        Spec::Menu(
+            "Appearance",
+            vec![
+                ("Zoom In", "zed::IncreaseBufferFontSize"),
+                ("Zoom Out", "zed::DecreaseBufferFontSize"),
+                ("Reset Zoom", "zed::ResetBufferFontSize"),
+                ("Reset All Zoom", "zed::ResetAllZoom"),
+                SEP,
+                ("Centered Layout", "workspace::ToggleCenteredLayout"),
+                SEP,
+                ("Navigation Bar", "zenith_features::ToggleNavbar"),
+                ("Tool Window Bars", "zenith_features::ToggleToolWindowRails"),
+                ("Islands", "zenith_features::ToggleIslands"),
+                SEP,
+                ("Minimap", "zenith_menus::ToggleMinimap"),
+                (
+                    "Sticky Lines in Editor",
+                    "zenith_menus::ToggleStickyLinesInEditor",
+                ),
+                (
+                    "Sticky Folders in Project",
+                    "zenith_menus::ToggleStickyFoldersInProject",
+                ),
+                SEP,
+                ("Quick Switch Theme…", "theme_selector::Toggle"),
+                ("Icon Theme…", "icon_theme_selector::Toggle"),
+            ],
+        ),
+    ]
 }
 
 fn run() -> Vec<Spec> {
@@ -395,5 +425,22 @@ pub(crate) fn item(entry: Entry<Box<dyn Action>>) -> MenuItem {
                 Sub::Separator => MenuItem::separator(),
             }),
         )),
+    }
+}
+
+/// Sets the check mark of every action in `items` (submenus included) named in `marks`.
+pub(crate) fn check(items: &mut [MenuItem], marks: &[(&str, bool)]) {
+    for item in items {
+        match item {
+            MenuItem::Action {
+                action, checked, ..
+            } => {
+                if let Some((_, on)) = marks.iter().find(|(name, _)| *name == action.name()) {
+                    *checked = *on;
+                }
+            }
+            MenuItem::Submenu(menu) => check(&mut menu.items, marks),
+            _ => {}
+        }
     }
 }

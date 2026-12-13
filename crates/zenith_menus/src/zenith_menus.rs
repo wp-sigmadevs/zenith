@@ -12,7 +12,7 @@ mod tab_menu;
 mod tests;
 mod tools;
 
-use gpui::{App, AppContext as _, DismissEvent, Global, Menu};
+use gpui::{Action as _, App, AppContext as _, DismissEvent, Global, Menu};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::{Settings as _, SettingsStore};
@@ -25,7 +25,8 @@ pub use bar_items::bar_action_names;
 pub use editor_menu::editor_action_names;
 pub use tools::tools_action_names;
 use tools::{
-    FEATURES, Feature, changed_restart_features, feature, feature_states, set_feature, tools_menu,
+    FEATURES, Feature, ToggleIslands, ToggleNavbar, ToggleToolWindowRails,
+    changed_restart_features, feature, feature_states, set_feature, tools_menu,
 };
 
 /// Switches one Zenith feature on or off in the user settings; the Tools menu items run it.
@@ -113,9 +114,25 @@ fn menu_bar(upstream: fn(&mut App) -> Vec<Menu>, toggles: &[bool], cx: &mut App)
     let upstream = upstream(cx);
     let tools = tools_menu(toggles, |name| cx.build_action(name, None).ok());
     let mut extras = bar_items::resolve(cx);
-    let mut view = vec![minimap::menu_item(cx)];
-    view.extend(sticky::menu_items(cx));
-    extras.push(("View", view));
+    let on =
+        |key: &str| feature(key).map_or(true, |(i, _)| toggles.get(i).copied().unwrap_or(true));
+    let marks = [
+        (ToggleNavbar.name(), on("navbar")),
+        (ToggleToolWindowRails.name(), on("rails")),
+        (ToggleIslands.name(), on("islands")),
+        (minimap::ToggleMinimap.name(), minimap::is_shown(cx)),
+        (
+            sticky::ToggleStickyLinesInEditor.name(),
+            sticky::editor_on(cx),
+        ),
+        (
+            sticky::ToggleStickyFoldersInProject.name(),
+            sticky::project_on(cx),
+        ),
+    ];
+    for (_, items) in &mut extras {
+        bar_items::check(items, &marks);
+    }
     let menus = app_menu::arrange(upstream, tools, extras);
     flatten::for_platform(menus, cfg!(target_os = "macos"))
 }

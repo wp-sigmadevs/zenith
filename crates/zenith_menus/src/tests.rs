@@ -1105,7 +1105,7 @@ fn bar_items_follow_phpstorm_order() {
     assert_eq!(count_of(&arranged, "git_panel::ToggleFocus"), 1);
     // Upstream's project and terminal panel rows are claimed into Tool Windows; its Collab Panel is dropped.
     let view = find(&arranged, "View");
-    assert_eq!(shape(view), ["[Tool Windows]"]);
+    assert_eq!(shape(view), ["[Tool Windows]", "[Appearance]"]);
     let tool_windows = submenu(view, "Tool Windows");
     assert_eq!(
         shape(tool_windows),
@@ -1144,6 +1144,47 @@ fn bar_items_follow_phpstorm_order() {
             "Scratches",
             "TODO",
             "WordPress Hooks",
+        ]
+    );
+    let appearance = submenu(view, "Appearance");
+    assert_eq!(
+        shape(appearance),
+        [
+            "zed::IncreaseBufferFontSize",
+            "zed::DecreaseBufferFontSize",
+            "zed::ResetBufferFontSize",
+            "zed::ResetAllZoom",
+            "-",
+            "workspace::ToggleCenteredLayout",
+            "-",
+            "zenith_features::ToggleNavbar",
+            "zenith_features::ToggleToolWindowRails",
+            "zenith_features::ToggleIslands",
+            "-",
+            "zenith_menus::ToggleMinimap",
+            "zenith_menus::ToggleStickyLinesInEditor",
+            "zenith_menus::ToggleStickyFoldersInProject",
+            "-",
+            "theme_selector::Toggle",
+            "icon_theme_selector::Toggle",
+        ]
+    );
+    assert_eq!(
+        labels(appearance),
+        [
+            "Zoom In",
+            "Zoom Out",
+            "Reset Zoom",
+            "Reset All Zoom",
+            "Centered Layout",
+            "Navigation Bar",
+            "Tool Window Bars",
+            "Islands",
+            "Minimap",
+            "Sticky Lines in Editor",
+            "Sticky Folders in Project",
+            "Quick Switch Theme…",
+            "Icon Theme…",
         ]
     );
     // Ours lead, then upstream's own Run items.
@@ -1738,15 +1779,7 @@ async fn unit_actions_toggle_like_the_menu(cx: &mut TestAppContext) {
 }
 
 fn minimap_checked(menus: &[OwnedMenu]) -> Option<bool> {
-    menus
-        .iter()
-        .find(|menu| menu.name == "View")?
-        .items
-        .iter()
-        .find_map(|item| match item {
-            OwnedMenuItem::Action { name, checked, .. } if name == "Minimap" => Some(*checked),
-            _ => None,
-        })
+    view_checked(menus, "Minimap")
 }
 
 #[gpui::test]
@@ -1782,16 +1815,21 @@ fn view_menu_minimap_follows_the_setting(cx: &mut TestAppContext) {
     assert_eq!(crate::minimap::next_show(false), ShowMinimap::Always);
 }
 
+/// The check mark of the View item `label`, in a submenu or flattened off macOS ("Parent: label").
 fn view_checked(menus: &[OwnedMenu], label: &str) -> Option<bool> {
-    menus
-        .iter()
-        .find(|menu| menu.name == "View")?
-        .items
-        .iter()
-        .find_map(|item| match item {
-            OwnedMenuItem::Action { name, checked, .. } if name == label => Some(*checked),
+    fn walk(items: &[OwnedMenuItem], label: &str) -> Option<bool> {
+        let flattened = format!(": {label}");
+        items.iter().find_map(|item| match item {
+            OwnedMenuItem::Action { name, checked, .. }
+                if name == label || name.ends_with(&flattened) =>
+            {
+                Some(*checked)
+            }
+            OwnedMenuItem::Submenu(menu) => walk(&menu.items, label),
             _ => None,
         })
+    }
+    walk(&menus.iter().find(|menu| menu.name == "View")?.items, label)
 }
 
 #[gpui::test]
@@ -1916,4 +1954,26 @@ fn check_for_updates_follows_about() {
     ));
     assert_eq!(shape(find(&bare, "Zenith"))[0], "zed::About");
     assert!(!shape(find(&bare, "Zenith")).contains(&"zenith_about::CheckForUpdates".to_string()));
+}
+
+#[gpui::test]
+fn appearance_navbar_check_follows_the_setting(cx: &mut TestAppContext) {
+    let checked =
+        |cx: &mut gpui::App| view_checked(&cx.get_menus().expect("menus"), "Navigation Bar");
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        crate::init(cx);
+        let menus = crate::app_menus(fake_upstream, cx);
+        cx.set_menus(menus);
+        assert_eq!(checked(cx), Some(true));
+    });
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                set_feature(content, "navbar", false);
+            });
+        });
+    });
+    cx.update(|cx| assert_eq!(checked(cx), Some(false)));
 }
