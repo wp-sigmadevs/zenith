@@ -34,7 +34,6 @@ fn code() -> Vec<Spec> {
             vec![
                 ("Basic", "editor::ShowCompletions"),
                 ("Word Completion", "editor::ShowWordCompletions"),
-                ("Parameter Info", "editor::ShowSignatureHelp"),
             ],
         ),
         Item("Show Context Actions", "editor::ToggleCodeActions"),
@@ -149,6 +148,7 @@ fn git() -> Vec<Spec> {
 }
 
 fn view() -> Vec<Spec> {
+    use Spec::{Item, Separator};
     vec![
         Spec::Menu(
             "Tool Windows",
@@ -196,6 +196,24 @@ fn view() -> Vec<Spec> {
                 SEP,
                 ("Quick Switch Theme…", "theme_selector::Toggle"),
                 ("Icon Theme…", "icon_theme_selector::Toggle"),
+            ],
+        ),
+        Separator,
+        Item("Quick Documentation", "editor::Hover"),
+        Item("Parameter Info", "editor::ShowSignatureHelp"),
+        Separator,
+        Item("Recent Files", "zenith_search::RecentFiles"),
+        Item("Recent Locations", "zenith_search::RecentLocations"),
+        Separator,
+        Item("Compare with Clipboard", "editor::DiffClipboardWithSelection"),
+        Separator,
+        Spec::Menu(
+            "Active Editor",
+            vec![
+                ("Soft-Wrap", "editor::ToggleSoftWrap"),
+                ("Show Line Numbers", "editor::ToggleLineNumbers"),
+                ("Show Indent Guides", "editor::ToggleIndentGuides"),
+                ("Show Inlay Hints", "editor::ToggleInlayHints"),
             ],
         ),
     ]

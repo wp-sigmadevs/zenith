@@ -1105,7 +1105,67 @@ fn bar_items_follow_phpstorm_order() {
     assert_eq!(count_of(&arranged, "git_panel::ToggleFocus"), 1);
     // Upstream's project and terminal panel rows are claimed into Tool Windows; its Collab Panel is dropped.
     let view = find(&arranged, "View");
-    assert_eq!(shape(view), ["[Tool Windows]", "[Appearance]"]);
+    assert_eq!(
+        shape(view),
+        [
+            "[Tool Windows]",
+            "[Appearance]",
+            "-",
+            "editor::Hover",
+            "editor::ShowSignatureHelp",
+            "-",
+            "zenith_search::RecentFiles",
+            "zenith_search::RecentLocations",
+            "-",
+            "editor::DiffClipboardWithSelection",
+            "-",
+            "[Active Editor]",
+        ]
+    );
+    assert_eq!(
+        labels(view),
+        [
+            "Quick Documentation",
+            "Parameter Info",
+            "Recent Files",
+            "Recent Locations",
+            "Compare with Clipboard",
+        ]
+    );
+    let active_editor = submenu(view, "Active Editor");
+    assert_eq!(
+        shape(active_editor),
+        [
+            "editor::ToggleSoftWrap",
+            "editor::ToggleLineNumbers",
+            "editor::ToggleIndentGuides",
+            "editor::ToggleInlayHints",
+        ]
+    );
+    assert_eq!(
+        labels(active_editor),
+        [
+            "Soft-Wrap",
+            "Show Line Numbers",
+            "Show Indent Guides",
+            "Show Inlay Hints",
+        ]
+    );
+    assert_eq!(
+        labels(submenu(find(&arranged, "Code"), "Code Completion")),
+        ["Basic", "Word Completion"]
+    );
+    assert_eq!(count_of(&arranged, "editor::ShowSignatureHelp"), 1);
+    for name in [
+        "zed::IncreaseBufferFontSize",
+        "zed::DecreaseBufferFontSize",
+        "zed::ResetBufferFontSize",
+        "zed::ResetAllZoom",
+        "theme_selector::Toggle",
+        "icon_theme_selector::Toggle",
+    ] {
+        assert_eq!(count_of(&arranged, name), 1, "{name}");
+    }
     let tool_windows = submenu(view, "Tool Windows");
     assert_eq!(
         shape(tool_windows),
@@ -1720,6 +1780,7 @@ const UNLINKED: &[&str] = &[
     // `zenith_search` is not linked; `FindInFiles` is covered by `search_actions` below.
     "zenith_search::ReplaceInFiles",
     "zenith_search::ShowUsages",
+    "zenith_search::RecentLocations",
 ];
 
 #[gpui::test]
