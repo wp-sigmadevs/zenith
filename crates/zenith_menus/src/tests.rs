@@ -1288,6 +1288,10 @@ fn bar_items_follow_phpstorm_order() {
         [
             "pane::GoBack",
             "pane::GoForward",
+            "editor::GoToPreviousChange",
+            "editor::GoToNextChange",
+            "-",
+            "[Bookmarks]",
             "-",
             "zenith_search::Toggle",
             "zenith_search::GoToClass",
@@ -1316,6 +1320,8 @@ fn bar_items_follow_phpstorm_order() {
         [
             "Back",
             "Forward",
+            "Last Edit Location",
+            "Next Edit Location",
             "Search Everywhere",
             "Class…",
             "File…",
@@ -1331,6 +1337,31 @@ fn bar_items_follow_phpstorm_order() {
             "File Structure",
             "Next Highlighted Error",
             "Previous Highlighted Error",
+        ]
+    );
+    let bookmarks = submenu(navigate, "Bookmarks");
+    assert_eq!(
+        shape(bookmarks),
+        [
+            "editor::ToggleBookmark",
+            "editor::ToggleBookmarkWithLabel",
+            "editor::EditBookmark",
+            "-",
+            "editor::GoToNextBookmark",
+            "editor::GoToPreviousBookmark",
+            "-",
+            "editor::ViewBookmarks",
+        ]
+    );
+    assert_eq!(
+        labels(bookmarks),
+        [
+            "Toggle Bookmark",
+            "Toggle Bookmark with Label…",
+            "Edit Bookmark…",
+            "Next Bookmark",
+            "Previous Bookmark",
+            "Show All Bookmarks",
         ]
     );
     let call_hierarchy = submenu(navigate, "Call Hierarchy");
@@ -1829,7 +1860,11 @@ fn navigate_falls_back_to_upstream_finders_without_search() {
         ("File…", "file_finder::Toggle"),
         ("Symbol…", "project_symbols::Toggle"),
     ] {
-        let rows: Vec<&String> = shape.iter().filter(|x| *x != "-").collect();
+        // Submenus ("[Name]") have no row in `labels`, so they don't count either.
+        let rows: Vec<&String> = shape
+            .iter()
+            .filter(|x| *x != "-" && !x.starts_with('['))
+            .collect();
         let row = rows.iter().position(|x| *x == name);
         assert_eq!(
             labels.iter().position(|x| x == label),

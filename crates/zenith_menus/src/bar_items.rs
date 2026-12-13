@@ -1,4 +1,4 @@
-//! Menu-bar items PhpStorm has and upstream's bar lacks: the File and Edit menus, View (Appearance, Tool Windows, Quick Documentation through Active Editor), Navigate (without its changes and bookmarks rows), most of Code, all of
+//! Menu-bar items PhpStorm has and upstream's bar lacks: the File and Edit menus, View (Appearance, Tool Windows, Quick Documentation through Active Editor), Navigate (with Bookmarks), most of Code, all of
 //! Refactor and Git, the head of Run and Window, and the app menu's Check for Updates (plan 44 item 14, chunk M2).
 //!
 //! Each menu is a `Spec` resolved by action name, as the editor menu is: an action whose
@@ -227,6 +227,25 @@ fn navigate() -> Vec<Spec> {
     vec![
         Item("Back", "pane::GoBack"),
         Item("Forward", "pane::GoForward"),
+        Item("Last Edit Location", "editor::GoToPreviousChange"),
+        Item("Next Edit Location", "editor::GoToNextChange"),
+        Separator,
+        Menu(
+            "Bookmarks",
+            vec![
+                ("Toggle Bookmark", "editor::ToggleBookmark"),
+                (
+                    "Toggle Bookmark with Label…",
+                    "editor::ToggleBookmarkWithLabel",
+                ),
+                ("Edit Bookmark…", "editor::EditBookmark"),
+                SEP,
+                ("Next Bookmark", "editor::GoToNextBookmark"),
+                ("Previous Bookmark", "editor::GoToPreviousBookmark"),
+                SEP,
+                ("Show All Bookmarks", "editor::ViewBookmarks"),
+            ],
+        ),
         Separator,
         Item("Search Everywhere", "zenith_search::Toggle"),
         Item("Class…", "zenith_search::GoToClass"),
