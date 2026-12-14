@@ -74,6 +74,8 @@ fn code() -> Vec<Spec> {
                 ("Project Errors", "zenith_problems::ShowProjectErrors"),
             ],
         ),
+        Separator,
+        Item("Send to Claude Code", SEND_TO_CLAUDE_CODE),
     ]
 }
 
@@ -97,8 +99,10 @@ fn refactor() -> Vec<Spec> {
 
 pub(crate) const COMMIT_MESSAGE: &str = "git::GenerateCommitMessage";
 pub(crate) const AGENT_PANEL: &str = "agent::ToggleFocus";
+/// Claude Code's mention action, by name: `zenith_ide_server` is not a dependency of this crate.
+pub(crate) const SEND_TO_CLAUDE_CODE: &str = "zenith_ide_server::SendToClaudeCode";
 /// The actions hidden while AI is disabled.
-const AI_ONLY: [&str; 2] = [COMMIT_MESSAGE, AGENT_PANEL];
+const AI_ONLY: [&str; 3] = [COMMIT_MESSAGE, AGENT_PANEL, SEND_TO_CLAUDE_CODE];
 
 fn git() -> Vec<Spec> {
     use Spec::{Item, Menu, Separator};

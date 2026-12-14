@@ -201,6 +201,9 @@
       // Show Usages popup (⌘⌥F7), as in PhpStorm; the JetBrains keymap's own binding
       // for these keys opens the usages in a tab, which the popup's button still does.
       "secondary-alt-f7": "zenith_search::ShowUsages",
+      // Send to Claude Code. The base keymaps bind these keys only inside `AcpThread > Editor`
+      // (agent::ToggleThinkingMode), which this context excludes.
+      "secondary-alt-k": "zenith_ide_server::SendToClaudeCode",
     },
   },
   {

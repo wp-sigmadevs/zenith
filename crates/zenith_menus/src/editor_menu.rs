@@ -15,6 +15,7 @@ use project::DisableAiSettings;
 use settings::Settings as _;
 use ui::{Color, ContextMenu, ContextMenuEntry, ContextMenuSubmenu, IconName, IconPosition};
 
+use crate::bar_items::SEND_TO_CLAUDE_CODE;
 use crate::{FeatureToggles, tools};
 
 /// A submenu item that stands for a separator (not an action): `Spec::Menu` item lists may hold
@@ -181,6 +182,7 @@ pub(crate) fn spec() -> Vec<Spec> {
                 ("Inline Assist", "assistant::InlineAssist"),
             ],
         ),
+        Item("Send to Claude Code", SEND_TO_CLAUDE_CODE),
         Separator,
         Item("Cut", "editor::Cut"),
         Item("Copy", "editor::Copy"),
@@ -332,12 +334,14 @@ pub(crate) enum State {
 
 /// The same conditions upstream's default menu uses. `has_handler` is whether the focused
 /// element handles the action; it only matters for the debugger and range-format items,
-/// which upstream also gates on `is_action_available`. Global actions (Go To Class and the
+/// which upstream also gates on `is_action_available`, and for Send to Claude Code (a remote
+/// workspace registers no handler). Global actions (Go To Class and the
 /// like) have no handler in the focused dispatch path, so it is not applied to every item.
 pub(crate) fn state(name: &str, facts: &Facts, has_handler: bool) -> State {
     let (shown, enabled) = match name {
         "agent::AddSelectionToThread" => (!facts.ai_disabled && facts.has_selection, true),
         "assistant::InlineAssist" => (!facts.ai_disabled, true),
+        SEND_TO_CLAUDE_CODE => (!facts.ai_disabled && has_handler, true),
         "debugger::RunToCursor" | "editor::FormatSelections" => (has_handler, true),
         "debugger::EvaluateSelectedText" => (has_handler && facts.has_selection, true),
         "markdown::OpenPreview" => (facts.is_markdown, true),
@@ -698,6 +702,44 @@ pub(crate) mod tests {
             State::Enabled
         );
         assert_eq!(case("editor::Format", &none, false), State::Enabled);
+    }
+
+    #[test]
+    fn send_to_claude_code_needs_a_handler_and_ai_on() {
+        let name = "zenith_ide_server::SendToClaudeCode";
+        let none = Facts::default();
+        assert_eq!(state(name, &none, false), State::Hidden);
+        assert_eq!(state(name, &none, true), State::Enabled);
+        // Enabled without a selection (the default facts have none); AI off hides it either way.
+        let ai_off = Facts {
+            ai_disabled: true,
+            ..Facts::default()
+        };
+        assert_eq!(state(name, &ai_off, true), State::Hidden);
+        assert_eq!(state(name, &ai_off, false), State::Hidden);
+    }
+
+    #[test]
+    fn send_to_claude_code_follows_the_ai_actions_row() {
+        let rows = entries(
+            &spec(),
+            resolver(&[
+                "agent::AddSelectionToThread",
+                "zenith_ide_server::SendToClaudeCode",
+                "editor::Cut",
+            ]),
+        );
+        let labels: Vec<_> = rows
+            .iter()
+            .map(|row| match row {
+                Entry::Item(label, _) | Entry::Menu(label, _) => *label,
+                Entry::Separator => "-",
+            })
+            .collect();
+        assert_eq!(
+            labels[..4],
+            ["AI Actions", "Send to Claude Code", "-", "Cut"]
+        );
     }
 
     #[gpui::test]

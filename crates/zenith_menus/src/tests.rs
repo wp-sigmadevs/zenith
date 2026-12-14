@@ -1364,6 +1364,8 @@ fn bar_items_follow_phpstorm_order() {
             "editor::MoveLineDown",
             "-",
             "[Inspect Code]",
+            "-",
+            "zenith_ide_server::SendToClaudeCode",
         ]
     );
     assert_eq!(
@@ -3013,6 +3015,26 @@ fn agent_tool_window_is_hidden_without_ai() {
 }
 
 #[test]
+fn code_menu_has_send_to_claude_code_unless_ai_is_off() {
+    let row = |ai_disabled| {
+        let arranged = with_extras(extras_where(|_| true, ai_disabled));
+        find(&arranged, "Code")
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MenuItem::Action { name, action, .. }
+                    if action.name() == bar_items::SEND_TO_CLAUDE_CODE =>
+                {
+                    Some(name.to_string())
+                }
+                _ => None,
+            })
+    };
+    assert_eq!(row(false).as_deref(), Some("Send to Claude Code"));
+    assert_eq!(row(true), None);
+}
+
+#[test]
 fn navigate_falls_back_to_upstream_finders_without_search() {
     let arranged = with_extras(extras_where(|n| !n.starts_with("zenith_search::"), false));
     let navigate = find(&arranged, "Navigate");
@@ -3125,6 +3147,7 @@ const UNLINKED: &[&str] = &[
     "zenith_laravel::",
     "zenith_nextjs::",
     "zenith_agent_review::",
+    "zenith_ide_server::",
     "git::DiffBranch",
     // `zenith_search` is not linked; `FindInFiles` is covered by `search_actions` below.
     "zenith_search::ReplaceInFiles",
