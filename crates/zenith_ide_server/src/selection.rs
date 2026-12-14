@@ -23,6 +23,13 @@ pub(crate) struct Picked {
     pub(crate) start: (u32, u32),
     pub(crate) end: (u32, u32),
     too_large: bool,
+    /// The one buffer the selection touches has edits that are not on disk. Not about the other
+    /// excerpts of a multibuffer; `false` unless exactly one buffer is touched.
+    pub(crate) dirty: bool,
+    /// The one buffer's file is gone from disk.
+    pub(crate) deleted: bool,
+    /// The editor shows no excerpt at all, so there is no buffer to touch.
+    pub(crate) no_excerpts: bool,
 }
 
 impl Picked {
@@ -50,6 +57,9 @@ pub(crate) fn pick_with(editor: &Editor, cx: &App, want_text: bool) -> Picked {
         start: (0, 0),
         end: (0, 0),
         too_large: false,
+        dirty: false,
+        deleted: false,
+        no_excerpts: parts.is_empty(),
     };
     for (buffer, _, _) in &parts {
         let file = buffer.file().and_then(|file| {
@@ -83,6 +93,14 @@ pub(crate) fn pick_with(editor: &Editor, cx: &App, want_text: bool) -> Picked {
         );
         picked.start = (from.row, from.column);
         picked.end = (to.row, to.column);
+        picked.dirty = editor
+            .buffer()
+            .read(cx)
+            .buffer(buffer.remote_id())
+            .is_some_and(|buffer| buffer.read(cx).is_dirty());
+        picked.deleted = buffer
+            .file()
+            .is_some_and(|file| file.disk_state().is_deleted());
     } else {
         picked.link = None;
     }

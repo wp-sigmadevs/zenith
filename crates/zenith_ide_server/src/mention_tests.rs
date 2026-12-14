@@ -5,7 +5,10 @@
 use crate::{
     SendToClaudeCode,
     consent::Consent,
-    mention::{EMPTY_SELECTION, EmptySelection, LINE_BASE, mention_params},
+    mention::{
+        EMPTY_SELECTION, EmptySelection, LINE_BASE, MENTION_DELETED, mention_editor,
+        mention_params, utf8_path,
+    },
     selection_tests::{
         Fixture, Outbox, connect, notes, open, open_hidden, open_multi, open_untitled, select,
         select_all, settle, setup,
@@ -16,13 +19,15 @@ use crate::{
     },
     ws::{self, Call},
 };
-use editor::Editor;
+use editor::{Editor, MultiBuffer};
+use fs::RemoveOptions;
 use futures::channel::{mpsc, oneshot};
-use gpui::{BorrowAppContext as _, Entity, VisualTestContext};
-use language::Point;
+use gpui::{AppContext as _, BorrowAppContext as _, Entity, Task, VisualTestContext};
+use language::{Capability, Point};
 use serde_json::{Value, json};
 use settings::SettingsStore;
-use workspace::notifications::NotificationId;
+use std::{path::Path, time::Duration};
+use workspace::{item::test::TestItem, notifications::NotificationId};
 
 fn server(cx: &mut VisualTestContext) -> Entity<IdeServer> {
     cx.update(|_, cx| cx.global::<ServerTap>().0[0].clone())
@@ -32,8 +37,19 @@ fn server(cx: &mut VisualTestContext) -> Entity<IdeServer> {
 
 /// Runs `SendToClaudeCode`'s core for `editor`; the text shown to the user, if any.
 fn send(editor: Option<&Entity<Editor>>, cx: &mut VisualTestContext) -> Option<String> {
+    send_after(editor, cx, |_| {})
+}
+
+/// `send`, but `between` runs after the send started and before anything ran: the path check
+/// has not finished yet.
+fn send_after(
+    editor: Option<&Entity<Editor>>,
+    cx: &mut VisualTestContext,
+    between: impl FnOnce(&mut VisualTestContext),
+) -> Option<String> {
     let weak = editor.map(|editor| editor.downgrade());
     let task = server(cx).update(cx, |server, cx| server.send_mention(weak, cx));
+    between(cx);
     let (tx, mut rx) = oneshot::channel();
     cx.update(|_, cx| {
         cx.spawn(async move |_| {
@@ -339,25 +355,126 @@ async fn mention_unsaved_still_sends_and_never_saves(cx: &mut gpui::TestAppConte
     assert!(still_dirty, "nothing was saved");
 }
 
+/// A real socket: says `initialize`, then `initialized` (the two steps a real client takes), and
+/// forwards every text message it is sent. The returned task owns the socket.
+fn socket_client(
+    port: u16,
+    token: String,
+    name: &'static str,
+    cx: &mut VisualTestContext,
+) -> (Task<()>, mpsc::UnboundedReceiver<Value>) {
+    use async_tungstenite::{
+        client_async,
+        tungstenite::{Message, client::IntoClientRequest as _, http},
+    };
+    use futures::StreamExt as _;
+    let (tx, rx) = mpsc::unbounded();
+    let task = cx.background_executor.spawn(async move {
+        let stream = smol::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let mut request = format!("ws://127.0.0.1:{port}/")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            http::HeaderName::from_static("x-claude-code-ide-authorization"),
+            token.parse().unwrap(),
+        );
+        let (mut socket, _) = client_async(request, stream).await.unwrap();
+        let hello = json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"clientInfo":{"name":name}}});
+        socket.send(Message::text(hello.to_string())).await.unwrap();
+        let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+        socket.send(Message::text(ready.to_string())).await.unwrap();
+        while let Some(Ok(message)) = socket.next().await {
+            if let Message::Text(text) = message {
+                tx.unbounded_send(serde_json::from_str(text.as_str()).unwrap())
+                    .ok();
+            }
+        }
+    });
+    (task, rx)
+}
+
+/// Lets the real sockets and the app make progress until `done` holds; fails after about 5 s.
+fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("nothing happened within 5 s");
+}
+
+fn at_mentions(socket: &mut mpsc::UnboundedReceiver<Value>) -> Vec<Value> {
+    let mut found = Vec::new();
+    while let Ok(note) = socket.try_recv() {
+        if note["method"] == "at_mentioned" {
+            found.push(note);
+        }
+    }
+    found
+}
+
 #[gpui::test]
 async fn mention_denied_and_allowed_clients(cx: &mut gpui::TestAppContext) {
+    use crate::status::StatusKind;
+    cx.executor().allow_parking();
+    let (f, cx) = setup(cx).await;
+    long_a(&f, cx).await;
+    let a = open(&f, "a.php", cx).await;
+    select(&a, cx, Point::new(1, 0)..Point::new(2, 3));
+    let (port, token) = server(cx).read_with(cx, |server, _| {
+        let StatusKind::Listening { port } = server.status_kind() else {
+            panic!("not listening");
+        };
+        (port, server.token().unwrap().to_string())
+    });
+    // Two real connections, each asked in turn: the first is denied, the second allowed.
+    let (_denied_task, mut denied) = socket_client(port, token.clone(), "denied", cx);
+    wait_until(cx, |cx| {
+        server(cx).read_with(cx, |server, _| server.pending_len()) == 1
+    });
+    decide(cx, Consent::Denied);
+    let (_allowed_task, mut allowed) = socket_client(port, token, "allowed", cx);
+    wait_until(cx, |cx| {
+        server(cx).read_with(cx, |server, _| server.pending_len()) == 1
+    });
+    decide(cx, Consent::AllowedOnce);
+    // The send reaches the allowed connection once it said `initialized`.
+    wait_until(cx, |cx| send(Some(&a), cx).is_none());
+    let want = at_mentioned(json!({"filePath": "/dir/a.php", "lineStart": 1, "lineEnd": 2}));
+    let mut got = Vec::new();
+    wait_until(cx, |_| {
+        got.extend(at_mentions(&mut allowed));
+        !got.is_empty()
+    });
+    // Give a wrongly served connection the same time to receive its copy.
+    for _ in 0..40 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    got.extend(at_mentions(&mut allowed));
+    assert_eq!(got, [want]);
+    assert_eq!(at_mentions(&mut denied), Vec::<Value>::new());
+}
+
+#[gpui::test]
+async fn mention_checked_again_after_the_path_check(cx: &mut gpui::TestAppContext) {
     let (mut f, cx) = setup(cx).await;
     long_a(&f, cx).await;
     let a = open(&f, "a.php", cx).await;
-    let mut denied = hello(&mut f, cx, "a");
-    decide(cx, Consent::Denied);
-    assert_eq!(denied.try_recv(), Ok(Some(Consent::Denied)));
-    let mut allowed = hello(&mut f, cx, "b");
-    decide(cx, Consent::AllowedOnce);
-    assert_eq!(allowed.try_recv(), Ok(Some(Consent::AllowedOnce)));
-    // Only an approved client's connection says `initialized`.
-    let mut b_box = ready(&mut f, cx);
-    let (_a_tx, mut a_box): (mpsc::Sender<std::sync::Arc<str>>, Outbox) = mpsc::channel(ws::OUTBOX);
-    notes(&mut b_box);
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
     select(&a, cx, Point::new(1, 0)..Point::new(2, 3));
-    assert_eq!(send(Some(&a), cx), None);
-    assert_eq!(mentions(&mut a_box), Vec::<Value>::new());
-    assert_eq!(mentions(&mut b_box).len(), 1);
+    // The user forgets approvals while the send waits for the path check.
+    let shown = send_after(Some(&a), cx, |cx| {
+        server(cx).update(cx, |server, cx| server.forget_approvals(cx));
+    });
+    assert_eq!(shown.as_deref(), Some(MENTION_NO_CLIENT));
+    assert_eq!(mentions(&mut outbox), Vec::<Value>::new());
 }
 
 #[gpui::test]
@@ -482,4 +599,131 @@ async fn action_sends_from_the_active_editor_and_toasts_when_it_cannot(
         )]
     );
     assert_eq!(toasts(&f, cx), []);
+}
+
+#[gpui::test]
+async fn mention_unsaved_looks_at_the_picked_buffer_only(cx: &mut gpui::TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    let multi = open_multi(&f, &["a.php", "b.php"], cx).await;
+    // b.php has edits that are not on disk; the selection is in a.php, which is clean.
+    let b = f
+        .project
+        .update(cx, |project, cx| {
+            project.open_local_buffer("/dir/b.php", cx)
+        })
+        .await
+        .unwrap();
+    b.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
+    select(&multi, cx, Point::new(0, 0)..Point::new(0, 3));
+    assert_eq!(send(Some(&multi), cx), None);
+    assert_eq!(
+        mentions(&mut outbox),
+        [at_mentioned(
+            json!({"filePath": "/dir/a.php", "lineStart": 0, "lineEnd": 0})
+        )]
+    );
+}
+
+#[gpui::test]
+async fn mention_of_a_deleted_file_says_so(cx: &mut gpui::TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let a = open(&f, "a.php", cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    let fs = f.project.read_with(cx, |project, _| project.fs().clone());
+    fs.remove_file(Path::new("/dir/a.php"), RemoveOptions::default())
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    // Unsaved edits on top: the file is gone, which is the news, not "unsaved".
+    a.update_in(cx, |editor, window, cx| editor.insert("x", window, cx));
+    select(&a, cx, Point::new(0, 0)..Point::new(0, 3));
+    assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_DELETED));
+    assert_eq!(MENTION_DELETED, "File no longer exists on disk.");
+    assert_eq!(mentions(&mut outbox), Vec::<Value>::new());
+}
+
+#[gpui::test]
+async fn mention_of_an_editor_without_excerpts_is_no_editor(cx: &mut gpui::TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    let project = f.project.clone();
+    let empty = f.workspace.update_in(cx, |workspace, window, cx| {
+        let multi = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));
+        let editor = cx.new(|cx| Editor::for_multibuffer(multi, Some(project), window, cx));
+        workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+        editor
+    });
+    assert_eq!(send(Some(&empty), cx).as_deref(), Some(MENTION_NO_EDITOR));
+    assert_eq!(mentions(&mut outbox), Vec::<Value>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_that_is_not_utf8_is_refused() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+    assert_eq!(utf8_path(Path::new("/dir/a.php")), Ok("/dir/a.php"));
+    assert_eq!(
+        utf8_path(Path::new(OsStr::from_bytes(b"/dir/\xff.php"))),
+        Err("path is not valid UTF-8".to_string())
+    );
+}
+
+/// Makes a tab that is not an editor the active item (Claude Code runs in such a tab).
+fn activate_a_non_editor(f: &Fixture, cx: &mut VisualTestContext) {
+    f.workspace.update_in(cx, |workspace, window, cx| {
+        let item = cx.new(TestItem::new);
+        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn picked_editor(
+    f: &Fixture,
+    last: Option<&Entity<Editor>>,
+    cx: &mut VisualTestContext,
+) -> Option<gpui::EntityId> {
+    let last = last.map(|editor| editor.downgrade());
+    f.workspace.read_with(cx, |workspace, cx| {
+        mention_editor(workspace, last, cx).map(|editor| editor.entity_id())
+    })
+}
+
+#[gpui::test]
+async fn mention_falls_back_to_the_last_editor(cx: &mut gpui::TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let a = open(&f, "a.php", cx).await;
+    let b = open(&f, "b.php", cx).await;
+    // An editor that exists but is in no tab of this workspace.
+    let project = f.project.clone();
+    let stray = f.workspace.update_in(cx, |_, window, cx| {
+        let buffer = project.update(cx, |project, cx| {
+            project.create_local_buffer("x", None, false, cx)
+        });
+        cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx))
+    });
+    // The active item is an editor: it wins over the last one.
+    assert_eq!(picked_editor(&f, Some(&a), cx), Some(b.entity_id()));
+    activate_a_non_editor(&f, cx);
+    assert_eq!(picked_editor(&f, Some(&a), cx), Some(a.entity_id()));
+    assert_eq!(picked_editor(&f, None, cx), None);
+    assert_eq!(picked_editor(&f, Some(&stray), cx), None);
+    // Through the action: Claude Code in a terminal-like tab, the selection from before.
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    // a.php is the active editor again, and its selection is the last one that changed.
+    let a = open(&f, "a.php", cx).await;
+    select(&a, cx, Point::new(0, 0)..Point::new(0, 5));
+    activate_a_non_editor(&f, cx);
+    cx.dispatch_action(SendToClaudeCode);
+    cx.run_until_parked();
+    assert_eq!(
+        mentions(&mut outbox),
+        [at_mentioned(
+            json!({"filePath": "/dir/a.php", "lineStart": 0, "lineEnd": 0})
+        )]
+    );
 }

@@ -204,10 +204,8 @@ pub(crate) fn init(cx: &mut App) {
                 return;
             };
             // The workspace is leased here, so the editor is read from it and handed over.
-            let editor = workspace
-                .active_item(cx)
-                .and_then(|item| item.act_as::<Editor>(cx))
-                .map(|editor| editor.downgrade());
+            let last = server.read(cx).last_editor.clone();
+            let editor = crate::mention::mention_editor(workspace, last, cx);
             let notice = server.update(cx, |server, cx| server.send_mention(editor, cx));
             cx.spawn(async move |workspace, cx| {
                 let Some(text) = notice.await else { return };
