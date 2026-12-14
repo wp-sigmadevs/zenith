@@ -388,4 +388,27 @@
       "right": "zenith_ui::FocusNextControl",
     },
   },
+  {
+    // Bookmarks, as in PhpStorm: F3 toggles, ⌥F3 toggles with a label, ⌘F3 lists them. No base
+    // keymap binds these keys in an editor.
+    "context": "Editor && mode == full",
+    "bindings": {
+      "f3": "editor::ToggleBookmark",
+      "alt-f3": "editor::ToggleBookmarkWithLabel",
+      "secondary-f3": "editor::ViewBookmarks",
+    },
+  },
+  {
+    // Run menu rows that have no key in any base keymap. ⌃⇧R and ⌃⇧D are PhpStorm's Run and Debug
+    // of the current configuration on macOS; PhpStorm's ⌘F2 (Stop) and ⌘R (Rerun) belong to
+    // Select All Occurrences and, under the JetBrains keymap, Replace, so Stop and Rerun take ⌃⇧F2
+    // and ⌃⇧F5, which no base keymap binds.
+    "context": "Workspace",
+    "bindings": {
+      "ctrl-shift-r": "zenith_run::RunSelected",
+      "ctrl-shift-d": "zenith_run::DebugSelected",
+      "ctrl-shift-f2": "zenith_run::StopRun",
+      "ctrl-shift-f5": "zenith_run::RerunLast",
+    },
+  },
 ]

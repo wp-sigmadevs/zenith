@@ -63,8 +63,16 @@ pub(crate) fn live_action(name: &str, cx: &App) -> Option<Box<dyn Action>> {
     if off {
         return None;
     }
+    if name == REPLACE {
+        return Some(Box::new(zed_actions::buffer_search::Deploy::replace()));
+    }
     cx.build_action(name, None).ok()
 }
+
+/// The spec name of the Replace… row. No keymap binds `buffer_search::DeployReplace`; the
+/// JetBrains keymap binds ⌘R to `Deploy { replace_enabled: true }`, which opens the same bar, so
+/// the row carries that action and macOS draws the key.
+pub(crate) const REPLACE: &str = "buffer_search::DeployReplace";
 
 /// One row of the menu layout: submenus are one level deep, items are `(label, action name)`
 /// or `SEP`.

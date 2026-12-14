@@ -3489,3 +3489,36 @@ fn flatten_keeps_a_disabled_row() {
         [("x::On".to_string(), false), ("x::Off".to_string(), true)]
     );
 }
+
+fn upstream_with_find(_: &mut App) -> Vec<Menu> {
+    vec![Menu::new("Edit").items([MenuItem::action(
+        "Find",
+        zed_actions::buffer_search::Deploy::find(),
+    )])]
+}
+
+/// The action of the first bar row called `label` (submenus included).
+fn row_action<'a>(items: &'a [MenuItem], label: &str) -> Option<&'a dyn Action> {
+    items.iter().find_map(|item| match item {
+        MenuItem::Action { name, action, .. } if name == label => Some(action.as_ref()),
+        MenuItem::Submenu(menu) => row_action(&menu.items, label),
+        _ => None,
+    })
+}
+
+// ⌘R under the JetBrains keymap is `Deploy { replace_enabled: true }`, not `DeployReplace`: the
+// row must carry the bound action for macOS to draw the key, while Find… keeps upstream's args
+// and is not mistaken for it when the claim looks for `buffer_search::Deploy`.
+#[gpui::test]
+fn replace_row_is_the_replace_deploy_and_find_keeps_its_own(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        let menus = crate::app_menus(upstream_with_find, cx);
+        let items: Vec<MenuItem> = menus.into_iter().flat_map(|menu| menu.items).collect();
+        let find = row_action(&items, "Find…").expect("Find… row");
+        let replace = row_action(&items, "Replace…").expect("Replace… row");
+        assert!(find.partial_eq(&zed_actions::buffer_search::Deploy::find()));
+        assert!(replace.partial_eq(&zed_actions::buffer_search::Deploy::replace()));
+    });
+}
