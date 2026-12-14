@@ -6,6 +6,7 @@ mod bar_items;
 mod editor_menu;
 mod flatten;
 mod minimap;
+mod recent;
 mod sticky;
 mod tab_menu;
 #[cfg(test)]
@@ -23,6 +24,7 @@ use workspace::notifications::{
 
 pub use bar_items::bar_action_names;
 pub use editor_menu::editor_action_names;
+pub use recent::OpenRecentProject;
 pub use tools::tools_action_names;
 use tools::{
     FEATURES, Feature, ToggleIslands, ToggleNavbar, ToggleToolWindowRails,
@@ -144,6 +146,8 @@ fn menu_bar(upstream: fn(&mut App) -> Vec<Menu>, toggles: &[bool], cx: &mut App)
             sticky::project_on(cx),
         ),
     ];
+    // R2 supplies the projects; none yet leaves "Open Recent" with only "Manage Projects…".
+    recent::fill(&mut extras, &[]);
     let search = editor_menu::search_on(cx);
     // ponytail: startup state only; falls back to the live setting before `init` has run.
     let navbar = cx

@@ -4,6 +4,7 @@ use gpui::{
 };
 use project::Project;
 use settings::{Settings as _, SettingsContent, SettingsStore};
+use util::path_list::PathList;
 use workspace::{AppState, MultiWorkspace};
 
 use crate::{
@@ -12,6 +13,7 @@ use crate::{
     bar_items::{self, Extras},
     editor_menu::{ALTERNATES, Entry, SEP, Spec, Sub, entries, live_action, spec_names},
     flatten::for_platform,
+    recent::{self, OpenRecentProject},
     restart_notice_id, restart_notice_text, toggle_feature,
     tools::{
         FEATURES, GROUPS, changed_restart_features, feature, feature_states, set_feature,
@@ -1130,7 +1132,7 @@ fn bar_items_follow_phpstorm_order() {
         [
             "[New]",
             "workspace::Open",
-            "projects::OpenRecent",
+            "[Open Recent]",
             "workspace::AddFolderToProject",
             "workspace::CloseProject",
             "-",
@@ -1147,7 +1149,6 @@ fn bar_items_follow_phpstorm_order() {
         labels(file),
         [
             "Open…",
-            "Open Recent…",
             "Add Folder to Project…",
             "Close Project",
             "Remote Development…",
@@ -1631,7 +1632,7 @@ const WINDOW_SHAPE_FULL: [&str; 11] = [
 const FILE_SHAPE_HEAD: [&str; 13] = [
     "[New]",
     "workspace::Open",
-    "projects::OpenRecent",
+    "[Open Recent]",
     "workspace::AddFolderToProject",
     "workspace::CloseProject",
     "-",
@@ -3521,4 +3522,101 @@ fn replace_row_is_the_replace_deploy_and_find_keeps_its_own(cx: &mut TestAppCont
         assert!(find.partial_eq(&zed_actions::buffer_search::Deploy::find()));
         assert!(replace.partial_eq(&zed_actions::buffer_search::Deploy::replace()));
     });
+}
+
+fn lists(projects: &[&str]) -> Vec<PathList> {
+    projects.iter().map(|path| PathList::new(&[path])).collect()
+}
+
+#[test]
+fn recent_list_caps_at_ten() {
+    let session = lists(&["/a", "/b", "/c"]);
+    let stored = lists(&[
+        "/d", "/b", "/e", "/f", "/g", "/h", "/i", "/j", "/k", "/l", "/m", "/n",
+    ]);
+    assert_eq!(
+        recent::visible(&session, &stored),
+        lists(&["/a", "/b", "/c", "/d", "/e", "/f", "/g", "/h", "/i", "/j"])
+    );
+    assert_eq!(recent::MAX_RECENT, 10);
+}
+
+#[test]
+fn labels_disambiguate_duplicates() {
+    let shown = [
+        PathList::new(&["/x/one/app"]),
+        PathList::new(&["/y/two/app"]),
+        PathList::new(&["/z/site"]),
+    ];
+    assert_eq!(
+        recent::labels(&shown),
+        ["app — /x/one/app", "app — /y/two/app", "site"]
+    );
+    assert_eq!(
+        recent::labels(&[PathList::new(&["/p/a", "/p/b"])]),
+        ["a, b"]
+    );
+}
+
+fn file_with_recent(list: &[PathList]) -> Vec<Menu> {
+    let mut extras = extras_where(|_| true, false);
+    recent::fill(&mut extras, list);
+    with_extras(extras)
+}
+
+#[test]
+fn open_recent_submenu_lists_projects_then_manage() {
+    let list = [
+        PathList::new(&["/x/one/app"]),
+        PathList::new(&["/z/site", "/z/lib"]),
+    ];
+    let arranged = file_with_recent(&list);
+    let open_recent = submenu(find(&arranged, "File"), "Open Recent");
+    assert_eq!(
+        shape(open_recent),
+        [
+            "zenith_menus::OpenRecentProject",
+            "zenith_menus::OpenRecentProject",
+            "-",
+            "projects::OpenRecent",
+        ]
+    );
+    assert_eq!(
+        labels(open_recent),
+        ["app", "site, lib", "Manage Projects…"]
+    );
+    let first = row_action(&open_recent.items, "app").expect("first project row");
+    let opens = OpenRecentProject {
+        paths: vec!["/x/one/app".into()],
+    };
+    assert!(first.partial_eq(&opens));
+    // The multi-folder entry opens all its folders, in the order they were opened.
+    let second = row_action(&open_recent.items, "site, lib").expect("second project row");
+    assert!(second.partial_eq(&OpenRecentProject {
+        paths: vec!["/z/site".into(), "/z/lib".into()],
+    }));
+    assert!(!bar_items::bar_action_names().contains(&"zenith_menus::OpenRecentProject"));
+}
+
+#[test]
+fn open_recent_without_projects_is_manage_only() {
+    let arranged = file_with_recent(&[]);
+    let open_recent = submenu(find(&arranged, "File"), "Open Recent");
+    assert_eq!(shape(open_recent), ["projects::OpenRecent"]);
+}
+
+#[test]
+fn open_recent_is_created_after_open_when_the_manage_row_is_missing() {
+    let mut extras = extras_where(|name| name != "projects::OpenRecent", false);
+    recent::fill(&mut extras, &lists(&["/z/site"]));
+    let arranged = with_extras(extras);
+    let file = find(&arranged, "File");
+    assert_eq!(
+        shape(file)[..3],
+        ["[New]", "workspace::Open", "[Open Recent]"]
+    );
+    assert_eq!(
+        shape(submenu(file, "Open Recent")),
+        ["zenith_menus::OpenRecentProject"]
+    );
 }

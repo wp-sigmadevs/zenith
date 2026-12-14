@@ -412,7 +412,10 @@ fn file() -> Vec<Spec> {
             ],
         ),
         Item("Open…", "workspace::Open"),
-        Item("Open Recent…", "projects::OpenRecent"),
+        Menu(
+            "Open Recent",
+            vec![("Manage Projects…", "projects::OpenRecent")],
+        ),
         Item("Add Folder to Project…", "workspace::AddFolderToProject"),
         Item("Close Project", "workspace::CloseProject"),
         Separator,
