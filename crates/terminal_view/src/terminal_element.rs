@@ -3197,4 +3197,30 @@ mod zenith_complex_script_tests {
             ]
         );
     }
+
+    // Bangla word then a dot: the vowel sign U+09BE has zero width, so it rides
+    // in the cell of its consonant and the word spans 3 cells, then ".txt".
+    #[gpui::test]
+    async fn layout_grid_splits_batches_for_bangla_text_followed_by_dot(cx: &mut TestAppContext) {
+        let (project, _, window) = crate::tests::init_test_with_window(cx).await;
+        let (_, terminal, _) =
+            crate::tests::add_display_only_terminal(&project, window, true, true, cx);
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        terminal.update(&mut cx, |terminal, cx| {
+            terminal.write_output("\u{0986}\u{09AE}\u{09BE}\u{09B0}.txt".as_bytes(), cx);
+        });
+        cx.run_until_parked();
+        let cells = terminal.read_with(&cx, |terminal, _| terminal.last_content().cells.clone());
+        let (_, runs, _) = cx.update(|_, cx| {
+            TerminalElement::layout_grid(cells.iter(), 0, &TextStyle::default(), None, 0., cx)
+        });
+        let got = runs
+            .iter()
+            .map(|r| (r.text.as_str(), r.start_point.column(), r.cell_count))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            got,
+            [("\u{0986}\u{09AE}\u{09BE}\u{09B0}", 0, 3), (".txt", 3, 4)]
+        );
+    }
 }
