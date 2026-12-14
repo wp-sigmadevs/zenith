@@ -27,7 +27,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, Global, SharedString, Subscription,
     Task, WeakEntity,
 };
-use project::Project;
+use project::{DisableAiSettings, Project};
 use settings::{Settings as _, SettingsStore};
 use std::{
     collections::{HashMap, VecDeque},
@@ -42,12 +42,23 @@ use workspace::{Toast, Workspace, notifications::NotificationId};
 
 /// What `SendToClaudeCode` tells the user when it sends nothing, or when it sends with a caveat.
 pub(crate) const MENTION_OFF: &str = "The IDE server is off (zenith.ide_server.enabled).";
-pub(crate) const MENTION_PENDING: &str =
-    "Approve Claude Code first: click 'IDE: approve' in the status bar.";
+pub(crate) const MENTION_PENDING: &str = "Approve Claude Code first: run 'zenith ide server: approve connection' from the command palette, or click 'IDE: approve' in the status bar.";
 pub(crate) const MENTION_NO_CLIENT: &str =
     "Claude Code is not connected to this window. Run claude in a Zenith terminal, then type /ide.";
 pub(crate) const MENTION_NO_EDITOR: &str = "Open a file in the editor first.";
-pub(crate) const MENTION_UNSAVED: &str = "Unsaved changes: Claude Code reads the file on disk.";
+pub(crate) const MENTION_UNSAVED: &str =
+    "Sent, but there are unsaved changes: Claude Code reads the file on disk.";
+/// Shown when a mention was sent (one toast; `MENTION_UNSAVED` replaces it when it applies).
+pub(crate) const MENTION_SENT: &str = "Sent selection to Claude Code.";
+pub(crate) const MENTION_SENT_FILE: &str = "Sent file reference to Claude Code.";
+/// Shown instead of sending when the AI features are turned off (`disable_ai`).
+pub(crate) const MENTION_AI_OFF: &str = "AI features are turned off.";
+
+/// Whether a toast for `text` goes away on its own. The default is 5 s, too short to read and act
+/// on the messages that say what to do next, so those stay until dismissed.
+pub(crate) fn mention_autohide(text: &str) -> bool {
+    ![MENTION_NO_CLIENT, MENTION_PENDING, MENTION_OFF].contains(&text)
+}
 
 /// How long a selection must hold still before it is pushed.
 const SELECTION_DEBOUNCE: Duration = Duration::from_millis(100);
@@ -212,7 +223,13 @@ pub(crate) fn init(cx: &mut App) {
                 workspace
                     .update(cx, |workspace, cx| {
                         let id = NotificationId::unique::<SendToClaudeCode>();
-                        workspace.show_toast(Toast::new(id, text).autohide(), cx);
+                        let toast = Toast::new(id, text.clone());
+                        let toast = if mention_autohide(&text) {
+                            toast.autohide()
+                        } else {
+                            toast
+                        };
+                        workspace.show_toast(toast, cx);
                     })
                     .ok();
             })
@@ -808,13 +825,17 @@ impl IdeServer {
 
     /// Sends the editor's newest selection as `at_mentioned` to every connected, approved client,
     /// at once (no debounce, nothing is read from disk or saved). Resolves with the text to show
-    /// the user, if any: why nothing was sent, or a caveat about what was.
+    /// the user: why nothing was sent, or that it was (with a caveat when there is one).
     pub(crate) fn send_mention(
         &mut self,
         editor: Option<WeakEntity<Editor>>,
         cx: &mut Context<Self>,
     ) -> Task<Option<String>> {
         let notice = |text: &str| Task::ready(Some(text.to_string()));
+        // Checked first: with AI off nothing is sent, whatever else is true.
+        if DisableAiSettings::get_global(cx).disable_ai {
+            return notice(MENTION_AI_OFF);
+        }
         let Some(running) = &mut self.running else {
             return notice(MENTION_OFF);
         };
@@ -837,6 +858,8 @@ impl IdeServer {
                 Ok(found) => found,
                 Err(refusal) => return Some(refusal),
             };
+            // A mention without a range is the whole file.
+            let sent_lines = found.params.get("lineStart").is_some();
             let note = rpc::notification("at_mentioned", found.params);
             this.update(cx, |this, cx| {
                 // The server may have stopped or lost its clients while the path was checked.
@@ -849,7 +872,16 @@ impl IdeServer {
                 }
                 broadcast(&mut running.clients, &note);
                 cx.notify();
-                found.unsaved.then(|| MENTION_UNSAVED.to_string())
+                Some(
+                    if found.unsaved {
+                        MENTION_UNSAVED
+                    } else if sent_lines {
+                        MENTION_SENT
+                    } else {
+                        MENTION_SENT_FILE
+                    }
+                    .to_string(),
+                )
             })
             .ok()
             .flatten()

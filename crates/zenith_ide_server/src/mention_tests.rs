@@ -14,8 +14,9 @@ use crate::{
         select_all, settle, setup,
     },
     server::{
-        IdeServer, MENTION_NO_CLIENT, MENTION_NO_EDITOR, MENTION_OFF, MENTION_PENDING,
-        MENTION_UNSAVED, ServerTap,
+        IdeServer, MENTION_AI_OFF, MENTION_NO_CLIENT, MENTION_NO_EDITOR, MENTION_OFF,
+        MENTION_PENDING, MENTION_SENT, MENTION_SENT_FILE, MENTION_UNSAVED, ServerTap,
+        mention_autohide,
     },
     ws::{self, Call},
 };
@@ -172,7 +173,7 @@ async fn mention_lines_nine_to_fourteen(cx: &mut gpui::TestAppContext) {
     let mut outbox = connect(&mut f, cx);
     notes(&mut outbox);
     select(&a, cx, Point::new(8, 0)..Point::new(13, 5));
-    assert_eq!(send(Some(&a), cx), None);
+    assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_SENT));
     assert_eq!(
         mentions(&mut outbox),
         [at_mentioned(
@@ -189,7 +190,7 @@ async fn mention_single_line(cx: &mut gpui::TestAppContext) {
     let mut outbox = connect(&mut f, cx);
     notes(&mut outbox);
     select(&a, cx, Point::new(3, 2)..Point::new(3, 7));
-    assert_eq!(send(Some(&a), cx), None);
+    assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_SENT));
     assert_eq!(
         mentions(&mut outbox),
         [at_mentioned(
@@ -206,7 +207,7 @@ async fn mention_end_in_column_zero_leaves_that_row_out(cx: &mut gpui::TestAppCo
     let mut outbox = connect(&mut f, cx);
     notes(&mut outbox);
     select(&a, cx, Point::new(8, 0)..Point::new(14, 0));
-    assert_eq!(send(Some(&a), cx), None);
+    assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_SENT));
     assert_eq!(
         mentions(&mut outbox),
         [at_mentioned(
@@ -223,7 +224,7 @@ async fn mention_cursor_only_is_the_whole_file(cx: &mut gpui::TestAppContext) {
     let mut outbox = connect(&mut f, cx);
     notes(&mut outbox);
     select(&a, cx, Point::new(4, 2)..Point::new(4, 2));
-    assert_eq!(send(Some(&a), cx), None);
+    assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_SENT_FILE));
     assert_eq!(
         mentions(&mut outbox),
         [at_mentioned(json!({"filePath": "/dir/a.php"}))]
@@ -238,7 +239,7 @@ async fn mention_newest_selection_only(cx: &mut gpui::TestAppContext) {
     let mut outbox = connect(&mut f, cx);
     notes(&mut outbox);
     select_two_then_add(&a, cx);
-    assert_eq!(send(Some(&a), cx), None);
+    assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_SENT));
     assert_eq!(
         mentions(&mut outbox),
         [at_mentioned(
@@ -322,7 +323,7 @@ async fn mention_has_no_size_cap(cx: &mut gpui::TestAppContext) {
     let mut outbox = connect(&mut f, cx);
     notes(&mut outbox);
     select_all(&big, cx);
-    assert_eq!(send(Some(&big), cx), None);
+    assert_eq!(send(Some(&big), cx).as_deref(), Some(MENTION_SENT));
     assert_eq!(
         mentions(&mut outbox),
         [at_mentioned(
@@ -343,7 +344,7 @@ async fn mention_unsaved_still_sends_and_never_saves(cx: &mut gpui::TestAppConte
     assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_UNSAVED));
     assert_eq!(
         MENTION_UNSAVED,
-        "Unsaved changes: Claude Code reads the file on disk."
+        "Sent, but there are unsaved changes: Claude Code reads the file on disk."
     );
     assert_eq!(
         mentions(&mut outbox),
@@ -446,7 +447,7 @@ async fn mention_denied_and_allowed_clients(cx: &mut gpui::TestAppContext) {
     });
     decide(cx, Consent::AllowedOnce);
     // The send reaches the allowed connection once it said `initialized`.
-    wait_until(cx, |cx| send(Some(&a), cx).is_none());
+    wait_until(cx, |cx| send(Some(&a), cx).as_deref() == Some(MENTION_SENT));
     let want = at_mentioned(json!({"filePath": "/dir/a.php", "lineStart": 1, "lineEnd": 2}));
     let mut got = Vec::new();
     wait_until(cx, |_| {
@@ -487,7 +488,7 @@ async fn mention_pending_client_gets_the_approve_hint(cx: &mut gpui::TestAppCont
     assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_PENDING));
     assert_eq!(
         MENTION_PENDING,
-        "Approve Claude Code first: click 'IDE: approve' in the status bar."
+        "Approve Claude Code first: run 'zenith ide server: approve connection' from the command palette, or click 'IDE: approve' in the status bar."
     );
 }
 
@@ -527,7 +528,7 @@ async fn mention_is_immediate_and_single(cx: &mut gpui::TestAppContext) {
     notes(&mut outbox);
     select(&a, cx, Point::new(1, 0)..Point::new(2, 3));
     // No clock advance: the selection push is still waiting out its debounce.
-    assert_eq!(send(Some(&a), cx), None);
+    assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_SENT));
     assert_eq!(mentions(&mut outbox).len(), 1, "sent at once");
     settle(cx);
     assert_eq!(mentions(&mut outbox).len(), 0, "and only once");
@@ -543,7 +544,7 @@ async fn mention_reaches_every_approved_client(cx: &mut gpui::TestAppContext) {
     notes(&mut first);
     notes(&mut second);
     select(&a, cx, Point::new(1, 0)..Point::new(2, 3));
-    assert_eq!(send(Some(&a), cx), None);
+    assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_SENT));
     let want = at_mentioned(json!({"filePath": "/dir/a.php", "lineStart": 1, "lineEnd": 2}));
     assert_eq!(mentions(&mut first), std::slice::from_ref(&want));
     assert_eq!(mentions(&mut second), [want]);
@@ -600,7 +601,11 @@ async fn action_sends_from_the_active_editor_and_toasts_when_it_cannot(
             json!({"filePath": "/dir/a.php", "lineStart": 8, "lineEnd": 13})
         )]
     );
-    assert_eq!(toasts(&f, cx), []);
+    // A success is told too (changed from "no toast" by the success feedback).
+    assert_eq!(
+        toasts(&f, cx),
+        [NotificationId::unique::<SendToClaudeCode>()]
+    );
 }
 
 #[gpui::test]
@@ -619,7 +624,7 @@ async fn mention_unsaved_looks_at_the_picked_buffer_only(cx: &mut gpui::TestAppC
         .unwrap();
     b.update(cx, |buffer, cx| buffer.edit([(0..0, "x")], None, cx));
     select(&multi, cx, Point::new(0, 0)..Point::new(0, 3));
-    assert_eq!(send(Some(&multi), cx), None);
+    assert_eq!(send(Some(&multi), cx).as_deref(), Some(MENTION_SENT));
     assert_eq!(
         mentions(&mut outbox),
         [at_mentioned(
@@ -728,4 +733,95 @@ async fn mention_falls_back_to_the_last_editor(cx: &mut gpui::TestAppContext) {
             json!({"filePath": "/dir/a.php", "lineStart": 0, "lineEnd": 0})
         )]
     );
+}
+
+fn set_disable_ai(cx: &mut VisualTestContext, off: bool) {
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.project.disable_ai = Some(off.into());
+            });
+        });
+    });
+}
+
+#[gpui::test]
+async fn mention_does_nothing_when_ai_is_off(cx: &mut gpui::TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    long_a(&f, cx).await;
+    let a = open(&f, "a.php", cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    select(&a, cx, Point::new(1, 0)..Point::new(2, 3));
+    set_disable_ai(cx, true);
+    assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_AI_OFF));
+    assert_eq!(MENTION_AI_OFF, "AI features are turned off.");
+    assert_eq!(mentions(&mut outbox), Vec::<Value>::new());
+    // Through the action: the same, and one toast.
+    cx.dispatch_action(SendToClaudeCode);
+    cx.run_until_parked();
+    assert_eq!(mentions(&mut outbox), Vec::<Value>::new());
+    let ids = f
+        .workspace
+        .read_with(cx, |workspace, _| workspace.notification_ids());
+    assert_eq!(ids, [NotificationId::unique::<SendToClaudeCode>()]);
+    // Back on: it sends again.
+    set_disable_ai(cx, false);
+    assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_SENT));
+    assert_eq!(mentions(&mut outbox).len(), 1);
+}
+
+#[test]
+fn a_success_says_so_in_plain_words() {
+    assert_eq!(MENTION_SENT, "Sent selection to Claude Code.");
+    assert_eq!(MENTION_SENT_FILE, "Sent file reference to Claude Code.");
+}
+
+#[test]
+fn the_pending_notice_names_the_palette_command() {
+    assert!(MENTION_PENDING.contains("zenith ide server: approve connection"));
+}
+
+#[test]
+fn only_the_notices_that_say_what_to_do_stay_on_screen() {
+    for text in [MENTION_NO_CLIENT, MENTION_PENDING, MENTION_OFF] {
+        assert!(!mention_autohide(text), "{text} stays");
+    }
+    for text in [
+        MENTION_SENT,
+        MENTION_SENT_FILE,
+        MENTION_UNSAVED,
+        MENTION_AI_OFF,
+        MENTION_NO_EDITOR,
+        MENTION_DELETED,
+    ] {
+        assert!(mention_autohide(text), "{text} goes away");
+    }
+}
+
+#[gpui::test]
+async fn a_long_notice_outlives_the_default_autohide(cx: &mut gpui::TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    long_a(&f, cx).await;
+    let a = open(&f, "a.php", cx).await;
+    select(&a, cx, Point::new(8, 0)..Point::new(13, 5));
+    let ids = |f: &Fixture, cx: &mut VisualTestContext| {
+        f.workspace
+            .read_with(cx, |workspace, _| workspace.notification_ids())
+    };
+    let id = NotificationId::unique::<SendToClaudeCode>();
+    // Nobody is connected: the long notice is still there after the default 5 s.
+    cx.dispatch_action(SendToClaudeCode);
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert_eq!(ids(&f, cx), [id], "the long notice stays");
+    // A success is short: it goes by itself.
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    cx.dispatch_action(SendToClaudeCode);
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    assert_eq!(ids(&f, cx), [], "the short notice goes");
 }
