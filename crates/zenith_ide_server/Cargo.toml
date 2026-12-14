@@ -20,6 +20,7 @@ editor.workspace = true
 futures.workspace = true
 gpui.workspace = true
 hex.workspace = true
+httparse.workspace = true
 language.workspace = true
 libc.workspace = true
 log.workspace = true

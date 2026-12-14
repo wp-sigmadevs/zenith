@@ -23885,6 +23885,7 @@ dependencies = [
  "futures 0.3.34",
  "gpui",
  "hex",
+ "httparse",
  "language",
  "libc",
  "log",
