@@ -289,8 +289,8 @@ fn navigate() -> Vec<Spec> {
 fn run() -> Vec<Spec> {
     use Spec::{Item, Menu, Separator};
     vec![
-        Item("Run", "zenith_run::RunSelected"),
-        Item("Debug", "zenith_run::DebugSelected"),
+        Item("Run Selected Configuration", "zenith_run::RunSelected"),
+        Item("Debug Selected Configuration", "zenith_run::DebugSelected"),
         // Upstream's "Spawn Task" and "Start Debugger", claimed under PhpStorm's labels.
         Item("Run…", "task::Spawn"),
         Item("Debug…", "debugger::Start"),
@@ -541,9 +541,9 @@ fn window() -> Vec<Spec> {
                 ("Hide Active Tool Window", "workspace::CloseActiveDock"),
                 ("Hide All Tool Windows", "workspace::ToggleAllDocks"),
                 SEP,
-                ("Left Dock", "workspace::ToggleLeftDock"),
-                ("Right Dock", "workspace::ToggleRightDock"),
-                ("Bottom Dock", "workspace::ToggleBottomDock"),
+                ("Toggle Left Dock", "workspace::ToggleLeftDock"),
+                ("Toggle Right Dock", "workspace::ToggleRightDock"),
+                ("Toggle Bottom Dock", "workspace::ToggleBottomDock"),
             ],
         ),
         Separator,

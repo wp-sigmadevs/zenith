@@ -1735,9 +1735,9 @@ fn window_menu_shape_and_labels() {
         [
             "Hide Active Tool Window",
             "Hide All Tool Windows",
-            "Left Dock",
-            "Right Dock",
-            "Bottom Dock",
+            "Toggle Left Dock",
+            "Toggle Right Dock",
+            "Toggle Bottom Dock",
         ]
     );
 }
@@ -1897,8 +1897,8 @@ fn run_menu_shape_and_labels() {
     assert_eq!(
         labels(run),
         [
-            "Run",
-            "Debug",
+            "Run Selected Configuration",
+            "Debug Selected Configuration",
             "Run…",
             "Debug…",
             "Stop",
