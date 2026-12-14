@@ -1,69 +1,48 @@
-## Handoff (deep) — Zenith — 2026-12-14 (branch `ui/00-design-tokens`)
+## Handoff (deep) — Zenith — 2026-12-14 night (local branch `sync/beta4-local`, NOT pushed)
 
-Supersedes `handoff-435eb305…`. Standing rules: push only on the owner's explicit word as its own command ("push", "push and go"); agents never push; commit named paths (`git commit --only`, `git add` new files first); Sonnet builds, Opus plans/reviews T2, never Fable; I rerun gates unpiped and check rc (zsh: `${pipestatus[1]}`, not `PIPESTATUS`); every fix test-first with a sabotage run (backup to scratchpad, break, red, restore, `cmp`); UI "done" needs a render else UNKNOWN; `df -h ~` >= 30 GiB before cargo; never `cargo clean`; `gh -R wp-sigmadevs/zenith` (`gh api repos/wp-sigmadevs/zenith/...`, no `-R`). Env: `export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer`. Autopilot (full) ends 17:22 2026-12-14.
+Supersedes the earlier text of this file. Standing rules: push only on the owner's explicit word as its own command ("push", "push and go"); agents never push; commit named paths (`git commit --only`, `git add` new files first); Sonnet builds, Opus plans/reviews T2, never Fable; I rerun gates unpiped and check rc (zsh: `${pipestatus[1]}`); every fix test-first with a sabotage run (cp backup to scratchpad, trap restore, `cmp`; must FAIL not fail to compile; a hang = fail); UI "done" needs a render else UNKNOWN; `df -h ~` >= 30 GiB before cargo; never `cargo clean`; `gh -R wp-sigmadevs/zenith`. Home env: `export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`. Push only `ui/00-design-tokens` (owner rule); this work sits on the scratch branch until the owner decides. Autopilot (full) ended 04:27 or earlier, re-enable only if asked.
 
-### Done (all pushed; `origin/develop` fast-forwarded to `90508f0bc3` = `origin/ui/00-design-tokens` on 2026-12-14 on the owner's word "merge develop now", before any rendered check; `main` untouched, releases only)
-- UI-07b B5 R2-R6, B6 (`91fb1fa296`, `1b32a75ca1`, F3/ctrl-shift keys, `crates/zed/src/zed/zenith_glyph_audit.rs` KNOWN 81), B7 Open Recent (`2bd9a7e7b1`..`4cde5cea94`, `recent.rs`, `recents.rs`, `zenith::wire_menus`), a11y labels `168af9625b`.
-- Bangla terminal R0 test `2c73e494fd` (`terminal_element.rs`).
-- UI-06 06.10 Send to Claude Code: 06.10a `da6e53834b` + `711d86e3a8` + `01931ce730`; 06.10b `29259687cc` (editor row after AI Actions, Code menu last row, key `secondary-alt-k` in `!AcpThread > Editor && mode == full`); 06.10c `ca1e8b1c27` (AI-off gate, success toast, palette route "zenith ide server: approve connection", long notices stay) + `f7da4d798d` (stay notices own toast id). Docs `d3ae860b0a`; glyph audit label fix `ec704821a7`. Engineering notes in `project-docs/docs/guides/fork-findings.md` ("2026-12-14 (late)").
-- Final gates on `f7da4d798d` (all rc=0): `zenith_ide_server` nextest 259/259, `zenith_menus` 123/123, `cargo check -p zenith`, clippy `--tests -D warnings`, fmt; `zed zenith_glyph_audit` 3/3 (after `ec704821a7`).
+### State of `sync/beta4-local` (all local, unpushed; base `ui/00-design-tokens` `2e265ad6c1` + `f4464257b2`)
+- `d0c9fa5b27` merge of `origin/sync/upstream-9c4be02` (beta.4 prep). Second half (merging `upstream/main` `b30d01564e`, +48 commits) ABORTED: 16 conflicts, upstream `2b464f8cac` moves GPUI to its own repo, our fork carries ~2000 lines in `crates/gpui` (`app.rs`, `window.rs`) + `gpui_apple` (Bangla). Owner decision needed (see below).
+- `4c453bc4f9` sync-log row; `b98c4356c9` + `f7945a837b` glyph audit (chord skip, unbind blocks in `assets/keymaps/zenith.json`, KNOWN 81 -> 64 by arithmetic, not recounted); `7bf1df2ff4` HANDOFF §2/§4.
+- `bbf386797c` docs: plan 06 "Gemini / Codex / agy adapters (2026-12-14 research)" + G1-G9 table; 06.8 brief dep refs fixed.
+- `7e21b61977` 06.8a-1 `http.rs` gate + `read_request` (T2, R1 security review: ship; fixes in the same commit).
+- `a1ea15f42b` 06.8a-2 `ws::session` extraction (`conn` 4th arg; HTTP conns = `(1<<63)|n`), `http::serve`, session table (8, LRU), Router, Duplex, drain-before-close, bounded inbox (`Shared::send`), `rpc::is_notification`, leading CR/LF -> 400. R1 (code + security) fixed; R2 security: ship. `d6e53583ad` pins inbox bound `INBOX+1` exactly.
+- Gates on `d6e53583ad` (after the last edit, unpiped): fmt rc=0, `cargo nextest run -p zenith_ide_server` 304/304 rc=0, `cargo clippy -p zenith_ide_server --tests -- -D warnings` rc=0; `cargo check -p zenith` rc=0 at `a1ea15f42b` (only tests/docs changed after).
+- NOTHING calls `http::serve` yet (06.8a-3 wires it).
 
-### In Flight
-- CI DMG run `49277188999` (head `f7da4d798d`, queued 2026-12-14T11:36Z, ~80 min). `gh -R wp-sigmadevs/zenith run list --workflow build-mac-dmg.yml --limit 1`. If "job was not acquired by Runner", capacity: re-trigger `gh -R wp-sigmadevs/zenith workflow run build-mac-dmg.yml --ref ui/00-design-tokens`.
-- Owner probe of the Claude Code wire format (script + README in the session scratchpad `/private/tmp/claude-501/s/867278810756/scratchpad/ide_probe.py`; may be cleared by a reboot, copy it into the repo if the owner wants it kept).
+### Next, in order (owner said "go as you recommend")
+1. **06.8a-3 (M)**: `server.rs` (`Running` optional WS part + `http: Option<{port,_serve}>`; sync want = `enabled && (claude_code_lockfile || mcp_http)`; restart on `(claude_code_lockfile, mcp_http, port)` change; token Global + file, removed on quit only if content matches), `lockfile.rs` (`write_private(dir,name,bytes)` / `remove_private(path, expected)`; owner == `getuid()` check), `status.rs` ("IDE: N agent(s) connected", `HttpError`), setting `mcp_http` in `crates/settings_content/src/zenith.rs` + `zenith_ide_server.rs`, `settings_defaults` test `mcp_http:false`. MUST also: ONE shared connection-number counter from `Running` across WS and HTTP (R1 security 5/10: HTTP conn numbers restart at `HTTP_CONN|0` per `serve`; a transport-only restart without `end_diffs` could let a new session reuse an old session's number and affect its diffs). Add the 7 missing socket rows with the real pump: `http_consent_pending_holds`, `http_deny`, `http_forget_revokes`, `http_too_many_held`, `http_ping_while_tool_waits`, `http_oversize_then_ok`, `http_concurrent_sessions_same_id`. Opus R1 + security-engineer + accessibility-engineer (status text). Consider R2 trims: HTTP `INBOX` 8 (264 MiB ceiling -> ~72 MiB), `drop(message); drop(request)` before `answer.await`. Open: should DELETE/eviction cancel already-queued tool calls (owner decision).
+2. **06.8a-4 docs (S)**; then fix the 06.8 brief (`check` returns `Result<usize, Refusal>`; O3 note about 06.8b).
+3. **06.8b Gemini adapter** (needs owner G1-G9, esp. G9: plan 06 upstream lines 6 of 5 if 06.9 built as written; allow 6 or cut 06.9 to one call site). 06.8b-3 (Gemini `openDiff`) needs 06.7c merged and a re-plan after reading `open_diff.rs`. Plan, sizes, test table and 9 sabotage runs are in the lead-engineer report (plan 06 new section holds the facts; re-run lead-engineer to regenerate the test table if needed).
 
-### Decisions Made
-- `develop` fast-forwarded to `90508f0bc3` (146 commits, no `develop`-only commits existed) at the owner's word, ahead of the DMG check; `main` not touched (release only).
-- Option A (06.10b): `send_mention` refuses when global `disable_ai` is on, matching the menu rows (owner "go"). Per-project `disable_ai` not honoured.
-- 06.10 T1 round cap waived once by the owner ("waive") for the stale-timer MUST; fixed and tested by me, no new reviewer.
-- Glyph audit: rename the KNOWN label, KNOWN stays 81 (not a new mismatch).
-- Earlier: B7 8 decisions (incl. `util` dependency in `zenith_menus`), Bangla plan "go with your recommendation" (R0 now, R1-R3 after beta.4 sync + DMG check, shrink-to-fit, click-to-move own plan).
+### Owner decisions pending (none blocking 06.8a-3)
+- GPUI: option 1 keep in-tree + merge the other 47 upstream commits selectively (skip `2b464f8cac`); option 2 separate gpui fork repo; option 3 stay on first merge (my rec: 3 then 1).
+- Glyph audit: remaining KNOWN rows; `gpui_macos` hook (`platform.rs:351` `find_or_first` -> `find` with `mode=full`, ~48 rows); real bug: under JetBrains keymap, cmd-6 opens Diagnostics not Zenith Problems (unbind in `zenith.json` has no effect: JetBrains keymap loads after).
+- Hook-count rule for `terminal_element.rs` (replaced line = 1, my rec, vs counting `-` lines = 8); ZWJ/ZWNJ exemption in the filename refusal (rec yes); build the refusal even if probe shows no injection (rec yes); per-project `disable_ai`; Code-menu greying on remote workspaces; push `sync/beta4-local` into `ui/00-design-tokens`.
+- Gemini: G1-G9 in plan 06 section.
 
-### What Failed
-- B7 left `zed::zenith_glyph_audit` red (menu path rename) because only `zenith_menus`/`zenith` gates ran. Fixed `ec704821a7`.
-- Builder slips: a sabotage in `ws.rs` without backup (reversed, diff empty); subagents hit turn limits (resume via SendMessage "deliver report now").
-- First 06.10b fix: success toast and stay notice shared one id, a stale 5 s timer dismissed the notice (found by Opus-grade reviewer, fixed `f7da4d798d`).
+### Owner-only checks still outstanding (nobody has done them)
+- DMG from CI run `49277188999` (success, head `f7da4d798d`): Bangla red-dot repro `printf 'আমার\e[31m.\e[0mtxt\n'`, Open Recent, menu bar, Run labels, F3 bookmarks, ctrl-shift Run keys, Search Everywhere / Recent Files / Find in Files, Send to Claude Code, VoiceOver steps (plan 06 chunk 06.10, UI-07b).
+- Claude Code probe P1-P11: script + README at `/private/tmp/claude-501/s/172021584041/scratchpad/ide_probe.py` (stdlib; may be cleared by reboot; copy into the repo if wanted). Settles `LINE_BASE`, `EMPTY_SELECTION`, the filename refusal (T2 plan exists: `mention_path`, `MENTION_BAD_NAME`, tests F1-F14, sabotage S1-S5), plan 06 §0.1 row.
+- After DMG: Bangla R1-R3 (plan: all code in new `crates/terminal_view/src/terminal_element/zenith.rs`, `terminal_element.rs` hook lines 6 -> 5), click-to-move cursor in terminal prompt.
+- Gemini gate (when 06.8b exists): `gemini` in a Zenith terminal -> `/ide enable` -> consent -> selection -> openDiff Accept/Reject -> Forget (needs `/ide enable` again, SDK does not re-init after 404) -> `ls -l "$TMPDIR"/gemini-ide-$(id -u)`; record real clientInfo, Host, Origin.
 
-### Blockers
-- Owner probe + DMG check (rendered checks nobody has done for B1-B7, Bangla fix, Send to Claude Code, VoiceOver steps in plan 06 chunk 06.10 and UI-07b).
-- Decision made: `develop` was fast-forwarded before the DMG check (owner accepted the risk that unseen UI sits on the integration branch). If the DMG check finds a regression, fix on the branch and fast-forward `develop` again; do not rewrite it.
-- Owner decisions: 81 glyph mismatches (per row relabel/rebind/drop), per-project `disable_ai`, beta.4 merge timing.
+### Research facts (read from source, not run; full list in plan 06 new section)
+Gemini CLI: documented; discovery file `$TMPDIR/gemini-ide-<uid>/gemini-ide-server-<pid>-<port>.json` (dir 0700, `ideInfo` zenith/Zenith, never "Zed"; `TERM_PROGRAM=zed` lowercase fails its auto-detect); MCP Streamable HTTP + Bearer + GET `/mcp` SSE; `ide/contextUpdate`, `openDiff`/`closeDiff`. Codex `/ide`: reverse-engineered Unix-socket router, low priority. agy: `agy acp` over stdio may already work in the agent panel (unchecked); MCP via `~/.gemini/config/mcp_config.json`.
 
-### Worktrees
-- none besides main. Local branch `worktree-agent-a8caac8c51a6ef136` (3 commits not patch-equivalent, incl. `0354290047`) not deleted; compare diffs before deleting, needs the owner's word.
+### Known RISKs
+- Blank line before the request line now gets 400 (RFC allows tolerance; every response is `Connection: close`).
+- Refusal drain holds a connection slot up to 1 s; 64 KiB drain cap; same-user DoS (token holder) accepted in the brief's Risks; disconnect of a waiting POST not noticed.
+- `terminal_element.rs` upstream hook budget 6 vs 5 (pre-existing).
+- Stale IDE diagnostics (`text_system.rs:1418`, `editor_tests.rs:53320`, "unlinked file", `Head` Debug) were not reproduced by cargo; `cargo check -p zenith`/clippy are clean. If `cargo check -p zed --tests` fails after the sync merge, investigate.
+- Secrets-scanner warnings on subagent output = test fixtures (fake bearer token strings), not real secrets.
 
-### Files Touched (this session stretch; commits above hold the diffs)
-- `crates/zenith_ide_server/src/{mention.rs,mention_tests.rs,selection.rs,server.rs,zenith_ide_server.rs}`, `crates/zenith_menus/src/{bar_items,editor_menu,tests,recent}.rs`, `crates/zenith/src/{zenith,recents}.rs`, `crates/zed/src/zed/zenith_glyph_audit.rs`, `crates/zed/src/zed.rs` (+3 test lines, +test helper fix), `assets/keymaps/zenith.json`, docs (plan 06, 43, UI-07b, HANDOFF §2, fork-findings).
-- Left uncommitted on purpose: `.claude/agent-memory/rust-core-engineer/MEMORY.md` (modified), `menus-b5-r3/r4/r5-facts.md` (untracked). Never commit them.
-
-### Measurements
-- CI DMG green run `49252265985` (head `c0a9184816`, profile `release-dmg-test`): 1h18m30s. Run `49247858132` failed at 15 m with "job was not acquired by Runner of type hosted" (capacity).
-- Test counts after the last edit: `zenith_ide_server` 259, `zenith_menus` 123, `zenith_search` 209 (ran before 06.10b's last edit, unaffected), `terminal_view` 191 (Bangla R0), `zed` full nextest at B6: 151 passed, 1 timed out (`test_draft_made_in_a_window_that_is_still_restoring_is_kept_without_another_save`, passes alone in 45.6 s; load-sensitive).
-- Disk during work 41-49 GiB free (floor 30).
-- Toast autohide default 5000 ms (`crates/workspace/src/notifications.rs:177-187`).
-
-### Rejected — do not rebuild
-- Typing the mention into the terminal as a fallback: a newline in a filename could run a command through `Terminal::paste`. Rejected, no fallback.
-- Gating the Code menu row at build time on handler presence: the bar is built without focus; needs an upstream `zed_actions` marker. Left as RISK.
-- Reusing one toast id for success and stay notices: stale timer bug (above).
-
-### Dead ends
-- "Diagnosis" via stale IDE diagnostics (inactive code, unlinked file, dead-code on test-only items): stale, cargo/clippy clean. Ignore.
-- Hook "destructive intent"/"credential file access" flags from backticks or example filenames in subagent text: false positives.
-
-### Open questions
-- UNVERIFIED: `at_mentioned` line base (code 0), whole-file form, filename with whitespace then `@` (3/10 security risk, fix = refuse Cc/Cf chars, U+2028/2029, whitespace followed by `@`). Settled by the probe cases (a)-(f) in the README.
-- UNVERIFIED: Bangla `.` after a Bangla word (likely overlap, 3 cells painted ~3.6); settled by the red-dot probe `printf 'আমার\e[31m.\e[0mtxt\n'`.
-- UNVERIFIED: whether `observe_new::<Workspace>` fires for windows restored at startup (Open Recent); whether macOS adds its own Open Recent; Linux/Windows menu refresh after `set_menus`.
-- Known RISKs: "Sent" toast can show when `broadcast` dropped the note for a stalled client; `selection_changed` still sends lossy paths (`selection.rs:130`, reuse `utf8_path`); missing tests for the `picked.deleted` post-guard branch and `MENTION_OFF` re-check; `disable_ai` gates only `send_mention`.
+### Worktrees / leftovers
+- Local branch `worktree-agent-a8caac8c51a6ef136` (3 commits not patch-equivalent) not deleted; needs the owner's word. `.claude/agent-memory` files stay uncommitted. Scratchpad has sabotage leftovers only.
 
 ### Reproduce
-- `cd ~/GithubRepos/zenith && export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer && cargo nextest run -p zenith_ide_server` (259), `-p zenith_menus` (123), `-p zed zenith_glyph_audit` (3), `cargo check -p zenith`, `cargo clippy -p zenith_ide_server --tests -- -D warnings`.
-- Probe: `mkdir -p ~/zprobe; python3 <scratchpad>/ide_probe.py ~/zprobe`, then in another terminal `cd ~/zprobe && claude`, `/ide`, pick "Probe".
-- CI: `gh -R wp-sigmadevs/zenith run list --workflow build-mac-dmg.yml --limit 1`.
+`cd ~/GithubProjects/zenith && export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer && cargo nextest run -p zenith_ide_server` (304), `cargo clippy -p zenith_ide_server --tests -- -D warnings`, `cargo check -p zenith`; scratch-branch full gate was `cargo nextest run -p zed` (153 + 1 skipped incl. `zenith_glyph_audit`).
 
 ### Resume With
-Read this file, ask the owner for the probe results and DMG-check notes, then apply them (`LINE_BASE`, `EMPTY_SELECTION`, filename refusal, Bangla findings). Then: `selection_changed` -> `utf8_path`, the two missing branch tests, the beta.4 merge (`sync/upstream-9c4be02` + 33 newer commits), Bangla R1-R3. Do not push without the owner's word.
-
-### Start With
-none (no mid-flight guard or rebase). If a hook block surprises you, `/sc-why`.
+Read this file + `CLAUDE.md`. Ask the owner for DMG/probe notes and the pending decisions (one line each). Then start 06.8a-3: Opus plan is not needed beyond the 06.8 brief + the connection-counter note above; Sonnet builder (`agentic-integrations-engineer`), then my unpiped gates, Opus R1 (security-engineer + code-reviewer), fixes, R2, commit named paths. Do not push without the owner's word.
