@@ -129,6 +129,7 @@ Today View starts with Minimap and the sticky toggles (`43dd9249d3`, `d0518da9ba
 
 ### Code
 Keep `bar_items.rs:29-78` as is, except Parameter Info moves to View (R3). Code › Code Completion keeps Basic and Word Completion.
+Code gained a last row "Send to Claude Code" (after a separator; `zenith_ide_server::SendToClaudeCode`, `29259687cc`, plan 06 chunk 06.10); it is hidden with AI off. The glyph audit's KNOWN entry for ⌥⌘O was renamed to "File > Open Recent > Manage Projects…" (`ec704821a7`); the entry count is unchanged (81 per the orchestrator, not re-counted here).
 
 ### Refactor
 Keep `bar_items.rs:80-96` as is.

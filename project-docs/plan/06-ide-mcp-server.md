@@ -18,6 +18,7 @@ Security review 2026-12-06 (`ui/feedback/2026-12-06-plan06-security-review.md`):
 | Transport: WebSocket, JSON-RPC 2.0, MCP `2025-03-26`; after `initialize` the CLI sends notification `ide_connected` (with its pid) | VERIFIED (reverse-engineered) | PROTOCOL.md |
 | The CLI adds "current selection + active file path" to every prompt (transcript line `⧉ Selected N lines from <file>`) | VERIFIED (official doc) | ide-integrations page |
 | That context arrives by IDE→CLI notification `selection_changed` `{text, filePath, fileUrl, selection:{start:{line,character}, end:{line,character}, isEmpty}}`, 0-based, end exclusive, `character` in UTF-16 units (VS Code) | VERIFIED (reverse-engineered) | PROTOCOL.md |
+| "Send to Claude Code" is the IDE→CLI notification `at_mentioned` `{filePath, lineStart, lineEnd}` (the plugin action behind ⌥⌘K in PhpStorm). Zenith sends `filePath` alone for a bare cursor. Line base: code sends rows as the editor counts them, `LINE_BASE = 0` (`crates/zenith_ide_server/src/mention.rs`); `lineEnd` is inclusive and a selection ending in column 0 of a later row leaves that row out | UNVERIFIED against Claude Code 2.1.346: the wire format (line base, empty-selection form, inclusive end) waits for the owner's probe (`ide_probe.py` + README, scratchpad `/private/tmp/claude-501/s/867278810756/scratchpad/`; not in the repo) | claudecode.nvim PROTOCOL.md names the notification (plan 43 notes) |
 | Auto-connect in the IDE's own terminal: the IDE sets `CLAUDE_CODE_SSE_PORT=<port>` and `ENABLE_IDE_INTEGRATION=true` in the terminal env; the CLI connects to the lock file with that port | VERIFIED that the env is set (README/PROTOCOL); its exact effect is UNVERIFIED (not in the official doc) | PROTOCOL.md, claudecode.nvim README |
 | Without the env: `/ide` (or `claude --ide`) lists lock files and the user picks one | VERIFIED (README: "`claude --ide`, or ... `/ide`") | claudecode.nvim README |
 | `/ide` only lists lock files whose `workspaceFolders` contain the CLI's cwd, and whose `pid` is alive | UNVERIFIED (no source states it) | — ⇒ chunk 06.2 manual gate |
@@ -308,6 +309,34 @@ Brief (06.8a, HTTP MCP): `project-docs/plan/ui/feedback/2026-12-07-plan06-06.8-b
 **06.9 — auto-connect env in Zenith terminals** (optional; upstream hook). Set `CLAUDE_CODE_SSE_PORT=<this window's port>` and `ENABLE_IDE_INTEGRATION=true` in terminals of a project whose window runs the server. Needs a hook where `crates/project/src/terminals.rs` builds env (3 sites) and a new dependency from `project` on a tiny fork crate holding a `Global` map project → port. Rows: server on ⇒ env has both vars with the live port; server off ⇒ neither; remote project ⇒ neither. See Q2.
 
 Brief: `project-docs/plan/ui/feedback/2026-12-07-plan06-06.9-brief.md`.
+
+**06.10 — Send to Claude Code** (PhpStorm parity for the Claude Code plugin action; key `secondary-alt-k` = ⌥⌘K on macOS). BUILT locally 2026-12-14, not pushed, not seen in the app. Sends the file and line range only, never the text. 0 upstream lines.
+
+- **06.10a — action and server side** (`da6e53834b`, R2 `711d86e3a8`, R3 `01931ce730`). Action `zenith_ide_server::SendToClaudeCode`, registered on the workspace in `server.rs`. `mention.rs` builds the `at_mentioned` params from the newest selection; the path goes through the same guard as `selection_changed` (private, outside, split selection refused the same way). `IdeServer::send_mention` broadcasts at once to every connected, approved client (consent path as in §0.3: a pending client gets nothing; the notice names the approval). No size cap, no text is built. A buffer with unsaved edits still sends, with a caveat, because Claude Code reads the disk. Last-editor fallback when the focus is not an editor. Review: Opus R1 + R2, no MUST.
+- **06.10b — menu rows and key** (`29259687cc`). Editor context menu: row "Send to Claude Code" right after "AI Actions". Code menu: last row, after a separator. Key `secondary-alt-k` in context `!AcpThread > Editor && mode == full` (`assets/keymaps/zenith.json`; the base keymaps bind the key only inside `AcpThread > Editor`). The row is hidden when no handler is registered (a remote workspace registers none) or when AI is off (`bar_items.rs` `AI_ONLY`, `editor_menu.rs` `state`). The action is named by string (`zenith_menus` does not depend on `zenith_ide_server`). Review: T1 reviews, no MUST; accessibility SHOULDs fixed. Side effect: glyph-audit KNOWN label renamed (`ec704821a7`, see UI-07b B7); the Code menu gained one row.
+- **06.10c — messages and docs** (`ca1e8b1c27`; these docs). Texts as the `MENTION_*` consts in `server.rs` read now, shown as a toast:
+
+| Case | Text |
+|---|---|
+| AI off (global `disable_ai` only; a per-project setting is not honoured). Checked first | "AI features are turned off." |
+| Server off | "The IDE server is off (zenith.ide_server.enabled)." |
+| A client is connected but not approved | "Approve Claude Code first: run 'zenith ide server: approve connection' from the command palette, or click 'IDE: approve' in the status bar." |
+| No client | "Claude Code is not connected to this window. Run claude in a Zenith terminal, then type /ide." |
+| No editor | "Open a file in the editor first." |
+| Sent, selection | "Sent selection to Claude Code." |
+| Sent, bare cursor (file only) | "Sent file reference to Claude Code." |
+| Sent, unsaved edits | "Sent, but there are unsaved changes: Claude Code reads the file on disk." |
+
+Also possible: the path-guard refusals of §0.3 (private, outside, split). The server-off, not-connected and approve messages stay until dismissed (`mention_autohide`); the others hide after the default 5 s.
+
+- **Unverified:** the wire format (see §0.1 `at_mentioned` row); every rendered check. Owner probe first, then the manual steps below.
+- **Owner manual steps (VoiceOver and keyboard, none done yet):**
+  1. Cmd+F5 (VoiceOver on), select a line, press ⌥⌘K with Claude Code connected and approved: expect "Sent selection to Claude Code."
+  2. Code menu: last row "Send to Claude Code" shows ⌥⌘K with the editor focused. Record what the row does with the Project panel focused (UNKNOWN: the action is on the workspace, the key binding is editor-only).
+  3. Right-click in the editor: the row after "AI Actions" reads its label and shortcut.
+  4. Claude Code not connected: the full message stays until dismissed.
+  5. Connected but not approved: the message names the palette command "zenith ide server: approve connection".
+  6. Turn AI off (`disable_ai`): both rows are gone and ⌥⌘K shows "AI features are turned off."
 
 ### 0.5 Upstream lines
 
