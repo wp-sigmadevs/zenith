@@ -12,7 +12,7 @@
 
 Written by lead-engineer (Opus) 2026-12-03; re-verified against code @ `0cc933bd5f` (§0). Owner answers are in §12 and are folded into the chunks. `c.` = `cx.theme().colors()`, `T::` = `zenith_ui::tokens::`.
 
-Status (git log 2026-12-05): 55.1 `3025b4e8fd`, 55.2 `8f277d0322`, 55.3 `5fb4038b7f`, 55.4 `f2ffddabea` built; 55.6 `8871b80950` and 55.7 `4b3b59f5f7` committed; only 55.5 is left (in flight 2026-12-12). Open: no record that 55.2 (T2) had the Opus and security review. Built, not yet checked in the app. Sizes of `AlertDialog` and the prompt changed by owner feedback 2026-12-05 (see §12).
+Status (git log 2026-12-05): 55.1 `3025b4e8fd`, 55.2 `8f277d0322`, 55.3 `5fb4038b7f`, 55.4 `f2ffddabea` built; 55.6 `8871b80950` and 55.7 `4b3b59f5f7` committed; 55.5 `43b541a6ca` built and reviewed (audit 2026-12-14: 7/7). Open: no record that 55.2 (T2) had the Opus and security review. Built, not yet checked in the app. Sizes of `AlertDialog` and the prompt changed by owner feedback 2026-12-05 (see §12).
 
 ## 0. Verification (2026-12-03)
 

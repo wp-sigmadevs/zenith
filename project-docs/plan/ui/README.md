@@ -46,9 +46,11 @@ Each plan ends with §10 Open questions (about 300 in total). Answer the ones fo
 - Doc fix done 2026-12-05: `gpui-ui-engineer.md` and plan 15 now say the kit lives in `zenith_ui`; `zenith_core` superseded: not built.
 - Owner app feedback 2026-12-02 (12 items, screenshots, batches, status): [feedback/2026-12-02.md](feedback/2026-12-02.md).
 
-## Build status (code audit 2026-12-03, branch `ui/00-design-tokens` @ `c7d1df45d6`)
+## Build status (code audit 2026-12-14, branch `ui/00-design-tokens` @ `2a0f30da16`)
 
-Counted from code and git log, not plan status lines. Partial work counts as 0; gated chunks count in the total. **35 / 280 chunks built (12.5 %).**
+Counted from code and git log, not plan status lines. Partial work counts as 0; gated chunks count in the total. **71 / 281 chunks built (25.3 %).** Audit 2026-12-03 was 35 / 280. UI-00..09: 44/52; UI-10..27: 16/87; UI-28..54: 0/128; UI-55 + UI-56: 11/14. Built is not app-checked: only UI-08 has a recorded owner app check. The rows below are the 2026-12-03 audit; this paragraph and the corrections after the table win where they differ.
+
+Per plan (2026-12-14): UI-07b 4/7 (B5 R1-R5 built after the count: Run, Window, app menu, Help; R6 and B6-B7 left); UI-09 4/5; UI-11 1/5 (11.3 only); UI-10 0/6; UI-12 0/3; UI-13 5/5; UI-14 3/4 (14.4 not built); UI-15 4/4; UI-16 3/3; UI-17..27 0/62; UI-55 7/7; UI-56 4/7. UI-54 backend (plan 06) is in the tree but not mapped to a UI-54 chunk (unconfirmed).
 
 | Plans | Built / chunks | Notes |
 |---|---|---|

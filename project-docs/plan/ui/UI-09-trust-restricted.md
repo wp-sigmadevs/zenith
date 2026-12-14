@@ -25,7 +25,7 @@ Resolved / wrong:
 
 ## Verification 2026-12-02 (Opus)
 
-Status: built = the trust logic, the modal, Enter = trust, ⌃⌘S = stay, the upstream badge (`title_bar.rs:732`). R11 is merged (`60cd0d790a`, `29310dc5d1`). All of 9.1 to 9.4 remain. Verdict: 9.1 to 9.4 are ready with the fixes below; 9.5 waits on Q1 (open).
+Status: built = the trust logic, the modal, Enter = trust, ⌃⌘S = stay, the upstream badge (`title_bar.rs:732`). R11 is merged (`60cd0d790a`, `29310dc5d1`). 9.1 to 9.4b are built (audit 2026-12-14: 4/5; 9.4b gate `5493c80423`, `1852364e6c`); not app-checked. 9.5 waits on Q1 (open).
 
 Fixes made to the body:
 

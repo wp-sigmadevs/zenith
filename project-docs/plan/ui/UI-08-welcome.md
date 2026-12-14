@@ -14,7 +14,7 @@ Verified against `~/GithubRepos/zenith`, branch `ui/00-design-tokens` (first pas
 
 ## Verification 2026-12-02 (Opus)
 
-Status (as of the 2026-12-02 verification; 8.1 and 8.2a were built and reviewed afterwards, see §12): none of chunks 8.1 to 8.5 was built. Kit deps are built, except `zenith_ui::avatar` (chunk 8.2 creates it). `zenith_ui`, `release_channel` and `ui_input` are not yet dependencies of `zenith_welcome`. Verdict: all of 8.1 to 8.5 are ready.
+Status (as of the 2026-12-02 verification; 8.1 and 8.2a were built and reviewed afterwards, see §12): none of chunks 8.1 to 8.5 was built at that date. Audit 2026-12-14: UI-08 is 6/6 built, with an owner app check on 2026-12-03 (layout bugs found, fixed).
 
 Fixes made to the body: repo, branch, target dir and plan path in the builder prompt; no hard-coded ⌘O hint (8.1); the avatar tests move to `avatar.rs` unchanged (8.2); ZButton fallbacks (8.3); `cx.bind_keys` test (8.5). Resolved verify-greps: `HighlightedLabel::buffer_font`, `IconButton::visible_on_hover`, `HistoryManager` exported (`workspace.rs:70`), `delete_history` (`history_manager.rs:93`). The brand row's logo is the welcome page's own and stays; the owner removed only the title-bar mark.
 

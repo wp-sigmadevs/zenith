@@ -99,7 +99,7 @@ Fork rule: README.md must start with the `> [!IMPORTANT]` review line; add it if
 
 ### Chunk 14.1 — Frame and bands on tokens, dim, `zenith_ui` dependency
 
-- Status 2026-12-09: PARTIAL. Steps 1-5 are built in `61c44721d8` (card `R_MODAL`, `border_variant`, `shadow_popup`, 640 px, `test_search_card_default_width_is_640`, `zenith_ui` dependency, theme fns `popup_band`/`popup_surface` in `style.rs`). Only step 6 (dim) is left; the owner approved it 2026-12-09 inside chunk 14.2a (tabs, search row, dim), which is being built. `fade_out_background` is not in `zenith_search.rs` yet (`grep`, HEAD `1aa79cedb4`).
+- Status 2026-12-14: BUILT. Step 6 (dim) shipped in 14.2a `2da2e7242a`. Earlier note (2026-12-09, PARTIAL): steps 1-5 are built in `61c44721d8` (card `R_MODAL`, `border_variant`, `shadow_popup`, 640 px, `test_search_card_default_width_is_640`, `zenith_ui` dependency, theme fns `popup_band`/`popup_surface` in `style.rs`). Only step 6 (dim) is left; the owner approved it 2026-12-09 inside chunk 14.2a (tabs, search row, dim), which is being built. `fade_out_background` is not in `zenith_search.rs` yet (`grep`, HEAD `1aa79cedb4`).
 
 - Goal: the shared popup card looks like the board; no hard-coded hex left in `zenith_search`.
 - Files: EDIT `crates/zenith_search/Cargo.toml`, `crates/zenith_search/src/popup.rs`, `crates/zenith_search/src/style.rs`, `crates/zenith_search/src/zenith_search.rs`, `crates/zenith_search/src/find_in_files.rs`, `crates/zenith_search/src/usages.rs`.
