@@ -27,14 +27,14 @@ pub struct OpenRecentProject {
 }
 
 /// The projects to list: this session's, newest first, then the stored ones not already
-/// listed, without repeats, at most `MAX_RECENT`.
+/// listed, without repeats or empty entries, at most `MAX_RECENT`.
 pub(crate) fn visible(session: &[PathList], stored: &[PathList]) -> Vec<PathList> {
     let mut shown: Vec<PathList> = Vec::new();
     for list in session.iter().chain(stored) {
         if shown.len() == MAX_RECENT {
             break;
         }
-        if !shown.contains(list) {
+        if !list.is_empty() && !shown.contains(list) {
             shown.push(list.clone());
         }
     }

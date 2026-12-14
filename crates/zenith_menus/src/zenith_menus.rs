@@ -7,6 +7,7 @@ mod editor_menu;
 mod flatten;
 mod minimap;
 mod recent;
+mod recents;
 mod sticky;
 mod tab_menu;
 #[cfg(test)]
@@ -77,6 +78,7 @@ pub fn init(cx: &mut App) {
     minimap::init(cx);
     sticky::init(cx);
     tab_menu::init(cx);
+    recents::init(cx);
     cx.on_action(toggle_feature);
     for feature in FEATURES {
         (feature.register)(cx);
@@ -123,6 +125,15 @@ pub fn app_menus(upstream: fn(&mut App) -> Vec<Menu>, cx: &mut App) -> Vec<Menu>
     menu_bar(upstream, &toggles, cx)
 }
 
+/// Builds the bar again and sets it, for a change that is not a setting (the recent projects).
+pub(crate) fn rebuild_menus(cx: &mut App) {
+    if let Some(&UpstreamMenus(upstream)) = cx.try_global::<UpstreamMenus>() {
+        let toggles = FeatureToggles::get_global(cx).0.clone();
+        let menus = menu_bar(upstream, &toggles, cx);
+        cx.set_menus(menus);
+    }
+}
+
 fn feature_on(key: &str, toggles: &[bool]) -> bool {
     feature(key).map_or(true, |(i, _)| toggles.get(i).copied().unwrap_or(true))
 }
@@ -146,8 +157,8 @@ fn menu_bar(upstream: fn(&mut App) -> Vec<Menu>, toggles: &[bool], cx: &mut App)
             sticky::project_on(cx),
         ),
     ];
-    // R2 supplies the projects; none yet leaves "Open Recent" with only "Manage Projects…".
-    recent::fill(&mut extras, &[]);
+    let projects = recents::for_menu_bar(cx);
+    recent::fill(&mut extras, &projects);
     let search = editor_menu::search_on(cx);
     // ponytail: startup state only; falls back to the live setting before `init` has run.
     let navbar = cx

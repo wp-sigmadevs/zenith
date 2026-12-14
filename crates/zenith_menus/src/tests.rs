@@ -3620,3 +3620,154 @@ fn open_recent_is_created_after_open_when_the_manage_row_is_missing() {
         ["zenith_menus::OpenRecentProject"]
     );
 }
+
+fn open_recent_rows(cx: &mut App) -> Vec<String> {
+    let menus = cx.get_menus().expect("menus");
+    let file = menus
+        .iter()
+        .find(|menu| menu.name == "File")
+        .expect("File menu");
+    let recent = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            OwnedMenuItem::Submenu(menu) if menu.name == "Open Recent" => Some(menu),
+            _ => None,
+        })
+        .expect("Open Recent submenu");
+    recent
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            OwnedMenuItem::Action { name, action, .. }
+                if action.name() == "zenith_menus::OpenRecentProject" =>
+            {
+                Some(name.to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn recent_app(cx: &mut TestAppContext) -> std::sync::Arc<AppState> {
+    cx.update(|cx| {
+        let app_state = AppState::test(cx);
+        workspace::init(app_state.clone(), cx);
+        crate::init(cx);
+        let menus = crate::app_menus(fake_upstream, cx);
+        cx.set_menus(menus);
+        app_state
+    })
+}
+
+fn paths(list: &[&str]) -> Vec<PathList> {
+    lists(list)
+}
+
+#[gpui::test]
+fn stored_list_fills_open_recent(cx: &mut TestAppContext) {
+    recent_app(cx);
+    cx.update(|cx| {
+        crate::recents::seed(paths(&["/root/a", "/root/b"]), cx);
+        assert_eq!(open_recent_rows(cx), ["a", "b"]);
+    });
+}
+
+#[gpui::test]
+async fn opening_a_workspace_moves_it_to_the_top(cx: &mut TestAppContext) {
+    let app_state = recent_app(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/root", serde_json::json!({"a": {}, "b": {}}))
+        .await;
+    cx.update(|cx| {
+        crate::recents::seed(paths(&["/root/a", "/root/b"]), cx);
+        assert_eq!(open_recent_rows(cx), ["a", "b"]);
+    });
+    let project = Project::test(app_state.fs.clone(), ["/root/b".as_ref()], cx).await;
+    let (_multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(open_recent_rows(cx), ["b", "a"]));
+}
+
+#[gpui::test]
+async fn missing_folder_leaves_the_menu(cx: &mut TestAppContext) {
+    let app_state = recent_app(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/root", serde_json::json!({"a": {}}))
+        .await;
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+    cx.update(|_, cx| {
+        crate::recents::seed(paths(&["/root/a", "/root/gone"]), cx);
+        assert_eq!(open_recent_rows(cx), ["a", "gone"]);
+        crate::recents::open_recent_project(
+            &OpenRecentProject {
+                paths: vec!["/root/gone".into()],
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(open_recent_rows(cx), ["a"]));
+    let id = crate::recents::missing_notice_id(std::path::Path::new("/root/gone"));
+    assert!(workspace.read_with(cx, |workspace, _| workspace.has_notification(&id)));
+}
+
+#[gpui::test]
+fn open_recent_project_builds_from_json(cx: &mut TestAppContext) {
+    let built = cx.update(|cx| {
+        cx.build_action(
+            "zenith_menus::OpenRecentProject",
+            Some(serde_json::json!({"paths": ["/a", "/b"]})),
+        )
+    });
+    let expected = OpenRecentProject {
+        paths: vec!["/a".into(), "/b".into()],
+    };
+    assert!(built.expect("action builds").partial_eq(&expected));
+}
+
+#[test]
+fn empty_pathlist_is_skipped() {
+    let empty = PathList::new::<&str>(&[]);
+    assert_eq!(
+        recent::visible(
+            &[empty.clone(), empty.clone()],
+            &[empty, PathList::new(&["/a"])]
+        ),
+        lists(&["/a"])
+    );
+}
+
+static COUNTED_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn counted_upstream(cx: &mut App) -> Vec<Menu> {
+    COUNTED_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    fake_upstream(cx)
+}
+
+#[gpui::test]
+fn the_bar_is_rebuilt_only_when_the_list_changes(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering::SeqCst;
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        crate::init(cx);
+        let menus = crate::app_menus(counted_upstream, cx);
+        cx.set_menus(menus);
+        let built = COUNTED_BUILDS.load(SeqCst);
+        crate::recents::seed(paths(&["/root/a"]), cx);
+        assert_eq!(COUNTED_BUILDS.load(SeqCst), built + 1);
+        crate::recents::seed(paths(&["/root/a"]), cx);
+        assert_eq!(COUNTED_BUILDS.load(SeqCst), built + 1);
+        crate::recents::seed(paths(&["/root/a", "/root/b"]), cx);
+        assert_eq!(COUNTED_BUILDS.load(SeqCst), built + 2);
+    });
+}
