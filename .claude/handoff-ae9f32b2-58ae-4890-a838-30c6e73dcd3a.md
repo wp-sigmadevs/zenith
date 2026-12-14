@@ -2,7 +2,7 @@
 
 Supersedes `handoff-435eb305…`. Standing rules: push only on the owner's explicit word as its own command ("push", "push and go"); agents never push; commit named paths (`git commit --only`, `git add` new files first); Sonnet builds, Opus plans/reviews T2, never Fable; I rerun gates unpiped and check rc (zsh: `${pipestatus[1]}`, not `PIPESTATUS`); every fix test-first with a sabotage run (backup to scratchpad, break, red, restore, `cmp`); UI "done" needs a render else UNKNOWN; `df -h ~` >= 30 GiB before cargo; never `cargo clean`; `gh -R wp-sigmadevs/zenith` (`gh api repos/wp-sigmadevs/zenith/...`, no `-R`). Env: `export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer`. Autopilot (full) ends 17:22 2026-12-14.
 
-### Done (all pushed to origin `ui/00-design-tokens`; only the engineering-notes docs commit may be unpushed, check `git status -sb`)
+### Done (all pushed; `origin/develop` fast-forwarded to `90508f0bc3` = `origin/ui/00-design-tokens` on 2026-12-14 on the owner's word "merge develop now", before any rendered check; `main` untouched, releases only)
 - UI-07b B5 R2-R6, B6 (`91fb1fa296`, `1b32a75ca1`, F3/ctrl-shift keys, `crates/zed/src/zed/zenith_glyph_audit.rs` KNOWN 81), B7 Open Recent (`2bd9a7e7b1`..`4cde5cea94`, `recent.rs`, `recents.rs`, `zenith::wire_menus`), a11y labels `168af9625b`.
 - Bangla terminal R0 test `2c73e494fd` (`terminal_element.rs`).
 - UI-06 06.10 Send to Claude Code: 06.10a `da6e53834b` + `711d86e3a8` + `01931ce730`; 06.10b `29259687cc` (editor row after AI Actions, Code menu last row, key `secondary-alt-k` in `!AcpThread > Editor && mode == full`); 06.10c `ca1e8b1c27` (AI-off gate, success toast, palette route "zenith ide server: approve connection", long notices stay) + `f7da4d798d` (stay notices own toast id). Docs `d3ae860b0a`; glyph audit label fix `ec704821a7`. Engineering notes in `project-docs/docs/guides/fork-findings.md` ("2026-12-14 (late)").
@@ -13,6 +13,7 @@ Supersedes `handoff-435eb305…`. Standing rules: push only on the owner's expli
 - Owner probe of the Claude Code wire format (script + README in the session scratchpad `/private/tmp/claude-501/s/867278810756/scratchpad/ide_probe.py`; may be cleared by a reboot, copy it into the repo if the owner wants it kept).
 
 ### Decisions Made
+- `develop` fast-forwarded to `90508f0bc3` (146 commits, no `develop`-only commits existed) at the owner's word, ahead of the DMG check; `main` not touched (release only).
 - Option A (06.10b): `send_mention` refuses when global `disable_ai` is on, matching the menu rows (owner "go"). Per-project `disable_ai` not honoured.
 - 06.10 T1 round cap waived once by the owner ("waive") for the stale-timer MUST; fixed and tested by me, no new reviewer.
 - Glyph audit: rename the KNOWN label, KNOWN stays 81 (not a new mismatch).
@@ -25,6 +26,7 @@ Supersedes `handoff-435eb305…`. Standing rules: push only on the owner's expli
 
 ### Blockers
 - Owner probe + DMG check (rendered checks nobody has done for B1-B7, Bangla fix, Send to Claude Code, VoiceOver steps in plan 06 chunk 06.10 and UI-07b).
+- Decision made: `develop` was fast-forwarded before the DMG check (owner accepted the risk that unseen UI sits on the integration branch). If the DMG check finds a regression, fix on the branch and fast-forward `develop` again; do not rewrite it.
 - Owner decisions: 81 glyph mismatches (per row relabel/rebind/drop), per-project `disable_ai`, beta.4 merge timing.
 
 ### Worktrees
