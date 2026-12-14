@@ -10721,3 +10721,6 @@ mod tests {
             .any(|item| matches!(item, OwnedMenuItem::Action { name, .. } if name == item_name))
     }
 }
+
+#[cfg(test)]
+mod zenith_glyph_audit;
