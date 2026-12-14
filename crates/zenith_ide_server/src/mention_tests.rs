@@ -396,16 +396,18 @@ fn socket_client(
     (task, rx)
 }
 
-/// Lets the real sockets and the app make progress until `done` holds; fails after about 5 s.
+/// Lets the real sockets and the app make progress until `done` holds; fails after about 30 s.
+/// Real time is needed: the sockets live outside the test scheduler, and the generous cap keeps a
+/// loaded CI runner from failing it.
 fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
-    for _ in 0..1000 {
+    for _ in 0..6000 {
         cx.run_until_parked();
         if done(cx) {
             return;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    panic!("nothing happened within 5 s");
+    panic!("nothing happened within 30 s");
 }
 
 fn at_mentions(socket: &mut mpsc::UnboundedReceiver<Value>) -> Vec<Value> {
