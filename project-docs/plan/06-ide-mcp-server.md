@@ -24,7 +24,7 @@ Security review 2026-12-06 (`ui/feedback/2026-12-06-plan06-security-review.md`):
 | `/ide` only lists lock files whose `workspaceFolders` contain the CLI's cwd, and whose `pid` is alive | UNVERIFIED (no source states it) | — ⇒ chunk 06.2 manual gate |
 | Tool names and shapes (`getCurrentSelection`, `getLatestSelection`, `getOpenEditors` ⇒ `{tabs:[{uri,isActive,label,languageId,isDirty}]}`, `getWorkspaceFolders` ⇒ `{success,folders:[{name,uri,path}],rootPath}`, `getDiagnostics(uri?)`, `openFile(filePath,preview,startText,endText,selectToEndOfLine,makeFrontmost)`, `openDiff(old_file_path,new_file_path,new_file_contents,tab_name)` blocking ⇒ `FILE_SAVED`/`DIFF_REJECTED`, `checkDocumentDirty`, `saveDocument`, `close_tab` ⇒ `TAB_CLOSED`, `closeAllDiffTabs` ⇒ `CLOSED_<n>_DIFF_TABS`, `executeCode` Jupyter only) | VERIFIED (reverse-engineered) | PROTOCOL.md. `getDiagnostics` takes `uri` (a `file://` URI), not a path; `openFile` takes text anchors, not line numbers — UI-54 Decision 9 corrected below |
 
-Gemini CLI and Codex: not researched in this pass. Codex speaks plain MCP (chunk 06.8 covers it). Gemini CLI has its own IDE companion protocol (from memory, UNVERIFIED) — separate plan item, not in v1.
+Codex speaks plain MCP (chunk 06.8 covers it). Gemini CLI, Codex `/ide` and agy: see "Gemini / Codex / agy adapters (2026-12-14 research)" at the end of this file (read from source, not run against a real CLI).
 
 ### 0.2 What upstream Zed already ships (checked in this tree, 2026-12-03)
 
@@ -416,3 +416,50 @@ Literal tables per chunk in §0.4; UI chunks render in "One Light" and "Zenith D
 ## Effort
 
 2-3 weeks total; 06.1-06.3 (owner's problem) about 4-5 builder-days.
+
+## Gemini / Codex / agy adapters (2026-12-14 research)
+
+Source: read from source, not run against a real CLI.
+
+### Gemini CLI
+
+| Item | Fact |
+|---|---|
+| Discovery file | `$TMPDIR/gemini-ide-<uid>/gemini-ide-server-<pid>-<port>.json`. Dir mode 0700, owned by the user, no symlinks. |
+| Fields | `port`, `workspacePath` (paths joined by `:`), `authToken`, `ideInfo{name,displayName}`. Zenith writes `zenith` / `Zenith`, never "Zed". |
+| Auto-detect | Gemini detects Zed only via `TERM_PROGRAM=="Zed"`. Zenith sets `"zed"`, so `ideInfo` in the file is required. |
+| Transport | MCP Streamable HTTP at `http://127.0.0.1:<port>/mcp` with `Authorization: Bearer`. Needs `GET /mcp` SSE for server pushes. |
+| Tools | `openDiff{filePath,newContent}` (returns `content:[]` at once); `closeDiff{filePath,suppressNotification}`. |
+| Notifications | `ide/contextUpdate` (workspaceState `openFiles` max 10, `selectedText` max 16 KB, cursor 1-based, about 50 ms debounce); `ide/diffAccepted{filePath,content}`; `ide/diffRejected{filePath}`. |
+| After Forget | The SDK gets 404 and does not reconnect. The user re-runs `/ide enable`. |
+
+### Codex `/ide`
+
+Reverse-engineered. Unix socket `~/.codex/ipc/ipc.sock`, u32-LE length-prefixed JSON, pull-only `ide-context` request. A closed-source extension normally hosts the router. Low priority.
+
+### agy
+
+No IDE discovery protocol. `agy acp` over stdio may already work in the agent panel (unchecked). MCP via `~/.gemini/config/mcp_config.json`.
+
+### Plan
+
+- 06.8a stays POST-only (`GET /mcp` => 405).
+- New chunk 06.8b (Gemini dialect): per-window listener, SSE, discovery file, `contextUpdate`, `openDiff`/`closeDiff` after 06.7c.
+
+### Open owner decisions
+
+| # | Decision |
+|---|---|
+| G1 | Build 06.8b after 06.8a and 06.7c. |
+| G2 | `gemini_cli` default false until the gate passes. |
+| G3 | Only `openDiff` / `closeDiff`. |
+| G4 | SSE only on Gemini listeners. |
+| G5 | Omit `isTrusted`. |
+| G6 | Accept returns content; Zenith does not write. |
+| G7 | 1 MiB body cap. |
+| G8 | Approve test edits (`Call::Ready` gains `Dialect`, `settings_defaults` gains `gemini_cli:false`). |
+| G9 | Plan 06 upstream lines would be 6 of 5 if 06.9 is built as written. |
+
+### UNKNOWN until an owner gate
+
+Gemini `clientInfo` / `Origin` / `Host`; exact notification strings; character units; Codex line base; `agy --ide-mcp-port` format.
