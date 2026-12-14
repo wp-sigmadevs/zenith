@@ -122,12 +122,13 @@ pub(crate) async fn selection(
     if picked.too_large {
         return Err("selection too large".into());
     }
+    let file_path = crate::mention::utf8_path(&link)?;
     let url = url::Url::from_file_path(&link)
         .map_err(|()| PathError::OutsideProject.message().to_string())?;
     let point = |(line, character): (u32, u32)| json!({"line": line, "character": character});
     Ok(json!({
         "text": picked.text,
-        "filePath": link.to_string_lossy(),
+        "filePath": file_path,
         "fileUrl": url.as_str(),
         "selection": {
             "start": point(picked.start),
