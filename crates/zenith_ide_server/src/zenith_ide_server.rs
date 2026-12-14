@@ -11,6 +11,8 @@ mod diagnostics;
 mod diagnostics_tests;
 pub mod http;
 #[cfg(test)]
+mod http_serve_tests;
+#[cfg(test)]
 mod http_tests;
 pub mod lockfile;
 mod mention;

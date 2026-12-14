@@ -15,7 +15,7 @@ use async_tungstenite::tungstenite::{
     protocol::WebSocketConfig,
 };
 use futures::{
-    FutureExt as _, SinkExt as _, Stream, StreamExt as _,
+    FutureExt as _, Sink, SinkExt as _, Stream, StreamExt as _,
     channel::{mpsc, oneshot},
     select_biased,
     stream::FuturesUnordered,
@@ -238,7 +238,7 @@ async fn connection<T: Future>(
     port: u16,
     token: Arc<str>,
     timer: T,
-    mut calls: mpsc::Sender<Call>,
+    calls: mpsc::Sender<Call>,
     revoked: Arc<AtomicU64>,
     conn: u64,
 ) {
@@ -273,11 +273,25 @@ async fn connection<T: Future>(
         timer.await;
         None
     };
-    let Some(mut socket) = smol::future::or(handshake, timeout).await else {
+    let Some(socket) = smol::future::or(handshake, timeout).await else {
         log::info!("ide server: handshake failed or timed out");
         return;
     };
     log::info!("ide server: handshake ok");
+    session(socket, calls, revoked, conn).await;
+}
+
+/// The per-connection JSON-RPC loop, from the first message to the last: shared by WebSocket
+/// connections and by the HTTP sessions of `http::serve`. `conn` identifies the connection to the
+/// workspace side and must be unique within one server run, across both transports.
+pub(crate) async fn session<S, E>(
+    mut socket: S,
+    mut calls: mpsc::Sender<Call>,
+    revoked: Arc<AtomicU64>,
+    conn: u64,
+) where
+    S: Stream<Item = Result<Message, E>> + Sink<Message> + Unpin,
+{
     // Created once consent allows and the client has said `initialized`; nothing is pushed to a
     // client before that.
     let mut outbox: Option<mpsc::Receiver<Arc<str>>> = None;

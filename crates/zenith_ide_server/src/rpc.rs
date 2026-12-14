@@ -76,6 +76,11 @@ pub fn busy(id: Value) -> Value {
     error(id, -32000, "Too many calls in flight")
 }
 
+/// An "Invalid Request" error for `id` with its own message (the HTTP transport's refusals).
+pub fn invalid(id: Value, message: &str) -> Value {
+    error(id, -32600, message)
+}
+
 /// The reply to a call from a client the user refused.
 pub fn denied(id: Value) -> Value {
     error(id, -32001, "Denied by the user")
@@ -169,6 +174,12 @@ fn routable(name: &str) -> bool {
     TOOLS.iter().any(|(known, _)| *known == name)
 }
 
+/// Whether `method` is a notification the server never answers, even when the message carries an
+/// `id`: the client says it is ready.
+pub fn is_notification(method: &str) -> bool {
+    matches!(method, "ide_connected" | "notifications/initialized")
+}
+
 /// Routes one JSON-RPC text message. Replies never echo the request text.
 pub fn route(text: &str) -> Route {
     let invalid = || Route::Reply(error(Value::Null, -32600, "Invalid Request"));
@@ -184,7 +195,7 @@ pub fn route(text: &str) -> Route {
             invalid()
         };
     };
-    if matches!(method, "ide_connected" | "notifications/initialized") {
+    if is_notification(method) {
         return Route::Ready;
     }
     let Some(id) = message.get("id").filter(|id| !id.is_null()) else {

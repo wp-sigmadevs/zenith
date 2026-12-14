@@ -1,4 +1,6 @@
-use crate::http::{Failure, MAX_BODY, MAX_HEAD, MAX_HEADERS, Refusal, check, parse, read_request};
+use crate::http::{
+    Failure, LOOKS, MAX_BODY, MAX_HEAD, MAX_HEADERS, Refusal, check, parse, read_request,
+};
 use futures::{AsyncRead, AsyncWrite, io::Cursor};
 use std::{
     future::{Future, pending},
@@ -14,6 +16,8 @@ struct Fake {
     input: Cursor<Vec<u8>>,
     output: Vec<u8>,
     hang: bool,
+    /// Most bytes one read returns.
+    step: usize,
 }
 
 impl Fake {
@@ -22,6 +26,7 @@ impl Fake {
             input: Cursor::new(input.to_vec()),
             output: Vec::new(),
             hang: false,
+            step: usize::MAX,
         }
     }
 }
@@ -32,7 +37,8 @@ impl AsyncRead for Fake {
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<std::io::Result<usize>> {
-        match Pin::new(&mut self.input).poll_read(cx, buf) {
+        let take = buf.len().min(self.step);
+        match Pin::new(&mut self.input).poll_read(cx, &mut buf[..take]) {
             Poll::Ready(Ok(0)) if self.hang && !buf.is_empty() => Poll::Pending,
             other => other,
         }
@@ -574,4 +580,81 @@ fn http_head_of_exactly_the_limit() {
     assert_eq!(result, Ok(b"{}".to_vec()));
     let (result, _) = read(&head_of(MAX_HEAD + 1));
     assert_eq!(result, Err(Failure::Refused(Refusal::HeadTooLarge)));
+}
+
+/// `read_request` on `input` delivered `step` bytes per read.
+fn read_in_steps(input: &[u8], step: usize) -> Result<Vec<u8>, Failure> {
+    let mut stream = Fake::new(input);
+    stream.step = step;
+    smol::block_on(read_request(&mut stream, PORT, TOKEN, pending::<()>()))
+        .map(|request| request.body)
+}
+
+#[test]
+fn http_trickled_head_is_not_parsed_per_byte() {
+    // A 8 KB head one byte per read: the head is looked at a handful of times (the first bytes and
+    // the blank line), not once per byte.
+    let mut headers = good_headers();
+    headers.push(format!("X-Big: {}", "a".repeat(8000)));
+    let bytes = with_body(&headers, b"{}");
+    LOOKS.with(|n| n.set(0));
+    assert_eq!(read_in_steps(&bytes, 1), Ok(b"{}".to_vec()));
+    let looks = LOOKS.with(|n| n.get());
+    assert!(
+        (1..=12).contains(&looks),
+        "{looks} parses for {} bytes",
+        bytes.len()
+    );
+}
+
+#[test]
+fn http_trickling_changes_no_verdict_for_complete_heads_and_size_limits() {
+    // An incomplete head that is garbage after its first bytes is not in this list: it is 400 at
+    // once when it arrives whole and only 431 or a timeout when it trickles.
+    let mut many = good_headers();
+    many.extend((0..MAX_HEADERS).map(|i| format!("X-{i}: y")));
+    let mut big = good_headers();
+    big.push(format!("X-Big: {}", "a".repeat(MAX_HEAD)));
+    let mut origin = good_headers();
+    origin.push("Origin: null".into());
+    let bare_lf = b"POST /mcp HTTP/1.1\nHost: 127.0.0.1:51000\nAuthorization: Bearer 0123456789abcdef0123456789abcdef\nContent-Type: application/json\nContent-Length: 2\n\n{}".to_vec();
+    let inputs = [
+        with_body(&good_headers(), b"{}"),
+        with_body(&many, b"{}"),
+        with_body(&big, b"{}"),
+        with_body(&origin, b"{}"),
+        bare_lf,
+        b"\x16\x03\x01 not http at all\r\n\r\n".to_vec(),
+        b"POST /mcp HTTP/1.1\r\nHost: 127".to_vec(),
+        vec![b'a'; MAX_HEAD * 2],
+    ];
+    for input in inputs {
+        let whole = read_in_steps(&input, usize::MAX);
+        for step in [1, 3, 7] {
+            assert_eq!(read_in_steps(&input, step), whole, "step {step}");
+        }
+    }
+    assert_eq!(
+        read_in_steps(&with_body(&many, b"{}"), 1),
+        Err(Failure::Refused(Refusal::HeadTooLarge))
+    );
+}
+
+#[test]
+fn http_leading_blank_lines_are_refused_not_reparsed() {
+    // httparse skips blank lines before the request line and stays `Partial`; they must not make
+    // the reader parse once per byte either.
+    for blank in ["\n", "\r\n"] {
+        let input = blank.repeat(MAX_HEAD);
+        LOOKS.with(|n| n.set(0));
+        assert_eq!(
+            read_in_steps(input.as_bytes(), 1),
+            Err(Failure::Refused(Refusal::BadRequest))
+        );
+        assert!(LOOKS.with(|n| n.get()) <= 12);
+        assert_eq!(
+            read_in_steps(input.as_bytes(), usize::MAX),
+            Err(Failure::Refused(Refusal::BadRequest))
+        );
+    }
 }
