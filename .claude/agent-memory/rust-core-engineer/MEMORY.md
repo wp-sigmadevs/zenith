@@ -20,3 +20,6 @@
 - [run gate facts](run-gate-facts.md) — 9.4b ZenithRunGate design, hook sites, fake terminal test recipe, sed -i trap
 - [menus B3 Edit facts](menus-b3-edit-facts.md) — edit() spec, UNLINKED exact names, FindAllReferences leaves Navigate, zsh pipestatus
 - [menus B4 R1 facts](menus-b4-r1-facts.md) — View Tool Windows built; AI_ONLY, minimap lead interim, terminal_panel linked() unsabotageable
+- [menus B5 R3 facts](menus-b5-r3-facts.md) — Window menu real action names, zed:: names unlinked, ToggleZoom vs ToggleEditorZoom
+- [menus B5 R4 facts](menus-b5-r4-facts.md) — app menu real zed:: names, leading-sep drop in fallback, theme rows emptied via View claim
+- [menus B5 R5 facts](menus-b5-r5-facts.md) — Help menu real names, dev gate in resolve(cx), OpenLog pty caveat, Keymap D6 outcome
