@@ -258,14 +258,21 @@ pub struct ZenithIdeServerSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
-    /// HTTP port for MCP clients; 0 picks a free port each start.
+    /// The port of the HTTP listener (see `mcp_http`); 0 picks a free port each start. Set a fixed
+    /// one when an MCP client's config names the URL. Changing it restarts the server.
     ///
     /// Default: 0
     pub port: Option<u16>,
-    /// Whether to write a Claude Code lock file in ~/.claude/ide.
+    /// Whether to write a Claude Code lock file in ~/.claude/ide and listen for it (WebSocket).
     ///
     /// Default: true
     pub claude_code_lockfile: Option<bool>,
+    /// Whether to also serve MCP over HTTP on 127.0.0.1 for other MCP clients such as Codex.
+    /// Clients send the token written to the `ide_server/mcp_token` file in Zenith's data folder
+    /// as a bearer token, and are asked before they get anything.
+    ///
+    /// Default: false
+    pub mcp_http: Option<bool>,
 }
 
 /// Settings for the New-from-template popup.

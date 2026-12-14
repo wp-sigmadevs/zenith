@@ -5,8 +5,11 @@
 use crate::{
     ApproveConnection, ForgetConnectionApprovals, IdeServerSettings, SendToClaudeCode,
     consent::{self, Consent, MAX_PENDING},
-    consent_modal,
-    lockfile::{self, LockContent, remove_lockfile, sweep_stale, write_lockfile},
+    consent_modal, http,
+    lockfile::{
+        self, LockContent, remove_lockfile, remove_private, sweep_stale, write_lockfile,
+        write_private,
+    },
     mention::mention,
     open_diff, rpc,
     selection::selection,
@@ -14,7 +17,7 @@ use crate::{
     token,
     tools::{self, Caller},
     waits::{self, Held, MAX_WAITS, Outcome, Refused},
-    ws::{self, Call},
+    ws::{self, Call, Conns},
 };
 use editor::{Editor, EditorEvent};
 use futures::{
@@ -29,12 +32,13 @@ use gpui::{
 };
 use project::{DisableAiSettings, Project};
 use settings::{Settings as _, SettingsStore};
+use smol::net::TcpListener;
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -110,6 +114,125 @@ pub(crate) fn bounded(text: &str) -> SharedString {
 pub struct LockDirOverride(pub PathBuf);
 
 impl Global for LockDirOverride {}
+
+/// Overrides the directory of the HTTP token file. Tests only; read when the token is made.
+#[cfg(test)]
+pub(crate) struct TokenDirOverride(pub PathBuf);
+
+#[cfg(test)]
+impl Global for TokenDirOverride {}
+
+/// The bearer token of the MCP-over-HTTP listener: one per app run, shared by every window, never
+/// the token of a WebSocket server. Its file (0600) is how a user's MCP client config learns it.
+struct HttpToken {
+    token: Arc<str>,
+    file: PathBuf,
+    // How many HTTP listeners (one per window at most) hold the token.
+    users: Arc<AtomicUsize>,
+}
+
+/// One HTTP listener's claim on the token; the token goes when the last claim does.
+struct TokenUse(Arc<AtomicUsize>);
+
+impl Drop for TokenUse {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Global for HttpToken {}
+
+const TOKEN_FILE: &str = "mcp_token";
+
+fn token_dir(cx: &App) -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = cx.try_global::<TokenDirOverride>() {
+        return dir.0.clone();
+    }
+    let _ = cx;
+    paths::data_dir().join("ide_server")
+}
+
+/// The HTTP token, made and written to its file when no listener holds one, with a claim on it.
+/// A token that no listener holds any more is kept only for a listener that takes over the old
+/// socket (`keep`); otherwise there is a new token once no listener holds the old one.
+fn http_token(cx: &mut App, keep: bool) -> anyhow::Result<(Arc<str>, TokenUse)> {
+    if !keep {
+        release_token(cx);
+    }
+    if let Some(found) = cx.try_global::<HttpToken>() {
+        let (token, users, file) = (found.token.clone(), found.users.clone(), found.file.clone());
+        // Someone may have deleted the file: the token is still good, so it is written again.
+        if std::fs::symlink_metadata(&file).is_err() {
+            write_private(&token_dir(cx), TOKEN_FILE, token.as_bytes())?;
+        }
+        users.fetch_add(1, Ordering::SeqCst);
+        return Ok((token, TokenUse(users)));
+    }
+    let token = token::new_token();
+    let file = write_private(&token_dir(cx), TOKEN_FILE, token.as_bytes())?;
+    let token: Arc<str> = Arc::from(token);
+    let users = Arc::new(AtomicUsize::new(1));
+    cx.set_global(HttpToken {
+        token: token.clone(),
+        file,
+        users: users.clone(),
+    });
+    Ok((token, TokenUse(users)))
+}
+
+/// Once no HTTP listener holds the token, removes its file and forgets it: the next listener
+/// gets a new one, so a token a client kept stops working when HTTP is switched off.
+fn release_token(cx: &mut App) {
+    let Some(found) = cx.try_global::<HttpToken>() else {
+        return;
+    };
+    if found.users.load(Ordering::SeqCst) > 0 {
+        return;
+    }
+    remove_private(&found.file, found.token.as_bytes());
+    cx.remove_global::<HttpToken>();
+}
+
+/// What an HTTP listener needs to run: the bound socket, its port, and the token.
+type HttpSetup = (TcpListener, u16, Arc<str>, TokenUse);
+
+/// Takes over `reuse` (the listener of the run being replaced) or binds `port` (0: any free
+/// one), and gets the token. Errors are the short text the status bar shows after "IDE: MCP".
+fn http_listener(
+    port: u16,
+    reuse: Option<TcpListener>,
+    cx: &mut App,
+) -> Result<HttpSetup, SharedString> {
+    let keep = reuse.is_some();
+    let listener = match reuse {
+        Some(listener) => listener,
+        None => ws::bind_on(port).map_err(|err| {
+            log::warn!("ide server: http bind failed ({:?})", err.kind());
+            if err.kind() == std::io::ErrorKind::AddrInUse {
+                SharedString::from(format!("port {port} in use"))
+            } else {
+                "could not listen".into()
+            }
+        })?,
+    };
+    let bound = listener
+        .local_addr()
+        .map_err(|_| SharedString::from("could not listen"))?
+        .port();
+    let (token, claim) = http_token(cx, keep).map_err(|err| {
+        log::warn!("ide server: could not write the token file: {err:#}");
+        SharedString::from("could not write token")
+    })?;
+    Ok((listener, bound, token, claim))
+}
+
+/// Removes the token file if it still holds this run's token.
+fn remove_token_file(cx: &App) {
+    if let Some(found) = cx.try_global::<HttpToken>() {
+        remove_private(&found.file, found.token.as_bytes());
+    }
+}
 
 /// Makes the accept loop end at once. Tests only; read on every start.
 #[doc(hidden)]
@@ -266,10 +389,39 @@ struct PendingClient {
     decision: oneshot::Sender<Consent>,
 }
 
-struct Running {
+/// The WebSocket listener and its lock file (Claude Code).
+struct WsPart {
     port: u16,
     token: String,
     lock: PathBuf,
+    // Foreground watcher around the serve task; dropping it cancels both.
+    _serve: Task<()>,
+}
+
+/// The MCP-over-HTTP listener.
+struct HttpPart {
+    port: u16,
+    // A second handle on the bound socket: the old run's socket is only closed when its serve
+    // task has been dropped, which happens later, so a restart on the same port takes this one
+    // over instead of binding again.
+    listener: TcpListener,
+    _claim: TokenUse,
+    _serve: Task<()>,
+}
+
+/// What `IdeServer::start` made, and why a transport it was asked for is missing.
+struct Started {
+    running: Option<Running>,
+    ws_error: Option<SharedString>,
+    http_error: Option<SharedString>,
+}
+
+struct Running {
+    // At least one of the two transports exists.
+    ws: Option<WsPart>,
+    http: Option<HttpPart>,
+    // The connection numbers, one counter for both transports (each listener has its own cap).
+    _conns: Conns,
     // Outbox of every client that has said `initialized`; dropping them closes the connections.
     clients: Vec<mpsc::Sender<Arc<str>>>,
     // The answers given so far, by `consent::key`; they end with this server run.
@@ -281,16 +433,25 @@ struct Running {
     // Moves on every `forget_approvals`; every connection compares it with the value it saw when
     // the user allowed it, and one that differs is closed (shared with `ws::serve_revocable`).
     revoked: Arc<AtomicU64>,
-    // Foreground watcher around the serve task; dropping `Running` cancels both.
-    _serve: Task<()>,
     // Answers the connections' calls on the foreground.
     _pump: Task<()>,
+}
+
+impl Running {
+    fn connected(&self) -> usize {
+        self.clients
+            .iter()
+            .filter(|client| !client.is_closed())
+            .count()
+    }
 }
 
 impl Drop for Running {
     // Runs before the fields drop, so the lock file goes before the listener closes.
     fn drop(&mut self) {
-        remove_lockfile(&self.lock, std::process::id(), &self.token);
+        if let Some(ws) = &self.ws {
+            remove_lockfile(&ws.lock, std::process::id(), &ws.token);
+        }
     }
 }
 
@@ -314,6 +475,15 @@ pub(crate) struct IdeServer {
     next_id: u64,
     // Why the last start failed; cleared by the next successful start or by disabling.
     start_error: Option<SharedString>,
+    // Why the HTTP listener is missing although it was asked for (the WebSocket one, if wanted,
+    // runs). Cleared like `start_error`; no automatic retry.
+    http_error: Option<SharedString>,
+    // The highest connection number any earlier run handed out; a diff or wait is keyed by its
+    // connection's number, so a new run must never reuse one. Never reset.
+    conn_floor: u64,
+    // The (lock file, HTTP, HTTP port) the transports were last started for; a change restarts
+    // them, and an equal one leaves a failed HTTP start alone.
+    applied: Option<(bool, bool, u16)>,
     // Newest first, at most `LOG_CAP`.
     log: VecDeque<CallLogEntry>,
     // Follows the active editor's selection changes; rebound when the active item changes.
@@ -329,20 +499,36 @@ pub(crate) struct IdeServer {
 }
 
 impl IdeServer {
+    /// How many approved agents are connected. A client whose connection has ended does not count.
+    pub fn connected(&self) -> usize {
+        self.running.as_ref().map_or(0, Running::connected)
+    }
+
     /// What the status item shows. A client whose connection has ended does not count.
     pub fn status_kind(&self) -> StatusKind {
-        match (&self.running, &self.start_error) {
-            (Some(running), _) => {
+        let connected = |running: &Running| running.connected();
+        match (&self.running, &self.start_error, &self.http_error) {
+            (Some(running), start_error, http_error) => {
                 if let Some(waiting) = running.pending.front() {
                     StatusKind::Pending(waiting.name.clone())
-                } else if running.clients.iter().any(|client| !client.is_closed()) {
-                    StatusKind::Connected
+                } else if let Some(error) = start_error {
+                    StatusKind::Error(error.clone())
+                } else if let Some(why) = http_error {
+                    StatusKind::HttpError(why.clone())
+                } else if connected(running) > 0 {
+                    StatusKind::Connected(connected(running))
                 } else {
-                    StatusKind::Listening { port: running.port }
+                    // The HTTP port is the one a user types into a client's config.
+                    let port = running.http.as_ref().map(|http| http.port);
+                    let port = port.or(running.ws.as_ref().map(|ws| ws.port));
+                    StatusKind::Listening {
+                        port: port.unwrap_or_default(),
+                    }
                 }
             }
-            (None, Some(error)) => StatusKind::Error(error.clone()),
-            (None, None) => StatusKind::Off,
+            (None, Some(error), _) => StatusKind::Error(error.clone()),
+            (None, None, Some(why)) => StatusKind::HttpError(why.clone()),
+            (None, None, None) => StatusKind::Off,
         }
     }
 
@@ -535,7 +721,23 @@ impl IdeServer {
 
     #[cfg(test)]
     pub(crate) fn token(&self) -> Option<&str> {
-        self.running.as_ref().map(|running| running.token.as_str())
+        let ws = self.running.as_ref()?.ws.as_ref()?;
+        Some(ws.token.as_str())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn conns(&self) -> Option<Conns> {
+        self.running.as_ref().map(|running| running._conns.clone())
+    }
+
+    /// The port of the HTTP listener, while it runs.
+    pub fn http_port(&self) -> Option<u16> {
+        self.running.as_ref()?.http.as_ref().map(|http| http.port)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ws_port(&self) -> Option<u16> {
+        self.running.as_ref()?.ws.as_ref().map(|ws| ws.port)
     }
 
     #[cfg(test)]
@@ -567,10 +769,15 @@ impl IdeServer {
                     this.rewrite_lock(cx);
                 }
             }),
+            cx.on_release(|this, cx| {
+                this.take_run();
+                release_token(cx);
+            }),
             cx.on_app_quit(|this, cx| {
-                this.running = None;
+                this.take_run();
                 this.waits.clear();
                 this.end_diffs(cx);
+                remove_token_file(cx);
                 async {}
             }),
         ];
@@ -585,6 +792,9 @@ impl IdeServer {
             next_diff: 0,
             next_id: 0,
             start_error: None,
+            http_error: None,
+            applied: None,
+            conn_floor: 0,
             log: VecDeque::new(),
             _editor_sub: None,
             debounce: None,
@@ -596,87 +806,244 @@ impl IdeServer {
         this
     }
 
+    /// Brings the transports in line with the settings: the lock file's WebSocket listener while
+    /// `claude_code_lockfile`, the HTTP listener while `mcp_http`, both gone when disabled. A
+    /// change of either switch or of the HTTP port restarts them as one run.
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let settings = IdeServerSettings::get_global(cx);
-        let want = settings.enabled && settings.claude_code_lockfile;
-        if !want && self.start_error.take().is_some() {
-            cx.notify();
-        }
-        if want == self.running.is_some() {
-            return;
-        }
-        self.start_error = None;
+        let settings = *IdeServerSettings::get_global(cx);
+        let want = settings.enabled && (settings.claude_code_lockfile || settings.mcp_http);
         if !want {
-            self.running = None;
-            self.waits.clear();
-            self.end_diffs(cx);
-            cx.notify();
+            let mut changed = self.start_error.take().is_some();
+            changed |= self.http_error.take().is_some();
+            self.applied = None;
+            if self.take_run() {
+                self.stop_work(cx);
+                changed = true;
+            }
+            release_token(cx);
+            if changed {
+                cx.notify();
+            }
             return;
         }
-        match self.start(cx) {
-            Ok(running) => self.running = Some(running),
-            Err(err) => {
-                log::error!("ide server: could not start: {err:#}");
-                self.start_error = Some("could not start".into());
-            }
+        // The port only matters to the HTTP listener.
+        let key = (
+            settings.claude_code_lockfile,
+            settings.mcp_http,
+            if settings.mcp_http { settings.port } else { 0 },
+        );
+        if self.applied == Some(key) {
+            return;
         }
+        self.applied = Some(key);
+        self.start_error = None;
+        self.http_error = None;
+        // A fixed HTTP port that stays the same keeps its socket across the restart.
+        let reuse = self
+            .running
+            .as_ref()
+            .and_then(|running| running.http.as_ref())
+            .filter(|http| settings.mcp_http && settings.port != 0 && http.port == settings.port)
+            .map(|http| http.listener.clone());
+        // A restart ends everything the old run held, so no connection number outlives it.
+        if self.take_run() {
+            self.stop_work(cx);
+        }
+        let started = self.start(settings, reuse, cx);
+        self.running = started.running;
+        // A failure next to a transport that runs is not retried before the settings that start
+        // the transports change again: a restart ends every session and approval. With nothing
+        // running there is nothing to lose, so the next change tries again.
+        if self.running.is_none() {
+            self.applied = None;
+        }
+        self.start_error = started.ws_error;
+        self.http_error = started.http_error;
+        // After the start, so a token that the new run keeps is not dropped in between.
+        release_token(cx);
         cx.notify();
     }
 
-    fn start(&self, cx: &mut Context<Self>) -> anyhow::Result<Running> {
-        let listener = ws::bind()?;
-        let port = listener.local_addr()?.port();
-        let token = token::new_token();
-        let dir = lock_dir(cx);
-        let lock = self.write_lock(&dir, port, &token, cx)?;
+    /// Ends the run, if there is one. Its last connection number is remembered, so that no later
+    /// run hands one out again.
+    fn take_run(&mut self) -> bool {
+        let Some(run) = self.running.take() else {
+            return false;
+        };
+        self.conn_floor = self.conn_floor.max(run._conns.last());
+        true
+    }
+
+    /// What the server owes when its run ends: open waits and diff proposals go.
+    fn stop_work(&mut self, cx: &mut Context<Self>) {
+        self.waits.clear();
+        self.end_diffs(cx);
+    }
+
+    /// Starts the transports `settings` ask for. Each one fails on its own: the other runs, and
+    /// the failure is reported next to it.
+    fn start(
+        &self,
+        settings: IdeServerSettings,
+        reuse: Option<TcpListener>,
+        cx: &mut Context<Self>,
+    ) -> Started {
+        let mut ws_error = None;
+        let ws_listener = settings
+            .claude_code_lockfile
+            .then(|| {
+                let listener = ws::bind()?;
+                let port = listener.local_addr()?.port();
+                let token = token::new_token();
+                let dir = lock_dir(cx);
+                let lock = self.write_lock(&dir, port, &token, cx)?;
+                anyhow::Ok((listener, port, token, lock, dir))
+            })
+            .and_then(|made| {
+                made.inspect_err(|err| {
+                    log::error!("ide server: could not start: {err:#}");
+                    ws_error = Some(SharedString::from("could not start"));
+                })
+                .ok()
+            });
+        let mut http_error = None;
+        let http_listener = settings
+            .mcp_http
+            .then(|| http_listener(settings.port, reuse, cx))
+            .and_then(|made| {
+                made.inspect_err(|why| {
+                    log::warn!("ide server: http listener not started: {why}");
+                    http_error = Some(why.clone());
+                })
+                .ok()
+            });
+        if ws_listener.is_none() && http_listener.is_none() {
+            return Started {
+                running: None,
+                ws_error,
+                http_error,
+            };
+        }
         let executor = cx.background_executor().clone();
-        let serve_token: Arc<str> = Arc::from(token.as_str());
-        let backoff = executor.clone();
         let ends = cx.has_global::<ServeEndsImmediately>();
+        let conns = Conns::after(ws::MAX_CONNECTIONS, self.conn_floor);
         let revoked = Arc::new(AtomicU64::new(0));
-        let serve_revoked = revoked.clone();
-        let (calls_tx, mut calls_rx) = mpsc::channel(ws::CALL_QUEUE);
+        let (calls_tx, calls_rx) = mpsc::channel(ws::CALL_QUEUE);
         if cx.has_global::<CallsTap>() {
             cx.global_mut::<CallsTap>().0.push(calls_tx.clone());
         }
-        // Returns the listener once serving ends, so it stays bound until the watcher below
-        // has removed the lock file: a client never finds a lock for a dead port.
-        let serve = cx.background_spawn(async move {
-            {
-                let accepts = if ends {
-                    futures::stream::empty().boxed()
-                } else {
-                    listener.incoming().boxed()
-                };
-                ws::serve_revocable(
-                    accepts,
-                    port,
-                    serve_token,
-                    move || executor.timer(ws::HANDSHAKE_TIMEOUT),
-                    move || backoff.timer(ws::ACCEPT_BACKOFF),
-                    ws::MAX_CONNECTIONS,
-                    calls_tx,
-                    serve_revoked,
-                )
-                .await;
+        let ws = ws_listener.map(|(listener, port, token, lock, dir)| {
+            let serve_token: Arc<str> = Arc::from(token.as_str());
+            let (executor, backoff) = (executor.clone(), executor.clone());
+            let (serve_revoked, serve_calls, serve_conns) =
+                (revoked.clone(), calls_tx.clone(), conns.split());
+            // Returns the listener once serving ends, so it stays bound until the watcher below
+            // has removed the lock file: a client never finds a lock for a dead port.
+            let serve = cx.background_spawn(async move {
+                {
+                    let accepts = if ends {
+                        futures::stream::empty().boxed()
+                    } else {
+                        listener.incoming().boxed()
+                    };
+                    ws::serve_revocable(
+                        accepts,
+                        port,
+                        serve_token,
+                        move || executor.timer(ws::HANDSHAKE_TIMEOUT),
+                        move || backoff.timer(ws::ACCEPT_BACKOFF),
+                        serve_conns,
+                        serve_calls,
+                        serve_revoked,
+                    )
+                    .await;
+                }
+                listener
+            });
+            cx.background_spawn(async move { sweep_stale(&dir) })
+                .detach();
+            WsPart {
+                port,
+                token,
+                lock,
+                _serve: Self::watch(serve, cx),
             }
-            listener
         });
-        // If the accept loop ever ends, drop `Running` (and with it the lock file), then the
-        // listener.
-        let serve = cx.spawn(async move |this, cx| {
+        let http = http_listener.map(|(listener, port, token, claim)| {
+            let (executor, backoff) = (executor.clone(), executor.clone());
+            let (serve_revoked, serve_calls, serve_conns) =
+                (revoked.clone(), calls_tx.clone(), conns.split());
+            let kept = listener.clone();
+            let serve = cx.background_spawn(async move {
+                {
+                    let accepts = if ends {
+                        futures::stream::empty().boxed()
+                    } else {
+                        listener.incoming().boxed()
+                    };
+                    http::serve(
+                        accepts,
+                        port,
+                        token,
+                        move |duration| executor.timer(duration),
+                        move || backoff.timer(ws::ACCEPT_BACKOFF),
+                        serve_conns,
+                        serve_calls,
+                        serve_revoked,
+                    )
+                    .await;
+                }
+                listener
+            });
+            HttpPart {
+                port,
+                listener: kept,
+                _claim: claim,
+                _serve: Self::watch(serve, cx),
+            }
+        });
+        let pump = Self::pump(calls_rx, revoked.clone(), cx);
+        Started {
+            running: Some(Running {
+                ws,
+                http,
+                _conns: conns,
+                clients: Vec::new(),
+                session: HashMap::new(),
+                pending: VecDeque::new(),
+                cap_logged: false,
+                revoked,
+                _pump: pump,
+            }),
+            ws_error,
+            http_error,
+        }
+    }
+
+    /// If the accept loop ever ends, drop `Running` (and with it the lock file), then the
+    /// listener.
+    fn watch(serve: Task<TcpListener>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
             let listener = serve.await;
             this.update(cx, |this, cx| {
-                this.running = None;
-                this.waits.clear();
-                this.end_diffs(cx);
+                this.take_run();
+                this.applied = None;
+                this.stop_work(cx);
+                release_token(cx);
                 cx.notify();
             })
             .ok();
             drop(listener);
-        });
-        let pump_revoked = revoked.clone();
-        let pump = cx.spawn(async move |this, cx| {
+        })
+    }
+
+    /// Answers the connections' calls on the foreground.
+    fn pump(
+        mut calls_rx: mpsc::Receiver<Call>,
+        pump_revoked: Arc<AtomicU64>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
             // Calls waiting for the user; they are served here alongside new calls.
             let mut waiting = FuturesUnordered::new();
             loop {
@@ -768,20 +1135,6 @@ impl IdeServer {
                     break;
                 }
             }
-        });
-        cx.background_spawn(async move { sweep_stale(&dir) })
-            .detach();
-        Ok(Running {
-            port,
-            token,
-            lock,
-            clients: Vec::new(),
-            session: HashMap::new(),
-            pending: VecDeque::new(),
-            cap_logged: false,
-            revoked,
-            _serve: serve,
-            _pump: pump,
         })
     }
 
@@ -952,13 +1305,17 @@ impl IdeServer {
 
     /// Same file, port and token, new folder list.
     fn rewrite_lock(&mut self, cx: &mut Context<Self>) {
-        let Some(running) = &self.running else {
+        let Some(ws) = self
+            .running
+            .as_ref()
+            .and_then(|running| running.ws.as_ref())
+        else {
             return;
         };
-        let Some(dir) = running.lock.parent() else {
+        let Some(dir) = ws.lock.parent() else {
             return;
         };
-        if let Err(err) = self.write_lock(dir, running.port, &running.token, cx) {
+        if let Err(err) = self.write_lock(dir, ws.port, &ws.token, cx) {
             log::error!("ide server: could not update the lock file: {err:#}");
         }
     }

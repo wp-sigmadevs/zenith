@@ -2,10 +2,10 @@
 //! and `http::finish` against a scripted stream.
 
 use crate::{
-    consent::Consent,
-    http::{self, DRAIN_CAP, Head, INBOX, MAX_SESSIONS, Request, Router},
+    consent::{Consent, MAX_HELD},
+    http::{self, DRAIN_CAP, Head, INBOX, MAX_BODY, MAX_HEAD, MAX_SESSIONS, Request, Router},
     rpc,
-    ws::{self, Call},
+    ws::{self, Call, Conns},
 };
 use async_tungstenite::tungstenite::Message;
 use futures::{
@@ -34,6 +34,13 @@ async fn sleep(duration: Duration) {
 /// What the test pump saw and holds.
 #[derive(Default)]
 struct Probe {
+    /// Keep every `Hello` for the test to answer, instead of allowing the client at once.
+    manual: bool,
+    decisions: Mutex<Vec<oneshot::Sender<Consent>>>,
+    /// The revocation counter the server under test shares with its sessions.
+    revoked: Arc<AtomicU64>,
+    /// The connection number of every tool call, in arrival order.
+    conns: Mutex<Vec<u64>>,
     hellos: AtomicUsize,
     gone: AtomicUsize,
     tools: Mutex<Vec<String>>,
@@ -50,16 +57,25 @@ async fn pump(mut calls: mpsc::Receiver<Call>, probe: Arc<Probe>, hold: &'static
         match call {
             Call::Hello { decision, .. } => {
                 probe.hellos.fetch_add(1, Ordering::SeqCst);
-                decision.send(Consent::AllowedOnce).ok();
+                if probe.manual {
+                    probe.decisions.lock().unwrap().push(decision);
+                } else {
+                    decision.send(Consent::AllowedOnce).ok();
+                }
             }
             Call::Ready(tx) => *probe.outbox.lock().unwrap() = Some(tx),
             Call::Gone => {
                 probe.gone.fetch_add(1, Ordering::SeqCst);
             }
             Call::Tool {
-                name, args, reply, ..
+                conn,
+                name,
+                args,
+                reply,
+                ..
             } => {
                 let tag = args["tag"].as_u64().unwrap_or(0);
+                probe.conns.lock().unwrap().push(conn);
                 probe.tools.lock().unwrap().push(name.clone());
                 if hold.contains(&name.as_str()) {
                     probe.held.lock().unwrap().push((tag, reply));
@@ -78,11 +94,32 @@ fn with_server<F: Future<Output = ()>>(
     hold: &'static [&'static str],
     body: impl FnOnce(u16, Arc<Probe>) -> F,
 ) {
+    with_probe(Probe::default(), max_connections, hold, body)
+}
+
+/// `with_server` where the test answers every `Hello` itself.
+fn with_manual_consent<F: Future<Output = ()>>(
+    hold: &'static [&'static str],
+    body: impl FnOnce(u16, Arc<Probe>) -> F,
+) {
+    let probe = Probe {
+        manual: true,
+        ..Probe::default()
+    };
+    with_probe(probe, ws::MAX_CONNECTIONS, hold, body)
+}
+
+fn with_probe<F: Future<Output = ()>>(
+    probe: Probe,
+    max_connections: usize,
+    hold: &'static [&'static str],
+    body: impl FnOnce(u16, Arc<Probe>) -> F,
+) {
     smol::block_on(async {
         let (calls_tx, calls_rx) = mpsc::channel(ws::CALL_QUEUE);
         let listener = ws::bind().unwrap();
         let port = listener.local_addr().unwrap().port();
-        let probe = Arc::new(Probe::default());
+        let probe = Arc::new(probe);
         let serve = http::serve(
             listener.incoming(),
             port,
@@ -91,7 +128,7 @@ fn with_server<F: Future<Output = ()>>(
             || sleep(Duration::from_millis(10)),
             max_connections,
             calls_tx,
-            Arc::new(AtomicU64::new(0)),
+            probe.revoked.clone(),
         );
         let serve = async {
             serve.await;
@@ -747,7 +784,7 @@ fn request_for(session: &str, body: Value) -> Request {
 fn http_session_inbox_is_bounded() {
     smol::block_on(async {
         let (calls, _unread) = mpsc::channel(ws::CALL_QUEUE);
-        let shared = http::Shared::new(1, Arc::from(T), calls, Arc::default());
+        let shared = http::Shared::new(1, Arc::from(T), calls, Arc::default(), ws::Conns::new(8));
         let (spawn, _spawned) = mpsc::unbounded();
         // The session loop is never polled, as if it were stuck: nothing leaves its inbox.
         let (sid, _router, _stuck_loop) = shared.open();
@@ -783,4 +820,335 @@ fn http_outbound_messages_with_a_method_reach_no_request() {
     let answer = json!({"jsonrpc":"2.0","id":1,"result":{}});
     router.deliver(&Message::text(answer.to_string()));
     assert!(matches!(waiting.try_recv(), Ok(Some(_))));
+}
+
+/// The user's answer to the one waiting `Hello`.
+fn decide(probe: &Probe, consent: Consent) {
+    probe
+        .decisions
+        .lock()
+        .unwrap()
+        .pop()
+        .expect("a client waits for an answer")
+        .send(consent)
+        .unwrap();
+}
+
+#[test]
+fn http_consent_pending_holds() {
+    with_manual_consent(&[], |port, probe| async move {
+        let sid = open(port, 1).await;
+        assert_eq!(post(port, Some(&sid), initialized()).await.status, 202);
+        until("hello", || probe.hellos.load(Ordering::SeqCst) == 1).await;
+        let waiting = post(port, Some(&sid), call(2, "getOpenEditors", 5));
+        let user = async {
+            // The call is held, not run, for as long as nobody has answered.
+            sleep(Duration::from_millis(200)).await;
+            assert!(probe.tools.lock().unwrap().is_empty());
+            decide(&probe, Consent::AllowedOnce);
+        };
+        let (reply, ()) = futures::join!(waiting, user);
+        let reply = reply.json();
+        assert_eq!(reply["id"], 2);
+        assert_eq!(text_of(&reply), json!({"echo": 5}));
+        assert_eq!(*probe.tools.lock().unwrap(), ["getOpenEditors"]);
+    });
+}
+
+#[test]
+fn http_deny() {
+    with_manual_consent(&[], |port, probe| async move {
+        let sid = open(port, 1).await;
+        until("hello", || probe.hellos.load(Ordering::SeqCst) == 1).await;
+        let waiting = post(port, Some(&sid), call(2, "getOpenEditors", 5));
+        let user = async {
+            sleep(Duration::from_millis(100)).await;
+            decide(&probe, Consent::Denied);
+        };
+        let (reply, ()) = futures::join!(waiting, user);
+        assert_eq!((reply.status, reply.json()), (200, rpc::denied(json!(2))));
+        // Later calls are refused at once, and never reach the workspace side.
+        let again = post(port, Some(&sid), call(3, "getOpenEditors", 6)).await;
+        assert_eq!(again.json(), rpc::denied(json!(3)));
+        assert!(probe.tools.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn http_forget_revokes() {
+    with_server(ws::MAX_CONNECTIONS, &[], |port, probe| async move {
+        let sid = open(port, 1).await;
+        assert_eq!(post(port, Some(&sid), initialized()).await.status, 202);
+        let first = post(port, Some(&sid), call(2, "getOpenEditors", 1)).await;
+        assert_eq!(text_of(&first.json()), json!({"echo": 1}));
+        // The user presses Forget.
+        probe.revoked.fetch_add(1, Ordering::SeqCst);
+        // The next call is answered with nothing: the session ended, and nothing was run.
+        let late = post(port, Some(&sid), call(3, "getOpenEditors", 2)).await;
+        assert_eq!(late.status, 404);
+        assert_eq!(*probe.tools.lock().unwrap(), ["getOpenEditors"]);
+        assert_eq!(post(port, Some(&sid), initialized()).await.status, 404);
+        until("Gone", || probe.gone.load(Ordering::SeqCst) == 1).await;
+        // The client starts over and is asked again.
+        let fresh = open(port, 4).await;
+        assert_ne!(fresh, sid);
+        until("second hello", || probe.hellos.load(Ordering::SeqCst) == 2).await;
+        let again = post(port, Some(&fresh), call(5, "getOpenEditors", 3)).await;
+        assert_eq!(text_of(&again.json()), json!({"echo": 3}));
+    });
+}
+
+#[test]
+fn http_too_many_held() {
+    with_manual_consent(&[], |port, probe| async move {
+        let sid = open(port, 1).await;
+        until("hello", || probe.hellos.load(Ordering::SeqCst) == 1).await;
+        let held = futures::future::join_all((0..MAX_HELD as u64).map(|i| {
+            let sid = sid.clone();
+            async move {
+                // Staggered: a burst larger than a session's inbox is answered busy.
+                sleep(Duration::from_millis(10 * i)).await;
+                post(port, Some(&sid), call(10 + i, "getOpenEditors", i)).await
+            }
+        }));
+        let user = async {
+            // Long enough for every held call to have reached the session.
+            sleep(Duration::from_millis(600)).await;
+            let over = post(port, Some(&sid), call(99, "getOpenEditors", 99)).await;
+            assert_eq!(
+                (over.status, over.json()),
+                (200, rpc::too_many_held(json!(99)))
+            );
+            decide(&probe, Consent::Denied);
+        };
+        let (answers, ()) = futures::join!(held, user);
+        // The sixteen that were held are answered by the decision, each its own.
+        for (i, reply) in answers.iter().enumerate() {
+            assert_eq!(reply.json(), rpc::denied(json!(10 + i)), "{i}");
+        }
+        assert!(probe.tools.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn http_ping_while_tool_waits() {
+    with_server(
+        ws::MAX_CONNECTIONS,
+        &["getOpenEditors"],
+        |port, probe| async move {
+            let sid = open(port, 1).await;
+            assert_eq!(post(port, Some(&sid), initialized()).await.status, 202);
+            let waiting = post(port, Some(&sid), call(2, "getOpenEditors", 8));
+            let other = async {
+                until("held", || probe.held.lock().unwrap().len() == 1).await;
+                // The session answers other requests while a tool call waits.
+                let ping = post(
+                    port,
+                    Some(&sid),
+                    json!({"jsonrpc":"2.0","id":3,"method":"ping"}),
+                )
+                .await;
+                assert_eq!(ping.status, 200);
+                assert_eq!(ping.json(), json!({"jsonrpc":"2.0","id":3,"result":{}}));
+                let (_, reply) = probe.held.lock().unwrap().remove(0);
+                reply.send(json!({"echo": 8})).unwrap();
+            };
+            let (reply, ()) = futures::join!(waiting, other);
+            assert_eq!(text_of(&reply.json()), json!({"echo": 8}));
+        },
+    );
+}
+
+#[test]
+fn http_oversize_then_ok() {
+    with_server(ws::MAX_CONNECTIONS, &[], |port, probe| async move {
+        // A body over the limit is refused before it is read.
+        let mut headers = good_headers(port);
+        headers.push(format!("Content-Length: {}", MAX_BODY + 1));
+        let mut text = String::from("POST /mcp HTTP/1.1\r\n");
+        text.push_str(&headers.join("\r\n"));
+        text.push_str("\r\n\r\n");
+        let big = parse_reply(&exchange(port, text.as_bytes()).await);
+        assert_eq!((big.status, big.body.len()), (413, 0));
+        // So is a head over the limit.
+        let mut head = raw("POST", good_headers(port), "{}");
+        let pad = format!("X-Pad: {}\r\n", "a".repeat(MAX_HEAD));
+        head.splice(head.len() - 4 - 2.., pad.bytes());
+        let long = parse_reply(&exchange(port, &head).await);
+        assert_eq!(long.status, 431);
+        // Neither left anything behind: the next request is served.
+        assert_eq!(probe.hellos.load(Ordering::SeqCst), 0);
+        let sid = open(port, 1).await;
+        let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+        assert_eq!(post(port, Some(&sid), list).await.status, 200);
+    });
+}
+
+#[test]
+fn http_concurrent_sessions_same_id() {
+    with_server(
+        ws::MAX_CONNECTIONS,
+        &["getOpenEditors"],
+        |port, probe| async move {
+            let (a, b) = (open(port, 1).await, open(port, 1).await);
+            assert_ne!(a, b);
+            // Both clients use request id 7: each session has its own table of waiting requests.
+            let release = async {
+                until("both held", || probe.held.lock().unwrap().len() == 2).await;
+                for want in [2, 1] {
+                    let (tag, reply) = {
+                        let mut held = probe.held.lock().unwrap();
+                        let at = held.iter().position(|(tag, _)| *tag == want).unwrap();
+                        held.remove(at)
+                    };
+                    reply.send(json!({"echo": tag})).unwrap();
+                    sleep(Duration::from_millis(30)).await;
+                }
+            };
+            let (first, second, ()) = futures::join!(
+                post(port, Some(&a), call(7, "getOpenEditors", 1)),
+                post(port, Some(&b), call(7, "getOpenEditors", 2)),
+                release
+            );
+            for (reply, tag) in [(first, 1), (second, 2)] {
+                assert_eq!(reply.status, 200);
+                let reply = reply.json();
+                assert_eq!(reply["id"], 7);
+                assert_eq!(text_of(&reply), json!({"echo": tag}));
+            }
+        },
+    );
+}
+
+/// Runs `body(ws_port, http_port, probe)` against a WebSocket and an HTTP listener that share the
+/// numbers of `conns` and have a cap each, as one server run does.
+fn with_both<F: Future<Output = ()>>(conns: Conns, body: impl FnOnce(u16, u16, Arc<Probe>) -> F) {
+    smol::block_on(async {
+        let (calls_tx, calls_rx) = mpsc::channel(ws::CALL_QUEUE);
+        let (ws_listener, http_listener) = (ws::bind().unwrap(), ws::bind().unwrap());
+        let ws_port = ws_listener.local_addr().unwrap().port();
+        let http_port = http_listener.local_addr().unwrap().port();
+        let probe = Arc::new(Probe::default());
+        let ws_serve = ws::serve_revocable(
+            ws_listener.incoming(),
+            ws_port,
+            Arc::from(T),
+            || sleep(ws::HANDSHAKE_TIMEOUT),
+            || sleep(Duration::from_millis(10)),
+            conns.split(),
+            calls_tx.clone(),
+            probe.revoked.clone(),
+        );
+        let http_serve = http::serve(
+            http_listener.incoming(),
+            http_port,
+            Arc::from(T),
+            |duration| sleep(duration / 10),
+            || sleep(Duration::from_millis(10)),
+            conns.split(),
+            calls_tx,
+            probe.revoked.clone(),
+        );
+        let servers = async {
+            futures::join!(ws_serve, http_serve);
+            panic!("server exited");
+        };
+        let deadline = async {
+            sleep(Duration::from_secs(10)).await;
+            panic!("hung");
+        };
+        smol::future::or(
+            smol::future::or(
+                smol::future::or(servers, body(ws_port, http_port, probe.clone())),
+                pump(calls_rx, probe, &[]),
+            ),
+            deadline,
+        )
+        .await;
+    });
+}
+
+/// A WebSocket client that has said hello and `initialized`, then makes one tool call.
+async fn ws_call(port: u16) {
+    use async_tungstenite::{
+        client_async,
+        tungstenite::{client::IntoClientRequest as _, http},
+    };
+    let stream = smol::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let mut request = format!("ws://127.0.0.1:{port}/")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        http::HeaderName::from_static("x-claude-code-ide-authorization"),
+        T.parse().unwrap(),
+    );
+    let (mut socket, _) = client_async(request, stream).await.unwrap();
+    for message in [hello(1), initialized(), call(2, "getOpenEditors", 1)] {
+        socket
+            .send(Message::text(message.to_string()))
+            .await
+            .unwrap();
+    }
+    // The answers to `initialize` and to the call.
+    for _ in 0..2 {
+        let Some(Ok(Message::Text(_))) = socket.next().await else {
+            panic!("no answer");
+        };
+    }
+}
+
+#[test]
+fn connection_numbers_never_repeat_across_transports() {
+    with_both(
+        Conns::new(ws::MAX_CONNECTIONS),
+        |ws_port, http_port, probe| async move {
+            ws_call(ws_port).await;
+            let sid = open(http_port, 1).await;
+            assert_eq!(post(http_port, Some(&sid), initialized()).await.status, 202);
+            let tool = post(http_port, Some(&sid), call(2, "getOpenEditors", 1)).await;
+            assert_eq!(tool.status, 200);
+            ws_call(ws_port).await;
+            // One counter hands out the numbers, whichever listener asks.
+            assert_eq!(*probe.conns.lock().unwrap(), [1, 2, 3]);
+        },
+    );
+}
+
+#[test]
+fn connection_caps_are_per_transport() {
+    with_both(Conns::new(2), |ws_port, http_port, _probe| async move {
+        // Two idle WebSocket connections fill the WebSocket cap, and HTTP is served all the same:
+        // a flood on one transport cannot lock the other out.
+        let first = connect(ws_port).await;
+        let second = connect(ws_port).await;
+        sleep(Duration::from_millis(50)).await;
+        let request = raw("POST", good_headers(http_port), &hello(1).to_string());
+        assert_eq!(
+            parse_reply(&exchange(http_port, &request).await).status,
+            200
+        );
+        // A third WebSocket connection is still dropped.
+        let third = exchange(ws_port, b"GET / HTTP/1.1\r\n\r\n").await;
+        assert!(third.is_empty());
+        // And the HTTP cap is its own.
+        let (a, b) = (connect(http_port).await, connect(http_port).await);
+        sleep(Duration::from_millis(50)).await;
+        assert!(exchange(http_port, &request).await.is_empty());
+        drop((first, second, a, b));
+    });
+}
+
+#[test]
+fn conns_hands_out_places_and_numbers() {
+    let conns = Conns::after(2, 41);
+    assert_eq!((conns.next(), conns.next(), conns.last()), (42, 43, 43));
+    let (a, b) = (conns.acquire().unwrap(), conns.acquire().unwrap());
+    assert!(conns.acquire().is_none());
+    assert_eq!(conns.open(), 2);
+    drop(a);
+    let c = conns.acquire().unwrap();
+    drop((b, c));
+    assert_eq!(conns.open(), 0);
 }

@@ -5,6 +5,7 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
 };
+use util::ResultExt as _;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,24 +17,26 @@ pub struct LockContent<'a> {
     pub auth_token: &'a str,
 }
 
-/// Writes `<dir>/<port>.lock` (0600) through a `create_new` temp file and a rename.
+/// Writes `<dir>/<port>.lock` (0600); see `write_private`.
+pub fn write_lockfile(dir: &Path, port: u16, content: &LockContent) -> anyhow::Result<PathBuf> {
+    write_private(dir, &format!("{port}.lock"), &serde_json::to_vec(content)?)
+}
+
+/// Writes `<dir>/<name>` (0600) through a `create_new` temp file and a rename.
 ///
 /// Creates `dir` with mode 0700 when missing and tightens an existing one. Refuses a symlinked
-/// `dir` or target. The token is the only authentication the server has, so every failure here
-/// is an error and nothing is written outside `dir`.
+/// `dir` or target, and a `dir` that another user owns. The token is the only authentication the
+/// server has, so every failure here is an error and nothing is written outside `dir`.
 ///
 /// shortcut: the checks use paths, not an open directory handle, so a process that can already
 /// write inside `dir` can race them; upgrade to `openat` if the dir ever stops being user-only.
-pub fn write_lockfile(dir: &Path, port: u16, content: &LockContent) -> anyhow::Result<PathBuf> {
+pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<PathBuf> {
     use anyhow::{Context as _, bail};
     use std::io::Write as _;
 
     match std::fs::symlink_metadata(dir) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            bail!(
-                "{} is a symlink; refusing to write a lock file there",
-                dir.display()
-            )
+            bail!("{} is a symlink; refusing to write there", dir.display())
         }
         Ok(meta) if !meta.is_dir() => bail!("{} is not a directory", dir.display()),
         Ok(_) => {}
@@ -45,9 +48,12 @@ pub fn write_lockfile(dir: &Path, port: u16, content: &LockContent) -> anyhow::R
     if meta.file_type().is_symlink() || !meta.is_dir() {
         bail!("{} is not a plain directory", dir.display());
     }
+    if !ours(&meta) {
+        bail!("{} belongs to another user", dir.display());
+    }
     set_private_dir_mode(dir)?;
 
-    let target = dir.join(format!("{port}.lock"));
+    let target = dir.join(name);
     if let Ok(meta) = std::fs::symlink_metadata(&target)
         && meta.file_type().is_symlink()
     {
@@ -55,10 +61,10 @@ pub fn write_lockfile(dir: &Path, port: u16, content: &LockContent) -> anyhow::R
     }
 
     let suffix = hex::encode(StdRng::from_os_rng().random::<[u8; 8]>());
-    let temp = dir.join(format!("{port}.lock.{suffix}.tmp"));
+    let temp = dir.join(format!("{name}.{suffix}.tmp"));
     let result = (|| -> anyhow::Result<()> {
         let mut file = create_private_file(&temp)?;
-        file.write_all(&serde_json::to_vec(content)?)?;
+        file.write_all(bytes)?;
         std::fs::rename(&temp, &target)?;
         Ok(())
     })();
@@ -67,6 +73,37 @@ pub fn write_lockfile(dir: &Path, port: u16, content: &LockContent) -> anyhow::R
         return Err(err).with_context(|| format!("writing {}", target.display()));
     }
     Ok(target)
+}
+
+/// Whether the file or directory belongs to the user running this process.
+#[cfg(unix)]
+fn ours(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    // SAFETY: `getuid` has no preconditions and cannot fail.
+    meta.uid() == unsafe { libc::getuid() }
+}
+
+#[cfg(not(unix))]
+fn ours(_: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// Removes `path` only if it is a regular file of ours (not a symlink) whose whole content is
+/// `expected`, so a file someone else wrote or replaced is never deleted.
+pub fn remove_private(path: &Path, expected: &[u8]) {
+    use std::io::Read as _;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.file_type().is_file() || !ours(&meta) || meta.len() != expected.len() as u64 {
+        return;
+    }
+    let mut found = Vec::new();
+    let read = std::fs::File::open(path)
+        .and_then(|file| file.take(expected.len() as u64 + 1).read_to_end(&mut found));
+    if read.is_ok() && crate::token::ct_eq(&found, expected) {
+        std::fs::remove_file(path).log_err();
+    }
 }
 
 const MAX_LOCK_BYTES: u64 = 64 * 1024;

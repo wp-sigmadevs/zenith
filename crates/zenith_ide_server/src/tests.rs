@@ -1,7 +1,8 @@
 use crate::{
     IdeServerSettings,
     lockfile::{
-        LockContent, ide_dir_from, pid_alive, remove_lockfile, sweep_stale, write_lockfile,
+        LockContent, ide_dir_from, pid_alive, remove_lockfile, remove_private, sweep_stale,
+        write_lockfile, write_private,
     },
     rpc::{self, Route},
     token::{ct_eq, new_token},
@@ -22,7 +23,8 @@ fn settings_defaults(cx: &mut TestAppContext) {
             &IdeServerSettings {
                 enabled: true,
                 port: 0,
-                claude_code_lockfile: true
+                claude_code_lockfile: true,
+                mcp_http: false
             }
         );
     });
@@ -472,6 +474,58 @@ mod unix {
         std::fs::write(&junk, "not json").unwrap();
         remove_lockfile(&junk, own, t);
         assert!(junk.exists(), "non-JSON is not ours");
+    }
+
+    #[test]
+    fn private_file_is_0600_in_a_0700_dir_and_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("ide_server");
+        let path = write_private(&dir, "mcp_token", b"first").unwrap();
+        assert_eq!(path, dir.join("mcp_token"));
+        assert_eq!((mode(&path), mode(&dir)), (0o600, 0o700));
+        write_private(&dir, "mcp_token", b"second").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        // The temp file was renamed away.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn private_file_refuses_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let victim = root.path().join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        let dir = root.path().join("d");
+        std::fs::create_dir(&dir).unwrap();
+        symlink(&victim, dir.join("mcp_token")).unwrap();
+        assert!(write_private(&dir, "mcp_token", b"x").is_err());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        let linked = root.path().join("linked");
+        symlink(&dir, &linked).unwrap();
+        assert!(write_private(&linked, "other", b"x").is_err());
+        assert!(!dir.join("other").exists());
+    }
+
+    #[test]
+    fn remove_private_needs_a_regular_file_with_the_expected_content() {
+        let root = tempfile::tempdir().unwrap();
+        let path = write_private(&root.path().join("d"), "t", b"secret").unwrap();
+        for wrong in [&b"secreT"[..], b"secre", b"secret!", b""] {
+            remove_private(&path, wrong);
+            assert!(path.exists(), "{wrong:?}");
+        }
+        remove_private(&path, b"secret");
+        assert!(!path.exists());
+        // A symlink is left alone, and so is what it points to. The file holds its own path, the
+        // same bytes as the link's target, so the link's length and the content both match.
+        let real = root.path().join("real");
+        let path_bytes = real.to_str().unwrap().as_bytes().to_vec();
+        std::fs::write(&real, &path_bytes).unwrap();
+        let link = root.path().join("link");
+        symlink(&real, &link).unwrap();
+        remove_private(&link, &path_bytes);
+        assert!(real.exists() && link.symlink_metadata().is_ok());
+        // Gone already: nothing to do.
+        remove_private(&root.path().join("missing"), b"secret");
     }
 
     #[test]

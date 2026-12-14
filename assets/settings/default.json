@@ -3002,6 +3002,20 @@
   },
   // Zenith-only features.
   "zenith": {
+    // The IDE server that external agents connect to. It listens on 127.0.0.1 only and asks
+    // before an agent gets anything.
+    "ide_server": {
+      // Serve agents at all.
+      "enabled": true,
+      // Write a Claude Code lock file in ~/.claude/ide and listen for it (WebSocket).
+      "claude_code_lockfile": true,
+      // Also serve MCP over HTTP for other MCP clients (such as Codex). They send the token in
+      // the "ide_server/mcp_token" file of Zenith's data folder as a bearer token.
+      "mcp_http": false,
+      // The HTTP port; 0 picks a free port each start. Set a fixed one when a client's config
+      // names the URL.
+      "port": 0,
+    },
     // Terminal additions.
     "terminal": {
       // Built-in zsh prompt (macOS): "auto" applies it unless your own setup already has a

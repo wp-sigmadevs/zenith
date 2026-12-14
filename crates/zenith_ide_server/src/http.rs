@@ -6,7 +6,7 @@
 use crate::{
     rpc::{self, Route},
     token::{ct_eq, new_token},
-    ws::{self, Call},
+    ws::{self, Call, Conns},
 };
 use async_tungstenite::tungstenite::Message;
 use futures::{
@@ -358,10 +358,7 @@ pub const DRAIN_CAP: usize = 64 * 1024;
 pub const MAX_SESSIONS: usize = 8;
 /// Channel buffer toward one session loop. The table's own sender has one more slot, so
 /// `INBOX + 1` messages queue; more are answered busy.
-pub(crate) const INBOX: usize = 32;
-/// Set on the connection number of an HTTP session, so it never equals a WebSocket connection's
-/// (the workspace side keys diffs and waits by it).
-const HTTP_CONN: u64 = 1 << 63;
+pub(crate) const INBOX: usize = 8;
 const SESSION_HEADER: &str = "mcp-session-id";
 
 pub(crate) type SessionFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -472,7 +469,9 @@ pub(crate) struct Shared {
     revoked: Arc<AtomicU64>,
     sessions: Mutex<HashMap<String, SessionHandle>>,
     tick: AtomicU64,
-    next_conn: AtomicU64,
+    /// Where session numbers come from: the same counter the WebSocket listener uses, so a number
+    /// never names two connections (the workspace side keys diffs and waits by it).
+    conns: Conns,
 }
 
 impl Shared {
@@ -481,6 +480,7 @@ impl Shared {
         token: Arc<str>,
         calls: mpsc::Sender<Call>,
         revoked: Arc<AtomicU64>,
+        conns: Conns,
     ) -> Arc<Self> {
         Arc::new(Self {
             port,
@@ -489,7 +489,7 @@ impl Shared {
             revoked,
             sessions: Mutex::default(),
             tick: AtomicU64::new(0),
-            next_conn: AtomicU64::new(0),
+            conns,
         })
     }
 
@@ -516,7 +516,9 @@ impl Shared {
         }
     }
 
-    /// Ends session `id`: its loop reads the end of its stream and stops.
+    /// Ends session `id`: no new message reaches it, and its loop stops once it has read the
+    /// ones already queued (up to `INBOX + 1`), which are still dispatched. Tool calls it was
+    /// waiting on are then cancelled (a diff proposal is closed unapplied).
     fn end(&self, id: &str) -> bool {
         let removed = locked(&self.sessions).remove(id);
         removed.is_some_and(|mut handle| {
@@ -530,7 +532,7 @@ impl Shared {
         let id = new_token();
         let (inbox, messages) = mpsc::channel(INBOX);
         let router = Arc::new(Router::default());
-        let conn = HTTP_CONN | self.next_conn.fetch_add(1, Ordering::SeqCst);
+        let conn = self.conns.next();
         let evicted = {
             let mut sessions = locked(&self.sessions);
             let oldest = (sessions.len() >= MAX_SESSIONS)
@@ -697,8 +699,8 @@ pub(crate) async fn handle(
             return Refusal::NotFound.response();
         }
     }
-    // Not held while the request waits, for the workspace or for the user.
-    drop(router);
+    // Not held while the request waits, for the workspace or for the user: the body can be 1 MiB.
+    drop((router, message, request));
     match answer.await {
         Ok(reply) => response(200, reply.as_bytes(), fresh.then_some(session.as_str())),
         // The session ended (revoked, deleted or evicted) before it answered.
@@ -773,7 +775,7 @@ async fn connection<T, F>(
 
 /// Accepts connections until `accepts` ends or the future is dropped, like `ws::serve_revocable`:
 /// a failed accept is logged and waits `backoff_timer`, at most `max_connections` connections run
-/// at once, and every connection and session future lives inside this one. `request_timer` makes
+/// at once (the cap of a shared `Conns` counts the WebSocket ones too), and every connection and session future lives inside this one. `request_timer` makes
 /// the timers that bound a request, a response write and a drain.
 #[allow(clippy::too_many_arguments)]
 pub async fn serve<T: Future, B: Future>(
@@ -782,11 +784,12 @@ pub async fn serve<T: Future, B: Future>(
     token: Arc<str>,
     request_timer: impl Fn(Duration) -> T,
     backoff_timer: impl Fn() -> B,
-    max_connections: usize,
+    max_connections: impl Into<Conns>,
     calls: mpsc::Sender<Call>,
     revoked: Arc<AtomicU64>,
 ) {
-    let shared = Shared::new(port, token, calls, revoked);
+    let conns: Conns = max_connections.into();
+    let shared = Shared::new(port, token, calls, revoked, conns.clone());
     // New sessions are started from inside the connection that opens them, but run here.
     let (spawn, mut spawned) = mpsc::unbounded();
     let mut accepts = std::pin::pin!(accepts);
@@ -814,15 +817,18 @@ pub async fn serve<T: Future, B: Future>(
         };
         match accepted {
             None => return,
-            Some(Ok(stream)) if connections.len() < max_connections => {
-                connections.push(connection(
-                    stream,
-                    shared.clone(),
-                    spawn.clone(),
-                    &request_timer,
-                ));
+            Some(Ok(stream)) => {
+                let Some(slot) = conns.acquire() else {
+                    log::warn!("ide server: http connection limit reached, dropped");
+                    continue;
+                };
+                let connection = connection(stream, shared.clone(), spawn.clone(), &request_timer);
+                connections.push(async move {
+                    // Held until the request is answered, so the place is given back at once.
+                    let _slot = slot;
+                    connection.await
+                });
             }
-            Some(Ok(_)) => log::warn!("ide server: http connection limit reached, dropped"),
             Some(Err(err)) => {
                 log::warn!("ide server: accept failed ({:?}), retrying", err.kind());
                 backoff = Some(Box::pin(backoff_timer()));

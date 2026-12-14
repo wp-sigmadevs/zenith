@@ -7,7 +7,7 @@ use crate::{
         CallLogEntry, CallOutcome, CallsTap, IdeServer, LOG_CAP, LockDirOverride, ServerTap,
         bounded,
     },
-    status::{IdeStatus, StatusKind, Tone, status_text, tone_color},
+    status::{IdeStatus, StatusKind, Tone, status_description, status_text, tone_color},
     ws::Call,
 };
 use futures::channel::oneshot;
@@ -31,13 +31,50 @@ fn status_text_cases() {
         Some(("IDE: approve Claude Code".into(), Tone::Warning))
     );
     assert_eq!(
-        status_text(&StatusKind::Connected),
-        Some(("IDE: Claude Code".into(), Tone::Muted))
+        status_text(&StatusKind::Connected(1)),
+        Some(("IDE: 1 agent connected".into(), Tone::Muted))
+    );
+    assert_eq!(
+        status_text(&StatusKind::Connected(3)),
+        Some(("IDE: 3 agents connected".into(), Tone::Muted))
+    );
+    assert_eq!(
+        status_text(&StatusKind::HttpError("port 52814 in use".into())),
+        Some(("IDE: MCP off, port 52814 in use".into(), Tone::Warning))
     );
     assert_eq!(
         status_text(&StatusKind::Error("port in use".into())),
         Some(("IDE server error".into(), Tone::Error))
     );
+}
+
+#[test]
+fn status_description_cases() {
+    let warning = StatusKind::HttpError("port 1 in use".into());
+    assert_eq!(status_description(&warning, 0, None), None);
+    assert_eq!(
+        status_description(&warning, 2, None),
+        Some("2 connected".into())
+    );
+    // An error of the lock file's listener hides that HTTP runs.
+    let error = StatusKind::Error("could not start".into());
+    assert_eq!(status_description(&error, 0, None), None);
+    assert_eq!(
+        status_description(&error, 0, Some(52814)),
+        Some("MCP over HTTP is listening on port 52814".into())
+    );
+    assert_eq!(
+        status_description(&error, 2, Some(52814)),
+        Some("MCP over HTTP is listening on port 52814, 2 connected".into())
+    );
+    // The other texts already say what is going on.
+    for kind in [
+        StatusKind::Off,
+        StatusKind::Connected(2),
+        StatusKind::Listening { port: 1 },
+    ] {
+        assert_eq!(status_description(&kind, 2, Some(1)), None, "{kind:?}");
+    }
 }
 
 fn activate(cx: &mut gpui::App, name: &str) {
@@ -59,7 +96,8 @@ fn status_item_renders_light_and_dark(cx: &mut TestAppContext) {
             StatusKind::Off,
             StatusKind::Listening { port: 52814 },
             StatusKind::Pending("Claude Code".into()),
-            StatusKind::Connected,
+            StatusKind::Connected(2),
+            StatusKind::HttpError("port 1 in use".into()),
             StatusKind::Error("x".into()),
         ] {
             let shown = kind != StatusKind::Off;
@@ -148,10 +186,10 @@ async fn status_kind_follows_setting_and_clients(cx: &mut TestAppContext) {
     let mut calls = cx.update(|_, cx| cx.global::<CallsTap>().0.last().unwrap().clone());
     f.calls = calls.clone();
     let outbox = connect(&mut f, cx);
-    assert_eq!(kind(&server, cx), StatusKind::Connected);
+    assert_eq!(kind(&server, cx), StatusKind::Connected(1));
     assert_eq!(
         item.read_with(cx, |item, _| item.kind.clone()),
-        StatusKind::Connected
+        StatusKind::Connected(1)
     );
 
     drop(outbox);
@@ -446,4 +484,13 @@ fn pending_status_item_is_keyboard_operable(cx: &mut TestAppContext) {
         1,
         "Enter on the focused item asks the question"
     );
+}
+
+/// No accessibility tree is built in a test, so the wiring is checked in the source, as
+/// `zenith_title_bar` does.
+#[test]
+fn the_item_gives_the_description_to_assistive_technology() {
+    let source = include_str!("status.rs");
+    assert!(source.contains("status_description(&self.kind, self.connected, self.http_port)"));
+    assert!(source.contains("this.aria_description(hint)"));
 }

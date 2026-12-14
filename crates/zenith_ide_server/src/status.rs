@@ -15,7 +15,11 @@ pub enum StatusKind {
     },
     /// A client waits for the user's consent; holds its reported name.
     Pending(SharedString),
-    Connected,
+    /// The MCP-over-HTTP listener could not start (the other transport, if any, is unaffected);
+    /// holds a short reason such as "port 52814 in use".
+    HttpError(SharedString),
+    /// This many agents are connected and approved.
+    Connected(usize),
     Error(SharedString),
 }
 
@@ -32,9 +36,33 @@ pub fn status_text(kind: &StatusKind) -> Option<(SharedString, Tone)> {
         StatusKind::Off => return None,
         StatusKind::Listening { port } => (format!("IDE :{port} listening").into(), Tone::Muted),
         StatusKind::Pending(name) => (format!("IDE: approve {name}").into(), Tone::Warning),
-        StatusKind::Connected => ("IDE: Claude Code".into(), Tone::Muted),
+        StatusKind::HttpError(why) => (format!("IDE: MCP off, {why}").into(), Tone::Warning),
+        StatusKind::Connected(1) => ("IDE: 1 agent connected".into(), Tone::Muted),
+        StatusKind::Connected(n) => (format!("IDE: {n} agents connected").into(), Tone::Muted),
         StatusKind::Error(_) => ("IDE server error".into(), Tone::Error),
     })
+}
+
+/// What a screen reader adds after the text. A warning that the HTTP listener is off would hide
+/// that agents are connected over the other one, and an error of the lock file's listener would
+/// hide that the HTTP one runs (`http_port`).
+pub fn status_description(
+    kind: &StatusKind,
+    connected: usize,
+    http_port: Option<u16>,
+) -> Option<SharedString> {
+    let count = (connected > 0).then(|| format!("{connected} connected"));
+    match (kind, http_port) {
+        (StatusKind::HttpError(_), _) => count.map(Into::into),
+        (StatusKind::Error(_), Some(port)) => {
+            let listening = format!("MCP over HTTP is listening on port {port}");
+            Some(match count {
+                Some(count) => format!("{listening}, {count}").into(),
+                None => listening.into(),
+            })
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn tone_color(tone: Tone, cx: &App) -> Hsla {
@@ -47,6 +75,8 @@ pub(crate) fn tone_color(tone: Tone, cx: &App) -> Hsla {
 
 pub struct IdeStatus {
     pub(crate) kind: StatusKind,
+    pub(crate) connected: usize,
+    pub(crate) http_port: Option<u16>,
     _server: Option<Subscription>,
 }
 
@@ -54,8 +84,12 @@ impl IdeStatus {
     pub(crate) fn new(server: &Entity<IdeServer>, cx: &mut Context<Self>) -> Self {
         Self {
             kind: server.read(cx).status_kind(),
+            connected: server.read(cx).connected(),
+            http_port: server.read(cx).http_port(),
             _server: Some(cx.observe(server, |this, server, cx| {
                 this.kind = server.read(cx).status_kind();
+                this.connected = server.read(cx).connected();
+                this.http_port = server.read(cx).http_port();
                 cx.notify();
             })),
         }
@@ -65,6 +99,8 @@ impl IdeStatus {
     pub(crate) fn with_kind(kind: StatusKind) -> Self {
         Self {
             kind,
+            connected: 0,
+            http_port: None,
             _server: None,
         }
     }
@@ -80,6 +116,10 @@ impl Render for IdeStatus {
                     .debug_selector(|| "zenith-ide-status".into())
                     .role(if waiting { Role::Button } else { Role::Status })
                     .aria_label(text.clone())
+                    .when_some(
+                        status_description(&self.kind, self.connected, self.http_port),
+                        |this, hint| this.aria_description(hint),
+                    )
                     // Only while a client waits: a click asks the question (the same action as
                     // the palette's "approve connection").
                     .when(waiting, |this| {

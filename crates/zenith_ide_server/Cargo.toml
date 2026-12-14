@@ -25,6 +25,7 @@ language.workspace = true
 libc.workspace = true
 log.workspace = true
 menu.workspace = true
+paths.workspace = true
 percent-encoding.workspace = true
 project.workspace = true
 rand.workspace = true

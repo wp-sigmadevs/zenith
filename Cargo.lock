@@ -23891,6 +23891,7 @@ dependencies = [
  "log",
  "lsp",
  "menu",
+ "paths",
  "percent-encoding",
  "project",
  "rand 0.9.4",
