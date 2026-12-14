@@ -136,7 +136,26 @@ mod menu_actions {
 
     /// Optional crates each name prefix needs; a name is skipped (not failed) when its crate
     /// is compiled out of this build, as the menu itself drops such an item.
+    /// Actions defined in `debugger_ui`, which only the `zed` binary links (this crate has no
+    /// `debugger_ui` dependency, by decision). Verified by grep of `debugger_ui/src/debugger_ui.rs`
+    /// and by rendering the Run menu only, not by this test.
+    const BINARY_ONLY: &[&str] = &[
+        "debugger::Start",
+        "debugger::Continue",
+        "debugger::Pause",
+        "debugger::Restart",
+        "debugger::StepOver",
+        "debugger::StepInto",
+        "debugger::StepOut",
+        "debugger::Stop",
+        "debugger::ClearAllBreakpoints",
+        "debugger::FocusBreakpointList",
+    ];
+
     fn linked(name: &str) -> bool {
+        if BINARY_ONLY.contains(&name) {
+            return false;
+        }
         // `git_ui` (a valid name there: `DeployBranchDiff`, name = "DiffBranch") is linked by
         // the `zed` binary only.
         if name == "git::DiffBranch" {

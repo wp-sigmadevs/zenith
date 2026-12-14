@@ -1,5 +1,5 @@
 //! Menu-bar items PhpStorm has and upstream's bar lacks: the File and Edit menus, View (Appearance, Tool Windows, Quick Documentation through Active Editor), Navigate (with Bookmarks), most of Code, all of
-//! Refactor and Git, the head of Run and Window, and the app menu's Check for Updates (plan 44 item 14, chunk M2).
+//! Refactor, Git and Run, the head of Window, and the app menu's Check for Updates (plan 44 item 14, chunk M2).
 //!
 //! Each menu is a `Spec` resolved by action name, as the editor menu is: an action whose
 //! feature is compiled out is skipped, a submenu left empty is dropped, and a submenu holds
@@ -286,13 +286,54 @@ fn navigate() -> Vec<Spec> {
 }
 
 fn run() -> Vec<Spec> {
-    use Spec::Item;
+    use Spec::{Item, Menu, Separator};
     vec![
         Item("Run", "zenith_run::RunSelected"),
         Item("Debug", "zenith_run::DebugSelected"),
+        // Upstream's "Spawn Task" and "Start Debugger", claimed under PhpStorm's labels.
+        Item("Run…", "task::Spawn"),
+        Item("Debug…", "debugger::Start"),
+        Separator,
         Item("Stop", "zenith_run::StopRun"),
         Item("Rerun Last", "zenith_run::RerunLast"),
-        Spec::Separator,
+        Separator,
+        Menu(
+            "Edit Configurations",
+            vec![
+                ("tasks.json…", "zed::OpenProjectTasks"),
+                ("debug.json…", "debugger::OpenProjectDebugTasks"),
+            ],
+        ),
+        Menu(
+            "Debugging Actions",
+            vec![
+                ("Resume Program", "debugger::Continue"),
+                ("Pause Program", "debugger::Pause"),
+                SEP,
+                ("Step Over", "debugger::StepOver"),
+                ("Step Into", "debugger::StepInto"),
+                ("Step Out", "debugger::StepOut"),
+                ("Run to Cursor", "debugger::RunToCursor"),
+                SEP,
+                ("Evaluate Selection", "debugger::EvaluateSelectedText"),
+                SEP,
+                ("Restart Debug Session", "debugger::Restart"),
+                ("Stop Debug Session", "debugger::Stop"),
+            ],
+        ),
+        Menu(
+            "Breakpoints",
+            vec![
+                ("Toggle Line Breakpoint", "editor::ToggleBreakpoint"),
+                ("Enable Breakpoint", "editor::EnableBreakpoint"),
+                ("Disable Breakpoint", "editor::DisableBreakpoint"),
+                ("Edit Breakpoint…", "editor::EditLogBreakpoint"),
+                SEP,
+                ("Remove All Breakpoints", "debugger::ClearAllBreakpoints"),
+                ("View Breakpoints…", "debugger::FocusBreakpointList"),
+            ],
+        ),
+        Separator,
         Item("Run Scratch File", "zenith_scratches::RunScratch"),
         Item("Run HTTP Request", "zenith_http::RunRequest"),
         Item("Run All HTTP Requests", "zenith_http::RunAllRequests"),

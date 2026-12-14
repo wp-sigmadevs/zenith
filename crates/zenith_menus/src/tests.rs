@@ -1610,22 +1610,8 @@ fn bar_items_follow_phpstorm_order() {
         assert_eq!(count_of(&arranged, name), 1, "{name}");
     }
     assert_eq!(count_of(&arranged, "file_finder::Toggle"), 0);
-    // Ours lead, then upstream's own Run items.
-    assert_eq!(
-        shape(find(&arranged, "Run")),
-        [
-            "zenith_run::RunSelected",
-            "zenith_run::DebugSelected",
-            "zenith_run::StopRun",
-            "zenith_run::RerunLast",
-            "-",
-            "zenith_scratches::RunScratch",
-            "zenith_http::RunRequest",
-            "zenith_http::RunAllRequests",
-            "-",
-            "task::Spawn",
-        ]
-    );
+    // Ours lead; every upstream Run row is claimed, so none trails.
+    assert_eq!(shape(find(&arranged, "Run")), RUN_SHAPE);
 }
 
 #[test]
@@ -1650,6 +1636,154 @@ fn test_window_menu_has_project_window_items() {
             "Merge All Project Windows"
         ]
     );
+}
+
+const RUN_SHAPE: [&str; 15] = [
+    "zenith_run::RunSelected",
+    "zenith_run::DebugSelected",
+    "task::Spawn",
+    "debugger::Start",
+    "-",
+    "zenith_run::StopRun",
+    "zenith_run::RerunLast",
+    "-",
+    "[Edit Configurations]",
+    "[Debugging Actions]",
+    "[Breakpoints]",
+    "-",
+    "zenith_scratches::RunScratch",
+    "zenith_http::RunRequest",
+    "zenith_http::RunAllRequests",
+];
+
+const RUN_SHAPE_NO_ZENITH: [&str; 6] = [
+    "task::Spawn",
+    "debugger::Start",
+    "-",
+    "[Edit Configurations]",
+    "[Debugging Actions]",
+    "[Breakpoints]",
+];
+
+#[test]
+fn run_menu_shape_and_labels() {
+    let arranged = arrange_with(full_upstream(), tools(), extras_where(|_| true, false));
+    let run = find(&arranged, "Run");
+    assert_eq!(shape(run), RUN_SHAPE);
+    assert_eq!(
+        labels(run),
+        [
+            "Run",
+            "Debug",
+            "Run…",
+            "Debug…",
+            "Stop",
+            "Rerun Last",
+            "Run Scratch File",
+            "Run HTTP Request",
+            "Run All HTTP Requests",
+        ]
+    );
+    let configurations = submenu(run, "Edit Configurations");
+    assert_eq!(
+        shape(configurations),
+        ["zed::OpenProjectTasks", "debugger::OpenProjectDebugTasks"]
+    );
+    assert_eq!(labels(configurations), ["tasks.json…", "debug.json…"]);
+    let debugging = submenu(run, "Debugging Actions");
+    assert_eq!(
+        shape(debugging),
+        [
+            "debugger::Continue",
+            "debugger::Pause",
+            "-",
+            "debugger::StepOver",
+            "debugger::StepInto",
+            "debugger::StepOut",
+            "debugger::RunToCursor",
+            "-",
+            "debugger::EvaluateSelectedText",
+            "-",
+            "debugger::Restart",
+            "debugger::Stop",
+        ]
+    );
+    assert_eq!(
+        labels(debugging),
+        [
+            "Resume Program",
+            "Pause Program",
+            "Step Over",
+            "Step Into",
+            "Step Out",
+            "Run to Cursor",
+            "Evaluate Selection",
+            "Restart Debug Session",
+            "Stop Debug Session",
+        ]
+    );
+    let breakpoints = submenu(run, "Breakpoints");
+    assert_eq!(
+        shape(breakpoints),
+        [
+            "editor::ToggleBreakpoint",
+            "editor::EnableBreakpoint",
+            "editor::DisableBreakpoint",
+            "editor::EditLogBreakpoint",
+            "-",
+            "debugger::ClearAllBreakpoints",
+            "debugger::FocusBreakpointList",
+        ]
+    );
+    assert_eq!(
+        labels(breakpoints),
+        [
+            "Toggle Line Breakpoint",
+            "Enable Breakpoint",
+            "Disable Breakpoint",
+            "Edit Breakpoint…",
+            "Remove All Breakpoints",
+            "View Breakpoints…",
+        ]
+    );
+}
+
+/// The eleven upstream Run rows each end up once, in the Run menu, none left behind.
+#[test]
+fn run_claims_every_upstream_run_row_once() {
+    let arranged = arrange_with(full_upstream(), tools(), extras_where(|_| true, false));
+    for name in [
+        "task::Spawn",
+        "debugger::Start",
+        "zed::OpenProjectTasks",
+        "debugger::OpenProjectDebugTasks",
+        "debugger::Continue",
+        "debugger::StepOver",
+        "debugger::StepInto",
+        "debugger::StepOut",
+        "editor::ToggleBreakpoint",
+        "editor::EditLogBreakpoint",
+        "debugger::ClearAllBreakpoints",
+    ] {
+        assert_eq!(count_of(&arranged, name), 1, "{name}");
+        assert_eq!(
+            count_of(std::slice::from_ref(find(&arranged, "Run")), name),
+            1,
+            "{name} is not in Run"
+        );
+    }
+}
+
+#[test]
+fn run_falls_back_to_upstream_rows_without_zenith_actions() {
+    let arranged = arrange_with(
+        full_upstream(),
+        tools(),
+        extras_where(|name| !name.starts_with("zenith"), false),
+    );
+    let run = find(&arranged, "Run");
+    assert_eq!(shape(run), RUN_SHAPE_NO_ZENITH);
+    assert_eq!(labels(run), ["Run…", "Debug…"]);
 }
 
 #[gpui::test]
@@ -2052,7 +2186,7 @@ fn unresolved_bar_items_are_skipped() {
             "editor::MoveLineDown",
         ]
     );
-    assert_eq!(shape(find(&arranged, "Run")), ["task::Spawn"]);
+    assert_eq!(shape(find(&arranged, "Run")), RUN_SHAPE_NO_ZENITH);
     // Nothing resolves: Code, Refactor and Git are left out; Edit keeps its upstream items.
     let none = with_extras(extras_where(|_| false, false));
     assert_eq!(
@@ -2221,6 +2355,17 @@ const UNLINKED: &[&str] = &[
     "zenith_search::GoToClass",
     "zenith_search::GoToSymbol",
     "zenith::JumpToNavigationBar",
+    // Defined in `debugger_ui`, which this crate does not link; checked by grep and render only.
+    "debugger::Start",
+    "debugger::Continue",
+    "debugger::Pause",
+    "debugger::Restart",
+    "debugger::StepOver",
+    "debugger::StepInto",
+    "debugger::StepOut",
+    "debugger::Stop",
+    "debugger::ClearAllBreakpoints",
+    "debugger::FocusBreakpointList",
 ];
 
 #[gpui::test]
