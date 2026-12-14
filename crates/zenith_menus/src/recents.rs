@@ -222,20 +222,21 @@ fn open(paths: &[PathBuf], cx: &mut App) {
         log::warn!("zenith_menus: no app state, cannot open a recent project");
         return;
     };
-    // Through the active window's workspace, as Manage Projects does, so an empty window is
-    // reused; with no window open, `open_paths` makes one.
+    // In the active window through `MultiWorkspace::open_project`, as Manage Projects does: it asks
+    // the old workspace to save or discard its unsaved work before replacing it, and reuses an
+    // empty window. The "new window" setting, or no window open, goes to `open_paths`, which
+    // leaves any open window alone.
+    let open_mode = mode(cx);
     let active = cx
         .active_window()
-        .and_then(|window| window.downcast::<MultiWorkspace>());
+        .and_then(|window| window.downcast::<MultiWorkspace>())
+        .filter(|_| open_mode != OpenMode::NewWindow);
     if let Some(window) = active {
-        let open_mode = mode(cx);
         let paths = paths.to_vec();
         let opened = window.update(cx, |multi_workspace, window, cx| {
-            multi_workspace.workspace().update(cx, |workspace, cx| {
-                workspace
-                    .open_workspace_for_paths(open_mode, paths, window, cx)
-                    .detach_and_log_err(cx);
-            });
+            multi_workspace
+                .open_project(paths, open_mode, window, cx)
+                .detach_and_log_err(cx);
         });
         if opened.log_err().is_some() {
             return;

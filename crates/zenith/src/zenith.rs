@@ -87,6 +87,8 @@ pub fn init(cx: &mut App) {
     zenith_deploy::init(cx);
     #[cfg(feature = "menus")]
     zenith_menus::init(cx);
+    #[cfg(feature = "menus")]
+    zenith_menus::set_rebrand(brand::rebrand_menus, cx);
     #[cfg(feature = "terminal_agent_tabs")]
     terminal_view::zenith_agent_tab::init(cx);
 }
@@ -219,5 +221,100 @@ mod menu_actions {
                 .collect()
         });
         assert!(missing.is_empty(), "no such action: {missing:?}");
+    }
+}
+
+/// The bar after a rebuild keeps the brand pass: nothing visible says "Zed".
+#[cfg(all(test, feature = "menus"))]
+mod rebuilt_bar {
+    use gpui::{App, Menu, MenuItem, NoAction, OwnedMenu, OwnedMenuItem, TestAppContext};
+    use settings::SettingsStore;
+    use util::path_list::PathList;
+
+    fn upstream(_: &mut App) -> Vec<Menu> {
+        vec![
+            Menu::new("Zed").items([
+                MenuItem::action("About Zed", NoAction),
+                MenuItem::action("Quit Zed", NoAction),
+            ]),
+            Menu::new("Help").items([MenuItem::action("Zed Repository", NoAction)]),
+        ]
+    }
+
+    fn labels(menus: &[OwnedMenu], out: &mut Vec<String>) {
+        for menu in menus {
+            out.push(menu.name.to_string());
+            items(&menu.items, out);
+        }
+    }
+
+    fn items(list: &[OwnedMenuItem], out: &mut Vec<String>) {
+        for item in list {
+            match item {
+                OwnedMenuItem::Action { name, .. } => out.push(name.to_string()),
+                OwnedMenuItem::Submenu(menu) => {
+                    out.push(menu.name.to_string());
+                    items(&menu.items, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn rebuilt_labels(rebrand: bool, cx: &mut TestAppContext) -> Vec<String> {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            if rebrand {
+                zenith_menus::set_rebrand(crate::brand::rebrand_menus, cx);
+            }
+            let first = crate::app_menus(upstream, cx);
+            cx.set_menus(first);
+            zenith_menus::seed_recent_projects(vec![PathList::new(&["/work/Zed Notes"])], cx);
+            let mut out = Vec::new();
+            labels(&cx.get_menus().expect("menus"), &mut out);
+            out
+        })
+    }
+
+    #[gpui::test]
+    fn a_rebuild_keeps_the_brand_pass_and_project_folder_names(cx: &mut TestAppContext) {
+        let found = rebuilt_labels(true, cx);
+        assert!(
+            found.iter().any(|label| label == "Zed Notes"),
+            "project row lost: {found:?}"
+        );
+        let leaks: Vec<&String> = found
+            .iter()
+            .filter(|label| label.contains("Zed") && *label != "Zed Notes")
+            .collect();
+        assert!(leaks.is_empty(), "upstream name after a rebuild: {leaks:?}");
+    }
+
+    #[gpui::test]
+    fn the_brand_pass_runs_twice_without_harm(cx: &mut TestAppContext) {
+        let once = crate::brand::rebrand_menus(upstream_menus(cx));
+        let again = crate::brand::rebrand_menus(crate::brand::rebrand_menus(upstream_menus(cx)));
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        item_names(&once, &mut a);
+        item_names(&again, &mut b);
+        assert_eq!(a, b);
+    }
+
+    fn upstream_menus(cx: &mut TestAppContext) -> Vec<Menu> {
+        cx.update(upstream)
+    }
+
+    fn item_names(menus: &[Menu], out: &mut Vec<String>) {
+        for menu in menus {
+            out.push(menu.name.to_string());
+            for item in &menu.items {
+                match item {
+                    MenuItem::Action { name, .. } => out.push(name.to_string()),
+                    MenuItem::Submenu(menu) => item_names(std::slice::from_ref(menu), out),
+                    _ => {}
+                }
+            }
+        }
     }
 }

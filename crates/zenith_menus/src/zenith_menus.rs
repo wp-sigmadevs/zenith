@@ -66,6 +66,19 @@ struct UpstreamMenus(fn(&mut App) -> Vec<Menu>);
 
 impl Global for UpstreamMenus {}
 
+/// The brand pass over a finished menu bar, set by the app (`set_rebrand`). Every rebuild after
+/// the first applies it, so a rebuilt bar never shows upstream's product name again.
+#[derive(Clone, Copy)]
+struct Rebrand(fn(Vec<Menu>) -> Vec<Menu>);
+
+impl Global for Rebrand {}
+
+/// Sets the brand pass applied to the bar on every rebuild; it must be safe to run twice, as
+/// the app also applies it to the first build. Without one the menus are left as built.
+pub fn set_rebrand(rebrand: fn(Vec<Menu>) -> Vec<Menu>, cx: &mut App) {
+    cx.set_global(Rebrand(rebrand));
+}
+
 /// Whether the navbar was on when Zenith started: its Jump action is registered only then, so
 /// switching the navbar on later leaves Jump to Navigation Bar greyed until a restart.
 #[derive(Clone, Copy)]
@@ -102,7 +115,7 @@ pub fn init(cx: &mut App) {
         }
         shown = now;
         if let Some(&UpstreamMenus(upstream)) = cx.try_global::<UpstreamMenus>() {
-            let menus = menu_bar(upstream, &shown.0, cx);
+            let menus = rebranded(menu_bar(upstream, &shown.0, cx), cx);
             cx.set_menus(menus);
         }
     })
@@ -129,8 +142,22 @@ pub fn app_menus(upstream: fn(&mut App) -> Vec<Menu>, cx: &mut App) -> Vec<Menu>
 pub(crate) fn rebuild_menus(cx: &mut App) {
     if let Some(&UpstreamMenus(upstream)) = cx.try_global::<UpstreamMenus>() {
         let toggles = FeatureToggles::get_global(cx).0.clone();
-        let menus = menu_bar(upstream, &toggles, cx);
+        let menus = rebranded(menu_bar(upstream, &toggles, cx), cx);
         cx.set_menus(menus);
+    }
+}
+
+/// Replaces the stored recent projects and rebuilds the bar, as the workspace database read
+/// does. For tests of the app crate, which cannot reach the module.
+#[doc(hidden)]
+pub fn seed_recent_projects(stored: Vec<util::path_list::PathList>, cx: &mut App) {
+    recents::seed(stored, cx);
+}
+
+fn rebranded(menus: Vec<Menu>, cx: &App) -> Vec<Menu> {
+    match cx.try_global::<Rebrand>() {
+        Some(&Rebrand(rebrand)) => rebrand(menus),
+        None => menus,
     }
 }
 

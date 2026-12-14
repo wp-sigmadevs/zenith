@@ -1032,6 +1032,48 @@ fn toggle_rebuilds_menus(cx: &mut TestAppContext) {
     });
 }
 
+/// Marks the app menu, so a bar that skipped the brand pass is told apart.
+fn shout(mut menus: Vec<Menu>) -> Vec<Menu> {
+    if let Some(first) = menus.first_mut() {
+        first.name = format!("{}!", first.name).into();
+    }
+    menus
+}
+
+fn first_menu_name(cx: &App) -> String {
+    cx.get_menus().expect("menus")[0].name.to_string()
+}
+
+#[gpui::test]
+fn a_settings_change_and_a_rebuild_both_apply_the_brand_pass(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        crate::init(cx);
+        crate::set_rebrand(shout, cx);
+        let menus = crate::app_menus(fake_upstream, cx);
+        cx.set_menus(menus);
+        assert_eq!(first_menu_name(cx), "Zenith");
+        crate::recents::seed(paths(&["/root/a"]), cx);
+        assert_eq!(first_menu_name(cx), "Zenith!");
+    });
+    cx.update(|cx| {
+        // Back to a bar without the pass, so only the settings observer can add it.
+        let menus = crate::app_menus(fake_upstream, cx);
+        cx.set_menus(menus);
+        assert_eq!(first_menu_name(cx), "Zenith");
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                set_feature(content, "navbar", false);
+            });
+        });
+    });
+    cx.update(|cx| {
+        assert!(!navbar_checked(&cx.get_menus().expect("menus")));
+        assert_eq!(first_menu_name(cx), "Zenith!");
+    });
+}
+
 #[test]
 fn restart_features_follow_flips() {
     let all_on = vec![true; FEATURES.len()];
@@ -3814,21 +3856,6 @@ async fn a_single_file_workspace_is_not_added(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn project_labels_survive_a_rebuild_after_open(cx: &mut TestAppContext) {
-    let app_state = recent_app(cx);
-    app_state
-        .fs
-        .as_fake()
-        .insert_tree("/root", serde_json::json!({"Zed Notes": {}}))
-        .await;
-    let project = Project::test(app_state.fs.clone(), ["/root/Zed Notes".as_ref()], cx).await;
-    let (_multi_workspace, cx) =
-        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-    cx.run_until_parked();
-    cx.update(|_, cx| assert_eq!(open_recent_rows(cx), ["Zed Notes"]));
-}
-
-#[gpui::test]
 async fn opening_a_recent_folder_creates_its_workspace(cx: &mut TestAppContext) {
     let app_state = recent_app(cx);
     app_state
@@ -3879,7 +3906,7 @@ async fn opening_a_recent_folder_reuses_an_empty_window(cx: &mut TestAppContext)
         );
     });
     let empty = Project::test(app_state.fs.clone(), [], cx).await;
-    let (_multi_workspace, cx) =
+    let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(empty.clone(), window, cx));
     cx.update(|_, cx| {
         crate::recents::open_recent_project(
@@ -3892,4 +3919,62 @@ async fn opening_a_recent_folder_reuses_an_empty_window(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
     cx.update(|_, cx| assert_eq!(open_recent_rows(cx), ["a"]));
+    let opened =
+        multi_workspace.read_with(cx, |multi, cx| multi.workspace().read(cx).root_paths(cx));
+    assert_eq!(
+        opened,
+        [std::sync::Arc::from(std::path::Path::new("/root/a"))]
+    );
+}
+
+/// With the agent off the window holds one workspace, and replacing it must ask about unsaved
+/// work first: the prompt shows, and answering Cancel leaves the workspace and its item as they were.
+#[gpui::test]
+async fn opening_a_recent_folder_asks_before_dropping_unsaved_work(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    use workspace::item::test::TestItem;
+    let app_state = recent_app(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/root", serde_json::json!({"a": {}, "b": {}}))
+        .await;
+    cx.update(|cx| {
+        AppState::set_global(app_state.clone(), cx);
+        project::DisableAiSettings::override_global(
+            project::DisableAiSettings { disable_ai: true },
+            cx,
+        );
+    });
+    let project = Project::test(app_state.fs.clone(), ["/root/a".as_ref()], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+    let item = cx.new(|cx| TestItem::new(cx).with_dirty(true));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
+    });
+    cx.update(|_, cx| {
+        crate::recents::open_recent_project(
+            &OpenRecentProject {
+                paths: vec!["/root/b".into()],
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "no save prompt for the dirty item");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(windows_open(cx), 1);
+    let (kept, roots) = multi_workspace.read_with(cx, |multi, cx| {
+        let workspace = multi.workspace();
+        (workspace.clone(), workspace.read(cx).root_paths(cx))
+    });
+    assert_eq!(kept, workspace);
+    assert_eq!(
+        roots,
+        [std::sync::Arc::from(std::path::Path::new("/root/a"))]
+    );
+    assert!(item.read_with(cx, |item, _| item.is_dirty));
 }

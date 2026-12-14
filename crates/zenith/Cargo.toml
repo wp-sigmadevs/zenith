@@ -93,4 +93,5 @@ zenith_ui.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
 zenith_title_bar = { workspace = true, features = ["test-support"] }
