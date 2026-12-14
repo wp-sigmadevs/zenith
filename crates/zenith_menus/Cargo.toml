@@ -19,6 +19,7 @@ git_ui_core.workspace = true
 gpui.workspace = true
 log.workspace = true
 project.workspace = true
+release_channel.workspace = true
 schemars.workspace = true
 serde.workspace = true
 settings.workspace = true

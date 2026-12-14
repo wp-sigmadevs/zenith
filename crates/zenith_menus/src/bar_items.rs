@@ -1,5 +1,5 @@
 //! Menu-bar items PhpStorm has and upstream's bar lacks: the File and Edit menus, View (Appearance, Tool Windows, Quick Documentation through Active Editor), Navigate (with Bookmarks), most of Code, all of
-//! Refactor, Git, Run and Window, and the app menu's Check for Updates (plan 44 item 14, chunk M2).
+//! Refactor, Git, Run, Window and Help, and the app menu's Check for Updates (plan 44 item 14, chunk M2).
 //!
 //! Each menu is a `Spec` resolved by action name, as the editor menu is: an action whose
 //! feature is compiled out is skipped, a submenu left empty is dropped, and a submenu holds
@@ -8,6 +8,7 @@
 
 use gpui::{Action, App, Menu, MenuItem};
 use project::DisableAiSettings;
+use release_channel::ReleaseChannel;
 use settings::Settings as _;
 
 use crate::editor_menu::{ALTERNATES, Entry, SEP, Spec, Sub, entries, live_action, spec_names};
@@ -370,6 +371,32 @@ fn app() -> Vec<Spec> {
     ]
 }
 
+/// Upstream lists this row in dev builds only; the spec row follows it (see `resolve`).
+pub(crate) const INSPECTOR: &str = "dev::ToggleInspector";
+
+/// Find Action…, Welcome Screen, Diagnostic Tools › and Licenses claim upstream's Command Palette,
+/// Show Welcome, View Telemetry, View Dependency Licenses and (dev builds) GPUI Inspector rows.
+/// Show Log has no upstream row. No Keyboard Shortcuts row: Keymap lives in the app menu's
+/// Settings Files ›, and an action appears once (D6).
+fn help() -> Vec<Spec> {
+    use Spec::{Item, Menu, Separator};
+    vec![
+        Item("Find Action…", "command_palette::Toggle"),
+        Item("Welcome Screen", "zed::ShowWelcome"),
+        Separator,
+        Menu(
+            "Diagnostic Tools",
+            vec![
+                ("View Telemetry Log", "zed::OpenTelemetryLog"),
+                ("Show Log", "zed::OpenLog"),
+                ("Toggle GPUI Inspector", INSPECTOR),
+            ],
+        ),
+        Separator,
+        Item("Licenses", "zed::OpenLicenses"),
+    ]
+}
+
 fn file() -> Vec<Spec> {
     use Spec::{Item, Menu, Separator};
     vec![
@@ -531,7 +558,7 @@ fn window() -> Vec<Spec> {
     ]
 }
 
-/// The ten menus' items, in bar order. `resolve` turns an action name into an action.
+/// The eleven menus' items, in bar order. `resolve` turns an action name into an action.
 pub(crate) fn build(
     mut resolve: impl FnMut(&str) -> Option<Box<dyn Action>>,
     ai_disabled: bool,
@@ -553,6 +580,7 @@ pub(crate) fn build(
         ("Run", run()),
         ("Git", git()),
         ("Window", window()),
+        ("Help", help()),
     ]
     .into_iter()
     .map(|(menu, spec)| {
@@ -562,7 +590,7 @@ pub(crate) fn build(
     .collect()
 }
 
-/// Every action name the Zenith, File, Edit, View, Navigate, Code, Refactor, Run, Git and Window menus look up, plus every
+/// Every action name the Zenith, File, Edit, View, Navigate, Code, Refactor, Run, Git, Window and Help menus look up, plus every
 /// `ALTERNATES` pair, for tests that check they exist.
 pub fn bar_action_names() -> Vec<&'static str> {
     let mut names = Vec::new();
@@ -577,6 +605,7 @@ pub fn bar_action_names() -> Vec<&'static str> {
         run(),
         git(),
         window(),
+        help(),
     ] {
         names.extend(spec_names(spec));
     }
@@ -592,7 +621,16 @@ pub fn bar_action_names() -> Vec<&'static str> {
 /// `build` with real actions and the live `disable_ai` setting.
 pub(crate) fn resolve(cx: &App) -> Extras {
     let ai_disabled = DisableAiSettings::get_global(cx).disable_ai;
-    build(|name| live_action(name, cx), ai_disabled)
+    let dev = ReleaseChannel::try_global(cx) == Some(ReleaseChannel::Dev);
+    build(
+        |name| {
+            if name == INSPECTOR && !dev {
+                return None;
+            }
+            live_action(name, cx)
+        },
+        ai_disabled,
+    )
 }
 
 pub(crate) fn action(label: &'static str, action: Box<dyn Action>) -> MenuItem {

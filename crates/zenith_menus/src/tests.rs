@@ -2237,6 +2237,290 @@ fn app_menu_falls_back_without_zenith_actions() {
     );
 }
 
+const HELP_SHAPE: [&str; 6] = [
+    "command_palette::Toggle",
+    "zed::ShowWelcome",
+    "-",
+    "[Diagnostic Tools]",
+    "-",
+    "zed::OpenLicenses",
+];
+
+const DIAGNOSTIC_TOOLS_SHAPE: [&str; 3] = [
+    "zed::OpenTelemetryLog",
+    "zed::OpenLog",
+    "dev::ToggleInspector",
+];
+
+/// Every label in a menu, submenu names and submenu rows included.
+fn all_labels(items: &[MenuItem], out: &mut Vec<String>) {
+    for item in items {
+        match item {
+            MenuItem::Action { name, .. } => out.push(name.to_string()),
+            MenuItem::Submenu(submenu) => {
+                out.push(submenu.name.to_string());
+                all_labels(&submenu.items, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn help_of(extras: Extras) -> Menu {
+    arrange_with(full_upstream(), tools(), extras)
+        .into_iter()
+        .find(|menu| menu.name == "Help")
+        .expect("a Help menu")
+}
+
+#[test]
+fn help_menu_shape_and_labels() {
+    let help = help_of(extras_where(|_| true, false));
+    assert_eq!(shape(&help), HELP_SHAPE);
+    assert_eq!(
+        labels(&help),
+        ["Find Action…", "Welcome Screen", "Licenses"]
+    );
+    let tools = submenu(&help, "Diagnostic Tools");
+    assert_eq!(shape(tools), DIAGNOSTIC_TOOLS_SHAPE);
+    assert_eq!(
+        labels(tools),
+        ["View Telemetry Log", "Show Log", "Toggle GPUI Inspector"]
+    );
+}
+
+/// Command Palette, Show Welcome, View Telemetry, View Dependency Licenses and the dev-only GPUI
+/// Inspector are upstream's rows, taken once into Help. Show Log is new. Keyboard Shortcuts is not
+/// added: Keymap already lives in the app menu's Settings Files › (D6: one place per action).
+#[test]
+fn help_claims_every_upstream_row_once() {
+    let arranged = arrange_with(full_upstream(), tools(), extras_where(|_| true, false));
+    let help = std::slice::from_ref(find(&arranged, "Help"));
+    for name in [
+        "command_palette::Toggle",
+        "zed::ShowWelcome",
+        "zed::OpenTelemetryLog",
+        "zed::OpenLicenses",
+        "dev::ToggleInspector",
+        "zed::OpenLog",
+    ] {
+        assert_eq!(count_of(&arranged, name), 1, "{name}");
+        assert_eq!(count_of(help, name), 1, "{name} is not in Help");
+    }
+    // The spec lists them all, so a typo fails the name check in `zenith`.
+    let listed = bar_items::bar_action_names();
+    for name in HELP_SHAPE.iter().chain(&DIAGNOSTIC_TOOLS_SHAPE) {
+        assert!(
+            *name == "-" || name.starts_with('[') || listed.contains(name),
+            "{name}"
+        );
+    }
+    assert_eq!(count_of(&arranged, "zed::OpenKeymap"), 1);
+    assert_eq!(count_of(help, "zed::OpenKeymap"), 0);
+    assert_eq!(
+        count_of(
+            std::slice::from_ref(find(&arranged, "Zenith")),
+            "zed::OpenKeymap"
+        ),
+        1
+    );
+    // Nothing upstream-only is left in Help: the release notes, feedback and zed.dev rows are dropped.
+    for name in DROPPED {
+        assert_eq!(count_of(help, name), 0, "{name}");
+    }
+}
+
+/// No label in Help says "Zed" (owner rule), with the Zenith rows and without them.
+#[test]
+fn help_labels_never_say_zed() {
+    for extras in [
+        extras_where(|_| true, false),
+        extras_where(|name| !name.starts_with("zenith"), false),
+        extras_where(|_| false, false),
+        Vec::new(),
+    ] {
+        let help = help_of(extras);
+        let mut all = Vec::new();
+        all_labels(&help.items, &mut all);
+        assert!(all.iter().all(|label| !label.contains("Zed")), "{all:?}");
+    }
+}
+
+#[test]
+fn help_claims_keep_upstream_args() {
+    let upstream = vec![
+        menu(
+            "Go",
+            vec![MenuItem::action(
+                "Command Palette...",
+                Valued("command_palette::Toggle", 1),
+            )],
+        ),
+        menu(
+            "View",
+            vec![MenuItem::action(
+                "Toggle GPUI Inspector",
+                Valued("dev::ToggleInspector", 2),
+            )],
+        ),
+        menu(
+            "Help",
+            vec![
+                MenuItem::action("View Telemetry", Valued("zed::OpenTelemetryLog", 3)),
+                MenuItem::action("View Dependency Licenses", Valued("zed::OpenLicenses", 4)),
+                MenuItem::action("Show Welcome", Valued("zed::ShowWelcome", 5)),
+            ],
+        ),
+    ];
+    let arranged = arrange_with(upstream, tools(), extras_where(|_| true, false));
+    let help = find(&arranged, "Help");
+    let has = |menu: &Menu, name: &'static str, value: u32| {
+        menu.items.iter().any(|item| match item {
+            MenuItem::Action { action, .. } => action.partial_eq(&Valued(name, value)),
+            _ => false,
+        })
+    };
+    assert!(has(help, "command_palette::Toggle", 1), "Find Action…");
+    assert!(has(help, "zed::ShowWelcome", 5), "Welcome Screen");
+    assert!(has(help, "zed::OpenLicenses", 4), "Licenses");
+    let tools = submenu(help, "Diagnostic Tools");
+    assert!(has(tools, "zed::OpenTelemetryLog", 3), "View Telemetry Log");
+    assert!(has(tools, "dev::ToggleInspector", 2), "GPUI Inspector");
+    assert_eq!(count_of(&arranged, "dev::ToggleInspector"), 1);
+}
+
+/// Without the Zenith crates Help is unchanged (its rows are all upstream's); with no Zenith rows
+/// at all upstream's three rows stay, led by the relabelled Command Palette.
+#[test]
+fn help_falls_back_without_zenith_actions() {
+    let help = help_of(extras_where(|name| !name.starts_with("zenith"), false));
+    assert_eq!(shape(&help), HELP_SHAPE);
+    let bare = help_of(Vec::new());
+    assert_eq!(
+        shape(&bare),
+        [
+            "command_palette::Toggle",
+            "-",
+            "zed::OpenTelemetryLog",
+            "zed::OpenLicenses",
+            "zed::ShowWelcome",
+        ]
+    );
+    assert_eq!(
+        labels(&bare),
+        [
+            "Find Action…",
+            "View Telemetry",
+            "View Dependency Licenses",
+            "Show Welcome",
+        ]
+    );
+}
+
+fn full_upstream_dev(_: &mut App) -> Vec<Menu> {
+    full_upstream()
+}
+
+/// A release build's upstream has no GPUI Inspector row.
+fn full_upstream_release(_: &mut App) -> Vec<Menu> {
+    let mut menus = full_upstream();
+    for menu in &mut menus {
+        menu.items.retain(|item| match item {
+            MenuItem::Action { action, .. } => action.name() != "dev::ToggleInspector",
+            _ => true,
+        });
+    }
+    menus
+}
+
+#[gpui::test]
+fn gpui_inspector_shows_in_dev_builds_only(cx: &mut TestAppContext) {
+    let inspector_in_help = |channel, upstream: fn(&mut App) -> Vec<Menu>, cx: &mut App| {
+        release_channel::init_test("0.0.0".parse().expect("version"), channel, cx);
+        let menus = crate::app_menus(upstream, cx);
+        let all = count_of(&menus, "dev::ToggleInspector");
+        let in_help = count_of(
+            std::slice::from_ref(find(&menus, "Help")),
+            "dev::ToggleInspector",
+        );
+        (
+            all,
+            in_help,
+            shape(submenu(find(&menus, "Help"), "Diagnostic Tools")),
+        )
+    };
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        crate::init(cx);
+        let dev = inspector_in_help(release_channel::ReleaseChannel::Dev, full_upstream_dev, cx);
+        assert_eq!(dev.0, 1);
+        assert_eq!(dev.1, 1);
+        assert_eq!(dev.2, DIAGNOSTIC_TOOLS_SHAPE);
+        for channel in [
+            release_channel::ReleaseChannel::Nightly,
+            release_channel::ReleaseChannel::Preview,
+            release_channel::ReleaseChannel::Stable,
+        ] {
+            let release = inspector_in_help(channel, full_upstream_release, cx);
+            assert_eq!(release.0, 0, "{channel:?}");
+            assert_eq!(release.2, ["zed::OpenTelemetryLog", "zed::OpenLog"]);
+        }
+    });
+}
+
+/// Names of one menu's spec rows, with every action resolving.
+fn spec_names_of(menu: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, items) in bar_items::build(|name| Some(fake(name)), false) {
+        if name == menu {
+            all_action_names(&[Menu::new(name).items(items)], &mut out);
+        }
+    }
+    out
+}
+
+/// Upstream View rows still in View after the claims, i.e. rows no spec row took.
+fn view_leftovers(extras: Extras) -> Vec<String> {
+    let arranged = arrange_with(full_upstream(), tools(), extras);
+    let mut now = Vec::new();
+    all_action_names(std::slice::from_ref(find(&arranged, "View")), &mut now);
+    let upstream = full_upstream();
+    let mut before = Vec::new();
+    all_action_names(std::slice::from_ref(find(&upstream, "View")), &mut before);
+    let spec = spec_names_of("View");
+    before
+        .into_iter()
+        .filter(|name| now.contains(name) && !spec.contains(name))
+        .collect()
+}
+
+/// After the R1-R4 claims and the Inspector's move to Help, View keeps no upstream-only row;
+/// without the Problems panel its Diagnostics twin stays, and without the Inspector spec row
+/// (a dev gate that is off) upstream's row would stay.
+#[test]
+fn view_keeps_no_upstream_leftovers() {
+    assert_eq!(
+        view_leftovers(extras_where(|_| true, false)),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        view_leftovers(extras_where(|name| !name.starts_with("zenith"), false)),
+        ["diagnostics::Deploy"]
+    );
+    assert_eq!(
+        view_leftovers(extras_where(
+            |name| name != "zenith_problems::ToggleFocus",
+            false
+        )),
+        ["diagnostics::Deploy"]
+    );
+    assert_eq!(
+        view_leftovers(extras_where(|name| name != "dev::ToggleInspector", false)),
+        ["dev::ToggleInspector"]
+    );
+}
+
 #[gpui::test]
 fn test_system_window_tabs_default_on(cx: &mut TestAppContext) {
     cx.update(|cx| {
