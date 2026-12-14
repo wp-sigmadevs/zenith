@@ -584,14 +584,15 @@ async fn action_sends_from_the_active_editor_and_toasts_when_it_cannot(
     // Nobody is connected: a toast, nothing else.
     cx.dispatch_action(SendToClaudeCode);
     cx.run_until_parked();
+    // The notice that stays has its own id (changed from the shared id by the stale-timer fix).
     assert_eq!(
         toasts(&f, cx),
-        [NotificationId::unique::<SendToClaudeCode>()]
+        [NotificationId::composite::<SendToClaudeCode>("stays")]
     );
     let mut outbox = connect(&mut f, cx);
     notes(&mut outbox);
     f.workspace.update(cx, |workspace, cx| {
-        workspace.dismiss_notification(&NotificationId::unique::<SendToClaudeCode>(), cx)
+        workspace.dismiss_notification(&NotificationId::composite::<SendToClaudeCode>("stays"), cx)
     });
     cx.dispatch_action(SendToClaudeCode);
     cx.run_until_parked();
@@ -809,7 +810,7 @@ async fn a_long_notice_outlives_the_default_autohide(cx: &mut gpui::TestAppConte
         f.workspace
             .read_with(cx, |workspace, _| workspace.notification_ids())
     };
-    let id = NotificationId::unique::<SendToClaudeCode>();
+    let id = NotificationId::composite::<SendToClaudeCode>("stays");
     // Nobody is connected: the long notice is still there after the default 5 s.
     cx.dispatch_action(SendToClaudeCode);
     cx.run_until_parked();
@@ -824,4 +825,34 @@ async fn a_long_notice_outlives_the_default_autohide(cx: &mut gpui::TestAppConte
     cx.executor().advance_clock(Duration::from_secs(10));
     cx.run_until_parked();
     assert_eq!(ids(&f, cx), [], "the short notice goes");
+}
+
+#[gpui::test]
+async fn a_stale_autohide_timer_does_not_cut_a_later_long_notice_short(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (mut f, cx) = setup(cx).await;
+    long_a(&f, cx).await;
+    let a = open(&f, "a.php", cx).await;
+    select(&a, cx, Point::new(8, 0)..Point::new(13, 5));
+    let count = |f: &Fixture, cx: &mut VisualTestContext| {
+        f.workspace
+            .read_with(cx, |workspace, _| workspace.notification_ids().len())
+    };
+    // A short toast starts its 5 s timer.
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    cx.dispatch_action(SendToClaudeCode);
+    cx.run_until_parked();
+    assert_eq!(count(&f, cx), 1, "the success is shown");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    // The client goes away; the long notice replaces the success.
+    server(cx).update(cx, |server, cx| server.forget_approvals(cx));
+    cx.dispatch_action(SendToClaudeCode);
+    cx.run_until_parked();
+    // The success timer fires now (t = 5 s); the long notice must survive it.
+    cx.executor().advance_clock(Duration::from_secs(4));
+    cx.run_until_parked();
+    assert_eq!(count(&f, cx), 1, "the long notice is still up");
 }

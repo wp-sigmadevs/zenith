@@ -60,6 +60,16 @@ pub(crate) fn mention_autohide(text: &str) -> bool {
     ![MENTION_NO_CLIENT, MENTION_PENDING, MENTION_OFF].contains(&text)
 }
 
+/// The id a toast for `text` is shown under. A notice that stays has its own id, because the
+/// 5 s timer of an earlier short toast dismisses by id and would otherwise cut it short.
+pub(crate) fn mention_toast_id(text: &str) -> NotificationId {
+    if mention_autohide(text) {
+        NotificationId::unique::<SendToClaudeCode>()
+    } else {
+        NotificationId::composite::<SendToClaudeCode>("stays")
+    }
+}
+
 /// How long a selection must hold still before it is pushed.
 const SELECTION_DEBOUNCE: Duration = Duration::from_millis(100);
 
@@ -222,8 +232,13 @@ pub(crate) fn init(cx: &mut App) {
                 let Some(text) = notice.await else { return };
                 workspace
                     .update(cx, |workspace, cx| {
-                        let id = NotificationId::unique::<SendToClaudeCode>();
-                        let toast = Toast::new(id, text.clone());
+                        for other in [
+                            NotificationId::unique::<SendToClaudeCode>(),
+                            NotificationId::composite::<SendToClaudeCode>("stays"),
+                        ] {
+                            workspace.dismiss_toast(&other, cx);
+                        }
+                        let toast = Toast::new(mention_toast_id(&text), text.clone());
                         let toast = if mention_autohide(&text) {
                             toast.autohide()
                         } else {
