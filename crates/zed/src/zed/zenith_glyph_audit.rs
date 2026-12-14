@@ -33,7 +33,11 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ), // OtherContext: runs zenith_search::RecentFiles
     ("macOS default", "File > New > Window", "cmd-shift-n"), // Shadowed: runs zenith_scratches::NewScratchFile
     ("macOS default", "File > Open…", "cmd-o"), // Shadowed: runs zenith_search::GoToClass
-    ("macOS default", "File > Open Recent…", "alt-cmd-o"), // Shadowed: runs zenith_search::GoToSymbol
+    (
+        "macOS default",
+        "File > Open Recent > Manage Projects…",
+        "alt-cmd-o",
+    ), // Shadowed: runs zenith_search::GoToSymbol
     (
         "macOS default",
         "File > Add Folder to Project…",
@@ -131,7 +135,11 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ), // OtherContext: runs zenith_search::RecentFiles
     ("JetBrains", "File > New > File", "cmd-n"), // Shadowed: runs project_symbols::Toggle
     ("JetBrains", "File > New > Window", "cmd-shift-n"), // Shadowed: runs zenith_scratches::NewScratchFile
-    ("JetBrains", "File > Open Recent…", "alt-cmd-o"),   // Shadowed: runs zenith_search::GoToSymbol
+    (
+        "JetBrains",
+        "File > Open Recent > Manage Projects…",
+        "alt-cmd-o",
+    ), // Shadowed: runs zenith_search::GoToSymbol
     ("JetBrains", "File > Add Folder to Project…", "cmd-shift-a"), // OtherContext: runs zenith_search::FindAction
     (
         "JetBrains",
