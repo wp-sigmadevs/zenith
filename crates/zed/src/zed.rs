@@ -8564,11 +8564,11 @@ mod tests {
         cx.update(|cx| reload_keymaps(cx, Vec::new()));
         cx.update(|cx| {
             assert!(
-                has_view_item(cx, "Agent Panel"),
+                has_view_item(cx, "Agent"),
                 "expected Agent Panel in the View menu when AI is enabled"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
+                has_view_item(cx, "Problems"),
                 "expected Diagnostics to be in View menu"
             );
         });
@@ -8585,11 +8585,11 @@ mod tests {
         });
         cx.update(|cx| {
             assert!(
-                !has_view_item(cx, "Agent Panel"),
+                !has_view_item(cx, "Agent"),
                 "expected Agent Panel to be removed from the View menu after disabling AI"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
+                has_view_item(cx, "Problems"),
                 "expected Diagnostics to remain in the View menu"
             );
         });
@@ -8604,11 +8604,11 @@ mod tests {
         cx.update(|cx| reload_keymaps(cx, Vec::new()));
         cx.update(|cx| {
             assert!(
-                has_view_item(cx, "Agent Panel"),
+                has_view_item(cx, "Agent"),
                 "expected Agent Panel back in the View menu after re-enabling AI"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
+                has_view_item(cx, "Problems"),
                 "expected Diagnostics to remain in the View menu"
             );
         });
@@ -8621,11 +8621,11 @@ mod tests {
         cx.update(|cx| reload_keymaps(cx, Vec::new()));
         cx.update(|cx| {
             assert!(
-                has_view_item(cx, "Agent Panel"),
+                has_view_item(cx, "Agent"),
                 "expected Agent Panel before disabling AI"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
+                has_view_item(cx, "Problems"),
                 "expected Diagnostics in the View menu"
             );
         });
@@ -8666,11 +8666,11 @@ mod tests {
 
         cx.update(|cx| {
             assert!(
-                !has_view_item(cx, "Agent Panel"),
+                !has_view_item(cx, "Agent"),
                 "expected Agent Panel removed even though the keymap file is malformed"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
+                has_view_item(cx, "Problems"),
                 "expected Diagnostics to remain in the View menu"
             );
         });
@@ -8688,11 +8688,11 @@ mod tests {
 
         cx.update(|cx| {
             assert!(
-                has_view_item(cx, "Agent Panel"),
+                has_view_item(cx, "Agent"),
                 "expected Agent Panel added back even though the keymap file is malformed"
             );
             assert!(
-                has_view_item(cx, "Diagnostics"),
+                has_view_item(cx, "Problems"),
                 "expected Diagnostics to remain in the View menu"
             );
         });
@@ -10711,14 +10711,22 @@ mod tests {
     }
 
     fn has_view_item(cx: &mut App, item_name: &str) -> bool {
-        cx.get_menus()
-            .expect("reload_keymaps should populate the menu bar")
+        // zenith: the Zenith View menu nests tool windows in submenus, so search them too.
+        fn any_item(items: &[OwnedMenuItem], item_name: &str) -> bool {
+            items.iter().any(|item| match item {
+                OwnedMenuItem::Action { name, .. } => name == item_name,
+                OwnedMenuItem::Submenu(menu) => any_item(&menu.items, item_name),
+                _ => false,
+            })
+        }
+        let menus = cx
+            .get_menus()
+            .expect("reload_keymaps should populate the menu bar");
+        let view = menus
             .iter()
             .find(|menu| menu.name == "View")
-            .expect("expected a View menu")
-            .items
-            .iter()
-            .any(|item| matches!(item, OwnedMenuItem::Action { name, .. } if name == item_name))
+            .expect("expected a View menu");
+        any_item(&view.items, item_name)
     }
 }
 
