@@ -1,5 +1,5 @@
 //! Menu-bar items PhpStorm has and upstream's bar lacks: the File and Edit menus, View (Appearance, Tool Windows, Quick Documentation through Active Editor), Navigate (with Bookmarks), most of Code, all of
-//! Refactor, Git and Run, the head of Window, and the app menu's Check for Updates (plan 44 item 14, chunk M2).
+//! Refactor, Git, Run and Window, and the app menu's Check for Updates (plan 44 item 14, chunk M2).
 //!
 //! Each menu is a `Spec` resolved by action name, as the editor menu is: an action whose
 //! feature is compiled out is skipped, a submenu left empty is dropped, and a submenu holds
@@ -457,14 +457,54 @@ fn edit() -> Vec<Spec> {
 }
 
 fn window() -> Vec<Spec> {
-    use Spec::Item;
+    use Spec::{Item, Menu, Separator};
     vec![
+        // Upstream's Minimize and Zoom, Close Editor, splits, docks and Close Window are claimed.
+        Item("Minimize", "zed::Minimize"),
+        Item("Zoom", "zed::Zoom"),
+        Separator,
+        Menu(
+            "Editor Tabs",
+            vec![
+                ("Select Next Tab", "pane::ActivateNextItem"),
+                ("Select Previous Tab", "pane::ActivatePreviousItem"),
+                SEP,
+                ("Pin Tab", "pane::TogglePinTab"),
+                ("Close Tab", "pane::CloseActiveItem"),
+                ("Close Other Tabs", "pane::CloseOtherItems"),
+                ("Close All Tabs", "pane::CloseAllItems"),
+                ("Close Unmodified Tabs", "pane::CloseCleanItems"),
+                ("Reopen Closed Tab", "pane::ReopenClosedItem"),
+                SEP,
+                ("Split Right", "pane::SplitRight"),
+                ("Split Down", "pane::SplitDown"),
+                ("Split Left", "pane::SplitLeft"),
+                ("Split Up", "pane::SplitUp"),
+                ("Unsplit All", "pane::JoinAll"),
+                SEP,
+                ("Maximize Editor", "workspace::ToggleEditorZoom"),
+            ],
+        ),
+        Menu(
+            "Active Tool Window",
+            vec![
+                ("Hide Active Tool Window", "workspace::CloseActiveDock"),
+                ("Hide All Tool Windows", "workspace::ToggleAllDocks"),
+                SEP,
+                ("Left Dock", "workspace::ToggleLeftDock"),
+                ("Right Dock", "workspace::ToggleRightDock"),
+                ("Bottom Dock", "workspace::ToggleBottomDock"),
+            ],
+        ),
+        Separator,
         Item("Next Project Window", "workspace::ActivateNextWindow"),
         Item(
             "Previous Project Window",
             "workspace::ActivatePreviousWindow",
         ),
         Item("Merge All Project Windows", "window::MergeAllWindows"),
+        Separator,
+        Item("Close Window", "workspace::CloseWindow"),
     ]
 }
 

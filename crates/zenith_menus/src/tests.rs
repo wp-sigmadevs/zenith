@@ -1614,28 +1614,252 @@ fn bar_items_follow_phpstorm_order() {
     assert_eq!(shape(find(&arranged, "Run")), RUN_SHAPE);
 }
 
+const WINDOW_SHAPE_FULL: [&str; 11] = [
+    "zed::Minimize",
+    "zed::Zoom",
+    "-",
+    "[Editor Tabs]",
+    "[Active Tool Window]",
+    "-",
+    "workspace::ActivateNextWindow",
+    "workspace::ActivatePreviousWindow",
+    "window::MergeAllWindows",
+    "-",
+    "workspace::CloseWindow",
+];
+
+const FILE_SHAPE_HEAD: [&str; 13] = [
+    "[New]",
+    "workspace::Open",
+    "projects::OpenRecent",
+    "workspace::AddFolderToProject",
+    "workspace::CloseProject",
+    "-",
+    "projects::OpenRemote",
+    "-",
+    "[Local History]",
+    "-",
+    "workspace::SaveAll",
+    "workspace::Save",
+    "workspace::SaveAs",
+];
+
+const EDITOR_TABS_SHAPE: [&str; 17] = [
+    "pane::ActivateNextItem",
+    "pane::ActivatePreviousItem",
+    "-",
+    "pane::TogglePinTab",
+    "pane::CloseActiveItem",
+    "pane::CloseOtherItems",
+    "pane::CloseAllItems",
+    "pane::CloseCleanItems",
+    "pane::ReopenClosedItem",
+    "-",
+    "pane::SplitRight",
+    "pane::SplitDown",
+    "pane::SplitLeft",
+    "pane::SplitUp",
+    "pane::JoinAll",
+    "-",
+    "workspace::ToggleEditorZoom",
+];
+
+const ACTIVE_TOOL_WINDOW_SHAPE: [&str; 6] = [
+    "workspace::CloseActiveDock",
+    "workspace::ToggleAllDocks",
+    "-",
+    "workspace::ToggleLeftDock",
+    "workspace::ToggleRightDock",
+    "workspace::ToggleBottomDock",
+];
+
 #[test]
 fn test_window_menu_has_project_window_items() {
     let arranged = with_extras(extras_where(|_| true, false));
-    // Ours lead, then a separator, then upstream's own items.
+    // The upstream Minimize row is claimed; ours follow it, Close Window ends the menu.
+    assert_eq!(shape(find(&arranged, "Window")), WINDOW_SHAPE_FULL);
     assert_eq!(
-        shape(find(&arranged, "Window")),
+        labels(find(&arranged, "Window")),
         [
-            "workspace::ActivateNextWindow",
-            "workspace::ActivatePreviousWindow",
-            "window::MergeAllWindows",
-            "-",
-            "zed::Minimize",
-        ]
-    );
-    assert_eq!(
-        labels(find(&arranged, "Window"))[..3],
-        [
+            "Minimize",
+            "Zoom",
             "Next Project Window",
             "Previous Project Window",
-            "Merge All Project Windows"
+            "Merge All Project Windows",
+            "Close Window",
         ]
     );
+}
+
+#[test]
+fn window_menu_shape_and_labels() {
+    let arranged = arrange_with(full_upstream(), tools(), extras_where(|_| true, false));
+    let window = find(&arranged, "Window");
+    assert_eq!(shape(window), WINDOW_SHAPE_FULL);
+    assert_eq!(
+        labels(window),
+        [
+            "Minimize",
+            "Zoom",
+            "Next Project Window",
+            "Previous Project Window",
+            "Merge All Project Windows",
+            "Close Window",
+        ]
+    );
+    let tabs = submenu(window, "Editor Tabs");
+    assert_eq!(shape(tabs), EDITOR_TABS_SHAPE);
+    assert_eq!(
+        labels(tabs),
+        [
+            "Select Next Tab",
+            "Select Previous Tab",
+            "Pin Tab",
+            "Close Tab",
+            "Close Other Tabs",
+            "Close All Tabs",
+            "Close Unmodified Tabs",
+            "Reopen Closed Tab",
+            "Split Right",
+            "Split Down",
+            "Split Left",
+            "Split Up",
+            "Unsplit All",
+            "Maximize Editor",
+        ]
+    );
+    let docks = submenu(window, "Active Tool Window");
+    assert_eq!(shape(docks), ACTIVE_TOOL_WINDOW_SHAPE);
+    assert_eq!(
+        labels(docks),
+        [
+            "Hide Active Tool Window",
+            "Hide All Tool Windows",
+            "Left Dock",
+            "Right Dock",
+            "Bottom Dock",
+        ]
+    );
+}
+
+/// The upstream rows Window takes (Minimize, Zoom, Close Editor, the four splits, the four
+/// docks, Close Window) each end up once, in Window, none left behind in File or View.
+#[test]
+fn window_claims_every_upstream_row_once() {
+    let arranged = arrange_with(full_upstream(), tools(), extras_where(|_| true, false));
+    let claimed = [
+        "zed::Minimize",
+        "zed::Zoom",
+        "pane::CloseActiveItem",
+        "pane::SplitUp",
+        "pane::SplitDown",
+        "pane::SplitLeft",
+        "pane::SplitRight",
+        "workspace::ToggleLeftDock",
+        "workspace::ToggleRightDock",
+        "workspace::ToggleBottomDock",
+        "workspace::ToggleAllDocks",
+        "workspace::CloseWindow",
+    ];
+    for name in claimed {
+        assert_eq!(count_of(&arranged, name), 1, "{name}");
+        assert_eq!(
+            count_of(std::slice::from_ref(find(&arranged, "Window")), name),
+            1,
+            "{name} is not in Window"
+        );
+        for other in ["File", "View"] {
+            assert_eq!(
+                count_of(std::slice::from_ref(find(&arranged, other)), name),
+                0,
+                "{name} is still in {other}"
+            );
+        }
+    }
+    // File loses Close Editor and Close Window and nothing else; View loses its docks and
+    // Editor Layout and keeps upstream's remaining Inspector row.
+    let file = shape(find(&arranged, "File"));
+    assert_eq!(file[..FILE_SHAPE_HEAD.len()], FILE_SHAPE_HEAD);
+    // Off macOS upstream's own "Open File..." row trails; on macOS nothing does.
+    if cfg!(target_os = "macos") {
+        assert_eq!(file, FILE_SHAPE_HEAD, "File keeps an upstream leftover");
+    }
+    let view = shape(find(&arranged, "View"));
+    assert!(!view.contains(&"[Editor Layout]".to_string()), "{view:?}");
+}
+
+/// Upstream's arguments survive the claim: Close Tab keeps `close_pinned: true`, the splits keep
+/// their `mode`.
+#[test]
+fn window_claims_keep_upstream_args() {
+    let upstream = vec![
+        menu("Zed", vec![item("About Zed", "zed::About")]),
+        menu(
+            "File",
+            vec![
+                MenuItem::action("Close Editor", Valued("pane::CloseActiveItem", 7)),
+                MenuItem::action("Close Window", Valued("workspace::CloseWindow", 8)),
+            ],
+        ),
+        menu(
+            "View",
+            vec![MenuItem::submenu(menu(
+                "Editor Layout",
+                vec![MenuItem::action("Split Up", Valued("pane::SplitUp", 9))],
+            ))],
+        ),
+    ];
+    let arranged = arrange_with(upstream, tools(), extras_where(|_| true, false));
+    let window = find(&arranged, "Window");
+    let tabs = submenu(window, "Editor Tabs");
+    for (menu, name, value) in [
+        (tabs, "pane::CloseActiveItem", 7),
+        (tabs, "pane::SplitUp", 9),
+        (window, "workspace::CloseWindow", 8),
+    ] {
+        let found = menu.items.iter().any(|item| match item {
+            MenuItem::Action { action, .. } => action.partial_eq(&Valued(name, value)),
+            _ => false,
+        });
+        assert!(found, "{name} lost its upstream value");
+    }
+}
+
+/// With no Zenith actions at all the upstream rows stay where upstream put them.
+#[test]
+fn window_rows_stay_upstream_without_extras() {
+    let arranged = arrange_with(full_upstream(), tools(), Vec::new());
+    assert_eq!(
+        shape(find(&arranged, "Window")),
+        ["zed::Minimize", "zed::Zoom"]
+    );
+    for name in ["pane::CloseActiveItem", "workspace::CloseWindow"] {
+        assert_eq!(
+            count_of(std::slice::from_ref(find(&arranged, "File")), name),
+            1
+        );
+    }
+    assert_eq!(
+        count_of(
+            std::slice::from_ref(find(&arranged, "View")),
+            "pane::SplitUp"
+        ),
+        1
+    );
+}
+
+/// Without the Zenith crates Window is still the whole PhpStorm Window menu: none of its rows
+/// belongs to a Zenith crate.
+#[test]
+fn window_is_complete_without_zenith_actions() {
+    let arranged = arrange_with(
+        full_upstream(),
+        tools(),
+        extras_where(|name| !name.starts_with("zenith"), false),
+    );
+    let window = find(&arranged, "Window");
+    assert_eq!(shape(window), WINDOW_SHAPE_FULL);
+    assert_eq!(shape(submenu(window, "Editor Tabs")), EDITOR_TABS_SHAPE);
 }
 
 const RUN_SHAPE: [&str; 15] = [
@@ -2355,6 +2579,9 @@ const UNLINKED: &[&str] = &[
     "zenith_search::GoToClass",
     "zenith_search::GoToSymbol",
     "zenith::JumpToNavigationBar",
+    // Defined in the `zed` binary crate; Window claims upstream's rows.
+    "zed::Minimize",
+    "zed::Zoom",
     // Defined in `debugger_ui`, which this crate does not link; checked by grep and render only.
     "debugger::Start",
     "debugger::Continue",

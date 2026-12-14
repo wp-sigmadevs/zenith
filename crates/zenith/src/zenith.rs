@@ -150,6 +150,9 @@ mod menu_actions {
         "debugger::Stop",
         "debugger::ClearAllBreakpoints",
         "debugger::FocusBreakpointList",
+        // Defined in the `zed` binary crate (`crates/zed/src/zed.rs`).
+        "zed::Minimize",
+        "zed::Zoom",
     ];
 
     fn linked(name: &str) -> bool {
