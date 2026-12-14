@@ -88,9 +88,15 @@ pub fn init(cx: &mut App) {
     #[cfg(feature = "menus")]
     zenith_menus::init(cx);
     #[cfg(feature = "menus")]
-    zenith_menus::set_rebrand(brand::rebrand_menus, cx);
+    wire_menus(cx);
     #[cfg(feature = "terminal_agent_tabs")]
     terminal_view::zenith_agent_tab::init(cx);
+}
+
+/// Makes every menu rebuild apply the brand pass. `init` and its test both call this.
+#[cfg(feature = "menus")]
+pub(crate) fn wire_menus(cx: &mut App) {
+    zenith_menus::set_rebrand(brand::rebrand_menus, cx);
 }
 
 /// The menu bar: upstream's menus in PhpStorm order with a Tools menu. Call instead of
@@ -266,7 +272,7 @@ mod rebuilt_bar {
             let store = SettingsStore::test(cx);
             cx.set_global(store);
             if rebrand {
-                zenith_menus::set_rebrand(crate::brand::rebrand_menus, cx);
+                crate::wire_menus(cx);
             }
             let first = crate::app_menus(upstream, cx);
             cx.set_menus(first);
