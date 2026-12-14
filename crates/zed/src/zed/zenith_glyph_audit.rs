@@ -31,13 +31,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "Zenith > Settings Files > Keymap File",
         "cmd-e",
     ), // OtherContext: runs zenith_search::RecentFiles
-    ("macOS default", "File > New > Window", "cmd-shift-n"), // Shadowed: runs zenith_scratches::NewScratchFile
-    ("macOS default", "File > Open…", "cmd-o"), // Shadowed: runs zenith_search::GoToClass
-    (
-        "macOS default",
-        "File > Open Recent > Manage Projects…",
-        "alt-cmd-o",
-    ), // Shadowed: runs zenith_search::GoToSymbol
     (
         "macOS default",
         "File > Add Folder to Project…",
@@ -59,8 +52,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "cmd-shift-e",
     ), // OtherContext: runs zenith_search::RecentLocations
     ("macOS default", "Navigate > File Structure", "cmd-shift-o"), // OtherContext: runs zenith_search::GoToFile
-    ("macOS default", "Code > Reformat Code", "cmd-shift-i"), // Shadowed: runs assistant::InlineAssist
-    ("macOS default", "Run > Run…", "cmd-shift-r"), // Shadowed: runs zenith_search::ReplaceInFiles
     (
         "macOS default",
         "Run > Debugging Actions > Resume Program",
@@ -130,12 +121,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "cmd-e",
     ), // OtherContext: runs zenith_search::RecentFiles
     ("JetBrains", "File > New > File", "cmd-n"), // Shadowed: runs project_symbols::Toggle
-    ("JetBrains", "File > New > Window", "cmd-shift-n"), // Shadowed: runs zenith_scratches::NewScratchFile
-    (
-        "JetBrains",
-        "File > Open Recent > Manage Projects…",
-        "alt-cmd-o",
-    ), // Shadowed: runs zenith_search::GoToSymbol
     ("JetBrains", "File > Add Folder to Project…", "cmd-shift-a"), // OtherContext: runs zenith_search::FindAction
     (
         "JetBrains",
@@ -152,7 +137,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "Edit > Duplicate Line or Selection",
         "alt-shift-down",
     ), // Shadowed: runs editor::MoveLineDown
-    ("JetBrains", "View > Tool Windows > Project", "cmd-shift-e"), // Shadowed: runs zenith_search::RecentLocations
     ("JetBrains", "View > Tool Windows > Problems", "cmd-6"), // Shadowed: runs diagnostics::Deploy
     (
         "JetBrains",
@@ -176,11 +160,9 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "shift-f8",
     ), // Shadowed: runs debugger::StepOut; handled only inside the debug panel (debugger_ui.rs:188-206), so outside it the key falls through to the editor binding
     ("JetBrains", "Code > Comment with Line Comment", "cmd-/"), // Shadowed: runs editor::ToggleComments
-    ("JetBrains", "Code > Reformat Code", "cmd-shift-i"), // Shadowed: runs assistant::InlineAssist
     ("JetBrains", "Code > Move Line Up", "alt-up"), // Shadowed: runs editor::SelectLargerSyntaxNode
     ("JetBrains", "Code > Move Line Down", "alt-down"), // Shadowed: runs editor::SelectSmallerSyntaxNode
     ("JetBrains", "Refactor > Rename…", "f2"),          // Shadowed: runs editor::GoToDiagnostic
-    ("JetBrains", "Run > Run…", "cmd-shift-r"), // Shadowed: runs zenith_search::ReplaceInFiles
     (
         "JetBrains",
         "Run > Breakpoints > Toggle Line Breakpoint",
