@@ -153,6 +153,8 @@ mod menu_actions {
         // Defined in the `zed` binary crate (`crates/zed/src/zed.rs`).
         "zed::Minimize",
         "zed::Zoom",
+        "zed::OpenProjectSettingsFile",
+        "zed::OpenDefaultSettings",
     ];
 
     fn linked(name: &str) -> bool {

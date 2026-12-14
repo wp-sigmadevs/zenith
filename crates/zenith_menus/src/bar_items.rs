@@ -340,11 +340,34 @@ fn run() -> Vec<Spec> {
     ]
 }
 
+/// The Zenith (app) menu rows that follow About. About itself is deliberately not here: the
+/// extras are inserted after upstream's About row (`app_menu::ABOUT`), and a claim of
+/// `zed::About` would take that row and drop them. Settings…, Settings Files ›, Extensions… and
+/// Install CLI claim upstream's rows (args kept), which empties upstream's Settings › (its two
+/// theme rows are claimed by View). Services, Hide, Hide Others, Show All and Quit stay upstream.
 fn app() -> Vec<Spec> {
-    vec![Spec::Item(
-        "Check for Updates…",
-        "zenith_about::CheckForUpdates",
-    )]
+    use Spec::{Item, Menu, Separator};
+    vec![
+        Item("Check for Updates…", "zenith_about::CheckForUpdates"),
+        Separator,
+        Item("Settings…", "zed::OpenSettings"),
+        Menu(
+            "Settings Files",
+            vec![
+                ("Settings File", "zed::OpenSettingsFile"),
+                ("Project Settings", "zed::OpenProjectSettings"),
+                ("Project Settings File", "zed::OpenProjectSettingsFile"),
+                ("Default Settings", "zed::OpenDefaultSettings"),
+                SEP,
+                ("Keymap", "zed::OpenKeymap"),
+                ("Keymap File", "zed::OpenKeymapFile"),
+                ("Default Key Bindings", "zed::OpenDefaultKeymap"),
+            ],
+        ),
+        Separator,
+        Item("Extensions…", "zed::Extensions"),
+        Item("Install CLI", "cli::InstallCliBinary"),
+    ]
 }
 
 fn file() -> Vec<Spec> {

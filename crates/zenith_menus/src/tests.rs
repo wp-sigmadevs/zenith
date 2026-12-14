@@ -2010,6 +2010,233 @@ fn run_falls_back_to_upstream_rows_without_zenith_actions() {
     assert_eq!(labels(run), ["Run…", "Debug…"]);
 }
 
+/// The Zenith (app) menu rows of `full_upstream()` when the Zenith actions are on: About stays
+/// upstream's, Check for Updates follows it, Settings… and Settings Files › replace upstream's
+/// Settings ›, Extensions… and Install CLI lead the tail; Services, Hide, Hide Others, Show All
+/// and Quit stay as upstream has them (the macOS-only rows by `cfg`, as in upstream).
+fn app_shape(with_zenith: bool) -> Vec<&'static str> {
+    let mut shape = vec!["zed::About"];
+    // Without Check for Updates the separator after it leads the Zenith rows and is dropped.
+    if with_zenith {
+        shape.extend(["zenith_about::CheckForUpdates", "-"]);
+    }
+    shape.extend([
+        "zed::OpenSettings",
+        "[Settings Files]",
+        "-",
+        "zed::Extensions",
+        "cli::InstallCliBinary",
+        "-",
+    ]);
+    if cfg!(target_os = "macos") {
+        shape.extend([
+            "system",
+            "-",
+            "zed::Hide",
+            "zed::HideOthers",
+            "zed::ShowAll",
+            "-",
+        ]);
+    }
+    shape.push("zed::Quit");
+    shape
+}
+
+const SETTINGS_FILES_SHAPE: [&str; 8] = [
+    "zed::OpenSettingsFile",
+    "zed::OpenProjectSettings",
+    "zed::OpenProjectSettingsFile",
+    "zed::OpenDefaultSettings",
+    "-",
+    "zed::OpenKeymap",
+    "zed::OpenKeymapFile",
+    "zed::OpenDefaultKeymap",
+];
+
+#[test]
+fn app_menu_shape_and_labels() {
+    let arranged = arrange_with(full_upstream(), tools(), extras_where(|_| true, false));
+    let app = find(&arranged, "Zenith");
+    assert_eq!(shape(app), app_shape(true));
+    let mut expected = vec![
+        "About Zenith",
+        "Check for Updates…",
+        "Settings…",
+        "Extensions…",
+        "Install CLI",
+    ];
+    if cfg!(target_os = "macos") {
+        expected.extend(["Hide Zenith", "Hide Others", "Show All"]);
+    }
+    expected.push("Quit Zenith");
+    assert_eq!(labels(app), expected);
+    let files = submenu(app, "Settings Files");
+    assert_eq!(shape(files), SETTINGS_FILES_SHAPE);
+    assert_eq!(
+        labels(files),
+        [
+            "Settings File",
+            "Project Settings",
+            "Project Settings File",
+            "Default Settings",
+            "Keymap",
+            "Keymap File",
+            "Default Key Bindings",
+        ]
+    );
+}
+
+/// Upstream's Settings › rows, Extensions and Install CLI are each in the app menu once and
+/// nowhere else; upstream's own Settings › submenu is gone (its theme rows go to View).
+#[test]
+fn app_menu_claims_every_upstream_row_once() {
+    let arranged = arrange_with(full_upstream(), tools(), extras_where(|_| true, false));
+    let app = std::slice::from_ref(find(&arranged, "Zenith"));
+    for name in [
+        "zed::OpenSettings",
+        "zed::OpenSettingsFile",
+        "zed::OpenProjectSettings",
+        "zed::OpenProjectSettingsFile",
+        "zed::OpenDefaultSettings",
+        "zed::OpenKeymap",
+        "zed::OpenKeymapFile",
+        "zed::OpenDefaultKeymap",
+        "zed::Extensions",
+        "cli::InstallCliBinary",
+    ] {
+        assert_eq!(count_of(&arranged, name), 1, "{name}");
+        assert_eq!(count_of(app, name), 1, "{name} is not in the app menu");
+    }
+    for name in ["zed::About", "zed::Quit"] {
+        assert_eq!(count_of(&arranged, name), 1, "{name}");
+    }
+    for menu in &arranged {
+        assert!(
+            !shape(menu).contains(&"[Settings]".to_string()),
+            "an upstream Settings submenu is left in {}",
+            menu.name
+        );
+    }
+    // The theme rows left Settings › for View, so nothing is left to keep it.
+    assert_eq!(count_of(&arranged, "theme_selector::Toggle"), 1);
+    assert_eq!(
+        count_of(
+            std::slice::from_ref(find(&arranged, "View")),
+            "theme_selector::Toggle"
+        ),
+        1
+    );
+}
+
+/// The claim keeps upstream's arguments (Extensions carries a category filter and an id), also
+/// for rows in upstream's Settings › submenu, which Settings Files › takes.
+#[test]
+fn app_menu_claims_keep_upstream_args() {
+    let upstream = vec![menu(
+        "Zed",
+        vec![
+            item("About Zed", "zed::About"),
+            MenuItem::submenu(menu(
+                "Settings",
+                vec![
+                    MenuItem::action("Open Settings", Valued("zed::OpenSettings", 1)),
+                    MenuItem::action("Open Keymap File", Valued("zed::OpenKeymapFile", 2)),
+                    MenuItem::separator(),
+                    MenuItem::action(
+                        "Open Project Settings",
+                        Valued("zed::OpenProjectSettings", 3),
+                    ),
+                ],
+            )),
+            MenuItem::action("Extensions", Valued("zed::Extensions", 4)),
+            MenuItem::action("Install CLI", Valued("cli::InstallCliBinary", 5)),
+            MenuItem::action("Quit Zed", Valued("zed::Quit", 6)),
+        ],
+    )];
+    let arranged = arrange_with(upstream, tools(), extras_where(|_| true, false));
+    let app = find(&arranged, "Zenith");
+    let files = submenu(app, "Settings Files");
+    let has = |menu: &Menu, name: &'static str, value: u32| {
+        menu.items.iter().any(|item| match item {
+            MenuItem::Action { action, .. } => action.partial_eq(&Valued(name, value)),
+            _ => false,
+        })
+    };
+    assert!(has(app, "zed::OpenSettings", 1), "Settings… lost its value");
+    assert!(has(app, "zed::Extensions", 4), "Extensions… lost its value");
+    assert!(
+        has(app, "cli::InstallCliBinary", 5),
+        "Install CLI lost its value"
+    );
+    assert!(
+        has(files, "zed::OpenKeymapFile", 2),
+        "Keymap File lost its value"
+    );
+    assert!(
+        has(files, "zed::OpenProjectSettings", 3),
+        "Project Settings lost its value"
+    );
+    assert!(has(app, "zed::Quit", 6), "Quit was touched");
+    assert_eq!(count_of(&arranged, "zed::OpenSettings"), 1);
+    assert!(!shape(app).contains(&"[Settings]".to_string()));
+}
+
+/// About is upstream's own row, never claimed: a claim would take the row the Zenith items are
+/// inserted after (`app_menu::ABOUT`) and the extras would be dropped. It stays first, once, with
+/// its upstream value and relabelled by `rename_zed` only.
+#[test]
+fn app_menu_about_stays_the_upstream_item() {
+    assert!(
+        !bar_items::bar_action_names().contains(&"zed::About"),
+        "a spec row claims zed::About"
+    );
+    let upstream = vec![menu(
+        "Zed",
+        vec![
+            MenuItem::action("About Zed", Valued("zed::About", 9)),
+            MenuItem::action("Quit Zed", Valued("zed::Quit", 6)),
+        ],
+    )];
+    let arranged = arrange_with(upstream, tools(), extras_where(|_| true, false));
+    let app = find(&arranged, "Zenith");
+    match app.items.first() {
+        Some(MenuItem::Action { name, action, .. }) => {
+            assert_eq!(name.as_ref(), "About Zenith");
+            assert!(action.partial_eq(&Valued("zed::About", 9)));
+        }
+        _ => panic!("the app menu does not lead with About"),
+    }
+    assert_eq!(count_of(&arranged, "zed::About"), 1);
+    // The Zenith rows still follow it.
+    assert_eq!(shape(app)[1], "zenith_about::CheckForUpdates");
+}
+
+/// Without the Zenith crates the app menu keeps every row but Check for Updates, and with no
+/// Zenith rows at all upstream's menu stays as it was (Settings › included).
+#[test]
+fn app_menu_falls_back_without_zenith_actions() {
+    let arranged = arrange_with(
+        full_upstream(),
+        tools(),
+        extras_where(|name| !name.starts_with("zenith"), false),
+    );
+    let app = find(&arranged, "Zenith");
+    assert_eq!(shape(app), app_shape(false));
+    assert_eq!(shape(submenu(app, "Settings Files")), SETTINGS_FILES_SHAPE);
+    let bare = arrange_with(full_upstream(), tools(), Vec::new());
+    let app = find(&bare, "Zenith");
+    assert!(
+        shape(app).contains(&"[Settings]".to_string()),
+        "{:?}",
+        shape(app)
+    );
+    assert!(!shape(app).contains(&"[Settings Files]".to_string()));
+    assert_eq!(
+        labels(app)[..3],
+        ["About Zenith", "Extensions", "Install CLI"]
+    );
+}
+
 #[gpui::test]
 fn test_system_window_tabs_default_on(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -2582,6 +2809,9 @@ const UNLINKED: &[&str] = &[
     // Defined in the `zed` binary crate; Window claims upstream's rows.
     "zed::Minimize",
     "zed::Zoom",
+    // Defined in the `zed` binary crate; the app menu's Settings Files › claims upstream's rows.
+    "zed::OpenProjectSettingsFile",
+    "zed::OpenDefaultSettings",
     // Defined in `debugger_ui`, which this crate does not link; checked by grep and render only.
     "debugger::Start",
     "debugger::Continue",
