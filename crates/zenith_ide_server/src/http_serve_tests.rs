@@ -758,7 +758,7 @@ fn http_session_inbox_is_bounded() {
             statuses.push(parse_reply(&reply).status);
         }
         let accepted = statuses.iter().take_while(|status| **status == 202).count();
-        assert!((1..=INBOX + 1).contains(&accepted), "{accepted} accepted");
+        assert_eq!(accepted, INBOX + 1, "accepted before the first 503");
         assert!(statuses[accepted..].iter().all(|status| *status == 503));
         // A request gets the busy error, and leaves nothing waiting behind.
         let ping = json!({"jsonrpc":"2.0","id":7,"method":"ping"});

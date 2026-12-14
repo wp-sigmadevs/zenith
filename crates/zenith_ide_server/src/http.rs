@@ -356,7 +356,8 @@ pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 pub const DRAIN_CAP: usize = 64 * 1024;
 /// Sessions kept at once; opening one more ends the least recently used.
 pub const MAX_SESSIONS: usize = 8;
-/// Messages queued toward one session loop; more are answered busy.
+/// Channel buffer toward one session loop. The table's own sender has one more slot, so
+/// `INBOX + 1` messages queue; more are answered busy.
 pub(crate) const INBOX: usize = 32;
 /// Set on the connection number of an HTTP session, so it never equals a WebSocket connection's
 /// (the workspace side keys diffs and waits by it).
