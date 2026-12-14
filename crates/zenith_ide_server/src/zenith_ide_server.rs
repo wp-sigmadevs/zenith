@@ -10,6 +10,9 @@ mod diagnostics;
 #[cfg(test)]
 mod diagnostics_tests;
 pub mod lockfile;
+mod mention;
+#[cfg(test)]
+mod mention_tests;
 mod open_diff;
 #[cfg(test)]
 mod open_diff_tests;
@@ -45,7 +48,9 @@ actions!(
         /// Opens the question about a program that wants to connect to the IDE server.
         ApproveConnection,
         /// Forgets every "Always allow" answer and disconnects the programs that were allowed.
-        ForgetConnectionApprovals
+        ForgetConnectionApprovals,
+        /// Sends the selection (file and lines) to Claude Code as an at-mention.
+        SendToClaudeCode
     ]
 );
 

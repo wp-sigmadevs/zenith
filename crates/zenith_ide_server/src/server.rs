@@ -3,10 +3,11 @@
 //! or the app quits.
 
 use crate::{
-    ApproveConnection, ForgetConnectionApprovals, IdeServerSettings,
+    ApproveConnection, ForgetConnectionApprovals, IdeServerSettings, SendToClaudeCode,
     consent::{self, Consent, MAX_PENDING},
     consent_modal,
     lockfile::{self, LockContent, remove_lockfile, sweep_stale, write_lockfile},
+    mention::mention,
     open_diff, rpc,
     selection::selection,
     status::{IdeStatus, StatusKind},
@@ -37,7 +38,16 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
-use workspace::Workspace;
+use workspace::{Toast, Workspace, notifications::NotificationId};
+
+/// What `SendToClaudeCode` tells the user when it sends nothing, or when it sends with a caveat.
+pub(crate) const MENTION_OFF: &str = "The IDE server is off (zenith.ide_server.enabled).";
+pub(crate) const MENTION_PENDING: &str =
+    "Approve Claude Code first: click 'IDE: approve' in the status bar.";
+pub(crate) const MENTION_NO_CLIENT: &str =
+    "Claude Code is not connected to this window. Run claude in a Zenith terminal, then type /ide.";
+pub(crate) const MENTION_NO_EDITOR: &str = "Open a file in the editor first.";
+pub(crate) const MENTION_UNSAVED: &str = "Unsaved changes: Claude Code reads the file on disk.";
 
 /// How long a selection must hold still before it is pushed.
 const SELECTION_DEBOUNCE: Duration = Duration::from_millis(100);
@@ -187,6 +197,28 @@ pub(crate) fn init(cx: &mut App) {
             if let Some(server) = forget.upgrade() {
                 server.update(cx, |server, cx| server.forget_approvals(cx));
             }
+        });
+        let mention = server.downgrade();
+        workspace.register_action(move |workspace, _: &SendToClaudeCode, _, cx| {
+            let Some(server) = mention.upgrade() else {
+                return;
+            };
+            // The workspace is leased here, so the editor is read from it and handed over.
+            let editor = workspace
+                .active_item(cx)
+                .and_then(|item| item.act_as::<Editor>(cx))
+                .map(|editor| editor.downgrade());
+            let notice = server.update(cx, |server, cx| server.send_mention(editor, cx));
+            cx.spawn(async move |workspace, cx| {
+                let Some(text) = notice.await else { return };
+                workspace
+                    .update(cx, |workspace, cx| {
+                        let id = NotificationId::unique::<SendToClaudeCode>();
+                        workspace.show_toast(Toast::new(id, text).autohide(), cx);
+                    })
+                    .ok();
+            })
+            .detach();
         });
         // The server lives exactly as long as the workspace.
         cx.on_release(move |_, _| drop(server)).detach();
@@ -774,6 +806,56 @@ impl IdeServer {
             })
             .ok();
         }));
+    }
+
+    /// Sends the editor's newest selection as `at_mentioned` to every connected, approved client,
+    /// at once (no debounce, nothing is read from disk or saved). Resolves with the text to show
+    /// the user, if any: why nothing was sent, or a caveat about what was.
+    pub(crate) fn send_mention(
+        &mut self,
+        editor: Option<WeakEntity<Editor>>,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<String>> {
+        let notice = |text: &str| Task::ready(Some(text.to_string()));
+        let Some(running) = &mut self.running else {
+            return notice(MENTION_OFF);
+        };
+        // Only clients that said `initialized` after being approved are in the list.
+        running.clients.retain(|client| !client.is_closed());
+        if running.clients.is_empty() {
+            let waiting = !running.pending.is_empty();
+            return notice(if waiting {
+                MENTION_PENDING
+            } else {
+                MENTION_NO_CLIENT
+            });
+        }
+        let Some(editor) = editor else {
+            return notice(MENTION_NO_EDITOR);
+        };
+        let project = self.project.clone();
+        cx.spawn(async move |this, cx| {
+            let found = match mention(editor, project, cx).await {
+                Ok(found) => found,
+                Err(refusal) => return Some(refusal),
+            };
+            let note = rpc::notification("at_mentioned", found.params);
+            this.update(cx, |this, cx| {
+                // The server may have stopped or lost its clients while the path was checked.
+                let Some(running) = &mut this.running else {
+                    return Some(MENTION_OFF.to_string());
+                };
+                running.clients.retain(|client| !client.is_closed());
+                if running.clients.is_empty() {
+                    return Some(MENTION_NO_CLIENT.to_string());
+                }
+                broadcast(&mut running.clients, &note);
+                cx.notify();
+                found.unsaved.then(|| MENTION_UNSAVED.to_string())
+            })
+            .ok()
+            .flatten()
+        })
     }
 
     /// Tells one new client the current selection (else the latest one).
