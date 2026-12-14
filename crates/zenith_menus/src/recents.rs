@@ -9,8 +9,8 @@ use settings::Settings as _;
 use ui::{Color, IconName};
 use util::{ResultExt as _, path_list::PathList, paths::PathExt as _};
 use workspace::{
-    AppState, OpenMode, OpenOptions, RecentWorkspace, SerializedWorkspaceLocation, Workspace,
-    WorkspaceDb, WorkspaceSettings,
+    AppState, MultiWorkspace, OpenMode, OpenOptions, RecentWorkspace, SerializedWorkspaceLocation,
+    Workspace, WorkspaceDb, WorkspaceSettings,
     notifications::{
         NotificationId, show_app_notification, simple_message_notification::MessageNotification,
     },
@@ -81,13 +81,39 @@ fn keep_local<'a>(found: impl Iterator<Item = (bool, &'a PathList)>) -> Vec<Path
         .collect()
 }
 
+fn is_local(location: &SerializedWorkspaceLocation) -> bool {
+    matches!(location, SerializedWorkspaceLocation::Local)
+}
+
 fn local_lists(found: &[RecentWorkspace]) -> Vec<PathList> {
-    keep_local(found.iter().map(|workspace| {
-        (
-            matches!(workspace.location, SerializedWorkspaceLocation::Local),
-            &workspace.paths,
-        )
-    }))
+    keep_local(
+        found
+            .iter()
+            .map(|workspace| (is_local(&workspace.location), &workspace.paths)),
+    )
+}
+
+/// The folders to remember for a new workspace: none when the project is not local, has no
+/// roots, or its roots are all single files (the database's recent list drops those too).
+/// `roots` pairs each root path with whether it is a folder.
+fn tracked_roots(
+    is_local: bool,
+    roots: impl Iterator<Item = (PathBuf, bool)>,
+) -> Option<Vec<PathBuf>> {
+    if !is_local {
+        return None;
+    }
+    let roots: Vec<(PathBuf, bool)> = roots.collect();
+    if !roots.iter().any(|(_, is_dir)| *is_dir) {
+        return None;
+    }
+    Some(roots.into_iter().map(|(path, _)| path).collect())
+}
+
+/// Only a metadata read that succeeded and found nothing means the folder is gone; an error
+/// (permission denied, a stalled mount) leaves the entry alone.
+fn is_gone<T, E>(metadata: Result<Option<T>, E>) -> bool {
+    matches!(metadata, Ok(None))
 }
 
 /// Reads the workspace database off the main thread, then seeds `stored` from it.
@@ -112,17 +138,17 @@ fn load(cx: &mut App) -> Task<()> {
 /// Runs while the new workspace is borrowed, so only state is touched here; the rebuild waits
 /// for the end of the effect cycle, one for any number of workspaces.
 fn opened(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
-    if !workspace.project().read(cx).is_local() {
+    let project = workspace.project().read(cx);
+    let roots = project.visible_worktrees(cx).map(|worktree| {
+        let worktree = worktree.read(cx);
+        (
+            worktree.abs_path().to_path_buf(),
+            !worktree.is_single_file(),
+        )
+    });
+    let Some(roots) = tracked_roots(project.is_local(), roots) else {
         return;
-    }
-    let roots: Vec<PathBuf> = workspace
-        .root_paths(cx)
-        .iter()
-        .map(|path| path.to_path_buf())
-        .collect();
-    if roots.is_empty() {
-        return;
-    }
+    };
     let recents = cx.default_global::<Recents>();
     front(&mut recents.session, PathList::new(&roots));
     if recents.queued {
@@ -148,7 +174,7 @@ pub(crate) fn open_recent_project(action: &OpenRecentProject, cx: &mut App) {
         let missing = cx
             .background_spawn(async move {
                 for path in to_check {
-                    if fs.metadata(&path).await.ok().flatten().is_none() {
+                    if is_gone(fs.metadata(&path).await) {
                         return Some(path);
                     }
                 }
@@ -196,6 +222,25 @@ fn open(paths: &[PathBuf], cx: &mut App) {
         log::warn!("zenith_menus: no app state, cannot open a recent project");
         return;
     };
+    // Through the active window's workspace, as Manage Projects does, so an empty window is
+    // reused; with no window open, `open_paths` makes one.
+    let active = cx
+        .active_window()
+        .and_then(|window| window.downcast::<MultiWorkspace>());
+    if let Some(window) = active {
+        let open_mode = mode(cx);
+        let paths = paths.to_vec();
+        let opened = window.update(cx, |multi_workspace, window, cx| {
+            multi_workspace.workspace().update(cx, |workspace, cx| {
+                workspace
+                    .open_workspace_for_paths(open_mode, paths, window, cx)
+                    .detach_and_log_err(cx);
+            });
+        });
+        if opened.log_err().is_some() {
+            return;
+        }
+    }
     let options = OpenOptions {
         open_mode: mode(cx),
         ..Default::default()
@@ -251,5 +296,39 @@ mod tests {
             missing_text(Path::new("/gone/site")),
             "Folder not found: /gone/site"
         );
+    }
+
+    #[test]
+    fn local_location_is_local() {
+        assert!(is_local(&SerializedWorkspaceLocation::Local));
+    }
+
+    fn root(path: &str, is_dir: bool) -> (PathBuf, bool) {
+        (PathBuf::from(path), is_dir)
+    }
+
+    #[test]
+    fn roots_are_tracked_only_for_local_projects_with_a_folder() {
+        let kept = tracked_roots(true, [root("/a", true), root("/f.txt", false)].into_iter());
+        assert_eq!(
+            kept,
+            Some(vec![PathBuf::from("/a"), PathBuf::from("/f.txt")])
+        );
+        // A project that is not local is not remembered.
+        assert_eq!(tracked_roots(false, [root("/a", true)].into_iter()), None);
+        // Neither is a single file, nor a project without roots.
+        assert_eq!(
+            tracked_roots(true, [root("/f.txt", false)].into_iter()),
+            None
+        );
+        assert_eq!(tracked_roots(true, std::iter::empty()), None);
+    }
+
+    #[test]
+    fn only_a_clean_not_found_means_gone() {
+        assert!(is_gone::<u8, ()>(Ok(None)));
+        assert!(!is_gone::<u8, ()>(Ok(Some(1))));
+        // A read that failed, say with permission denied, proves nothing: the entry stays.
+        assert!(!is_gone::<u8, _>(Err("permission denied")));
     }
 }

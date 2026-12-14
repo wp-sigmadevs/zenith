@@ -54,8 +54,12 @@ fn rebrand_menu(menu: gpui::Menu) -> gpui::Menu {
     }
 }
 
+/// The action of an Open Recent row; its label is a folder name, which is never rebranded.
+const PROJECT_ROW: &str = "zenith_menus::OpenRecentProject";
+
 fn rebrand_item(item: gpui::MenuItem) -> gpui::MenuItem {
     match item {
+        gpui::MenuItem::Action { ref action, .. } if action.name() == PROJECT_ROW => item,
         gpui::MenuItem::Action {
             name,
             action,
@@ -208,5 +212,43 @@ mod tests {
             panic!("submenu")
         };
         assert_eq!(labels(&sub.items), ["Open Zenith Docs"]);
+    }
+
+    #[cfg(feature = "menus")]
+    #[test]
+    fn project_rows_keep_their_folder_names() {
+        use gpui::{Menu, MenuItem};
+        let row = |name: &'static str| {
+            MenuItem::action(
+                name,
+                zenith_menus::OpenRecentProject {
+                    paths: vec![format!("/work/{name}").into()],
+                },
+            )
+        };
+        let menus = rebrand_menus(vec![Menu {
+            name: "File".into(),
+            items: vec![MenuItem::submenu(Menu {
+                name: "Open Recent".into(),
+                items: vec![
+                    row("Zed Notes"),
+                    MenuItem::action("Zed Docs", gpui::NoAction),
+                ],
+                disabled: false,
+            })],
+            disabled: false,
+        }]);
+        let MenuItem::Submenu(sub) = &menus[0].items[0] else {
+            panic!("submenu")
+        };
+        let names: Vec<String> = sub
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, ["Zed Notes", "Zenith Docs"]);
     }
 }

@@ -3771,3 +3771,125 @@ fn the_bar_is_rebuilt_only_when_the_list_changes(cx: &mut TestAppContext) {
         assert_eq!(COUNTED_BUILDS.load(SeqCst), built + 2);
     });
 }
+
+fn windows_open(cx: &mut TestAppContext) -> usize {
+    cx.update(|cx| cx.windows().len())
+}
+
+#[gpui::test]
+async fn each_opened_workspace_moves_to_the_top_in_turn(cx: &mut TestAppContext) {
+    let app_state = recent_app(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/root", serde_json::json!({"a": {}, "b": {}, "c": {}}))
+        .await;
+    cx.update(|cx| crate::recents::seed(paths(&["/root/a", "/root/b", "/root/c"]), cx));
+    let first = Project::test(app_state.fs.clone(), ["/root/b".as_ref()], cx).await;
+    let (_first_window, cx1) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(first.clone(), window, cx));
+    cx1.run_until_parked();
+    cx1.update(|_, cx| assert_eq!(open_recent_rows(cx), ["b", "a", "c"]));
+    let second = Project::test(app_state.fs.clone(), ["/root/c".as_ref()], cx).await;
+    let (_second_window, cx2) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(second.clone(), window, cx));
+    cx2.run_until_parked();
+    cx2.update(|_, cx| assert_eq!(open_recent_rows(cx), ["c", "b", "a"]));
+}
+
+#[gpui::test]
+async fn a_single_file_workspace_is_not_added(cx: &mut TestAppContext) {
+    let app_state = recent_app(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/root", serde_json::json!({"a": {}, "note.txt": "hi"}))
+        .await;
+    cx.update(|cx| crate::recents::seed(paths(&["/root/a"]), cx));
+    let project = Project::test(app_state.fs.clone(), ["/root/note.txt".as_ref()], cx).await;
+    let (_multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(open_recent_rows(cx), ["a"]));
+}
+
+#[gpui::test]
+async fn project_labels_survive_a_rebuild_after_open(cx: &mut TestAppContext) {
+    let app_state = recent_app(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/root", serde_json::json!({"Zed Notes": {}}))
+        .await;
+    let project = Project::test(app_state.fs.clone(), ["/root/Zed Notes".as_ref()], cx).await;
+    let (_multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(open_recent_rows(cx), ["Zed Notes"]));
+}
+
+#[gpui::test]
+async fn opening_a_recent_folder_creates_its_workspace(cx: &mut TestAppContext) {
+    let app_state = recent_app(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/root", serde_json::json!({"a": {}, "b": {}}))
+        .await;
+    cx.update(|cx| {
+        AppState::set_global(app_state.clone(), cx);
+        crate::recents::seed(paths(&["/root/a", "/root/b"]), cx);
+        crate::recents::open_recent_project(
+            &OpenRecentProject {
+                paths: vec!["/root/b".into()],
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(windows_open(cx), 1);
+    let opened = cx.update(|cx| {
+        let window = cx.windows()[0]
+            .downcast::<MultiWorkspace>()
+            .expect("workspace window");
+        window
+            .read_with(cx, |multi, cx| multi.workspace().read(cx).root_paths(cx))
+            .expect("window reads")
+    });
+    assert_eq!(
+        opened,
+        [std::sync::Arc::from(std::path::Path::new("/root/b"))]
+    );
+    cx.update(|cx| assert_eq!(open_recent_rows(cx), ["b", "a"]));
+}
+
+#[gpui::test]
+async fn opening_a_recent_folder_reuses_an_empty_window(cx: &mut TestAppContext) {
+    let app_state = recent_app(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/root", serde_json::json!({"a": {}}))
+        .await;
+    cx.update(|cx| {
+        AppState::set_global(app_state.clone(), cx);
+        project::DisableAiSettings::override_global(
+            project::DisableAiSettings { disable_ai: true },
+            cx,
+        );
+    });
+    let empty = Project::test(app_state.fs.clone(), [], cx).await;
+    let (_multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(empty.clone(), window, cx));
+    cx.update(|_, cx| {
+        crate::recents::open_recent_project(
+            &OpenRecentProject {
+                paths: vec!["/root/a".into()],
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+    cx.update(|_, cx| assert_eq!(open_recent_rows(cx), ["a"]));
+}
