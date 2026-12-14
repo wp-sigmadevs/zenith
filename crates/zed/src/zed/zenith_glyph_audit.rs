@@ -103,10 +103,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ), // OtherContext: runs assistant::InlineAssist
     ("macOS default", "Git > Commit…", "cmd-enter"), // OtherContext: runs editor::NewlineBelow
     ("macOS default", "Git > Amend Commit", "cmd-shift-enter"), // OtherContext: runs editor::NewlineAbove
-    ("macOS default", "Git > Push…", "ctrl-g up"),              // OtherContext: runs (nothing)
-    ("macOS default", "Git > Force Push", "ctrl-g shift-up"),   // OtherContext: runs (nothing)
-    ("macOS default", "Git > Pull", "ctrl-g down"),             // OtherContext: runs (nothing)
-    ("macOS default", "Git > Fetch", "ctrl-g ctrl-g"),          // OtherContext: runs (nothing)
     (
         "macOS default",
         "Git > Current File > Rollback…",
@@ -207,9 +203,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ), // OtherContext: runs assistant::InlineAssist
     ("JetBrains", "Git > Commit…", "cmd-enter"), // OtherContext: runs editor::NewlineBelow
     ("JetBrains", "Git > Amend Commit", "cmd-shift-enter"), // OtherContext: runs editor::NewlineAbove
-    ("JetBrains", "Git > Force Push", "ctrl-g shift-up"),   // OtherContext: runs (nothing)
-    ("JetBrains", "Git > Pull", "ctrl-g down"),             // OtherContext: runs (nothing)
-    ("JetBrains", "Git > Fetch", "ctrl-g ctrl-g"),          // OtherContext: runs (nothing)
     ("JetBrains", "Git > Current File > Rollback…", "backspace"), // OtherContext: runs editor::Backspace
     ("JetBrains", "Git > Generate Commit Message", "alt-tab"), // OtherContext: runs editor::ShowEditPrediction
     (
@@ -359,6 +352,11 @@ fn shadowed(menus: &[Menu], keymap: &Keymap) -> Vec<(String, String, String, Kin
         else {
             continue;
         };
+        // macOS draws a shortcut only for a single keystroke (`gpui_macos::platform`), so a chord
+        // shows nothing on the row and cannot show a wrong one.
+        if binding.keystrokes().len() != 1 {
+            continue;
+        }
         let kind = if matches(&binding) {
             Kind::Shadowed
         } else {
