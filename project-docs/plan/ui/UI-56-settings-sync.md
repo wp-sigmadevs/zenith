@@ -154,7 +154,7 @@ Struct anchors for the builder: `LspSettings.binary` `project.rs:275`, `BinarySe
 `{ "gist_id", "sync_id", "login", "generation_seen", "files": { "<path>": { "base_sha256", "base_text" } }, "extensions_base": [..], "extensions_ignored": [..] }`. `base_text` is the stripped text (no secrets) and feeds the 3-way merge. No token, no key.
 
 ### 4.6 Settings key `zenith.sync` (machine-local, never synced)
-`{ "enabled": false, "settings": true, "keymap": true, "snippets": true, "themes": true, "extensions": true, "debounce_seconds": 5 }` (debounce clamped 2..=300). No `templates` kind: user templates are folders and `check_path` allows only a flat `templates/<name>`; the layout decision is pending before 56.5c.
+`{ "enabled": false, "settings": true, "keymap": true, "snippets": true, "themes": true, "extensions": true, "debounce_seconds": 5 }` (debounce clamped 2..=300). No `templates` kind: user templates are folders and `check_path` allows only a flat `templates/<name>`; the layout decision is pending before 56.5c. Timing (owner 2026-12-15, D11): option A now, drop the half-support from `check_path` in a later chunk; option B (`templates/<id>/manifest.json` + `template.<ext>`) later as its own T2 chunk after 56.5c-2; decide before sync ships in any DMG, since later a layout change needs a payload `format` bump.
 
 ## 5. Sync algorithm
 
@@ -204,6 +204,9 @@ Key-path 3-way merge over the parsed values (base, local, remote): a path change
 - **D8. Executable settings confirmed on pull; `tasks.json`/`debug.json` not synced** (§10 Q4). Rejected: trusting decrypted content (a stolen passphrase would be code execution on every machine).
 - **D9. No polling.** Startup, change, Sync now (owner list). Rejected: a 15-minute timer (more API calls, more race windows).
 - **D10. Backups always before a local write or delete**, last 20 runs. Rejected: prompting for every pulled file (noisy; only conflicts prompt).
+- **D11. Templates layout (owner 2026-12-15).** Option A now: templates stay deferred and the half-supported `templates/<name>` is dropped from `check_path` in a later chunk. Option B (two levels, `templates/<id>/manifest.json` + `template.<ext>`) is its own T2 chunk after 56.5c-2. Decide before sync ships in any DMG: after that a layout change needs a payload `format` bump.
+- **D12. Damaged `state.json` (owner 2026-12-15).** Status `NeedsYou` "the sync state file is damaged" with a manual "Set up again". No auto-recover.
+- **D13. Runtime wiring (owner 2026-12-15).** The runtime is wired into the app (`zenith::init`, `status_order.rs`) only at chunk 56.5e.
 
 ## 7. Build chunks
 
@@ -374,8 +377,21 @@ Open items for 56.5 from the 56.3 review:
 | GET gist answers 302 to another host | redirect not followed, `Err` (S4) |
 
 ### 56.5 Runtime: watchers, debounce, startup, Sync now, status item — T2
-- Files: `src/runtime.rs`, `src/status_item.rs`; settings struct `ZenithSyncSettingsContent` in `crates/settings_content/src/zenith.rs` (fork file).
-- `#[gpui::test]`:
+Split into chunks on 2026-12-15 (one crate, tests first; settings struct `ZenithSyncSettingsContent` already built in 56.5a-2b). Sizes are estimates.
+
+| Chunk | Scope | Files | Lines |
+|---|---|---|---|
+| 56.5b-1 | Session core: status model and tooltip text, `Entity<SettingsSync>`, Deps/global, settings enable/disable watch, startup load order state → token → connect → key, Keychain timeout + retry, 401 / network / rate-limit on connect. New dep `paths` (workspace) | `status.rs`, `runtime.rs`, `test_support.rs` | ~300 |
+| 56.5b-2 | Account: login rename, sign_out (token first, then key), `SIGNED_OUT_TEXT` (`keychain.rs:24`) names the sync key, 401 during a session deletes the token and keeps the key | `runtime.rs`, `keychain.rs` | ~200 |
+| 56.5c-1 | Local IO: `local_files.rs` reads enabled files, `MAX_FILE_BYTES`, refuse symlinks, `ensure_within`, refuse case clashes (including remote vs local names that differ only in case); `apply.rs` backup via `next_stamp`, then atomic write/delete | `local_files.rs`, `apply.rs` | ~300 |
+| 56.5c-2 | Pipeline: `run.rs` fetch / open / parse / plan / apply / build next payload (copy `extensions` unchanged until 56.7) / seal / `update_gist` / save state only after both succeed; `RemoteChanged` up to 3 tries; unclear PATCH check; machine tag = first 8 hex of `sha256_hex(hostname)` | `run.rs` | ~350 |
+| 56.5d | Triggers: one `fs.watch(config_dir)` filtered by `check_path` + `syncs(kind)`, debounce, one run + at most one rerun, echo check, `sync_now` | `runtime.rs` | ~200 |
+| 56.5e | Status item, actions, toasts, `status_order.rs`, `zenith::init` (the runtime is wired into the app only here) | `status_item.rs`, `status_order.rs`, `crates/zenith` init | ~200 |
+| 56.5f | Setup flows: sign_in / find / create / join / choose / unlink | `runtime.rs` | ~300 |
+
+Settings struct: `ZenithSyncSettingsContent` in `crates/settings_content/src/zenith.rs` (fork file).
+
+`#[gpui::test]` rows (spread over the chunks above):
 
 | Input | Expected |
 |---|---|
