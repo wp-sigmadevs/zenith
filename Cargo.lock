@@ -24354,6 +24354,7 @@ dependencies = [
  "gpui",
  "http_client",
  "libc",
+ "migrator",
  "ring",
  "serde",
  "serde_json",

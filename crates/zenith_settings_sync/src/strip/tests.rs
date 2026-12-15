@@ -368,3 +368,53 @@ fn env_style_and_header_args_refuse_the_file() {
         );
     }
 }
+
+// `hidden_added`: a secret or machine-local member that `after` adds or changes against `before`.
+
+const ENV_A1: &str = r#"{"terminal":{"env":{"A":"1"}}}"#;
+
+#[test]
+fn s1_hidden_added_is_none_for_the_same_text() {
+    assert_eq!(hidden_added(ENV_A1, ENV_A1), Ok(None));
+}
+
+#[test]
+fn s2_hidden_added_names_a_new_hidden_member() {
+    assert_eq!(
+        hidden_added("{}", ENV_A1),
+        Ok(Some("terminal.env".to_string()))
+    );
+}
+
+#[test]
+fn s3_hidden_added_names_a_changed_hidden_value() {
+    assert_eq!(
+        hidden_added(ENV_A1, r#"{"terminal":{"env":{"A":"2"}}}"#),
+        Ok(Some("terminal.env".to_string()))
+    );
+}
+
+#[test]
+fn s4_hidden_added_allows_a_removal() {
+    assert_eq!(hidden_added(ENV_A1, "{}"), Ok(None));
+}
+
+#[test]
+fn s5_hidden_added_names_a_secret_by_name_rule() {
+    assert_eq!(
+        hidden_added("{}", r#"{"x":{"my_password":"p"}}"#),
+        Ok(Some("x.my_password".to_string()))
+    );
+}
+
+#[test]
+fn s6_hidden_added_refuses_a_duplicate_key() {
+    assert_eq!(
+        hidden_added("{}", r#"{"a":1,"a":2}"#),
+        Err(StripError::DuplicateKey("a".to_string()))
+    );
+    assert_eq!(
+        hidden_added(r#"{"a":1,"a":2}"#, "{}"),
+        Err(StripError::DuplicateKey("a".to_string()))
+    );
+}

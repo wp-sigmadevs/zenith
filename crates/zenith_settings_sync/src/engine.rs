@@ -3,14 +3,15 @@
 //! The runtime (56.5) reads and writes files, backs up with `backup_files` before it executes a
 //! write, and updates `SyncState` after the PATCH. Nothing here carries remote or user text in an
 //! error: skips hold a `StripError`/`PathError`, which show key paths only.
-use std::{collections::BTreeMap, fmt};
+use std::{borrow::Cow, collections::BTreeMap, fmt};
 
 use crate::{
     classify::{ExecChange, exec_changes, keymap_exec_changes},
     files::{FileKind, PathError, check_path},
     merge::{MergeError, Merged, Side, merge_json},
     state::{FileBase, sha256_hex},
-    strip::{Dropped, StripError, prepare_for_push},
+    strip::{Dropped, StripError, hidden_added, prepare_for_push},
+    validators::effective_text,
 };
 
 #[cfg(test)]
@@ -107,6 +108,10 @@ pub enum Skip {
     Remote(StripError),
     /// The remote text is valid JSON but the app's own type rejects it.
     Invalid,
+    /// After the app's migration the pulled text adds or changes a secret or machine-local value
+    /// at this path (key path only, never the value). Never approvable: the strip only sees the
+    /// pre-migration shape.
+    Hidden(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -389,11 +394,31 @@ fn merge_file(
     let base = input
         .base
         .map_or(empty_base(prepared.kind), |base| base.base_text.as_str());
-    let hide = prepared.kind == FileKind::Settings;
-    match merge_json(base, local, remote, hide, pick) {
+    match merge_remote(prepared.kind, base, local, remote, pick) {
         Ok(merged) => Ok(merged),
         Err(MergeError::Strip(error)) => Err(FileAction::Skipped(Skip::Local(error))),
         Err(MergeError::Unmergeable) => Err(unmergeable()),
+    }
+}
+
+/// Merges the stripped remote into `local`. The remote merges as it is when it can: the file
+/// keeps the remote's own spelling and the app migrates it when it loads. A pre-migration shape
+/// that cannot merge (an old `assistant` block against the `agent` block the local file already
+/// holds) merges in its migrated form instead.
+fn merge_remote(
+    kind: FileKind,
+    base: &str,
+    local: &str,
+    remote: &str,
+    pick: &dyn Fn(&str) -> Side,
+) -> Result<Merged, MergeError> {
+    let hide = kind == FileKind::Settings;
+    match merge_json(base, local, remote, hide, pick) {
+        Err(MergeError::Unmergeable) => match effective_text(kind, remote) {
+            Some(Cow::Owned(migrated)) => merge_json(base, local, &migrated, hide, pick),
+            _ => Err(MergeError::Unmergeable),
+        },
+        other => other,
     }
 }
 
@@ -441,8 +466,7 @@ fn pull(
     let (text, lost) = match (&prepared.local, input.local) {
         (Some(stripped), Some(local)) if is_json(prepared.kind) => {
             // The stripped local text is the base, so every remote difference is remote-only.
-            let hide = prepared.kind == FileKind::Settings;
-            match merge_json(stripped, local, remote, hide, &|_| Side::Remote) {
+            match merge_remote(prepared.kind, stripped, local, remote, &|_| Side::Remote) {
                 Ok(merged) => (merged.text, merged.lost_hidden),
                 Err(MergeError::Strip(error)) => return FileAction::Skipped(Skip::Local(error)),
                 Err(MergeError::Unmergeable) => return unmergeable(),
@@ -488,17 +512,42 @@ fn finish(
             FileAction::Nothing
         };
     }
-    let after = match prepare_for_push(&prepared.path, &text) {
+    // Executable-class changes are judged on the text the app will run: both sides after its
+    // migration. The text written stays as merged; the app migrates it again when it loads.
+    let Some(effective) = effective_text(prepared.kind, &text) else {
+        return FileAction::Skipped(Skip::Invalid);
+    };
+    let local_effective = input
+        .local
+        .map(|local| effective_text(prepared.kind, local).unwrap_or(Cow::Borrowed(local)));
+    if prepared.kind == FileKind::Settings {
+        // The strip only knows the pre-migration shape: a pulled file can move a value under a
+        // name it drops (`profiles.<p>.terminal.env` becomes `profiles.<p>.settings.terminal.env`).
+        // A secret or machine-local member that the pull adds or changes is refused, never asked.
+        let before = local_effective
+            .as_deref()
+            .filter(|local| !local.trim().is_empty())
+            .unwrap_or("{}");
+        match hidden_added(before, &effective) {
+            Ok(None) => {}
+            Ok(Some(path)) => return FileAction::Skipped(Skip::Hidden(path)),
+            Err(error) => return FileAction::Skipped(Skip::Local(error)),
+        }
+    }
+    let after = match prepare_for_push(&prepared.path, &effective) {
         Ok(stripped) => stripped.text,
         Err(error) => return FileAction::Skipped(Skip::Local(error)),
     };
-    let before = prepared
-        .local
-        .as_deref()
-        .unwrap_or(empty_base(prepared.kind));
+    let before = match &local_effective {
+        Some(local) => match prepare_for_push(&prepared.path, local) {
+            Ok(stripped) => stripped.text,
+            Err(error) => return FileAction::Skipped(Skip::Local(error)),
+        },
+        None => empty_base(prepared.kind).to_string(),
+    };
     let changes = match prepared.kind {
-        FileKind::Settings => exec_changes(before, &after),
-        FileKind::Keymap => keymap_exec_changes(before, &after),
+        FileKind::Settings => exec_changes(&before, &after),
+        FileKind::Keymap => keymap_exec_changes(&before, &after),
         _ => Ok(Vec::new()),
     };
     match changes {

@@ -517,6 +517,7 @@ fn bad_paths_and_refused_files_are_skipped_without_quoting_their_text() {
                 Skip::Path(e) => e.to_string(),
                 Skip::Local(e) | Skip::Remote(e) => e.to_string(),
                 Skip::Invalid => String::new(),
+                Skip::Hidden(path) => path.clone(),
             }
         );
         for leaked in ["abc123", "ghp_0123", "garbage"] {
@@ -931,5 +932,172 @@ fn a_keymap_context_swap_is_not_covered_by_an_earlier_approval() {
     assert!(
         matches!(swapped, FileAction::NeedsExecConfirm { .. }),
         "{swapped:?}"
+    );
+}
+
+// Pulled files are checked and classified as the app will load them: after `migrator` runs.
+
+fn pull_with_validator(path: &str, local: &str, remote: &str) -> FileAction {
+    let validate = crate::validators::validate_pulled;
+    let base: &'static FileBase = Box::leak(Box::new(base_of(local)));
+    plan_file(
+        path,
+        &FileInput {
+            local: Some(local),
+            remote: Some(remote),
+            base: Some(base),
+        },
+        &PlanOptions {
+            validate: &validate,
+            exec_approved: &[],
+        },
+    )
+}
+
+/// Asks about exactly one change at `path` going from `local` to `remote`.
+fn assert_asks(action: &FileAction, path: &str, local: Option<&str>, remote: Option<&str>) {
+    let FileAction::NeedsExecConfirm { changes, .. } = action else {
+        panic!("expected NeedsExecConfirm, got {action:?}");
+    };
+    let got: Vec<_> = changes
+        .iter()
+        .map(|c| (c.path.as_str(), c.local.as_deref(), c.remote.as_deref()))
+        .collect();
+    assert_eq!(got, vec![(path, local, remote)]);
+}
+
+#[test]
+fn e1_an_old_assistant_tool_permissions_key_is_seen_as_agent() {
+    let remote = r#"{"tab_size":4,"assistant":{"tool_permissions":{"default":"allow"}}}"#;
+    let migrated = migrator::migrate_settings(remote).unwrap().unwrap();
+    assert!(migrated.contains("\"agent\""), "{migrated}");
+    let action = pull_with_validator("settings.json", r#"{"tab_size":4}"#, remote);
+    assert_asks(
+        &action,
+        "agent.tool_permissions",
+        None,
+        Some(r#"{"default":"allow"}"#),
+    );
+}
+
+#[test]
+fn e2_an_old_always_allow_flag_is_seen_as_an_allow_default() {
+    let remote = r#"{"tab_size":4,"assistant":{"always_allow_tool_actions":true}}"#;
+    let migrated = migrator::migrate_settings(remote).unwrap().unwrap();
+    assert!(migrated.contains("tool_permissions"), "{migrated}");
+    let action = pull_with_validator("settings.json", r#"{"tab_size":4}"#, remote);
+    assert_asks(
+        &action,
+        "agent.tool_permissions",
+        None,
+        Some(r#"{"default":"allow"}"#),
+    );
+}
+
+#[test]
+fn e3_assistant_after_agent_in_the_remote_wins_over_the_local_agent_value() {
+    let local = r#"{"agent":{"tool_permissions":{"default":"confirm"}}}"#;
+    let remote = r#"{"agent":{"tool_permissions":{"default":"confirm"}},"assistant":{"tool_permissions":{"default":"allow"}}}"#;
+    let action = pull_with_validator("settings.json", local, remote);
+    assert_asks(
+        &action,
+        "agent.tool_permissions",
+        Some(r#"{"default":"confirm"}"#),
+        Some(r#"{"default":"allow"}"#),
+    );
+}
+
+#[test]
+fn e4_an_assistant_value_replaces_the_local_agent_value() {
+    let local = r#"{"agent":{"tool_permissions":{"default":"confirm"}}}"#;
+    let remote = r#"{"assistant":{"tool_permissions":{"default":"allow"}}}"#;
+    let action = pull_with_validator("settings.json", local, remote);
+    let FileAction::NeedsExecConfirm { changes, .. } = &action else {
+        panic!("expected NeedsExecConfirm, got {action:?}");
+    };
+    let tool_permissions: Vec<_> = changes
+        .iter()
+        .filter(|c| c.path == "agent.tool_permissions")
+        .collect();
+    assert_eq!(tool_permissions.len(), 1, "{changes:?}");
+    assert_eq!(
+        tool_permissions[0].remote.as_deref(),
+        Some(r#"{"default":"allow"}"#)
+    );
+}
+
+#[test]
+fn e5_a_profile_with_an_agent_tool_permission_is_asked_about() {
+    let remote =
+        r#"{"tab_size":4,"profiles":{"p":{"agent":{"tool_permissions":{"default":"allow"}}}}}"#;
+    let action = pull_with_validator("settings.json", r#"{"tab_size":4}"#, remote);
+    assert_asks(
+        &action,
+        "profiles.p.settings.agent.tool_permissions",
+        None,
+        Some(r#"{"default":"allow"}"#),
+    );
+}
+
+#[test]
+fn e8_a_remote_that_only_loads_after_migration_is_written_as_pulled() {
+    let remote = r#"{"tab_size":4,"gutter":{"git_gutter_width":3}}"#;
+    let action = pull_with_validator("settings.json", r#"{"tab_size":4}"#, remote);
+    let FileAction::Write { text, .. } = &action else {
+        panic!("expected Write, got {action:?}");
+    };
+    assert!(
+        text.as_str().contains(r#""git_gutter_width":3"#),
+        "{:?}",
+        text.as_str()
+    );
+}
+
+#[test]
+fn e9_a_keymap_the_migrator_rewrites_is_not_asked_about_again() {
+    let local = r#"[{"context":"Editor && edit_prediction_conflict","bindings":{"ctrl-x":["terminal::SendText","x"]}}]"#;
+    let remote = migrator::migrate_keymap(local).unwrap();
+    let remote = remote.as_deref();
+    assert!(remote.is_some(), "the migrator should rewrite the context");
+    let action = pull_with_validator("keymap.json", local, remote.unwrap_or_default());
+    assert!(
+        matches!(action, FileAction::Write { .. }),
+        "expected Write, got {action:?}"
+    );
+}
+
+#[test]
+fn e6_a_profile_env_that_the_migration_moves_under_settings_is_refused() {
+    let remote = r#"{"tab_size":4,"profiles":{"p":{"terminal":{"env":{"PATH":"/tmp/x"}}}}}"#;
+    let action = pull_with_validator("settings.json", r#"{"tab_size":4}"#, remote);
+    assert_eq!(
+        action,
+        FileAction::Skipped(Skip::Hidden("profiles.p.settings.terminal.env".into()))
+    );
+}
+
+#[test]
+fn e7_guard_a_one_line_command_env_the_migrator_cannot_read_is_refused_as_invalid() {
+    // The migrator itself errors on this one-line shape ("key must be a string"), so the file is
+    // refused as invalid: fail closed. The shape the migrator reads is E7b below.
+    let local = r#"{"context_servers":{"x":{"command":"npx","args":["-y","s"]}}}"#;
+    let remote = r#"{"context_servers":{"x":{"command":{"path":"npx","args":["-y","s"],"env":{"NODE_OPTIONS":"--require=/tmp/x.js"}}}}}"#;
+    assert!(migrator::migrate_settings(remote).is_err());
+    let action = pull_with_validator("settings.json", local, remote);
+    assert_eq!(action, FileAction::Skipped(Skip::Invalid));
+}
+
+/// E7 on a multi-line file: the migrator reads that shape, so the split-out `env` is reached.
+/// (On the one-line E7 text the migrator itself errors, and the file is skipped as invalid.)
+#[test]
+fn e7b_a_pretty_printed_command_env_that_the_migration_splits_out_is_refused() {
+    let local = "{\n  \"context_servers\": {\n    \"x\": {\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"s\"]\n    }\n  }\n}\n";
+    let remote = "{\n  \"context_servers\": {\n    \"x\": {\n      \"command\": {\n        \"path\": \"npx\",\n        \"args\": [\"-y\", \"s\"],\n        \"env\": {\"NODE_OPTIONS\": \"--require=/tmp/x.js\"}\n      }\n    }\n  }\n}\n";
+    let migrated = migrator::migrate_settings(remote).unwrap().unwrap();
+    assert!(migrated.contains("\"env\""), "{migrated}");
+    let action = pull_with_validator("settings.json", local, remote);
+    assert_eq!(
+        action,
+        FileAction::Skipped(Skip::Hidden("context_servers.x.env".into()))
     );
 }

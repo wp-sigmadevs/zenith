@@ -189,7 +189,7 @@ fn next_stamp_names_now_when_nothing_exists() {
 #[test]
 fn next_stamp_moves_one_second_past_the_newest_stamp() {
     let now = at(1_797_336_245, 0);
-    let cases: [(&[&str], Option<&str>); 7] = [
+    let cases: [(&[&str], Option<&str>); 8] = [
         (&["20261215T120405Z"], Some("20261215T120406Z")),
         (&["20261215T235959Z"], Some("20261216T000000Z")),
         (&["20261231T235959Z"], Some("20270101T000000Z")),
@@ -197,6 +197,7 @@ fn next_stamp_moves_one_second_past_the_newest_stamp() {
         (&["20261399T999999Z", "notes.txt"], Some("20261215T120405Z")),
         (&["20261399T120000Z"], Some("20261215T120405Z")),
         (&["20261216T250000Z"], Some("20261215T120405Z")),
+        (&["20261201T000000Z"], Some("20261215T120405Z")),
     ];
     for (existing, want) in cases {
         assert_eq!(

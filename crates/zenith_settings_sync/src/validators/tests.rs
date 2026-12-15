@@ -61,3 +61,35 @@ fn snippets_and_themes_must_be_json_objects_and_templates_never_pass() {
     assert!(!validate_pulled(FileKind::Theme, "{"));
     assert!(!validate_pulled(FileKind::Template, "x"));
 }
+
+/// The app migrates a settings file before it parses it (`settings_store.rs`), so a pulled file
+/// is valid when its migrated text is.
+#[test]
+fn settings_accept_a_file_that_only_loads_after_migration() {
+    // V2: `gutter.git_gutter_width` moves out of the old shape.
+    assert!(settings(r#"{"gutter":{"git_gutter_width":3}}"#));
+}
+
+#[test]
+fn settings_guard_accept_the_old_assistant_key() {
+    // V1: the old `assistant` key becomes `agent`.
+    assert!(settings(
+        r#"{"tab_size":4,"assistant":{"tool_permissions":{"default":"allow"}}}"#
+    ));
+}
+
+#[test]
+fn settings_refuse_a_file_the_migrator_fails_on() {
+    // V3: `tool_permissions` of the wrong type makes the migration itself fail.
+    let text = r#"{"assistant":{"always_allow_tool_actions":true,"tool_permissions":5}}"#;
+    assert!(migrator::migrate_settings(text).is_err());
+    assert!(!settings(text));
+}
+
+#[test]
+fn settings_whitespace_only_text_is_not_an_empty_file() {
+    // V4: only the truly empty string is `{}`; the app treats blank text as a parse error.
+    assert!(settings(""));
+    assert!(!settings("\n"));
+    assert!(!settings("  "));
+}
