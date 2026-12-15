@@ -1,6 +1,6 @@
 # UI-56: Settings Sync via a GitHub gist
 
-Status (git log 2026-12-07): 56.1 `c9342d8b1e`, 56.2 `df3547b62f`, 56.3 `eac2894fd7` + `8a90778720` built; 56.4 steps A-D built and Opus-reviewed 2026-12-07 (A `adff28b87e`, B `65b59f564f`, C+D `c559634685`); 56.5-56.7 planned, not built. Built, not yet checked in the app. Carry-over notes: `plan/ui/feedback/2026-12-07-ui56-56.4-brief.md`.
+Status (git log 2026-12-07): 56.1 `c9342d8b1e`, 56.2 `df3547b62f`, 56.3 `eac2894fd7` + `8a90778720` built; 56.4 steps A-D built and Opus-reviewed 2026-12-07 (A `adff28b87e`, B `65b59f564f`, C+D `c559634685`); 56.5a-1 (payload parser and builder) built 2026-12-15 (`2ab02c3cb7`, test round `5c7325e499`; security and code review: no MUST); 56.5a-2 onward and 56.6-56.7 not built (deferred by the owner 2026-12-07, resumed 2026-12-15 for 56.5a-1 only). Nothing outside the crate calls it yet and there is no init call. Built, not yet checked in the app. Open before 56.5c: `check_path` allows only a flat `templates/<name>`, but user templates are folders (`zenith_templates/src/template.rs`), so they would not sync. Carry-over notes: `plan/ui/feedback/2026-12-07-ui56-56.4-brief.md`.
 
 ## 0. Review (2026-12-03)
 
@@ -416,7 +416,7 @@ Add the `Cargo.toml` row to `project-docs/plan/02-fork-architecture.md` when 56.
 - PBKDF2 is not memory-hard; a leaked gist with a weak passphrase can be brute-forced offline. 12-char minimum + 600k iterations (R0 S5); argon2 would be stronger (§10 Q1).
 - The value scan (T3) is a pattern list, so it is a backstop, not a proof. Encryption is the main protection; strip + scan cover the case where the passphrase leaks.
 - `gist` scope grants write to all the user's gists; a stolen token can edit other gists (GitHub has no per-gist scope).
-- Secret-name heuristic misses secrets under innocent names (`"value": "sk-…"`); value-pattern scanning not planned. Users are told what is never synced, not that everything is safe.
+- Secret-name heuristic misses secrets under innocent names (`"value": "sk-…"`); `value_scan.rs` adds a value-pattern backstop (a pattern list, not a proof). Users are told what is never synced, not that everything is safe.
 - New upstream settings that run commands will not be in the exec class until someone adds them; review the class list at each upstream sync (add to plan 13 checklist).
 - Keymap merge by array index may misplace entries after reorders; falls back to conflict.
 - Dev channel: `cx.*_credentials` hits the real Keychain (prompts) by design.
