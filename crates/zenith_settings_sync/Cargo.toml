@@ -14,11 +14,13 @@ doctest = false
 
 [dependencies]
 base64.workspace = true
+chrono.workspace = true
 futures.workspace = true
 gpui.workspace = true
 http_client.workspace = true
 libc.workspace = true
 ring.workspace = true
+settings.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
@@ -30,4 +32,5 @@ zeroize.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 http_client = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

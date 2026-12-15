@@ -399,3 +399,10 @@ fn malformed_errors_carry_no_remote_text() {
         assert!(!text.contains('\n'), "{text}");
     }
 }
+
+#[test]
+fn written_at_makes_text_that_a_payload_accepts() {
+    let now = DateTime::from_timestamp(1_797_336_245, 0).unwrap();
+    assert_eq!(written_at(now), "2026-12-15T12:04:05Z");
+    assert!(Payload::build(&written_at(now), "0123abcd", BTreeMap::new(), vec![]).is_ok());
+}

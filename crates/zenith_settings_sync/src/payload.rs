@@ -8,6 +8,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
+use chrono::{DateTime, Utc};
+
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -238,6 +240,11 @@ fn validate(
 fn has_repeat(ids: &[String]) -> bool {
     let mut seen = HashSet::new();
     !ids.iter().all(|id| seen.insert(id.as_str()))
+}
+
+/// The `written_at` text for a payload made at `now`, in the form `parse_payload` accepts.
+pub fn written_at(now: DateTime<Utc>) -> String {
+    now.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 /// Exactly `YYYY-MM-DDTHH:MM:SSZ` with a real calendar date and clock time.

@@ -68,6 +68,8 @@ pub struct ZenithSettingsContent {
     pub updates: Option<ZenithUpdatesSettingsContent>,
     /// Settings for the terminal.
     pub terminal: Option<ZenithTerminalSettingsContent>,
+    /// Settings for syncing settings through a private GitHub gist.
+    pub sync: Option<ZenithSyncSettingsContent>,
 }
 
 /// Settings for the terminal.
@@ -515,6 +517,41 @@ pub struct ZenithScratchesSettingsContent {
     ///
     /// Default: true
     pub project_panel_node: Option<bool>,
+}
+
+/// Settings for syncing settings through a private GitHub gist. They belong to this machine:
+/// `zenith.sync` is never uploaded and a pull never changes it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct ZenithSyncSettingsContent {
+    /// Whether settings sync runs on this machine.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// Whether `settings.json` syncs.
+    ///
+    /// Default: true
+    pub settings: Option<bool>,
+    /// Whether `keymap.json` syncs.
+    ///
+    /// Default: true
+    pub keymap: Option<bool>,
+    /// Whether snippets sync.
+    ///
+    /// Default: true
+    pub snippets: Option<bool>,
+    /// Whether user themes sync.
+    ///
+    /// Default: true
+    pub themes: Option<bool>,
+    /// Whether the list of installed extensions syncs.
+    ///
+    /// Default: true
+    pub extensions: Option<bool>,
+    /// Seconds to wait after the last local change before a sync starts. Values outside
+    /// 2 to 300 are brought into that range.
+    ///
+    /// Default: 5
+    pub debounce_seconds: Option<u64>,
 }
 
 #[cfg(test)]

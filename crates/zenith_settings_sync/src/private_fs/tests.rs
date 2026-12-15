@@ -277,13 +277,15 @@ fn read_private_does_not_block_on_a_fifo() {
     let result = receiver.recv_timeout(Duration::from_secs(5));
     if result.is_err() {
         // Open the write end (O_RDWR|O_NONBLOCK never blocks) so the stuck reader can finish.
+        // No join: with both guards gone the reader may read a FIFO that never reaches EOF, and
+        // a join would hang instead of failing. The reader thread is left behind.
         let _unblock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(&fifo)
             .unwrap();
-        reader.join().ok();
+        drop(reader);
         panic!("read_private blocked on a FIFO");
     }
     assert_eq!(result, Ok(Err(invalid())));

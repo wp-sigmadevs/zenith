@@ -21,6 +21,8 @@ mod private_fs;
 mod secret_name;
 mod state;
 mod strip;
+mod sync_settings;
+mod validators;
 mod value_scan;
 
 pub use backup::*;
@@ -34,4 +36,6 @@ pub use private_fs::*;
 pub use secret_name::is_secret_name;
 pub use state::*;
 pub use strip::*;
+pub use sync_settings::*;
+pub use validators::*;
 pub use value_scan::*;
