@@ -7,7 +7,7 @@ use std::{
 use tempfile::TempDir;
 
 use super::*;
-use crate::{SyncState, backup_files};
+use crate::{SyncState, backup_files, test_support::make_fifo};
 
 const STAMP: &str = "20261215T120405Z";
 
@@ -247,16 +247,6 @@ fn read_private_reads_at_most_max_plus_one_and_refuses_non_files() {
 
     fs::create_dir(root.join("dir")).unwrap();
     assert_eq!(disk.read_private(&root.join("dir"), 10), Err(invalid()));
-}
-
-/// A FIFO at `path`. `mkfifo` has no safe std API, so a test-only child process makes it.
-#[allow(clippy::disallowed_methods)]
-fn make_fifo(path: &Path) {
-    let made = std::process::Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(made.success());
 }
 
 #[test]

@@ -405,3 +405,26 @@ pub fn session(cx: &TestAppContext) -> Entity<SettingsSync> {
 pub fn tooltip(cx: &TestAppContext, entity: &Entity<SettingsSync>) -> Option<String> {
     entity.read_with(cx, |sync, _| sync.tooltip())
 }
+
+/// A FIFO at `path`. `mkfifo` has no safe std API, so a test-only child process makes it.
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn make_fifo(path: &Path) {
+    let made = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+}
+
+/// Every kind of file syncs.
+pub(crate) fn all_kinds() -> SyncSettings {
+    SyncSettings {
+        enabled: true,
+        settings: true,
+        keymap: true,
+        snippets: true,
+        themes: true,
+        extensions: true,
+        debounce: std::time::Duration::from_secs(5),
+    }
+}

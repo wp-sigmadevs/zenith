@@ -4,6 +4,9 @@
 //! that passes through a symlink below it, is refused with `InvalidInput`; real I/O errors keep
 //! their own kind. Errors carry only an `ErrorKind`, never a path.
 //!
+//! The settings folder itself is also read and written through this type (`local_files`, `apply`),
+//! rooted at the canonical config folder (`config_root`), so a link below it is refused.
+//!
 //! These calls block: run them on a background thread, never on the UI thread.
 //!
 //! shortcut: the checks use paths, not an open directory handle, so a process that can already

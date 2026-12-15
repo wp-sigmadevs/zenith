@@ -2,9 +2,11 @@
 //!
 //! 56.1 is the pure core: the passphrase key, the AEAD envelope and its parser. 56.2 decides
 //! what may leave the machine (strip, secret scan, path rules) and which pulled values need a
-//! confirm prompt. 56.4 adds `github`, the only module that touches the network; the rest touches
-//! neither the network, the disk nor the UI.
+//! confirm prompt. 56.4 adds `github`, the only module that touches the network. 56.5c adds the
+//! local disk (`local_files` reads, `apply` backs up and writes, `private_fs` is the real file
+//! system); the rest touches neither the network, the disk nor the UI.
 
+mod apply;
 mod backup;
 mod classify;
 pub mod device_flow;
@@ -15,6 +17,7 @@ pub mod gist;
 pub mod github;
 mod jsonc;
 pub mod keychain;
+mod local_files;
 mod merge;
 mod payload;
 mod private_fs;
@@ -29,11 +32,13 @@ mod test_support;
 mod validators;
 mod value_scan;
 
+pub use apply::*;
 pub use backup::*;
 pub use classify::*;
 pub use engine::*;
 pub use envelope::*;
 pub use files::*;
+pub use local_files::*;
 pub use merge::Side;
 pub use payload::*;
 pub use private_fs::*;

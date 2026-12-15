@@ -83,6 +83,10 @@ impl fmt::Debug for FileInput<'_> {
 pub struct Redacted(String);
 
 impl Redacted {
+    pub(crate) fn new(text: String) -> Self {
+        Self(text)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
