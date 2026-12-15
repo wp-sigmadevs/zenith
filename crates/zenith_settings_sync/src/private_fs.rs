@@ -177,15 +177,19 @@ impl PrivateFs for DiskPrivateFs {
 
     fn remove_dir_all(&self, path: &Path) -> Result<(), FsError> {
         let (parent, name) = self.split_leaf(path)?;
-        self.check_dirs(&parent)?;
+        match self.check_dirs(&parent) {
+            Ok(()) => {}
+            // Nothing to remove: idempotent, like a missing leaf.
+            Err(FsError(ErrorKind::NotFound)) => return Ok(()),
+            Err(error) => return Err(error),
+        }
         let target = self.root.join(&parent).join(name);
         match std::fs::symlink_metadata(&target) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                // The link only, never what it points to.
-                std::fs::remove_file(&target).map_err(io)
-            }
+            // A directory is removed with its contents (std does not follow symlinks inside).
             Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&target).map_err(io),
-            Ok(_) => Err(invalid()),
+            // A symlink (the link only, never what it points to), a regular file, a FIFO or a
+            // socket is unlinked and never opened, so a stray entry cannot block the prune.
+            Ok(_) => std::fs::remove_file(&target).map_err(io),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
             Err(error) => Err(io(error)),
         }
@@ -223,7 +227,7 @@ impl PrivateFs for DiskPrivateFs {
             return Err(invalid());
         }
         let mut bytes = Vec::new();
-        file.take(max as u64 + 1)
+        file.take((max as u64).saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(io)?;
         Ok(Some(bytes))

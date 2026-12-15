@@ -249,19 +249,106 @@ fn read_private_reads_at_most_max_plus_one_and_refuses_non_files() {
     assert_eq!(disk.read_private(&root.join("dir"), 10), Err(invalid()));
 }
 
-// `mkfifo` has no safe std API; a test-only child process makes the FIFO.
+/// A FIFO at `path`. `mkfifo` has no safe std API, so a test-only child process makes it.
 #[allow(clippy::disallowed_methods)]
-#[test]
-fn read_private_does_not_block_on_a_fifo() {
-    let (_temp, root, disk) = setup();
-    disk.create_dir_private(&root).unwrap();
-    let fifo = root.join("pipe");
+fn make_fifo(path: &Path) {
     let made = std::process::Command::new("mkfifo")
-        .arg(&fifo)
+        .arg(path)
         .status()
         .unwrap();
     assert!(made.success());
-    assert_eq!(disk.read_private(&fifo, 10), Err(invalid()));
+}
+
+#[test]
+fn read_private_does_not_block_on_a_fifo() {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::time::Duration;
+
+    let (_temp, root, disk) = setup();
+    disk.create_dir_private(&root).unwrap();
+    let fifo = root.join("pipe");
+    make_fifo(&fifo);
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let reader = {
+        let fifo = fifo.clone();
+        std::thread::spawn(move || sender.send(disk.read_private(&fifo, 10)).ok())
+    };
+    let result = receiver.recv_timeout(Duration::from_secs(5));
+    if result.is_err() {
+        // Open the write end (O_RDWR|O_NONBLOCK never blocks) so the stuck reader can finish.
+        let _unblock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+        reader.join().ok();
+        panic!("read_private blocked on a FIFO");
+    }
+    assert_eq!(result, Ok(Err(invalid())));
+}
+
+#[test]
+fn read_private_with_a_huge_max_does_not_overflow() {
+    let (_temp, root, disk) = setup();
+    disk.create_dir_private(&root).unwrap();
+    fs::write(root.join("a.json"), b"abc").unwrap();
+    assert_eq!(
+        disk.read_private(&root.join("a.json"), usize::MAX),
+        Ok(Some(b"abc".to_vec()))
+    );
+}
+
+#[test]
+fn remove_dir_all_unlinks_a_stray_file_or_fifo_and_never_opens_it() {
+    let (_temp, root, disk) = setup();
+    let backups = root.join("backups");
+    disk.create_dir_private(&backups).unwrap();
+    let file = backups.join(STAMP);
+    fs::write(&file, b"stray").unwrap();
+    assert_eq!(disk.remove_dir_all(&file), Ok(()));
+    assert!(fs::symlink_metadata(&file).is_err());
+    let fifo = backups.join("20261215T120406Z");
+    make_fifo(&fifo);
+    assert_eq!(disk.remove_dir_all(&fifo), Ok(()));
+    assert!(fs::symlink_metadata(&fifo).is_err());
+}
+
+#[test]
+fn a_stray_stamp_named_file_does_not_stop_the_prune() {
+    let (_temp, root, disk) = setup();
+    let backups = root.join("backups");
+    for n in 0..crate::KEEP_RUNS {
+        let stamp = format!("20261215T1204{n:02}Z");
+        backup_files(&disk, &backups, &stamp, &[("keymap.json", b"k")]).unwrap();
+    }
+    fs::write(backups.join("20000101T000000Z"), b"stray").unwrap();
+    backup_files(
+        &disk,
+        &backups,
+        "20261215T130000Z",
+        &[("keymap.json", b"k")],
+    )
+    .unwrap();
+    let names = disk.list_dir(&backups).unwrap();
+    assert!(!names.contains(&"20000101T000000Z".to_string()));
+    assert!(names.contains(&"20261215T130000Z".to_string()));
+    assert_eq!(names.len(), crate::KEEP_RUNS);
+}
+
+#[test]
+fn remove_dir_all_under_a_missing_parent_is_ok_but_a_symlinked_parent_is_refused() {
+    let (temp, root, disk) = setup();
+    let leaf = root.join("backups").join(STAMP);
+    assert_eq!(disk.remove_dir_all(&leaf), Ok(()));
+    disk.create_dir_private(&root).unwrap();
+    assert_eq!(disk.remove_dir_all(&leaf), Ok(()));
+    let elsewhere = temp.path().join("else");
+    fs::create_dir_all(elsewhere.join(STAMP)).unwrap();
+    symlink(&elsewhere, root.join("backups")).unwrap();
+    assert_eq!(disk.remove_dir_all(&leaf), Err(invalid()));
+    assert!(elsewhere.join(STAMP).exists());
 }
 
 #[test]

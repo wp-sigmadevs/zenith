@@ -2,7 +2,7 @@
 //!
 //! `data_dir()/settings_sync/backups/<utc-stamp>/<path>`; the last 20 runs are kept. Backups hold
 //! secrets, so directories are 0700 and files 0600. The file system is a trait so this stays
-//! pure; the runtime (56.5) implements it over `fs::Fs`.
+//! pure; the runtime implements it over `std::fs` in `private_fs.rs` (`DiskPrivateFs`).
 use std::path::{Path, PathBuf};
 
 use crate::files::{PathError, check_path};
