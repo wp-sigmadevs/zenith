@@ -23,6 +23,7 @@ Zenith = fork of Zed aiming at full PhpStorm/WebStorm parity (classic + agentic 
 ## Conventions
 
 - Commits: conventional (`docs:`, `feat(zed-kit):`, `fix:`, `chore:`) — a hook rejects others.
+- Git flow (owner, 2026-12-15): plain pushes to the work branch go direct, no PR. Merging INTO `develop` or `main` is by pull request (`gh pr create -R wp-sigmadevs/zenith`), opened only on the owner's word; the owner merges. PR body = commit list, gate results with rc, Issues list. Push only on the owner's explicit word.
 - Fork naming: crates `zenith_*`, umbrella `zenith`, settings key `"zenith"`, branch `zenith`, data dir `paths::data_dir()` (macOS `~/Library/Application Support/Zenith`), bundle `Zenith.app`. New `zenith_*` crates: GPL-3.0-or-later.
 - All fork code in new crates; upstream files get one-line hooks only (project-docs/plan/02). Extension/LS-first where possible (project-docs/plan/16). Shared UI (tokens, ZButton, dialogs, focus, motion) lives in `zenith_ui`; other helpers stay in their feature crate (`zenith_core` is not built, project-docs/plan/15).
 - Supercharger hook blocks writes under `~/.config/` — give the user the exact edit instead; never work around it.
