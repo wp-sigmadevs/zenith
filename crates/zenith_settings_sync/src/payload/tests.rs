@@ -120,6 +120,36 @@ fn unknown_missing_and_mistyped_fields_are_malformed() {
         .into_bytes(),
         // not UTF-8
         vec![0xFF],
+        // not UTF-8, inside a string value
+        [
+            b"{\"written_at\":\"2026-12-15T10:00:00Z\",\"machine\":\"0a1b2c3d\",\"files\":{\"settings.json\":{\"sha256\":\"x\",\"text\":\"a".as_slice(),
+            &[0xFF],
+            b"b\"}},\"extensions\":[]}".as_slice(),
+        ]
+        .concat(),
+        // a repeated top-level field, the first one bad
+        format!(
+            "{{\"written_at\":\"nope\",\"written_at\":\"{WRITTEN_AT}\",\"machine\":\"{MACHINE}\",\"files\":{{}},\"extensions\":[]}}"
+        )
+        .into_bytes(),
+        // a repeated file field
+        format!(
+            "{{\"written_at\":\"{WRITTEN_AT}\",\"machine\":\"{MACHINE}\",\"files\":{{\"settings.json\":{{\"sha256\":\"{SHA_ABC}\",\"text\":\"abc\",\"text\":\"abc\"}}}},\"extensions\":[]}}"
+        )
+        .into_bytes(),
+        // null where a value is required
+        format!(
+            "{{\"written_at\":\"{WRITTEN_AT}\",\"machine\":\"{MACHINE}\",\"files\":null,\"extensions\":[]}}"
+        )
+        .into_bytes(),
+        format!(
+            "{{\"written_at\":\"{WRITTEN_AT}\",\"machine\":\"{MACHINE}\",\"files\":{{\"settings.json\":{{\"sha256\":\"{SHA_ABC}\",\"text\":null}}}},\"extensions\":[]}}"
+        )
+        .into_bytes(),
+        format!(
+            "{{\"written_at\":\"{WRITTEN_AT}\",\"machine\":\"{MACHINE}\",\"files\":{{\"settings.json\":{{\"sha256\":null,\"text\":\"abc\"}}}},\"extensions\":[]}}"
+        )
+        .into_bytes(),
         // trailing garbage
         [doc(&[]), b" x".to_vec()].concat(),
     ];
@@ -289,7 +319,12 @@ fn written_at_must_be_exact_utc_rfc3339() {
         "2026-12-15T24:00:00Z",
         "2026-12-15T10:60:00Z",
         "2026-12-15T10:00:60Z",
-        "2026-12-1\u{0661}T10:00:00Z",
+        "2026-12-00T10:00:00Z",
+        "2026-00-15T10:00:00Z",
+        "2026-04-31T10:00:00Z",
+        // 20 bytes with a non-digit where a digit belongs; `1:` would read as 10 if unchecked
+        "2026-1a-15T10:00:00Z",
+        "2026-12-1:T10:00:00Z",
         "+026-12-15T10:00:00Z",
     ] {
         let err = parse_err(&doc_with(bad, MACHINE, &[], "[]"));
