@@ -55,6 +55,15 @@ impl PrivateFs for MemFs {
         self.nodes.borrow_mut().retain(|p, _| !p.starts_with(path));
         Ok(())
     }
+
+    fn read_private(&self, path: &Path, max: usize) -> Result<Option<Vec<u8>>, FsError> {
+        Ok(self
+            .file(path.to_str().unwrap_or_default())
+            .map(|(bytes, _)| {
+                let end = bytes.len().min(max.saturating_add(1));
+                bytes[..end].to_vec()
+            }))
+    }
 }
 
 const ROOT: &str = "/data/settings_sync/backups";

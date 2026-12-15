@@ -108,6 +108,15 @@ impl SyncState {
             .ok_or(StateError::Invalid)
     }
 
+    /// Reads `dir/state.json`; `Ok(None)` when there is none yet. A file over `MAX_STATE_BYTES`
+    /// is `TooLarge`, and anything `from_bytes` refuses is `Invalid`.
+    pub fn load(fs: &dyn PrivateFs, dir: &Path) -> Result<Option<Self>, StateError> {
+        match fs.read_private(&dir.join(STATE_FILE), MAX_STATE_BYTES)? {
+            None => Ok(None),
+            Some(bytes) => Self::from_bytes(&bytes).map(Some),
+        }
+    }
+
     /// Writes `dir/state.json` with mode 0600.
     pub fn save(&self, fs: &dyn PrivateFs, dir: &Path) -> Result<(), StateError> {
         fs.create_dir_private(dir)?;

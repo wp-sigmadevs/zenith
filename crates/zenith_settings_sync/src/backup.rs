@@ -34,6 +34,9 @@ pub trait PrivateFs {
     /// Names of the entries directly inside the directory.
     fn list_dir(&self, path: &Path) -> Result<Vec<String>, FsError>;
     fn remove_dir_all(&self, path: &Path) -> Result<(), FsError>;
+    /// At most `max + 1` bytes of a regular file; `Ok(None)` if missing. Never follows a symlink,
+    /// never blocks on a FIFO.
+    fn read_private(&self, path: &Path, max: usize) -> Result<Option<Vec<u8>>, FsError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

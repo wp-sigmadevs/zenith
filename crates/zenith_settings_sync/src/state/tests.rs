@@ -83,3 +83,15 @@ fn a_tampered_state_file_is_refused_not_trusted() {
     let huge = vec![b' '; MAX_STATE_BYTES + 1];
     assert_eq!(SyncState::from_bytes(&huge), Err(StateError::TooLarge));
 }
+
+#[test]
+fn load_reads_back_what_save_wrote_and_none_when_absent() {
+    let fs = MemFs::default();
+    let dir = Path::new("/data/settings_sync");
+    assert_eq!(SyncState::load(&fs, dir), Ok(None));
+    fs.write_private(&dir.join(STATE_FILE), b"x").unwrap();
+    assert_eq!(SyncState::load(&fs, dir), Err(StateError::Invalid));
+    let state = state();
+    state.save(&fs, dir).unwrap();
+    assert_eq!(SyncState::load(&fs, dir), Ok(Some(state)));
+}
