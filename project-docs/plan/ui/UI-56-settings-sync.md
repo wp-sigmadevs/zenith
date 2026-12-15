@@ -404,6 +404,64 @@ Settings struct: `ZenithSyncSettingsContent` in `crates/settings_content/src/zen
 | network error | status `Failed`, no retry until next trigger |
 | status item | hidden when off; tooltip strings exact: `"Settings synced 12:04"`, `"Settings sync needs you: keymap.json conflict"` |
 
+#### 56.5b-1 test rows
+
+Planned by lead-engineer (Opus) 2026-12-15 from code at `6eb4f33155`. Scope: status model, `Entity<SettingsSync>`, startup load. No sync run, no watcher, no UI, no `zenith::init` call (D13).
+
+Builds on (code at `6eb4f33155`):
+- `keychain.rs`: `Keychain` :42, `SystemKeychain` :49, `KEYCHAIN_TIMEOUT` 120 s :19 via `timed` :75 (a timeout becomes `Timeout`, never retried inside), `load_github_token` :153, `load_sync_key` :193, `delete_github_token` :171 (reads before deleting), `GITHUB_ENTRY` :21, `key_entry` :67. 56.5b-1 never shows `SIGNED_OUT_TEXT` :24.
+- `github.rs`: `Transport::new` :244 (one per process; rate gate :212-233 on the executor clock), `GithubClient::connect` :359 (`GET /user`; 401 → `Unauthorized` :285; 403/429 → `RateLimited { retry_after }` :287-291; transport error or 30 s timeout → `Network`). `rate_wait` reads `SystemTime::now()` for `x-ratelimit-reset` (:288), so the rows use `retry-after` only.
+- `state.rs`: `SyncState` :73, `load(fs, dir)` :113 (`Ok(None)` when absent), `StateError::{Invalid, TooLarge, Fs}` :24. `backup.rs`: `PrivateFs` :31, `FsError` :20. `private_fs.rs`: `DiskPrivateFs::new` :40 (blocks; background thread only).
+- `sync_settings.rs`: `SyncSettings.enabled` :20; register/toggle as in `sync_settings/tests.rs:54-73`. `engine.rs`: nothing called; the loaded `SyncState` stays in the entity for 56.5c-2.
+- gpui: `App::http_client` `gpui/src/app.rs:2347`, `set_global` :2848, `Context::observe_global` `gpui/src/app/context.rs:163` (in-tree use `zenith_ide_server/src/server.rs:763`); `paths::data_dir` `paths/src/paths.rs:144`.
+
+Files: NEW `src/status.rs` + `src/status/tests.rs`, `src/runtime.rs` + `src/runtime/tests.rs`, `src/test_support.rs` (`#[cfg(test)]`). EDIT `src/zenith_settings_sync.rs` (`mod` lines, `pub use`), `Cargo.toml` (`paths.workspace = true`; already in root `Cargo.toml:483`). No other dependency, no upstream line. Not touched: `keychain.rs`, `github.rs` (56.5b-2), `crates/zenith` (D13).
+
+Design the rows pin:
+- `Deps { http: Arc<dyn HttpClient>, keychain: Arc<dyn Keychain>, state_fs: Arc<dyn PrivateFs + Send + Sync>, state_dir: PathBuf, clock: Arc<dyn WallClock> }`. `Deps::system(cx)` = `cx.http_client()`, `SystemKeychain`, `DiskPrivateFs::new(paths::data_dir().join("settings_sync"))`, `SystemWallClock`.
+- `init_with(deps, cx)` sets `GlobalSettingsSync(Entity<SettingsSync>)` once; a second call does nothing. The entity owns one `Arc<Transport>` for every load.
+- Load order: state (background thread), token, `connect`, key. The key is read only when the state has both `gist_id` and `sync_id`. One `Task` slot, dropped on disable.
+- `retry(cx)` reruns the whole load (state included) and does nothing while a load runs. No timer.
+- The settings watch compares the old and new `enabled` only.
+- Outcomes: state `Invalid`/`TooLarge` → NeedsYou StateDamaged (file untouched, token kept, only 56.5f "Set up again" clears it); state `Fs` error → Failed StateUnreadable. Token `None`/`BadEntry` → NeedsYou SignIn (entry kept). Keychain `Timeout` → NeedsYou KeychainNoAnswer; `Failed` → Failed Keychain. `Unauthorized` → `delete_github_token`, key kept, SignInAgain. `Network` → Failed Network. `RateLimited` → RateLimited until local now + `retry_after`, rounded up to the minute. Other `GithubError` → Failed Unexpected. No gist link → NeedsYou FinishSetup. Key `None`/`BadEntry` → NeedsYou Passphrase.
+
+Fixtures: `SYNC_ID` = `0b1c2d3e-4f50-4162-8394-a5b6c7d8e9f0`. STATE = `{"gist_id":"aa5a315d61ae9438b18d","sync_id":"<SYNC_ID>","login":"octo-cat","generation_seen":3}`. Token `gho_SECRET` (test placeholder) under account `octo-cat`; key `[7u8; 32]`. `GET /user` answers 200 `{"login":"octo-cat"}` unless the row says otherwise. Wall clock 2026-12-15 12:29:00 local. Event log: S = `read state.json`, T = `read zenith-settings-sync:github`, U = `GET https://api.github.com/user`, K = `read zenith-settings-sync:key:<SYNC_ID>`, D = `delete zenith-settings-sync:github`.
+
+| # | Test (kind) | Input | Expected |
+|---|---|---|---|
+| 1 | `status_tooltips_are_exact` (`#[test]`) | every `Status` | Off → `None`; Syncing → `"Syncing settings…"`; Ready → `"Settings sync is on"`; Synced 12:04 → `"Settings synced 12:04"`; NeedsYou SignIn → `"Settings sync needs you: sign in with GitHub"`; StateDamaged → `"Settings sync needs you: the sync state file is damaged"`; FinishSetup → `"Settings sync needs you: finish setting up sync"`; Passphrase → `"Settings sync needs you: enter your sync passphrase"`; KeychainNoAnswer → `"Settings sync needs you: the Keychain did not answer"`; SignInAgain → `"Sign in to GitHub again"`; Failed Network → `"Settings sync failed: could not reach GitHub"`; Unexpected → `"Settings sync failed: GitHub answered in an unexpected way"`; Keychain → `"Settings sync failed: the Keychain could not complete the request"`; StateUnreadable → `"Settings sync failed: could not read the sync state file"`; RateLimited 12:31 → `"GitHub rate limit, try again after 12:31"`; `label() == tooltip()` for each; none contains `Zed` |
+| 2 | `rate_limit_time_rounds_up` (`#[test]`) | (local now, retry_after) | (12:29:00, 120 s) → `12:31`; (12:29:01, 120 s) → `12:32`; (23:59:30, 60 s) → `00:01`; (12:29:00, 3600 s) → `13:29` |
+| 3 | `off_does_nothing` (gpui) | `enabled` false; STATE, token, key stored; `init_with` twice | log `[]`; 0 HTTP; tooltip `None`; one global entity (same `entity_id`) |
+| 4 | `signed_out_needs_sign_in` (gpui) | enabled; no state.json; no token | log `[S, T]`; 0 HTTP; `"Settings sync needs you: sign in with GitHub"` |
+| 5 | `startup_load_order` (gpui) | enabled; STATE, token, key | before parking `"Syncing settings…"`; after: log exactly `[S, T, U, K]`, 1 HTTP, `"Settings sync is on"`, login `octo-cat`, key in memory `[7u8; 32]`, `{:?}` of the entity state lacks `gho_SECRET` |
+| 6 | `damaged_state_needs_you` (gpui) | state.json `{"gist_id":` and, separately, `{"gist_id":"aa5a315d61ae9438b18d","token":"x"}`; token stored | each: log `[S]`, 0 HTTP, `"Settings sync needs you: the sync state file is damaged"`, file bytes unchanged, token still stored; `retry` → log `[S, S]`, same tooltip, bytes unchanged |
+| 7 | `no_gist_link_needs_setup` (gpui) | token; (a) no state.json, (b) state `{"gist_id":"aa5a315d61ae9438b18d"}` | log `[S, T, U]` (no K); `"Settings sync needs you: finish setting up sync"` |
+| 8 | `missing_key_needs_passphrase` (gpui) | STATE, token, no key entry | log `[S, T, U, K]`; `"Settings sync needs you: enter your sync passphrase"` |
+| 9 | `keychain_timeout_pauses` (gpui) | STATE; the token read never answers | at 119 s `"Syncing settings…"`; at 121 s `"Settings sync needs you: the Keychain did not answer"`; log `[S, T]` (no D); 0 HTTP; token still stored; no status text contains `Signed out` |
+| 10 | `retry_after_timeout_rereads_once` (gpui) | row 9, then the token read answers; `retry` called twice without parking | log `[S, T, S, T, U, K]`; `"Settings sync is on"` |
+| 11 | `unauthorized_on_connect` (gpui) | STATE, token, key; `GET /user` 401 | log `[S, T, U, T, D]` (no K); 1 HTTP; `"Sign in to GitHub again"`; token entry gone; key entry still `[7u8; 32]` |
+| 12 | `network_error_on_connect` (gpui) | STATE, token, key; HTTP client returns `Err` ("down") | `"Settings sync failed: could not reach GitHub"`; log `[S, T, U]`; token kept; after `advance_clock(600 s)` still 1 HTTP, same log; no status text contains `down` or `gho_SECRET` |
+| 13 | `rate_limit_on_connect` (gpui) | STATE, token, key; first `GET /user` 429 `retry-after: 120`, then 200 | `"GitHub rate limit, try again after 12:31"`; `retry` at +60 s: still 1 HTTP, same tooltip; `retry` at +121 s: 2 HTTP, `"Settings sync is on"` |
+| 14 | `enable_disable_watch` (gpui) | off → enable → `debounce_seconds` 5 → 10 → disable → token read hangs, enable → disable → `advance_clock(121 s)` | off: log `[]`; enable: `[S, T, U, K]`, Ready; debounce change: log unchanged; disable: tooltip `None`, key and client dropped from memory, no D, both Keychain entries still stored; hang + enable: log gains `[S, T]`; disable, then 121 s: tooltip stays `None` (task dropped; no NeedsYou) |
+
+Sabotage cases (show each red, then restore):
+
+| Break | Red row |
+|---|---|
+| read the key before `connect` | 5, 11 |
+| skip `delete_github_token` on 401, or also call `delete_sync_key` | 11 |
+| ignore `enabled` at startup | 3 |
+| treat `StateError::Invalid` as no state (`Ok(None)`) | 6 |
+| retry `connect` on a 30 s timer after `Network` | 12 |
+| map a Keychain `Timeout` to signed out, or delete the token | 9 |
+| build a new `Transport` for each load | 13 |
+
+Seams that exist: the `Keychain` trait, `FakeHttpClient`, the executor clock (`advance_clock`, `keychain.rs:328`), `Transport::new`, `PrivateFs`. Seams to add: `WallClock` trait + `SystemWallClock` in `runtime.rs` (*verify* chrono `Local` builds here; `journal.rs:68` relies on it); in `test_support.rs`: `FakeKeychain` (copy of `keychain.rs:255-319` plus the event log and a one-shot "hang next read"), `MemStateFs` (Mutex-based `PrivateFs`; `MemFs` uses `RefCell` and cannot cross threads), `FakeWallClock` (start time plus executor elapsed time), and an HTTP tap logging `GET <url>` and counting requests.
+
+Gate: the §7 preamble, plus `rg -n 'log::' crates/zenith_settings_sync/src/runtime.rs crates/zenith_settings_sync/src/status.rs` must print nothing. Reviewers: security-engineer + Opus (T2), and performance-engineer (state read and Keychain stay off the main thread).
+
+Open points for the owner (planner's wording; decide before 56.5b-1 builds): (1) strings not in the plan: "Settings sync is on", "…needs you: finish setting up sync", "…enter your sync passphrase", "…the Keychain did not answer" (the 56.5 brief had "The Keychain did not answer. Sync is paused."); (2) rate-limit text: §5.2 says "retrying after 12:31", rows use "try again after" because nothing retries on its own, so §5.2 changes to match; (3) a token entry in the wrong format (`BadEntry`) maps to "sign in with GitHub" and the entry is kept; (4) "Retry" restarts the whole load, state included. Known mismatch: `state.rs:39` `is_login` (≤39 chars, no `_`) vs `github.rs:184` `valid_login` (≤64, `_` allowed), matters at the 56.5b-2 rename.
+
 ### 56.6 UI: sign-in, passphrase, conflict, exec confirm, section dialog — T2
 - Files: `src/ui/*.rs` on UI-55 `AlertDialog`/`DialogFrame`, `ZButton`, `ZCheckbox`, a masked `ZField` *verify kit name*.
 - Tests: `test_passphrase_mismatch_disables_primary`, `test_passphrase_min_length` (11 chars ⇒ error text "Use at least 12 characters"; 12 ⇒ no error; S5), `test_wrong_passphrase_keeps_focus`, `test_conflict_enter_keeps_local`, `test_conflict_escape_writes_nothing`, `test_exec_confirm_enter_applies_without_these`, `test_device_code_copy_button`, `test_labels_never_say_zed` (scan all strings in the crate for `Zed`), `test_copy_never_says_private_gist` (S1), Tab order tests as UI-55. **Themes (S9):** each dialog (sign-in code, passphrase new/enter, conflict, exec confirm, extensions, section signed out/in) is rendered under the default light and the default dark theme; the test asserts the text and icon colours are the theme tokens (`text`, `text_muted`, `status.warning`, `status.error`), not literals, and an owner screenshot pair per dialog is attached to the PR (rendered check, else UNKNOWN).
