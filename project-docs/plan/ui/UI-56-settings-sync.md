@@ -466,6 +466,70 @@ Gate: the §7 preamble, plus `rg -n 'log::' crates/zenith_settings_sync/src/runt
 
 Open points, decided by the owner 2026-12-15 as D14-D17 (recommendations accepted): (1) strings not in the plan: "Settings sync is on", "…needs you: finish setting up sync", "…enter your sync passphrase", "…the Keychain did not answer" (the 56.5 brief had "The Keychain did not answer. Sync is paused."); (2) rate-limit text: §5.2 says "retrying after 12:31", rows use "try again after" because nothing retries on its own, so §5.2 changes to match; (3) a token entry in the wrong format (`BadEntry`) maps to "sign in with GitHub" and the entry is kept; (4) "Retry" restarts the whole load, state included. Known mismatch: `state.rs:39` `is_login` (≤39 chars, no `_`) vs `github.rs:184` `valid_login` (≤64, `_` allowed), matters at the 56.5b-2 rename.
 
+#### 56.5b-2 test rows
+
+Planned by lead-engineer (Opus) 2026-12-15 from code at `961c5054dd`. Scope: one login rule (D17), account identity, sign-out, 401. No sync run, no UI, no `zenith::init` (D13). No new dependency (SHA-256 via `ring::digest`, as `state.rs:7`), no upstream line. Status: PLAN, owner points below not yet decided.
+
+Builds on (code at `961c5054dd`):
+- `keychain.rs`: `SIGNED_OUT_TEXT` :24; `delete_entry` :115 reads, then deletes whatever is stored; `save_github_token` :134; `load_github_token` :153 checks the account only with `valid_login` :164; `delete_github_token` :171; `delete_sync_key` :217. Tests: `GithubClient` literal :248, `octo-cat_1` :336/:342/:349, bad logins :498.
+- `github.rs`: `MAX_LOGIN_CHARS` 64 :50, `GithubToken` :112, `valid_login` :184 (≤64, `_` allowed), `GithubClient` :345, `User { login }` :351, `connect` :359 (login check :367). Tests: `octo-cat_1` :856/:863, bad logins :867.
+- `state.rs`: `is_login` :39 (≤39, no `_`), used only at :105; `SyncState` :73. `gist.rs` T4 compares `o.login == self.login` (:127, :206, :245), both read fresh from GitHub, so a rename passes. Test literals :384, :809.
+- `runtime.rs`: `Session` :74, `retry` :132, disable drops the load :157, `start_load` :164, `load` :203 throws the token's account away (`_login` :227), `sign_in_again` :266 deletes without checking :268. `status.rs`: `NeedsYou::SignInAgain` :35, text :73 (kept).
+- GitHub docs (checked 2026-12-15): `GET /user` `id` is required (int64). Usernames are letters, digits and `-`, at most 39 characters. Managed users get `name_shortcode` and "cannot create gists".
+
+Design the rows pin:
+- **D17, one rule.** `valid_login` = 1..=39 bytes of `[A-Za-z0-9-]` (`MAX_LOGIN_CHARS` 39). `is_login` is removed; `state.rs:105` calls `crate::github::valid_login`.
+- **Identity is the numeric user id, not the login** (a rename cannot be told from a different account by login alone, and a freed login can be claimed by someone else). `User { login, id: u64 }`: a missing or non-integer `id` is `Malformed`. `GithubClient.user_id` added. `SyncState.user_id: Option<u64>` (§4.5); `from_bytes` refuses a state with `gist_id` + `sync_id` but no `user_id` (`Invalid`); 56.5f writes it when linking.
+- After `connect`, with a full link: same id, new login = rename (in-memory `state.login` takes the new login, then K; `state.json` changes only at the next state save, 56.5c-2). Other id = `NeedsYou::OtherAccount`: no K, nothing deleted (token, key, `state.json`), the client stays in memory so `login()` names who is signed in, key `None`. The Keychain account label is never used to decide identity and is not rewritten here.
+- **401.** `TokenFingerprint([u8;32])` = SHA-256 of the token bytes, `Debug` prints `***`, taken before `connect` moves the token. `delete_github_token_if(keychain, fp, cx) -> Task<Result<bool, KeychainError>>` deletes only when SHA-256(stored bytes) == fp; `delete_entry` becomes `delete_entry_if`, other callers pass always-true. On load, deleted or not ⇒ SignInAgain. `token_rejected(fp, cx)` (`pub(crate)`; the 56.5c-2 run calls it on `Unauthorized`) does nothing unless fp is the session client's; otherwise drops client and key from memory at once, then calls `delete_github_token_if`. The key entry and the state are never touched.
+- **`sign_out(cx)`** (`pub`, works whether sync is on or off): at once drops a running load, the client and the key; then `delete_github_token` (no check: the user asked), read `state.json`, `delete_sync_key(sync_id)`. A failing step stops the rest; status from `keychain_status`, no notice; `retry` repeats a failed sign-out. Success: `notice()` = `SIGNED_OUT_TEXT`; status SignIn, or Off while disabled. Damaged or unreadable state: token deleted, key step skipped, no notice, status DAMAGED / UNREADABLE. The status does not change while it runs.
+- **One task slot:** `task` + `busy: Option<Op>` (`Load`, `SignOut`, `Rejected`). Disable drops only `Load`. `retry`, enable and `token_rejected` do nothing while busy. Enable during a sign-out only sets the end status.
+- **New texts:** OTHER = `"Settings sync needs you: this Mac syncs with a different GitHub account"`; `SIGNED_OUT_TEXT` = `"Signed out. Zenith removed the GitHub token and the sync key from this Mac's Keychain. To revoke the token on GitHub too, remove Zenith at github.com/settings/applications."`
+
+Fixtures: the 56.5b-1 ones, with STATE + `"user_id":583231` and the default `GET /user` body `{"login":"octo-cat","id":583231}`. FP(x) = fingerprint of token x; `gho_NEWER` and `gho_OTHER` are test placeholders. Events S, T, U, K, D as in 56.5b-1, plus X = `delete zenith-settings-sync:key:<SYNC_ID>`. READY = after `[S, T, U, K]`, `"Settings sync is on"`. 56.5b-1 row 11 (`[S, T, U, T, D]`) must stay green without edits.
+
+| # | Test (kind) | Input | Expected |
+|---|---|---|---|
+| 1 | `login_rule_is_one` (`#[test]`) | `valid_login(L)` and `SyncState::from_bytes({"login":L})` | both accept `octo-cat`, `a`, 39×`a`, `-a`; both refuse `""`, 40×`a`, `octo_cat`, `mona-cat_octo`, `a b`, `a/b`, `é`, `octo-cat\n` |
+| 2 | `login_rule_at_every_door` (gpui) | `connect` answered `{"login":"octo_cat","id":1}`; token stored under account `octo_cat`; save for client login 40×`a` | `Err(Malformed)`; `load_github_token` `Err(BadEntry)`, entry kept; `Err(BadLogin)`, no write event |
+| 3 | `account_texts_are_exact` (`#[test]`, extends 56.5b-1 row 1) | `NeedsYou::OtherAccount`; `SIGNED_OUT_TEXT` | tooltip == OTHER, `label() == tooltip()`; the text equals the string above; neither contains `Zed` |
+| 4 | `rename_keeps_the_link` (gpui) | STATE, token (account `octo-cat`), key; `/user` `{"login":"octo-kat","id":583231}` | log `[S, T, U, K]`; READY; `login()` `octo-kat`; linked login in memory `octo-kat`; `state.json` bytes unchanged; token account still `octo-cat`; no write event; key `[7u8; 32]` |
+| 5 | `other_account_stops_before_the_key` (gpui) | as 4; `/user` `{"login":"mallory","id":999}` | log `[S, T, U]` (no K, no D); OTHER; `key()` `None`; token, key entry and `state.json` unchanged; `login()` `mallory` |
+| 6 | `reclaimed_login_is_another_account` (gpui) | as 4; `/user` `{"login":"octo-cat","id":999}` | same as row 5, `login()` `octo-cat` |
+| 7 | `full_link_needs_an_owner_id` (`#[test]` + gpui) | the 56.5b-1 STATE (no `user_id`); `{"user_id":-1}`; `{"gist_id":"aa5a315d61ae9438b18d"}` | `Err(Invalid)`, at runtime log `[S]`, DAMAGED, bytes unchanged; `Err(Invalid)`; `Ok` (FinishSetup path unchanged) |
+| 8 | `github_without_an_id_is_unexpected` (gpui) | `/user` `{"login":"octo-cat"}`, then `{"login":"octo-cat","id":"583231"}` | each: log `[S, T, U]`, `"Settings sync failed: GitHub answered in an unexpected way"`, token kept, no K |
+| 9 | `delete_if_matches_only` (gpui, keychain) | FP(`gho_SECRET`) against stored `gho_SECRET` / `gho_NEWER` / bytes `[0xff]` / nothing / read hangs | `Ok(true)`, entry gone / `Ok(false)` kept / `Ok(false)` kept / `Ok(false)` / at 121 s `Err(Timeout)`, entry kept |
+| 10 | `rejected_in_session_keeps_the_key` (gpui) | READY; `token_rejected(session fp)` | before parking: no client, `key()` `None`; after: log `[S, T, U, K, T, D]`; `"Sign in to GitHub again"`; token gone; key entry `[7u8; 32]`; state bytes unchanged; 1 HTTP |
+| 11 | `stale_rejections_delete_nothing` (gpui) | READY; (a) `token_rejected(FP(gho_OTHER))`; (b) store `gho_NEWER` under `octo-cat`, `token_rejected(session fp)`, then `retry` | (a) log unchanged, READY, client kept; (b) log gains `[T]` only, `gho_NEWER` kept, `"Sign in to GitHub again"`; retry gains `[S, T, U, K]`, READY, 2 HTTP |
+| 12 | `sign_out_token_then_key` (gpui) | READY; `sign_out` | before parking: no client, no key; after: log `[S, T, U, K, T, D, S, K, X]`; both entries gone; `"Settings sync needs you: sign in with GitHub"`; `notice()` == `SIGNED_OUT_TEXT`; `state.json` unchanged; 1 HTTP |
+| 13 | `sign_out_stops_at_a_token_failure` (gpui) | READY; `fail_next_read`; `sign_out`; then `retry` | log `[S, T, U, K, T]`; `"Settings sync failed: the Keychain could not complete the request"`; both entries kept; notice `None`; retry gains `[T, D, S, K, X]`, `SIGNED_OUT_TEXT` |
+| 14 | `sign_out_key_step_times_out` (gpui) | READY; `hang_read_of(K entry)`; `sign_out`; at +60 s `retry` and `token_rejected`; +121 s; `retry` | at 60 s log unchanged; at 121 s `"Settings sync needs you: the Keychain did not answer"`, log `[S, T, U, K, T, D, S, K]` (no X), token gone, key kept; retry gains `[T, S, K, X]`, `SIGNED_OUT_TEXT`, key gone |
+| 15 | `sign_out_beats_load_and_disable` (gpui) | STATE, token, key; `hang_next_read`; start, park at the hung T; `sign_out`; disable before parking; +121 s | log `[S, T, T, D, S, K, X]`; 0 HTTP; tooltip `None`; `SIGNED_OUT_TEXT`; both entries gone; no NeedsYou after 121 s |
+| 16 | `sign_out_with_damaged_state` (gpui) | state `{"gist_id":`, token, key; `sign_out` | load `[S]`, DAMAGED; then gains `[T, D, S]`; token gone, key entry kept; notice `None`; still DAMAGED |
+
+Sabotage cases (show each red, then restore):
+
+| Break | Red row |
+|---|---|
+| allow `_` or 64 characters in `valid_login`, or keep `is_login` | 1, 2 |
+| compare logins instead of ids, or read K before the account check | 4, 5, 6 |
+| accept a full link without `user_id` | 7 |
+| default a missing `id` to 0 or make it `Option` | 8 |
+| delete on a 401 without the fingerprint check (load or session) | 9, 11 |
+| delete the key on a session 401 | 10 |
+| key before token in `sign_out`, or continue after the token step fails | 13, 12 |
+| disable drops the sign-out task | 15 |
+
+Seams to add, in `test_support.rs`: `X`; `FakeKeychain::hang_read_of(entry)` (one-shot, by entry name); `Answer::user(&'static str)` (a 200 with that body). In `runtime.rs`: `#[cfg(test)]` `linked_login()` and `session_fingerprint()`, plus `pub notice()`. Reuse `World`, `FakeKeychain`, `MemStateFs`, `HttpTap`, `FakeWallClock`.
+
+Existing tests that change (owner point 1): `test_support.rs:29` STATE and `:278` (default `GET /user` body); `state/tests.rs:7-15` `state()` gains `user_id`; `keychain.rs:336/:342/:349` and `github.rs:856/:863` `octo-cat_1` → `octo-cat1` (D17); `GithubClient` literals `keychain.rs:248`, `gist.rs:384`, `gist.rs:809` gain `user_id`; the bad-login lists at `keychain.rs:498` and `github.rs:867` gain 40×`a` and `octo_cat`.
+
+Gate: the §7 preamble, plus `rg -n 'log::' crates/zenith_settings_sync/src/{runtime,status,keychain}.rs` must print nothing. Reviewers: security-engineer + Opus (T2).
+
+Risks: the Keychain has no compare-and-delete, so read, compare, delete is atomic only inside this process (a second process writing in between loses its token, never leaks); a sign-out with a damaged state leaves the key of an unknown sync id behind; managed users fail at `connect` with the generic "unexpected" text; unknown whether any legacy GitHub login is longer than 39 characters (docs say 39).
+
+Owner points (planner recommends yes to all): (1) changing the existing tests listed above (assertions stay, fixtures change to what GitHub and 56.5f actually send); (2) a damaged-state sign-out shows no notice ("Set up again" in 56.5f covers it); (3) no status text while a sign-out runs; (4) the OTHER wording; (5) a rename is saved to `state.json` only at the next run. Doc fixes to apply with the decision: §7 row 56.5b-2 Files add `github.rs`, `state.rs`, `status.rs`, `test_support.rs`; §4.5 add `"user_id"`; §5.2 "token deleted" → "the rejected token deleted if still stored"; the 56.5b-1 "Known mismatch" sentence is settled by D17 row 1.
+
 ### 56.6 UI: sign-in, passphrase, conflict, exec confirm, section dialog — T2
 - Files: `src/ui/*.rs` on UI-55 `AlertDialog`/`DialogFrame`, `ZButton`, `ZCheckbox`, a masked `ZField` *verify kit name*.
 - Tests: `test_passphrase_mismatch_disables_primary`, `test_passphrase_min_length` (11 chars ⇒ error text "Use at least 12 characters"; 12 ⇒ no error; S5), `test_wrong_passphrase_keeps_focus`, `test_conflict_enter_keeps_local`, `test_conflict_escape_writes_nothing`, `test_exec_confirm_enter_applies_without_these`, `test_device_code_copy_button`, `test_labels_never_say_zed` (scan all strings in the crate for `Zed`), `test_copy_never_says_private_gist` (S1), Tab order tests as UI-55. **Themes (S9):** each dialog (sign-in code, passphrase new/enter, conflict, exec confirm, extensions, section signed out/in) is rendered under the default light and the default dark theme; the test asserts the text and icon colours are the theme tokens (`text`, `text_muted`, `status.warning`, `status.error`), not literals, and an owner screenshot pair per dialog is attached to the PR (rendered check, else UNKNOWN).
