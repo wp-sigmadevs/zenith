@@ -22,4 +22,5 @@
 - [menus B4 R1 facts](menus-b4-r1-facts.md) — View Tool Windows built; AI_ONLY, minimap lead interim, terminal_panel linked() unsabotageable
 - [menus B5 R3 facts](menus-b5-r3-facts.md) — Window menu real action names, zed:: names unlinked, ToggleZoom vs ToggleEditorZoom
 - [menus B5 R4 facts](menus-b5-r4-facts.md) — app menu real zed:: names, leading-sep drop in fallback, theme rows emptied via View claim
+- [settings-sync chrono clock](settings-sync-chrono-clock.md) — chrono::Local does not build in zenith_settings_sync (no clock feature); fixed by the `clock` feature, owner-approved, shipped 56.5b-1
 - [menus B5 R5 facts](menus-b5-r5-facts.md) — Help menu real names, dev gate in resolve(cx), OpenLog pty caveat, Keymap D6 outcome
