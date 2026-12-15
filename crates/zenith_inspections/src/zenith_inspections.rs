@@ -37,6 +37,8 @@ pub struct Problem {
     pub path: PathBuf,
     pub line: u32,
     pub column: u32,
+    /// Exclusive 1-based UTF-16 end of the token at `column`, when known (PHPCS only).
+    pub end_column: Option<u32>,
     pub severity: Severity,
     pub message: String,
     pub rule: Option<String>,
@@ -229,6 +231,7 @@ pub fn parse_phpcs(output: &str) -> Result<Vec<Problem>> {
                 path: path.clone(),
                 line: message.line,
                 column: message.column,
+                end_column: None,
                 severity: if message.kind == "ERROR" {
                     Severity::Error
                 } else {
@@ -309,6 +312,7 @@ fn phpstan_files(report: PhpstanReport) -> Vec<Problem> {
                 path: path.clone(),
                 line: message.line.unwrap_or(1),
                 column: 1,
+                end_column: None,
                 severity: Severity::Error,
                 message: match message.tip {
                     Some(tip) => format!("{}\n{tip}", message.message),
@@ -339,6 +343,49 @@ pub fn char_column(line: &str, column: u32, tab_width: u32) -> u32 {
     utf16
 }
 
+/// Where the token at the 1-based UTF-16 `column` of `line` ends (exclusive, same
+/// units), so an underline can cover all of it. A token is a word (letters, digits,
+/// `_`, `$`), a run of spaces and tabs, or any other single character. `None` when
+/// the column is not on a character of the line. One pass, never re-scanning.
+pub fn token_end(line: &str, column: u32) -> Option<u32> {
+    #[derive(PartialEq)]
+    enum Class {
+        Word,
+        Blank,
+        Other,
+    }
+    let class = |character: char| {
+        if character.is_alphanumeric() || character == '_' || character == '$' {
+            Class::Word
+        } else if character == ' ' || character == '\t' {
+            Class::Blank
+        } else {
+            Class::Other
+        }
+    };
+    if column == 0 {
+        return None;
+    }
+    let mut position = 1u32;
+    let mut token: Option<Class> = None;
+    for character in line.chars() {
+        let width = character.len_utf16() as u32;
+        match &token {
+            None if position + width > column => {
+                let first = class(character);
+                if first == Class::Other {
+                    return Some(position + width);
+                }
+                token = Some(first);
+            }
+            Some(first) if class(character) != *first => return Some(position),
+            _ => {}
+        }
+        position += width;
+    }
+    token.map(|_| position)
+}
+
 /// A ruleset is small; a bigger one (or a device) is not read.
 const RULESET_MAX: u64 = 1024 * 1024;
 /// The most of a PHP file read to map tab columns; a bigger one keeps PHPCS's columns.
@@ -367,6 +414,7 @@ fn fix_tab_columns(problems: &mut [Problem], text: &str, tab_width: u32) {
     for problem in problems {
         if let Some(line) = lines.get(problem.line.saturating_sub(1) as usize) {
             problem.column = char_column(line, problem.column, tab_width);
+            problem.end_column = token_end(line, problem.column);
         }
     }
 }
@@ -386,12 +434,16 @@ pub fn publish_params(
     let diagnostics = problems
         .iter()
         .map(|problem| {
-            let position = lsp::Position::new(
-                problem.line.saturating_sub(1),
-                problem.column.saturating_sub(1),
-            );
+            let line = problem.line.saturating_sub(1);
+            let start = lsp::Position::new(line, problem.column.saturating_sub(1));
+            // Cover the whole token when the end is known; else zero-width, which
+            // upstream widens to one character.
+            let end = match problem.end_column {
+                Some(end) if end > problem.column => lsp::Position::new(line, end - 1),
+                _ => start,
+            };
             lsp::Diagnostic {
-                range: lsp::Range::new(position, position),
+                range: lsp::Range::new(start, end),
                 severity: Some(match problem.severity {
                     Severity::Error => DiagnosticSeverity::ERROR,
                     Severity::Warning => DiagnosticSeverity::WARNING,

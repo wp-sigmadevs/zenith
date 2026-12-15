@@ -22,6 +22,7 @@ fn test_phpcs_report_after_php_deprecation_notices() {
             line: 2,
             column: 19,
             severity: Severity::Error,
+            end_column: None,
             message: "Expected 1 space before opening brace; found 0".into(),
             rule: Some(
                 "Generic.Functions.OpeningFunctionBraceKernighanRitchie.SpaceBeforeBrace".into()
@@ -217,6 +218,7 @@ async fn test_each_analyzer_replaces_only_its_own_diagnostics(cx: &mut TestAppCo
         line,
         column,
         severity: Severity::Error,
+        end_column: None,
         message: message.into(),
         rule: None,
     };
@@ -283,6 +285,7 @@ fn test_phpcs_tab_columns_become_character_columns() {
         line: 2,
         column: 9,
         severity: Severity::Error,
+        end_column: None,
         message: String::new(),
         rule: None,
     }];
@@ -446,6 +449,7 @@ async fn saved_php_diagnostics(
                 line: 1,
                 column: 1,
                 severity: Severity::Error,
+                end_column: None,
                 message: "stale".into(),
                 rule: None,
             };
@@ -1002,6 +1006,7 @@ async fn test_suppress_actions_for_findings_on_the_cursor_line(cx: &mut TestAppC
         line,
         column: 6,
         severity: Severity::Error,
+        end_column: None,
         message: "m".into(),
         rule: rule.map(Into::into),
     };
@@ -1513,6 +1518,7 @@ fn test_keep_new_filters_by_line() {
         line,
         column: 1,
         severity: Severity::Error,
+        end_column: None,
         message: String::new(),
         rule: None,
     };
@@ -2034,4 +2040,99 @@ fn test_inspection_failure_parts() {
         failure_parts(&["a".to_string(), "b".to_string()]),
         ("PHP inspections failed", "a\nb".to_string())
     );
+}
+
+#[test]
+fn test_token_end_covers_the_token_at_the_column() {
+    // A word runs through letters, digits, `_` and `$`; the end is exclusive.
+    assert_eq!(token_end("echo $foo;", 6), Some(10));
+    assert_eq!(token_end("foo_bar1(", 1), Some(9));
+    // The last character of the line still has a token.
+    assert_eq!(token_end("echo $foo;", 10), Some(11));
+    // A run of blanks is one token, tabs included.
+    assert_eq!(token_end("    $a = 1;", 1), Some(5));
+    assert_eq!(token_end("\t\tfoo", 1), Some(3));
+    // Anything else is a single character.
+    assert_eq!(token_end("a-b", 2), Some(3));
+    // UTF-16 columns: `$s = '` is six units, the emoji takes columns 7 and 8.
+    assert_eq!(token_end("$s = '😀a';", 7), Some(9));
+    // Mid-word starts at the column, not the word's start.
+    assert_eq!(token_end("foo_bar1(", 5), Some(9));
+}
+
+#[test]
+fn test_token_end_is_none_outside_the_line() {
+    assert_eq!(token_end("abc", 4), None);
+    assert_eq!(token_end("", 1), None);
+    assert_eq!(token_end("abc", 0), None);
+}
+
+#[test]
+fn test_token_end_scans_a_one_mib_line_in_linear_time() {
+    let line = "a".repeat(1024 * 1024);
+    let started = std::time::Instant::now();
+    assert_eq!(token_end(&line, 1), Some(1_048_577));
+    assert_eq!(token_end(&line, 1_048_576), Some(1_048_577));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn test_fix_tab_columns_sets_the_end_after_mapping_tabs() {
+    let mut problems = vec![Problem {
+        path: PathBuf::from("/p/a.php"),
+        line: 2,
+        column: 9,
+        end_column: None,
+        severity: Severity::Error,
+        message: String::new(),
+        rule: None,
+    }];
+    fix_tab_columns(&mut problems, "<?php\n\t\t$foo = 1;\n", 4);
+    assert_eq!(problems[0].column, 3);
+    assert_eq!(problems[0].end_column, Some(7));
+    // A line the file does not have keeps what PHPCS said.
+    let mut missing = vec![Problem {
+        line: 9,
+        ..problems[0].clone()
+    }];
+    missing[0].end_column = None;
+    fix_tab_columns(&mut missing, "<?php\n", 4);
+    assert_eq!(missing[0].end_column, None);
+}
+
+#[test]
+fn test_publish_range_spans_the_token_for_phpcs_only() {
+    let problem = |end_column| Problem {
+        path: PathBuf::from("/project/a.php"),
+        line: 1,
+        column: 6,
+        end_column,
+        severity: Severity::Error,
+        message: "m".into(),
+        rule: None,
+    };
+    let range = |analyzer, end_column| {
+        let params = publish_params(
+            analyzer,
+            Path::new("/project/a.php"),
+            &[problem(end_column)],
+        )
+        .expect("params");
+        params.diagnostics[0].range
+    };
+    assert_eq!(
+        range(Analyzer::Phpcs, Some(10)),
+        lsp::Range::new(lsp::Position::new(0, 5), lsp::Position::new(0, 9))
+    );
+    // No end (PHPStan, or a file too big to read): the zero-width range as before.
+    let zero = lsp::Range::new(lsp::Position::new(0, 5), lsp::Position::new(0, 5));
+    assert_eq!(range(Analyzer::Phpstan, None), zero);
+    assert_eq!(range(Analyzer::Phpcs, None), zero);
+    // An end at or before the start never inverts the range.
+    assert_eq!(range(Analyzer::Phpcs, Some(6)), zero);
+    assert_eq!(range(Analyzer::Phpcs, Some(2)), zero);
 }
