@@ -151,7 +151,7 @@ Judged on the migrated text (built in 56.5a-2b, `facace58c4` + `e503a4607f`): th
 Struct anchors for the builder: `LspSettings.binary` `project.rs:275`, `BinarySettings{path,arguments,env}` :313, `DapSettingsContent.env` :483, `ContextServerCommand{path,args,env}` :598, `NodeBinarySettings` :1046, `JournalSettingsContent.path` `settings_content.rs:1220`, `SshConnection` :1464, `ProjectTerminalSettingsContent{shell,env,detect_venv}` `terminal.rs:15-30`, `agent_servers` `settings_content.rs:214`.
 
 ### 4.5 Local state `data_dir()/settings_sync/state.json` (0600)
-`{ "gist_id", "sync_id", "login", "generation_seen", "files": { "<path>": { "base_sha256", "base_text" } }, "extensions_base": [..], "extensions_ignored": [..] }`. `base_text` is the stripped text (no secrets) and feeds the 3-way merge. No token, no key.
+`{ "gist_id", "sync_id", "login", "user_id", "generation_seen", "files": { "<path>": { "base_sha256", "base_text" } }, "extensions_base": [..], "extensions_ignored": [..] }`. `base_text` is the stripped text (no secrets) and feeds the 3-way merge. No token, no key.
 
 ### 4.6 Settings key `zenith.sync` (machine-local, never synced)
 `{ "enabled": false, "settings": true, "keymap": true, "snippets": true, "themes": true, "extensions": true, "debounce_seconds": 5 }` (debounce clamped 2..=300). No `templates` kind: user templates are folders and `check_path` allows only a flat `templates/<name>`; the layout decision is pending before 56.5c. Timing (owner 2026-12-15, D11): option A now, drop the half-support from `check_path` in a later chunk; option B (`templates/<id>/manifest.json` + `template.<ext>`) later as its own T2 chunk after 56.5c-2; decide before sync ships in any DMG, since later a layout change needs a payload `format` bump.
@@ -186,7 +186,7 @@ Struct anchors for the builder: `LspSettings.binary` `project.rs:275`, `BinarySe
 
 - Echo: our own writes fire the watcher; their hash equals the new base ⇒ no push.
 - One run at a time (a `Task` slot; a trigger during a run sets "run again once").
-- Offline / 5xx: status error, retry on next trigger only; no background retry loop. 401 → status "sign in again", token deleted.
+- Offline / 5xx: status error, retry on next trigger only; no background retry loop. 401 → status "sign in again", the rejected token deleted if still stored.
 - 403/429 rate limit (verified: 5 000 req/h, secondary 80 content-creating/min, 500/h): store `not_before` = `retry-after` seconds, else `x-ratelimit-reset` when `x-ratelimit-remaining` is 0, else now + 60 s. Every trigger before it is a no-op with status "GitHub rate limit, try again after 12:31" (R0 S3; nothing retries on its own). A run makes at most GET + PATCH + GET.
 
 ### 5.3 Merge (JSON files)
@@ -211,6 +211,11 @@ Key-path 3-way merge over the parsed values (base, local, remote): a path change
 - **D15. Rate-limit text.** "GitHub rate limit, try again after 12:31" (nothing retries on its own).
 - **D16. Wrong-format token entry (`BadEntry`).** Shown as "sign in with GitHub"; the entry is kept, never deleted on a parse error.
 - **D17. Retry.** Restarts the whole load, state included. Login rule: `valid_login` (github.rs) becomes the single rule at 56.5b-2, taking the stricter `is_login` shape (at most 39 characters, no `_`), with a test row.
+- **D18. Account identity (owner 2026-12-15, 56.5b-2).** Decided by the numeric GitHub user id, stored as `user_id` in `state.json`; the login is display only. Existing test fixtures change to carry `user_id` and the `id` in the `GET /user` body (assertions unchanged); `octo-cat_1` becomes `octo-cat1` (D17).
+- **D19. Damaged-state sign-out.** Token deleted, key step skipped, no notice; 56.5f "Set up again" covers it.
+- **D20. Sign-out in progress.** No status text while it runs.
+- **D21. Other-account wording.** "Settings sync needs you: this Mac syncs with a different GitHub account".
+- **D22. Rename.** Saved to `state.json` only at the next run (56.5c-2); the id decides, not the login.
 
 ## 7. Build chunks
 
@@ -386,7 +391,7 @@ Split into chunks on 2026-12-15 (one crate, tests first; settings struct `Zenith
 | Chunk | Scope | Files | Lines |
 |---|---|---|---|
 | 56.5b-1 | Session core: status model and tooltip text, `Entity<SettingsSync>`, Deps/global, settings enable/disable watch, startup load order state → token → connect → key, Keychain timeout + retry, 401 / network / rate-limit on connect. New dep `paths` (workspace) | `status.rs`, `runtime.rs`, `test_support.rs` | ~300 |
-| 56.5b-2 | Account: login rename, sign_out (token first, then key), `SIGNED_OUT_TEXT` (`keychain.rs:24`) names the sync key, 401 during a session deletes the token and keeps the key | `runtime.rs`, `keychain.rs` | ~200 |
+| 56.5b-2 | Account: login rename, sign_out (token first, then key), `SIGNED_OUT_TEXT` (`keychain.rs:24`) names the sync key, 401 during a session deletes the rejected token (fingerprint check) and keeps the key; one login rule (D17); account identity by user id (D18) | `runtime.rs`, `keychain.rs`, `github.rs`, `state.rs`, `status.rs`, `test_support.rs` | ~450 |
 | 56.5c-1 | Local IO: `local_files.rs` reads enabled files, `MAX_FILE_BYTES`, refuse symlinks, `ensure_within`, refuse case clashes (including remote vs local names that differ only in case); `apply.rs` backup via `next_stamp`, then atomic write/delete | `local_files.rs`, `apply.rs` | ~300 |
 | 56.5c-2 | Pipeline: `run.rs` fetch / open / parse / plan / apply / build next payload (copy `extensions` unchanged until 56.7) / seal / `update_gist` / save state only after both succeed; `RemoteChanged` up to 3 tries; unclear PATCH check; machine tag = first 8 hex of `sha256_hex(hostname)` | `run.rs` | ~350 |
 | 56.5d | Triggers: one `fs.watch(config_dir)` filtered by `check_path` + `syncs(kind)`, debounce, one run + at most one rerun, echo check, `sync_now` | `runtime.rs` | ~200 |
@@ -464,11 +469,11 @@ Seams that exist: the `Keychain` trait, `FakeHttpClient`, the executor clock (`a
 
 Gate: the §7 preamble, plus `rg -n 'log::' crates/zenith_settings_sync/src/runtime.rs crates/zenith_settings_sync/src/status.rs` must print nothing. Reviewers: security-engineer + Opus (T2), and performance-engineer (state read and Keychain stay off the main thread).
 
-Open points, decided by the owner 2026-12-15 as D14-D17 (recommendations accepted): (1) strings not in the plan: "Settings sync is on", "…needs you: finish setting up sync", "…enter your sync passphrase", "…the Keychain did not answer" (the 56.5 brief had "The Keychain did not answer. Sync is paused."); (2) rate-limit text: §5.2 says "retrying after 12:31", rows use "try again after" because nothing retries on its own, so §5.2 changes to match; (3) a token entry in the wrong format (`BadEntry`) maps to "sign in with GitHub" and the entry is kept; (4) "Retry" restarts the whole load, state included. Known mismatch: `state.rs:39` `is_login` (≤39 chars, no `_`) vs `github.rs:184` `valid_login` (≤64, `_` allowed), matters at the 56.5b-2 rename.
+Open points, decided by the owner 2026-12-15 as D14-D17 (recommendations accepted): (1) strings not in the plan: "Settings sync is on", "…needs you: finish setting up sync", "…enter your sync passphrase", "…the Keychain did not answer" (the 56.5 brief had "The Keychain did not answer. Sync is paused."); (2) rate-limit text: §5.2 says "retrying after 12:31", rows use "try again after" because nothing retries on its own, so §5.2 changes to match; (3) a token entry in the wrong format (`BadEntry`) maps to "sign in with GitHub" and the entry is kept; (4) "Retry" restarts the whole load, state included. Known mismatch (settled by D17, 56.5b-2 row 1): `state.rs:39` `is_login` (≤39 chars, no `_`) vs `github.rs:184` `valid_login` (≤64, `_` allowed), matters at the 56.5b-2 rename.
 
 #### 56.5b-2 test rows
 
-Planned by lead-engineer (Opus) 2026-12-15 from code at `961c5054dd`. Scope: one login rule (D17), account identity, sign-out, 401. No sync run, no UI, no `zenith::init` (D13). No new dependency (SHA-256 via `ring::digest`, as `state.rs:7`), no upstream line. Status: PLAN, owner points below not yet decided.
+Planned by lead-engineer (Opus) 2026-12-15 from code at `961c5054dd`. Scope: one login rule (D17), account identity, sign-out, 401. No sync run, no UI, no `zenith::init` (D13). No new dependency (SHA-256 via `ring::digest`, as `state.rs:7`), no upstream line. Status: PLAN, owner points decided 2026-12-15 as D18-D22.
 
 Builds on (code at `961c5054dd`):
 - `keychain.rs`: `SIGNED_OUT_TEXT` :24; `delete_entry` :115 reads, then deletes whatever is stored; `save_github_token` :134; `load_github_token` :153 checks the account only with `valid_login` :164; `delete_github_token` :171; `delete_sync_key` :217. Tests: `GithubClient` literal :248, `octo-cat_1` :336/:342/:349, bad logins :498.
@@ -528,7 +533,7 @@ Gate: the §7 preamble, plus `rg -n 'log::' crates/zenith_settings_sync/src/{run
 
 Risks: the Keychain has no compare-and-delete, so read, compare, delete is atomic only inside this process (a second process writing in between loses its token, never leaks); a sign-out with a damaged state leaves the key of an unknown sync id behind; managed users fail at `connect` with the generic "unexpected" text; unknown whether any legacy GitHub login is longer than 39 characters (docs say 39).
 
-Owner points (planner recommends yes to all): (1) changing the existing tests listed above (assertions stay, fixtures change to what GitHub and 56.5f actually send); (2) a damaged-state sign-out shows no notice ("Set up again" in 56.5f covers it); (3) no status text while a sign-out runs; (4) the OTHER wording; (5) a rename is saved to `state.json` only at the next run. Doc fixes to apply with the decision: §7 row 56.5b-2 Files add `github.rs`, `state.rs`, `status.rs`, `test_support.rs`; §4.5 add `"user_id"`; §5.2 "token deleted" → "the rejected token deleted if still stored"; the 56.5b-1 "Known mismatch" sentence is settled by D17 row 1.
+Owner points (decided yes to all, D18-D22): (1) changing the existing tests listed above (assertions stay, fixtures change to what GitHub and 56.5f actually send); (2) a damaged-state sign-out shows no notice ("Set up again" in 56.5f covers it); (3) no status text while a sign-out runs; (4) the OTHER wording; (5) a rename is saved to `state.json` only at the next run. Doc fixes to apply with the decision: §7 row 56.5b-2 Files add `github.rs`, `state.rs`, `status.rs`, `test_support.rs`; §4.5 add `"user_id"`; §5.2 "token deleted" → "the rejected token deleted if still stored"; the 56.5b-1 "Known mismatch" sentence is settled by D17 row 1.
 
 ### 56.6 UI: sign-in, passphrase, conflict, exec confirm, section dialog — T2
 - Files: `src/ui/*.rs` on UI-55 `AlertDialog`/`DialogFrame`, `ZButton`, `ZCheckbox`, a masked `ZField` *verify kit name*.
