@@ -385,6 +385,7 @@ mod tests {
             transport: Arc::new(Transport::new(http, cx.executor())),
             token: GithubToken::parse(SECRET).unwrap(),
             login: "me".to_owned(),
+            user_id: 1,
         };
         (client, seen)
     }

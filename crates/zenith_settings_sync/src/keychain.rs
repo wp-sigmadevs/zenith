@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use crate::{
     KEY_LEN,
     envelope::is_valid_sync_id,
-    github::{GithubClient, GithubError, GithubToken, valid_login},
+    github::{GithubClient, GithubError, GithubToken, TokenFingerprint, valid_login},
 };
 
 /// Generous because the system may ask the user to unlock.
@@ -21,7 +21,7 @@ const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(120);
 pub const GITHUB_ENTRY: &str = "zenith-settings-sync:github";
 
 /// An OAuth app cannot revoke a token without its client secret, so sign-out says where to do it.
-pub const SIGNED_OUT_TEXT: &str = "Signed out. Zenith removed the GitHub token from this Mac's Keychain. To revoke it on GitHub too, remove Zenith at github.com/settings/applications.";
+pub const SIGNED_OUT_TEXT: &str = "Signed out. Zenith removed the GitHub token and the sync key from this Mac's Keychain. To revoke the token on GitHub too, remove Zenith at github.com/settings/applications.";
 
 /// Every message is static: no OS error text, no entry contents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -110,23 +110,41 @@ fn write_entry(
     cx.background_spawn(async move { timed(write, &executor).await })
 }
 
-/// Deleting nothing is a success: the real Keychain reports a missing item as an error, so look
-/// first.
+/// Deletes the entry when `matches` accepts the stored bytes: `Ok(true)` when it deleted,
+/// `Ok(false)` when nothing was stored or the stored value did not match. The real Keychain
+/// reports a missing item as an error, so look first. There is no compare-and-delete, so read,
+/// compare and delete are not atomic. Only a load, a sign-out and a rejection share the session's
+/// one task slot and never overlap; `save_github_token` does not, so a sign-in must save through
+/// that slot (56.6), or a delete that already matched could remove the token it just stored.
+fn delete_entry_if(
+    keychain: &Arc<dyn Keychain>,
+    entry: String,
+    matches: impl FnOnce(&[u8]) -> bool + 'static,
+    cx: &App,
+) -> Task<Result<bool, KeychainError>> {
+    let read = read_entry(keychain.as_ref(), &entry, cx);
+    let keychain = keychain.clone();
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        let Some((_, stored)) = read.await? else {
+            return Ok(false);
+        };
+        if !matches(&stored) {
+            return Ok(false);
+        }
+        let delete = cx.update(|cx| keychain.delete(&entry, cx));
+        timed(delete, &executor).await.map(|()| true)
+    })
+}
+
+/// Deleting nothing is a success.
 fn delete_entry(
     keychain: &Arc<dyn Keychain>,
     entry: String,
     cx: &App,
 ) -> Task<Result<(), KeychainError>> {
-    let read = read_entry(keychain.as_ref(), &entry, cx);
-    let keychain = keychain.clone();
-    let executor = cx.background_executor().clone();
-    cx.spawn(async move |cx| {
-        if read.await?.is_none() {
-            return Ok(());
-        }
-        let delete = cx.update(|cx| keychain.delete(&entry, cx));
-        timed(delete, &executor).await
-    })
+    let deleted = delete_entry_if(keychain, entry, |_| true, cx);
+    cx.spawn(async move |_| deleted.await.map(drop))
 }
 
 /// Stores the client's token under its login. Both were validated by `GithubClient::connect`;
@@ -173,6 +191,21 @@ pub fn delete_github_token(
     cx: &App,
 ) -> Task<Result<(), KeychainError>> {
     delete_entry(keychain, GITHUB_ENTRY.to_string(), cx)
+}
+
+/// Deletes the token entry only when it still holds the token `fingerprint` names (`Ok(false)`:
+/// it holds another token, or none). A late "rejected" must not remove a newer sign-in.
+pub fn delete_github_token_if(
+    keychain: &Arc<dyn Keychain>,
+    fingerprint: TokenFingerprint,
+    cx: &App,
+) -> Task<Result<bool, KeychainError>> {
+    delete_entry_if(
+        keychain,
+        GITHUB_ENTRY.to_string(),
+        move |stored| TokenFingerprint::of(stored) == fingerprint,
+        cx,
+    )
 }
 
 /// The derived key is stored under the sync id's entry, with the sync id as the account.
@@ -249,6 +282,7 @@ mod tests {
             transport: Arc::new(Transport::new(http, cx.executor())),
             token: GithubToken::parse(token).expect("token"),
             login: login.to_owned(),
+            user_id: 1,
         }
     }
 
@@ -333,20 +367,20 @@ mod tests {
     async fn d1_token_round_trip(cx: &mut TestAppContext) {
         let fake = Arc::new(FakeKeychain::default());
         let keychain: Arc<dyn Keychain> = fake.clone();
-        let octo = client(cx, "octo-cat_1", "gho_SECRET");
+        let octo = client(cx, "octo-cat1", "gho_SECRET");
         cx.update(|cx| save_github_token(fake.as_ref(), &octo, cx))
             .await
             .expect("save");
         assert_eq!(
             fake.get(GITHUB_ENTRY),
-            Some(("octo-cat_1".into(), b"gho_SECRET".to_vec()))
+            Some(("octo-cat1".into(), b"gho_SECRET".to_vec()))
         );
         let (login, token) = cx
             .update(|cx| load_github_token(fake.as_ref(), cx))
             .await
             .expect("load")
             .expect("stored");
-        assert_eq!(login, "octo-cat_1");
+        assert_eq!(login, "octo-cat1");
         assert_eq!(format!("{token:?}"), "***");
         cx.update(|cx| delete_github_token(&keychain, cx))
             .await
@@ -495,7 +529,14 @@ mod tests {
             let deleted = cx.update(|cx| delete_sync_key(&keychain, bad, cx)).await;
             assert_eq!(deleted, Err(KeychainError::BadSyncId));
         }
-        for login in ["", "a b", "a/b", &"a".repeat(65)] {
+        for login in [
+            "",
+            "a b",
+            "a/b",
+            &"a".repeat(65),
+            &"a".repeat(40),
+            "octo_cat",
+        ] {
             let bad = client(cx, login, "gho_SECRET");
             let saved = cx
                 .update(|cx| save_github_token(fake.as_ref(), &bad, cx))
@@ -507,6 +548,47 @@ mod tests {
             assert!(GithubToken::parse(token).is_err(), "{token:?}");
         }
         assert!(fake.entries.lock().expect("lock").is_empty());
+    }
+
+    #[gpui::test]
+    async fn delete_if_matches_only(cx: &mut TestAppContext) {
+        let fake = Arc::new(FakeKeychain::default());
+        let keychain: Arc<dyn Keychain> = fake.clone();
+        let fingerprint = GithubToken::parse("gho_SECRET")
+            .expect("token")
+            .fingerprint();
+        assert_eq!(format!("{fingerprint:?}"), "***");
+
+        fake.put(GITHUB_ENTRY, "octo", b"gho_SECRET");
+        let same = cx
+            .update(|cx| delete_github_token_if(&keychain, fingerprint, cx))
+            .await;
+        assert_eq!(same, Ok(true));
+        assert_eq!(fake.get(GITHUB_ENTRY), None);
+
+        for stored in [&b"gho_NEWER"[..], &[0xff][..]] {
+            fake.put(GITHUB_ENTRY, "octo", stored);
+            let other = cx
+                .update(|cx| delete_github_token_if(&keychain, fingerprint, cx))
+                .await;
+            assert_eq!(other, Ok(false), "{stored:?}");
+            assert_eq!(
+                fake.get(GITHUB_ENTRY),
+                Some(("octo".into(), stored.to_vec()))
+            );
+        }
+
+        fake.entries.lock().expect("lock").clear();
+        let nothing = cx
+            .update(|cx| delete_github_token_if(&keychain, fingerprint, cx))
+            .await;
+        assert_eq!(nothing, Ok(false));
+
+        fake.put(GITHUB_ENTRY, "octo", b"gho_SECRET");
+        fake.hang.lock().expect("lock").push("read");
+        let task = cx.update(|cx| delete_github_token_if(&keychain, fingerprint, cx));
+        assert_eq!(expire(cx, task).await, Err(KeychainError::Timeout));
+        assert!(fake.get(GITHUB_ENTRY).is_some());
     }
 
     #[gpui::test]

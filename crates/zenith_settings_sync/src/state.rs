@@ -11,6 +11,7 @@ use crate::{
     backup::{FsError, PrivateFs},
     envelope::is_valid_sync_id,
     files::{MAX_FILE_BYTES, MAX_FILES, check_extension_ids, check_path},
+    github::valid_login,
 };
 
 #[cfg(test)]
@@ -33,14 +34,6 @@ pub enum StateError {
 /// Gist ids are lowercase hex.
 fn is_gist_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// GitHub logins: letters, digits and hyphens, at most 39.
-fn is_login(login: &str) -> bool {
-    (1..=39).contains(&login.len())
-        && login
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// Lowercase hex SHA-256 of the text.
@@ -74,6 +67,8 @@ pub struct SyncState {
     pub gist_id: Option<String>,
     pub sync_id: Option<String>,
     pub login: Option<String>,
+    /// The numeric GitHub user id of the account that created the link; the login is display only.
+    pub user_id: Option<u64>,
     pub generation_seen: u64,
     pub files: BTreeMap<String, FileBase>,
     pub extensions_base: Vec<String>,
@@ -102,8 +97,11 @@ impl SyncState {
         });
         let names_ok = state.gist_id.as_deref().is_none_or(is_gist_id)
             && state.sync_id.as_deref().is_none_or(is_valid_sync_id)
-            && state.login.as_deref().is_none_or(is_login);
-        (paths_ok && ids_ok && bases_ok && names_ok && state.files.len() <= MAX_FILES)
+            && state.login.as_deref().is_none_or(valid_login);
+        // A full link names its owner by numeric id: the login can change, the id cannot.
+        let owner_ok =
+            state.gist_id.is_none() || state.sync_id.is_none() || state.user_id.is_some();
+        (paths_ok && ids_ok && bases_ok && names_ok && owner_ok && state.files.len() <= MAX_FILES)
             .then_some(state)
             .ok_or(StateError::Invalid)
     }

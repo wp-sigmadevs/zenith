@@ -19,6 +19,7 @@ use http_client::{
         header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER, USER_AGENT},
     },
 };
+use ring::digest;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
@@ -47,7 +48,8 @@ const WEB_HOST: &str = "github.com";
 /// on how the shared client was built.
 const USER_AGENT_VALUE: &str = "zenith-settings-sync";
 const MAX_TOKEN_CHARS: usize = 255;
-const MAX_LOGIN_CHARS: usize = 64;
+/// GitHub's own limit for a username.
+const MAX_LOGIN_CHARS: usize = 39;
 const MAX_GIST_ID_CHARS: usize = 64;
 
 /// Which T4 check refused a gist.
@@ -128,6 +130,12 @@ impl GithubToken {
         self.0.as_bytes()
     }
 
+    /// Names this token without holding it, so a late "rejected" or "delete" can tell whether the
+    /// Keychain still stores the token that was meant.
+    pub fn fingerprint(&self) -> TokenFingerprint {
+        TokenFingerprint::of(self.0.as_bytes())
+    }
+
     fn authorization(&self) -> Result<HeaderValue, GithubError> {
         let text = Zeroizing::new(format!("Bearer {}", self.0.as_str()));
         let mut value = HeaderValue::from_str(&text).map_err(|_| GithubError::Malformed)?;
@@ -137,6 +145,25 @@ impl GithubToken {
 }
 
 impl std::fmt::Debug for GithubToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("***")
+    }
+}
+
+/// SHA-256 of a token's bytes. `Debug` prints `***`; the digest is not the token, but it is still
+/// not worth showing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TokenFingerprint([u8; 32]);
+
+impl TokenFingerprint {
+    pub fn of(secret: &[u8]) -> Self {
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(digest::digest(&digest::SHA256, secret).as_ref());
+        Self(bytes)
+    }
+}
+
+impl std::fmt::Debug for TokenFingerprint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("***")
     }
@@ -180,12 +207,13 @@ pub fn gist_url(id: &str) -> Result<String, GithubError> {
     }
 }
 
-/// The one GitHub login rule: `connect` and the Keychain both use it.
+/// The one GitHub login rule: 1 to 39 letters, digits or `-`. `connect`, the Keychain and the
+/// state file all use it.
 pub(crate) fn valid_login(login: &str) -> bool {
     (1..=MAX_LOGIN_CHARS).contains(&login.len())
         && login
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn header_u64(headers: &HeaderMap, name: &str) -> Option<u64> {
@@ -346,15 +374,19 @@ pub struct GithubClient {
     pub(crate) transport: Arc<Transport>,
     pub(crate) token: GithubToken,
     pub(crate) login: String,
+    /// The numeric GitHub user id: it names the account, the login can change.
+    pub(crate) user_id: u64,
 }
 
 #[derive(Deserialize)]
 struct User {
     login: String,
+    id: u64,
 }
 
 impl GithubClient {
-    /// `GET /user`: proves the token works and fixes the login that owns every later check.
+    /// `GET /user`: proves the token works and fixes the login and the numeric user id that own
+    /// every later check.
     /// The transport is shared, so its rate gate survives a failed connect.
     pub async fn connect(
         transport: Arc<Transport>,
@@ -363,7 +395,8 @@ impl GithubClient {
         let body = transport
             .send(Method::GET, &format!("{API}/user"), Some(&token), None)
             .await?;
-        let User { login } = serde_json::from_slice(&body).map_err(|_| GithubError::Malformed)?;
+        let User { login, id } =
+            serde_json::from_slice(&body).map_err(|_| GithubError::Malformed)?;
         if !valid_login(&login) {
             return Err(GithubError::Malformed);
         }
@@ -371,11 +404,16 @@ impl GithubClient {
             transport,
             token,
             login,
+            user_id: id,
         })
     }
 
     pub fn login(&self) -> &str {
         &self.login
+    }
+
+    pub fn user_id(&self) -> u64 {
+        self.user_id
     }
 }
 
@@ -853,27 +891,30 @@ mod tests {
                 Ok(respond(
                     200,
                     &[],
-                    AsyncBody::from(r#"{"login":"octo-cat_1","id":1}"#),
+                    AsyncBody::from(r#"{"login":"octo-cat1","id":1}"#),
                 ))
             }
         });
         let client = GithubClient::connect(Arc::new(Transport::new(http, cx.executor())), token())
             .await
             .unwrap();
-        assert_eq!(client.login(), "octo-cat_1");
+        assert_eq!(client.login(), "octo-cat1");
     }
 
     #[gpui::test]
     async fn test_connect_rejects_bad_logins(cx: &mut TestAppContext) {
-        let too_long = format!(r#"{{"login":"{}"}}"#, "a".repeat(65));
+        let too_long = format!(r#"{{"login":"{}","id":1}}"#, "a".repeat(65));
+        let forty = format!(r#"{{"login":"{}","id":1}}"#, "a".repeat(40));
         for body in [
-            r#"{"login":""}"#,
-            r#"{"login":"a b"}"#,
-            r#"{"login":"a/b"}"#,
-            r#"{"login":"gho_SECRET\n"}"#,
+            r#"{"login":"","id":1}"#,
+            r#"{"login":"a b","id":1}"#,
+            r#"{"login":"a/b","id":1}"#,
+            r#"{"login":"gho_SECRET\n","id":1}"#,
             r#"{"id":1}"#,
             "<html>gho_SECRET</html>",
             too_long.as_str(),
+            forty.as_str(),
+            r#"{"login":"octo_cat","id":1}"#,
         ] {
             let body = body.to_owned();
             let http = FakeHttpClient::create(move |_| {

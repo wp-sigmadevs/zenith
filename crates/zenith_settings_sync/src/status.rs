@@ -37,6 +37,7 @@ pub enum NeedsYou {
     FinishSetup,
     Passphrase,
     KeychainNoAnswer,
+    OtherAccount,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +77,7 @@ impl Status {
                     NeedsYou::FinishSetup => "finish setting up sync",
                     NeedsYou::Passphrase => "enter your sync passphrase",
                     NeedsYou::KeychainNoAnswer => "the Keychain did not answer",
+                    NeedsYou::OtherAccount => "this Mac syncs with a different GitHub account",
                 }
             ),
             Self::Failed(failure) => format!(

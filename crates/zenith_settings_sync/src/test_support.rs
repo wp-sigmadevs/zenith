@@ -26,9 +26,10 @@ use crate::{
 };
 
 pub const SYNC_ID: &str = "0b1c2d3e-4f50-4162-8394-a5b6c7d8e9f0";
-pub const STATE: &str = r#"{"gist_id":"aa5a315d61ae9438b18d","sync_id":"0b1c2d3e-4f50-4162-8394-a5b6c7d8e9f0","login":"octo-cat","generation_seen":3}"#;
+pub const STATE: &str = r#"{"gist_id":"aa5a315d61ae9438b18d","sync_id":"0b1c2d3e-4f50-4162-8394-a5b6c7d8e9f0","login":"octo-cat","user_id":583231,"generation_seen":3}"#;
 pub const TOKEN: &str = "gho_SECRET";
 pub const LOGIN: &str = "octo-cat";
+pub const USER_ID: u64 = 583231;
 pub const KEY: [u8; KEY_LEN] = [7u8; KEY_LEN];
 
 /// The events of the plan's rows: state read, token read, `GET /user`, key read, token delete.
@@ -37,6 +38,7 @@ pub const T: &str = "read zenith-settings-sync:github";
 pub const U: &str = "GET https://api.github.com/user";
 pub const K: &str = "read zenith-settings-sync:key:0b1c2d3e-4f50-4162-8394-a5b6c7d8e9f0";
 pub const D: &str = "delete zenith-settings-sync:github";
+pub const X: &str = "delete zenith-settings-sync:key:0b1c2d3e-4f50-4162-8394-a5b6c7d8e9f0";
 
 #[derive(Clone, Default)]
 pub struct EventLog(Arc<Mutex<Vec<String>>>);
@@ -57,6 +59,8 @@ pub struct FakeKeychain {
     log: EventLog,
     entries: Mutex<HashMap<String, (String, Vec<u8>)>>,
     hang_next_read: Mutex<bool>,
+    /// The next read of this entry never answers (one-shot, by entry name).
+    hang_read_of: Mutex<Option<String>>,
     fail_next_read: Mutex<bool>,
 }
 
@@ -76,6 +80,11 @@ impl FakeKeychain {
         *self.hang_next_read.lock().expect("lock") = true;
     }
 
+    /// The next read of `entry` (and only that entry) never answers.
+    pub fn hang_read_of(&self, entry: &str) {
+        *self.hang_read_of.lock().expect("lock") = Some(entry.to_owned());
+    }
+
     /// The next read fails with an OS-looking text that must never surface.
     pub fn fail_next_read(&self) {
         *self.fail_next_read.lock().expect("lock") = true;
@@ -86,7 +95,16 @@ impl Keychain for FakeKeychain {
     fn read(&self, key: &str, cx: &App) -> Task<gpui::Result<Option<(String, Vec<u8>)>>> {
         self.log.push(format!("read {key}"));
         let hang = std::mem::take(&mut *self.hang_next_read.lock().expect("lock"));
-        if hang {
+        let hang_this = {
+            let mut target = self.hang_read_of.lock().expect("lock");
+            if target.as_deref() == Some(key) {
+                target.take();
+                true
+            } else {
+                false
+            }
+        };
+        if hang || hang_this {
             return cx.background_spawn(futures::future::pending());
         }
         if std::mem::take(&mut *self.fail_next_read.lock().expect("lock")) {
@@ -192,6 +210,15 @@ impl Answer {
             body: "",
         }
     }
+
+    /// A 200 with this `GET /user` body.
+    pub fn user(body: &'static str) -> Self {
+        Self::Respond {
+            status: 200,
+            headers: Vec::new(),
+            body,
+        }
+    }
 }
 
 /// Counts the requests a fake HTTP client served and queues its answers; once the queue is
@@ -242,6 +269,7 @@ impl World {
             log: log.clone(),
             entries: Mutex::default(),
             hang_next_read: Mutex::default(),
+            hang_read_of: Mutex::default(),
             fail_next_read: Mutex::default(),
         });
         let fs = Arc::new(MemStateFs {
@@ -275,7 +303,9 @@ impl World {
                     }
                     None => Ok(Response::builder()
                         .status(200)
-                        .body(AsyncBody::from(format!(r#"{{"login":"{LOGIN}"}}"#)))?),
+                        .body(AsyncBody::from(format!(
+                            r#"{{"login":"{LOGIN}","id":{USER_ID}}}"#
+                        )))?),
                 }
             }
         });

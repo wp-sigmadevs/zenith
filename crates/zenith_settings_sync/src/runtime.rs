@@ -6,6 +6,12 @@
 //! The state file and every Keychain call stay off the main thread. Nothing here retries on a
 //! timer: a failure waits for [`SettingsSync::retry`] (or the next trigger of a later chunk).
 //!
+//! Account (56.5b-2): the account is the numeric GitHub user id in `state.json`, not the login
+//! (a rename keeps the link; a different id stops before the key). A rejected token is deleted only
+//! if the Keychain still holds that token, and never takes the sync key with it. [`SettingsSync::
+//! sign_out`] deletes the token, then the key. One task slot runs one of load, sign-out or
+//! rejection at a time.
+//!
 //! No sync run, no watcher and no UI yet; `zenith::init` does not call this (decision D13).
 //! `SyncSettings` must be registered before [`init_with`].
 use std::{path::PathBuf, sync::Arc};
@@ -19,10 +25,10 @@ use zeroize::Zeroizing;
 use crate::{
     KEY_LEN, SyncSettings,
     backup::{FsError, PrivateFs},
-    github::{GithubClient, GithubError, Transport},
+    github::{GithubClient, GithubError, TokenFingerprint, Transport},
     keychain::{
-        Keychain, KeychainError, SystemKeychain, delete_github_token, load_github_token,
-        load_sync_key,
+        Keychain, KeychainError, SIGNED_OUT_TEXT, SystemKeychain, delete_github_token,
+        delete_github_token_if, delete_sync_key, load_github_token, load_sync_key,
     },
     private_fs::DiskPrivateFs,
     state::{StateError, SyncState},
@@ -69,6 +75,14 @@ impl Deps {
     }
 }
 
+/// What the one task slot is doing. Disable drops only a `Load`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Load,
+    SignOut,
+    Rejected,
+}
+
 /// What a load found. Dropped on disable, so the key leaves memory (it zeroes itself).
 #[derive(Default)]
 struct Session {
@@ -84,9 +98,12 @@ pub struct SettingsSync {
     enabled: bool,
     status: Status,
     session: Session,
-    /// The load in flight, or the last finished one; dropping it cancels the load.
-    load: Option<Task<()>>,
-    loading: bool,
+    /// The operation in flight, or the last finished one; dropping it cancels it.
+    task: Option<Task<()>>,
+    busy: Option<Op>,
+    /// The last sign-out stopped at a Keychain failure: `retry` repeats it.
+    sign_out_failed: bool,
+    notice: Option<&'static str>,
     _settings_watch: Subscription,
 }
 
@@ -102,8 +119,10 @@ impl SettingsSync {
             enabled: SyncSettings::get_global(cx).enabled,
             status: Status::Off,
             session: Session::default(),
-            load: None,
-            loading: false,
+            task: None,
+            busy: None,
+            sign_out_failed: false,
+            notice: None,
             _settings_watch: cx.observe_global::<SettingsStore>(|this, cx| {
                 this.settings_changed(cx);
             }),
@@ -127,12 +146,108 @@ impl SettingsSync {
         self.session.client.as_ref().map(GithubClient::login)
     }
 
-    /// Runs the whole load again, state file included. Does nothing while sync is off or a load
-    /// is running.
+    /// Repeats a failed sign-out; otherwise runs the whole load again, state file included. Does
+    /// nothing while another operation runs, and nothing for a load while sync is off.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
-        if self.enabled && !self.loading {
+        if self.busy.is_some() {
+            return;
+        }
+        if self.sign_out_failed {
+            self.sign_out(cx);
+        } else if self.enabled {
             self.start_load(cx);
         }
+    }
+
+    /// The text of the last successful sign-out, for the UI to show once.
+    pub fn notice(&self) -> Option<&'static str> {
+        self.notice
+    }
+
+    /// Signs out whether sync is on or off. At once: drops a running load, the client and the key.
+    /// Then deletes the token (no check: the user asked), reads the state file and deletes the
+    /// sync key. A failing step stops the rest and shows its Keychain status; `retry` repeats the
+    /// sign-out. The status does not change while it runs.
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        if self.busy == Some(Op::SignOut) {
+            return;
+        }
+        self.session = Session::default();
+        self.notice = None;
+        self.sign_out_failed = false;
+        self.busy = Some(Op::SignOut);
+        let deps = self.deps.clone();
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let end = sign_out_steps(&deps, cx).await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                let status = match end {
+                    SignOutEnd::Done => {
+                        this.notice = Some(SIGNED_OUT_TEXT);
+                        Some(Status::NeedsYou(NeedsYou::SignIn))
+                    }
+                    SignOutEnd::Stopped(status) => {
+                        this.set_status(status, cx);
+                        None
+                    }
+                    SignOutEnd::Failed(status) => {
+                        // The token is still stored: the failure stays visible even while sync
+                        // is off, and nothing reloads it until a retry has finished the sign-out.
+                        this.sign_out_failed = true;
+                        this.set_status(status, cx);
+                        None
+                    }
+                };
+                if let Some(status) = status {
+                    this.finish(status, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// GitHub rejected the token `fingerprint` names. Does nothing unless it is the session's own
+    /// token. Drops the client and the key from memory at once, then deletes the token entry if it
+    /// still holds that token. The sync key entry and the state file are never touched.
+    // The 56.5c-2 sync run calls this on `Unauthorized`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn token_rejected(&mut self, fingerprint: TokenFingerprint, cx: &mut Context<Self>) {
+        let ours = self
+            .session
+            .client
+            .as_ref()
+            .is_some_and(|client| client.token.fingerprint() == fingerprint);
+        if self.busy.is_some() || !ours {
+            return;
+        }
+        self.session.client = None;
+        self.session.key = None;
+        self.busy = Some(Op::Rejected);
+        let deps = self.deps.clone();
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let status = sign_in_again(&deps, fingerprint, cx).await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                this.finish(status, cx);
+            })
+            .ok();
+        }));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn linked_login(&self) -> Option<&str> {
+        self.session
+            .state
+            .as_ref()
+            .and_then(|state| state.login.as_deref())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_fingerprint(&self) -> Option<TokenFingerprint> {
+        self.session
+            .client
+            .as_ref()
+            .map(|client| client.token.fingerprint())
     }
 
     #[cfg(test)]
@@ -152,31 +267,46 @@ impl SettingsSync {
         }
         self.enabled = enabled;
         if enabled {
-            self.start_load(cx);
+            // A sign-out or a rejection in flight sets the end status itself, and a sign-out that
+            // failed must be repeated (`retry`) before anything loads the token it left behind.
+            if self.busy.is_none() && !self.sign_out_failed {
+                self.start_load(cx);
+            }
         } else {
-            self.load = None;
-            self.loading = false;
+            if self.busy == Some(Op::Load) {
+                self.task = None;
+                self.busy = None;
+            }
             self.session = Session::default();
-            self.set_status(Status::Off, cx);
+            if !self.sign_out_failed {
+                self.set_status(Status::Off, cx);
+            }
         }
     }
 
     fn start_load(&mut self, cx: &mut Context<Self>) {
         self.session = Session::default();
-        self.loading = true;
+        self.notice = None;
+        self.busy = Some(Op::Load);
         self.set_status(Status::Syncing, cx);
         let deps = self.deps.clone();
         let transport = self.transport.clone();
-        self.load = Some(cx.spawn(async move |this, cx| {
+        self.task = Some(cx.spawn(async move |this, cx| {
             let mut session = Session::default();
             let status = load(&deps, transport, &mut session, cx).await;
             this.update(cx, |this, cx| {
-                this.loading = false;
+                this.busy = None;
                 this.session = session;
                 this.set_status(status, cx);
             })
             .ok();
         }));
+    }
+
+    /// The status an operation ends with; sync that was switched off meanwhile stays off.
+    fn finish(&mut self, status: Status, cx: &mut Context<Self>) {
+        let status = if self.enabled { status } else { Status::Off };
+        self.set_status(status, cx);
     }
 
     fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
@@ -191,7 +321,7 @@ impl std::fmt::Debug for SettingsSync {
         f.debug_struct("SettingsSync")
             .field("enabled", &self.enabled)
             .field("status", &self.status)
-            .field("loading", &self.loading)
+            .field("busy", &self.busy)
             .field("login", &self.login())
             .field("has_state", &self.session.state.is_some())
             .field("has_client", &self.session.client.is_some())
@@ -224,14 +354,16 @@ async fn load(
         .update(|cx| load_github_token(deps.keychain.as_ref(), cx))
         .await
     {
+        // The Keychain's account label is display only: identity is the user id GitHub reports.
         Ok(Some((_login, token))) => token,
         Ok(None) | Err(KeychainError::BadEntry) => return Status::NeedsYou(NeedsYou::SignIn),
         Err(error) => return keychain_status(error),
     };
 
+    let fingerprint = token.fingerprint();
     let client = match GithubClient::connect(transport, token).await {
         Ok(client) => client,
-        Err(GithubError::Unauthorized) => return sign_in_again(deps, cx).await,
+        Err(GithubError::Unauthorized) => return sign_in_again(deps, fingerprint, cx).await,
         Err(GithubError::Network) => return Status::Failed(Failure::Network),
         Err(GithubError::RateLimited { retry_after }) => {
             return Status::RateLimited(rate_limit_time(deps.clock.now().time(), retry_after));
@@ -240,14 +372,24 @@ async fn load(
     };
     session.client = Some(client);
 
-    let sync_id = session
+    let link = session
         .state
         .as_ref()
         .filter(|state| state.gist_id.is_some())
-        .and_then(|state| state.sync_id.clone());
-    let Some(sync_id) = sync_id else {
+        .and_then(|state| Some((state.sync_id.clone()?, state.user_id)));
+    let Some((sync_id, owner)) = link else {
         return Status::NeedsYou(NeedsYou::FinishSetup);
     };
+    if let Some(client) = &session.client {
+        // A different id is a different account, whatever the login says; stop before the key.
+        if owner != Some(client.user_id()) {
+            return Status::NeedsYou(NeedsYou::OtherAccount);
+        }
+        // Same id, new login: a rename. Kept in memory; `state.json` changes at the next save.
+        if let Some(state) = session.state.as_mut() {
+            state.login = Some(client.login().to_owned());
+        }
+    }
     match cx
         .update(|cx| load_sync_key(deps.keychain.as_ref(), &sync_id, cx))
         .await
@@ -261,16 +403,59 @@ async fn load(
     }
 }
 
-/// GitHub no longer accepts the token: remove it and keep the sync key, which belongs to the
-/// gist, not to the sign-in.
-async fn sign_in_again(deps: &Deps, cx: &mut AsyncApp) -> Status {
+/// GitHub no longer accepts the token: remove it if the Keychain still holds that token (a newer
+/// sign-in stays), and keep the sync key, which belongs to the gist, not to the sign-in.
+async fn sign_in_again(deps: &Deps, fingerprint: TokenFingerprint, cx: &mut AsyncApp) -> Status {
     match cx
+        .update(|cx| delete_github_token_if(&deps.keychain, fingerprint, cx))
+        .await
+    {
+        Ok(_) => Status::NeedsYou(NeedsYou::SignInAgain),
+        Err(error) => keychain_status(error),
+    }
+}
+
+/// How a sign-out ended.
+enum SignOutEnd {
+    Done,
+    /// The state file is damaged or unreadable: the token is gone, the key step was skipped.
+    Stopped(Status),
+    /// A Keychain step failed; `retry` repeats the sign-out.
+    Failed(Status),
+}
+
+/// The token first, then the key: the token is what signs the user in, so the sign-out is
+/// effective even if the key step fails.
+async fn sign_out_steps(deps: &Deps, cx: &mut AsyncApp) -> SignOutEnd {
+    if let Err(error) = cx
         .update(|cx| delete_github_token(&deps.keychain, cx))
         .await
     {
-        Ok(()) => Status::NeedsYou(NeedsYou::SignInAgain),
-        Err(error) => keychain_status(error),
+        return SignOutEnd::Failed(keychain_status(error));
     }
+    let fs = deps.state_fs.clone();
+    let dir = deps.state_dir.clone();
+    let state = cx
+        .background_executor()
+        .spawn(async move { SyncState::load(fs.as_ref(), &dir) })
+        .await;
+    let sync_id = match state {
+        Ok(state) => state.and_then(|state| state.sync_id),
+        Err(StateError::Invalid | StateError::TooLarge) => {
+            return SignOutEnd::Stopped(Status::NeedsYou(NeedsYou::StateDamaged));
+        }
+        Err(StateError::Fs(_)) => {
+            return SignOutEnd::Stopped(Status::Failed(Failure::StateUnreadable));
+        }
+    };
+    if let Some(sync_id) = sync_id
+        && let Err(error) = cx
+            .update(|cx| delete_sync_key(&deps.keychain, &sync_id, cx))
+            .await
+    {
+        return SignOutEnd::Failed(keychain_status(error));
+    }
+    SignOutEnd::Done
 }
 
 fn keychain_status(error: KeychainError) -> Status {

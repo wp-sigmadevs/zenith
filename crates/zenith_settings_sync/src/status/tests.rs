@@ -87,3 +87,18 @@ fn rate_limit_time_rounds_up() {
         );
     }
 }
+
+#[test]
+fn account_texts_are_exact() {
+    use crate::keychain::SIGNED_OUT_TEXT;
+
+    const OTHER: &str = "Settings sync needs you: this Mac syncs with a different GitHub account";
+    let status = Status::NeedsYou(NeedsYou::OtherAccount);
+    assert_eq!(status.tooltip().as_deref(), Some(OTHER));
+    assert_eq!(status.label(), status.tooltip());
+    assert_eq!(
+        SIGNED_OUT_TEXT,
+        "Signed out. Zenith removed the GitHub token and the sync key from this Mac's Keychain. To revoke the token on GitHub too, remove Zenith at github.com/settings/applications."
+    );
+    assert!(!OTHER.contains("Zed") && !SIGNED_OUT_TEXT.contains("Zed"));
+}
