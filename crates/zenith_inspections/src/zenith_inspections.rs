@@ -21,8 +21,10 @@ use workspace::Workspace;
 use zenith_php_tools::{ProjectKind, Tool};
 
 mod new_since_branch;
+mod phpcbf_action;
 pub mod since_branch;
 mod suppress;
+pub use phpcbf_action::PhpcbfProvider;
 pub use suppress::{SuppressProvider, suppression_edit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1209,6 +1211,8 @@ fn notify(
     color: Color,
     cx: &mut gpui::Context<Workspace>,
 ) {
+    #[cfg(test)]
+    tests::NOTICES.with(|notices| notices.borrow_mut().push(message.clone()));
     workspace.show_notification(
         workspace::notifications::NotificationId::unique::<FixFileWithPhpcbf>(),
         cx,
@@ -1337,9 +1341,14 @@ pub fn init(cx: &mut App) {
     if !InspectionSettings::get_global(cx).enabled {
         return;
     }
-    cx.observe_new(|editor: &mut editor::Editor, _, _| {
+    cx.observe_new(|editor: &mut editor::Editor, _, cx| {
         if editor.mode().is_full() && editor.project().is_some() {
             editor.add_code_action_provider(std::rc::Rc::new(SuppressProvider));
+            // The fix runs on the active file, so only an editor that is that
+            // one file may offer it (not search results or a diff).
+            if editor.buffer().read(cx).is_singleton() {
+                editor.add_code_action_provider(std::rc::Rc::new(PhpcbfProvider));
+            }
         }
     })
     .detach();

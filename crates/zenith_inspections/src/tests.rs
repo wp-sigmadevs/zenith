@@ -2136,3 +2136,542 @@ fn test_publish_range_spans_the_token_for_phpcs_only() {
     assert_eq!(range(Analyzer::Phpcs, Some(6)), zero);
     assert_eq!(range(Analyzer::Phpcs, Some(2)), zero);
 }
+
+// "PHPCBF: fix the whole file" on Alt+Enter. A real `vendor/bin/phpcbf` stub
+// (leaves `phpcbf-ran`, rewrites the file to `fixed`) runs only if the one
+// `FixFileWithPhpcbf` handler lets it.
+thread_local! {
+    /// What `notify` said, since the toast text can't be read back in a test.
+    pub(crate) static NOTICES: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+const BROKEN_PHP: &str = "<?php\nfunction foo() {}  \n";
+
+struct PhpcbfEnv {
+    root: PathBuf,
+    workspace: Entity<Workspace>,
+    file: PathBuf,
+    ran: PathBuf,
+    project: Entity<Project>,
+    editor: Entity<editor::Editor>,
+    buffer: Entity<Buffer>,
+}
+
+/// `a.php` open in a workspace, `trusted` or not, with the stub phpcbf.
+async fn phpcbf_env(
+    cx: &mut TestAppContext,
+    trusted: bool,
+) -> (PhpcbfEnv, &mut gpui::VisualTestContext) {
+    NOTICES.with(|notices| notices.borrow_mut().clear());
+    let root = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(root.keep()).unwrap();
+    let root_path = root.to_str().unwrap().to_string();
+    let bin = root.join("vendor/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let ran = root.join("phpcbf-ran");
+    fs::write(
+        bin.join("phpcbf"),
+        format!(
+            "#!/bin/sh\n: > '{}'\nfor last; do :; done\nprintf 'fixed\\n' > \"$last\"\nexit 1\n",
+            ran.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(bin.join("phpcbf"), fs::Permissions::from_mode(0o755)).unwrap();
+    let stub_php = root.join("php-stub");
+    fs::write(&stub_php, "#!/bin/sh\necho 'PHP 8.3.0 (cli)'\n").unwrap();
+    fs::set_permissions(&stub_php, fs::Permissions::from_mode(0o755)).unwrap();
+    let file = root.join("a.php");
+    fs::write(&file, BROKEN_PHP).unwrap();
+
+    use gpui::BorrowAppContext as _;
+    let app_state = cx.update(|cx| {
+        cx.set_global(db::AppDatabase::test_new());
+        let app_state = workspace::AppState::test(cx);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        editor::init(cx);
+        workspace::init(app_state.clone(), cx);
+        if !trusted {
+            project::trusted_worktrees::init(Default::default(), cx);
+        }
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store
+                .set_user_settings(
+                    &serde_json::json!({ "zenith": { "inspections": { "run_on_save": false, "phpstan": false } } })
+                        .to_string(),
+                    cx,
+                )
+                .unwrap();
+        });
+        init(cx);
+        cx.set_global(ToolEnvironment {
+            php_candidates: vec![stub_php.clone()],
+            path_dirs: Vec::new(),
+        });
+        app_state
+    });
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            &root_path,
+            serde_json::json!({ "a.php": BROKEN_PHP, "b.php": "<?php\n" }),
+        )
+        .await;
+    let project = if trusted {
+        Project::test(app_state.fs.clone(), [Path::new(&root_path)], cx).await
+    } else {
+        Project::test_with_worktree_trust(app_state.fs.clone(), [Path::new(&root_path)], cx).await
+    };
+    let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+        workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+    });
+    let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+    let item = workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(file.clone(), workspace::OpenOptions::default(), window, cx)
+        })
+        .await
+        .unwrap();
+    let editor = item.downcast::<editor::Editor>().unwrap();
+    cx.run_until_parked();
+    let buffer = editor.read_with(cx, |editor, cx| {
+        editor.buffer().read(cx).as_singleton().unwrap()
+    });
+    (
+        PhpcbfEnv {
+            root,
+            workspace,
+            file,
+            ran,
+            project,
+            editor,
+            buffer,
+        },
+        cx,
+    )
+}
+
+impl PhpcbfEnv {
+    /// Findings of `analyzer` on `lines` (1-based).
+    fn publish(&self, analyzer: Analyzer, lines: &[u32], cx: &mut gpui::VisualTestContext) {
+        let problems: Vec<Problem> = lines
+            .iter()
+            .enumerate()
+            .map(|(ix, line)| Problem {
+                path: self.file.clone(),
+                line: *line,
+                column: 6,
+                severity: Severity::Error,
+                end_column: None,
+                message: "m".into(),
+                rule: Some(format!("Rule.N{ix}")),
+            })
+            .collect();
+        self.project.update(cx, |project, cx| {
+            project.lsp_store().update(cx, |lsp_store, cx| {
+                push_diagnostics(lsp_store, analyzer, &self.file, &problems, cx).unwrap();
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn set_phpcs_setting(&self, on: bool, cx: &mut gpui::VisualTestContext) {
+        use gpui::BorrowAppContext as _;
+        cx.update(|_, cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store
+                    .set_user_settings(
+                        &serde_json::json!({ "zenith": { "inspections": { "run_on_save": false, "phpstan": false, "phpcs": on } } })
+                            .to_string(),
+                        cx,
+                    )
+                    .unwrap();
+            });
+        });
+    }
+
+    fn notices(&self) -> Vec<String> {
+        NOTICES.with(|notices| notices.borrow().clone())
+    }
+
+    /// Waits for the real phpcbf process (or ~0.3 s for one that must not run).
+    fn settle(&self, expect_run: bool, cx: &mut gpui::VisualTestContext) {
+        cx.executor().allow_parking();
+        let rounds = if expect_run { 250 } else { 15 };
+        for _ in 0..rounds {
+            cx.run_until_parked();
+            if expect_run && self.ran.exists() && !self.notices().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        cx.run_until_parked();
+    }
+}
+
+/// The Alt+Enter menu of `editor` with the cursor on `row`, as titles; closes it.
+fn code_action_titles(
+    editor: &Entity<editor::Editor>,
+    row: u32,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<String> {
+    open_code_actions(editor, row, cx);
+    let titles = menu_titles(editor, cx);
+    cx.dispatch_action(editor::actions::Cancel);
+    cx.run_until_parked();
+    titles
+}
+
+fn place_cursor(editor: &Entity<editor::Editor>, row: u32, cx: &mut gpui::VisualTestContext) {
+    use gpui::Focusable as _;
+    editor.update_in(cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx);
+        editor.change_selections(Default::default(), window, cx, |s| {
+            s.select_ranges([text::Point::new(row, 2)..text::Point::new(row, 2)])
+        });
+    });
+    // The editor fetches the actions for a selection after a debounce.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+}
+
+fn open_code_actions(editor: &Entity<editor::Editor>, row: u32, cx: &mut gpui::VisualTestContext) {
+    place_cursor(editor, row, cx);
+    cx.dispatch_action(editor::actions::ToggleCodeActions::default());
+    cx.run_until_parked();
+}
+
+/// For an editor that is not in the window's tree, where no action can be
+/// dispatched to it: the same method the action calls.
+fn titles_without_dispatch(
+    editor: &Entity<editor::Editor>,
+    row: u32,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<String> {
+    place_cursor(editor, row, cx);
+    editor.update_in(cx, |editor, window, cx| {
+        editor.toggle_code_actions(&editor::actions::ToggleCodeActions::default(), window, cx)
+    });
+    cx.run_until_parked();
+    menu_titles(editor, cx)
+}
+
+fn menu_titles(editor: &Entity<editor::Editor>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    editor.read_with(cx, |editor, _| {
+        match editor.context_menu().borrow().as_ref() {
+            Some(editor::code_context_menus::CodeContextMenu::CodeActions(menu)) => (0..)
+                .map_while(|ix| menu.actions.get(ix))
+                .map(|item| item.label())
+                .collect(),
+            _ => Vec::new(),
+        }
+    })
+}
+
+/// Picks the PHPCBF entry of the open menu with Enter's own action.
+fn confirm_phpcbf(editor: &Entity<editor::Editor>, cx: &mut gpui::VisualTestContext) {
+    let ix = menu_titles(editor, cx)
+        .iter()
+        .position(|title| title == phpcbf_action::TITLE)
+        .expect("the PHPCBF action is in the menu");
+    cx.dispatch_action(editor::actions::ConfirmCodeAction { item_ix: Some(ix) });
+}
+
+fn count(titles: &[String]) -> usize {
+    titles
+        .iter()
+        .filter(|title| title.as_str() == phpcbf_action::TITLE)
+        .count()
+}
+
+#[gpui::test]
+async fn test_three_phpcs_findings_on_a_line_offer_the_fix_exactly_once(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    env.publish(Analyzer::Phpcs, &[2, 2, 2], cx);
+    let titles = code_action_titles(&env.editor, 1, cx);
+    assert_eq!(count(&titles), 1, "{titles:?}");
+    // The suppress actions are still there beside it.
+    assert!(
+        titles.iter().any(|title| title.starts_with("Suppress ")),
+        "{titles:?}"
+    );
+    let actions = cx.update(|window, cx| {
+        let snapshot = env.buffer.read(cx).snapshot();
+        let at = snapshot.anchor_before(text::Point::new(1, 2));
+        PhpcbfProvider::actions(&env.buffer, at..at, window, cx)
+    });
+    assert_eq!(actions.len(), 1);
+    let project::LspAction::Action(lsp_action) = &actions[0].lsp_action else {
+        panic!("not an lsp action");
+    };
+    assert_eq!(lsp_action.kind, Some(lsp::CodeActionKind::QUICKFIX));
+    // A line without a finding gets none.
+    assert_eq!(count(&code_action_titles(&env.editor, 0, cx)), 0);
+}
+
+#[gpui::test]
+async fn test_a_phpstan_finding_alone_offers_no_phpcbf(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    env.publish(Analyzer::Phpstan, &[2], cx);
+    let titles = code_action_titles(&env.editor, 1, cx);
+    // Control: the menu works and shows PHPStan's own action.
+    assert!(
+        titles.iter().any(|title| title.contains("PHPStan")),
+        "{titles:?}"
+    );
+    assert_eq!(count(&titles), 0, "{titles:?}");
+}
+
+#[gpui::test]
+async fn test_no_findings_offer_no_phpcbf(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    assert_eq!(count(&code_action_titles(&env.editor, 1, cx)), 0);
+}
+
+#[gpui::test]
+async fn test_a_multibuffer_editor_is_not_offered_the_fix(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    env.publish(Analyzer::Phpcs, &[2], cx);
+    let multi = cx.update(|_, cx| {
+        let buffer = env.buffer.clone();
+        cx.new(|cx| {
+            let mut multi = editor::MultiBuffer::new(language::Capability::ReadWrite);
+            multi.set_excerpts_for_path(
+                editor::PathKey::sorted(0),
+                buffer,
+                [text::Point::new(0, 0)..text::Point::new(2, 0)],
+                0,
+                cx,
+            );
+            multi
+        })
+    });
+    use gpui::VisualContext as _;
+    assert!(!multi.read_with(cx, |multi, _| multi.is_singleton()));
+    let project = env.project.clone();
+    let results = cx.new_window_entity(|window, cx| {
+        editor::Editor::new(editor::EditorMode::full(), multi, Some(project), window, cx)
+    });
+    let titles = titles_without_dispatch(&results, 1, cx);
+    // Control: the menu works here, and the singleton editor of the same buffer
+    // is offered the fix.
+    assert!(
+        titles.iter().any(|title| title.starts_with("Suppress ")),
+        "{titles:?}"
+    );
+    assert_eq!(count(&titles), 0, "{titles:?}");
+    assert_eq!(count(&code_action_titles(&env.editor, 1, cx)), 1);
+}
+
+#[gpui::test]
+async fn test_phpcs_switched_off_offers_no_phpcbf(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    env.publish(Analyzer::Phpcs, &[2], cx);
+    assert_eq!(count(&code_action_titles(&env.editor, 1, cx)), 1);
+    // Switched off but the old findings not cleared yet: no offer.
+    env.set_phpcs_setting(false, cx);
+    assert_eq!(count(&code_action_titles(&env.editor, 1, cx)), 0);
+    // Then the run that clears them.
+    env.publish(Analyzer::Phpcs, &[], cx);
+    assert_eq!(count(&code_action_titles(&env.editor, 1, cx)), 0);
+    // Back on, with findings again: offered again.
+    env.set_phpcs_setting(true, cx);
+    env.publish(Analyzer::Phpcs, &[2], cx);
+    assert_eq!(count(&code_action_titles(&env.editor, 1, cx)), 1);
+}
+
+#[gpui::test]
+async fn test_applying_the_fix_rewrites_the_saved_file(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    env.publish(Analyzer::Phpcs, &[2], cx);
+    open_code_actions(&env.editor, 1, cx);
+    confirm_phpcbf(&env.editor, cx);
+    env.settle(true, cx);
+    assert!(env.ran.exists());
+    assert_eq!(fs::read_to_string(&env.file).unwrap(), "fixed\n");
+    assert_eq!(env.notices(), ["PHPCBF fixed the file."]);
+}
+
+#[gpui::test]
+async fn test_applying_the_fix_on_a_dirty_buffer_asks_to_save_first(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    env.publish(Analyzer::Phpcs, &[2], cx);
+    env.buffer.update(cx, |buffer, cx| {
+        let end = buffer.len();
+        buffer.edit([(end..end, "// x\n")], None, cx)
+    });
+    assert!(env.buffer.read_with(cx, |buffer, _| buffer.is_dirty()));
+    open_code_actions(&env.editor, 1, cx);
+    confirm_phpcbf(&env.editor, cx);
+    env.settle(false, cx);
+    assert_eq!(
+        env.notices(),
+        ["Save the file first; PHPCBF fixes the saved file."]
+    );
+    assert!(!env.ran.exists());
+    assert_eq!(fs::read_to_string(&env.file).unwrap(), BROKEN_PHP);
+}
+
+#[gpui::test]
+async fn test_applying_the_fix_in_an_untrusted_folder_never_runs_phpcbf(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, false).await;
+    env.publish(Analyzer::Phpcs, &[2], cx);
+    // The offer itself is harmless; the handler is what refuses.
+    open_code_actions(&env.editor, 1, cx);
+    confirm_phpcbf(&env.editor, cx);
+    env.settle(false, cx);
+    assert_eq!(env.notices(), ["Trust this project to run its PHP tools."]);
+    assert!(!env.ran.exists());
+    assert_eq!(fs::read_to_string(&env.file).unwrap(), BROKEN_PHP);
+}
+
+// The fix runs on the workspace's active item, so an editor offers it only
+// while that item is the file the editor shows.
+impl PhpcbfEnv {
+    /// How many actions the provider gives for row 1 of `a.php`'s buffer.
+    fn offered(&self, cx: &mut gpui::VisualTestContext) -> usize {
+        cx.update(|window, cx| {
+            let snapshot = self.buffer.read(cx).snapshot();
+            let at = snapshot.anchor_before(text::Point::new(1, 2));
+            PhpcbfProvider::actions(&self.buffer, at..at, window, cx).len()
+        })
+    }
+
+    async fn activate(&self, name: &str, cx: &mut gpui::VisualTestContext) {
+        let path = self.root.join(name);
+        self.workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(path, workspace::OpenOptions::default(), window, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn active_path(&self, cx: &mut gpui::VisualTestContext) -> Option<String> {
+        self.workspace.read_with(cx, |workspace, cx| {
+            let item = workspace.active_item(cx)?;
+            Some(item.project_path(cx)?.path.as_unix_str().to_string())
+        })
+    }
+}
+
+#[gpui::test]
+async fn test_the_fix_is_not_offered_while_another_file_is_the_active_item(
+    cx: &mut TestAppContext,
+) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    env.publish(Analyzer::Phpcs, &[2], cx);
+    assert_eq!(env.active_path(cx).as_deref(), Some("a.php"));
+    assert_eq!(env.offered(cx), 1);
+    env.activate("b.php", cx).await;
+    assert_eq!(env.active_path(cx).as_deref(), Some("b.php"));
+    assert_eq!(env.offered(cx), 0);
+    env.activate("a.php", cx).await;
+    assert_eq!(env.offered(cx), 1);
+}
+
+#[gpui::test]
+async fn test_the_fix_is_not_offered_without_an_active_item(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    env.publish(Analyzer::Phpcs, &[2], cx);
+    assert_eq!(env.offered(cx), 1);
+    let id = env.editor.entity_id();
+    env.workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace.active_pane().clone();
+        pane.update(cx, |pane, cx| {
+            pane.remove_item(id, false, false, window, cx)
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(env.active_path(cx), None);
+    assert_eq!(env.offered(cx), 0);
+}
+
+#[gpui::test]
+async fn test_the_fix_is_not_offered_in_a_window_that_is_not_a_workspace(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    env.publish(Analyzer::Phpcs, &[2], cx);
+    // Control: the same buffer and findings, in the workspace window.
+    assert_eq!(env.offered(cx), 1);
+    let (buffer, project) = (env.buffer.clone(), env.project.clone());
+    let (opening_buffer, opening_project) = (buffer.clone(), project.clone());
+    let opening = cx.update(|_, cx| {
+        cx.open_window(gpui::WindowOptions::default(), move |window, cx| {
+            let multi = editor::MultiBuffer::build_from_buffer(opening_buffer, cx);
+            cx.new(|cx| {
+                editor::Editor::new(
+                    editor::EditorMode::full(),
+                    multi,
+                    Some(opening_project),
+                    window,
+                    cx,
+                )
+            })
+        })
+    });
+    let handle = opening.await.unwrap();
+    let offered = cx.update(|_, cx| {
+        handle
+            .update(cx, |_, window, cx| {
+                let snapshot = buffer.read(cx).snapshot();
+                let at = snapshot.anchor_before(text::Point::new(1, 2));
+                PhpcbfProvider::actions(&buffer, at..at, window, cx).len()
+            })
+            .unwrap()
+    });
+    assert_eq!(offered, 0);
+}
+
+#[gpui::test]
+async fn test_the_same_file_in_a_second_pane_is_still_offered(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    env.publish(Analyzer::Phpcs, &[2], cx);
+    let file = env.file.clone();
+    env.workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.split_abs_path(file, true, window, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(env.workspace.read_with(cx, |ws, _| ws.panes().len()), 2);
+    assert_eq!(env.active_path(cx).as_deref(), Some("a.php"));
+    assert_eq!(env.offered(cx), 1);
+}
+
+#[gpui::test]
+async fn test_applying_the_fix_after_another_file_became_active_runs_nothing(
+    cx: &mut TestAppContext,
+) {
+    use editor::CodeActionProvider as _;
+    let (env, cx) = phpcbf_env(cx, true).await;
+    env.publish(Analyzer::Phpcs, &[2], cx);
+    let action = cx.update(|window, cx| {
+        let snapshot = env.buffer.read(cx).snapshot();
+        let at = snapshot.anchor_before(text::Point::new(1, 2));
+        PhpcbfProvider::actions(&env.buffer, at..at, window, cx).remove(0)
+    });
+    // The menu is open on a.php; then b.php becomes the active item.
+    env.activate("b.php", cx).await;
+    let applied = cx.update(|window, cx| {
+        PhpcbfProvider.apply_code_action(env.buffer.clone(), action.clone(), true, window, cx)
+    });
+    assert!(applied.await.is_err());
+    env.settle(false, cx);
+    assert!(!env.ran.exists());
+    assert_eq!(env.notices(), Vec::<String>::new());
+    assert_eq!(fs::read_to_string(&env.file).unwrap(), BROKEN_PHP);
+    // Control: with a.php active again the same action runs the fix.
+    env.activate("a.php", cx).await;
+    let applied = cx.update(|window, cx| {
+        PhpcbfProvider.apply_code_action(env.buffer.clone(), action, true, window, cx)
+    });
+    assert!(applied.await.is_ok());
+    env.settle(true, cx);
+    assert!(env.ran.exists());
+    assert_eq!(fs::read_to_string(&env.file).unwrap(), "fixed\n");
+}
