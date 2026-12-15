@@ -187,7 +187,7 @@ Struct anchors for the builder: `LspSettings.binary` `project.rs:275`, `BinarySe
 - Echo: our own writes fire the watcher; their hash equals the new base ⇒ no push.
 - One run at a time (a `Task` slot; a trigger during a run sets "run again once").
 - Offline / 5xx: status error, retry on next trigger only; no background retry loop. 401 → status "sign in again", token deleted.
-- 403/429 rate limit (verified: 5 000 req/h, secondary 80 content-creating/min, 500/h): store `not_before` = `retry-after` seconds, else `x-ratelimit-reset` when `x-ratelimit-remaining` is 0, else now + 60 s. Every trigger before it is a no-op with status "GitHub rate limit, retrying after 12:31" (R0 S3). A run makes at most GET + PATCH + GET.
+- 403/429 rate limit (verified: 5 000 req/h, secondary 80 content-creating/min, 500/h): store `not_before` = `retry-after` seconds, else `x-ratelimit-reset` when `x-ratelimit-remaining` is 0, else now + 60 s. Every trigger before it is a no-op with status "GitHub rate limit, try again after 12:31" (R0 S3; nothing retries on its own). A run makes at most GET + PATCH + GET.
 
 ### 5.3 Merge (JSON files)
 Key-path 3-way merge over the parsed values (base, local, remote): a path changed on one side only takes that side; same change both sides is fine; different changes are conflicts. No conflicts ⇒ apply via text edits on the **local** text (keeps the user's comments). Conflicts ⇒ per-key Local/Remote list in the dialog. Arrays (keymap) merge as whole values per top-level entry index *verify keymap shape*; non-JSON files (templates) have no Merge.
@@ -207,6 +207,10 @@ Key-path 3-way merge over the parsed values (base, local, remote): a path change
 - **D11. Templates layout (owner 2026-12-15).** Option A now: templates stay deferred and the half-supported `templates/<name>` is dropped from `check_path` in a later chunk. Option B (two levels, `templates/<id>/manifest.json` + `template.<ext>`) is its own T2 chunk after 56.5c-2. Decide before sync ships in any DMG: after that a layout change needs a payload `format` bump.
 - **D12. Damaged `state.json` (owner 2026-12-15).** Status `NeedsYou` "the sync state file is damaged" with a manual "Set up again". No auto-recover.
 - **D13. Runtime wiring (owner 2026-12-15).** The runtime is wired into the app (`zenith::init`, `status_order.rs`) only at chunk 56.5e.
+- **D14. 56.5b-1 tooltip strings (owner 2026-12-15, recommendation accepted).** New texts: "Settings sync is on", "Settings sync needs you: finish setting up sync", "...enter your sync passphrase", "...the Keychain did not answer". Exact list in the 56.5b-1 rows.
+- **D15. Rate-limit text.** "GitHub rate limit, try again after 12:31" (nothing retries on its own).
+- **D16. Wrong-format token entry (`BadEntry`).** Shown as "sign in with GitHub"; the entry is kept, never deleted on a parse error.
+- **D17. Retry.** Restarts the whole load, state included. Login rule: `valid_login` (github.rs) becomes the single rule at 56.5b-2, taking the stricter `is_login` shape (at most 39 characters, no `_`), with a test row.
 
 ## 7. Build chunks
 
@@ -460,7 +464,7 @@ Seams that exist: the `Keychain` trait, `FakeHttpClient`, the executor clock (`a
 
 Gate: the §7 preamble, plus `rg -n 'log::' crates/zenith_settings_sync/src/runtime.rs crates/zenith_settings_sync/src/status.rs` must print nothing. Reviewers: security-engineer + Opus (T2), and performance-engineer (state read and Keychain stay off the main thread).
 
-Open points for the owner (planner's wording; decide before 56.5b-1 builds): (1) strings not in the plan: "Settings sync is on", "…needs you: finish setting up sync", "…enter your sync passphrase", "…the Keychain did not answer" (the 56.5 brief had "The Keychain did not answer. Sync is paused."); (2) rate-limit text: §5.2 says "retrying after 12:31", rows use "try again after" because nothing retries on its own, so §5.2 changes to match; (3) a token entry in the wrong format (`BadEntry`) maps to "sign in with GitHub" and the entry is kept; (4) "Retry" restarts the whole load, state included. Known mismatch: `state.rs:39` `is_login` (≤39 chars, no `_`) vs `github.rs:184` `valid_login` (≤64, `_` allowed), matters at the 56.5b-2 rename.
+Open points, decided by the owner 2026-12-15 as D14-D17 (recommendations accepted): (1) strings not in the plan: "Settings sync is on", "…needs you: finish setting up sync", "…enter your sync passphrase", "…the Keychain did not answer" (the 56.5 brief had "The Keychain did not answer. Sync is paused."); (2) rate-limit text: §5.2 says "retrying after 12:31", rows use "try again after" because nothing retries on its own, so §5.2 changes to match; (3) a token entry in the wrong format (`BadEntry`) maps to "sign in with GitHub" and the entry is kept; (4) "Retry" restarts the whole load, state included. Known mismatch: `state.rs:39` `is_login` (≤39 chars, no `_`) vs `github.rs:184` `valid_login` (≤64, `_` allowed), matters at the 56.5b-2 rename.
 
 ### 56.6 UI: sign-in, passphrase, conflict, exec confirm, section dialog — T2
 - Files: `src/ui/*.rs` on UI-55 `AlertDialog`/`DialogFrame`, `ZButton`, `ZCheckbox`, a masked `ZField` *verify kit name*.
