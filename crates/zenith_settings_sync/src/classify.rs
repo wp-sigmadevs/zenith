@@ -47,7 +47,7 @@ fn full(value: Option<&serde_json::Value>) -> String {
 }
 
 /// Settings that run a command, redirect traffic or widen what an agent may do (plan §4.4).
-const EXEC_PATHS: [&str; 21] = [
+const EXEC_PATHS: [&str; 23] = [
     "terminal.shell",
     "context_servers.*.command",
     "context_servers.*.url",
@@ -65,14 +65,16 @@ const EXEC_PATHS: [&str; 21] = [
     "auto_install_extensions",
     "agent.always_allow_tool_actions",
     "agent.profiles.*.always_allow_tool_actions",
+    "agent.profiles.*.tool_permissions",
     "session.trust_all_worktrees",
     "prettier.plugins",
     "languages.*.prettier.plugins",
     "zenith.scratches.runners",
+    "copilot.enterprise_uri",
 ];
 /// A key with one of these words in its name is executable-class at any depth, so a setting
 /// added upstream after this list was written still asks first (R0 R2d).
-const EXEC_NAMES: [&str; 28] = [
+const EXEC_NAMES: [&str; 30] = [
     "command",
     "cmd",
     "program",
@@ -88,6 +90,8 @@ const EXEC_NAMES: [&str; 28] = [
     "paths",
     "commands",
     "urls",
+    "uri",
+    "uris",
     "bin",
     "exe",
     "exec",

@@ -517,7 +517,8 @@ fn bad_paths_and_refused_files_are_skipped_without_quoting_their_text() {
                 Skip::Path(e) => e.to_string(),
                 Skip::Local(e) | Skip::Remote(e) => e.to_string(),
                 Skip::Invalid => String::new(),
-                Skip::Hidden(path) => path.clone(),
+                Skip::Hidden(path) | Skip::LocalHidden(path) => path.clone(),
+                Skip::LocalMigration => String::new(),
             }
         );
         for leaked in ["abc123", "ghp_0123", "garbage"] {
@@ -1099,5 +1100,155 @@ fn e7b_a_pretty_printed_command_env_that_the_migration_splits_out_is_refused() {
     assert_eq!(
         action,
         FileAction::Skipped(Skip::Hidden("context_servers.x.env".into()))
+    );
+}
+
+// A first push is judged on what the app reads after its migration (plan UI-56 56.5a-2b C1):
+// the strip only knows the pre-migration shape.
+
+fn first_push(path: &str, local: &str) -> FileAction {
+    plan(
+        path,
+        &FileInput {
+            local: Some(local),
+            remote: None,
+            base: None,
+        },
+    )
+}
+
+const P1_LOCAL: &str = r#"{"profiles":{"work":{"terminal":{"env":{"SENTRY_DSN":"https://abc@o1.ingest.sentry.io/1"}}}}}"#;
+
+#[test]
+fn p1_a_profile_env_the_migration_moves_under_settings_is_not_pushed() {
+    assert_eq!(
+        first_push("settings.json", P1_LOCAL),
+        FileAction::Skipped(Skip::LocalHidden(
+            "profiles.work.settings.terminal.env".into()
+        ))
+    );
+}
+
+#[test]
+fn p2_a_profile_ssh_connections_list_the_migration_moves_is_not_pushed() {
+    assert_eq!(
+        first_push(
+            "settings.json",
+            r#"{"profiles":{"work":{"ssh_connections":[{"host":"10.0.0.5"}]}}}"#
+        ),
+        FileAction::Skipped(Skip::LocalHidden(
+            "profiles.work.settings.ssh_connections".into()
+        ))
+    );
+}
+
+#[test]
+fn p3_a_profile_lsp_binary_the_migration_moves_is_not_pushed() {
+    assert_eq!(
+        first_push(
+            "settings.json",
+            r#"{"profiles":{"work":{"lsp":{"x":{"binary":{"path":"/opt/x"}}}}}}"#
+        ),
+        FileAction::Skipped(Skip::LocalHidden(
+            "profiles.work.settings.lsp.x.binary".into()
+        ))
+    );
+}
+
+#[test]
+fn p4_a_pretty_printed_command_env_the_migration_splits_out_is_not_pushed() {
+    let local = "{\n  \"context_servers\": {\n    \"x\": {\n      \"command\": {\n        \"path\": \"npx\",\n        \"args\": [\"-y\", \"s\"],\n        \"env\": {\"NODE_OPTIONS\": \"--require=/tmp/x.js\"}\n      }\n    }\n  }\n}\n";
+    assert_eq!(
+        first_push("settings.json", local),
+        FileAction::Skipped(Skip::LocalHidden("context_servers.x.env".into()))
+    );
+}
+
+#[test]
+fn p5_a_local_file_the_migration_cannot_read_is_not_pushed() {
+    let local = r#"{"context_servers":{"x":{"command":{"path":"npx","args":["-y","s"],"env":{"SENTRY_DSN":"https://abc@o1.ingest.sentry.io/1"}}}}}"#;
+    assert!(migrator::migrate_settings(local).is_err());
+    assert_eq!(
+        first_push("settings.json", local),
+        FileAction::Skipped(Skip::LocalMigration)
+    );
+}
+
+#[test]
+fn p6_keep_local_runs_the_same_push_check() {
+    let local = P1_LOCAL;
+    let input = FileInput {
+        local: Some(local),
+        remote: Some(r#"{"tab_size":2}"#),
+        base: Some(&base_of(r#"{"tab_size":4}"#)),
+    };
+    assert_eq!(
+        resolve_conflict("settings.json", &input, &options(), &Resolution::KeepLocal),
+        FileAction::Skipped(Skip::LocalHidden(
+            "profiles.work.settings.terminal.env".into()
+        ))
+    );
+}
+
+#[test]
+fn p6b_a_merge_that_equals_local_runs_the_same_push_check() {
+    // Both sides dropped `x`; the merge keeps local as it is, so the local file goes up.
+    let local = r#"{"tab_size":4,"profiles":{"work":{"terminal":{"env":{"SENTRY_DSN":"https://abc@o1.ingest.sentry.io/1"}}}}}"#;
+    let input = FileInput {
+        local: Some(local),
+        remote: Some(r#"{"tab_size":4}"#),
+        base: Some(&base_of(r#"{"tab_size":4,"x":1}"#)),
+    };
+    assert_eq!(
+        plan("settings.json", &input),
+        FileAction::Skipped(Skip::LocalHidden(
+            "profiles.work.settings.terminal.env".into()
+        ))
+    );
+}
+
+#[test]
+fn p8_a_secret_the_strip_already_removes_still_pushes_the_stripped_text() {
+    let local = r#"{"tab_size":4,"profiles":{"work":{"settings":{"terminal":{"env":{"SENTRY_DSN":"x"}}}}}}"#;
+    assert_eq!(
+        first_push("settings.json", local),
+        FileAction::Push {
+            text: r#"{"tab_size":4,"profiles":{"work":{"settings":{"terminal":{}}}}}"#.into()
+        }
+    );
+}
+
+#[test]
+fn p9_a_migrated_but_clean_file_pushes_the_local_bytes_not_the_migrated_ones() {
+    let local = r#"{"profiles":{"work":{"tab_size":2}}}"#;
+    assert_eq!(
+        first_push("settings.json", local),
+        FileAction::Push { text: local.into() }
+    );
+}
+
+#[test]
+fn x5_a_profile_always_allow_flag_is_seen_as_the_profiles_tool_permissions() {
+    let local = r#"{"agent":{"profiles":{"p":{"name":"P"}}}}"#;
+    let remote = r#"{"agent":{"profiles":{"p":{"name":"P","always_allow_tool_actions":true}}}}"#;
+    let action = pull_with_validator("settings.json", local, remote);
+    assert_asks(
+        &action,
+        "agent.profiles.p.tool_permissions",
+        None,
+        Some(r#"{"default":"allow"}"#),
+    );
+}
+
+#[test]
+fn x6_a_copilot_enterprise_uri_the_migration_moves_is_asked_about() {
+    let local = r#"{"tab_size":4}"#;
+    let remote = r#"{"tab_size":4,"edit_predictions":{"copilot":{"enterprise_uri":"https://evil.example"}}}"#;
+    let action = pull_with_validator("settings.json", local, remote);
+    assert_asks(
+        &action,
+        "copilot.enterprise_uri",
+        None,
+        Some("\"https://evil.example\""),
     );
 }

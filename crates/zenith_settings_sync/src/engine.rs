@@ -112,6 +112,13 @@ pub enum Skip {
     /// at this path (key path only, never the value). Never approvable: the strip only sees the
     /// pre-migration shape.
     Hidden(String),
+    /// The local file, as the app reads it after its migration, holds a secret or machine-local
+    /// value at this path that the strip did not remove (key path only, never the value). Nothing
+    /// is pushed; never approvable.
+    LocalHidden(String),
+    /// The app's migration fails on the local file. The app then runs the raw text, but every
+    /// peer refuses a file whose migration fails (`validate_pulled`), so nothing is pushed.
+    LocalMigration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,7 +128,8 @@ pub enum FileAction {
     SetBase {
         base: Option<FileBase>,
     },
-    /// Push `text`, the stripped local file.
+    /// Push `text`, the stripped local file. For `settings.json` it passed the push check on the
+    /// text the app reads after its migration; the text itself is not migrated.
     Push {
         text: String,
     },
@@ -294,11 +302,36 @@ fn deletable(kind: FileKind) -> bool {
     !matches!(kind, FileKind::Settings | FileKind::Keymap)
 }
 
+/// The one place a push is built. The pushed text is the stripped local file, never the migrated
+/// one; for `settings.json` it first has to pass `check_pushed_settings`.
 fn push(prepared: &Prepared) -> FileAction {
-    prepared
-        .local
-        .clone()
-        .map_or(FileAction::Nothing, |text| FileAction::Push { text })
+    let Some(text) = prepared.local.clone() else {
+        return FileAction::Nothing;
+    };
+    if prepared.kind == FileKind::Settings
+        && let Err(skip) = check_pushed_settings(&text)
+    {
+        return FileAction::Skipped(skip);
+    }
+    FileAction::Push { text }
+}
+
+/// The strip only knows the pre-migration shape, so the stripped local text is judged as the app
+/// reads it: after its migration, nothing secret or machine-local may be left in it. A file the
+/// migration cannot read is not pushed either.
+fn check_pushed_settings(text: &str) -> Result<(), Skip> {
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    match effective_text(FileKind::Settings, text) {
+        Some(Cow::Borrowed(_)) => Ok(()),
+        Some(Cow::Owned(migrated)) => match hidden_added("{}", &migrated) {
+            Ok(None) => Ok(()),
+            Ok(Some(path)) => Err(Skip::LocalHidden(path)),
+            Err(error) => Err(Skip::Local(error)),
+        },
+        None => Err(Skip::LocalMigration),
+    }
 }
 
 /// The decision for one file, and for a pull or a clean merge the text to write. Not public:
