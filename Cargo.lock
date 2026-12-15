@@ -24355,6 +24355,7 @@ dependencies = [
  "http_client",
  "libc",
  "migrator",
+ "paths",
  "ring",
  "serde",
  "serde_json",

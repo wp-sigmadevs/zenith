@@ -14,12 +14,13 @@ doctest = false
 
 [dependencies]
 base64.workspace = true
-chrono.workspace = true
+chrono = { workspace = true, features = ["clock"] }
 futures.workspace = true
 gpui.workspace = true
 http_client.workspace = true
 libc.workspace = true
 migrator.workspace = true
+paths.workspace = true
 ring.workspace = true
 settings.workspace = true
 serde = { workspace = true, features = ["derive"] }

@@ -18,10 +18,14 @@ pub mod keychain;
 mod merge;
 mod payload;
 mod private_fs;
+mod runtime;
 mod secret_name;
 mod state;
+mod status;
 mod strip;
 mod sync_settings;
+#[cfg(test)]
+mod test_support;
 mod validators;
 mod value_scan;
 
@@ -33,8 +37,10 @@ pub use files::*;
 pub use merge::Side;
 pub use payload::*;
 pub use private_fs::*;
+pub use runtime::*;
 pub use secret_name::is_secret_name;
 pub use state::*;
+pub use status::*;
 pub use strip::*;
 pub use sync_settings::*;
 pub use validators::*;

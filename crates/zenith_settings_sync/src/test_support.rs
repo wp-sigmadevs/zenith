@@ -1,0 +1,377 @@
+//! Test seams for the session (plan UI-56 56.5b-1): a Keychain, a state file system, an HTTP
+//! client and a wall clock that all write to one event log, so a test can pin the order of
+//! reads and requests.
+use std::{
+    collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Instant,
+};
+
+use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
+use gpui::{
+    App, AppContext as _, BackgroundExecutor, BorrowAppContext as _, Entity, Task, TestAppContext,
+};
+use http_client::{AsyncBody, FakeHttpClient, Response};
+use settings::{Settings as _, SettingsStore, ZenithSettingsContent, ZenithSyncSettingsContent};
+
+use crate::{
+    KEY_LEN, SyncSettings,
+    backup::{FsError, PrivateFs},
+    keychain::{GITHUB_ENTRY, Keychain, key_entry},
+    runtime::{Deps, GlobalSettingsSync, SettingsSync, WallClock, init_with},
+};
+
+pub const SYNC_ID: &str = "0b1c2d3e-4f50-4162-8394-a5b6c7d8e9f0";
+pub const STATE: &str = r#"{"gist_id":"aa5a315d61ae9438b18d","sync_id":"0b1c2d3e-4f50-4162-8394-a5b6c7d8e9f0","login":"octo-cat","generation_seen":3}"#;
+pub const TOKEN: &str = "gho_SECRET";
+pub const LOGIN: &str = "octo-cat";
+pub const KEY: [u8; KEY_LEN] = [7u8; KEY_LEN];
+
+/// The events of the plan's rows: state read, token read, `GET /user`, key read, token delete.
+pub const S: &str = "read state.json";
+pub const T: &str = "read zenith-settings-sync:github";
+pub const U: &str = "GET https://api.github.com/user";
+pub const K: &str = "read zenith-settings-sync:key:0b1c2d3e-4f50-4162-8394-a5b6c7d8e9f0";
+pub const D: &str = "delete zenith-settings-sync:github";
+
+#[derive(Clone, Default)]
+pub struct EventLog(Arc<Mutex<Vec<String>>>);
+
+impl EventLog {
+    fn push(&self, event: String) {
+        self.0.lock().expect("lock").push(event);
+    }
+
+    pub fn entries(&self) -> Vec<String> {
+        self.0.lock().expect("lock").clone()
+    }
+}
+
+/// An in-memory Keychain: the entries of `keychain.rs`'s test fake, plus the event log and a
+/// one-shot "the next read never answers".
+pub struct FakeKeychain {
+    log: EventLog,
+    entries: Mutex<HashMap<String, (String, Vec<u8>)>>,
+    hang_next_read: Mutex<bool>,
+    fail_next_read: Mutex<bool>,
+}
+
+impl FakeKeychain {
+    pub fn put(&self, key: &str, account: &str, secret: &[u8]) {
+        self.entries
+            .lock()
+            .expect("lock")
+            .insert(key.into(), (account.into(), secret.to_vec()));
+    }
+
+    pub fn get(&self, key: &str) -> Option<(String, Vec<u8>)> {
+        self.entries.lock().expect("lock").get(key).cloned()
+    }
+
+    pub fn hang_next_read(&self) {
+        *self.hang_next_read.lock().expect("lock") = true;
+    }
+
+    /// The next read fails with an OS-looking text that must never surface.
+    pub fn fail_next_read(&self) {
+        *self.fail_next_read.lock().expect("lock") = true;
+    }
+}
+
+impl Keychain for FakeKeychain {
+    fn read(&self, key: &str, cx: &App) -> Task<gpui::Result<Option<(String, Vec<u8>)>>> {
+        self.log.push(format!("read {key}"));
+        let hang = std::mem::take(&mut *self.hang_next_read.lock().expect("lock"));
+        if hang {
+            return cx.background_spawn(futures::future::pending());
+        }
+        if std::mem::take(&mut *self.fail_next_read.lock().expect("lock")) {
+            return Task::ready(Err(
+                std::io::Error::other("OSStatus -25308 for gho_SECRET").into()
+            ));
+        }
+        Task::ready(Ok(self.get(key)))
+    }
+
+    fn write(&self, key: &str, account: &str, secret: &[u8], _: &App) -> Task<gpui::Result<()>> {
+        self.log.push(format!("write {key}"));
+        self.put(key, account, secret);
+        Task::ready(Ok(()))
+    }
+
+    fn delete(&self, key: &str, _: &App) -> Task<gpui::Result<()>> {
+        self.log.push(format!("delete {key}"));
+        let removed = self.entries.lock().expect("lock").remove(key);
+        Task::ready(
+            removed
+                .map(drop)
+                .ok_or_else(|| std::io::Error::other("item not found").into()),
+        )
+    }
+}
+
+/// `PrivateFs` over a `Mutex`: `MemFs` uses a `RefCell` and cannot cross threads.
+pub struct MemStateFs {
+    log: EventLog,
+    files: Mutex<HashMap<PathBuf, Vec<u8>>>,
+    fail_next_read: Mutex<bool>,
+}
+
+impl MemStateFs {
+    pub fn put(&self, path: &Path, bytes: &[u8]) {
+        self.files
+            .lock()
+            .expect("lock")
+            .insert(path.to_path_buf(), bytes.to_vec());
+    }
+
+    pub fn get(&self, path: &Path) -> Option<Vec<u8>> {
+        self.files.lock().expect("lock").get(path).cloned()
+    }
+
+    /// The next read fails with a permission error.
+    pub fn fail_next_read(&self) {
+        *self.fail_next_read.lock().expect("lock") = true;
+    }
+}
+
+impl PrivateFs for MemStateFs {
+    fn create_dir_private(&self, _: &Path) -> Result<(), FsError> {
+        Ok(())
+    }
+
+    fn write_private(&self, path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+        self.put(path, bytes);
+        Ok(())
+    }
+
+    fn list_dir(&self, _: &Path) -> Result<Vec<String>, FsError> {
+        Ok(Vec::new())
+    }
+
+    fn remove_dir_all(&self, _: &Path) -> Result<(), FsError> {
+        Ok(())
+    }
+
+    fn read_private(&self, path: &Path, max: usize) -> Result<Option<Vec<u8>>, FsError> {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("?");
+        self.log.push(format!("read {name}"));
+        if std::mem::take(&mut *self.fail_next_read.lock().expect("lock")) {
+            return Err(FsError(std::io::ErrorKind::PermissionDenied));
+        }
+        Ok(self.get(path).map(|mut bytes| {
+            bytes.truncate(max.saturating_add(1));
+            bytes
+        }))
+    }
+}
+
+#[derive(Clone)]
+pub enum Answer {
+    Respond {
+        status: u16,
+        headers: Vec<(&'static str, &'static str)>,
+        body: &'static str,
+    },
+    /// The transport fails; the text must never reach a status.
+    Down,
+}
+
+impl Answer {
+    pub fn status(status: u16) -> Self {
+        Self::Respond {
+            status,
+            headers: Vec::new(),
+            body: "",
+        }
+    }
+}
+
+/// Counts the requests a fake HTTP client served and queues its answers; once the queue is
+/// empty every `GET /user` answers 200 with the fixture login.
+#[derive(Clone)]
+pub struct HttpTap {
+    count: Arc<AtomicUsize>,
+    queue: Arc<Mutex<VecDeque<Answer>>>,
+}
+
+impl HttpTap {
+    pub fn count(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
+    }
+
+    pub fn queue(&self, answer: Answer) {
+        self.queue.lock().expect("lock").push_back(answer);
+    }
+}
+
+/// The wall clock starts at 2026-12-15 12:29:00 and moves with the executor's clock.
+pub struct FakeWallClock {
+    start: NaiveDateTime,
+    origin: Instant,
+    executor: BackgroundExecutor,
+}
+
+impl WallClock for FakeWallClock {
+    fn now(&self) -> NaiveDateTime {
+        let elapsed = self.executor.now().saturating_duration_since(self.origin);
+        self.start + TimeDelta::from_std(elapsed).unwrap_or_default()
+    }
+}
+
+/// Every fake wired into one `Deps`.
+pub struct World {
+    pub log: EventLog,
+    pub keychain: Arc<FakeKeychain>,
+    pub fs: Arc<MemStateFs>,
+    pub http: HttpTap,
+    pub deps: Deps,
+}
+
+impl World {
+    pub fn new(cx: &TestAppContext) -> Self {
+        let log = EventLog::default();
+        let keychain = Arc::new(FakeKeychain {
+            log: log.clone(),
+            entries: Mutex::default(),
+            hang_next_read: Mutex::default(),
+            fail_next_read: Mutex::default(),
+        });
+        let fs = Arc::new(MemStateFs {
+            log: log.clone(),
+            files: Mutex::default(),
+            fail_next_read: Mutex::default(),
+        });
+        let http = HttpTap {
+            count: Arc::default(),
+            queue: Arc::default(),
+        };
+        let tap = http.clone();
+        let tap_log = log.clone();
+        let client = FakeHttpClient::create(move |request| {
+            tap_log.push(format!("{} {}", request.method(), request.uri()));
+            tap.count.fetch_add(1, Ordering::SeqCst);
+            let answer = tap.queue.lock().expect("lock").pop_front();
+            async move {
+                match answer {
+                    Some(Answer::Down) => Err(std::io::Error::other("down").into()),
+                    Some(Answer::Respond {
+                        status,
+                        headers,
+                        body,
+                    }) => {
+                        let mut builder = Response::builder().status(status);
+                        for (name, value) in headers {
+                            builder = builder.header(name, value);
+                        }
+                        Ok(builder.body(AsyncBody::from(body.to_owned()))?)
+                    }
+                    None => Ok(Response::builder()
+                        .status(200)
+                        .body(AsyncBody::from(format!(r#"{{"login":"{LOGIN}"}}"#)))?),
+                }
+            }
+        });
+        let start = NaiveDate::from_ymd_opt(2026, 12, 15)
+            .and_then(|date| date.and_hms_opt(12, 29, 0))
+            .expect("a valid date");
+        let clock = Arc::new(FakeWallClock {
+            start,
+            origin: cx.executor().now(),
+            executor: cx.executor(),
+        });
+        let deps = Deps {
+            http: client,
+            keychain: keychain.clone(),
+            state_fs: fs.clone(),
+            state_dir: PathBuf::from("/settings_sync"),
+            clock,
+        };
+        Self {
+            log,
+            keychain,
+            fs,
+            http,
+            deps,
+        }
+    }
+
+    pub fn state_path(&self) -> PathBuf {
+        self.deps.state_dir.join("state.json")
+    }
+
+    pub fn store_state(&self, text: &str) {
+        self.fs.put(&self.state_path(), text.as_bytes());
+    }
+
+    pub fn store_token(&self) {
+        self.keychain.put(GITHUB_ENTRY, LOGIN, TOKEN.as_bytes());
+    }
+
+    pub fn store_key(&self) {
+        let entry = key_entry(SYNC_ID).expect("entry");
+        self.keychain.put(&entry, SYNC_ID, &KEY);
+    }
+
+    /// State, token and key all stored: a machine that finished setup.
+    pub fn store_everything(&self) {
+        self.store_state(STATE);
+        self.store_token();
+        self.store_key();
+    }
+
+    pub fn events(&self) -> Vec<String> {
+        self.log.entries()
+    }
+}
+
+/// A settings store with `zenith.sync.enabled` set as given.
+pub fn settings(cx: &mut TestAppContext, enabled: bool) {
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        SyncSettings::register(cx);
+    });
+    configure(cx, Some(enabled), None);
+}
+
+/// Sets `zenith.sync.enabled` and `debounce_seconds` in the user settings.
+pub fn configure(cx: &mut TestAppContext, enabled: Option<bool>, debounce: Option<u64>) {
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.zenith = Some(ZenithSettingsContent {
+                    sync: Some(ZenithSyncSettingsContent {
+                        enabled,
+                        debounce_seconds: debounce,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+            });
+        });
+    });
+    cx.run_until_parked();
+}
+
+/// Settings plus `init_with`; returns the session entity.
+pub fn start(cx: &mut TestAppContext, world: &World, enabled: bool) -> Entity<SettingsSync> {
+    settings(cx, enabled);
+    cx.update(|cx| init_with(world.deps.clone(), cx));
+    session(cx)
+}
+
+pub fn session(cx: &TestAppContext) -> Entity<SettingsSync> {
+    cx.read(|cx| cx.global::<GlobalSettingsSync>().0.clone())
+}
+
+pub fn tooltip(cx: &TestAppContext, entity: &Entity<SettingsSync>) -> Option<String> {
+    entity.read_with(cx, |sync, _| sync.tooltip())
+}
