@@ -1,79 +1,66 @@
-## Handoff (deep) — Zenith — 2026-12-15, second stretch (branch `ui/00-design-tokens`)
+## Handoff (deep) — Zenith — 2026-12-15, third stretch (branch `ui/00-design-tokens`)
 
-Supersedes the earlier 2026-12-15 brief of this session id. Standing rules unchanged: push only on the owner's explicit word as its own command ("push", "push and docs", "PR to develop"); agents never push or merge; commit named paths (`git commit --only`, `git add` new files first); Sonnet builds, Opus plans and reviews T2, never Fable; I rerun gates unpiped after the last edit and check rc (zsh `${pipestatus[1]}`); every fix test-first with sabotage (backup to scratchpad, break, red not compile-error/hang, restore, `cmp`); UI "done" needs a render else UNKNOWN; `df -h ~` >= 30 GiB before cargo; never `cargo clean`; `gh -R wp-sigmadevs/zenith`; one step at a time. Env: `export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer`. NEW owner rule (2026-12-15): plain pushes to this work branch stay direct; merging INTO `develop`/`main` is by a PR (`gh pr create -R wp-sigmadevs/zenith`) opened only on the owner's word, owner merges (memory `zenith-push-rules.md`).
+Supersedes earlier briefs of this session id. Standing rules unchanged: push only on the owner's explicit word as its own command ("push", "push and docs", "PR to develop"); plain pushes to this branch go direct, merging INTO `develop`/`main` is by PR (`gh pr create -R wp-sigmadevs/zenith`, owner merges; CLAUDE.md "Git flow" line, memory `zenith-push-rules.md`); agents never push/merge; commit named paths (`git commit --only`, `git add` new files first, never `.claude/agent-memory`); Sonnet builds, Opus plans/reviews T2, never Fable; I rerun gates unpiped after the last edit and check rc; every fix test-first with sabotage (backup, break, red not compile-error/hang, restore with `touch`, `cmp`); UI "done" needs a render else UNKNOWN; `df -k ~` >= 30 GiB before cargo (`rm -rf target/debug/incremental` when idle; never `cargo clean`); `gh -R wp-sigmadevs/zenith`; one step at a time. Env: `export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer`. Commit-format hook refuses a Bash call mixing a heredoc with `git commit -m`: write files in one call, commit in another.
 
-### Done (pushed; origin = `facace58c4`)
-- 56.5a-2a `8f7d2cdf47` + R2 `31534ef210`; 56.5a-2b `b4a29eff40` + migration-bypass fix `facace58c4` (validate_pulled and the engine judge the migrated text via `effective_text`; `Skip::Hidden` + `strip::hidden_added`; `merge_remote` raw-first then migrated; `migrator` is a real dependency). Security R1 and code R1: no MUST.
+### Done
+- Pushed (origin = `961c5054dd`): 56.5b-1 session core (`status.rs`, `runtime.rs`, `test_support.rs`; Deps/global, startup load state->token->connect->key, Keychain timeout/retry, 401/network/rate-limit; new dep `paths`, chrono `clock` feature approved by owner "option 1"); PHPCBF `is_local` guard `b8452aaff7`; CLAUDE.md git-flow line; phpcs M1c/M3c; docs D11-D17.
+- LOCAL, NOT PUSHED (ahead 4): `987e3c4d6a` docs 56.5b-2 plan (16 rows, 8 sabotage), `3c67838f28` docs D18-D22, `7b2b7b7818` feat 56.5b-2 (one login rule `valid_login` 1..=39 `[A-Za-z0-9-]`; identity by numeric `user_id` in `state.json`, rename keeps link, other account -> `NeedsYou::OtherAccount`; `TokenFingerprint` SHA-256 401 delete-if-same; `sign_out` token then key with busy Op slot, `notice()`), `16dc8191ca` handoff update (superseded by this file).
+- 56.5b-2 gates (mine, after last edit): nextest 384/384, clippy -D warnings, fmt --check, `cargo check -p zenith`, no `log::` in runtime/status/keychain — all rc 0.
 
-### In Flight (LOCAL, NOT PUSHED: branch is 5 ahead of origin)
-- `e503a4607f` push guard: `push()` -> `check_pushed_settings` (`Skip::LocalHidden`, `Skip::LocalMigration`); exec list += `agent.profiles.*.tool_permissions`, `copilot.enterprise_uri`, names `uri`/`uris`. Security R1 ship, code R1 no MUST. nextest 342/342.
-- `0b7841b115` M1c phpcs underline covers the whole token (`Problem.end_column`, `token_end`). Opus review no MUST/SHOULD. nextest 77/77.
-- `35e9190360`, `dd046e3cf9`: docs (UI-56 migrated-text rule, push guard, 56.5 chunk table b-1..f, owner decisions D11-D13, plan 21 rows M1c/M3c, plan 41 fix D, zed-kit README Phpactor note, fork-findings entries).
-- `ab2d796e33` M3c Alt+Enter "PHPCBF: fix the whole file" (`phpcbf_action.rs`, active-file guard, singleton-only, dispatches existing `FixFileWithPhpcbf`). Security R1 ship (nothing >= 8/10), code R1 no MUST/SHOULD. nextest 90/90, clippy, fmt, `cargo check -p zenith` rc=0 (mine, after the last edit).
-- Working tree clean (before this brief). Disk 31 GiB.
+### In Flight
+- Nothing uncommitted except builder notes `.claude/agent-memory/rust-core-engineer/{MEMORY.md (modified), settings-sync-chrono-clock.md}`: leave out of commits (owner rule).
+- Next chunk 56.5c-1 local IO (`local_files.rs`, `apply.rs`: MAX_FILE_BYTES, refuse symlinks, ensure_within, case clashes, backup via `next_stamp`, atomic write). Needs an Opus plan first (planner is read-only: its report is pasted into UI-56 §7 by me), then Sonnet build, Opus security + code review.
 
 ### Decisions Made (owner)
-- Templates layout: option A now (keep deferred; later drop flat `templates/<name>` from `check_path`), option B (`templates/<id>/manifest.json` + `template.<ext>`) later as its own T2 chunk. Decide before sync ships in any DMG (afterwards a payload `format` bump is needed).
-- Damaged `state.json`: NeedsYou "the sync state file is damaged" + manual "Set up again" (no auto-recover).
-- Runtime wired into the app only at 56.5e (`zenith::init`, `status_order.rs`).
-- `paths` workspace dependency approved for 56.5b-1.
-- phpcs: Q1 per-folder switch (chunk A) deferred; Q2 fix on an unsaved buffer = refuse (today's handler).
-- PR rule (above).
+- D11 templates A now (drop flat `templates/<name>` from `check_path` later; option B own T2 chunk before sync ships in a DMG); D12 damaged state.json = NeedsYou + manual "Set up again"; D13 runtime wired into the app only at 56.5e; D14 new tooltip strings; D15 rate-limit text "try again after 12:31"; D16 BadEntry token = "sign in with GitHub", entry kept; D17 retry restarts whole load; one login rule; D18 identity by user id; D19 damaged-state sign-out no notice; D20 no text while signing out; D21 OTHER wording; D22 rename saved to state.json at next run (56.5c-2).
+- Git flow: direct pushes to work branch, PR only into develop/main.
 
 ### What Failed
-- Opus planner/reviewer agents hit turn limits without a report: SendMessage "deliver report NOW"; sometimes the report never arrives, re-ask for a compact version.
-- Disk fell under 30 GiB repeatedly. Fix = `rm -rf target/debug/incremental` (cargo idle); this stretch also `rm -rf target/release` (1.6 GB). Remaining space: `target/debug/build` 74 GB (not touched), sccache 10 GB (`~/Library/Caches/Mozilla.sccache`, owner's call).
-- A builder was blocked by an auto-mode denial plus the disk gate vs `writer-gate.sh` (it runs cargo test on every handback). Resolved after disk was freed.
-- Reading the active item inside a code-action provider panics ("cannot read Editor while it is already being updated"): both trait methods defer via `window.spawn`.
-- A heredoc command containing `git commit -m` was refused by the commit-format hook before running (nothing ran); write files with the Write tool and commit in a separate call.
+- Opus planners are read-only (cannot edit docs): paste their blocks myself. Planner/reviewer agents sometimes hit turn limits: SendMessage "deliver report NOW". A planner's report is lost once its agent id is gone: ask it to paste the block, then commit it to the doc at once.
+- Builder 56.5b-1 stopped: `chrono::Local` needs `clock` feature (per-crate builds lack it; full app unifies it). Owner approved the one-line feature.
+- Builder sabotage script restored files with `shutil.copy2` (keeps old mtime): cargo reused the sabotaged build, false failures. Use `shutil.copy` then `touch`.
+- Builder hand-back refused a second time (one report per result): after resuming a builder, verify by git status and my own gates, not the report.
+- Stale rust-analyzer diagnostics (file not found / unresolved imports) appear mid-build: gates are truth.
+- Disk fell to 28.8 GiB after builder runs: `rm -rf target/debug/incremental`.
 
 ### Blockers (owner)
-- C0 step: delete line 30 (`"diagnostics": {"inline": {"enabled": true}}`) from the owner's `~/.config/zenith/settings.json` (Supercharger blocks me writing there) and test `"zenith": {"inspections": {"phpcs": false}}`; if findings remain, build chunk D (write PHPantom `[phpcs] command = ""`). That override is the cause of the inline text on this Mac.
-- Rendered checks nobody has done: DMGs, B1-B7 menus, Bangla, Send to Claude Code toasts, new squiggle width, Alt+Enter PHPCBF entry/toast/file reload, Claude Code probe, VoiceOver.
-- Open owner decisions: G1-G9 (06.8b), GPUI split, `terminal_element.rs` hook rule (6 vs 5; blocks Bangla R1-R3), 81 glyph rows, item 4 (outside-project files for the Claude terminal), `develop` catch-up and the beta.4 release steps, delete `origin/docs/ui-mockups`, sccache clear.
+- Owner decisions still open: beta.4 path (rendered DMG check, GPUI split, `terminal_element.rs` hook rule, 81 glyph rows, etc.); phpcs item 4 (outside-project files for Claude terminal); phpcs chunk A (per-folder switch), chunk D (needs owner C0 result: delete `~/.config/zenith/settings.json` line 30 and test `"zenith": {"inspections": {"phpcs": false}}`; Supercharger blocks me writing there); the blocked owner prompt (prompt-secret-guard) never received; sccache 10 GB clear is the owner's call.
+- `develop` gap counts disagree (218 vs ~16+): recount before the develop PR.
 
 ### Worktrees
 - none (main checkout only).
 
 ### Files Touched (diffs are in the commits)
-- `crates/zenith_settings_sync/src/{engine,validators,strip,classify}.rs` + tests; `Cargo.toml` (`migrator`), `Cargo.lock`.
-- `crates/zenith_inspections/src/{zenith_inspections.rs,phpcbf_action.rs,tests.rs}`.
-- `project-docs/{HANDOFF.md,plan/21-*,plan/41-*,plan/ui/UI-56-*,plan/ui/feedback/2026-12-07-ui56-56.5-56.6-brief.md,docs/guides/fork-findings.md,zed-kit/README.md}`.
+- `crates/zenith_settings_sync/src/{runtime,status,test_support,github,state,keychain,gist}.rs` + tests, `Cargo.toml` (`paths`, chrono `clock`), `Cargo.lock`; `crates/zenith_inspections/src/phpcbf_action.rs` + tests; `project-docs/plan/ui/UI-56-settings-sync.md` (§6 D11-D22, §7 56.5b-1/b-2 rows); `CLAUDE.md` (git-flow line); `project-docs/HANDOFF.md` row.
 
 ### Resume With
-"Continue Zenith on `ui/00-design-tokens`. Read `.claude/handoff-ae9f32b2-58ae-4890-a838-30c6e73dcd3a.md`. 5 local commits wait for the owner's 'push'. Next: 56.5b-1 session core (Sonnet builder, tests first, T2; plan summarised in UI-56 §7 and the 56.5b brief), unless the owner picks chunk D/A or the beta.4 release path."
+"Continue Zenith on `ui/00-design-tokens`. Read `.claude/handoff-ae9f32b2-58ae-4890-a838-30c6e73dcd3a.md`. Wait for the owner's 'push' (4 local commits). Then 56.5c-1: Opus plan with literal rows into UI-56 §7, Sonnet build tests-first, T2 reviews. Clear `target/debug/incremental`, check `df -k ~` >= 30 GiB first."
 
 ### Start With
-none (`/sc-autopilot status` to see whether autopilot, set until 17:03 on 2026-12-15, has lapsed).
+none (no Supercharger conflict or guard unclear). Check `/sc-autopilot status` if prompts reappear.
 
 ### Measurements
-- Gates after the last edit (rc=0): `zenith_settings_sync` nextest 342/342; `zenith_inspections` 90/90 (72 pre-existing + 5 for B + 13 for C); clippy `--all-targets -D warnings`, fmt `--check`, `cargo check -p zenith` rc=0 each.
-- Disk: 29 GiB before cleaning, 31 GiB after `rm -rf target/release`; `target/debug/build` 74 GB; sccache 10 GB; Homebrew cache 3.3 GB.
-- Migrator cost: up to 4 runs per file per sync (validate, effective(remote), effective(local), merge fallback), from code reading; not timed.
-- Plan coverage: UI plan 71/281 chunks (25.3 %, audit 2026-12-14); ~74-76/281 (~26-27 %) after the then-current list, a rough estimate.
+- Disk free: 31 GiB at start, 28.8 GiB after a builder run (`df -k ~`), 30.3-30.4 after `rm -rf target/debug/incremental`; 30 GiB is the gate. sccache 10 GB at `~/Library/Caches/Mozilla.sccache`.
+- nextest `-p zenith_settings_sync`: 342 (before 56.5b-1) -> 356 (b-1) -> 363 (+R15-R21) -> 380 (b-2 rows) -> 383 -> 384 (+ disable-guard row). `-p zenith_inspections`: 90 -> 92.
+- Sabotage counts: 56.5b-1 7 cases (+7 for R15-R21); 56.5b-2 8 cases + 1 mine (`valid_login` accept-all-but-`_` red on `test_connect_rejects_bad_logins`; disable-guard `if true` red on `failed_sign_out_stays_visible_across_disable_and_enable`).
+- Commit sizes: 56.5b-1 8 files +1261/-1; 56.5b-2 10 files +923/-69.
 
 ### Rejected — do not rebuild
-- Fail-closed on any file that needs migration: blocks legitimate old-format files for every machine on a newer build and returns after each upstream sync.
-- Push the migrated text (option a): breaks the 3-way base/hash (false conflicts, every old-shape user re-pushes) and still leaks the one-line command env shape when migration fails.
-- A link inside the diagnostic hover popup, a new global phpcs setting, theme changes, Phpactor changes: `zenith.inspections.phpcs` and the severity colours already exist; the hover popup is hot upstream code; Phpactor is off in Zenith (`default.json:2666`).
-- A network trait for the sync runtime: `CheckedGist` has private fields and `update_gist` consumes it; the fake sits at the HTTP layer (`FakeHttpClient`).
+- Detecting rename by login (a freed login can be reclaimed by another account): rejected for numeric `user_id` (D18).
+- `libc::localtime_r` for local time: rejected (unsafe, hand-rolled conversion); chrono `clock` chosen.
+- Fail-closed on migration errors (2b): rejected earlier; migrate-then-judge chosen.
+- Auto-recovering a damaged state.json: rejected (D12).
 
 ### Dead ends
-- `cargo sweep` frees nothing here; rust-analyzer's `cargo check --workspace` with incremental refills the disk (clear `target/debug/incremental`).
-- Row E7 (one-line `context_servers.*.command{path,args,env}`): the migrator itself errors ("key must be a string"), so the row expects `Skipped(Invalid)` and stays as a guard; E7b (pretty-printed) proves `Hidden`.
+- Recovering the 56.5b-1 planner's rows from subagent logs/jsonl: failed (report only existed in the hand-back message). Nothing to retry.
+- `df`-rounded "30Gi" can hide 29.x: use `df -k ~ | awk` for the real figure.
 
 ### Open questions
-- UNVERIFIED: Phpactor/PHPantom phpcs duplicates (C0 step 3 answers it); phpcs severity mapping in a real run; whether serde ignores the unknown `agent.profiles.<p>.tool_permissions` field; user-settings load order vs `zenith::init`; FSEvents rename events under the canonical path; Q10 device-endpoint body format; GitHub "Expire user access tokens" state.
-- Upstream hook budget: the planner counted 3 used (root `Cargo.toml` lines for `zenith_settings_sync`/`ring`); the plan said 3 left. Confirm how plan 02 counts `ring`.
-- Known CONSIDERs not started: remote-side errors labelled `Skip::Local` (own T1 chunk); `is_local()` guard plus test row in the PHPCBF provider; a test for apply rejecting a non-PHPCBF action; `hidden_added` array positions; `profiles.<name>` see-through in `path_matches`; `catch_unwind` around `effective_text`; no recovery for a peer's old-shape `Skip::Hidden`; quadratic `char_column`/`token_end` on a huge single line; stale "pending" templates wording in a few UI-56 spots.
+- Whether `sign_out_failed` (memory only) should persist a "sign-out pending" marker in state.json (restart with sync on reloads the stored token): UNVERIFIED design choice, owner/plan.
+- `StateError::Fs` during sign-out not retryable (key step skipped).
+- Any real GitHub login > 39 chars? UNKNOWN (docs say 39).
+- Nothing in 56.5 has run in the app or against a real Keychain/GitHub: UNKNOWN.
 
 ### Reproduce
-- Gates: `cargo nextest run -p zenith_settings_sync` / `-p zenith_inspections` (unpiped, check rc), `cargo clippy -p <crate> --all-targets -- -D warnings`, `cargo fmt -p <crate> -- --check`, `cargo check -p zenith`.
-- Branch state: `git rev-list --left-right --count ui/00-design-tokens...origin/ui/00-design-tokens` (expect `5 0`); `git log origin/ui/00-design-tokens..HEAD --oneline`.
-- Sabotage scripts and gate logs: scratchpad `/private/tmp/claude-501/s/867278810756/scratchpad/` (`sab.py`, `sab2.py`, `*.log`; may be cleared).
-
-## UPDATE (third stretch, 2026-12-15, end of day) — read this first
-- Pushed to origin earlier: up to `961c5054dd` (56.5b-1). LOCAL, NOT PUSHED (ahead 3): `987e3c4d6a` docs (56.5b-2 plan), `3c67838f28` docs (D18-D22), `7b2b7b7818` feat 56.5b-2 (account identity by user id, one login rule, fingerprint 401 delete, sign_out). Also pushed: CLAUDE.md git-flow line, PHPCBF local-only guard `b8452aaff7`.
-- 56.5b-2 gates (mine, after last edit): nextest 384/384, clippy -D warnings, fmt, cargo check -p zenith, no `log::` — all rc 0. Security R1 MUST (failed sign-out invisible while sync off, enable reloaded token) fixed + R2 review: closed; its SHOULD row added (`failed_sign_out_stays_visible_across_disable_and_enable`, sabotage red).
-- Parked, owner-visible: CONSIDER sign_out_failed is in memory only (restart with sync on reloads the stored token; fix = pending marker in state.json or comment correction); StateError::Fs on sign-out not retryable; 56.6 sign-in must clear sign_out_failed through the task slot and save through it; gist.rs owner check compares logins not ids; 56.5c-2 run must check the session key, not just READY; two-process Keychain race.
-- Next: owner says "push"; then 56.5c-1 (local IO: local_files.rs, apply.rs; Opus plan rows first, same pattern: planner is read-only, I paste rows into UI-56 §7, Sonnet builds, Opus security + code review). Untracked builder notes under `.claude/agent-memory/rust-core-engineer/` stay uncommitted. Disk ~30 GiB: `rm -rf target/debug/incremental` before cargo.
+- Gates: `cargo nextest run -p zenith_settings_sync` (384), `cargo clippy -p zenith_settings_sync --all-targets -- -D warnings`, `cargo fmt -p zenith_settings_sync -- --check`, `cargo check -p zenith`, `rg -n 'log::' crates/zenith_settings_sync/src/{runtime,status,keychain}.rs` prints nothing.
+- Scratchpad `/private/tmp/claude-501/s/867278810756/scratchpad` (sab2/ backups, gate logs n*.log).
