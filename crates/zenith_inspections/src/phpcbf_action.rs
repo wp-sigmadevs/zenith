@@ -59,8 +59,10 @@ impl PhpcbfProvider {
     }
 }
 
-/// Whether the workspace's active item is the file `buffer` shows. The fix runs
-/// on the active item, so an editor that is not showing it must not offer it.
+/// Whether the workspace's active item is the file `buffer` shows, in a local
+/// project. The fix runs on the active item, so an editor that is not showing it
+/// must not offer it; and the fix is a local process, so a collab or remote
+/// project never gets it (the handler's own guards stay as the second line).
 /// Fails closed: no `MultiWorkspace` root, no active item, no file: not active.
 fn is_active_file(buffer: &Entity<Buffer>, window: &Window, cx: &App) -> bool {
     let Some(Some(multi_workspace)) = window.root::<MultiWorkspace>() else {
@@ -69,10 +71,11 @@ fn is_active_file(buffer: &Entity<Buffer>, window: &Window, cx: &App) -> bool {
     let Some(file) = buffer.read(cx).file() else {
         return false;
     };
-    let active = multi_workspace
-        .read(cx)
-        .workspace()
-        .read(cx)
+    let workspace = multi_workspace.read(cx).workspace().read(cx);
+    if !workspace.project().read(cx).is_local() {
+        return false;
+    }
+    let active = workspace
         .active_item(cx)
         .and_then(|item| item.project_path(cx));
     active

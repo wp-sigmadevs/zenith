@@ -2675,3 +2675,85 @@ async fn test_applying_the_fix_after_another_file_became_active_runs_nothing(
     assert!(env.ran.exists());
     assert_eq!(fs::read_to_string(&env.file).unwrap(), "fixed\n");
 }
+
+#[gpui::test]
+async fn test_the_fix_is_not_offered_in_a_project_that_is_not_local(cx: &mut TestAppContext) {
+    use editor::CodeActionProvider as _;
+    let (env, cx) = phpcbf_env(cx, true).await;
+    env.publish(Analyzer::Phpcs, &[2], cx);
+    // Control: a local project offers it, and the same action applies.
+    assert!(env.project.read_with(cx, |project, _| project.is_local()));
+    assert_eq!(env.offered(cx), 1);
+    let action = cx.update(|window, cx| {
+        let snapshot = env.buffer.read(cx).snapshot();
+        let at = snapshot.anchor_before(text::Point::new(1, 2));
+        PhpcbfProvider::actions(&env.buffer, at..at, window, cx).remove(0)
+    });
+    // The same project seen through collab: not local.
+    env.project
+        .update(cx, |project, _| project.mark_as_collab_for_testing());
+    assert!(env.project.read_with(cx, |project, _| !project.is_local()));
+    assert_eq!(env.offered(cx), 0);
+    assert_eq!(count(&code_action_titles(&env.editor, 1, cx)), 0);
+    // An action from a menu opened earlier is refused too: nothing runs.
+    let applied = cx.update(|window, cx| {
+        PhpcbfProvider.apply_code_action(env.buffer.clone(), action, true, window, cx)
+    });
+    assert!(applied.await.is_err());
+    env.settle(false, cx);
+    assert!(!env.ran.exists());
+    assert_eq!(env.notices(), Vec::<String>::new());
+    assert_eq!(fs::read_to_string(&env.file).unwrap(), BROKEN_PHP);
+}
+
+#[gpui::test]
+async fn test_applying_an_action_that_is_not_the_phpcbf_one_runs_nothing(cx: &mut TestAppContext) {
+    use editor::CodeActionProvider as _;
+    let (env, cx) = phpcbf_env(cx, true).await;
+    env.publish(Analyzer::Phpcs, &[2], cx);
+    let at = cx.update(|_, cx| {
+        env.buffer
+            .read(cx)
+            .snapshot()
+            .anchor_before(text::Point::new(1, 2))
+    });
+    let action = |server_id, data: Option<serde_json::Value>| project::CodeAction {
+        server_id,
+        range: at..at,
+        lsp_action: project::LspAction::Action(Box::new(lsp::CodeAction {
+            title: phpcbf_action::TITLE.to_string(),
+            kind: Some(lsp::CodeActionKind::QUICKFIX),
+            data,
+            ..lsp::CodeAction::default()
+        })),
+        resolved: true,
+    };
+    let foreign = [
+        // Right marker, another analyzer's server.
+        action(
+            Analyzer::Phpstan.server_id(),
+            Some(serde_json::json!({ "phpcbf": true })),
+        ),
+        // PHPCS's server, but no marker.
+        action(Analyzer::Phpcs.server_id(), None),
+        // PHPCS's server, marker not `true`.
+        action(
+            Analyzer::Phpcs.server_id(),
+            Some(serde_json::json!({ "phpcbf": "true" })),
+        ),
+        action(
+            Analyzer::Phpcs.server_id(),
+            Some(serde_json::json!({ "phpcbf": false })),
+        ),
+    ];
+    for action in foreign {
+        let applied = cx.update(|window, cx| {
+            PhpcbfProvider.apply_code_action(env.buffer.clone(), action, true, window, cx)
+        });
+        assert!(applied.await.is_err());
+    }
+    env.settle(false, cx);
+    assert!(!env.ran.exists());
+    assert_eq!(env.notices(), Vec::<String>::new());
+    assert_eq!(fs::read_to_string(&env.file).unwrap(), BROKEN_PHP);
+}
