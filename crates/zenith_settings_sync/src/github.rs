@@ -415,6 +415,18 @@ impl GithubClient {
     pub fn user_id(&self) -> u64 {
         self.user_id
     }
+
+    /// A second handle on the same session (no request), for a setup step that runs as a task:
+    /// dropping that task must not take the session's own client with it. The token copy is
+    /// zeroed on drop like the original.
+    pub(crate) fn duplicate(&self) -> Self {
+        Self {
+            transport: self.transport.clone(),
+            token: GithubToken(self.token.0.clone()),
+            login: self.login.clone(),
+            user_id: self.user_id,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -6,12 +6,17 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use gpui::{Entity, TestAppContext};
+use zeroize::Zeroizing;
 
 use super::*;
 use crate::{
-    keychain::GITHUB_ENTRY,
-    test_support::{Answer, K, KEY, S, STATE, T, U, World, configure, start, tooltip},
+    derive_key,
+    github::{GIST_DESCRIPTION, GIST_FILE},
+    keychain::{GITHUB_ENTRY, key_entry},
+    open, parse_payload,
+    test_support::{Answer, GIST_ID, K, KEY, S, STATE, T, U, World, configure, start, tooltip},
 };
 
 const CODE: &str = r#"{"device_code":"dev_CODE_1","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#;
@@ -496,4 +501,394 @@ async fn an_entry_added_before_the_write_fails_the_sign_in(cx: &mut TestAppConte
         token_entry(&world),
         Some(("octo-cat".to_owned(), b"gho_PLANTED".to_vec()))
     );
+}
+
+// 56.5f-2: find, choose, create.
+
+const SIGN_IN_AGAIN: &str = "Settings sync needs you: sign in to GitHub again";
+const LIST_GET: &str = "GET https://api.github.com/gists?";
+const POST_GIST: &str = "POST https://api.github.com/gists";
+const PASSPHRASE: &str = "correct horse";
+
+fn list_entry(id: &str, owner: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "description": GIST_DESCRIPTION,
+        "owner": { "login": owner },
+        "files": { GIST_FILE: {} },
+        "updated_at": "2026-12-15T10:00:00Z",
+    })
+}
+
+fn queue_list(world: &World, entries: &[serde_json::Value]) {
+    let page = serde_json::Value::Array(entries.to_vec());
+    world.http.queue(Answer::json(page.to_string()));
+}
+
+fn list_gets(world: &World) -> usize {
+    world
+        .events()
+        .iter()
+        .filter(|event| event.starts_with(LIST_GET))
+        .count()
+}
+
+/// A token and no state: the load ended at "finish setting up".
+fn token_only(cx: &mut TestAppContext) -> (World, Entity<SettingsSync>) {
+    let world = World::new(cx);
+    world.store_token();
+    let sync = start(cx, &world, true);
+    cx.run_until_parked();
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(FINISH));
+    (world, sync)
+}
+
+fn finish_setup(cx: &mut TestAppContext, sync: &Entity<SettingsSync>) {
+    sync.update(cx, |sync, cx| sync.finish_setup(cx));
+    cx.run_until_parked();
+}
+
+fn create(cx: &mut TestAppContext, sync: &Entity<SettingsSync>, passphrase: &str) {
+    let passphrase = Zeroizing::new(passphrase.to_owned());
+    sync.update(cx, |sync, cx| sync.create(passphrase, cx));
+    cx.run_until_parked();
+}
+
+/// The `Create` step is open: the user has a token and no gist.
+fn at_create(cx: &mut TestAppContext) -> (World, Entity<SettingsSync>) {
+    let (world, sync) = token_only(cx);
+    queue_list(&world, &[]);
+    finish_setup(cx, &sync);
+    assert!(matches!(
+        setup_of(cx, &sync),
+        Setup::Create { error: None, .. }
+    ));
+    (world, sync)
+}
+
+#[gpui::test]
+async fn finish_setup_finds_none_one_or_many(cx: &mut TestAppContext) {
+    let (world, sync) = token_only(cx);
+
+    // (a) None.
+    queue_list(&world, &[]);
+    finish_setup(cx, &sync);
+    assert_eq!(list_gets(&world), 1);
+    assert_eq!(
+        setup_of(cx, &sync),
+        Setup::Create {
+            login: "octo-cat".to_owned(),
+            error: None
+        }
+    );
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(FINISH));
+
+    // (b) One of ours.
+    queue_list(&world, &[list_entry("cafe0001", "octo-cat")]);
+    finish_setup(cx, &sync);
+    assert_eq!(list_gets(&world), 2);
+    assert_eq!(
+        setup_of(cx, &sync),
+        Setup::Join {
+            login: "octo-cat".to_owned(),
+            gist_id: "cafe0001".to_owned(),
+            error: None
+        }
+    );
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(FINISH));
+
+    // (c) Two of ours and one that belongs to someone else.
+    queue_list(
+        &world,
+        &[
+            list_entry("cafe0001", "octo-cat"),
+            list_entry("cafe0003", "someone"),
+            list_entry("cafe0002", "octo-cat"),
+        ],
+    );
+    finish_setup(cx, &sync);
+    assert_eq!(list_gets(&world), 3);
+    let Setup::Choose { login, gists } = setup_of(cx, &sync) else {
+        panic!("expected the Choose step");
+    };
+    assert_eq!(login, "octo-cat");
+    let ids: Vec<&str> = gists.iter().map(|gist| gist.id.as_str()).collect();
+    assert_eq!(ids, ["cafe0001", "cafe0002"]);
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(FINISH));
+}
+
+#[gpui::test]
+async fn choose_takes_only_a_listed_gist(cx: &mut TestAppContext) {
+    let (world, sync) = token_only(cx);
+    queue_list(
+        &world,
+        &[
+            list_entry("cafe0001", "octo-cat"),
+            list_entry("cafe0000", "someone"),
+            list_entry("cafe0002", "octo-cat"),
+        ],
+    );
+    finish_setup(cx, &sync);
+    let listed = setup_of(cx, &sync);
+    assert!(matches!(listed, Setup::Choose { .. }));
+    let count = world.http.count();
+
+    sync.update(cx, |sync, cx| sync.choose("cafe0000", cx));
+    cx.run_until_parked();
+    assert_eq!(setup_of(cx, &sync), listed);
+
+    sync.update(cx, |sync, cx| sync.choose("cafe0002", cx));
+    cx.run_until_parked();
+    assert_eq!(
+        setup_of(cx, &sync),
+        Setup::Join {
+            login: "octo-cat".to_owned(),
+            gist_id: "cafe0002".to_owned(),
+            error: None
+        }
+    );
+    assert_eq!(world.http.count(), count);
+    assert!(!has_write(&world));
+}
+
+#[gpui::test]
+async fn create_refuses_a_short_passphrase(cx: &mut TestAppContext) {
+    let (world, sync) = at_create(cx);
+    let count = world.http.count();
+    create(cx, &sync, "elevenchars");
+    let Setup::Create { login, error } = setup_of(cx, &sync) else {
+        panic!("expected the Create step");
+    };
+    assert_eq!(login, "octo-cat");
+    assert_eq!(error, Some(SetupError::TooShort));
+    assert_eq!(
+        error.map(SetupError::text),
+        Some("Use at least 12 characters")
+    );
+    assert_eq!(world.http.count(), count);
+    assert!(!has_write(&world));
+    assert!(!sync.read_with(cx, |sync, _| sync.is_busy()));
+}
+
+#[gpui::test]
+async fn create_links_a_new_gist(cx: &mut TestAppContext) {
+    let (world, sync) = at_create(cx);
+    create(cx, &sync, PASSPHRASE);
+    assert_eq!(setup_of(cx, &sync), Setup::None);
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(READY));
+
+    let state = world.saved_state().expect("the state was saved");
+    let sync_id = state.sync_id.clone().expect("a sync id");
+    let events = world.events();
+    let post = events.iter().position(|event| event == POST_GIST);
+    let key_write = events
+        .iter()
+        .position(|event| event == &format!("write {}", key_entry(&sync_id).expect("entry")));
+    assert!(
+        post.is_some() && key_write.is_some() && post < key_write,
+        "{events:?}"
+    );
+
+    assert_eq!(state.gist_id.as_deref(), Some(GIST_ID));
+    assert_eq!(sync_id.len(), 36);
+    let parsed = uuid::Uuid::parse_str(&sync_id).expect("a uuid");
+    assert_eq!(parsed.get_version_num(), 4);
+    assert_eq!(state.login.as_deref(), Some("octo-cat"));
+    assert_eq!(state.user_id, Some(583231));
+    assert_eq!(state.generation_seen, 1);
+    assert!(state.files.is_empty());
+
+    // The stored key is the one the passphrase derives with the gist's own salt.
+    let stored = world.stored_envelope();
+    assert_eq!(stored.sync_id, sync_id);
+    assert_eq!(stored.generation, 1);
+    let salt = stored.header().expect("header").salt;
+    let key = derive_key(PASSPHRASE, &salt, 600_000).expect("key");
+    assert_eq!(
+        world.keychain.get(&key_entry(&sync_id).expect("entry")),
+        Some((sync_id.clone(), key.to_vec()))
+    );
+    assert_eq!(sync.read_with(cx, |sync, _| sync.key()), Some(*key));
+
+    // The request carried a secret gist with one file, and nothing from the key or passphrase.
+    let bodies = world.posted_bodies();
+    assert_eq!(bodies.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&bodies[0]).expect("json body");
+    assert_eq!(body["public"], false);
+    assert_eq!(body["description"], GIST_DESCRIPTION);
+    assert_eq!(body["files"].as_object().map(|files| files.len()), Some(1));
+    assert!(body["files"].get(GIST_FILE).is_some());
+    let text = String::from_utf8_lossy(&bodies[0]).into_owned();
+    let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert!(!text.contains(PASSPHRASE));
+    assert!(!text.contains(&B64.encode(*key)));
+    assert!(!text.contains(&hex));
+    assert!(
+        !bodies[0]
+            .windows(KEY_LEN)
+            .any(|window| window == key.as_slice())
+    );
+
+    // The first run pushes the local settings on top of the empty gist.
+    world.write_config("settings.json", r#"{"theme":"B"}"#);
+    sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    let pushed = world.stored_envelope();
+    assert_eq!(pushed.generation, 2);
+    let plain = open(&key, &pushed).expect("opens with the derived key");
+    let payload = parse_payload(&plain).expect("payload");
+    assert!(payload.paths().any(|path| path == "settings.json"));
+}
+
+#[gpui::test]
+async fn create_writes_the_state_last(
+    cx_server: &mut TestAppContext,
+    cx_keychain: &mut TestAppContext,
+    cx_rejected: &mut TestAppContext,
+) {
+    // (a) The gist request fails: no key, no state.
+    let (world, sync) = at_create(cx_server);
+    world.http.queue(Answer::status(500));
+    create(cx_server, &sync, PASSPHRASE);
+    assert_eq!(tooltip(cx_server, &sync).as_deref(), Some(UNEXPECTED));
+    assert!(!has_write(&world));
+    assert!(world.saved_state().is_none());
+    assert_eq!(setup_of(cx_server, &sync), Setup::None);
+
+    // (b) The key cannot be saved: no state.
+    let (world, sync) = at_create(cx_keychain);
+    world.keychain.fail_next_write();
+    create(cx_keychain, &sync, PASSPHRASE);
+    assert_eq!(world.posted_bodies().len(), 1);
+    assert!(has_write(&world));
+    assert_eq!(
+        tooltip(cx_keychain, &sync).as_deref(),
+        Some(KEYCHAIN_FAILED)
+    );
+    assert!(world.saved_state().is_none());
+    assert_eq!(setup_of(cx_keychain, &sync), Setup::None);
+
+    // (c) GitHub rejects the token: the token goes, nothing else is written.
+    let (world, sync) = at_create(cx_rejected);
+    world.http.queue(Answer::status(401));
+    create(cx_rejected, &sync, PASSPHRASE);
+    assert_eq!(tooltip(cx_rejected, &sync).as_deref(), Some(SIGN_IN_AGAIN));
+    assert_eq!(token_entry(&world), None);
+    assert!(!has_write(&world));
+    assert!(world.saved_state().is_none());
+}
+
+#[gpui::test]
+async fn create_only_from_the_create_step(
+    cx_none: &mut TestAppContext,
+    cx_join: &mut TestAppContext,
+) {
+    // (a) FinishSetup, no step open.
+    let (world, sync) = token_only(cx_none);
+    let count = world.http.count();
+    create(cx_none, &sync, PASSPHRASE);
+    assert_eq!(world.http.count(), count);
+    assert!(!has_write(&world));
+
+    // (b) The Join step.
+    let (world, sync) = token_only(cx_join);
+    queue_list(&world, &[list_entry("cafe0001", "octo-cat")]);
+    finish_setup(cx_join, &sync);
+    assert!(matches!(setup_of(cx_join, &sync), Setup::Join { .. }));
+    let count = world.http.count();
+    create(cx_join, &sync, PASSPHRASE);
+    assert_eq!(world.http.count(), count);
+    assert!(!has_write(&world));
+    assert!(matches!(setup_of(cx_join, &sync), Setup::Join { .. }));
+}
+
+// Review round 1.
+
+#[gpui::test]
+async fn a_reload_closes_a_stale_step(cx: &mut TestAppContext) {
+    let (world, sync) = at_create(cx);
+    world.http.queue(Answer::Down);
+    sync.update(cx, |sync, cx| sync.retry(cx));
+    cx.run_until_parked();
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(NETWORK));
+    assert_eq!(setup_of(cx, &sync), Setup::None);
+}
+
+#[gpui::test]
+async fn a_failed_list_shows_the_status_and_no_step(
+    cx_rejected: &mut TestAppContext,
+    cx_server: &mut TestAppContext,
+) {
+    // The token is refused: it is deleted and the status asks for a new sign-in.
+    let (world, sync) = token_only(cx_rejected);
+    world.http.queue(Answer::status(401));
+    finish_setup(cx_rejected, &sync);
+    assert_eq!(list_gets(&world), 1);
+    assert_eq!(tooltip(cx_rejected, &sync).as_deref(), Some(SIGN_IN_AGAIN));
+    assert_eq!(token_entry(&world), None);
+    assert_eq!(setup_of(cx_rejected, &sync), Setup::None);
+
+    // Any other failure is a status.
+    let (world, sync) = token_only(cx_server);
+    world.http.queue(Answer::status(500));
+    finish_setup(cx_server, &sync);
+    assert_eq!(list_gets(&world), 1);
+    assert_eq!(tooltip(cx_server, &sync).as_deref(), Some(UNEXPECTED));
+    assert_eq!(token_entry(&world), secret_entry());
+    assert_eq!(setup_of(cx_server, &sync), Setup::None);
+}
+
+#[gpui::test]
+async fn cancel_during_create_keeps_the_session(cx: &mut TestAppContext) {
+    let (world, sync) = at_create(cx);
+    world.slow_next_get(Duration::from_secs(10));
+    create(cx, &sync, PASSPHRASE);
+    assert!(sync.read_with(cx, |sync, _| sync.is_busy()));
+    sync.update(cx, |sync, cx| sync.cancel_setup(cx));
+    wait(cx, 10);
+    assert_eq!(setup_of(cx, &sync), Setup::None);
+    assert!(!sync.read_with(cx, |sync, _| sync.is_busy()));
+    assert_eq!(
+        sync.read_with(cx, |sync, _| sync.login().map(str::to_owned))
+            .as_deref(),
+        Some("octo-cat")
+    );
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(FINISH));
+    assert!(world.saved_state().is_none());
+
+    // The user starts over: find, create.
+    queue_list(&world, &[]);
+    finish_setup(cx, &sync);
+    assert!(matches!(setup_of(cx, &sync), Setup::Create { .. }));
+    create(cx, &sync, PASSPHRASE);
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(READY));
+    assert!(world.saved_state().is_some());
+}
+
+#[gpui::test]
+async fn setup_methods_wait_for_the_running_step(
+    cx_off: &mut TestAppContext,
+    cx: &mut TestAppContext,
+) {
+    // Sync off: nothing is requested.
+    let world = World::new(cx_off);
+    world.store_token();
+    let sync = start(cx_off, &world, false);
+    finish_setup(cx_off, &sync);
+    create(cx_off, &sync, PASSPHRASE);
+    assert_eq!(world.http.count(), 0);
+    assert_eq!(setup_of(cx_off, &sync), Setup::None);
+
+    // A create under way: a second create and a new find send nothing.
+    let (world, sync) = at_create(cx);
+    world.slow_next_get(Duration::from_secs(10));
+    create(cx, &sync, PASSPHRASE);
+    let count = world.http.count();
+    create(cx, &sync, PASSPHRASE);
+    finish_setup(cx, &sync);
+    assert_eq!(world.http.count(), count);
+    wait(cx, 10);
+    assert_eq!(world.posted_bodies().len(), 1);
+    assert_eq!(list_gets(&world), 1);
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(READY));
 }

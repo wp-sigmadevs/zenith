@@ -127,6 +127,7 @@ fn read_entry(
     })
 }
 
+#[cfg(test)]
 fn write_entry(
     keychain: &dyn Keychain,
     entry: &str,
@@ -268,7 +269,9 @@ pub fn delete_github_token_if(
     )
 }
 
-/// The derived key is stored under the sync id's entry, with the sync id as the account.
+/// The derived key is stored under the sync id's entry, with the sync id as the account. Tests
+/// only: a setup step uses [`replace_sync_key`].
+#[cfg(test)]
 pub fn save_sync_key(
     keychain: &dyn Keychain,
     sync_id: &str,
@@ -279,6 +282,35 @@ pub fn save_sync_key(
         Ok(entry) => write_entry(keychain, &entry, sync_id, key, cx),
         Err(error) => Task::ready(Err(error)),
     }
+}
+
+/// What a setup step stores (56.5f, O4): the same delete, then add-only write as
+/// [`replace_github_token`], so a key entry some other program created is never reused. The
+/// account is the sync id, as [`load_sync_key`] requires. Only a setup step calls this, through
+/// the session's task slot.
+pub fn replace_sync_key(
+    keychain: &Arc<dyn Keychain>,
+    sync_id: &str,
+    key: &[u8; KEY_LEN],
+    cx: &App,
+) -> Task<Result<(), KeychainError>> {
+    let entry = match key_entry(sync_id) {
+        Ok(entry) => entry,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let deleted = delete_entry(keychain, entry.clone(), cx);
+    let keychain = keychain.clone();
+    let account = sync_id.to_owned();
+    let secret = Zeroizing::new(*key);
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        deleted.await?;
+        let write = cx.update(|cx| keychain.write_new(&entry, &account, secret.as_slice(), cx));
+        match timed(write, &executor).await? {
+            true => Ok(()),
+            false => Err(KeychainError::Failed),
+        }
+    })
 }
 
 /// `None` when nothing is stored; a value of the wrong length or under another account is

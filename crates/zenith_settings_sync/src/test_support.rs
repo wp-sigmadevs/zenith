@@ -54,7 +54,8 @@ pub const X: &str = "delete zenith-settings-sync:key:0b1c2d3e-4f50-4162-8394-a5b
 /// The gist requests of a run: fetch (and fresh check) and write.
 pub const G: &str = "GET https://api.github.com/gists/aa5a315d61ae9438b18d";
 pub const P: &str = "PATCH https://api.github.com/gists/aa5a315d61ae9438b18d";
-const GIST_ID: &str = "aa5a315d61ae9438b18d";
+/// The id of the one gist the fake serves; a `POST /gists` makes this gist too.
+pub const GIST_ID: &str = "aa5a315d61ae9438b18d";
 
 #[derive(Clone, Default)]
 pub struct EventLog(Arc<Mutex<Vec<String>>>);
@@ -80,6 +81,8 @@ pub struct FakeKeychain {
     /// The next read of this entry never answers (one-shot, by entry name).
     hang_read_of: Mutex<Option<String>>,
     fail_next_read: Mutex<bool>,
+    /// The next `write` or `write_new` fails (one-shot); the entry is left as it was.
+    fail_next_write: Mutex<bool>,
     /// Another program adds this entry (key, account, secret) just before the next add-only write.
     plant_before_write: Mutex<Option<(String, String, Vec<u8>)>>,
 }
@@ -126,11 +129,22 @@ impl FakeKeychain {
         *self.fail_next_read.lock().expect("lock") = true;
     }
 
+    /// The next write fails with an OS-looking text that must never surface.
+    pub fn fail_next_write(&self) {
+        *self.fail_next_write.lock().expect("lock") = true;
+    }
+
     /// `entry` appears (under `account`) right before the next add-only write, as if another
     /// program wrote it between the delete and the write.
     pub fn plant_before_write(&self, entry: &str, account: &str, secret: &[u8]) {
         *self.plant_before_write.lock().expect("lock") =
             Some((entry.to_owned(), account.to_owned(), secret.to_vec()));
+    }
+}
+
+impl FakeKeychain {
+    fn write_fails(&self) -> bool {
+        std::mem::take(&mut *self.fail_next_write.lock().expect("lock"))
     }
 }
 
@@ -160,6 +174,9 @@ impl Keychain for FakeKeychain {
 
     fn write(&self, key: &str, account: &str, secret: &[u8], _: &App) -> Task<gpui::Result<()>> {
         self.log.push(format!("write {key}"));
+        if self.write_fails() {
+            return Task::ready(Err(std::io::Error::other("OSStatus -25293").into()));
+        }
         self.put(key, account, secret);
         Task::ready(Ok(()))
     }
@@ -172,6 +189,9 @@ impl Keychain for FakeKeychain {
         _: &App,
     ) -> Task<gpui::Result<bool>> {
         self.log.push(format!("write {key}"));
+        if self.write_fails() {
+            return Task::ready(Err(std::io::Error::other("OSStatus -25293").into()));
+        }
         let planted = self.plant_before_write.lock().expect("lock").take();
         let mut entries = self.entries.lock().expect("lock");
         if let Some((entry, account, secret)) = planted {
@@ -345,6 +365,8 @@ struct GistState {
     patch_delay: Option<Duration>,
     /// The next GET of the gist answers this long after it was sent.
     get_delay: Option<Duration>,
+    /// The body of every `POST /gists` served, in order.
+    posted: Vec<Vec<u8>>,
 }
 
 impl FakeGist {
@@ -382,6 +404,12 @@ impl FakeGist {
 
     fn handle(&self, method: &Method, request_body: &[u8]) -> Answer {
         let mut state = self.0.lock().expect("lock");
+        if method.as_str() == "POST" {
+            // `POST /gists`: the gist is created holding the sent file, owned by the login.
+            state.posted.push(request_body.to_vec());
+            Self::store(&mut state, request_body);
+            return Answer::json(Self::doc(&state.owner, &state.content));
+        }
         if method.as_str() == "PATCH" {
             if let Some((answer, stored)) = state.patch_fault.take() {
                 if stored {
@@ -448,6 +476,7 @@ impl World {
             hang_next_read: Mutex::default(),
             hang_read_of: Mutex::default(),
             fail_next_read: Mutex::default(),
+            fail_next_write: Mutex::default(),
             plant_before_write: Mutex::default(),
         });
         let fs = Arc::new(MemStateFs {
@@ -472,6 +501,7 @@ impl World {
             patch_faulted: false,
             patch_delay: None,
             get_delay: None,
+            posted: Vec::new(),
         })));
         let tap = http.clone();
         let tap_log = log.clone();
@@ -483,7 +513,8 @@ impl World {
             tap.count.fetch_add(1, Ordering::SeqCst);
             let answer = tap.queue.lock().expect("lock").pop_front();
             let method = request.method().clone();
-            let on_gist = request.uri().path() == format!("/gists/{GIST_ID}");
+            let on_create = method.as_str() == "POST" && request.uri().path() == "/gists";
+            let on_gist = on_create || request.uri().path() == format!("/gists/{GIST_ID}");
             let mut request_body = request.into_body();
             let served = served.clone();
             let delay = if on_gist && answer.is_none() {
@@ -593,7 +624,7 @@ impl World {
             .unwrap_or_default()
     }
 
-    /// The next gist GET answers `delay` later on the executor clock.
+    /// The next gist GET (or `POST /gists`) answers `delay` later on the executor clock.
     pub fn slow_next_get(&self, delay: Duration) {
         self.gist.0.lock().expect("lock").get_delay = Some(delay);
     }
@@ -637,6 +668,11 @@ impl World {
     /// The first GET after a faulted PATCH gets this answer.
     pub fn fault_get_after_patch(&self, answer: Answer) {
         self.gist.0.lock().expect("lock").get_fault = Some(answer);
+    }
+
+    /// The body of every `POST /gists` the fake served, in order.
+    pub fn posted_bodies(&self) -> Vec<Vec<u8>> {
+        self.gist.0.lock().expect("lock").posted.clone()
     }
 
     pub fn stored_envelope(&self) -> Envelope {

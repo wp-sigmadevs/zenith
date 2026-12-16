@@ -49,6 +49,8 @@ use zeroize::Zeroizing;
 use crate::{
     KEY_LEN, SyncSettings,
     backup::{FsError, PrivateFs},
+    check_new_passphrase,
+    gist::Found,
     github::{GithubClient, GithubError, TokenFingerprint, Transport},
     keychain::{
         Keychain, KeychainError, SIGNED_OUT_TEXT, SystemKeychain, delete_github_token,
@@ -57,7 +59,7 @@ use crate::{
     local_files::config_root,
     private_fs::DiskPrivateFs,
     run::{RunDone, RunError, RunReport, machine_tag, run},
-    setup::{Setup, SignInEnd, sign_in_steps},
+    setup::{Created, Setup, SetupError, SignInEnd, StepStop, create_steps, sign_in_steps},
     state::{StateError, SyncState},
     status::{ClockTime, Failure, NeedsYou, Status, rate_limit_time},
     triggers::{Seen, Trigger, WATCH_LATENCY, echo_unchanged, synced_path},
@@ -128,8 +130,7 @@ enum Op {
     Rejected,
     /// The device flow of 56.5f-1.
     SignIn,
-    /// A step after sign-in (56.5f-2 and -3).
-    #[expect(dead_code, reason = "first constructed by 56.5f-2 `finish_setup`")]
+    /// A step after sign-in: finding gists, creating one (56.5f-2), joining (56.5f-3).
     Setup,
 }
 
@@ -638,6 +639,8 @@ impl SettingsSync {
     fn start_load(&mut self, cx: &mut Context<Self>) {
         self.session = Session::default();
         self.stop_triggers();
+        // A step opened on the old session (Create, Choose, Join) must not outlive the reload.
+        self.clear_setup(cx);
         self.notice = None;
         self.busy = Some(Op::Load);
         self.set_status(Status::Syncing, cx);
@@ -728,6 +731,170 @@ impl SettingsSync {
         }
         self.setup = Setup::None;
         cx.notify();
+    }
+
+    /// A setup method may start: sync is on, nothing else runs, and no sign-out is waiting for its
+    /// `retry`.
+    fn setup_allowed(&self) -> bool {
+        self.enabled && self.busy.is_none() && !self.sign_out_failed
+    }
+
+    /// The gist this Mac is linked to, when the state names both the gist and its sync id.
+    fn linked_gist(&self) -> Option<String> {
+        let state = self.session.state.as_ref()?;
+        state.sync_id.as_ref()?;
+        state.gist_id.clone()
+    }
+
+    /// Finds what to set up (56.5f-2). Valid from `FinishSetup` and `Passphrase`. A linked state
+    /// opens `Join` with the stored gist and sends no request; otherwise the user's gists are
+    /// listed (one request, off the main thread): none opens `Create`, one opens `Join`, several
+    /// open `Choose`. The status does not change while it runs; a failure is a status and leaves
+    /// no step.
+    pub fn finish_setup(&mut self, cx: &mut Context<Self>) {
+        let waiting = matches!(
+            self.status,
+            Status::NeedsYou(NeedsYou::FinishSetup | NeedsYou::Passphrase)
+        );
+        if !self.setup_allowed() || !waiting {
+            return;
+        }
+        let Some(client) = self.session.client.as_ref() else {
+            return;
+        };
+        let login = client.login().to_owned();
+        if let Some(gist_id) = self.linked_gist() {
+            self.show_setup(
+                Setup::Join {
+                    login,
+                    gist_id,
+                    error: None,
+                },
+                cx,
+            );
+            return;
+        }
+        let client = client.duplicate();
+        let fingerprint = client.token.fingerprint();
+        self.busy = Some(Op::Setup);
+        self.clear_setup(cx);
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let found = client.find_gists().await;
+            this.update(cx, |this, cx| {
+                this.find_finished(found, login, fingerprint, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn find_finished(
+        &mut self,
+        found: Result<Found, GithubError>,
+        login: String,
+        fingerprint: TokenFingerprint,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = None;
+        let step = match found {
+            Ok(Found::NeedsCreate) => Setup::Create { login, error: None },
+            Ok(Found::One(gist_id)) => Setup::Join {
+                login,
+                gist_id,
+                error: None,
+            },
+            Ok(Found::Choose(gists)) => Setup::Choose { login, gists },
+            Err(GithubError::Unauthorized) => {
+                self.clear_setup(cx);
+                self.token_rejected(fingerprint, cx);
+                return;
+            }
+            Err(error) => {
+                self.clear_setup(cx);
+                let status = github_status(&error, self.deps.clock.as_ref());
+                self.finish(status, cx);
+                return;
+            }
+        };
+        self.show_setup(step, cx);
+    }
+
+    /// Picks one of the gists `Choose` lists (56.5f-2) and opens `Join` for it. An id that is not
+    /// in the list changes nothing: the UI never types an id. No request.
+    pub fn choose(&mut self, gist_id: &str, cx: &mut Context<Self>) {
+        if !self.setup_allowed() {
+            return;
+        }
+        let Setup::Choose { login, gists } = &self.setup else {
+            return;
+        };
+        if gists.iter().all(|gist| gist.id != gist_id) {
+            return;
+        }
+        let step = Setup::Join {
+            login: login.clone(),
+            gist_id: gist_id.to_owned(),
+            error: None,
+        };
+        self.show_setup(step, cx);
+    }
+
+    /// Creates the gist and links it (56.5f-2). Only from the `Create` step. A passphrase under 12
+    /// characters is refused at once (`Create { error: TooShort }`, no request). Otherwise the
+    /// key is derived and the empty payload sealed on a background thread, the gist is made, the
+    /// key is saved (delete, then add-only) and the state file is written last. It ends like a
+    /// load: `Ready`, and the first run pushes the local files. The passphrase is never stored.
+    pub fn create(&mut self, passphrase: Zeroizing<String>, cx: &mut Context<Self>) {
+        if !self.setup_allowed() {
+            return;
+        }
+        let Setup::Create { login, .. } = &self.setup else {
+            return;
+        };
+        let login = login.clone();
+        let Some(client) = self.session.client.as_ref().map(GithubClient::duplicate) else {
+            return;
+        };
+        if check_new_passphrase(&passphrase).is_err() {
+            let error = Some(SetupError::TooShort);
+            self.show_setup(Setup::Create { login, error }, cx);
+            return;
+        }
+        self.show_setup(Setup::Create { login, error: None }, cx);
+        self.busy = Some(Op::Setup);
+        let deps = self.deps.clone();
+        let fingerprint = client.token.fingerprint();
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let end = create_steps(&deps, &client, passphrase, cx).await;
+            this.update(cx, |this, cx| this.create_finished(end, fingerprint, cx))
+                .ok();
+        }));
+    }
+
+    fn create_finished(
+        &mut self,
+        end: Result<Created, StepStop>,
+        fingerprint: TokenFingerprint,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = None;
+        self.clear_setup(cx);
+        match end {
+            Ok((state, key)) => {
+                let Some(client) = self.session.client.take() else {
+                    self.finish(Status::Failed(Failure::Unexpected), cx);
+                    return;
+                };
+                let session = Session {
+                    state: Some(state),
+                    client: Some(client),
+                    key: Some(key),
+                };
+                self.stop_triggers();
+                self.load_finished(session, Status::Ready, cx);
+            }
+            Err(StepStop::Rejected) => self.token_rejected(fingerprint, cx),
+            Err(StepStop::Status(status)) => self.finish(status, cx),
+        }
     }
 
     /// Closes the open setup step and tells the UI, if there was one.
