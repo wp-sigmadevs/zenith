@@ -4,20 +4,26 @@
 //!
 //! What it holds: turn sync on (off), sign in with GitHub (signed out), sign out (signed in), the
 //! status row (the screen reader's way to the status; it takes focus when the status needs the
-//! user), and `Sync now`, `Try again` and `Set up again`. The sign-in code, the gist choice and the
-//! passphrase steps come with 56.6b and 56.6c. Esc, the close button and a click outside all end
-//! in `on_before_dismiss`, which closes the open setup step.
+//! user), and `Sync now`, `Try again` and `Set up again`. The sign-in code, the failed sign-in and
+//! the gist choice (56.6b) are in `steps`; the passphrase steps come with 56.6c. After a sign-in
+//! the dialog calls `finish_setup` itself, once for each time the status turns into
+//! `FinishSetup` or `Passphrase` while it is open. Esc, the close button and a click outside all
+//! end in `on_before_dismiss`, which closes the open setup step.
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Role,
-    SharedString, Subscription, Window,
+    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
+    Role, SharedString, Subscription, Window,
 };
 use settings::update_settings_file;
 use ui::{CommonAnimationExt as _, prelude::*};
 use workspace::{DismissDecision, ModalView, Workspace};
 use zenith_ui::{DialogFrame, FocusRingExt as _, Tone, ZBanner, ZButton, tokens};
 
-use crate::{Failure, GlobalSettingsSync, NeedsYou, SettingsSync, Status, status_item::look};
+use crate::{
+    Failure, GlobalSettingsSync, NeedsYou, SettingsSync, Setup, Status, status_item::look,
+};
+use steps::{CodeShown, StepKind, step_kind};
 
+mod steps;
 #[cfg(test)]
 mod tests;
 
@@ -27,8 +33,9 @@ const SIGN_IN_HINT: &str = "Opens github.com. Zenith only touches the one gist i
 const OFF_HINT: &str = "Turn on to sync your settings. If this Mac was signed in before, sync starts \
     with that account.";
 const SYNCING_HINT: &str = "A sync is running; available when it ends";
-const NEVER_SYNCED: &str = "Never synced: API keys, tokens, passwords, MCP/agent server env, binary \
-    paths, window layout, recent projects, trusted folders.";
+const NEVER_SYNCED: &str = "Not synced: API keys, tokens and passwords Zenith recognises; MCP and \
+    agent server env and headers; language server, debugger, Node and PHP binary paths; open \
+    windows, recent projects and the trusted-folder list.";
 const SET_UP_AGAIN_HINT: &str = "Forgets this Mac's link; you will enter your passphrase again";
 
 /// Shows the dialog in this workspace unless it is already open.
@@ -81,7 +88,7 @@ fn buttons(status: &Status, signed_in: bool) -> Buttons {
             NeedsYou::KeychainNoAnswer | NeedsYou::UpdateZenith | NeedsYou::TooManyFiles => {
                 buttons.try_again = true
             }
-            // Their steps come with 56.6b to 56.6e.
+            // FinishSetup is started by `finish_when_waiting`; the others come with 56.6c-e.
             NeedsYou::FinishSetup
             | NeedsYou::Conflict
             | NeedsYou::ConfirmExec
@@ -120,7 +127,25 @@ pub(crate) struct SettingsSyncModal {
     last: (Status, bool),
     /// The sign-out notice this dialog took from the session; it is shown here and nowhere else.
     notice: Option<&'static str>,
+    /// The step the dialog last drew; a change moves focus onto the new one.
+    step: StepKind,
+    /// The code step's fixed text (minutes, "Copied"); cleared when the step ends.
+    code: Option<CodeShown>,
+    /// The radio picked on the gist choice.
+    choice: usize,
+    /// One focus handle per radio of the gist choice (the selected one is the Tab stop).
+    radio_focus: Vec<FocusHandle>,
+    /// The code this dialog put on the clipboard; it is taken off again when the step ends, if
+    /// it is still the clipboard's text.
+    copied_code: Option<String>,
+    /// The status `finish_setup` was last started for; `None` while the status is something else.
+    finish_for: Option<Status>,
     pub(crate) status_focus: FocusHandle,
+    pub(crate) cancel_focus: FocusHandle,
+    pub(crate) copy_focus: FocusHandle,
+    pub(crate) open_github_focus: FocusHandle,
+    pub(crate) close_focus: FocusHandle,
+    pub(crate) continue_focus: FocusHandle,
     pub(crate) turn_on_focus: FocusHandle,
     pub(crate) sign_in_focus: FocusHandle,
     pub(crate) sign_out_focus: FocusHandle,
@@ -145,15 +170,33 @@ impl SettingsSyncModal {
             this.follow(window, cx);
             cx.notify();
         });
-        let (status, signed_in, notice) = sync.update(cx, |sync, _| {
-            (*sync.status(), sync.login().is_some(), sync.take_notice())
+        let (status, signed_in, notice, step) = sync.update(cx, |sync, _| {
+            (
+                *sync.status(),
+                sync.login().is_some(),
+                sync.take_notice(),
+                step_kind(sync.setup()),
+            )
         });
-        Self {
+        let mut this = Self {
             sync,
             focus_handle,
-            focus_first: needs_attention(&status) || status == Status::Off,
+            focus_first: needs_attention(&status)
+                || status == Status::Off
+                || step != StepKind::Plain,
             last: (status, signed_in),
             notice,
+            step,
+            code: None,
+            choice: 0,
+            radio_focus: Vec::new(),
+            copied_code: None,
+            finish_for: None,
+            cancel_focus: cx.focus_handle(),
+            copy_focus: cx.focus_handle(),
+            open_github_focus: cx.focus_handle(),
+            close_focus: cx.focus_handle(),
+            continue_focus: cx.focus_handle(),
             status_focus: cx.focus_handle().tab_stop(true).tab_index(1),
             turn_on_focus: cx.focus_handle(),
             sign_in_focus: cx.focus_handle(),
@@ -163,27 +206,81 @@ impl SettingsSyncModal {
             sync_now_focus: cx.focus_handle(),
             _observe: observe,
             _focus: focus,
+        };
+        this.ensure_listed_radios(cx);
+        this.finish_when_waiting(&status, cx);
+        this
+    }
+
+    /// Makes a focus handle for each gist the open choice step lists.
+    fn ensure_listed_radios(&mut self, cx: &mut Context<Self>) {
+        let listed = match self.sync.read(cx).setup() {
+            Setup::Choose { gists, .. } => gists.len(),
+            _ => 0,
+        };
+        self.ensure_radios(listed, cx);
+    }
+
+    /// Starts `finish_setup` once for each time the status turns into `FinishSetup` or
+    /// `Passphrase` while the dialog is open (or when it opens on one). A step the user cancels
+    /// closes the dialog, and a notify alone never starts one again. It does not start while a
+    /// step is open (another window's): `finish_setup` would close that step.
+    fn finish_when_waiting(&mut self, status: &Status, cx: &mut Context<Self>) {
+        let waiting = matches!(
+            status,
+            Status::NeedsYou(NeedsYou::FinishSetup | NeedsYou::Passphrase)
+        );
+        let wanted = waiting.then_some(*status);
+        if wanted.is_some()
+            && wanted != self.finish_for
+            && matches!(self.sync.read(cx).setup(), Setup::None)
+        {
+            self.sync.update(cx, |sync, cx| sync.finish_setup(cx));
         }
+        self.finish_for = wanted;
     }
 
     /// Where focus rests when the dialog opens and when the control it was on goes away: the
-    /// status row (its text is what changed), or `Turn on` while sync is off (no status row).
+    /// button that answers the open step, else the status row (its text is what changed), or
+    /// `Turn on` while sync is off (no status row).
     fn landing(&self, status: &Status) -> &FocusHandle {
-        if *status == Status::Off {
+        if let Some(handle) = self.step_landing(self.step) {
+            handle
+        } else if *status == Status::Off {
             &self.turn_on_focus
         } else {
             &self.status_focus
         }
     }
 
-    /// The session changed. Takes the sign-out notice, and when the status or the account moved
-    /// while focus sat on the dialog itself or on a button that is gone now (or disabled), moves
-    /// focus to `landing`, so a screen reader reads the new status instead of a vanished control.
+    /// The session changed. Takes the sign-out notice; starts `finish_setup` when the status
+    /// turned into a waiting one; when the step changed, moves focus onto the new step (or back to
+    /// the status row when it ended); and when the status or the account moved while focus sat on
+    /// the dialog itself or on a button that is gone now (or disabled), moves focus to `landing`,
+    /// so a screen reader reads the new status instead of a vanished control.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (status, signed_in, notice) = self.sync.update(cx, |sync, _| {
-            (*sync.status(), sync.login().is_some(), sync.take_notice())
+        let (status, signed_in, notice, step) = self.sync.update(cx, |sync, _| {
+            (
+                *sync.status(),
+                sync.login().is_some(),
+                sync.take_notice(),
+                step_kind(sync.setup()),
+            )
         });
         self.notice = notice.or(self.notice);
+        self.finish_when_waiting(&status, cx);
+        if step != self.step {
+            self.step = step;
+            self.last = (status, signed_in);
+            self.choice = 0;
+            self.ensure_listed_radios(cx);
+            if step != StepKind::Code {
+                self.code = None;
+                self.clear_copied_code(cx);
+            }
+            self.landing(&status).clone().focus(window, cx);
+            return;
+        }
         if self.last == (status, signed_in) {
             return;
         }
@@ -262,6 +359,7 @@ impl ModalView for SettingsSyncModal {
     /// Esc, the close button and a click outside all end here: a step still open (a sign-in
     /// waiting for the code, a form) is closed with the dialog and never reopens by itself.
     fn on_before_dismiss(&mut self, _: &mut Window, cx: &mut Context<Self>) -> DismissDecision {
+        self.clear_copied_code(cx);
         self.sync.update(cx, |sync, cx| sync.cancel_setup(cx));
         DismissDecision::Dismiss(true)
     }
@@ -296,12 +394,37 @@ fn paragraph(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> im
         .child(text)
 }
 
+/// The root every view of the dialog sits in: Esc dismisses (which cancels the open step).
+fn wrap(dialog: impl IntoElement, cx: &mut Context<SettingsSyncModal>) -> AnyElement {
+    div()
+        .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
+        .child(dialog)
+        .into_any_element()
+}
+
 impl Render for SettingsSyncModal {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (status, login) = {
+        let (status, login, setup) = {
             let sync = self.sync.read(cx);
-            (*sync.status(), sync.login().map(str::to_owned))
+            (
+                *sync.status(),
+                sync.login().map(str::to_owned),
+                sync.setup().clone(),
+            )
         };
+        match setup {
+            Setup::Code {
+                user_code,
+                expires_at,
+            } => return self.code_step(user_code, expires_at, cx),
+            Setup::SignInFailed(failure) => return self.failed_step(failure, cx),
+            Setup::Choose { login, gists } => {
+                self.ensure_radios(gists.len(), cx);
+                return self.choose_step(&login, &gists, cx);
+            }
+            // The passphrase steps come with 56.6c; until then the status dialog shows.
+            Setup::None | Setup::Create { .. } | Setup::Join { .. } => {}
+        }
         let notice = self.notice;
         let wanted = buttons(&status, login.is_some());
         let colors = cx.theme().colors();
@@ -461,8 +584,6 @@ impl Render for SettingsSyncModal {
                     ),
             );
         }
-        div()
-            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
-            .child(dialog)
+        wrap(dialog, cx)
     }
 }

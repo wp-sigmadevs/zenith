@@ -1,18 +1,27 @@
 use std::time::Duration;
 
 use fs::Fs;
-use gpui::{Entity, FocusHandle, Modifiers, Role, TestAppContext, VisualTestContext};
+use gpui::{
+    ClipboardItem, Entity, FocusHandle, Modifiers, Role, TestAppContext, VisualTestContext, point,
+};
 use settings::SettingsStore;
 use workspace::Workspace;
 
 use super::*;
 use crate::{
-    Open, Setup,
+    Open, Setup, SignInFailure,
+    device_flow::VERIFICATION_URI,
+    github::{GIST_DESCRIPTION, GIST_FILE},
     status::{ClockTime, Failure, NeedsYou, Status},
-    test_support::{Answer, G, World, session, start, tooltip},
+    test_support::{Answer, G, USER, World, session, start, tooltip},
 };
 
 const CODE: &str = r#"{"device_code":"dev_CODE_1","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#;
+const SHORT_CODE: &str = r#"{"device_code":"dev_CODE_1","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":32,"interval":5}"#;
+const TOKEN_OK: &str = r#"{"access_token":"gho_SECRET","token_type":"bearer","scope":"gist"}"#;
+const DENIED: &str = r#"{"error":"access_denied"}"#;
+const LIST_GET: &str = "GET https://api.github.com/gists?";
+const USER_CODE: &str = "WDJB-MJHT";
 const PENDING: &str = r#"{"error":"authorization_pending"}"#;
 const SIGN_IN: &str = "Settings sync needs you: sign in with GitHub";
 const DAMAGED: &str = "Settings sync needs you: the sync state file is damaged";
@@ -380,6 +389,9 @@ async fn set_up_again_unlinks(cx: &mut TestAppContext) {
     })
     .await;
     assert_eq!(tooltip(cx, &fx.sync).as_deref(), Some(DAMAGED));
+    // After the unlink the dialog finishes setup by itself: the link check, then the gist list.
+    fx.world.http.queue(Answer::user(USER));
+    queue_list(&fx, &[]);
     let dialog = open(&fx, cx);
     let handle = dialog.read_with(cx, |dialog, _| dialog.status_focus.clone());
     assert!(focused(cx, &handle));
@@ -387,6 +399,7 @@ async fn set_up_again_unlinks(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("tab enter");
     cx.run_until_parked();
     assert_eq!(tooltip(cx, &fx.sync).as_deref(), Some(FINISH));
+    assert!(matches!(setup_of(cx, &fx), Setup::Create { .. }));
     assert!(fx.world.fs.get(&fx.world.state_path()).is_none());
 }
 
@@ -485,4 +498,437 @@ async fn escape_closes_and_cancels_a_step(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(fx.world.http.count(), requests);
     assert_eq!(tooltip(cx, &session(cx)).as_deref(), Some(SIGN_IN));
+}
+
+// 56.6b: the sign-in code, a failed sign-in, the automatic finish and the gist choice.
+
+fn queue(fx: &Fx, bodies: &[&'static str]) {
+    for body in bodies {
+        fx.world.http.queue(Answer::user(body));
+    }
+}
+
+fn list_entry(id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "description": GIST_DESCRIPTION,
+        "owner": { "login": "octo-cat" },
+        "files": { GIST_FILE: {} },
+        "updated_at": "2026-12-15T10:00:00Z",
+    })
+}
+
+/// The answer to the gist list.
+fn queue_list(fx: &Fx, ids: &[&str]) {
+    let page: Vec<_> = ids.iter().map(|id| list_entry(id)).collect();
+    fx.world
+        .http
+        .queue(Answer::json(serde_json::Value::Array(page).to_string()));
+}
+
+fn list_gets(fx: &Fx) -> usize {
+    fx.world
+        .events()
+        .iter()
+        .filter(|event| event.starts_with(LIST_GET))
+        .count()
+}
+
+fn wait(cx: &mut VisualTestContext, secs: u64) {
+    cx.executor().advance_clock(Duration::from_secs(secs));
+    cx.run_until_parked();
+}
+
+fn setup_of(cx: &mut VisualTestContext, fx: &Fx) -> Setup {
+    fx.sync.read_with(cx, |sync, _| sync.setup().clone())
+}
+
+/// Opens the dialog and presses `Sign in with GitHub`; the code answers at once.
+fn begin_sign_in(fx: &Fx, cx: &mut VisualTestContext) -> Entity<SettingsSyncModal> {
+    let dialog = open(fx, cx);
+    click(cx, "zenith-settings-sync-sign-in");
+    dialog
+}
+
+/// A full sign-in in the open dialog: code, one poll, token, link check, then `ids` listed.
+fn sign_in_and_list(fx: &Fx, cx: &mut VisualTestContext, ids: &[&str]) {
+    queue(fx, &[CODE, PENDING, TOKEN_OK, USER]);
+    queue_list(fx, ids);
+    click(cx, "zenith-settings-sync-sign-in");
+    wait(cx, 10);
+}
+
+fn clipboard_text(cx: &mut VisualTestContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[gpui::test]
+async fn code_step_copies_and_opens(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    queue(&fx, &[CODE, PENDING]);
+    let dialog = begin_sign_in(&fx, cx);
+    assert!(shown(cx, "zenith-settings-sync-code"));
+    assert!(!shown(cx, "zenith-settings-sync-sign-in"));
+    assert_eq!(
+        dialog.read_with(cx, |dialog, _| dialog.code.map(|code| code.minutes)),
+        Some(15)
+    );
+    assert_eq!(clipboard_text(cx), None);
+
+    click(cx, "zenith-settings-sync-copy");
+    assert_eq!(clipboard_text(cx).as_deref(), Some(USER_CODE));
+    assert_eq!(cx.opened_url(), None);
+
+    // `Open github.com` opens the page and copies the code again.
+    cx.write_to_clipboard(ClipboardItem::new_string("other".to_owned()));
+    click(cx, "zenith-settings-sync-open-github");
+    assert_eq!(cx.opened_url().as_deref(), Some(VERIFICATION_URI));
+    assert_eq!(clipboard_text(cx).as_deref(), Some(USER_CODE));
+}
+
+#[gpui::test]
+async fn the_minutes_are_fixed_when_the_code_shows(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    queue(&fx, &[CODE]);
+    queue(&fx, &[PENDING; 70]);
+    let dialog = begin_sign_in(&fx, cx);
+    wait(cx, 300);
+    // A redraw five minutes on says the same: nothing ticks.
+    fx.sync.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(matches!(setup_of(cx, &fx), Setup::Code { .. }));
+    assert_eq!(
+        dialog.read_with(cx, |dialog, _| dialog.code.map(|code| code.minutes)),
+        Some(15)
+    );
+}
+
+#[gpui::test]
+async fn code_step_takes_focus_and_keys(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    queue(&fx, &[CODE, PENDING]);
+    let dialog = begin_sign_in(&fx, cx);
+    let [cancel, copy, open_github] = dialog.read_with(cx, |dialog, _| {
+        [
+            dialog.cancel_focus.clone(),
+            dialog.copy_focus.clone(),
+            dialog.open_github_focus.clone(),
+        ]
+    });
+    // The button that answers the step has focus; Tab runs Cancel, Copy, Open github.com, round.
+    assert!(focused(cx, &open_github));
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &cancel), "round to Cancel");
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &copy));
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &open_github));
+    cx.simulate_keystrokes("shift-tab");
+    assert!(focused(cx, &copy));
+
+    cx.simulate_keystrokes("enter");
+    assert_eq!(clipboard_text(cx).as_deref(), Some(USER_CODE));
+}
+
+#[gpui::test]
+async fn escape_on_the_code_step_stops_polling(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    // Only the code is queued: a poll that still ran would be a request, and is counted.
+    queue(&fx, &[CODE]);
+    begin_sign_in(&fx, cx);
+    assert!(shown(cx, "zenith-settings-sync-code"));
+    let requests = fx.world.http.count();
+
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none());
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    wait(cx, 900);
+    assert_eq!(fx.world.http.count(), requests);
+
+    // The Cancel button ends it the same way.
+    queue(&fx, &[CODE]);
+    begin_sign_in(&fx, cx);
+    let requests = fx.world.http.count();
+    click(cx, "zenith-settings-sync-cancel");
+    assert!(modal(&fx, cx).is_none());
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    wait(cx, 900);
+    assert_eq!(fx.world.http.count(), requests);
+    assert_eq!(tooltip(cx, &fx.sync).as_deref(), Some(SIGN_IN));
+}
+
+#[gpui::test]
+async fn expired_offers_try_again_denied_does_not(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+
+    // Denied on GitHub: only Close.
+    queue(&fx, &[CODE, DENIED]);
+    let dialog = begin_sign_in(&fx, cx);
+    wait(cx, 6);
+    assert_eq!(
+        setup_of(cx, &fx),
+        Setup::SignInFailed(SignInFailure::Denied)
+    );
+    assert!(shown(cx, "zenith-settings-sync-close"));
+    assert!(!shown(cx, "zenith-settings-sync-try-again"));
+    let close = dialog.read_with(cx, |dialog, _| dialog.close_focus.clone());
+    assert!(focused(cx, &close));
+    click(cx, "zenith-settings-sync-close");
+    assert!(modal(&fx, cx).is_none());
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+
+    // The code ran out: Try again asks for a new one.
+    queue(&fx, &[SHORT_CODE]);
+    queue(&fx, &[PENDING; 6]);
+    let before = fx.world.http.count();
+    let dialog = begin_sign_in(&fx, cx);
+    wait(cx, 40);
+    // The code, then polls at 5 to 30 s (the 32 s limit is not on a tick); every queued answer
+    // was used, so nothing is left to answer the next code.
+    assert_eq!(fx.world.http.count(), before + 1 + 6);
+    assert_eq!(
+        setup_of(cx, &fx),
+        Setup::SignInFailed(SignInFailure::Expired)
+    );
+    assert!(shown(cx, "zenith-settings-sync-try-again"));
+    assert!(!shown(cx, "zenith-settings-sync-sign-in"));
+    let try_again = dialog.read_with(cx, |dialog, _| dialog.try_again_focus.clone());
+    assert!(focused(cx, &try_again));
+
+    queue(&fx, &[CODE, PENDING]);
+    click(cx, "zenith-settings-sync-try-again");
+    assert!(matches!(setup_of(cx, &fx), Setup::Code { .. }));
+    assert!(shown(cx, "zenith-settings-sync-code"));
+}
+
+#[gpui::test]
+async fn after_sign_in_the_dialog_finishes_setup(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    let dialog = open(&fx, cx);
+    sign_in_and_list(&fx, cx, &[]);
+    // Nobody pressed anything after the token: the dialog listed the gists itself, once.
+    assert_eq!(list_gets(&fx), 1);
+    assert_eq!(
+        setup_of(cx, &fx),
+        Setup::Create {
+            login: "octo-cat".to_owned(),
+            error: None
+        }
+    );
+    assert_eq!(tooltip(cx, &fx.sync).as_deref(), Some(FINISH));
+    // The code step is gone and focus rests on the status row.
+    assert!(!shown(cx, "zenith-settings-sync-code"));
+    let row = dialog.read_with(cx, |dialog, _| dialog.status_focus.clone());
+    assert!(focused(cx, &row));
+    // Further redraws do not list again.
+    fx.sync.update(cx, |_, cx| cx.notify());
+    wait(cx, 60);
+    assert_eq!(list_gets(&fx), 1);
+}
+
+#[gpui::test]
+async fn a_cancelled_step_is_not_reopened(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    open(&fx, cx);
+    sign_in_and_list(&fx, cx, &[]);
+    assert_eq!(list_gets(&fx), 1);
+
+    // The step is closed behind the dialog's back: it stays closed however often it redraws.
+    fx.sync.update(cx, |sync, cx| sync.cancel_setup(cx));
+    wait(cx, 60);
+    fx.sync.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    assert_eq!(list_gets(&fx), 1);
+    assert_eq!(tooltip(cx, &fx.sync).as_deref(), Some(FINISH));
+
+    // Esc closes the dialog (and the step); nothing starts again.
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none());
+    wait(cx, 60);
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    assert_eq!(list_gets(&fx), 1);
+}
+
+#[gpui::test]
+async fn opening_on_finish_setup_starts_it(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
+    assert_eq!(tooltip(cx, &fx.sync).as_deref(), Some(FINISH));
+    assert_eq!(list_gets(&fx), 0);
+    queue_list(&fx, &[]);
+    open(&fx, cx);
+    assert_eq!(list_gets(&fx), 1);
+    assert!(matches!(setup_of(cx, &fx), Setup::Create { .. }));
+}
+
+#[gpui::test]
+async fn choose_joins_the_picked_gist(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    let dialog = open(&fx, cx);
+    sign_in_and_list(&fx, cx, &["cafe0001aaaa", "cafe0002bbbb"]);
+    assert!(matches!(setup_of(cx, &fx), Setup::Choose { .. }));
+    assert!(shown(cx, "zenith-settings-sync-gist-0"));
+    assert!(shown(cx, "zenith-settings-sync-gist-1"));
+    assert_eq!(dialog.read_with(cx, |dialog, _| dialog.choice), 0);
+
+    // The circle of the second radio.
+    let bounds = cx
+        .debug_bounds("zenith-settings-sync-gist-1")
+        .expect("the second radio");
+    cx.simulate_click(
+        bounds.origin + point(px(8.), bounds.size.height / 2.),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert_eq!(dialog.read_with(cx, |dialog, _| dialog.choice), 1);
+
+    click(cx, "zenith-settings-sync-continue");
+    assert_eq!(
+        setup_of(cx, &fx),
+        Setup::Join {
+            login: "octo-cat".to_owned(),
+            gist_id: "cafe0002bbbb".to_owned(),
+            error: None
+        }
+    );
+    // Cancel/Esc would have closed it; Continue keeps the dialog open on the plain view.
+    assert!(modal(&fx, cx).is_some());
+    assert!(!shown(cx, "zenith-settings-sync-continue"));
+}
+
+#[gpui::test]
+async fn choose_defaults_to_the_first_gist(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    let dialog = open(&fx, cx);
+    sign_in_and_list(&fx, cx, &["cafe0001aaaa", "cafe0002bbbb"]);
+    // Focus opens on the selected (first) radio; Tab runs Cancel, then Continue.
+    let first = dialog.read_with(cx, |dialog, _| dialog.radio_focus[0].clone());
+    assert!(focused(cx, &first));
+    cx.simulate_keystrokes("tab tab enter");
+    assert!(matches!(
+        setup_of(cx, &fx),
+        Setup::Join { gist_id, .. } if gist_id == "cafe0001aaaa"
+    ));
+}
+
+/// The gists are one Tab stop (the selected radio); the arrow keys select and move focus.
+#[gpui::test]
+async fn the_gist_radios_are_one_tab_stop_and_arrows_select(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    let dialog = open(&fx, cx);
+    sign_in_and_list(&fx, cx, &["cafe0001aaaa", "cafe0002bbbb"]);
+    let [first, second, cancel, cont] = dialog.read_with(cx, |dialog, _| {
+        [
+            dialog.radio_focus[0].clone(),
+            dialog.radio_focus[1].clone(),
+            dialog.cancel_focus.clone(),
+            dialog.continue_focus.clone(),
+        ]
+    });
+    assert!(focused(cx, &first));
+
+    // One Tab leaves the group: the unselected radio is skipped, in both directions.
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &cancel));
+    cx.simulate_keystrokes("shift-tab");
+    assert!(focused(cx, &first));
+
+    // Down selects and focuses the second; Up wraps back; Down again, and the group's stop
+    // is now the second radio.
+    cx.simulate_keystrokes("down");
+    assert_eq!(dialog.read_with(cx, |dialog, _| dialog.choice), 1);
+    assert!(focused(cx, &second));
+    cx.simulate_keystrokes("up");
+    assert_eq!(dialog.read_with(cx, |dialog, _| dialog.choice), 0);
+    assert!(focused(cx, &first));
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("shift-tab");
+    assert!(
+        focused(cx, &cont),
+        "Shift-Tab from the group wraps to Continue"
+    );
+    cx.simulate_keystrokes("shift-tab shift-tab");
+    assert!(focused(cx, &second), "and back to the selected radio");
+
+    cx.simulate_keystrokes("tab tab");
+    assert!(focused(cx, &cont));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        setup_of(cx, &fx),
+        Setup::Join {
+            login: "octo-cat".to_owned(),
+            gist_id: "cafe0002bbbb".to_owned(),
+            error: None
+        }
+    );
+}
+
+#[gpui::test]
+async fn the_code_leaves_the_clipboard_when_the_step_ends(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    queue(&fx, &[CODE]);
+    begin_sign_in(&fx, cx);
+    click(cx, "zenith-settings-sync-copy");
+    assert_eq!(clipboard_text(cx).as_deref(), Some(USER_CODE));
+    cx.simulate_keystrokes("escape");
+    assert_ne!(clipboard_text(cx).as_deref(), Some(USER_CODE));
+
+    // Something else copied since stays.
+    queue(&fx, &[CODE]);
+    begin_sign_in(&fx, cx);
+    click(cx, "zenith-settings-sync-copy");
+    cx.write_to_clipboard(ClipboardItem::new_string("my own text".to_owned()));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(clipboard_text(cx).as_deref(), Some("my own text"));
+
+    // The step ending by itself (the sign-in went through) clears it too.
+    queue(&fx, &[CODE, PENDING, TOKEN_OK, USER]);
+    queue_list(&fx, &[]);
+    begin_sign_in(&fx, cx);
+    click(cx, "zenith-settings-sync-open-github");
+    assert_eq!(clipboard_text(cx).as_deref(), Some(USER_CODE));
+    wait(cx, 10);
+    assert!(!shown(cx, "zenith-settings-sync-code"));
+    assert_ne!(clipboard_text(cx).as_deref(), Some(USER_CODE));
+}
+
+#[gpui::test]
+async fn opening_on_an_open_step_focuses_its_button(cx: &mut TestAppContext) {
+    // Signed in and Ready, so the status asks for nothing: only the open step moves focus.
+    let (fx, cx) = fixture(cx, true, World::store_everything).await;
+    queue(&fx, &[CODE, PENDING]);
+    fx.sync.update(cx, |sync, cx| sync.sign_in(cx));
+    cx.run_until_parked();
+    assert!(matches!(setup_of(cx, &fx), Setup::Code { .. }));
+    let dialog = open(&fx, cx);
+    let handle = dialog.read_with(cx, |dialog, _| dialog.open_github_focus.clone());
+    assert!(focused(cx, &handle));
+}
+
+#[gpui::test]
+async fn a_dialog_opened_over_an_open_step_does_not_reset_it(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
+    // Another window found two gists and shows the choice.
+    queue_list(&fx, &["cafe0001aaaa", "cafe0002bbbb"]);
+    fx.sync.update(cx, |sync, cx| sync.finish_setup(cx));
+    cx.run_until_parked();
+    assert!(matches!(setup_of(cx, &fx), Setup::Choose { .. }));
+    assert_eq!(list_gets(&fx), 1);
+
+    // This one finds the status at FinishSetup but leaves the step alone.
+    open(&fx, cx);
+    wait(cx, 60);
+    assert_eq!(list_gets(&fx), 1);
+    assert!(matches!(setup_of(cx, &fx), Setup::Choose { .. }));
+    assert!(shown(cx, "zenith-settings-sync-continue"));
+}
+
+#[test]
+fn the_never_synced_line_is_the_reviewed_text() {
+    assert_eq!(
+        NEVER_SYNCED,
+        "Not synced: API keys, tokens and passwords Zenith recognises; MCP and agent server env \
+         and headers; language server, debugger, Node and PHP binary paths; open windows, recent \
+         projects and the trusted-folder list."
+    );
 }
