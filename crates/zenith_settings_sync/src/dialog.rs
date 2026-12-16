@@ -1,0 +1,468 @@
+//! The Settings Sync dialog (plan UI-56 56.6a): one modal that shows the session's status and the
+//! buttons that fit it. It draws what `SettingsSync` says and calls its methods; nothing here
+//! decides what sync does.
+//!
+//! What it holds: turn sync on (off), sign in with GitHub (signed out), sign out (signed in), the
+//! status row (the screen reader's way to the status; it takes focus when the status needs the
+//! user), and `Sync now`, `Try again` and `Set up again`. The sign-in code, the gist choice and the
+//! passphrase steps come with 56.6b and 56.6c. Esc, the close button and a click outside all end
+//! in `on_before_dismiss`, which closes the open setup step.
+use gpui::{
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Role,
+    SharedString, Subscription, Window,
+};
+use settings::update_settings_file;
+use ui::{CommonAnimationExt as _, prelude::*};
+use workspace::{DismissDecision, ModalView, Workspace};
+use zenith_ui::{DialogFrame, FocusRingExt as _, Tone, ZBanner, ZButton, tokens};
+
+use crate::{Failure, GlobalSettingsSync, NeedsYou, SettingsSync, Status, status_item::look};
+
+#[cfg(test)]
+mod tests;
+
+const BODY: &str = "Keep your Zenith settings in an encrypted secret gist on your GitHub account. \
+    Secret gists are unlisted, not private; the encryption is what keeps them unreadable.";
+const SIGN_IN_HINT: &str = "Opens github.com. Zenith only touches the one gist it creates.";
+const OFF_HINT: &str = "Turn on to sync your settings. If this Mac was signed in before, sync starts \
+    with that account.";
+const SYNCING_HINT: &str = "A sync is running; available when it ends";
+const NEVER_SYNCED: &str = "Never synced: API keys, tokens, passwords, MCP/agent server env, binary \
+    paths, window layout, recent projects, trusted folders.";
+const SET_UP_AGAIN_HINT: &str = "Forgets this Mac's link; you will enter your passphrase again";
+
+/// Shows the dialog in this workspace unless it is already open.
+pub(crate) fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let Some(sync) = cx.try_global::<GlobalSettingsSync>().map(|g| g.0.clone()) else {
+        return;
+    };
+    // `toggle_modal` of the type that is open would hide it.
+    if workspace.active_modal::<SettingsSyncModal>(cx).is_some() {
+        return;
+    }
+    workspace.toggle_modal(window, cx, move |window, cx| {
+        SettingsSyncModal::new(sync, window, cx)
+    });
+}
+
+/// Which buttons a status gets.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Buttons {
+    turn_on: bool,
+    sign_in: bool,
+    sign_out: bool,
+    set_up_again: bool,
+    try_again: bool,
+    sync_now: bool,
+}
+
+fn buttons(status: &Status, signed_in: bool) -> Buttons {
+    let mut buttons = Buttons {
+        sign_out: signed_in,
+        ..Buttons::default()
+    };
+    match status {
+        Status::Off => buttons.turn_on = true,
+        Status::Ready | Status::Synced(_) | Status::Syncing => buttons.sync_now = true,
+        Status::RateLimited(_) => buttons.try_again = true,
+        Status::Failed(failure) => {
+            buttons.try_again = true;
+            buttons.set_up_again = *failure == Failure::StateUnreadable;
+        }
+        Status::NeedsYou(need) => match need {
+            NeedsYou::SignIn | NeedsYou::SignInAgain => buttons.sign_in = true,
+            NeedsYou::OtherAccount => {
+                buttons.sign_in = true;
+                buttons.set_up_again = true;
+            }
+            NeedsYou::StateDamaged | NeedsYou::GistGone | NeedsYou::Passphrase => {
+                buttons.set_up_again = true
+            }
+            NeedsYou::KeychainNoAnswer | NeedsYou::UpdateZenith | NeedsYou::TooManyFiles => {
+                buttons.try_again = true
+            }
+            // Their steps come with 56.6b to 56.6e.
+            NeedsYou::FinishSetup
+            | NeedsYou::Conflict
+            | NeedsYou::ConfirmExec
+            | NeedsYou::Rollback => {}
+        },
+    }
+    buttons
+}
+
+/// The status row's role and spoken text: an alert for a failure, a status for everything else.
+/// `None` while sync is off.
+fn status_row(status: &Status) -> Option<(Role, String)> {
+    let role = if matches!(status, Status::Failed(_)) {
+        Role::Alert
+    } else {
+        Role::Status
+    };
+    look(status).map(|look| (role, look.label))
+}
+
+/// The status asks something of the user, so the dialog opens on the status row.
+fn needs_attention(status: &Status) -> bool {
+    matches!(
+        status,
+        Status::NeedsYou(_) | Status::Failed(_) | Status::RateLimited(_)
+    )
+}
+
+pub(crate) struct SettingsSyncModal {
+    sync: Entity<SettingsSync>,
+    focus_handle: FocusHandle,
+    /// Set until the first time the dialog itself takes focus: that moves focus on, to the status
+    /// row (or to `Turn on` while sync is off).
+    focus_first: bool,
+    /// The status and whether an account is signed in, as the buttons last followed them.
+    last: (Status, bool),
+    /// The sign-out notice this dialog took from the session; it is shown here and nowhere else.
+    notice: Option<&'static str>,
+    pub(crate) status_focus: FocusHandle,
+    pub(crate) turn_on_focus: FocusHandle,
+    pub(crate) sign_in_focus: FocusHandle,
+    pub(crate) sign_out_focus: FocusHandle,
+    pub(crate) set_up_again_focus: FocusHandle,
+    pub(crate) try_again_focus: FocusHandle,
+    pub(crate) sync_now_focus: FocusHandle,
+    _observe: Subscription,
+    _focus: Subscription,
+}
+
+impl SettingsSyncModal {
+    fn new(sync: Entity<SettingsSync>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        // The layer that shows this focuses the root; the first time, focus moves on.
+        let focus = cx.on_focus(&focus_handle, window, |this, window, cx| {
+            if std::mem::take(&mut this.focus_first) {
+                let status = this.last.0;
+                this.landing(&status).focus(window, cx);
+            }
+        });
+        let observe = cx.observe_in(&sync, window, |this, _, window, cx| {
+            this.follow(window, cx);
+            cx.notify();
+        });
+        let (status, signed_in, notice) = sync.update(cx, |sync, _| {
+            (*sync.status(), sync.login().is_some(), sync.take_notice())
+        });
+        Self {
+            sync,
+            focus_handle,
+            focus_first: needs_attention(&status) || status == Status::Off,
+            last: (status, signed_in),
+            notice,
+            status_focus: cx.focus_handle().tab_stop(true).tab_index(1),
+            turn_on_focus: cx.focus_handle(),
+            sign_in_focus: cx.focus_handle(),
+            sign_out_focus: cx.focus_handle(),
+            set_up_again_focus: cx.focus_handle(),
+            try_again_focus: cx.focus_handle(),
+            sync_now_focus: cx.focus_handle(),
+            _observe: observe,
+            _focus: focus,
+        }
+    }
+
+    /// Where focus rests when the dialog opens and when the control it was on goes away: the
+    /// status row (its text is what changed), or `Turn on` while sync is off (no status row).
+    fn landing(&self, status: &Status) -> &FocusHandle {
+        if *status == Status::Off {
+            &self.turn_on_focus
+        } else {
+            &self.status_focus
+        }
+    }
+
+    /// The session changed. Takes the sign-out notice, and when the status or the account moved
+    /// while focus sat on the dialog itself or on a button that is gone now (or disabled), moves
+    /// focus to `landing`, so a screen reader reads the new status instead of a vanished control.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (status, signed_in, notice) = self.sync.update(cx, |sync, _| {
+            (*sync.status(), sync.login().is_some(), sync.take_notice())
+        });
+        self.notice = notice.or(self.notice);
+        if self.last == (status, signed_in) {
+            return;
+        }
+        self.last = (status, signed_in);
+        let wanted = buttons(&status, signed_in);
+        let gone = [
+            (&self.turn_on_focus, wanted.turn_on),
+            (&self.sign_in_focus, wanted.sign_in),
+            (&self.sign_out_focus, wanted.sign_out),
+            (&self.set_up_again_focus, wanted.set_up_again),
+            (&self.try_again_focus, wanted.try_again),
+            (
+                &self.sync_now_focus,
+                wanted.sync_now && status != Status::Syncing,
+            ),
+        ]
+        .into_iter()
+        .any(|(handle, shown)| !shown && handle.is_focused(window));
+        if gone || self.focus_handle.is_focused(window) {
+            self.landing(&status).clone().focus(window, cx);
+        }
+    }
+
+    /// Writes `zenith.sync.enabled`; the session follows the setting.
+    fn turn_on(&mut self, cx: &mut Context<Self>) {
+        update_settings_file(<dyn fs::Fs>::global(cx), cx, |content, _| {
+            content
+                .zenith
+                .get_or_insert_default()
+                .sync
+                .get_or_insert_default()
+                .enabled = Some(true);
+        });
+    }
+
+    fn status_row_element(&self, status: &Status, cx: &App) -> Option<impl IntoElement> {
+        let look = look(status)?;
+        let (role, _) = status_row(status)?;
+        let colors = cx.theme().colors();
+        let icon = Icon::new(look.icon).size(IconSize::Small).color(look.color);
+        let icon = if look.spin {
+            icon.with_rotate_animation(2).into_any_element()
+        } else {
+            icon.into_any_element()
+        };
+        Some(
+            div()
+                .debug_selector(|| "zenith-settings-sync-status-row".into())
+                .child(
+                    h_flex()
+                        .id("zenith-settings-sync-status-row")
+                        .track_focus(&self.status_focus)
+                        .role(role)
+                        .aria_label(look.label.clone())
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(tokens::R_CARD)
+                        .bg(colors.element_background)
+                        .focus_ring_inset(cx)
+                        .child(icon)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_size(tokens::FS_BASE)
+                                .text_color(colors.text)
+                                .child(look.label),
+                        ),
+                ),
+        )
+    }
+}
+
+impl ModalView for SettingsSyncModal {
+    /// Esc, the close button and a click outside all end here: a step still open (a sign-in
+    /// waiting for the code, a form) is closed with the dialog and never reopens by itself.
+    fn on_before_dismiss(&mut self, _: &mut Window, cx: &mut Context<Self>) -> DismissDecision {
+        self.sync.update(cx, |sync, cx| sync.cancel_setup(cx));
+        DismissDecision::Dismiss(true)
+    }
+
+    fn fade_out_background(&self) -> bool {
+        true
+    }
+
+    fn vertically_centered(&self) -> bool {
+        true
+    }
+}
+
+impl EventEmitter<DismissEvent> for SettingsSyncModal {}
+
+impl Focusable for SettingsSyncModal {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+/// A paragraph the screen reader can reach (a plain `Label` is not in the accessibility tree).
+fn paragraph(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> impl IntoElement {
+    let text = text.into();
+    div()
+        .debug_selector(|| id.into())
+        .id(id)
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .text_size(tokens::FS_BASE)
+        .text_color(color)
+        .child(text)
+}
+
+impl Render for SettingsSyncModal {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (status, login) = {
+            let sync = self.sync.read(cx);
+            (*sync.status(), sync.login().map(str::to_owned))
+        };
+        let notice = self.notice;
+        let wanted = buttons(&status, login.is_some());
+        let colors = cx.theme().colors();
+        let (text, muted) = (colors.text, colors.text_muted);
+        let this = cx.entity().downgrade();
+
+        let mut dialog =
+            DialogFrame::new("zenith-settings-sync", "Settings Sync", &self.focus_handle).on_close(
+                move |_, cx| {
+                    this.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+                },
+            );
+
+        if let Some(row) = self.status_row_element(&status, cx) {
+            dialog = dialog.child(row);
+        }
+        if status == Status::Off || wanted.sign_in {
+            let hint = if wanted.turn_on {
+                OFF_HINT
+            } else {
+                SIGN_IN_HINT
+            };
+            dialog = dialog.child(
+                h_flex()
+                    .items_start()
+                    .gap(px(12.))
+                    .child(
+                        Icon::new(IconName::Github)
+                            .size(IconSize::Medium)
+                            .color(Color::Muted),
+                    )
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .gap(px(6.))
+                            .child(paragraph("zenith-settings-sync-body", BODY, text))
+                            .child(paragraph("zenith-settings-sync-hint", hint, muted)),
+                    ),
+            );
+        }
+        if let Some(login) = &login {
+            dialog = dialog
+                .child(paragraph(
+                    "zenith-settings-sync-account",
+                    format!("Signed in to GitHub as @{login}"),
+                    text,
+                ))
+                .child(paragraph("zenith-settings-sync-never", NEVER_SYNCED, muted));
+        } else if let Some(notice) = notice {
+            dialog = dialog.child(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-notice".into())
+                    .child(ZBanner::new(Tone::Info, notice)),
+            );
+        }
+
+        // Tab order: the close button (0), the status row (1), then the buttons left to right.
+        let mut index = 1;
+        let mut next = move || {
+            index += 1;
+            index
+        };
+        if wanted.sign_out {
+            dialog = dialog.footer(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-sign-out".into())
+                    .child(
+                        ZButton::secondary("zenith-settings-sync-sign-out", "Sign out")
+                            .medium()
+                            .tab_index(next())
+                            .track_focus(&self.sign_out_focus)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sync.update(cx, |sync, cx| sync.sign_out(cx))
+                            })),
+                    ),
+            );
+        }
+        if wanted.set_up_again {
+            dialog = dialog.footer(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-set-up-again".into())
+                    .child(
+                        ZButton::secondary("zenith-settings-sync-set-up-again", "Set up again")
+                            .medium()
+                            .aria_description(SET_UP_AGAIN_HINT)
+                            .tab_index(next())
+                            .track_focus(&self.set_up_again_focus)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sync.update(cx, |sync, cx| sync.unlink(cx))
+                            })),
+                    ),
+            );
+        }
+        if wanted.try_again {
+            dialog = dialog.footer(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-try-again".into())
+                    .child(
+                        ZButton::primary("zenith-settings-sync-try-again", "Try again")
+                            .medium()
+                            .tab_index(next())
+                            .track_focus(&self.try_again_focus)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sync.update(cx, |sync, cx| sync.sync_now_or_retry(cx))
+                            })),
+                    ),
+            );
+        }
+        if wanted.sync_now {
+            let syncing = status == Status::Syncing;
+            let mut button =
+                ZButton::primary("zenith-settings-sync-sync-now", "Sync now")
+                    .medium()
+                    .disabled(syncing)
+                    .tab_index(next())
+                    .track_focus(&self.sync_now_focus)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sync.update(cx, |sync, cx| sync.sync_now(cx))
+                    }));
+            if syncing {
+                button = button.aria_description(SYNCING_HINT);
+            }
+            dialog = dialog.footer(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-sync-now".into())
+                    .child(button),
+            );
+        }
+        if wanted.sign_in {
+            dialog = dialog.footer(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-sign-in".into())
+                    .child(
+                        ZButton::primary("zenith-settings-sync-sign-in", "Sign in with GitHub")
+                            .medium()
+                            .aria_description(SIGN_IN_HINT)
+                            .tab_index(next())
+                            .track_focus(&self.sign_in_focus)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sync.update(cx, |sync, cx| sync.sign_in(cx))
+                            })),
+                    ),
+            );
+        }
+        if wanted.turn_on {
+            dialog = dialog.footer(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-turn-on".into())
+                    .child(
+                        ZButton::primary("zenith-settings-sync-turn-on", "Turn on settings sync")
+                            .medium()
+                            .aria_description(OFF_HINT)
+                            .tab_index(next())
+                            .track_focus(&self.turn_on_focus)
+                            .on_click(cx.listener(|this, _, _, cx| this.turn_on(cx))),
+                    ),
+            );
+        }
+        div()
+            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
+            .child(dialog)
+    }
+}

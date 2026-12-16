@@ -24356,6 +24356,7 @@ dependencies = [
  "http_client",
  "libc",
  "log",
+ "menu",
  "migrator",
  "paths",
  "project",
@@ -24372,6 +24373,7 @@ dependencies = [
  "unicode-normalization",
  "uuid",
  "workspace",
+ "zenith_ui",
  "zeroize",
 ]
 

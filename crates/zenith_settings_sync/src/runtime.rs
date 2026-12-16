@@ -509,6 +509,12 @@ impl SettingsSync {
         self.notice
     }
 
+    /// Hands the notice to the one dialog that shows it: the next call finds none. Does not tell
+    /// observers (the caller is one of them).
+    pub fn take_notice(&mut self) -> Option<&'static str> {
+        self.notice.take()
+    }
+
     /// Signs out whether sync is on or off. At once: drops a running load, the client and the key.
     /// Then deletes the token (no check: the user asked), reads the state file and deletes the
     /// sync key. A failing step stops the rest and shows its Keychain status; `retry` repeats the

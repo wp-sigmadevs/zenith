@@ -23,6 +23,8 @@ const SYNCED: &str = "Settings synced 12:29";
 const READY: &str = "Settings sync is on";
 const UNREADABLE: &str = "Settings sync failed: could not read the sync state file";
 
+const OPEN_HINT: &str = "Press to open Settings Sync";
+
 fn want(icon: IconName, color: Color, spin: bool, label: &str, hint: &'static str) -> Option<Look> {
     Some(Look {
         icon,
@@ -30,13 +32,13 @@ fn want(icon: IconName, color: Color, spin: bool, label: &str, hint: &'static st
         spin,
         label: label.to_owned(),
         hint,
+        opens: hint == OPEN_HINT,
     })
 }
 
 #[test]
 fn look_follows_status() {
     const SYNC: &str = "Press to sync now";
-    const RETRY: &str = "Press to try again";
     let at = |hour, minute| ClockTime::new(hour, minute);
     let cases = [
         (Status::Off, None),
@@ -77,7 +79,7 @@ fn look_follows_status() {
                 Color::Warning,
                 false,
                 "Settings sync needs you: resolve a sync conflict",
-                RETRY,
+                OPEN_HINT,
             ),
         ),
         (
@@ -87,7 +89,7 @@ fn look_follows_status() {
                 Color::Warning,
                 false,
                 "Settings sync needs you: sign in to GitHub again",
-                RETRY,
+                OPEN_HINT,
             ),
         ),
         (
@@ -97,7 +99,7 @@ fn look_follows_status() {
                 Color::Error,
                 false,
                 "Settings sync failed: could not reach GitHub",
-                RETRY,
+                OPEN_HINT,
             ),
         ),
         (
@@ -107,7 +109,7 @@ fn look_follows_status() {
                 Color::Warning,
                 false,
                 "Settings sync paused: GitHub rate limit, try again after 12:31",
-                RETRY,
+                OPEN_HINT,
             ),
         ),
     ];

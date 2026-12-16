@@ -1,8 +1,9 @@
 //! The settings sync icon in the status bar (plan UI-56 56.5e-1) and its one action.
 //!
 //! The icon shows `SettingsSync`'s status and is hidden while sync is off. A click, Enter on the
-//! focused icon and the palette all send [`SyncNow`]: sync when the session is ready, otherwise
-//! try to get it ready again (56.6 will send the "needs you" states to a dialog instead).
+//! focused icon and the palette send [`SyncNow`] while the status is ready, synced or syncing: sync
+//! when the session is ready, otherwise try to get it ready again. Every other status sends
+//! [`Open`], which shows the Settings Sync dialog (56.6a).
 use gpui::{Action as _, App, Context, Entity, Subscription, Window, actions};
 use ui::{
     ButtonLike, Color, CommonAnimationExt as _, Icon, IconName, IconSize, Tooltip, prelude::*,
@@ -18,34 +19,38 @@ actions!(
     zenith_settings_sync,
     [
         /// Syncs settings now, or tries again when sync has stopped.
-        SyncNow
+        SyncNow,
+        /// Opens Settings Sync: turn sync on, sign in with GitHub and see what sync needs from you.
+        Open
     ]
 );
 
 /// How one status is drawn. The text is the tooltip, so the screen reader and the hover agree.
 #[derive(Debug, PartialEq)]
-struct Look {
-    icon: IconName,
-    color: Color,
-    spin: bool,
-    label: String,
+pub(crate) struct Look {
+    pub(crate) icon: IconName,
+    pub(crate) color: Color,
+    pub(crate) spin: bool,
+    pub(crate) label: String,
     /// What a click does, for the screen reader (the description of the button).
-    hint: &'static str,
+    pub(crate) hint: &'static str,
+    /// A click sends [`Open`] (the dialog) instead of [`SyncNow`].
+    pub(crate) opens: bool,
 }
 
 /// `None` while sync is off: nothing is drawn.
-fn look(status: &Status) -> Option<Look> {
+pub(crate) fn look(status: &Status) -> Option<Look> {
     let label = status.tooltip()?;
     const SYNC: &str = "Press to sync now";
-    const RETRY: &str = "Press to try again";
+    const OPEN: &str = "Press to open Settings Sync";
     let (icon, color, spin, hint) = match status {
         Status::Off => return None,
         Status::Syncing => (IconName::ArrowCircle, Color::Accent, true, SYNC),
         Status::Ready | Status::Synced(_) => (IconName::Check, Color::Muted, false, SYNC),
         Status::NeedsYou(_) | Status::RateLimited(_) => {
-            (IconName::Warning, Color::Warning, false, RETRY)
+            (IconName::Warning, Color::Warning, false, OPEN)
         }
-        Status::Failed(_) => (IconName::XCircle, Color::Error, false, RETRY),
+        Status::Failed(_) => (IconName::XCircle, Color::Error, false, OPEN),
     };
     Some(Look {
         icon,
@@ -53,6 +58,7 @@ fn look(status: &Status) -> Option<Look> {
         spin,
         label,
         hint,
+        opens: hint == OPEN,
     })
 }
 
@@ -93,6 +99,7 @@ impl Render for SyncStatusItem {
                 icon.into_any_element()
             };
             let tip = look.label.clone();
+            let opens = look.opens;
             this.child(
                 div()
                     .debug_selector(|| "zenith-settings-sync-status".into())
@@ -103,8 +110,13 @@ impl Render for SyncStatusItem {
                             .aria_description(look.hint)
                             .child(icon)
                             .tooltip(Tooltip::text(tip))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(SyncNow.boxed_clone(), cx)
+                            .on_click(move |_, window, cx| {
+                                let action = if opens {
+                                    Open.boxed_clone()
+                                } else {
+                                    SyncNow.boxed_clone()
+                                };
+                                window.dispatch_action(action, cx)
                             }),
                     ),
             )
@@ -127,7 +139,7 @@ impl StatusItemView for SyncStatusItem {
     }
 }
 
-/// Registers `SyncNow` and adds the icon to every workspace's status bar.
+/// Registers `SyncNow` and `Open` and adds the icon to every workspace's status bar.
 pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &SyncNow, cx| {
         if let Some(sync) = cx.try_global::<GlobalSettingsSync>().map(|g| g.0.clone()) {
@@ -136,6 +148,9 @@ pub(crate) fn init(cx: &mut App) {
     });
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         let Some(window) = window else { return };
+        workspace.register_action(|workspace, _: &Open, window, cx| {
+            crate::dialog::open(workspace, window, cx)
+        });
         let item = cx.new(SyncStatusItem::new);
         workspace
             .status_bar()

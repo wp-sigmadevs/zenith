@@ -21,6 +21,7 @@ gpui.workspace = true
 http_client.workspace = true
 libc.workspace = true
 log.workspace = true
+menu.workspace = true
 migrator.workspace = true
 paths.workspace = true
 ring.workspace = true
@@ -35,6 +36,7 @@ ui.workspace = true
 unicode-normalization = "=0.1.25"
 uuid = { workspace = true, features = ["v4"] }
 workspace.workspace = true
+zenith_ui.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

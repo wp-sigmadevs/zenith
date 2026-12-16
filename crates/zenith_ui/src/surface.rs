@@ -458,6 +458,15 @@ pub(crate) fn banner_colors(tone: Tone, theme: &Theme) -> (Hsla, Hsla, IconName,
     (bg, border, icon, icon_color)
 }
 
+/// What a screen reader says for a banner: "title: message", or the message alone. A `Label`
+/// inside it is not in the accessibility tree, so without this the node would be empty.
+pub(crate) fn banner_label(title: Option<&str>, message: &str) -> String {
+    match title {
+        Some(title) => format!("{title}: {message}"),
+        None => message.to_owned(),
+    }
+}
+
 impl RenderOnce for ZBanner {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (bg, border, icon, icon_color) = banner_colors(self.tone, cx.theme());
@@ -470,6 +479,7 @@ impl RenderOnce for ZBanner {
         h_flex()
             .id(SharedString::from(format!("zbanner-{}", self.message)))
             .role(role)
+            .aria_label(banner_label(self.title.as_deref(), &self.message))
             .min_h(px(36.))
             .w_full()
             .py(px(8.))
@@ -698,6 +708,15 @@ impl RenderOnce for EmptyState {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn test_banner_label_speaks_title_and_message() {
+        assert_eq!(banner_label(None, "Signed out."), "Signed out.");
+        assert_eq!(
+            banner_label(Some("Notice"), "Signed out."),
+            "Notice: Signed out."
+        );
+    }
 
     #[test]
     fn test_each_dialog_has_its_own_animation_id() {

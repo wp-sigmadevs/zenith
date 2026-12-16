@@ -6,12 +6,14 @@
 //! local disk (`local_files` reads, `apply` backs up and writes, `private_fs` is the real file
 //! system); 56.5c-2 adds `run`, one sync run over all of them; 56.5d adds `triggers`, what starts
 //! one; 56.5e-1 adds `status_item`, the status-bar icon and the `SyncNow` action, and `init`, the
-//! one call the app makes; 56.5e-2 adds `toasts`. The rest touches neither the network, the disk nor the UI.
+//! one call the app makes; 56.5e-2 adds `toasts`; 56.6a adds `dialog`, the Settings Sync modal that
+//! the `Open` action and the icon show. The rest touches neither the network, the disk nor the UI.
 
 mod apply;
 mod backup;
 mod classify;
 pub mod device_flow;
+mod dialog;
 mod engine;
 mod envelope;
 mod files;
@@ -55,7 +57,7 @@ pub use secret_name::is_secret_name;
 pub use setup::{Setup, SetupError, SignInFailure};
 pub use state::*;
 pub use status::*;
-pub use status_item::{SyncNow, SyncStatusItem};
+pub use status_item::{Open, SyncNow, SyncStatusItem};
 pub use strip::*;
 pub use sync_settings::*;
 pub use validators::*;
