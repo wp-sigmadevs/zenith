@@ -6,7 +6,7 @@
 //! local disk (`local_files` reads, `apply` backs up and writes, `private_fs` is the real file
 //! system); 56.5c-2 adds `run`, one sync run over all of them; 56.5d adds `triggers`, what starts
 //! one; 56.5e-1 adds `status_item`, the status-bar icon and the `SyncNow` action, and `init`, the
-//! one call the app makes. The rest touches neither the network, the disk nor the UI.
+//! one call the app makes; 56.5e-2 adds `toasts`. The rest touches neither the network, the disk nor the UI.
 
 mod apply;
 mod backup;
@@ -33,6 +33,7 @@ mod strip;
 mod sync_settings;
 #[cfg(test)]
 mod test_support;
+mod toasts;
 mod triggers;
 mod validators;
 mod value_scan;
@@ -73,5 +74,6 @@ pub fn init(cx: &mut gpui::App) {
         }
     };
     init_with(deps, cx);
+    toasts::init(cx);
     status_item::init(cx);
 }

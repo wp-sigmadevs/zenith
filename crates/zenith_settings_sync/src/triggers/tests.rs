@@ -406,6 +406,43 @@ async fn disable_and_sign_out_stop_triggers(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn disable_and_sign_out_set_the_cancel_flag(cx: &mut TestAppContext) {
+    let world = World::watched(cx).await;
+    let sync = ready_plus(cx, &world, STATE);
+    let flag = |cx: &TestAppContext| sync.read_with(cx, |sync, _| sync.cancel_flag());
+    let set = |flag: &std::sync::atomic::AtomicBool| flag.load(std::sync::atomic::Ordering::SeqCst);
+
+    // (a) disable while a run waits for GitHub.
+    world.slow_next_get(Duration::from_secs(10));
+    world.write_config("settings.json", NEW);
+    sync_now(cx, &sync);
+    cx.run_until_parked();
+    let first = flag(cx);
+    assert!(!set(&first), "a run in flight is not cancelled");
+    configure(cx, Some(false), None);
+    assert!(set(&first), "disable cancels the run");
+    advance(cx, 600_000);
+    assert_eq!(since_ready(&world), [G]);
+
+    // (b) enable: the new run has a flag of its own; sign-out cancels that one.
+    let seen = world.events().len();
+    configure(cx, Some(true), None);
+    cx.run_until_parked();
+    assert_eq!(world.events()[seen..], [S, T, U, K, G, G, P]);
+    world.slow_next_get(Duration::from_secs(10));
+    world.write_config("settings.json", EDIT);
+    sync_now(cx, &sync);
+    cx.run_until_parked();
+    let second = flag(cx);
+    assert!(!std::sync::Arc::ptr_eq(&first, &second));
+    assert!(!set(&second), "the new run starts uncancelled");
+    sync.update(cx, |sync, cx| sync.sign_out(cx));
+    assert!(set(&second), "sign-out cancels the run");
+    advance(cx, 600_000);
+    assert_eq!(world.events()[seen..].iter().filter(|e| *e == P).count(), 1);
+}
+
+#[gpui::test]
 async fn missing_config_dir_waits_for_sync_now(cx: &mut TestAppContext) {
     let world = World::watched(cx).await;
     fs::remove_dir_all(&world.config).unwrap();

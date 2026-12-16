@@ -17,7 +17,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -117,6 +120,11 @@ pub(crate) enum RunError {
     KeptChanging,
     /// The state file could not be saved.
     State,
+    /// Sync was switched off or the user signed out while the pass ran: nothing was written. The
+    /// run's task is already dropped then, so this status is never shown. `Unexpected` is safe
+    /// only because every place that sets the flag (`stop_triggers`) also drops or replaces the
+    /// task; a new place that sets it without doing so would show this failure.
+    Cancelled,
 }
 
 impl RunError {
@@ -148,6 +156,7 @@ impl RunError {
             }
             Self::KeptChanging => Status::Failed(Failure::KeptChanging),
             Self::State => Status::Failed(Failure::StateWrite),
+            Self::Cancelled => Status::Failed(Failure::Unexpected),
         }
     }
 }
@@ -164,6 +173,8 @@ pub(crate) struct LocalInputs<'a> {
     pub key: &'a [u8; KEY_LEN],
     pub state: &'a SyncState,
     pub remote: &'a Envelope,
+    /// Set when sync is switched off or the user signs out: checked once, before the first write.
+    pub cancel: &'a AtomicBool,
 }
 
 pub(crate) struct LocalPass {
@@ -295,6 +306,11 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
         None
     };
 
+    // Nothing is written for a session that has ended; the run's task is dropped by then, but
+    // this pass may already be on its background thread.
+    if inputs.cancel.load(Ordering::SeqCst) {
+        return Err(RunError::Cancelled);
+    }
     let mut changes = Vec::new();
     for plan in &plans {
         let expected = match local.files.get(&plan.path) {
@@ -419,6 +435,7 @@ struct PassJob {
     key: Zeroizing<[u8; KEY_LEN]>,
     state: SyncState,
     remote: Envelope,
+    cancel: Arc<AtomicBool>,
 }
 
 impl PassJob {
@@ -436,6 +453,7 @@ impl PassJob {
             key: &self.key,
             state: &self.state,
             remote: &self.remote,
+            cancel: &self.cancel,
         })
     }
 }
@@ -448,6 +466,7 @@ pub(crate) async fn run(
     state: SyncState,
     key: Zeroizing<[u8; KEY_LEN]>,
     settings: SyncSettings,
+    cancel: Arc<AtomicBool>,
     cx: &mut AsyncApp,
 ) -> Result<RunDone, RunError> {
     let (Some(gist_id), Some(sync_id)) = (state.gist_id.clone(), state.sync_id.clone()) else {
@@ -469,6 +488,7 @@ pub(crate) async fn run(
             key: key.clone(),
             state: work,
             remote: gist.envelope().clone(),
+            cancel: cancel.clone(),
         };
         let LocalPass {
             mut report,

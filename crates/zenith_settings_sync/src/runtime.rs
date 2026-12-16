@@ -22,16 +22,26 @@
 //! is followed by one rerun, and a rerun by none. [`SettingsSync::sync_now`] is the manual trigger.
 //! Without `Deps::watch` nothing starts on its own. `zenith::init` calls [`crate::init`] (56.5e-1,
 //! decision D13). `SyncSettings` must be registered before [`init_with`].
+//!
+//! Cancel (56.5e-2): every run gets a fresh flag; disabling sync and signing out set it while a run
+//! may be in flight, and the run's blocking pass checks it before its first write. A new load and a
+//! rejected token also pass through `stop_triggers`, but only when no run is in flight, so for
+//! them the flag belongs to a run that already ended and nothing reads it.
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use chrono::{DateTime, NaiveDateTime, Timelike as _, Utc};
 use fs::{Fs, PathEvent, PathEventKind};
 use futures::StreamExt as _;
-use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, Subscription, Task};
+use gpui::{
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, Global, Subscription, Task,
+};
 use http_client::HttpClient;
 use settings::{Settings as _, SettingsStore};
 use zeroize::Zeroizing;
@@ -149,6 +159,9 @@ pub struct SettingsSync {
     dirty: BTreeSet<String>,
     /// What the settings files held after the last good run; `None` after a failed one.
     seen: Option<Seen>,
+    /// Shared with the run in flight: set when sync is switched off or the user signs out, so a
+    /// pass already on its background thread writes nothing. Fresh for every run.
+    cancel: Arc<AtomicBool>,
     /// The last sign-out stopped at a Keychain failure: `retry` repeats it.
     sign_out_failed: bool,
     notice: Option<&'static str>,
@@ -176,6 +189,7 @@ impl SettingsSync {
             queued: None,
             dirty: BTreeSet::new(),
             seen: None,
+            cancel: Arc::default(),
             sign_out_failed: false,
             notice: None,
             _settings_watch: cx.observe_global::<SettingsStore>(|this, cx| {
@@ -236,6 +250,9 @@ impl SettingsSync {
         let Some(client) = self.session.client.take() else {
             return;
         };
+        // A new flag, not the old one reset: the run that ended (or was dropped) may still hold it.
+        self.cancel = Arc::default();
+        let cancel = self.cancel.clone();
         // Events still waiting in the debounce are answered by this run: their trigger is folded
         // into it (a waiting Rescan makes a `Change` skip the echo check). The debounce is
         // dropped only when something waited, so the task that is calling here is never dropped.
@@ -293,7 +310,7 @@ impl SettingsSync {
             let (Some(state), Some(key)) = start else {
                 return;
             };
-            let result = run(&deps, &client, state, key, settings, cx).await;
+            let result = run(&deps, &client, state, key, settings, cancel, cx).await;
             this.update(cx, |this, cx| {
                 this.busy = None;
                 this.session.client = Some(client);
@@ -459,8 +476,10 @@ impl SettingsSync {
         }
     }
 
-    /// Drops the watcher, the debounce and everything waiting for them.
+    /// Drops the watcher, the debounce and everything waiting for them, and tells the run in
+    /// flight (if any) to write nothing more.
     fn stop_triggers(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
         self.watcher = None;
         self.debounce = None;
         self.pending = None;
@@ -542,6 +561,11 @@ impl SettingsSync {
             })
             .ok();
         }));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
     }
 
     #[cfg(test)]
@@ -636,6 +660,7 @@ impl SettingsSync {
 
     fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
         self.status = status;
+        cx.emit(StatusChanged(status));
         cx.notify();
     }
 }
@@ -801,6 +826,13 @@ fn keychain_status(error: KeychainError) -> Status {
         _ => Status::Failed(Failure::Keychain),
     }
 }
+
+/// Sent for every status the session takes, one event each. `notify` merges: a run that ends and
+/// starts the next one in the same update shows observers only the second status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusChanged(pub Status);
+
+impl EventEmitter<StatusChanged> for SettingsSync {}
 
 pub struct GlobalSettingsSync(pub Entity<SettingsSync>);
 

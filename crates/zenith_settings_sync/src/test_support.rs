@@ -21,6 +21,7 @@ use gpui::{
 use http_client::{AsyncBody, FakeHttpClient, Method, Response};
 use settings::{Settings as _, SettingsStore, ZenithSettingsContent, ZenithSyncSettingsContent};
 use tempfile::TempDir;
+use workspace::{AppState, MultiWorkspace, Workspace};
 
 use crate::{
     Envelope, Header, KEY_LEN, Payload, SyncSettings, SyncState,
@@ -645,6 +646,19 @@ impl World {
 
     pub fn events(&self) -> Vec<String> {
         self.log.entries()
+    }
+
+    /// A workspace in a window of its own, for toasts. Keeps the settings store that is there.
+    pub async fn workspace_window(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let app_state = cx.update(AppState::test);
+        cx.update(|cx| workspace::init(app_state.clone(), cx));
+        let project = project::Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi, vcx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi.read_with(vcx, |multi, _| multi.workspace().clone());
+        (workspace, vcx)
     }
 }
 

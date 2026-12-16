@@ -118,8 +118,12 @@ impl GithubClient {
                 .transport
                 .send(Method::GET, &url, Some(&self.token), None)
                 .await?;
-            let entries: Vec<ListEntry> =
-                serde_json::from_slice(&body).map_err(|_| GithubError::Malformed)?;
+            let entries = self
+                .transport
+                .executor()
+                .spawn(async move { serde_json::from_slice::<Vec<ListEntry>>(&body) })
+                .await
+                .map_err(|_| GithubError::Malformed)?;
             let full = entries.len() >= GISTS_PER_PAGE as usize;
             for entry in entries {
                 let ours = entry.description.as_deref() == Some(GIST_DESCRIPTION)
@@ -168,19 +172,19 @@ impl GithubClient {
             .transport
             .send(Method::GET, &url, Some(&self.token), None)
             .await?;
-        self.check(&body, Some(id), expected_sync_id)
+        self.checked(body, Some(id), expected_sync_id).await
     }
 
     /// `POST /gists`: a secret gist with the one file. Call it only after the user confirmed
     /// that no gist was found. The answer goes through the same checks as a fetch.
     pub async fn create_gist(&self, envelope: &Envelope) -> Result<CheckedGist, GithubError> {
-        let content = envelope_json(envelope)?;
-        let request = json!({
-            "description": GIST_DESCRIPTION,
-            "public": false,
-            "files": { GIST_FILE: { "content": content } },
-        });
-        let request = serde_json::to_vec(&request).map_err(|_| GithubError::Malformed)?;
+        // The envelope is up to a few MiB: the JSON is built on the background executor.
+        let owned = envelope.clone();
+        let request = self
+            .transport
+            .executor()
+            .spawn(async move { create_request(&owned) })
+            .await?;
         let body = self
             .transport
             .send(
@@ -190,7 +194,7 @@ impl GithubClient {
                 Some(request),
             )
             .await?;
-        self.check(&body, None, Some(&envelope.sync_id))
+        self.checked(body, None, Some(&envelope.sync_id)).await
     }
 
     /// `PATCH` of the one file. The gists API has no compare-and-swap, so one check authorises
@@ -209,75 +213,127 @@ impl GithubClient {
         if gist.envelope.sync_id != envelope.sync_id {
             return Err(GithubError::NotOurGist(Mismatch::SyncId));
         }
-        let content = envelope_json(envelope)?;
         let url = gist_url(&gist.id)?;
+        // Built on the background executor before any request, so an invalid envelope sends
+        // nothing (not even the fresh GET). It goes into the task and comes back for the returned
+        // gist, so it is copied once.
+        let owned = envelope.clone();
+        let (request, envelope) = self
+            .transport
+            .executor()
+            .spawn(async move {
+                let request = patch_request(&owned);
+                (request, owned)
+            })
+            .await;
+        let request = request?;
         let fresh = self
             .transport
             .send(Method::GET, &url, Some(&self.token), None)
             .await?;
-        let fresh = self.check(&fresh, Some(&gist.id), Some(&gist.envelope.sync_id))?;
+        let fresh = self
+            .checked(fresh, Some(&gist.id), Some(&gist.envelope.sync_id))
+            .await?;
         // Another machine wrote since the base the caller merged from: nothing is overwritten.
         if fresh.envelope != gist.envelope {
             return Err(GithubError::RemoteChanged);
         }
-        let request = json!({ "files": { GIST_FILE: { "content": content } } });
-        let request = serde_json::to_vec(&request).map_err(|_| GithubError::Malformed)?;
         self.transport
             .send(Method::PATCH, &url, Some(&self.token), Some(request))
             .await?;
-        Ok(CheckedGist {
-            envelope: envelope.clone(),
-            ..gist
-        })
+        Ok(CheckedGist { envelope, ..gist })
     }
 
-    fn check(
+    /// Parses a gist body (up to 2 MiB) on the background executor, so the main thread never
+    /// does; the checks themselves are [`check`].
+    async fn checked(
         &self,
-        body: &[u8],
+        body: Vec<u8>,
         requested_id: Option<&str>,
         expected_sync_id: Option<&str>,
     ) -> Result<CheckedGist, GithubError> {
-        let doc: GistDoc = serde_json::from_slice(body).map_err(|_| GithubError::Malformed)?;
-        gist_url(&doc.id)?;
-        if requested_id.is_some_and(|id| id != doc.id) {
-            return Err(GithubError::Malformed);
-        }
-        if doc.owner.is_none_or(|o| o.login != self.login) {
-            return Err(GithubError::NotOurGist(Mismatch::Owner));
-        }
-        if doc.fork_of.is_some() {
-            return Err(GithubError::NotOurGist(Mismatch::Fork));
-        }
-        let mut files = doc.files.into_iter();
-        let (Some((name, file)), None) = (files.next(), files.next()) else {
-            return Err(GithubError::NotOurGist(Mismatch::Files));
-        };
-        if name != GIST_FILE {
-            return Err(GithubError::NotOurGist(Mismatch::Files));
-        }
-        if doc.truncated || file.truncated {
-            return Err(GithubError::Truncated);
-        }
-        if doc.public {
-            return Err(GithubError::NotOurGist(Mismatch::Public));
-        }
-        if !matches!(file.encoding.as_deref(), None | Some("utf-8")) {
-            return Err(GithubError::NotOurGist(Mismatch::Encoding));
-        }
-        let content = file.content.ok_or(GithubError::Malformed)?;
-        let envelope = parse_envelope(content.as_bytes()).map_err(|err| match err {
-            SyncError::BadMagic => GithubError::NotOurGist(Mismatch::Magic),
-            err => GithubError::Envelope(err),
-        })?;
-        if expected_sync_id.is_some_and(|id| id != envelope.sync_id) {
-            return Err(GithubError::NotOurGist(Mismatch::SyncId));
-        }
-        Ok(CheckedGist {
-            id: doc.id,
-            login: self.login.clone(),
-            envelope,
-        })
+        let login = self.login.clone();
+        let requested_id = requested_id.map(str::to_owned);
+        let expected_sync_id = expected_sync_id.map(str::to_owned);
+        self.transport
+            .executor()
+            .spawn(async move {
+                check(
+                    &login,
+                    &body,
+                    requested_id.as_deref(),
+                    expected_sync_id.as_deref(),
+                )
+            })
+            .await
     }
+}
+
+/// The `POST /gists` body for a new gist holding `envelope`.
+fn create_request(envelope: &Envelope) -> Result<Vec<u8>, GithubError> {
+    let content = envelope_json(envelope)?;
+    let request = json!({
+        "description": GIST_DESCRIPTION,
+        "public": false,
+        "files": { GIST_FILE: { "content": content } },
+    });
+    serde_json::to_vec(&request).map_err(|_| GithubError::Malformed)
+}
+
+/// The `PATCH` body that replaces the one file with `envelope`.
+fn patch_request(envelope: &Envelope) -> Result<Vec<u8>, GithubError> {
+    let content = envelope_json(envelope)?;
+    let request = json!({ "files": { GIST_FILE: { "content": content } } });
+    serde_json::to_vec(&request).map_err(|_| GithubError::Malformed)
+}
+
+/// The T4 checks on one gist body for `login`.
+fn check(
+    login: &str,
+    body: &[u8],
+    requested_id: Option<&str>,
+    expected_sync_id: Option<&str>,
+) -> Result<CheckedGist, GithubError> {
+    let doc: GistDoc = serde_json::from_slice(body).map_err(|_| GithubError::Malformed)?;
+    gist_url(&doc.id)?;
+    if requested_id.is_some_and(|id| id != doc.id) {
+        return Err(GithubError::Malformed);
+    }
+    if doc.owner.is_none_or(|o| o.login != login) {
+        return Err(GithubError::NotOurGist(Mismatch::Owner));
+    }
+    if doc.fork_of.is_some() {
+        return Err(GithubError::NotOurGist(Mismatch::Fork));
+    }
+    let mut files = doc.files.into_iter();
+    let (Some((name, file)), None) = (files.next(), files.next()) else {
+        return Err(GithubError::NotOurGist(Mismatch::Files));
+    };
+    if name != GIST_FILE {
+        return Err(GithubError::NotOurGist(Mismatch::Files));
+    }
+    if doc.truncated || file.truncated {
+        return Err(GithubError::Truncated);
+    }
+    if doc.public {
+        return Err(GithubError::NotOurGist(Mismatch::Public));
+    }
+    if !matches!(file.encoding.as_deref(), None | Some("utf-8")) {
+        return Err(GithubError::NotOurGist(Mismatch::Encoding));
+    }
+    let content = file.content.ok_or(GithubError::Malformed)?;
+    let envelope = parse_envelope(content.as_bytes()).map_err(|err| match err {
+        SyncError::BadMagic => GithubError::NotOurGist(Mismatch::Magic),
+        err => GithubError::Envelope(err),
+    })?;
+    if expected_sync_id.is_some_and(|id| id != envelope.sync_id) {
+        return Err(GithubError::NotOurGist(Mismatch::SyncId));
+    }
+    Ok(CheckedGist {
+        id: doc.id,
+        login: login.to_owned(),
+        envelope,
+    })
 }
 
 #[cfg(test)]

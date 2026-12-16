@@ -3,7 +3,7 @@ use std::{
     fs,
     os::unix::fs::{PermissionsExt as _, symlink},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -344,6 +344,7 @@ fn changed_since_read_keeps_old_base() {
         key: &KEY,
         state: &state,
         remote: &envelope,
+        cancel: &AtomicBool::new(false),
     })
     .unwrap();
 
@@ -353,6 +354,46 @@ fn changed_since_read_keeps_old_base() {
     assert_eq!(pass.work.files["settings.json"], FileBase::new(OLD));
     assert_eq!(pass.work.files["keymap.json"], FileBase::new("[{}]"));
     assert!(pass.next.is_none());
+}
+
+#[test]
+fn a_cancelled_pass_writes_nothing() {
+    let temp = TempDir::new().unwrap();
+    fs::create_dir(temp.path().join("config")).unwrap();
+    fs::create_dir(temp.path().join("sync")).unwrap();
+    let c = fs::canonicalize(temp.path().join("config")).unwrap();
+    let s = fs::canonicalize(temp.path().join("sync")).unwrap();
+    fs::write(c.join("settings.json"), OLD).unwrap();
+    let cfs = DiskPrivateFs::new(c.clone()).unwrap();
+    let sfs = DiskPrivateFs::new(s.clone()).unwrap();
+    let state = SyncState::from_bytes(bases(&[("settings.json", OLD)]).as_bytes()).unwrap();
+    let envelope = remote(&[("settings.json", NEW)], 3);
+    let pass = |cancel: bool| {
+        local_pass(&LocalInputs {
+            config_fs: &cfs,
+            root: &c,
+            backups_fs: &sfs,
+            backups_root: &s.join("backups"),
+            now: chrono::Utc
+                .with_ymd_and_hms(2026, 12, 15, 12, 29, 0)
+                .unwrap(),
+            machine: "ba7816bf",
+            settings: &all_kinds(),
+            key: &KEY,
+            state: &state,
+            remote: &envelope,
+            cancel: &AtomicBool::new(cancel),
+        })
+    };
+
+    let cancelled = pass(true);
+    assert!(matches!(cancelled, Err(RunError::Cancelled)));
+    assert_eq!(fs::read_to_string(c.join("settings.json")).unwrap(), OLD);
+    assert!(!s.join("backups").exists(), "no backup is made either");
+
+    let done = pass(false).unwrap();
+    assert_eq!(done.report.applied.done, ["settings.json"]);
+    assert_eq!(fs::read_to_string(c.join("settings.json")).unwrap(), NEW);
 }
 
 #[gpui::test]
