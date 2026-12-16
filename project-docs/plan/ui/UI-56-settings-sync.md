@@ -398,7 +398,9 @@ Split into chunks on 2026-12-15 (one crate, tests first; settings struct `Zenith
 | 56.5d | Triggers: one `fs.watch(config_dir)` filtered by `check_path` + `syncs(kind)`, debounce, one run + at most one rerun, echo check, `sync_now` | `triggers.rs` (NEW), `runtime.rs`, `run.rs`, `test_support.rs`, `zenith_settings_sync.rs`, `Cargo.toml` (+2) | about 250 plus tests |
 | 56.5e-1 | Status item, action `SyncNow`, `status_order.rs`, `zenith::init` call (the runtime is wired into the app only here) | `status_item.rs` (NEW), `zenith_settings_sync.rs`, `runtime.rs`, `Cargo.toml`, `crates/zenith/src/zenith.rs`, `status_order.rs` | ~120 plus tests |
 | 56.5e-2 (built 2026-12-16) | Toasts for the T set (`Failed(*)` and the `NeedsYou` states a signed-in user can act on; "Try again" on `Failed`), cancel flag (fresh per run, checked before the first local write), gist JSON parse and checks on the transport's background executor | `toasts.rs` (NEW), `toasts/tests.rs` (NEW), `runtime.rs`, `run.rs`, `gist.rs`, `zenith_settings_sync.rs`, `test_support.rs` (no `Cargo.toml` change) | about 150 plus tests |
-| 56.5f | Setup flows: sign_in / find / create / join / choose / unlink | `runtime.rs` | ~300 |
+| 56.5f-1 | Sign-in: device flow in the task slot (`Op::SignIn`), `Setup::Code`, cancel, token saved delete-then-write (O4), link check shared with `load` | `setup.rs` (NEW), `setup/tests.rs` (NEW), `runtime.rs`, `keychain.rs`, `test_support.rs` | ~150 plus tests |
+| 56.5f-2 | `finish_setup` (find), `choose`, `create` (empty payload, generation 1, state written last) | `setup.rs`, `runtime.rs`, `test_support.rs`, `Cargo.toml` (`uuid` v4, O6) | ~120 plus tests |
+| 56.5f-3 | `join` (new link and passphrase re-entry), `unlink` ("Set up again", D12/D19) | `setup.rs`, `runtime.rs`, `test_support.rs` | ~100 plus tests |
 
 Settings struct: `ZenithSyncSettingsContent` in `crates/settings_content/src/zenith.rs` (fork file).
 
@@ -863,6 +865,72 @@ Built 2026-12-16 (rust-core-engineer; rows 1-4 green, each sabotage red; nextest
 - Row 2 also checks that a good run after a shown toast removes it (sabotage: `Step::Dismiss` not wired, `Step::Show` not wired, both red).
 - The "Try again" button (`primary_on_click` sends `SyncNow`, then `DismissEvent`) has no test row; the plan lists none and a click on a toast needs a rendered workspace. Owner check: a failing sync shows the toast, "Try again" runs it again and closes the toast.
 - Gist parse: `check` is a free function (`gist.rs`), called through `GithubClient::checked`, which moves the body (`Vec<u8>`, up to 2 MiB) onto `transport.executor()`; `find_gists` parses each list page there too. No row; the 56.4 `gist` rows stay green.
+
+#### 56.5f test rows
+
+Planned by lead-engineer (Opus) 2026-12-16 from code at `63d222d9b1`. Runtime only: 56.6 draws every step from `setup()` and calls the methods below. Builder for each chunk: rust-core-engineer.
+
+Builds on: `load` `runtime.rs:683` (the link check :721-749 becomes `link_and_key`, shared by load and sign-in), `start_load` end rule :645, `token_rejected` :542, `sign_out` :500, `Op` :123; `request_code` / `poll_for_token` `device_flow.rs:73/149`; `GithubClient::connect` `github.rs:391`; `find_gists` / `adopt_gist` / `fetch_gist` / `create_gist` `gist.rs:113/159/153/180`; `save_github_token` / `save_sync_key` `keychain.rs:152/212`, `delete_entry` :141; `derive_key` / `check_new_passphrase` / `random_salt` `envelope.rs:160/181/189`, `MIN_ITERATIONS` :25, `Envelope::header` :252, `seal` :268, `open` :315; `SyncState` `state.rs:66` (a link needs `user_id`, :102).
+
+Design:
+- `pub enum Setup { None, Code { user_code, expires_at }, Create { login, error }, Choose { login, gists: Vec<GistSummary> }, Join { login, gist_id, error }, SignInFailed(Denied | Expired) }`. `SetupError { TooShort, WrongPassphrase }` has the fixed texts "Use at least 12 characters" and "Wrong passphrase". `Setup` never holds the device code, token, passphrase or key. The `login` field means 56.6 always names the account before a create or join (O4).
+- `Op::SignIn` and `Op::Setup` join the task slot. Disable drops them like Load/Run (`settings_changed` :615); `sign_out` replaces them. The status does not change while a setup step runs (O2), and the UI listens with `cx.notify`.
+- Every method needs `enabled` and `busy == None` (O1). The one exception is `cancel_setup`, which drops a SignIn/Setup task and sets `Setup::None`.
+- `sign_in`: request code → `Setup::Code` → poll → `connect` → save the token (delete-then-write, O4) → read state → `link_and_key` → Ready / OtherAccount / Passphrase / FinishSetup. It never lists gists (O3). Denied/Expired → `SignInFailed`, status unchanged. Other errors → `github_status`. `Unauthorized` before the save → Failed(Unexpected), nothing saved.
+- `finish_setup` (from FinishSetup or Passphrase): a linked state → `Join { stored id }` with no request; an unlinked one → `find_gists` → Create / Join / Choose.
+- `choose(id)`: only an id that is in the `Choose` list (T4, no typed ids).
+- `create(Zeroizing<String>)`: only from the `Create` step. Runs `check_new_passphrase`, then on the background: salt, a v4 sync id, `derive_key` at `MIN_ITERATIONS`, an empty payload sealed at generation 1 (O8). Then `create_gist` → save the key (delete-then-write) → save the state last (`gist_id`, `sync_id`, `login`, `user_id`, `generation_seen` 1) → session → ends like a load (:645). The first run pushes local files.
+- `join(Zeroizing<String>)`: `adopt_gist` if unlinked, `fetch_gist(id, sync_id)` if linked; one GET per try. On the background: `header`, `derive_key`, `open`. Decrypt → `WrongPassphrase`, nothing written, no attempt limit. Ok → save the key → save the state if unlinked, with `generation_seen` = the joined generation (O7); a linked state file is left untouched → ends like a load. `UnsupportedFormat` → UpdateZenith, other open errors → Failed(RemoteInvalid).
+- `unlink`: read the state. If it is readable and names a sync id, delete that key. If it is damaged, skip the key (the entry is orphaned). An Fs error → Failed(StateUnreadable), stop. Then remove `state.json` with `remove_dir_all` (unlinks a file and never follows; `private_fs.rs:178`), keep the token, send no request to the gist, then `start_load` (O5).
+- In any setup step: `Unauthorized` goes through `token_rejected` → SignInAgain; other errors → `github_status` and `Setup::None`.
+
+56.5f-1 (sign-in)
+
+| # | Test (kind) | Input | Expected |
+|---|---|---|---|
+| 1 S | `sign_in_shows_the_code_then_stores_the_token` (gpui) | On, nothing stored (SignIn). Queue CODE (`user_code` `WDJB-MJHT`, interval 5, `expires_in` 900, the constant URI), PENDING, TOKEN_OK (bearer, scope `gist`). `sign_in`, then +10 s | After the code: `Code { user_code: "WDJB-MJHT" }`, status SignIn. After 10 s: entry (`octo-cat`, `gho_SECRET`), the log ends `[U, T, write zenith-settings-sync:github, S]`, status FinishSetup, `Setup::None`, no `GET …/gists?` |
+| 2 S | `cancel_stops_polling_and_saves_nothing` (gpui) | Row 1 with PENDING ×3. `cancel_setup` at 12 s, then +900 s | HTTP count unchanged after the cancel; `Setup::None`; status SignIn; no write event |
+| 3 S | `denied_or_expired_sign_in_says_which` (gpui) | (a) CODE, then `{"error":"access_denied"}`. (b) CODE with `expires_in` 30, PENDING ×6 | (a) `SignInFailed(Denied)`. (b) `SignInFailed(Expired)` at 30 s, no poll after 30 s. Both: no Keychain write, status SignIn |
+| 4 S | `sign_in_to_the_linked_account_loads_the_key` (gpui) | STATE + key stored, no token; sign in as row 1 | After the token write: `[S, K]`, status Ready, no list request |
+| 5 S | `sign_in_to_another_account_stops_before_the_key` (gpui) | Row 4, with `GET /user` = `{"login":"someone","id":999}` | Entry account `someone`, no K, status OtherAccount, state.json bytes unchanged |
+| 6 S | `sign_in_replaces_an_entry_it_did_not_write` (gpui) | Keychain holds (`evil`, `gho_PLANTED`); sign in as row 1 | `delete zenith-settings-sync:github` before `write …`; entry (`octo-cat`, `gho_SECRET`) |
+| 7 S | `sign_in_only_when_on_and_idle` (gpui) | (a) Off. (b) On, `sign_in` twice before the code answers. (c) A sign-in in flight, then disable | (a) 0 requests. (b) One code POST. (c) No request after the disable (+900 s), `Setup::None`, status Off |
+| 8 S | `sign_in_debug_shows_no_secret` (gpui) | During `Code` and after row 1 | `{sync:?}` and `{:?}` of `setup()` contain neither the device code nor `gho_SECRET` |
+
+Sabotage (a fresh copy of the fix each time, never left removed): token not saved → 1; cancel clears only `setup` → 2; error mapping skipped → 3; `link_and_key` skipped → 4/5; plain write → 6; no `busy`/`enabled` guard → 7; `user_code` replaced by the device code in `Setup` → 8. Gate: preamble; nextest 456; `rg -n 'log::' src/setup.rs` empty.
+
+56.5f-2 (find, choose, create)
+
+| # | Test (kind) | Input | Expected |
+|---|---|---|---|
+| 1 S | `finish_setup_finds_none_one_or_many` (gpui) | Token, no state (FinishSetup). List page: (a) `[]`; (b) one of ours; (c) two of ours plus one with another owner | One list GET each. (a) `Create { login: "octo-cat" }`. (b) `Join { gist_id }`. (c) `Choose` with 2. Status FinishSetup |
+| 2 S | `choose_takes_only_a_listed_gist` (gpui) | (c), then `choose("cafe0000")`, then `choose(<2nd id>)` | First: nothing changes. Second: `Join` with that id. 0 requests |
+| 3 S | `create_refuses_a_short_passphrase` (gpui) | Create step; 11 chars | `Create { error: TooShort }`, 0 requests, no Keychain write |
+| 4 S | `create_links_a_new_gist` (gpui) | Create step; `correct horse` (13 chars), then `sync_now` | Log: `POST …/gists`, then `write …key:<id>`. State: fake gist id, sync id v4 (36 chars, version 4), login, `user_id` 583231, `generation_seen` 1, no files. Key == `derive_key(pass, stored salt, 600 000)`. POST body: `public: false`, the description, one file; neither the passphrase nor the key (raw/base64). Ready; `sync_now` pushes settings.json at gen 2 |
+| 5 S | `create_writes_the_state_last` (gpui) | (a) POST 500. (b) `fail_next_write` on the key. (c) POST 401 | (a) Failed(Unexpected), no key, no state. (b) Failed(Keychain), no state. (c) SignInAgain, token deleted, no state |
+| 6 S | `create_only_from_the_create_step` (gpui) | (a) FinishSetup with no step. (b) Join step. (c) GistGone (404 on STATE's id) | `create(valid)` → 0 requests each (S7) |
+
+Sabotage: no list → 1; no membership check → 2; length check skipped → 3; state saved before the key / no `user_id` → 5b / 4; create without the `Create` step → 6. Seams: `FakeGist` answers `POST /gists` (stores the body, returns a doc with id, owner and `public: false`); `FakeKeychain::fail_next_write`. Gate: nextest 462.
+
+56.5f-3 (join, passphrase, unlink)
+
+| # | Test (kind) | Input | Expected |
+|---|---|---|---|
+| 1 S | `join_with_the_right_passphrase_links_the_gist` (gpui) | Token, no state; gist sealed with `derive_key("correct horse")`, SYNC_ID, gen 7; find gives One; `join("correct horse")` | `G` (adopt), `write …key:SYNC_ID`; state {gist_id, SYNC_ID, login, `user_id`, `generation_seen` 7, no files}; Ready |
+| 2 S | `a_wrong_passphrase_writes_nothing` (gpui) | Row 1; `join("wrong horse!!")`, then the right passphrase | First: `Join { error: WrongPassphrase }`, no write, no state, FinishSetup. Second: as row 1 (one GET per try) |
+| 3 S | `passphrase_for_a_linked_gist_replaces_the_key` (gpui) | STATE + token; gist sealed with `"new horse pass"`, gen 5. (a) No key (Passphrase). (b) Stale key `[9;32]`, a run → Decrypt → Passphrase. `finish_setup`, then `join` | `finish_setup` sends 0 requests and gives `Join` with STATE's id. `join`: `G` checked against SYNC_ID (`fetch_gist`, not adopt); (b) delete before write; state.json bytes unchanged; Ready |
+| 4 S | `join_of_a_gist_that_fails_its_checks_writes_nothing` (gpui) | Find gives One; `set_gist_owner("someone-else")`; `join` | Failed(Unexpected), no Keychain write, no state, `Setup::None` |
+| 5 S | `unlink_clears_the_link_and_keeps_the_token` (gpui) | (a) Ready. (b) State `{` (StateDamaged). (c) OtherAccount (user 999) | (a) `X`, state.json gone, token kept, then `S, T, U` → FinishSetup. (b) No key delete, state gone, FinishSetup. (c) `X`, gone, FinishSetup. No gist request in any case |
+| 6 S | `unlink_only_when_on_and_idle` (gpui) | (a) Off. (b) During `slow_next_get(10 s)` | State and key unchanged, no delete event |
+| 7 S | `setup_holds_no_secret` (gpui) | After rows 2 and 1 | `tooltip()`, `{sync:?}`, `{:?}` of `setup()` and the state.json bytes contain neither the passphrase nor the key (hex/base64) |
+
+Sabotage: adopt not run → 1; key written before `open` → 2; `adopt_gist` used for a linked gist → 3 (sync id not checked); error ignored → 4; key kept or token deleted on unlink → 5; no guard → 6; passphrase in `Setup` → 7. Seams: `MemStateFs::remove_dir_all` really removes (today it ignores the path, `test_support.rs:204`; existing rows must stay green); helper `sealed_with(pass, sync_id, gen)`. Gate: nextest 469.
+
+Owner decisions 2026-12-16: O1-O8 all accepted as recommended (O1 setup only while sync is on; O2 no spinner during setup; O3 sign-in ends at the link check and 56.6 calls `finish_setup`; O4 delete-then-write for token and key; O5 `unlink` keeps the token and never touches the gist; O6 `uuid` v4 for the sync id; O7 `generation_seen` = joined generation; O8 create seals an empty payload at generation 1).
+
+Reviewers: security-engineer and Opus on every chunk; performance-engineer on f-2 and f-3 (KDF and seal off the main thread). Owner check in the app after 56.6 only.
+
+Risks (f): the first join of an existing gist has an empty base, so every file that differs is a conflict (56.6 must work through a queue of them); if the first run after create fails the gist stays empty (harmless); unlinking a damaged state leaves an orphan key entry; each sign-in costs a Keychain prompt on Dev builds; the 56.6 password field keeps unzeroed copies of the passphrase; the gist owner check stays login-based within one session (`gist.rs:131`, fine under D18). Unverified (builders check): macOS access-list effect of delete-then-add, the `Payload::build` empty-call signature (`payload.rs:149`), PBKDF2 speed at 600k in debug tests.
 
 ### 56.6 UI: sign-in, passphrase, conflict, exec confirm, section dialog — T2
 - Files: `src/ui/*.rs` on UI-55 `AlertDialog`/`DialogFrame`, `ZButton`, `ZCheckbox`, a masked `ZField` *verify kit name*.
