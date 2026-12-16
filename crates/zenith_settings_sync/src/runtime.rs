@@ -59,7 +59,10 @@ use crate::{
     local_files::config_root,
     private_fs::DiskPrivateFs,
     run::{RunDone, RunError, RunReport, machine_tag, run},
-    setup::{Created, Setup, SetupError, SignInEnd, StepStop, create_steps, sign_in_steps},
+    setup::{
+        Created, JoinEnd, Setup, SetupError, SignInEnd, StepStop, create_steps, join_steps,
+        sign_in_steps, unlink_steps,
+    },
     state::{StateError, SyncState},
     status::{ClockTime, Failure, NeedsYou, Status, rate_limit_time},
     triggers::{Seen, Trigger, WATCH_LATENCY, echo_unchanged, synced_path},
@@ -121,7 +124,8 @@ impl Deps {
     }
 }
 
-/// What the one task slot is doing. Disable drops a `Load`, a `Run`, a `SignIn` or a `Setup`.
+/// What the one task slot is doing. Disable drops a `Load`, a `Run`, a `SignIn`, a `Setup` or an
+/// `Unlink`; `cancel_setup` drops only a `SignIn` or a `Setup`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     Load,
@@ -132,6 +136,8 @@ enum Op {
     SignIn,
     /// A step after sign-in: finding gists, creating one (56.5f-2), joining (56.5f-3).
     Setup,
+    /// "Set up again" (56.5f-3): the session is already gone, so a step cancel must not stop it.
+    Unlink,
 }
 
 /// What a load found. Dropped on disable, so the key leaves memory (it zeroes itself).
@@ -385,7 +391,7 @@ impl SettingsSync {
         }
         match self.busy {
             Some(Op::Load | Op::Run) => Trigger::Now.raise(&mut self.queued),
-            Some(Op::SignOut | Op::Rejected | Op::SignIn | Op::Setup) => {}
+            Some(Op::SignOut | Op::Rejected | Op::SignIn | Op::Setup | Op::Unlink) => {}
             None => {
                 if self.is_ready() {
                     self.start_run(Trigger::Now, cx);
@@ -481,7 +487,7 @@ impl SettingsSync {
         };
         match self.busy {
             Some(Op::Load | Op::Run) => trigger.raise(&mut self.queued),
-            Some(Op::SignOut | Op::Rejected | Op::SignIn | Op::Setup) => {}
+            Some(Op::SignOut | Op::Rejected | Op::SignIn | Op::Setup | Op::Unlink) => {}
             None => self.start_run(trigger, cx),
         }
     }
@@ -561,6 +567,8 @@ impl SettingsSync {
         }
         self.session.client = None;
         self.session.key = None;
+        // A step opened on this session (a Join form) must not outlive its token.
+        self.clear_setup(cx);
         self.stop_triggers();
         self.busy = Some(Op::Rejected);
         let deps = self.deps.clone();
@@ -623,7 +631,10 @@ impl SettingsSync {
                 self.start_load(cx);
             }
         } else {
-            if matches!(self.busy, Some(Op::Load | Op::Run | Op::SignIn | Op::Setup)) {
+            if matches!(
+                self.busy,
+                Some(Op::Load | Op::Run | Op::SignIn | Op::Setup | Op::Unlink)
+            ) {
                 self.task = None;
                 self.busy = None;
             }
@@ -895,6 +906,125 @@ impl SettingsSync {
             Err(StepStop::Rejected) => self.token_rejected(fingerprint, cx),
             Err(StepStop::Status(status)) => self.finish(status, cx),
         }
+    }
+
+    /// Joins the gist the `Join` step names (56.5f-3) with the passphrase the user typed. A new
+    /// link adopts the gist (any envelope of ours); a linked state fetches it against the stored
+    /// sync id and leaves `state.json` alone. A wrong passphrase reopens the step with
+    /// `WrongPassphrase` and writes nothing (no attempt limit; one GET per try). A right one saves
+    /// the key (delete, then add-only), then the state if this is a new link (`generation_seen` =
+    /// the joined generation), and ends like a load. The passphrase is never stored.
+    pub fn join(&mut self, passphrase: Zeroizing<String>, cx: &mut Context<Self>) {
+        if !self.setup_allowed() {
+            return;
+        }
+        let Setup::Join { login, gist_id, .. } = &self.setup else {
+            return;
+        };
+        let (login, gist_id) = (login.clone(), gist_id.clone());
+        let Some(client) = self.session.client.as_ref().map(GithubClient::duplicate) else {
+            return;
+        };
+        let linked_sync_id = self
+            .linked_gist()
+            .and_then(|_| self.session.state.as_ref()?.sync_id.clone());
+        let step = Setup::Join {
+            login,
+            gist_id: gist_id.clone(),
+            error: None,
+        };
+        self.show_setup(step.clone(), cx);
+        self.busy = Some(Op::Setup);
+        let deps = self.deps.clone();
+        let fingerprint = client.token.fingerprint();
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let end = join_steps(
+                &deps,
+                &client,
+                &gist_id,
+                linked_sync_id.as_deref(),
+                passphrase,
+                cx,
+            )
+            .await;
+            this.update(cx, |this, cx| {
+                this.join_finished(end, step, fingerprint, cx)
+            })
+            .ok();
+        }));
+    }
+
+    fn join_finished(
+        &mut self,
+        end: JoinEnd,
+        step: Setup,
+        fingerprint: TokenFingerprint,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = None;
+        match end {
+            JoinEnd::WrongPassphrase => {
+                let Setup::Join { login, gist_id, .. } = step else {
+                    return;
+                };
+                let error = Some(SetupError::WrongPassphrase);
+                self.show_setup(
+                    Setup::Join {
+                        login,
+                        gist_id,
+                        error,
+                    },
+                    cx,
+                );
+            }
+            JoinEnd::Joined(state, key) => {
+                self.clear_setup(cx);
+                let Some(client) = self.session.client.take() else {
+                    self.finish(Status::Failed(Failure::Unexpected), cx);
+                    return;
+                };
+                let session = Session {
+                    state: state.or_else(|| self.session.state.take()),
+                    client: Some(client),
+                    key: Some(key),
+                };
+                self.stop_triggers();
+                self.load_finished(session, Status::Ready, cx);
+            }
+            JoinEnd::Stopped(StepStop::Rejected) => {
+                self.clear_setup(cx);
+                self.token_rejected(fingerprint, cx);
+            }
+            JoinEnd::Stopped(StepStop::Status(status)) => {
+                self.clear_setup(cx);
+                self.finish(status, cx);
+            }
+        }
+    }
+
+    /// "Set up again" (56.5f-3, O5): deletes this Mac's sync key and `state.json`, keeps the GitHub
+    /// token, never asks the gist, then loads again (the status ends at `FinishSetup`). Valid from
+    /// any status while sync is on and nothing else runs.
+    pub fn unlink(&mut self, cx: &mut Context<Self>) {
+        if !self.setup_allowed() {
+            return;
+        }
+        self.session = Session::default();
+        self.clear_setup(cx);
+        self.stop_triggers();
+        self.busy = Some(Op::Unlink);
+        let deps = self.deps.clone();
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let end = unlink_steps(&deps, cx).await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                match end {
+                    Ok(()) => this.start_load(cx),
+                    Err(status) => this.finish(status, cx),
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Closes the open setup step and tells the UI, if there was one.

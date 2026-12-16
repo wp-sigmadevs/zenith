@@ -16,7 +16,10 @@ use crate::{
     github::{GIST_DESCRIPTION, GIST_FILE},
     keychain::{GITHUB_ENTRY, key_entry},
     open, parse_payload,
-    test_support::{Answer, GIST_ID, K, KEY, S, STATE, T, U, World, configure, start, tooltip},
+    test_support::{
+        Answer, G, GIST_ID, K, KEY, S, STATE, SYNC_ID, T, U, World, X, configure, sealed_with,
+        start, tooltip,
+    },
 };
 
 const CODE: &str = r#"{"device_code":"dev_CODE_1","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#;
@@ -891,4 +894,467 @@ async fn setup_methods_wait_for_the_running_step(
     assert_eq!(world.posted_bodies().len(), 1);
     assert_eq!(list_gets(&world), 1);
     assert_eq!(tooltip(cx, &sync).as_deref(), Some(READY));
+}
+
+// 56.5f-3: join, passphrase re-entry, unlink.
+
+const ENTER_PASSPHRASE: &str = "Settings sync needs you: enter your sync passphrase";
+const NEW_PASS: &str = "new horse pass";
+const OTHER_SYNC_ID: &str = "5f4e3d2c-1b0a-4f9e-8d7c-6b5a49382716";
+
+fn join(cx: &mut TestAppContext, sync: &Entity<SettingsSync>, passphrase: &str) {
+    let passphrase = Zeroizing::new(passphrase.to_owned());
+    sync.update(cx, |sync, cx| sync.join(passphrase, cx));
+    cx.run_until_parked();
+}
+
+fn unlink(cx: &mut TestAppContext, sync: &Entity<SettingsSync>) {
+    sync.update(cx, |sync, cx| sync.unlink(cx));
+    cx.run_until_parked();
+}
+
+/// The `Join` step is open on a gist another Mac sealed with `PASSPHRASE` at generation 7.
+fn at_join(cx: &mut TestAppContext) -> (World, Entity<SettingsSync>) {
+    let (world, sync) = token_only(cx);
+    world.set_remote(&sealed_with(PASSPHRASE, SYNC_ID, 7));
+    queue_list(&world, &[list_entry(GIST_ID, "octo-cat")]);
+    finish_setup(cx, &sync);
+    assert_eq!(
+        setup_of(cx, &sync),
+        Setup::Join {
+            login: "octo-cat".to_owned(),
+            gist_id: GIST_ID.to_owned(),
+            error: None
+        }
+    );
+    (world, sync)
+}
+
+fn gist_gets(world: &World) -> usize {
+    world.events().iter().filter(|event| *event == G).count()
+}
+
+fn key_entry_of(world: &World) -> Option<(String, Vec<u8>)> {
+    world.keychain.get(&key_entry(SYNC_ID).expect("entry"))
+}
+
+fn deletes(world: &World) -> usize {
+    world
+        .events()
+        .iter()
+        .filter(|event| event.starts_with("delete"))
+        .count()
+}
+
+#[gpui::test]
+async fn join_with_the_right_passphrase_links_the_gist(cx: &mut TestAppContext) {
+    let (world, sync) = at_join(cx);
+    join(cx, &sync, PASSPHRASE);
+    assert_eq!(setup_of(cx, &sync), Setup::None);
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(READY));
+
+    let events = world.events();
+    let key_write = format!("write {}", key_entry(SYNC_ID).expect("entry"));
+    let adopt = events.iter().position(|event| event == G);
+    let write = events.iter().position(|event| *event == key_write);
+    assert!(
+        adopt.is_some() && write.is_some() && adopt < write,
+        "{events:?}"
+    );
+    assert_eq!(gist_gets(&world), 1);
+
+    let state = world.saved_state().expect("the state was saved");
+    assert_eq!(state.gist_id.as_deref(), Some(GIST_ID));
+    assert_eq!(state.sync_id.as_deref(), Some(SYNC_ID));
+    assert_eq!(state.login.as_deref(), Some("octo-cat"));
+    assert_eq!(state.user_id, Some(583231));
+    assert_eq!(state.generation_seen, 7);
+    assert!(state.files.is_empty());
+
+    let key = derive_key(PASSPHRASE, &[1u8; crate::SALT_LEN], 600_000).expect("key");
+    assert_eq!(
+        key_entry_of(&world),
+        Some((SYNC_ID.to_owned(), key.to_vec()))
+    );
+    assert_eq!(sync.read_with(cx, |sync, _| sync.key()), Some(*key));
+}
+
+#[gpui::test]
+async fn a_wrong_passphrase_writes_nothing(cx: &mut TestAppContext) {
+    let (world, sync) = at_join(cx);
+    join(cx, &sync, "wrong horse!!");
+    assert_eq!(
+        setup_of(cx, &sync),
+        Setup::Join {
+            login: "octo-cat".to_owned(),
+            gist_id: GIST_ID.to_owned(),
+            error: Some(SetupError::WrongPassphrase)
+        }
+    );
+    assert!(!has_write(&world));
+    assert!(world.saved_state().is_none());
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(FINISH));
+    assert!(!sync.read_with(cx, |sync, _| sync.is_busy()));
+    assert_eq!(gist_gets(&world), 1);
+
+    // No attempt limit: the right one works, with one more GET.
+    join(cx, &sync, PASSPHRASE);
+    assert_eq!(gist_gets(&world), 2);
+    assert_eq!(setup_of(cx, &sync), Setup::None);
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(READY));
+    assert_eq!(world.saved_state().map(|s| s.generation_seen), Some(7));
+}
+
+/// STATE and a token stored; the remote was re-sealed under `NEW_PASS` at generation 5.
+fn linked_with_new_passphrase(cx: &mut TestAppContext) -> World {
+    let world = World::new(cx);
+    world.store_state(STATE);
+    world.store_token();
+    world.set_remote(&sealed_with(NEW_PASS, SYNC_ID, 5));
+    world
+}
+
+#[gpui::test]
+async fn passphrase_for_a_linked_gist_replaces_the_key(
+    cx_missing: &mut TestAppContext,
+    cx_stale: &mut TestAppContext,
+    cx_other_id: &mut TestAppContext,
+) {
+    // (a) No key stored: the load ends at the passphrase step.
+    let world = linked_with_new_passphrase(cx_missing);
+    let sync = start(cx_missing, &world, true);
+    cx_missing.run_until_parked();
+    assert_eq!(
+        tooltip(cx_missing, &sync).as_deref(),
+        Some(ENTER_PASSPHRASE)
+    );
+    let state_before = world.fs.get(&world.state_path());
+    let count = world.http.count();
+    finish_setup(cx_missing, &sync);
+    assert_eq!(world.http.count(), count);
+    assert_eq!(
+        setup_of(cx_missing, &sync),
+        Setup::Join {
+            login: "octo-cat".to_owned(),
+            gist_id: GIST_ID.to_owned(),
+            error: None
+        }
+    );
+    join(cx_missing, &sync, NEW_PASS);
+    assert_eq!(tooltip(cx_missing, &sync).as_deref(), Some(READY));
+    assert_eq!(gist_gets(&world), 1);
+    assert_eq!(world.fs.get(&world.state_path()), state_before);
+    let key = derive_key(NEW_PASS, &[1u8; crate::SALT_LEN], 600_000).expect("key");
+    assert_eq!(
+        key_entry_of(&world),
+        Some((SYNC_ID.to_owned(), key.to_vec()))
+    );
+
+    // (b) A stale key: a run cannot open the gist, then the new passphrase replaces the key.
+    let world = linked_with_new_passphrase(cx_stale);
+    world
+        .keychain
+        .put(&key_entry(SYNC_ID).expect("entry"), SYNC_ID, &[9u8; 32]);
+    let sync = start(cx_stale, &world, true);
+    cx_stale.run_until_parked();
+    sync.update(cx_stale, |sync, cx| sync.sync_now(cx));
+    cx_stale.run_until_parked();
+    assert_eq!(tooltip(cx_stale, &sync).as_deref(), Some(ENTER_PASSPHRASE));
+    let state_before = world.fs.get(&world.state_path());
+    let gets = gist_gets(&world);
+    finish_setup(cx_stale, &sync);
+    join(cx_stale, &sync, NEW_PASS);
+    assert_eq!(tooltip(cx_stale, &sync).as_deref(), Some(READY));
+    assert_eq!(gist_gets(&world), gets + 1);
+    let events = world.events();
+    let key_event = |verb: &str| {
+        events
+            .iter()
+            .rposition(|event| *event == format!("{verb} {}", key_entry(SYNC_ID).expect("entry")))
+    };
+    assert!(key_event("delete") < key_event("write"), "{events:?}");
+    assert!(key_event("delete").is_some());
+    assert_eq!(world.fs.get(&world.state_path()), state_before);
+    assert_eq!(
+        key_entry_of(&world),
+        Some((SYNC_ID.to_owned(), key.to_vec()))
+    );
+
+    // (c) The gist carries another sync id: a linked join checks it and writes nothing.
+    let world = linked_with_new_passphrase(cx_other_id);
+    world.set_remote(&sealed_with(NEW_PASS, OTHER_SYNC_ID, 5));
+    let sync = start(cx_other_id, &world, true);
+    cx_other_id.run_until_parked();
+    finish_setup(cx_other_id, &sync);
+    join(cx_other_id, &sync, NEW_PASS);
+    assert_eq!(tooltip(cx_other_id, &sync).as_deref(), Some(UNEXPECTED));
+    assert!(!has_write(&world));
+    assert_eq!(key_entry_of(&world), None);
+    assert_eq!(setup_of(cx_other_id, &sync), Setup::None);
+}
+
+#[gpui::test]
+async fn join_of_a_gist_that_fails_its_checks_writes_nothing(cx: &mut TestAppContext) {
+    let (world, sync) = at_join(cx);
+    world.set_gist_owner("someone-else");
+    join(cx, &sync, PASSPHRASE);
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(UNEXPECTED));
+    assert!(!has_write(&world));
+    assert!(world.saved_state().is_none());
+    assert_eq!(setup_of(cx, &sync), Setup::None);
+}
+
+#[gpui::test]
+async fn join_of_a_newer_format_says_update_zenith(cx: &mut TestAppContext) {
+    let (world, sync) = at_join(cx);
+    let text =
+        String::from_utf8(world.stored_envelope().to_bytes().expect("bytes")).expect("utf-8");
+    world.set_remote_text(&text.replace(r#""format":1"#, r#""format":2"#));
+    join(cx, &sync, PASSPHRASE);
+    assert_eq!(
+        tooltip(cx, &sync).as_deref(),
+        Some("Settings sync needs you: update Zenith to sync")
+    );
+    assert!(!has_write(&world));
+    assert!(world.saved_state().is_none());
+}
+
+#[gpui::test]
+async fn unlink_clears_the_link_and_keeps_the_token(
+    cx_ready: &mut TestAppContext,
+    cx_damaged: &mut TestAppContext,
+    cx_other: &mut TestAppContext,
+) {
+    // (a) Ready.
+    let world = World::new(cx_ready);
+    world.store_everything();
+    let sync = start(cx_ready, &world, true);
+    cx_ready.run_until_parked();
+    assert_eq!(tooltip(cx_ready, &sync).as_deref(), Some(READY));
+    let mark = world.events().len();
+    unlink(cx_ready, &sync);
+    assert!(world.fs.get(&world.state_path()).is_none());
+    assert_eq!(
+        token_entry(&world),
+        Some(("octo-cat".to_owned(), b"gho_SECRET".to_vec()))
+    );
+    assert_eq!(key_entry_of(&world), None);
+    let events = world.events();
+    let at = events[mark..]
+        .iter()
+        .position(|event| event == X)
+        .expect("the key was deleted");
+    assert_eq!(&events[mark + at..], [X, S, T, U]);
+    assert_eq!(tooltip(cx_ready, &sync).as_deref(), Some(FINISH));
+    assert!(events.iter().all(|event| !event.contains("/gists")));
+
+    // (b) A damaged state file names no key: the key entry is left, the file goes.
+    let world = World::new(cx_damaged);
+    world.store_state("{");
+    world.store_token();
+    world.store_key();
+    let sync = start(cx_damaged, &world, true);
+    cx_damaged.run_until_parked();
+    assert_eq!(
+        tooltip(cx_damaged, &sync).as_deref(),
+        Some("Settings sync needs you: the sync state file is damaged")
+    );
+    unlink(cx_damaged, &sync);
+    assert_eq!(deletes(&world), 0);
+    assert!(world.fs.get(&world.state_path()).is_none());
+    assert!(key_entry_of(&world).is_some());
+    assert_eq!(tooltip(cx_damaged, &sync).as_deref(), Some(FINISH));
+
+    // (c) Another account.
+    let world = World::new(cx_other);
+    world.store_everything();
+    world
+        .http
+        .queue(Answer::user(r#"{"login":"someone","id":999}"#));
+    let sync = start(cx_other, &world, true);
+    cx_other.run_until_parked();
+    assert_eq!(tooltip(cx_other, &sync).as_deref(), Some(OTHER));
+    unlink(cx_other, &sync);
+    assert!(world.events().iter().any(|event| event == X));
+    assert!(world.fs.get(&world.state_path()).is_none());
+    assert_eq!(tooltip(cx_other, &sync).as_deref(), Some(FINISH));
+    assert!(world.events().iter().all(|event| !event.contains("/gists")));
+}
+
+#[gpui::test]
+async fn unlink_only_when_on_and_idle(cx_off: &mut TestAppContext, cx_busy: &mut TestAppContext) {
+    // (a) Sync off.
+    let world = World::new(cx_off);
+    world.store_everything();
+    let sync = start(cx_off, &world, false);
+    unlink(cx_off, &sync);
+    assert!(world.fs.get(&world.state_path()).is_some());
+    assert!(key_entry_of(&world).is_some());
+    assert_eq!(deletes(&world), 0);
+
+    // (b) A run is in flight.
+    let world = World::new(cx_busy);
+    world.store_everything();
+    world.set_remote(&crate::test_support::remote(&[], 3));
+    let sync = start(cx_busy, &world, true);
+    cx_busy.run_until_parked();
+    world.slow_next_get(Duration::from_secs(10));
+    sync.update(cx_busy, |sync, cx| sync.sync_now(cx));
+    cx_busy.run_until_parked();
+    assert!(sync.read_with(cx_busy, |sync, _| sync.is_busy()));
+    unlink(cx_busy, &sync);
+    assert!(world.fs.get(&world.state_path()).is_some());
+    assert!(key_entry_of(&world).is_some());
+    assert_eq!(deletes(&world), 0);
+}
+
+#[gpui::test]
+async fn an_unreadable_state_stops_the_unlink(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    world.store_everything();
+    let sync = start(cx, &world, true);
+    cx.run_until_parked();
+    world.fs.fail_next_read();
+    unlink(cx, &sync);
+    assert_eq!(
+        tooltip(cx, &sync).as_deref(),
+        Some("Settings sync failed: could not read the sync state file")
+    );
+    assert_eq!(deletes(&world), 0);
+    assert!(world.fs.get(&world.state_path()).is_some());
+    assert!(key_entry_of(&world).is_some());
+}
+
+#[gpui::test]
+async fn setup_holds_no_secret(cx: &mut TestAppContext) {
+    let (world, sync) = at_join(cx);
+    let key = derive_key(PASSPHRASE, &[1u8; crate::SALT_LEN], 600_000).expect("key");
+    let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+    let b64 = B64.encode(*key);
+    let clean = |cx: &mut TestAppContext, world: &World, secret: &str| {
+        let seen = [
+            tooltip(cx, &sync).unwrap_or_default(),
+            sync.read_with(cx, |sync, _| format!("{sync:?}")),
+            format!("{:?}", setup_of(cx, &sync)),
+            String::from_utf8_lossy(&world.fs.get(&world.state_path()).unwrap_or_default())
+                .into_owned(),
+        ];
+        for text in seen {
+            for forbidden in [secret, &hex, &b64] {
+                assert!(!text.contains(forbidden), "{text}");
+            }
+        }
+    };
+    join(cx, &sync, "wrong horse!!");
+    clean(cx, &world, "wrong horse!!");
+    join(cx, &sync, PASSPHRASE);
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(READY));
+    clean(cx, &world, PASSPHRASE);
+}
+
+/// `load_sync_key` trusts an entry only under the sync id's account: an item another program
+/// planted under the login (or any other account) sends the user to the passphrase step.
+#[gpui::test]
+async fn a_key_under_another_account_is_not_trusted(
+    cx_login: &mut TestAppContext,
+    cx_evil: &mut TestAppContext,
+) {
+    for (cx, account) in [(cx_login, "octo-cat"), (cx_evil, "evil")] {
+        let world = World::new(cx);
+        world.store_state(STATE);
+        world.store_token();
+        world
+            .keychain
+            .put(&key_entry(SYNC_ID).expect("entry"), account, &KEY);
+        let sync = start(cx, &world, true);
+        cx.run_until_parked();
+        assert_eq!(
+            tooltip(cx, &sync).as_deref(),
+            Some(ENTER_PASSPHRASE),
+            "{account}"
+        );
+        assert_eq!(sync.read_with(cx, |sync, _| sync.key()), None);
+    }
+}
+
+// Review round 1.
+
+/// Ready, then "Set up again" that has not yet run a step.
+fn ready_then_unlink(cx: &mut TestAppContext) -> (World, Entity<SettingsSync>) {
+    let world = World::new(cx);
+    world.store_everything();
+    let sync = start(cx, &world, true);
+    cx.run_until_parked();
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(READY));
+    sync.update(cx, |sync, cx| sync.unlink(cx));
+    assert!(sync.read_with(cx, |sync, _| sync.is_busy()));
+    (world, sync)
+}
+
+#[gpui::test]
+async fn cancel_setup_leaves_an_unlink_running(cx: &mut TestAppContext) {
+    let (world, sync) = ready_then_unlink(cx);
+    sync.update(cx, |sync, cx| sync.cancel_setup(cx));
+    cx.run_until_parked();
+    assert!(world.fs.get(&world.state_path()).is_none());
+    assert_eq!(key_entry_of(&world), None);
+    assert_eq!(token_entry(&world), secret_entry());
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(FINISH));
+    assert!(!sync.read_with(cx, |sync, _| sync.is_busy()));
+}
+
+#[gpui::test]
+async fn disable_during_an_unlink_stops_it_and_enable_reloads(cx: &mut TestAppContext) {
+    let (world, sync) = ready_then_unlink(cx);
+    configure(cx, Some(false), None);
+    cx.run_until_parked();
+    assert_eq!(tooltip(cx, &sync), None);
+    assert!(!sync.read_with(cx, |sync, _| sync.is_busy()));
+    // The dropped unlink did nothing to the disk.
+    assert!(world.fs.get(&world.state_path()).is_some());
+    assert!(key_entry_of(&world).is_some());
+
+    configure(cx, Some(true), None);
+    cx.run_until_parked();
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(READY));
+}
+
+#[gpui::test]
+async fn a_rejected_token_closes_an_open_join_step(cx: &mut TestAppContext) {
+    // The state is linked with a stale key, so a run cannot open the gist and the join form opens.
+    let world = linked_with_new_passphrase(cx);
+    world
+        .keychain
+        .put(&key_entry(SYNC_ID).expect("entry"), SYNC_ID, &[9u8; 32]);
+    let sync = start(cx, &world, true);
+    cx.run_until_parked();
+    sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(ENTER_PASSPHRASE));
+    finish_setup(cx, &sync);
+    assert!(matches!(setup_of(cx, &sync), Setup::Join { .. }));
+
+    world.http.queue(Answer::status(401));
+    sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(SIGN_IN_AGAIN));
+    assert_eq!(setup_of(cx, &sync), Setup::None);
+}
+
+#[gpui::test]
+async fn a_linked_join_of_a_gone_gist_says_so(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    world.store_state(STATE);
+    world.store_token();
+    let sync = start(cx, &world, true);
+    cx.run_until_parked();
+    finish_setup(cx, &sync);
+    world.http.queue(Answer::status(404));
+    join(cx, &sync, NEW_PASS);
+    assert_eq!(
+        tooltip(cx, &sync).as_deref(),
+        Some("Settings sync needs you: the sync gist was not found")
+    );
+    assert!(!has_write(&world));
+    assert_eq!(setup_of(cx, &sync), Setup::None);
 }

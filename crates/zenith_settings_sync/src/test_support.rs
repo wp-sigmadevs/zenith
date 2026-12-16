@@ -272,7 +272,12 @@ impl PrivateFs for MemStateFs {
         Ok(Vec::new())
     }
 
-    fn remove_dir_all(&self, _: &Path) -> Result<(), FsError> {
+    /// Removes the path and everything below it (a missing path is fine, like the disk one).
+    fn remove_dir_all(&self, path: &Path) -> Result<(), FsError> {
+        self.files
+            .lock()
+            .expect("lock")
+            .retain(|stored, _| !stored.starts_with(path));
         Ok(())
     }
 
@@ -771,6 +776,27 @@ pub fn remote(files: &[(&str, &str)], generation: u64) -> Envelope {
         generation,
     };
     seal(&KEY, &header, &payload.to_bytes().expect("bytes")).expect("seal")
+}
+
+/// An empty payload sealed the way another machine does it for a new gist: the key
+/// `derive_key(pass, [1; 16], 600 000)`, this sync id and generation.
+pub fn sealed_with(pass: &str, sync_id: &str, generation: u64) -> Envelope {
+    let salt = [1u8; crate::SALT_LEN];
+    let key = crate::derive_key(pass, &salt, crate::MIN_ITERATIONS).expect("key");
+    let payload = Payload::build(
+        "2026-12-15T10:00:00Z",
+        "00000000",
+        BTreeMap::new(),
+        Vec::new(),
+    )
+    .expect("payload");
+    let header = Header {
+        iterations: crate::MIN_ITERATIONS,
+        salt,
+        sync_id: sync_id.to_owned(),
+        generation,
+    };
+    seal(&key, &header, &payload.to_bytes().expect("bytes")).expect("seal")
 }
 
 /// `STATE` with these merge bases.
