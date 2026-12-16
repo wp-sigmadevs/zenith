@@ -11,18 +11,24 @@ use std::{
     time::Instant,
 };
 
-use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, Utc};
+use futures::AsyncReadExt as _;
 use gpui::{
     App, AppContext as _, BackgroundExecutor, BorrowAppContext as _, Entity, Task, TestAppContext,
 };
-use http_client::{AsyncBody, FakeHttpClient, Response};
+use http_client::{AsyncBody, FakeHttpClient, Method, Response};
 use settings::{Settings as _, SettingsStore, ZenithSettingsContent, ZenithSyncSettingsContent};
+use tempfile::TempDir;
 
 use crate::{
-    KEY_LEN, SyncSettings,
+    Envelope, Header, KEY_LEN, Payload, SyncSettings, SyncState,
     backup::{FsError, PrivateFs},
+    github::GIST_FILE,
     keychain::{GITHUB_ENTRY, Keychain, key_entry},
+    open, parse_envelope, parse_payload,
+    run::machine_tag,
     runtime::{Deps, GlobalSettingsSync, SettingsSync, WallClock, init_with},
+    seal,
 };
 
 pub const SYNC_ID: &str = "0b1c2d3e-4f50-4162-8394-a5b6c7d8e9f0";
@@ -39,6 +45,10 @@ pub const U: &str = "GET https://api.github.com/user";
 pub const K: &str = "read zenith-settings-sync:key:0b1c2d3e-4f50-4162-8394-a5b6c7d8e9f0";
 pub const D: &str = "delete zenith-settings-sync:github";
 pub const X: &str = "delete zenith-settings-sync:key:0b1c2d3e-4f50-4162-8394-a5b6c7d8e9f0";
+/// The gist requests of a run: fetch (and fresh check) and write.
+pub const G: &str = "GET https://api.github.com/gists/aa5a315d61ae9438b18d";
+pub const P: &str = "PATCH https://api.github.com/gists/aa5a315d61ae9438b18d";
+const GIST_ID: &str = "aa5a315d61ae9438b18d";
 
 #[derive(Clone, Default)]
 pub struct EventLog(Arc<Mutex<Vec<String>>>);
@@ -151,6 +161,20 @@ impl MemStateFs {
         self.files.lock().expect("lock").get(path).cloned()
     }
 
+    /// Every stored path below `prefix`, sorted.
+    pub fn paths_under(&self, prefix: &Path) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = self
+            .files
+            .lock()
+            .expect("lock")
+            .keys()
+            .filter(|path| path.starts_with(prefix))
+            .cloned()
+            .collect();
+        paths.sort();
+        paths
+    }
+
     /// The next read fails with a permission error.
     pub fn fail_next_read(&self) {
         *self.fail_next_read.lock().expect("lock") = true;
@@ -198,6 +222,8 @@ pub enum Answer {
         headers: Vec<(&'static str, &'static str)>,
         body: &'static str,
     },
+    /// A 200 with a body built at run time.
+    Json(String),
     /// The transport fails; the text must never reach a status.
     Down,
 }
@@ -209,6 +235,11 @@ impl Answer {
             headers: Vec::new(),
             body: "",
         }
+    }
+
+    /// A 200 with this body.
+    pub fn json(body: String) -> Self {
+        Self::Json(body)
     }
 
     /// A 200 with this `GET /user` body.
@@ -239,6 +270,71 @@ impl HttpTap {
     }
 }
 
+/// The gist the fake GitHub serves when no answer is queued: one secret file holding an envelope.
+#[derive(Clone)]
+pub struct FakeGist(Arc<Mutex<GistState>>);
+
+struct GistState {
+    /// The stored envelope text.
+    content: String,
+    /// The login that owns the gist.
+    owner: String,
+    /// One is stored after each normal GET (another machine writing).
+    others: VecDeque<String>,
+    patch_fault: Option<(Answer, bool)>,
+    get_fault: Option<Answer>,
+    patch_faulted: bool,
+}
+
+impl FakeGist {
+    fn doc(owner: &str, content: &str) -> String {
+        serde_json::json!({
+            "id": GIST_ID,
+            "owner": { "login": owner },
+            "public": false,
+            "files": { GIST_FILE: { "content": content } },
+        })
+        .to_string()
+    }
+
+    fn store(state: &mut GistState, request_body: &[u8]) {
+        let content = serde_json::from_slice::<serde_json::Value>(request_body)
+            .ok()
+            .and_then(|body| {
+                body.pointer(&format!("/files/{GIST_FILE}/content"))
+                    .and_then(|content| content.as_str().map(str::to_owned))
+            });
+        if let Some(content) = content {
+            state.content = content;
+        }
+    }
+
+    fn handle(&self, method: &Method, request_body: &[u8]) -> Answer {
+        let mut state = self.0.lock().expect("lock");
+        if method.as_str() == "PATCH" {
+            if let Some((answer, stored)) = state.patch_fault.take() {
+                if stored {
+                    Self::store(&mut state, request_body);
+                }
+                state.patch_faulted = true;
+                return answer;
+            }
+            Self::store(&mut state, request_body);
+            return Answer::json(Self::doc(&state.owner, &state.content));
+        }
+        if state.patch_faulted
+            && let Some(answer) = state.get_fault.take()
+        {
+            return answer;
+        }
+        let served = Self::doc(&state.owner, &state.content);
+        if let Some(next) = state.others.pop_front() {
+            state.content = next;
+        }
+        Answer::json(served)
+    }
+}
+
 /// The wall clock starts at 2026-12-15 12:29:00 and moves with the executor's clock.
 pub struct FakeWallClock {
     start: NaiveDateTime,
@@ -251,6 +347,10 @@ impl WallClock for FakeWallClock {
         let elapsed = self.executor.now().saturating_duration_since(self.origin);
         self.start + TimeDelta::from_std(elapsed).unwrap_or_default()
     }
+
+    fn utc(&self) -> DateTime<Utc> {
+        self.now().and_utc()
+    }
 }
 
 /// Every fake wired into one `Deps`.
@@ -259,6 +359,10 @@ pub struct World {
     pub keychain: Arc<FakeKeychain>,
     pub fs: Arc<MemStateFs>,
     pub http: HttpTap,
+    pub gist: FakeGist,
+    /// The settings folder of a run: `dir/config`.
+    pub dir: TempDir,
+    pub config: PathBuf,
     pub deps: Deps,
 }
 
@@ -281,15 +385,43 @@ impl World {
             count: Arc::default(),
             queue: Arc::default(),
         };
+        let gist = FakeGist(Arc::new(Mutex::new(GistState {
+            content: remote(&[], 3)
+                .to_bytes()
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .unwrap_or_default(),
+            owner: LOGIN.to_owned(),
+            others: VecDeque::new(),
+            patch_fault: None,
+            get_fault: None,
+            patch_faulted: false,
+        })));
         let tap = http.clone();
         let tap_log = log.clone();
+        let served = gist.clone();
         let client = FakeHttpClient::create(move |request| {
             tap_log.push(format!("{} {}", request.method(), request.uri()));
             tap.count.fetch_add(1, Ordering::SeqCst);
             let answer = tap.queue.lock().expect("lock").pop_front();
+            let method = request.method().clone();
+            let on_gist = request.uri().path() == format!("/gists/{GIST_ID}");
+            let mut request_body = request.into_body();
+            let served = served.clone();
             async move {
+                let answer = match answer {
+                    None if on_gist => {
+                        let mut bytes = Vec::new();
+                        request_body.read_to_end(&mut bytes).await.ok();
+                        Some(served.handle(&method, &bytes))
+                    }
+                    answer => answer,
+                };
                 match answer {
                     Some(Answer::Down) => Err(std::io::Error::other("down").into()),
+                    Some(Answer::Json(body)) => Ok(Response::builder()
+                        .status(200)
+                        .body(AsyncBody::from(body))?),
                     Some(Answer::Respond {
                         status,
                         headers,
@@ -317,20 +449,98 @@ impl World {
             origin: cx.executor().now(),
             executor: cx.executor(),
         });
+        let dir = TempDir::new().expect("temp dir");
+        let config = dir.path().join("config");
+        std::fs::create_dir(&config).expect("config dir");
+        let config = std::fs::canonicalize(config).expect("canonical config dir");
         let deps = Deps {
             http: client,
             keychain: keychain.clone(),
             state_fs: fs.clone(),
             state_dir: PathBuf::from("/settings_sync"),
             clock,
+            config_dir: config.clone(),
+            machine: machine_tag("abc"),
         };
         Self {
             log,
             keychain,
             fs,
             http,
+            gist,
+            dir,
+            config,
             deps,
         }
+    }
+
+    /// Replaces what the gist holds.
+    pub fn set_remote(&self, envelope: &Envelope) {
+        let bytes = envelope.to_bytes().expect("envelope bytes");
+        self.gist.0.lock().expect("lock").content = String::from_utf8(bytes).expect("utf-8");
+    }
+
+    /// The gist now belongs to this login (the account was renamed).
+    pub fn set_gist_owner(&self, login: &str) {
+        self.gist.0.lock().expect("lock").owner = login.to_owned();
+    }
+
+    /// Replaces what the gist holds with this text, valid or not.
+    pub fn set_remote_text(&self, text: &str) {
+        self.gist.0.lock().expect("lock").content = text.to_owned();
+    }
+
+    /// After each normal GET of the gist, the next of these is stored.
+    pub fn queue_other_writes(&self, envelopes: Vec<Envelope>) {
+        self.gist.0.lock().expect("lock").others = envelopes
+            .iter()
+            .map(|envelope| {
+                String::from_utf8(envelope.to_bytes().expect("envelope bytes")).expect("utf-8")
+            })
+            .collect();
+    }
+
+    /// The next PATCH is answered with `answer`; it lands in the gist only if `stored`.
+    pub fn fault_next_patch(&self, answer: Answer, stored: bool) {
+        self.gist.0.lock().expect("lock").patch_fault = Some((answer, stored));
+    }
+
+    /// The first GET after a faulted PATCH gets this answer.
+    pub fn fault_get_after_patch(&self, answer: Answer) {
+        self.gist.0.lock().expect("lock").get_fault = Some(answer);
+    }
+
+    pub fn stored_envelope(&self) -> Envelope {
+        let content = self.gist.0.lock().expect("lock").content.clone();
+        parse_envelope(content.as_bytes()).expect("stored envelope")
+    }
+
+    /// The stored gist, decrypted with `KEY`.
+    pub fn stored_payload(&self) -> Payload {
+        let plain = open(&KEY, &self.stored_envelope()).expect("opens with KEY");
+        parse_payload(&plain).expect("stored payload")
+    }
+
+    pub fn config_path(&self, rel: &str) -> PathBuf {
+        self.config.join(rel)
+    }
+
+    /// Writes a settings file, making its folder.
+    pub fn write_config(&self, rel: &str, text: &str) {
+        let path = self.config_path(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("folder");
+        }
+        std::fs::write(path, text).expect("write");
+    }
+
+    pub fn read_config(&self, rel: &str) -> Option<String> {
+        std::fs::read_to_string(self.config_path(rel)).ok()
+    }
+
+    /// The stored `state.json`, parsed.
+    pub fn saved_state(&self) -> Option<SyncState> {
+        SyncState::from_bytes(&self.fs.get(&self.state_path())?).ok()
     }
 
     pub fn state_path(&self) -> PathBuf {
@@ -362,6 +572,40 @@ impl World {
     }
 }
 
+/// An envelope the way another machine seals it: `KEY`, salt `[1; 16]`, 600 000 iterations,
+/// payload written at 10:00 by machine `00000000`, extensions `["php"]`.
+pub fn remote(files: &[(&str, &str)], generation: u64) -> Envelope {
+    let files = files
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+        .collect();
+    let payload = Payload::build(
+        "2026-12-15T10:00:00Z",
+        "00000000",
+        files,
+        vec!["php".to_owned()],
+    )
+    .expect("payload");
+    let header = Header {
+        iterations: crate::MIN_ITERATIONS,
+        salt: [1u8; crate::SALT_LEN],
+        sync_id: SYNC_ID.to_owned(),
+        generation,
+    };
+    seal(&KEY, &header, &payload.to_bytes().expect("bytes")).expect("seal")
+}
+
+/// `STATE` with these merge bases.
+pub fn bases(files: &[(&str, &str)]) -> String {
+    let mut state = SyncState::from_bytes(STATE.as_bytes()).expect("state");
+    for (path, text) in files {
+        state
+            .files
+            .insert((*path).to_owned(), crate::FileBase::new(text));
+    }
+    String::from_utf8(state.to_bytes().expect("bytes")).expect("utf-8")
+}
+
 /// A settings store with `zenith.sync.enabled` set as given.
 pub fn settings(cx: &mut TestAppContext, enabled: bool) {
     cx.update(|cx| {
@@ -383,6 +627,29 @@ pub fn configure(cx: &mut TestAppContext, enabled: Option<bool>, debounce: Optio
                         debounce_seconds: debounce,
                         ..Default::default()
                     }),
+                    ..Default::default()
+                });
+            });
+        });
+    });
+    cx.run_until_parked();
+}
+
+/// Sync on, with `change` applied to the `zenith.sync` settings (a kind switched off, say).
+pub fn configure_with(
+    cx: &mut TestAppContext,
+    change: impl FnOnce(&mut ZenithSyncSettingsContent),
+) {
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                let mut sync = ZenithSyncSettingsContent {
+                    enabled: Some(true),
+                    ..Default::default()
+                };
+                change(&mut sync);
+                content.zenith = Some(ZenithSettingsContent {
+                    sync: Some(sync),
                     ..Default::default()
                 });
             });

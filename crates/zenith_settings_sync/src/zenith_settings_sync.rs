@@ -4,7 +4,8 @@
 //! what may leave the machine (strip, secret scan, path rules) and which pulled values need a
 //! confirm prompt. 56.4 adds `github`, the only module that touches the network. 56.5c adds the
 //! local disk (`local_files` reads, `apply` backs up and writes, `private_fs` is the real file
-//! system); the rest touches neither the network, the disk nor the UI.
+//! system); 56.5c-2 adds `run`, one sync run over all of them. The rest touches neither the
+//! network, the disk nor the UI.
 
 mod apply;
 mod backup;
@@ -21,6 +22,7 @@ mod local_files;
 mod merge;
 mod payload;
 mod private_fs;
+mod run;
 mod runtime;
 mod secret_name;
 mod state;
@@ -42,6 +44,7 @@ pub use local_files::*;
 pub use merge::Side;
 pub use payload::*;
 pub use private_fs::*;
+pub use run::{Carry, RunReport};
 pub use runtime::*;
 pub use secret_name::is_secret_name;
 pub use state::*;

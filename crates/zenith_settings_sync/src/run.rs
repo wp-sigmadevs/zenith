@@ -1,0 +1,485 @@
+//! One sync run (plan UI-56 56.5c-2): fetch the gist, open it, read the local files, plan, build
+//! and seal the next payload, write the pulled files, send the PATCH, save the state.
+//!
+//! [`local_pass`] is the blocking middle: everything between the two network calls. It runs inside
+//! one `background_spawn`, as do the state save and every other file call. Only the GitHub awaits
+//! run on the foreground executor. Order inside a pass (decision O3): open and parse, read local,
+//! plan, build and seal the next payload, and only then write local files, so a payload that
+//! cannot be built never leaves half a pull behind.
+//!
+//! Paths a run cannot judge (a case clash, an unreadable file or folder, a kind that is switched
+//! off) never reach the planner. Their remote entry and their base are carried over unchanged;
+//! otherwise the PATCH would delete them from the gist (56.5c-1 contract 1).
+//!
+//! State is saved only when the local pass succeeded and the PATCH landed (or none was needed).
+//! A failure after the pulled files were written leaves them without a saved base: the next run
+//! settles them as `BaseOnly`.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use chrono::{DateTime, NaiveDateTime, Utc};
+use gpui::{AppContext as _, AsyncApp};
+use zeroize::Zeroizing;
+
+use crate::{
+    KEY_LEN, SyncSettings,
+    apply::{Applied, ApplyError, LocalChange, LocalOp, apply_local},
+    backup::{FsError, PrivateFs},
+    engine::{FileAction, FileInput, FilePlan, Generations, PlanOptions, RunOutcome, plan_run},
+    envelope::{Envelope, SyncError, open, seal},
+    files::{FileKind, check_path},
+    github::{GithubClient, GithubError},
+    local_files::{LocalFile, LocalReadError, LocalSkip, case_clashes, config_root, read_local},
+    payload::{Payload, PayloadError, parse_payload, written_at},
+    private_fs::DiskPrivateFs,
+    runtime::{Deps, WallClock, clock_time, github_status},
+    state::{FileBase, SyncState, sha256_hex},
+    status::{Failure, NeedsYou, Status},
+    validators::validate_pulled,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// Gist writes that lose a race are tried again from the fetch, at most this often.
+const MAX_TRIES: usize = 3;
+
+/// The machine tag of a payload: the first 8 hex characters of SHA-256 of the host name.
+pub(crate) fn machine_tag(hostname: &str) -> String {
+    sha256_hex(hostname).chars().take(8).collect()
+}
+
+/// Why a path was kept out of the plan this run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carry {
+    /// Two spellings that differ only in case (one file on a case-insensitive disk).
+    CaseClash,
+    /// The local file could not be read.
+    Unread(LocalSkip),
+    /// The folder that holds it could not be listed.
+    FolderUnread,
+    /// Its kind is switched off, or the kind never syncs (templates).
+    NotSynced,
+}
+
+/// What a run found and did, for the status item and the resolve dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunReport {
+    pub plans: Vec<FilePlan>,
+    pub carried: BTreeMap<String, Carry>,
+    pub applied: Applied,
+    /// A PATCH landed.
+    pub pushed: bool,
+}
+
+/// A run that finished: the state to keep in memory (it is on disk too) and what happened.
+pub(crate) struct RunDone {
+    pub state: SyncState,
+    pub report: RunReport,
+}
+
+impl RunDone {
+    /// A conflict comes first, then a pull that waits for confirmation, else done.
+    pub(crate) fn status(&self, now: NaiveDateTime) -> Status {
+        let any =
+            |test: fn(&FileAction) -> bool| self.report.plans.iter().any(|plan| test(&plan.action));
+        if any(|action| matches!(action, FileAction::Conflict { .. })) {
+            Status::NeedsYou(NeedsYou::Conflict)
+        } else if any(|action| matches!(action, FileAction::NeedsExecConfirm { .. })) {
+            Status::NeedsYou(NeedsYou::ConfirmExec)
+        } else {
+            Status::Synced(clock_time(now))
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum RunError {
+    Github(GithubError),
+    /// The state names no gist or sync id.
+    NotLinked,
+    Open(SyncError),
+    /// The decrypted payload is not valid.
+    RemoteInvalid,
+    Rollback,
+    /// The settings folder is missing or not a real folder.
+    Folder,
+    TooManyFiles,
+    Build(PayloadError),
+    Seal(SyncError),
+    Apply(ApplyError),
+    KeptChanging,
+    /// The state file could not be saved.
+    State,
+}
+
+impl RunError {
+    /// The fixed text this error shows; nothing a server or the OS said reaches it.
+    pub(crate) fn status(&self, clock: &dyn WallClock) -> Status {
+        match self {
+            Self::Github(GithubError::NotFound) => Status::NeedsYou(NeedsYou::GistGone),
+            Self::Github(GithubError::Envelope(SyncError::UnsupportedFormat(_)))
+            | Self::Open(SyncError::UnsupportedFormat(_)) => {
+                Status::NeedsYou(NeedsYou::UpdateZenith)
+            }
+            Self::Github(error) => github_status(error, clock),
+            Self::NotLinked => Status::NeedsYou(NeedsYou::FinishSetup),
+            Self::Open(SyncError::Decrypt) => Status::NeedsYou(NeedsYou::Passphrase),
+            Self::Open(_) | Self::RemoteInvalid => Status::Failed(Failure::RemoteInvalid),
+            Self::Rollback => Status::NeedsYou(NeedsYou::Rollback),
+            Self::Folder => Status::Failed(Failure::Folder),
+            Self::TooManyFiles => Status::NeedsYou(NeedsYou::TooManyFiles),
+            Self::Build(
+                PayloadError::TooLarge | PayloadError::FileTooLarge(_) | PayloadError::TooManyFiles,
+            )
+            | Self::Seal(SyncError::TooLarge | SyncError::PayloadTooLarge) => {
+                Status::Failed(Failure::TooLarge)
+            }
+            Self::Build(_) | Self::Seal(_) => Status::Failed(Failure::Unexpected),
+            Self::Apply(ApplyError::Backup(_)) => Status::Failed(Failure::Backup),
+            Self::Apply(ApplyError::Write { .. } | ApplyError::Path(_)) => {
+                Status::Failed(Failure::LocalWrite)
+            }
+            Self::KeptChanging => Status::Failed(Failure::KeptChanging),
+            Self::State => Status::Failed(Failure::StateWrite),
+        }
+    }
+}
+
+/// Everything [`local_pass`] needs; all of it borrowed, so a test can pass fakes.
+pub(crate) struct LocalInputs<'a> {
+    pub config_fs: &'a dyn PrivateFs,
+    pub root: &'a Path,
+    pub backups_fs: &'a dyn PrivateFs,
+    pub backups_root: &'a Path,
+    pub now: DateTime<Utc>,
+    pub machine: &'a str,
+    pub settings: &'a SyncSettings,
+    pub key: &'a [u8; KEY_LEN],
+    pub state: &'a SyncState,
+    pub remote: &'a Envelope,
+}
+
+pub(crate) struct LocalPass {
+    pub report: RunReport,
+    /// The state with every pull applied (bases of written, deleted and agreeing files). It holds
+    /// no push base and keeps the old `generation_seen`.
+    pub work: SyncState,
+    /// Bases to add once the PATCH landed: `None` removes the base of a deleted remote file.
+    pub push_bases: BTreeMap<String, Option<FileBase>>,
+    /// The sealed envelope to send; `None` when the remote already holds everything.
+    pub next: Option<Envelope>,
+    pub new_seen: u64,
+}
+
+/// Why a path is kept out of the plan, if it is.
+fn carry_reason(
+    path: &str,
+    clashes: &BTreeSet<String>,
+    local: &BTreeMap<String, LocalFile>,
+    skipped_folders: &[(FileKind, FsError)],
+    settings: &SyncSettings,
+) -> Option<Carry> {
+    let kind = check_path(path).ok();
+    if clashes.contains(path) {
+        return Some(Carry::CaseClash);
+    }
+    if let Some(LocalFile::Skipped(skip)) = local.get(path) {
+        return Some(Carry::Unread(*skip));
+    }
+    if kind.is_some_and(|kind| skipped_folders.iter().any(|(folder, _)| *folder == kind)) {
+        return Some(Carry::FolderUnread);
+    }
+    (!kind.is_some_and(|kind| settings.syncs(kind))).then_some(Carry::NotSynced)
+}
+
+/// The blocking middle of a run; see the module docs for the order.
+pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError> {
+    let plain = open(inputs.key, inputs.remote).map_err(RunError::Open)?;
+    let payload = parse_payload(&plain).map_err(|_| RunError::RemoteInvalid)?;
+    let local =
+        read_local(inputs.config_fs, inputs.root, inputs.settings).map_err(
+            |error| match error {
+                LocalReadError::TooManyFiles => RunError::TooManyFiles,
+                LocalReadError::RootGone(_) => RunError::Folder,
+            },
+        )?;
+    let state = inputs.state;
+
+    let all: BTreeSet<&str> = local
+        .files
+        .keys()
+        .map(String::as_str)
+        .chain(payload.paths())
+        .chain(state.files.keys().map(String::as_str))
+        .collect();
+    let clashes = case_clashes(all.iter().copied());
+    let mut carried = BTreeMap::new();
+    let mut inputs_by_path = BTreeMap::new();
+    for path in all {
+        if let Some(reason) = carry_reason(
+            path,
+            &clashes,
+            &local.files,
+            &local.skipped_folders,
+            inputs.settings,
+        ) {
+            carried.insert(path.to_string(), reason);
+            continue;
+        }
+        inputs_by_path.insert(
+            path.to_string(),
+            FileInput {
+                local: match local.files.get(path) {
+                    Some(LocalFile::Text(text)) => Some(text.as_str()),
+                    _ => None,
+                },
+                remote: payload.text(path),
+                base: state.files.get(path),
+            },
+        );
+    }
+
+    let generations = Generations {
+        seen: state.generation_seen,
+        remote: inputs.remote.generation,
+        accept_rollback: false,
+    };
+    // Executable-class changes wait for the user's approval (56.6): none is approved here.
+    let options = PlanOptions {
+        validate: &validate_pulled,
+        exec_approved: &[],
+    };
+    let (plans, new_seen) = match plan_run(&generations, &inputs_by_path, &options) {
+        RunOutcome::Rollback(_) => return Err(RunError::Rollback),
+        RunOutcome::Files { plans, new_seen } => (plans, new_seen),
+    };
+
+    // The next payload: the remote's files, with each push set and each remote delete removed.
+    let mut next_files: BTreeMap<String, String> = payload
+        .paths()
+        .filter_map(|path| Some((path.to_string(), payload.text(path)?.to_string())))
+        .collect();
+    let mut dirty = false;
+    for plan in &plans {
+        match &plan.action {
+            FileAction::Push { text } if next_files.get(&plan.path) != Some(text) => {
+                next_files.insert(plan.path.clone(), text.clone());
+                dirty = true;
+            }
+            FileAction::DeleteRemote => dirty |= next_files.remove(&plan.path).is_some(),
+            _ => {}
+        }
+    }
+    let next = if dirty {
+        let body = Payload::build(
+            &written_at(inputs.now),
+            inputs.machine,
+            next_files,
+            payload.extensions().to_vec(),
+        )
+        .map_err(RunError::Build)?;
+        let bytes = body.to_bytes().map_err(RunError::Build)?;
+        let mut header = inputs.remote.header().map_err(RunError::Seal)?;
+        header.generation = generations.next();
+        Some(seal(inputs.key, &header, &bytes).map_err(RunError::Seal)?)
+    } else {
+        None
+    };
+
+    let mut changes = Vec::new();
+    for plan in &plans {
+        let expected = match local.files.get(&plan.path) {
+            Some(LocalFile::Text(text)) => Some(text),
+            _ => None,
+        };
+        // An unresolved conflict gets no op and no backup (O4); the user resolves it in 56.6.
+        let op = match &plan.action {
+            FileAction::Write { text, .. } => LocalOp::Write(text),
+            FileAction::DeleteLocal => LocalOp::Delete,
+            _ => continue,
+        };
+        changes.push(LocalChange {
+            path: &plan.path,
+            expected,
+            op,
+        });
+    }
+    let applied = apply_local(
+        inputs.config_fs,
+        inputs.root,
+        inputs.backups_fs,
+        inputs.backups_root,
+        inputs.now,
+        &changes,
+    )
+    .map_err(RunError::Apply)?;
+
+    // A path that changed since it was read keeps its old base: the next run decides it again.
+    let mut work = state.clone();
+    let mut push_bases = BTreeMap::new();
+    for plan in &plans {
+        let done = applied.done.contains(&plan.path);
+        match &plan.action {
+            FileAction::SetBase { base } => set_base(&mut work, &plan.path, base.clone()),
+            FileAction::Write { base, .. } if done => {
+                set_base(&mut work, &plan.path, Some(base.clone()));
+            }
+            FileAction::DeleteLocal if done => set_base(&mut work, &plan.path, None),
+            FileAction::Push { text } => {
+                push_bases.insert(plan.path.clone(), Some(FileBase::new(text)));
+            }
+            FileAction::DeleteRemote => {
+                push_bases.insert(plan.path.clone(), None);
+            }
+            _ => {}
+        }
+    }
+    Ok(LocalPass {
+        report: RunReport {
+            plans,
+            carried,
+            applied,
+            pushed: false,
+        },
+        work,
+        push_bases,
+        next,
+        new_seen,
+    })
+}
+
+fn set_base(state: &mut SyncState, path: &str, base: Option<FileBase>) {
+    match base {
+        Some(base) => {
+            state.files.insert(path.to_string(), base);
+        }
+        None => {
+            state.files.remove(path);
+        }
+    }
+}
+
+/// A PATCH that may have landed: the answer was lost (network) or a 5xx.
+fn is_unclear(error: &GithubError) -> bool {
+    matches!(error, GithubError::Network | GithubError::Status(500..=599))
+}
+
+/// Everything the blocking pass owns, so it can move into `background_spawn`.
+struct PassJob {
+    config_dir: PathBuf,
+    backups_fs: Arc<dyn PrivateFs + Send + Sync>,
+    backups_root: PathBuf,
+    now: DateTime<Utc>,
+    machine: String,
+    settings: SyncSettings,
+    key: Zeroizing<[u8; KEY_LEN]>,
+    state: SyncState,
+    remote: Envelope,
+}
+
+impl PassJob {
+    fn run(self) -> Result<LocalPass, RunError> {
+        let root = config_root(&self.config_dir).map_err(|_| RunError::Folder)?;
+        let config_fs = DiskPrivateFs::new(root.clone()).map_err(|_| RunError::Folder)?;
+        local_pass(&LocalInputs {
+            config_fs: &config_fs,
+            root: &root,
+            backups_fs: self.backups_fs.as_ref(),
+            backups_root: &self.backups_root,
+            now: self.now,
+            machine: &self.machine,
+            settings: &self.settings,
+            key: &self.key,
+            state: &self.state,
+            remote: &self.remote,
+        })
+    }
+}
+
+/// One run, at most `MAX_TRIES` fetch, pass and write rounds. Every file call is on the
+/// background executor.
+pub(crate) async fn run(
+    deps: &Deps,
+    client: &GithubClient,
+    state: SyncState,
+    key: Zeroizing<[u8; KEY_LEN]>,
+    settings: SyncSettings,
+    cx: &mut AsyncApp,
+) -> Result<RunDone, RunError> {
+    let (Some(gist_id), Some(sync_id)) = (state.gist_id.clone(), state.sync_id.clone()) else {
+        return Err(RunError::NotLinked);
+    };
+    let mut work = state;
+    for _ in 0..MAX_TRIES {
+        let gist = client
+            .fetch_gist(&gist_id, &sync_id)
+            .await
+            .map_err(RunError::Github)?;
+        let job = PassJob {
+            config_dir: deps.config_dir.clone(),
+            backups_fs: deps.state_fs.clone(),
+            backups_root: deps.state_dir.join("backups"),
+            now: deps.clock.utc(),
+            machine: deps.machine.clone(),
+            settings,
+            key: key.clone(),
+            state: work,
+            remote: gist.envelope().clone(),
+        };
+        let LocalPass {
+            mut report,
+            work: pulled,
+            push_bases,
+            next,
+            new_seen,
+        } = cx.background_spawn(async move { job.run() }).await?;
+        let mut seen = new_seen;
+        let mut bases = BTreeMap::new();
+        if let Some(next) = next {
+            match client.update_gist(gist, &next).await {
+                Ok(_) => {}
+                Err(GithubError::RemoteChanged) => {
+                    work = pulled;
+                    continue;
+                }
+                Err(error) if is_unclear(&error) => {
+                    // The PATCH may have landed: it did if the gist now holds our envelope.
+                    let landed = client
+                        .fetch_gist(&gist_id, &sync_id)
+                        .await
+                        .is_ok_and(|checked| checked.envelope() == &next);
+                    if !landed {
+                        return Err(RunError::Github(error));
+                    }
+                }
+                Err(error) => return Err(RunError::Github(error)),
+            }
+            report.pushed = true;
+            seen = next.generation;
+            bases = push_bases;
+        }
+        let mut saved = pulled;
+        for (path, base) in bases {
+            set_base(&mut saved, &path, base);
+        }
+        saved.generation_seen = seen;
+        let fs = deps.state_fs.clone();
+        let dir = deps.state_dir.clone();
+        let (saved, result) = cx
+            .background_spawn(async move {
+                let result = saved.save(fs.as_ref(), &dir);
+                (saved, result)
+            })
+            .await;
+        result.map_err(|_| RunError::State)?;
+        return Ok(RunDone {
+            state: saved,
+            report,
+        });
+    }
+    Err(RunError::KeptChanging)
+}

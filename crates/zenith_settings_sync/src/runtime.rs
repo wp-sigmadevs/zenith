@@ -12,11 +12,13 @@
 //! sign_out`] deletes the token, then the key. One task slot runs one of load, sign-out or
 //! rejection at a time.
 //!
-//! No sync run, no watcher and no UI yet; `zenith::init` does not call this (decision D13).
+//! One sync run (56.5c-2, `run.rs`) starts with [`SettingsSync::start_run`]; no trigger calls it
+//! yet (56.5d), there is no UI and `zenith::init` does not call this (decision D13). The run holds
+//! the task slot like a load does, and the client travels into it and back.
 //! `SyncSettings` must be registered before [`init_with`].
 use std::{path::PathBuf, sync::Arc};
 
-use chrono::NaiveDateTime;
+use chrono::{DateTime, NaiveDateTime, Timelike as _, Utc};
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, Subscription, Task};
 use http_client::HttpClient;
 use settings::{Settings as _, SettingsStore};
@@ -31,8 +33,9 @@ use crate::{
         delete_github_token_if, delete_sync_key, load_github_token, load_sync_key,
     },
     private_fs::DiskPrivateFs,
+    run::{RunDone, RunError, RunReport, machine_tag, run},
     state::{StateError, SyncState},
-    status::{Failure, NeedsYou, Status, rate_limit_time},
+    status::{ClockTime, Failure, NeedsYou, Status, rate_limit_time},
 };
 
 #[cfg(test)]
@@ -41,6 +44,8 @@ mod tests;
 /// The local wall-clock time, behind a trait so tests can fix it.
 pub trait WallClock: Send + Sync + 'static {
     fn now(&self) -> NaiveDateTime;
+    /// The same instant in UTC: the time of backups and of the payload's `written_at`.
+    fn utc(&self) -> DateTime<Utc>;
 }
 
 pub struct SystemWallClock;
@@ -48,6 +53,10 @@ pub struct SystemWallClock;
 impl WallClock for SystemWallClock {
     fn now(&self) -> NaiveDateTime {
         chrono::Local::now().naive_local()
+    }
+
+    fn utc(&self) -> DateTime<Utc> {
+        Utc::now()
     }
 }
 
@@ -59,6 +68,10 @@ pub struct Deps {
     pub state_fs: Arc<dyn PrivateFs + Send + Sync>,
     pub state_dir: PathBuf,
     pub clock: Arc<dyn WallClock>,
+    /// The settings folder (`config_dir()`); a run canonicalises it once.
+    pub config_dir: PathBuf,
+    /// First 8 hex of SHA-256 of the host name (`machine_tag`).
+    pub machine: String,
 }
 
 impl Deps {
@@ -71,14 +84,17 @@ impl Deps {
             state_fs: Arc::new(DiskPrivateFs::new(state_dir.clone())?),
             state_dir,
             clock: Arc::new(SystemWallClock),
+            config_dir: paths::config_dir().clone(),
+            machine: machine_tag(&sysinfo::System::host_name().unwrap_or_default()),
         })
     }
 }
 
-/// What the one task slot is doing. Disable drops only a `Load`.
+/// What the one task slot is doing. Disable drops only a `Load` or a `Run`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     Load,
+    Run,
     SignOut,
     Rejected,
 }
@@ -98,6 +114,8 @@ pub struct SettingsSync {
     enabled: bool,
     status: Status,
     session: Session,
+    /// What the last finished run did, for the status item and the resolve dialog.
+    last_run: Option<RunReport>,
     /// The operation in flight, or the last finished one; dropping it cancels it.
     task: Option<Task<()>>,
     busy: Option<Op>,
@@ -119,6 +137,7 @@ impl SettingsSync {
             enabled: SyncSettings::get_global(cx).enabled,
             status: Status::Off,
             session: Session::default(),
+            last_run: None,
             task: None,
             busy: None,
             sign_out_failed: false,
@@ -157,6 +176,68 @@ impl SettingsSync {
         } else if self.enabled {
             self.start_load(cx);
         }
+    }
+
+    /// What the last finished run found and did; `None` before the first run.
+    pub fn last_run(&self) -> Option<&RunReport> {
+        self.last_run.as_ref()
+    }
+
+    /// Starts one sync run. Does nothing unless sync is on, nothing else is running, and the
+    /// session holds the state, the key and the client (a finished load). The client travels into
+    /// the task and back; `Unauthorized` hands it to `token_rejected`.
+    // The 56.5d triggers call this.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn start_run(&mut self, cx: &mut Context<Self>) {
+        if !self.enabled || self.busy.is_some() {
+            return;
+        }
+        let (Some(state), Some(key), Some(_)) = (
+            self.session.state.clone(),
+            self.session.key.clone(),
+            self.session.client.as_ref(),
+        ) else {
+            return;
+        };
+        let Some(client) = self.session.client.take() else {
+            return;
+        };
+        self.busy = Some(Op::Run);
+        self.set_status(Status::Syncing, cx);
+        let deps = self.deps.clone();
+        let settings = *SyncSettings::get_global(cx);
+        let fingerprint = client.token.fingerprint();
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let result = run(&deps, &client, state, key, settings, cx).await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                this.session.client = Some(client);
+                this.run_finished(result, fingerprint, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn run_finished(
+        &mut self,
+        result: Result<RunDone, RunError>,
+        fingerprint: TokenFingerprint,
+        cx: &mut Context<Self>,
+    ) {
+        let status = match result {
+            Ok(done) => {
+                let status = done.status(self.deps.clock.now());
+                self.session.state = Some(done.state);
+                self.last_run = Some(done.report);
+                status
+            }
+            Err(RunError::Github(GithubError::Unauthorized)) => {
+                self.token_rejected(fingerprint, cx);
+                return;
+            }
+            Err(error) => error.status(self.deps.clock.as_ref()),
+        };
+        self.finish(status, cx);
     }
 
     /// The text of the last successful sign-out, for the UI to show once.
@@ -209,8 +290,6 @@ impl SettingsSync {
     /// GitHub rejected the token `fingerprint` names. Does nothing unless it is the session's own
     /// token. Drops the client and the key from memory at once, then deletes the token entry if it
     /// still holds that token. The sync key entry and the state file are never touched.
-    // The 56.5c-2 sync run calls this on `Unauthorized`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn token_rejected(&mut self, fingerprint: TokenFingerprint, cx: &mut Context<Self>) {
         let ours = self
             .session
@@ -260,6 +339,11 @@ impl SettingsSync {
         self.session.client.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_busy(&self) -> bool {
+        self.busy.is_some()
+    }
+
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
         let enabled = SyncSettings::get_global(cx).enabled;
         if enabled == self.enabled {
@@ -273,7 +357,7 @@ impl SettingsSync {
                 self.start_load(cx);
             }
         } else {
-            if self.busy == Some(Op::Load) {
+            if matches!(self.busy, Some(Op::Load | Op::Run)) {
                 self.task = None;
                 self.busy = None;
             }
@@ -364,11 +448,7 @@ async fn load(
     let client = match GithubClient::connect(transport, token).await {
         Ok(client) => client,
         Err(GithubError::Unauthorized) => return sign_in_again(deps, fingerprint, cx).await,
-        Err(GithubError::Network) => return Status::Failed(Failure::Network),
-        Err(GithubError::RateLimited { retry_after }) => {
-            return Status::RateLimited(rate_limit_time(deps.clock.now().time(), retry_after));
-        }
-        Err(_) => return Status::Failed(Failure::Unexpected),
+        Err(error) => return github_status(&error, deps.clock.as_ref()),
     };
     session.client = Some(client);
 
@@ -456,6 +536,22 @@ async fn sign_out_steps(deps: &Deps, cx: &mut AsyncApp) -> SignOutEnd {
         return SignOutEnd::Failed(keychain_status(error));
     }
     SignOutEnd::Done
+}
+
+/// What a GitHub error shows. `Unauthorized` is handled by the callers (it deletes the token).
+pub(crate) fn github_status(error: &GithubError, clock: &dyn WallClock) -> Status {
+    match error {
+        GithubError::Network => Status::Failed(Failure::Network),
+        GithubError::RateLimited { retry_after } => {
+            Status::RateLimited(rate_limit_time(clock.now().time(), *retry_after))
+        }
+        _ => Status::Failed(Failure::Unexpected),
+    }
+}
+
+/// The local time of day as the status shows it.
+pub(crate) fn clock_time(now: NaiveDateTime) -> ClockTime {
+    ClockTime::new(now.hour() as u8, now.minute() as u8)
 }
 
 fn keychain_status(error: KeychainError) -> Status {
