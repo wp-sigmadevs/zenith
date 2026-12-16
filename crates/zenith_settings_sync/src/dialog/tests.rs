@@ -1,19 +1,24 @@
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use fs::Fs;
 use gpui::{
-    ClipboardItem, Entity, FocusHandle, Modifiers, Role, TestAppContext, VisualTestContext, point,
+    ClipboardItem, Entity, FocusHandle, InputEvent as _, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, Role, TestAppContext, VisualTestContext, point,
 };
 use settings::SettingsStore;
 use workspace::Workspace;
 
+use super::steps::{CREATE_BODY, Entry, MIN_HINT, create_entry, join_entry};
 use super::*;
 use crate::{
-    Open, Setup, SignInFailure,
+    Open, Setup, SetupError, SignInFailure, derive_key,
     device_flow::VERIFICATION_URI,
     github::{GIST_DESCRIPTION, GIST_FILE},
+    keychain::key_entry,
     status::{ClockTime, Failure, NeedsYou, Status},
-    test_support::{Answer, G, USER, World, session, start, tooltip},
+    test_support::{
+        Answer, G, GIST_ID, STATE, SYNC_ID, USER, World, sealed_with, session, start, tooltip,
+    },
 };
 
 const CODE: &str = r#"{"device_code":"dev_CODE_1","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#;
@@ -67,6 +72,8 @@ async fn fixture(
     let sync = start(cx, &world, enabled);
     cx.run_until_parked();
     cx.update(crate::status_item::init);
+    // The passphrase fields are the app's real editors, as in the app.
+    cx.update(editor::init);
     let (workspace, cx) = World::workspace_window(cx).await;
     bind_keymaps(cx);
     (
@@ -716,10 +723,13 @@ async fn after_sign_in_the_dialog_finishes_setup(cx: &mut TestAppContext) {
         }
     );
     assert_eq!(tooltip(cx, &fx.sync).as_deref(), Some(FINISH));
-    // The code step is gone and focus rests on the status row.
+    // The code step is gone and focus rests in the Create step's first field (56.6c; it was the
+    // status row while Create drew the plain dialog).
     assert!(!shown(cx, "zenith-settings-sync-code"));
-    let row = dialog.read_with(cx, |dialog, _| dialog.status_focus.clone());
-    assert!(focused(cx, &row));
+    let field = dialog.read_with(cx, |dialog, _| {
+        dialog.pass.as_ref().expect("fields").focus[0].clone()
+    });
+    assert!(focused(cx, &field));
     // Further redraws do not list again.
     fx.sync.update(cx, |_, cx| cx.notify());
     wait(cx, 60);
@@ -931,4 +941,776 @@ fn the_never_synced_line_is_the_reviewed_text() {
          and headers; language server, debugger, Node and PHP binary paths; open windows, recent \
          projects and the trusted-folder list."
     );
+}
+
+// 56.6c: the passphrase steps (Create, Join and re-entry).
+
+const PASS: &str = "correct horse battery";
+const NEW_PASS: &str = "new horse pass";
+const SUBMIT: &str = "zenith-settings-sync-submit";
+const CANCEL: &str = "zenith-settings-sync-cancel";
+const PASS_ERROR: &str = "zenith-settings-sync-pass-error";
+const READY_OR_SYNCED: fn(&Status) -> bool =
+    |status| matches!(status, Status::Ready | Status::Synced(_));
+
+/// Dispatches keys without letting the executors run, so a task the key started is still
+/// pending afterwards.
+fn press(cx: &mut VisualTestContext, keys: &'static str) {
+    for key in keys.split(' ') {
+        let keystroke = Keystroke::parse(key).expect("a keystroke");
+        cx.update(|window, cx| {
+            window.dispatch_keystroke(keystroke, cx);
+        });
+    }
+}
+
+/// A token and no gist: opening the dialog lists none and shows the Create step.
+fn open_create(fx: &Fx, cx: &mut VisualTestContext) -> Entity<SettingsSyncModal> {
+    queue_list(fx, &[]);
+    let dialog = open(fx, cx);
+    assert!(matches!(
+        setup_of(cx, fx),
+        Setup::Create { error: None, .. }
+    ));
+    dialog
+}
+
+/// A token and one gist another Mac sealed with `PASS`: the Join step.
+async fn join_fixture(cx: &mut TestAppContext) -> (Fx, &mut VisualTestContext) {
+    fixture(cx, true, |world| {
+        world.store_token();
+        world.set_remote(&sealed_with(PASS, SYNC_ID, 7));
+    })
+    .await
+}
+
+fn open_join(fx: &Fx, cx: &mut VisualTestContext) -> Entity<SettingsSyncModal> {
+    queue_list(fx, &[GIST_ID]);
+    let dialog = open(fx, cx);
+    assert!(matches!(setup_of(cx, fx), Setup::Join { error: None, .. }));
+    dialog
+}
+
+fn entry_of(cx: &mut VisualTestContext, dialog: &Entity<SettingsSyncModal>) -> Entry {
+    dialog.read_with(cx, |dialog, cx| {
+        dialog.pass.as_ref().expect("the fields").entry(cx)
+    })
+}
+
+/// What both fields hold (empty when there is no second one).
+fn typed(cx: &mut VisualTestContext, dialog: &Entity<SettingsSyncModal>) -> (String, String) {
+    dialog.read_with(cx, |dialog, cx| {
+        let (first, second) = dialog.pass.as_ref().expect("the fields").texts(cx);
+        (first.to_string(), second.to_string())
+    })
+}
+
+fn field_focus(
+    cx: &mut VisualTestContext,
+    dialog: &Entity<SettingsSyncModal>,
+    at: usize,
+) -> FocusHandle {
+    dialog.read_with(cx, |dialog, _| {
+        dialog.pass.as_ref().expect("the fields").focus[at].clone()
+    })
+}
+
+fn gist_gets(fx: &Fx) -> usize {
+    fx.world.events().iter().filter(|event| *event == G).count()
+}
+
+fn gist_posts(fx: &Fx) -> usize {
+    fx.world
+        .events()
+        .iter()
+        .filter(|event| event.starts_with("POST"))
+        .count()
+}
+
+#[test]
+fn the_entry_rules_count_characters() {
+    // 11 characters in 12 bytes: one composed é.
+    let eleven = "abcdefghijé";
+    assert_eq!((eleven.chars().count(), eleven.len()), (11, 12));
+    assert_eq!(create_entry(eleven, eleven), Entry::TooShort);
+    // 12 characters with the composed é.
+    let twelve = "abcdefghijéé";
+    assert_eq!(create_entry(twelve, twelve), Entry::Ok);
+    // 12 code points but 11 characters once é is composed.
+    let decomposed = "abcdefghije\u{301}";
+    assert_eq!(create_entry(decomposed, decomposed), Entry::TooShort);
+    // Twelve bytes of CJK are four characters.
+    assert_eq!(create_entry("日本語の", "日本語の"), Entry::TooShort);
+
+    assert_eq!(create_entry("", ""), Entry::Empty);
+    assert_eq!(create_entry(PASS, ""), Entry::Unconfirmed);
+    assert_eq!(create_entry(PASS, "other horse battery"), Entry::Mismatch);
+    assert_eq!(create_entry(PASS, PASS), Entry::Ok);
+    // Joining has no length rule: the gist's passphrase was chosen under whatever rule held.
+    assert_eq!(join_entry(""), Entry::Empty);
+    assert_eq!(join_entry("x"), Entry::Ok);
+
+    assert_eq!(Entry::TooShort.message(), Some(SetupError::TooShort.text()));
+    assert_eq!(
+        Entry::TooShort.message(),
+        Some("Use at least 12 characters")
+    );
+    assert_eq!(
+        Entry::Mismatch.message(),
+        Some("The passphrases do not match")
+    );
+    for quiet in [Entry::Empty, Entry::Unconfirmed, Entry::Ok] {
+        assert_eq!(quiet.message(), None);
+    }
+}
+
+#[gpui::test]
+async fn passphrase_mismatch_disables_primary(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
+    let dialog = open_create(&fx, cx);
+    // Focus opens in the first field.
+    let first = field_focus(cx, &dialog, 0);
+    assert!(focused(cx, &first));
+    assert_eq!(entry_of(cx, &dialog), Entry::Empty);
+
+    cx.simulate_input(PASS);
+    assert_eq!(entry_of(cx, &dialog), Entry::Unconfirmed);
+    assert!(!shown(cx, PASS_ERROR));
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("correct horse batterz");
+    assert_eq!(entry_of(cx, &dialog), Entry::Mismatch);
+    assert!(shown(cx, PASS_ERROR));
+
+    // The primary is disabled: neither a click nor Enter sends anything.
+    let events = fx.world.events().len();
+    cx.simulate_keystrokes("enter");
+    click(cx, SUBMIT);
+    assert_eq!(fx.world.events().len(), events);
+    assert!(matches!(
+        setup_of(cx, &fx),
+        Setup::Create { error: None, .. }
+    ));
+    assert_eq!(
+        typed(cx, &dialog).0,
+        PASS,
+        "nothing was taken from the field"
+    );
+
+    // Fixing the second field turns the error off and enables the step.
+    let second = field_focus(cx, &dialog, 1);
+    cx.update(|window, cx| second.focus(window, cx));
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_input("y");
+    assert_eq!(typed(cx, &dialog), (PASS.to_owned(), PASS.to_owned()));
+    assert_eq!(entry_of(cx, &dialog), Entry::Ok);
+    assert!(!shown(cx, PASS_ERROR));
+}
+
+#[gpui::test]
+async fn passphrase_min_length(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
+    let dialog = open_create(&fx, cx);
+    // Eleven characters twice: the error names the rule, and Enter sends nothing.
+    cx.simulate_input("abcdefghijé");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("abcdefghijé");
+    assert_eq!(entry_of(cx, &dialog), Entry::TooShort);
+    assert!(shown(cx, PASS_ERROR));
+    let events = fx.world.events().len();
+    cx.simulate_keystrokes("enter");
+    assert_eq!(fx.world.events().len(), events);
+
+    // A twelfth character in both fields passes.
+    cx.simulate_input("é");
+    cx.simulate_keystrokes("shift-tab");
+    cx.simulate_input("é");
+    assert_eq!(entry_of(cx, &dialog), Entry::Ok);
+    assert!(!shown(cx, PASS_ERROR));
+}
+
+/// Enter in a single-line field reaches `menu::Confirm` and submits; the fields are replaced with
+/// empty ones at once, before the task ends.
+#[gpui::test]
+async fn create_submits_with_enter_and_clears(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
+    let dialog = open_create(&fx, cx);
+    cx.simulate_input(PASS);
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input(PASS);
+    assert_eq!(entry_of(cx, &dialog), Entry::Ok);
+
+    // Enter in the second field; the task has not run yet.
+    press(cx, "enter");
+    assert_eq!(
+        typed(cx, &dialog),
+        (String::new(), String::new()),
+        "the fields are empty as soon as the passphrase is sent"
+    );
+    assert_eq!(entry_of(cx, &dialog), Entry::Empty);
+    assert!(dialog.read_with(cx, |dialog, cx| dialog.waiting_on_session(cx)));
+    let first = field_focus(cx, &dialog, 0);
+    assert!(focused(cx, &first), "focus stays where the user types");
+    assert_eq!(gist_posts(&fx), 0);
+
+    cx.run_until_parked();
+    assert!(READY_OR_SYNCED(&status_of(cx, &fx)));
+    assert_eq!(gist_posts(&fx), 1, "the gist was created");
+    assert!(fx.world.saved_state().is_some());
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    // The step is gone with its fields; the dialog stays open on the status.
+    assert!(modal(&fx, cx).is_some());
+    assert!(dialog.read_with(cx, |dialog, _| dialog.pass.is_none()));
+    assert!(!shown(cx, SUBMIT));
+}
+
+#[gpui::test]
+async fn the_primary_button_submits_too(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
+    open_create(&fx, cx);
+    cx.simulate_input(PASS);
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input(PASS);
+    click(cx, SUBMIT);
+    assert!(READY_OR_SYNCED(&status_of(cx, &fx)));
+    assert_eq!(gist_posts(&fx), 1);
+}
+
+/// A wrong passphrase clears the field, says so as an alert and leaves the user typing in it.
+#[gpui::test]
+async fn wrong_passphrase_keeps_focus(cx: &mut TestAppContext) {
+    let (fx, cx) = join_fixture(cx).await;
+    let dialog = open_join(&fx, cx);
+    let field = field_focus(cx, &dialog, 0);
+    assert!(focused(cx, &field));
+    assert!(!shown(cx, PASS_ERROR));
+
+    cx.simulate_input("wrong horse!!!");
+    // Enter, then Tab away while the check runs: the answer brings focus back.
+    press(cx, "enter tab");
+    assert!(!focused(cx, &field));
+    cx.run_until_parked();
+    assert_eq!(
+        setup_of(cx, &fx),
+        Setup::Join {
+            login: "octo-cat".to_owned(),
+            gist_id: GIST_ID.to_owned(),
+            error: Some(SetupError::WrongPassphrase)
+        }
+    );
+    assert!(shown(cx, PASS_ERROR));
+    assert_eq!(typed(cx, &dialog).0, "", "the wrong text is gone");
+    // Focus goes through the dialog and into the field on the next frame, so it is seen to move.
+    let field = field_focus(cx, &dialog, 0);
+    let root = dialog.read_with(cx, |dialog, _| dialog.focus_handle.clone());
+    assert!(focused(cx, &root), "focus passes through the dialog");
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    assert!(focused(cx, &field), "focus is back in the field");
+    assert!(modal(&fx, cx).is_some());
+    assert_eq!(gist_gets(&fx), 1);
+
+    // An empty field sends nothing; the right passphrase joins.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(gist_gets(&fx), 1);
+    cx.simulate_input(PASS);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(gist_gets(&fx), 2);
+    assert!(READY_OR_SYNCED(&status_of(cx, &fx)));
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    assert!(dialog.read_with(cx, |dialog, _| dialog.pass.is_none()));
+}
+
+/// The link names a gist but the key is stale: the dialog asks for the passphrase again and calls
+/// `join`, not `create`.
+#[gpui::test]
+async fn re_entry_after_a_stale_key(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| {
+        world.store_state(STATE);
+        world.store_token();
+        world.set_remote(&sealed_with(NEW_PASS, SYNC_ID, 5));
+        world
+            .keychain
+            .put(&key_entry(SYNC_ID).expect("entry"), SYNC_ID, &[9u8; 32]);
+    })
+    .await;
+    // The key loads; the first run cannot open the gist with it.
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        tooltip(cx, &fx.sync).as_deref(),
+        Some("Settings sync needs you: enter your sync passphrase")
+    );
+    let requests = fx.world.http.count();
+
+    let dialog = open(&fx, cx);
+    assert!(matches!(setup_of(cx, &fx), Setup::Join { error: None, .. }));
+    assert_eq!(
+        fx.world.http.count(),
+        requests,
+        "a linked state asks nothing"
+    );
+    let field = field_focus(cx, &dialog, 0);
+    assert!(focused(cx, &field));
+    assert!(shown(cx, SUBMIT));
+    assert!(dialog.read_with(cx, |dialog, _| {
+        dialog
+            .pass
+            .as_ref()
+            .is_some_and(|pass| pass.focus.len() == 1)
+    }));
+
+    let gets = gist_gets(&fx);
+    cx.simulate_input(NEW_PASS);
+    cx.simulate_keystrokes("enter");
+    assert!(READY_OR_SYNCED(&status_of(cx, &fx)));
+    assert_eq!(gist_gets(&fx), gets + 1);
+    assert_eq!(gist_posts(&fx), 0, "joined, not created");
+    let key = derive_key(NEW_PASS, &[1u8; crate::SALT_LEN], 600_000).expect("key");
+    assert_eq!(
+        fx.world.keychain.get(&key_entry(SYNC_ID).expect("entry")),
+        Some((SYNC_ID.to_owned(), key.to_vec()))
+    );
+}
+
+/// Field one, field two, Show, Cancel, the primary, and round: the order they are drawn in.
+#[gpui::test]
+async fn tab_order_in_the_passphrase_dialog(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
+    let dialog = open_create(&fx, cx);
+    cx.simulate_input(PASS);
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input(PASS);
+    assert_eq!(entry_of(cx, &dialog), Entry::Ok);
+
+    let [first, second, submit, cancel] = dialog.read_with(cx, |dialog, _| {
+        let pass = dialog.pass.as_ref().expect("the fields");
+        [
+            pass.focus[0].clone(),
+            pass.focus[1].clone(),
+            dialog.submit_focus.clone(),
+            dialog.cancel_focus.clone(),
+        ]
+    });
+    let show = |cx: &mut VisualTestContext| dialog.read_with(cx, |dialog, _| dialog.show);
+
+    // Back to the first field, then forward through everything.
+    cx.simulate_keystrokes("shift-tab");
+    assert!(focused(cx, &first));
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &second), "Tab leaves a field for the next one");
+    // The checkbox has no handle of its own: Enter on it flips `Show`.
+    cx.simulate_keystrokes("tab");
+    for handle in [&first, &second, &submit, &cancel] {
+        assert!(!focused(cx, handle), "Show comes third");
+    }
+    let masked = |cx: &mut VisualTestContext| {
+        dialog.read_with(cx, |dialog, cx| {
+            dialog.pass.as_ref().expect("the fields").masked(cx)
+        })
+    };
+    assert!(!show(cx));
+    assert_eq!(masked(cx), [true, true]);
+    cx.simulate_keystrokes("enter");
+    assert!(show(cx), "Enter on Show shows the passphrases");
+    assert_eq!(masked(cx), [false, false], "Show unmasks both fields");
+    cx.simulate_keystrokes("enter");
+    assert!(!show(cx));
+    assert_eq!(masked(cx), [true, true], "and hiding masks them again");
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &cancel));
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &submit));
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &first), "and round to the first field");
+    cx.simulate_keystrokes("shift-tab");
+    assert!(focused(cx, &submit), "backwards wraps to the primary");
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+    assert!(
+        focused(cx, &second),
+        "back through Cancel and Show to the second field"
+    );
+    // Typing survived the walk.
+    assert_eq!(typed(cx, &dialog), (PASS.to_owned(), PASS.to_owned()));
+}
+
+/// While the passphrase is being checked Esc and Cancel are ignored: closing would drop the task
+/// with a Keychain write or the state save possibly under way.
+#[gpui::test]
+async fn escape_while_a_passphrase_is_checked_is_ignored(cx: &mut TestAppContext) {
+    let (fx, cx) = join_fixture(cx).await;
+    open_join(&fx, cx);
+    cx.simulate_input("wrong horse!!!");
+    press(cx, "enter");
+    assert_eq!(gist_gets(&fx), 0, "the check has not run");
+
+    press(cx, "escape");
+    assert!(modal(&fx, cx).is_some(), "Esc is ignored");
+    assert!(matches!(setup_of(cx, &fx), Setup::Join { .. }));
+    // The check runs to its end and says what it found; nothing was cancelled.
+    cx.run_until_parked();
+    assert_eq!(gist_gets(&fx), 1);
+    assert_eq!(
+        setup_of(cx, &fx),
+        Setup::Join {
+            login: "octo-cat".to_owned(),
+            gist_id: GIST_ID.to_owned(),
+            error: Some(SetupError::WrongPassphrase)
+        }
+    );
+    assert!(modal(&fx, cx).is_some());
+
+    // Once it ends, Esc closes the step as it does anywhere else.
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none());
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+}
+
+/// A click that does not let the executors run between the press and the release, so the check the
+/// click lands in is still under way.
+fn click_at(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
+    let down = MouseDownEvent {
+        position,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 1,
+        first_mouse: false,
+    };
+    let up = MouseUpEvent {
+        position,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 1,
+    };
+    for event in [down.to_platform_input(), up.to_platform_input()] {
+        cx.update(|window, cx| {
+            window.dispatch_event(event, cx);
+        });
+    }
+}
+
+/// Types a wrong passphrase and sends it; the check is under way (the task has not run).
+fn send_wrong(cx: &mut VisualTestContext) {
+    cx.simulate_input("wrong horse!!!");
+    press(cx, "enter");
+}
+
+fn hide_modal(fx: &Fx, cx: &mut VisualTestContext) -> bool {
+    fx.workspace
+        .update_in(cx, |workspace, window, cx| workspace.hide_modal(window, cx))
+}
+
+/// Guard one: the modal layer's own way to close the dialog says no while the check runs.
+#[gpui::test]
+async fn the_dialog_cannot_be_hidden_while_a_passphrase_is_checked(cx: &mut TestAppContext) {
+    let (fx, cx) = join_fixture(cx).await;
+    open_join(&fx, cx);
+    send_wrong(cx);
+    assert!(!hide_modal(&fx, cx), "refused while the check runs");
+    assert!(modal(&fx, cx).is_some());
+    assert!(matches!(setup_of(cx, &fx), Setup::Join { .. }));
+
+    // The check ends with a wrong answer, which nothing cancelled; now it can be hidden.
+    cx.run_until_parked();
+    assert!(matches!(
+        setup_of(cx, &fx),
+        Setup::Join {
+            error: Some(SetupError::WrongPassphrase),
+            ..
+        }
+    ));
+    assert!(hide_modal(&fx, cx));
+    assert!(modal(&fx, cx).is_none());
+}
+
+/// Guard two: Cancel is disabled while the check runs, so pressing it sends no dismissal at all.
+#[gpui::test]
+async fn cancel_is_disabled_while_a_passphrase_is_checked(cx: &mut TestAppContext) {
+    let (fx, cx) = join_fixture(cx).await;
+    let dialog = open_join(&fx, cx);
+    let dismissals = Rc::new(Cell::new(0));
+    let counter = dismissals.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&dialog, move |_, _: &DismissEvent, _| {
+            counter.set(counter.get() + 1)
+        })
+        .detach();
+    });
+    send_wrong(cx);
+    let cancel = cx.debug_bounds(CANCEL).expect("Cancel is shown");
+    click_at(cx, cancel.center());
+    assert_eq!(dismissals.get(), 0, "a disabled Cancel does nothing");
+
+    // After the answer Cancel works, which shows the click above hit the button.
+    cx.run_until_parked();
+    click(cx, CANCEL);
+    assert_eq!(dismissals.get(), 1);
+}
+
+/// Guard three: a click outside the dialog does not hide it while the check runs.
+#[gpui::test]
+async fn a_click_outside_is_ignored_while_a_passphrase_is_checked(cx: &mut TestAppContext) {
+    let (fx, cx) = join_fixture(cx).await;
+    open_join(&fx, cx);
+    send_wrong(cx);
+    click_at(cx, point(px(2.), px(2.)));
+    assert!(modal(&fx, cx).is_some(), "the click did not close it");
+    cx.run_until_parked();
+    assert!(matches!(
+        setup_of(cx, &fx),
+        Setup::Join {
+            error: Some(SetupError::WrongPassphrase),
+            ..
+        }
+    ));
+
+    // Outside the dialog and not checking: the same click closes it, so the click did land.
+    click_at(cx, point(px(2.), px(2.)));
+    cx.run_until_parked();
+    assert!(modal(&fx, cx).is_none());
+}
+
+/// The session is busy with a run: the passphrase is refused, the text stays in the field, and
+/// nothing locks (Esc and Cancel work).
+async fn refused_fixture(cx: &mut TestAppContext) -> (Fx, &mut VisualTestContext) {
+    let (fx, cx) = fixture(cx, true, |world| {
+        world.store_state(STATE);
+        world.store_token();
+        world.set_remote(&sealed_with(NEW_PASS, SYNC_ID, 5));
+        world
+            .keychain
+            .put(&key_entry(SYNC_ID).expect("entry"), SYNC_ID, &[9u8; 32]);
+    })
+    .await;
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    (fx, cx)
+}
+
+#[gpui::test]
+async fn a_refused_submit_keeps_the_text_and_does_not_lock_escape(cx: &mut TestAppContext) {
+    let (fx, cx) = refused_fixture(cx).await;
+    let dialog = open(&fx, cx);
+    assert!(matches!(setup_of(cx, &fx), Setup::Join { error: None, .. }));
+    cx.simulate_input(NEW_PASS);
+    // A run starts (not yet finished) and the passphrase is sent into it.
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    assert!(fx.sync.read_with(cx, |sync, _| sync.is_busy()));
+    press(cx, "enter");
+    assert_eq!(gist_gets(&fx), 1, "the join did not start");
+    assert!(!dialog.read_with(cx, |dialog, cx| dialog.waiting_on_session(cx)));
+    assert_eq!(typed(cx, &dialog).0, NEW_PASS, "the text was kept");
+
+    // Nothing is locked: Esc closes the dialog.
+    press(cx, "escape");
+    assert!(modal(&fx, cx).is_none());
+}
+
+#[gpui::test]
+async fn a_refused_submit_leaves_cancel_enabled(cx: &mut TestAppContext) {
+    let (fx, cx) = refused_fixture(cx).await;
+    let dialog = open(&fx, cx);
+    cx.simulate_input(NEW_PASS);
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    press(cx, "enter");
+    assert_eq!(typed(cx, &dialog).0, NEW_PASS);
+    let dismissals = Rc::new(Cell::new(0));
+    let counter = dismissals.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&dialog, move |_, _: &DismissEvent, _| {
+            counter.set(counter.get() + 1)
+        })
+        .detach();
+    });
+    let cancel = cx.debug_bounds(CANCEL).expect("Cancel is shown");
+    click_at(cx, cancel.center());
+    assert_eq!(dismissals.get(), 1, "Cancel works");
+}
+
+/// A second dialog on the same session (another window's) must not drop the running check.
+#[gpui::test]
+async fn a_second_dialog_does_not_cancel_a_running_passphrase(cx: &mut TestAppContext) {
+    let (fx, cx) = join_fixture(cx).await;
+    open_join(&fx, cx);
+    send_wrong(cx);
+    let sync = fx.sync.clone();
+    let other = cx.new_window_entity(|window, cx| SettingsSyncModal::new(sync, window, cx));
+    let decision = other.update_in(cx, |other, window, cx| other.on_before_dismiss(window, cx));
+    assert!(matches!(decision, DismissDecision::Pending), "{decision:?}");
+
+    // The first dialog's check was not dropped: it answers.
+    cx.run_until_parked();
+    assert!(matches!(
+        setup_of(cx, &fx),
+        Setup::Join {
+            error: Some(SetupError::WrongPassphrase),
+            ..
+        }
+    ));
+}
+
+/// Copy, cut and the kill ring read the real text of a masked field: they are blocked on the
+/// passphrase fields. Paste works.
+#[gpui::test]
+async fn copy_cut_and_kill_are_blocked_in_a_passphrase_field(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
+    let dialog = open_create(&fx, cx);
+    cx.simulate_input(PASS);
+    cx.write_to_clipboard(ClipboardItem::new_string("before".to_owned()));
+
+    // Select all, copy, cut; to the start of the line, kill; to the end, yank.
+    cx.simulate_keystrokes("cmd-a cmd-c");
+    assert_eq!(clipboard_text(cx).as_deref(), Some("before"), "copy");
+    cx.simulate_keystrokes("cmd-x");
+    assert_eq!(clipboard_text(cx).as_deref(), Some("before"), "cut");
+    assert_eq!(typed(cx, &dialog).0, PASS, "cut took nothing out");
+    cx.simulate_keystrokes("ctrl-a ctrl-k");
+    assert_eq!(typed(cx, &dialog).0, PASS, "the kill took nothing out");
+    // The two with no default key, by action.
+    cx.simulate_keystrokes("cmd-a");
+    cx.dispatch_action(editor::actions::CopyAndTrim);
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some("before"),
+        "copy and trim"
+    );
+    cx.simulate_keystrokes("ctrl-a");
+    cx.dispatch_action(editor::actions::CutToEndOfLine::default());
+    assert_eq!(typed(cx, &dialog).0, PASS, "cut to the end of the line");
+    assert_eq!(clipboard_text(cx).as_deref(), Some("before"));
+    cx.simulate_keystrokes("ctrl-e ctrl-y");
+    assert_eq!(typed(cx, &dialog).0, PASS, "nothing is on the kill ring");
+    assert_eq!(clipboard_text(cx).as_deref(), Some("before"));
+
+    // Paste still works.
+    cx.write_to_clipboard(ClipboardItem::new_string("xyz".to_owned()));
+    cx.simulate_keystrokes("cmd-v");
+    assert_eq!(typed(cx, &dialog).0, format!("{PASS}xyz"));
+}
+
+/// The fields' descriptions carry the error on the field it belongs to.
+#[gpui::test]
+async fn the_field_descriptions_follow_the_entry(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
+    let dialog = open_create(&fx, cx);
+    let described = |cx: &mut VisualTestContext| {
+        dialog.read_with(cx, |dialog, cx| {
+            dialog.pass.as_ref().expect("the fields").descriptions(cx)
+        })
+    };
+    let some =
+        |first: &str, second: Option<&str>| vec![Some(first.to_owned()), second.map(str::to_owned)];
+    assert_eq!(described(cx), some("At least 12 characters", None));
+
+    cx.simulate_input("abcdefghijk");
+    assert_eq!(described(cx), some("Use at least 12 characters", None));
+    cx.simulate_input("l");
+    assert_eq!(described(cx), some("At least 12 characters", None));
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("abcdefghijk");
+    assert_eq!(
+        described(cx),
+        some(
+            "At least 12 characters",
+            Some("The passphrases do not match")
+        )
+    );
+    cx.simulate_input("l");
+    assert_eq!(described(cx), some("At least 12 characters", None));
+}
+
+#[gpui::test]
+async fn a_wrong_passphrase_is_described_on_the_field_and_the_wait_is_shown(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = join_fixture(cx).await;
+    let dialog = open_join(&fx, cx);
+    let described = |cx: &mut VisualTestContext| {
+        dialog.read_with(cx, |dialog, cx| {
+            dialog.pass.as_ref().expect("the fields").descriptions(cx)
+        })
+    };
+    assert_eq!(described(cx), [None]);
+    assert!(!shown(cx, "zenith-settings-sync-pass-checking"));
+
+    send_wrong(cx);
+    assert_eq!(
+        described(cx),
+        [Some(
+            "Checking the passphrase; available when it ends".to_owned()
+        )]
+    );
+    assert!(shown(cx, "zenith-settings-sync-pass-checking"));
+    assert!(!shown(cx, PASS_ERROR));
+
+    cx.run_until_parked();
+    assert_eq!(described(cx), [Some("Wrong passphrase".to_owned())]);
+    assert!(!shown(cx, "zenith-settings-sync-pass-checking"));
+    assert!(shown(cx, PASS_ERROR));
+}
+
+#[test]
+fn the_create_text_states_the_length_rule() {
+    assert!(CREATE_BODY.ends_with("It needs at least 12 characters."));
+    assert_eq!(MIN_HINT, "At least 12 characters");
+}
+
+/// Text typed while the first passphrase is being checked stays in the field; Enter does not send
+/// it as a second attempt.
+#[gpui::test]
+async fn typing_while_a_passphrase_is_checked_does_not_resubmit(cx: &mut TestAppContext) {
+    let (fx, cx) = join_fixture(cx).await;
+    let dialog = open_join(&fx, cx);
+    cx.simulate_input("wrong horse!!!");
+    press(cx, "enter");
+    assert!(dialog.read_with(cx, |dialog, cx| dialog.waiting_on_session(cx)));
+
+    // `simulate_input` runs the executors, so type with `press` (`key->text` makes a typed key).
+    press(cx, "a->a b->b c->c enter");
+    assert_eq!(typed(cx, &dialog).0, "abc", "the second Enter took nothing");
+    cx.run_until_parked();
+    assert_eq!(gist_gets(&fx), 1, "one attempt, not two");
+    assert_eq!(typed(cx, &dialog).0, "abc");
+}
+
+/// Esc inside a field closes the step like Esc anywhere; what was typed goes with the dialog.
+#[gpui::test]
+async fn escape_in_a_field_closes_the_step_and_drops_the_text(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
+    let dialog = open_create(&fx, cx);
+    cx.simulate_input("half a passphrase");
+    assert_eq!(typed(cx, &dialog).0, "half a passphrase");
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none());
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    assert!(dialog.read_with(cx, |dialog, _| dialog.pass.is_none()));
+}
+
+/// After a submit neither the fields nor anything the session shows holds the passphrase.
+#[gpui::test]
+async fn the_ui_holds_no_passphrase(cx: &mut TestAppContext) {
+    let (fx, cx) = join_fixture(cx).await;
+    let dialog = open_join(&fx, cx);
+    let secret = "wrong horse!!!";
+    cx.simulate_input(secret);
+    // Show is on: the fresh fields are masked again.
+    dialog.update_in(cx, |dialog, window, cx| dialog.set_show(true, window, cx));
+    press(cx, "enter");
+    assert!(!dialog.read_with(cx, |dialog, _| dialog.show));
+    for when in ["while it is checked", "after the answer"] {
+        assert_eq!(typed(cx, &dialog), (String::new(), String::new()), "{when}");
+        let seen = [
+            format!("{:?}", setup_of(cx, &fx)),
+            fx.sync.read_with(cx, |sync, _| format!("{sync:?}")),
+            dialog.read_with(cx, |dialog, _| format!("{:?}", dialog.submitted)),
+            tooltip(cx, &fx.sync).unwrap_or_default(),
+        ];
+        for text in seen {
+            assert!(!text.contains(secret), "{when}: {text}");
+        }
+        cx.run_until_parked();
+    }
+    // Esc closed nothing; closing now drops the (empty) fields.
+    cx.simulate_keystrokes("escape");
+    assert!(dialog.read_with(cx, |dialog, _| dialog.pass.is_none()));
 }

@@ -5,10 +5,11 @@
 //! What it holds: turn sync on (off), sign in with GitHub (signed out), sign out (signed in), the
 //! status row (the screen reader's way to the status; it takes focus when the status needs the
 //! user), and `Sync now`, `Try again` and `Set up again`. The sign-in code, the failed sign-in and
-//! the gist choice (56.6b) are in `steps`; the passphrase steps come with 56.6c. After a sign-in
+//! the gist choice (56.6b) and the passphrase steps (56.6c) are in `steps`. After a sign-in
 //! the dialog calls `finish_setup` itself, once for each time the status turns into
 //! `FinishSetup` or `Passphrase` while it is open. Esc, the close button and a click outside all
-//! end in `on_before_dismiss`, which closes the open setup step.
+//! end in `on_before_dismiss`, which closes the open setup step, except while a passphrase is
+//! being checked: then they are ignored (see `steps`).
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     Role, SharedString, Subscription, Window,
@@ -21,7 +22,7 @@ use zenith_ui::{DialogFrame, FocusRingExt as _, Tone, ZBanner, ZButton, tokens};
 use crate::{
     Failure, GlobalSettingsSync, NeedsYou, SettingsSync, Setup, Status, status_item::look,
 };
-use steps::{CodeShown, StepKind, step_kind};
+use steps::{CodeShown, PassFields, StepKind, step_kind};
 
 mod steps;
 #[cfg(test)]
@@ -140,7 +141,16 @@ pub(crate) struct SettingsSyncModal {
     copied_code: Option<String>,
     /// The status `finish_setup` was last started for; `None` while the status is something else.
     finish_for: Option<Status>,
+    /// The passphrase fields of the Create and Join steps; `None` for any other step.
+    pass: Option<PassFields>,
+    /// `Show` is on: the passphrase fields are not masked.
+    show: bool,
+    /// A passphrase was sent from this dialog and the session has not answered yet; the answer
+    /// moves focus back into the field. (Whether one is running is the session's to say:
+    /// `waiting_on_session`.)
+    submitted: Option<Setup>,
     pub(crate) status_focus: FocusHandle,
+    pub(crate) submit_focus: FocusHandle,
     pub(crate) cancel_focus: FocusHandle,
     pub(crate) copy_focus: FocusHandle,
     pub(crate) open_github_focus: FocusHandle,
@@ -192,6 +202,10 @@ impl SettingsSyncModal {
             radio_focus: Vec::new(),
             copied_code: None,
             finish_for: None,
+            pass: None,
+            show: false,
+            submitted: None,
+            submit_focus: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
             copy_focus: cx.focus_handle(),
             open_github_focus: cx.focus_handle(),
@@ -208,6 +222,7 @@ impl SettingsSyncModal {
             _focus: focus,
         };
         this.ensure_listed_radios(cx);
+        this.reset_fields(window, cx);
         this.finish_when_waiting(&status, cx);
         this
     }
@@ -269,8 +284,15 @@ impl SettingsSyncModal {
         });
         self.notice = notice.or(self.notice);
         self.finish_when_waiting(&status, cx);
+        // The session answered a passphrase: it shows another step now (a wrong passphrase, or the
+        // step ended).
+        let answered = self.submitted.is_some() && !self.waiting_on_session(cx);
+        if answered {
+            self.submitted = None;
+        }
         if step != self.step {
             self.step = step;
+            self.reset_fields(window, cx);
             self.last = (status, signed_in);
             self.choice = 0;
             self.ensure_listed_radios(cx);
@@ -280,6 +302,16 @@ impl SettingsSyncModal {
             }
             self.landing(&status).clone().focus(window, cx);
             return;
+        }
+        // A wrong passphrase leaves the step open and focus goes back to the field, where the user
+        // types. It goes through the dialog first, so the focus change is seen and the field is
+        // read again (with its new description).
+        self.sync_descriptions(cx);
+        if answered {
+            self.focus_handle.focus(window, cx);
+            cx.on_next_frame(window, |this, window, cx| {
+                this.focus_first_field(window, cx)
+            });
         }
         if self.last == (status, signed_in) {
             return;
@@ -359,6 +391,14 @@ impl ModalView for SettingsSyncModal {
     /// Esc, the close button and a click outside all end here: a step still open (a sign-in
     /// waiting for the code, a form) is closed with the dialog and never reopens by itself.
     fn on_before_dismiss(&mut self, _: &mut Window, cx: &mut Context<Self>) -> DismissDecision {
+        // A passphrase is being checked: closing would drop that task half way (`cancel_setup`),
+        // yet a Keychain add or the state save already running would still land. Wait for it; the
+        // step closes itself when it ends.
+        if self.waiting_on_session(cx) {
+            return DismissDecision::Pending;
+        }
+        // What was typed and not sent goes with the dialog (`cancel_setup` ends the step, and the
+        // step change drops the fields).
         self.clear_copied_code(cx);
         self.sync.update(cx, |sync, cx| sync.cancel_setup(cx));
         DismissDecision::Dismiss(true)
@@ -422,8 +462,8 @@ impl Render for SettingsSyncModal {
                 self.ensure_radios(gists.len(), cx);
                 return self.choose_step(&login, &gists, cx);
             }
-            // The passphrase steps come with 56.6c; until then the status dialog shows.
-            Setup::None | Setup::Create { .. } | Setup::Join { .. } => {}
+            Setup::Create { .. } | Setup::Join { .. } => return self.passphrase_step(&setup, cx),
+            Setup::None => {}
         }
         let notice = self.notice;
         let wanted = buttons(&status, login.is_some());

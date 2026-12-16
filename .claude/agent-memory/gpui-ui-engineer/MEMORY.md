@@ -47,3 +47,4 @@
 - [Trust revoke facts](gpui-trust-revoke-facts.md) — zenith_revoke_trust, DB seeding in tests, prompt/restart/toast APIs, utime-now restore (zenith_title_bar 9.3b ii)
 - [Trust via chip facts](gpui-trust-via-chip-facts.md) — shared popover_shell, label-wrap truncate test, 2-button tab-order trap (zenith_title_bar 9.3b iii)
 - [Run gate tooltip facts](gpui-run-gate-tooltip-facts.md) — hover-test tooltips, aria recording, first-gate counter (zenith_title_bar run.rs 9.4 R1)
+- [Sync status item facts](gpui-sync-status-item-facts.md) — key-up Enter trap, render-access tracking, theme dev-deps, selector width (zenith_settings_sync 56.5e-1)

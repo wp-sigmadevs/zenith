@@ -1,31 +1,62 @@
-//! The sign-in code step, the failed sign-in and the gist choice of the Settings Sync dialog
-//! (plan UI-56 56.6b). Each draws what `SettingsSync::setup()` says and calls one session method;
-//! the Create and Join steps come with 56.6c. The user code is shown here and copied on request;
-//! it is never logged and the modal has no `Debug`.
+//! The steps of the Settings Sync dialog (plan UI-56 56.6b and 56.6c): the sign-in code, a failed
+//! sign-in, the gist choice and the two passphrase steps. Each draws what `SettingsSync::setup()`
+//! says and calls one session method. The user code is shown here and copied on request; it is
+//! never logged and the modal has no `Debug`.
+//!
+//! The passphrase steps (Create and Join, including re-entry after a stale key) hold the typed
+//! text only in their `TextField` editors. Submitting moves the text into a `Zeroizing` and hands
+//! it to `create` or `join`; when the session took it, both fields are replaced with fresh ones
+//! (empty text, no undo history), so the UI keeps no passphrase after it. A submit the session
+//! refused (another operation runs) leaves the fields as typed. While `create` or `join` runs (the
+//! session says so, `setup_running`, so a second window's dialog waits too), the primary button is
+//! disabled and Esc, Cancel and a click outside are ignored: dismissing would drop the task through
+//! `cancel_setup`, and a Keychain add or state save already under way would still land (an orphan
+//! key or a late `state.json`). The wait ends with the derivation, one gist request and two
+//! Keychain writes; the step closes itself when it ends. Text typed during the wait stays in the
+//! field, also after a wrong answer (plan O8 said the field clears: it clears at submit, not at the
+//! answer).
+//!
+//! The fields are password inputs to a screen reader (`TextField::set_masked`), never expose their
+//! value, and carry the error or hint as their description. Copy, cut and the kill ring are
+//! blocked on them: masked text is still the real buffer to those actions.
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use gpui::{AnyElement, ClipboardItem, Context, DismissEvent, FocusHandle, Role};
-use ui::prelude::*;
-use zenith_ui::{AlertDialog, Tone, ZButton, ZRadio, tokens};
+use editor::actions;
+use gpui::{
+    AnyElement, ClipboardItem, Context, DismissEvent, Entity, FocusHandle, Focusable, Role,
+    Subscription, Window,
+};
+use ui::{ToggleState, prelude::*};
+use zenith_ui::{AlertDialog, InlineMessage, TextField, Tone, ZButton, ZCheckbox, ZRadio, tokens};
+use zeroize::Zeroizing;
 
-use super::{SettingsSyncModal, wrap};
-use crate::{Setup, SignInFailure, device_flow::VERIFICATION_URI, gist::GistSummary};
+use super::{SettingsSyncModal, paragraph, wrap};
+use crate::{
+    Setup, SetupError, SignInFailure, check_new_passphrase, device_flow::VERIFICATION_URI,
+    gist::GistSummary,
+};
 
 /// Which step the dialog draws; a change moves focus onto the new step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StepKind {
-    /// The status dialog (no step, or a passphrase step that comes with 56.6c).
+    /// The status dialog (no step).
     Plain,
     Code,
     Denied,
     Expired,
     Choose,
+    /// A new passphrase, typed twice.
+    Create,
+    /// The passphrase of an existing gist, typed once (also re-entry after a stale key).
+    Join,
 }
 
 pub(super) fn step_kind(setup: &Setup) -> StepKind {
     match setup {
-        Setup::None | Setup::Create { .. } | Setup::Join { .. } => StepKind::Plain,
+        Setup::None => StepKind::Plain,
+        Setup::Create { .. } => StepKind::Create,
+        Setup::Join { .. } => StepKind::Join,
         Setup::Code { .. } => StepKind::Code,
         Setup::SignInFailed(SignInFailure::Denied) => StepKind::Denied,
         Setup::SignInFailed(SignInFailure::Expired) => StepKind::Expired,
@@ -108,11 +139,441 @@ pub(super) fn gist_label(gist: &GistSummary) -> String {
     format!("Gist {short}, updated {when}")
 }
 
+const MISMATCH: &str = "The passphrases do not match";
+pub(super) const CREATE_BODY: &str = "Your settings are encrypted with it before they leave this Mac. GitHub \
+    cannot read them. You will type it once on each machine. If you forget it, the synced copy \
+    cannot be recovered. It needs at least 12 characters.";
+pub(super) const MIN_HINT: &str = "At least 12 characters";
+const CHECKING: &str = "Checking the passphrase…";
+const JOIN_BODY: &str = "Your synced settings are encrypted. Enter the passphrase you chose when \
+    you set up sync; it stays on this Mac in the Keychain.";
+const WAIT_HINT: &str = "Checking the passphrase; available when it ends";
+
+/// What the Create step's fields add up to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Entry {
+    /// Nothing typed yet.
+    Empty,
+    TooShort,
+    /// The first field is long enough; the second is empty.
+    Unconfirmed,
+    Mismatch,
+    Ok,
+}
+
+impl Entry {
+    /// The text shown under the fields; nothing for an untouched field.
+    pub(super) fn message(self) -> Option<&'static str> {
+        match self {
+            Self::TooShort => Some(SetupError::TooShort.text()),
+            Self::Mismatch => Some(MISMATCH),
+            Self::Empty | Self::Unconfirmed | Self::Ok => None,
+        }
+    }
+
+    /// What the disabled or enabled primary button says about itself.
+    fn hint(self, create: bool) -> &'static str {
+        match (self, create) {
+            (Self::Empty, true) => "Type a passphrase of at least 12 characters",
+            (Self::Empty, false) => "Type your passphrase",
+            (Self::TooShort, _) => SetupError::TooShort.text(),
+            (Self::Unconfirmed, _) => "Type the passphrase again to confirm it",
+            (Self::Mismatch, _) => MISMATCH,
+            (Self::Ok, true) => "Encrypts your settings with this passphrase and syncs them",
+            (Self::Ok, false) => "Unlocks your synced settings with this passphrase",
+        }
+    }
+}
+
+/// The Create step's rule: both fields agree and the passphrase passes `check_new_passphrase`
+/// (which counts characters, not bytes). A passphrase is judged as typed: two spellings of one
+/// visible text (composed and decomposed) are a mismatch here.
+pub(super) fn create_entry(first: &str, second: &str) -> Entry {
+    if first.is_empty() {
+        Entry::Empty
+    } else if check_new_passphrase(first).is_err() {
+        Entry::TooShort
+    } else if second.is_empty() {
+        Entry::Unconfirmed
+    } else if first != second {
+        Entry::Mismatch
+    } else {
+        Entry::Ok
+    }
+}
+
+/// The Join step's rule: anything typed. Whether it is the right one only the gist says.
+pub(super) fn join_entry(first: &str) -> Entry {
+    if first.is_empty() {
+        Entry::Empty
+    } else {
+        Entry::Ok
+    }
+}
+
+/// The error a passphrase step carries from the session.
+fn step_error(setup: &Setup) -> Option<SetupError> {
+    match setup {
+        Setup::Create { error, .. } | Setup::Join { error, .. } => *error,
+        _ => None,
+    }
+}
+
+/// The passphrase fields of the Create and Join steps.
+pub(super) struct PassFields {
+    /// A Create step has two fields, a Join step one.
+    create: bool,
+    first: Entity<TextField>,
+    second: Option<Entity<TextField>>,
+    /// The editors' focus handles, in Tab order.
+    pub(super) focus: Vec<FocusHandle>,
+    /// Redraw when the text changes (the match and length checks follow it).
+    _edits: Vec<Subscription>,
+}
+
+impl PassFields {
+    fn new(create: bool, window: &mut Window, cx: &mut Context<SettingsSyncModal>) -> Self {
+        let this = cx.entity().downgrade();
+        let mut edits = Vec::new();
+        let mut make = |index: isize, label: &'static str, window: &mut Window| {
+            let field = cx.new(|cx| TextField::new(window, cx, "").label(label).tab_index(index));
+            field.update(cx, |field, cx| field.set_masked(true, window, cx));
+            let editor = field.read(cx).editor().clone();
+            let this = this.clone();
+            edits.push(editor.subscribe(
+                Box::new(move |_, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.sync_descriptions(cx);
+                        cx.notify();
+                    })
+                    .ok();
+                }),
+                window,
+                cx,
+            ));
+            field
+        };
+        let first = make(
+            1,
+            if create {
+                "New passphrase"
+            } else {
+                "Passphrase"
+            },
+            window,
+        );
+        let second = create.then(|| make(2, "Confirm passphrase", window));
+        let focus = std::iter::once(&first)
+            .chain(second.as_ref())
+            .map(|field| field.focus_handle(cx))
+            .collect();
+        Self {
+            create,
+            first,
+            second,
+            focus,
+            _edits: edits,
+        }
+    }
+
+    /// The fields as typed, in `Zeroizing` at once.
+    pub(super) fn texts(&self, cx: &App) -> (Zeroizing<String>, Zeroizing<String>) {
+        let read = |field: &Entity<TextField>| Zeroizing::new(field.read(cx).text(cx));
+        (
+            read(&self.first),
+            self.second.as_ref().map(read).unwrap_or_default(),
+        )
+    }
+
+    pub(super) fn entry(&self, cx: &App) -> Entry {
+        let (first, second) = self.texts(cx);
+        if self.create {
+            create_entry(&first, &second)
+        } else {
+            join_entry(&first)
+        }
+    }
+
+    fn set_masked(&self, masked: bool, window: &mut Window, cx: &mut App) {
+        for field in std::iter::once(&self.first).chain(self.second.as_ref()) {
+            field.update(cx, |field, cx| field.set_masked(masked, window, cx));
+        }
+    }
+
+    /// Whether each field is masked.
+    #[cfg(test)]
+    pub(super) fn masked(&self, cx: &App) -> Vec<bool> {
+        std::iter::once(&self.first)
+            .chain(self.second.as_ref())
+            .map(|field| field.read(cx).is_masked())
+            .collect()
+    }
+
+    /// What each field tells a screen reader after its label.
+    #[cfg(test)]
+    pub(super) fn descriptions(&self, cx: &App) -> Vec<Option<String>> {
+        std::iter::once(&self.first)
+            .chain(self.second.as_ref())
+            .map(|field| field.read(cx).description().map(|text| text.to_string()))
+            .collect()
+    }
+
+    fn describe(&self, first: Option<&'static str>, second: Option<&'static str>, cx: &mut App) {
+        self.first.update(cx, |field, cx| {
+            field.set_aria_description(first.map(Into::into), cx)
+        });
+        if let Some(field) = &self.second {
+            field.update(cx, |field, cx| {
+                field.set_aria_description(second.map(Into::into), cx)
+            });
+        }
+    }
+}
+
 impl SettingsSyncModal {
+    /// Replaces the passphrase fields with fresh ones for the step on show (none for any other
+    /// step), masked again. A fresh editor has no text and no undo history, so nothing typed before
+    /// can come back with Cmd-Z.
+    pub(super) fn reset_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show = false;
+        self.pass = match self.step {
+            StepKind::Create => Some(PassFields::new(true, window, cx)),
+            StepKind::Join => Some(PassFields::new(false, window, cx)),
+            _ => None,
+        };
+        self.sync_descriptions(cx);
+    }
+
+    /// The session is deriving and sending a passphrase (`create` or `join`, from any window): the
+    /// step shows `Create` or `Join` and the task slot holds that task.
+    pub(super) fn waiting_on_session(&self, cx: &App) -> bool {
+        let sync = self.sync.read(cx);
+        sync.setup_running() && matches!(sync.setup(), Setup::Create { .. } | Setup::Join { .. })
+    }
+
+    /// What each field tells a screen reader after its label: the error on the field it belongs to
+    /// (too short and a session error on the first, a mismatch on the second), the wait while the
+    /// session checks, the length rule otherwise. Set when the text or the session changes, not
+    /// when drawing.
+    pub(super) fn sync_descriptions(&self, cx: &mut Context<Self>) {
+        let Some(pass) = &self.pass else {
+            return;
+        };
+        let waiting = self.waiting_on_session(cx);
+        let session_error = step_error(self.sync.read(cx).setup()).map(SetupError::text);
+        let (first, second) = if waiting {
+            (Some(WAIT_HINT), None)
+        } else {
+            match pass.entry(cx) {
+                Entry::TooShort => (Some(SetupError::TooShort.text()), None),
+                Entry::Mismatch => (session_error.or(Some(MIN_HINT)), Some(MISMATCH)),
+                _ => (session_error.or(pass.create.then_some(MIN_HINT)), None),
+            }
+        };
+        pass.describe(first, second, cx);
+    }
+
+    pub(super) fn set_show(&mut self, show: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.show = show;
+        if let Some(pass) = &self.pass {
+            pass.set_masked(!show, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Enter in a field and the primary button. Hands the text to `create` or `join`; when the
+    /// session took it (`setup_running`), the fields are replaced at once with empty ones. Does
+    /// nothing while one is running or the entry is not valid. A call the session refused (another
+    /// operation runs) leaves the typed text where it is, so nothing is lost and nothing locks.
+    pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.waiting_on_session(cx) {
+            return;
+        }
+        let create = match self.sync.read(cx).setup() {
+            Setup::Create { .. } => true,
+            Setup::Join { .. } => false,
+            _ => return,
+        };
+        let Some(pass) = self.pass.as_ref().filter(|pass| pass.create == create) else {
+            return;
+        };
+        if pass.entry(cx) != Entry::Ok {
+            return;
+        }
+        let (passphrase, _) = pass.texts(cx);
+        self.sync.update(cx, |sync, cx| {
+            if create {
+                sync.create(passphrase, cx)
+            } else {
+                sync.join(passphrase, cx)
+            }
+        });
+        if !self.sync.read(cx).setup_running() {
+            // Refused (the session is busy, or it checked the length itself): the fields keep
+            // what was typed.
+            return;
+        }
+        self.reset_fields(window, cx);
+        // When the session answers, focus is set again (see `follow`).
+        self.submitted = Some(self.sync.read(cx).setup().clone());
+        self.focus_first_field(window, cx);
+        cx.notify();
+    }
+
+    /// Focus on the first passphrase field, where the user types.
+    pub(super) fn focus_first_field(&self, window: &mut Window, cx: &mut App) {
+        if let Some(handle) = self.pass.as_ref().and_then(|pass| pass.focus.first()) {
+            handle.focus(window, cx);
+        }
+    }
+
+    /// The Create and Join steps: "Signed in to GitHub as @login", the field or fields, `Show`,
+    /// the error (an alert), `Cancel` and the primary button. The primary is disabled until the
+    /// entry is valid and while the session works on the last one.
+    pub(super) fn passphrase_step(&mut self, setup: &Setup, cx: &mut Context<Self>) -> AnyElement {
+        let (login, create) = match setup {
+            Setup::Create { login, .. } => (login, true),
+            Setup::Join { login, .. } => (login, false),
+            _ => return wrap(div(), cx),
+        };
+        let Some(pass) = self.pass.as_ref().filter(|pass| pass.create == create) else {
+            // The fields come with the step change, which the next notification delivers.
+            return wrap(div(), cx);
+        };
+        let waiting = self.waiting_on_session(cx);
+        let entry = pass.entry(cx);
+        // The line under the fields: the wait while the session checks, else the error. (The same
+        // texts are the fields' descriptions; see `sync_descriptions`.)
+        let line = if waiting {
+            Some((Tone::Info, CHECKING, "zenith-settings-sync-pass-checking"))
+        } else {
+            entry
+                .message()
+                .or(step_error(setup).map(SetupError::text))
+                .map(|text| (Tone::Error, text, "zenith-settings-sync-pass-error"))
+        };
+        let show = self.show;
+        let colors = cx.theme().colors();
+        let account = paragraph(
+            "zenith-settings-sync-pass-account",
+            format!("Signed in to GitHub as @{login}"),
+            colors.text,
+        );
+        let boxed = |id: &'static str, field: &Entity<TextField>| {
+            div().debug_selector(|| id.into()).child(field.clone())
+        };
+        // Copy, cut and the kill ring read the real buffer, masked or not: they stop here, before
+        // the editor sees them. Paste is left alone.
+        let fields = v_flex()
+            .gap(px(8.))
+            .capture_action(|_: &actions::Copy, _, cx| cx.stop_propagation())
+            .capture_action(|_: &actions::Cut, _, cx| cx.stop_propagation())
+            .capture_action(|_: &actions::CopyAndTrim, _, cx| cx.stop_propagation())
+            .capture_action(|_: &actions::KillRingCut, _, cx| cx.stop_propagation())
+            .capture_action(|_: &actions::CutToEndOfLine, _, cx| cx.stop_propagation())
+            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| this.submit(window, cx)))
+            .child(boxed("zenith-settings-sync-pass-first", &pass.first))
+            .children(
+                pass.second
+                    .as_ref()
+                    .map(|second| boxed("zenith-settings-sync-pass-second", second)),
+            );
+        let show_index = if create { 3 } else { 2 };
+        let toggle = div()
+            .debug_selector(|| "zenith-settings-sync-pass-show".into())
+            .child(
+                ZCheckbox::new(
+                    "zenith-settings-sync-pass-show",
+                    if show {
+                        ToggleState::Selected
+                    } else {
+                        ToggleState::Unselected
+                    },
+                )
+                .label(if create {
+                    "Show passphrases"
+                } else {
+                    "Show passphrase"
+                })
+                .tab_index(show_index)
+                .on_click(cx.listener(|this, state: &ToggleState, window, cx| {
+                    this.set_show(*state == ToggleState::Selected, window, cx)
+                })),
+            );
+        let enabled = entry == Entry::Ok && !waiting;
+        let hint = if waiting {
+            WAIT_HINT
+        } else {
+            entry.hint(create)
+        };
+        let (title, body, primary) = if create {
+            ("Choose a sync passphrase", CREATE_BODY, "Encrypt and sync")
+        } else {
+            ("Enter your sync passphrase", JOIN_BODY, "Unlock and sync")
+        };
+        let dialog = AlertDialog::new(
+            "zenith-settings-sync-pass-step",
+            Tone::Info,
+            title,
+            &self.focus_handle,
+        )
+        .icon(IconName::Lock)
+        .message(body)
+        .child(
+            v_flex()
+                .pt(px(8.))
+                .gap(px(8.))
+                .child(account)
+                .child(fields)
+                .child(toggle)
+                .when_some(line, |d, (tone, text, id)| {
+                    d.child(
+                        div()
+                            .debug_selector(|| id.into())
+                            .child(InlineMessage::new(tone, text)),
+                    )
+                }),
+        )
+        .footer(
+            div()
+                .debug_selector(|| "zenith-settings-sync-cancel".into())
+                .child(
+                    ZButton::secondary("zenith-settings-sync-cancel", "Cancel")
+                        .medium()
+                        .disabled(waiting)
+                        .aria_description(if waiting {
+                            WAIT_HINT
+                        } else {
+                            "Closes this dialog without setting up sync"
+                        })
+                        .tab_index(show_index + 1)
+                        .track_focus(&self.cancel_focus)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                ),
+        )
+        .footer(
+            div()
+                .debug_selector(|| "zenith-settings-sync-submit".into())
+                .child(
+                    ZButton::primary("zenith-settings-sync-submit", primary)
+                        .medium()
+                        .disabled(!enabled)
+                        .aria_description(hint)
+                        .tab_index(show_index + 2)
+                        .track_focus(&self.submit_focus)
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                ),
+        );
+        wrap(dialog, cx)
+    }
+
     /// Where focus lands when a step opens: the button that answers it, or the selected radio.
     pub(super) fn step_landing(&self, step: StepKind) -> Option<&FocusHandle> {
         match step {
             StepKind::Plain => None,
+            StepKind::Create | StepKind::Join => {
+                self.pass.as_ref().and_then(|pass| pass.focus.first())
+            }
             StepKind::Code => Some(&self.open_github_focus),
             StepKind::Denied => Some(&self.close_focus),
             StepKind::Expired => Some(&self.try_again_focus),

@@ -15,6 +15,10 @@ pub struct TextField {
     icon: Option<IconName>,
     error: Option<SharedString>,
     tab_index: Option<isize>,
+    /// The text is drawn as bullets and the field is a password input to a screen reader.
+    masked: bool,
+    /// Spoken after the label when there is no error.
+    description: Option<SharedString>,
 }
 
 impl TextField {
@@ -30,6 +34,8 @@ impl TextField {
             icon: None,
             error: None,
             tab_index: None,
+            masked: false,
+            description: None,
         }
     }
 
@@ -65,6 +71,34 @@ impl TextField {
     pub fn editor(&self) -> &Arc<dyn ErasedEditor> {
         &self.editor
     }
+
+    /// Masks the text (bullets) and makes the field a password input to a screen reader. The
+    /// field never exposes its text as an accessible value.
+    pub fn set_masked(&mut self, masked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.masked = masked;
+        self.editor.set_masked(masked, window, cx);
+        cx.notify();
+    }
+
+    pub fn is_masked(&self) -> bool {
+        self.masked
+    }
+
+    pub fn description(&self) -> Option<&SharedString> {
+        self.description.as_ref()
+    }
+
+    /// Extra text a screen reader speaks after the label; an error takes its place.
+    pub fn set_aria_description(
+        &mut self,
+        description: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.description != description {
+            self.description = description;
+            cx.notify();
+        }
+    }
 }
 
 impl Focusable for TextField {
@@ -88,7 +122,18 @@ impl Render for TextField {
         };
 
         let hover_border = c.text_placeholder;
+        // The box is the field's node for a screen reader: a label, the error or the description,
+        // and never the value of a masked field.
+        let spoken = self.error.clone().or_else(|| self.description.clone());
         let box_el = h_flex()
+            .id(("zenith-text-field", cx.entity_id()))
+            .role(if self.masked {
+                Role::PasswordInput
+            } else {
+                Role::TextInput
+            })
+            .when_some(self.label.clone(), |d, label| d.aria_label(label))
+            .when_some(spoken, |d, text| d.aria_description(text))
             .track_focus(&configured_handle)
             .h(tokens::H_INPUT)
             .w_full()
@@ -354,6 +399,34 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("zenith-field-error").is_some());
+    }
+
+    #[gpui::test]
+    fn test_masked_and_description_state(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (view, cx) = cx.add_window_view(|window, cx| FieldHost {
+            field: cx.new(|cx| TextField::new(window, cx, "Host")),
+        });
+        let field = view.read_with(cx, |host, _| host.field.clone());
+        assert!(!field.read_with(cx, |field, _| field.is_masked()));
+        assert_eq!(
+            field.read_with(cx, |field, _| field.description().cloned()),
+            None
+        );
+        cx.update(|window, app| {
+            field.update(app, |field, cx| {
+                field.set_masked(true, window, cx);
+                field.set_aria_description(Some("At least 12 characters".into()), cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(field.read_with(cx, |field, _| field.is_masked()));
+        assert_eq!(
+            field
+                .read_with(cx, |field, _| field.description().cloned())
+                .as_deref(),
+            Some("At least 12 characters")
+        );
     }
 
     struct DialogFieldProbe {

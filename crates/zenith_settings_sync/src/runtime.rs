@@ -619,6 +619,12 @@ impl SettingsSync {
         self.session.client.is_some()
     }
 
+    /// A setup task is running: finding gists, creating one or joining one. The dialog ignores
+    /// Esc and Cancel then (`cancel_setup` would drop the task).
+    pub(crate) fn setup_running(&self) -> bool {
+        self.busy == Some(Op::Setup)
+    }
+
     #[cfg(test)]
     pub(crate) fn is_busy(&self) -> bool {
         self.busy.is_some()
