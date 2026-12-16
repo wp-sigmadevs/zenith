@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 base64.workspace = true
 chrono = { workspace = true, features = ["clock"] }
+fs.workspace = true
 futures.workspace = true
 gpui.workspace = true
 http_client.workspace = true
@@ -33,6 +34,7 @@ unicode-normalization = "=0.1.25"
 zeroize.workspace = true
 
 [dev-dependencies]
+fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 http_client = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }

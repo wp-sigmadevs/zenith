@@ -14,7 +14,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
-    Header,
+    Header, Redacted,
     keychain::key_entry,
     runtime::SettingsSync,
     state::FileBase,
@@ -64,7 +64,9 @@ fn ready(cx: &mut TestAppContext, world: &World, state: &str) -> Entity<Settings
 }
 
 fn go(cx: &mut TestAppContext, sync: &Entity<SettingsSync>) {
-    sync.update(cx, |sync, cx| sync.start_run(cx));
+    sync.update(cx, |sync, cx| {
+        sync.start_run(crate::triggers::Trigger::Now, cx)
+    });
     cx.run_until_parked();
 }
 
@@ -757,7 +759,9 @@ async fn run_needs_a_ready_session_and_stops_on_disable(
     world.write_config("settings.json", NEW);
     let sync = ready(cx_b, &world, &bases(&[("settings.json", OLD)]));
     let before = state_bytes(&world);
-    sync.update(cx_b, |sync, cx| sync.start_run(cx));
+    sync.update(cx_b, |sync, cx| {
+        sync.start_run(crate::triggers::Trigger::Now, cx)
+    });
     sync.read_with(cx_b, |sync, _| assert!(sync.is_busy()));
     configure(cx_b, Some(false), None);
     cx_b.run_until_parked();
@@ -765,4 +769,53 @@ async fn run_needs_a_ready_session_and_stops_on_disable(
     assert_eq!(tooltip(cx_b, &session(cx_b)), None);
     sync.read_with(cx_b, |sync, _| assert!(!sync.is_busy()));
     assert_eq!(state_bytes(&world), before);
+}
+
+#[test]
+fn seen_after_tracks_writes_deletes_and_changes() {
+    let text = |body: &str| LocalFile::Text(Redacted::new(body.to_string()));
+    let local = BTreeMap::from([
+        ("settings.json".to_string(), text(OLD)),
+        ("keymap.json".to_string(), text("[]")),
+        ("snippets/a.json".to_string(), text("{}")),
+        ("snippets/b.json".to_string(), text("{}")),
+        (
+            "themes/t.json".to_string(),
+            LocalFile::Skipped(LocalSkip::NotUtf8),
+        ),
+    ]);
+    let write = |path: &str, body: &str| FilePlan {
+        path: path.to_string(),
+        action: FileAction::Write {
+            text: Redacted::new(body.to_string()),
+            base: FileBase::new(body),
+            backup: true,
+            merged: false,
+            dropped: Vec::new(),
+            lost_hidden: Vec::new(),
+        },
+    };
+    let plans = [
+        write("settings.json", NEW),
+        FilePlan {
+            path: "keymap.json".to_string(),
+            action: FileAction::DeleteLocal,
+        },
+        write("snippets/a.json", EDIT),
+    ];
+    let applied = Applied {
+        backup_dir: None,
+        done: vec!["settings.json".to_string(), "keymap.json".to_string()],
+        changed: vec!["snippets/a.json".to_string()],
+    };
+    let seen = seen_after(&local, &plans, &applied);
+    assert_eq!(
+        seen,
+        BTreeMap::from([
+            ("settings.json".to_string(), Some(sha256_hex(NEW))),
+            ("snippets/a.json".to_string(), None),
+            ("snippets/b.json".to_string(), Some(sha256_hex("{}"))),
+            ("themes/t.json".to_string(), None),
+        ])
+    );
 }

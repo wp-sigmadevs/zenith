@@ -8,10 +8,11 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, Utc};
+use fs::{FakeFs, Fs, PathEventKind};
 use futures::AsyncReadExt as _;
 use gpui::{
     App, AppContext as _, BackgroundExecutor, BorrowAppContext as _, Entity, Task, TestAppContext,
@@ -37,6 +38,8 @@ pub const TOKEN: &str = "gho_SECRET";
 pub const LOGIN: &str = "octo-cat";
 pub const USER_ID: u64 = 583231;
 pub const KEY: [u8; KEY_LEN] = [7u8; KEY_LEN];
+/// A 200 body for `GET /user`.
+pub const USER: &str = r#"{"login":"octo-cat","id":583231}"#;
 
 /// The events of the plan's rows: state read, token read, `GET /user`, key read, token delete.
 pub const S: &str = "read state.json";
@@ -284,6 +287,10 @@ struct GistState {
     patch_fault: Option<(Answer, bool)>,
     get_fault: Option<Answer>,
     patch_faulted: bool,
+    /// The next PATCH answers this long after it was sent (on the executor clock).
+    patch_delay: Option<Duration>,
+    /// The next GET of the gist answers this long after it was sent.
+    get_delay: Option<Duration>,
 }
 
 impl FakeGist {
@@ -306,6 +313,16 @@ impl FakeGist {
             });
         if let Some(content) = content {
             state.content = content;
+        }
+    }
+
+    /// The delay of this request, if it is the one that was slowed.
+    fn take_delay(&self, method: &Method) -> Option<Duration> {
+        let mut state = self.0.lock().expect("lock");
+        if method.as_str() == "PATCH" {
+            state.patch_delay.take()
+        } else {
+            state.get_delay.take()
         }
     }
 
@@ -360,6 +377,8 @@ pub struct World {
     pub fs: Arc<MemStateFs>,
     pub http: HttpTap,
     pub gist: FakeGist,
+    /// The fake that produces watcher events (`World::watched`); files stay on the real disk.
+    pub watch_fs: Option<Arc<FakeFs>>,
     /// The settings folder of a run: `dir/config`.
     pub dir: TempDir,
     pub config: PathBuf,
@@ -396,10 +415,14 @@ impl World {
             patch_fault: None,
             get_fault: None,
             patch_faulted: false,
+            patch_delay: None,
+            get_delay: None,
         })));
         let tap = http.clone();
         let tap_log = log.clone();
         let served = gist.clone();
+        let executor = cx.executor();
+        let delay_executor = executor.clone();
         let client = FakeHttpClient::create(move |request| {
             tap_log.push(format!("{} {}", request.method(), request.uri()));
             tap.count.fetch_add(1, Ordering::SeqCst);
@@ -408,7 +431,16 @@ impl World {
             let on_gist = request.uri().path() == format!("/gists/{GIST_ID}");
             let mut request_body = request.into_body();
             let served = served.clone();
+            let delay = if on_gist && answer.is_none() {
+                served.take_delay(&method)
+            } else {
+                None
+            };
+            let executor = delay_executor.clone();
             async move {
+                if let Some(delay) = delay {
+                    executor.timer(delay).await;
+                }
                 let answer = match answer {
                     None if on_gist => {
                         let mut bytes = Vec::new();
@@ -446,8 +478,8 @@ impl World {
             .expect("a valid date");
         let clock = Arc::new(FakeWallClock {
             start,
-            origin: cx.executor().now(),
-            executor: cx.executor(),
+            origin: executor.now(),
+            executor: executor,
         });
         let dir = TempDir::new().expect("temp dir");
         let config = dir.path().join("config");
@@ -461,6 +493,7 @@ impl World {
             clock,
             config_dir: config.clone(),
             machine: machine_tag("abc"),
+            watch: None,
         };
         Self {
             log,
@@ -468,10 +501,51 @@ impl World {
             fs,
             http,
             gist,
+            watch_fs: None,
             dir,
             config,
             deps,
         }
+    }
+
+    /// A world whose `deps.watch` is a `FakeFs` that holds the settings folder. It only produces
+    /// events (`emit`); the files themselves stay on the real disk.
+    pub async fn watched(cx: &TestAppContext) -> Self {
+        let mut world = Self::new(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(&world.config, serde_json::json!({})).await;
+        world.deps.watch = Some(fs.clone() as Arc<dyn Fs>);
+        world.watch_fs = Some(fs);
+        world
+    }
+
+    /// A watcher event for `rel` below the settings folder.
+    pub fn emit(&self, rel: &str, kind: PathEventKind) {
+        self.emit_path(&self.config.join(rel), kind);
+    }
+
+    /// A watcher event for any path.
+    pub fn emit_path(&self, path: &Path, kind: PathEventKind) {
+        let fs = self.watch_fs.as_ref().expect("a watched world");
+        fs.emit_fs_event(path, Some(kind));
+    }
+
+    /// The folders with a live watcher.
+    pub fn watched_paths(&self) -> Vec<PathBuf> {
+        self.watch_fs
+            .as_ref()
+            .map(|fs| fs.watched_paths())
+            .unwrap_or_default()
+    }
+
+    /// The next gist GET answers `delay` later on the executor clock.
+    pub fn slow_next_get(&self, delay: Duration) {
+        self.gist.0.lock().expect("lock").get_delay = Some(delay);
+    }
+
+    /// The next PATCH answers `delay` later on the executor clock, then is stored.
+    pub fn slow_next_patch(&self, delay: Duration) {
+        self.gist.0.lock().expect("lock").patch_delay = Some(delay);
     }
 
     /// Replaces what the gist holds.

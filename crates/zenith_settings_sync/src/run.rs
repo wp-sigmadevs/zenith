@@ -38,6 +38,7 @@ use crate::{
     runtime::{Deps, WallClock, clock_time, github_status},
     state::{FileBase, SyncState, sha256_hex},
     status::{Failure, NeedsYou, Status},
+    triggers::Seen,
     validators::validate_pulled,
 };
 
@@ -79,6 +80,8 @@ pub struct RunReport {
 pub(crate) struct RunDone {
     pub state: SyncState,
     pub report: RunReport,
+    /// What the settings files held when the run ended (for the echo check).
+    pub seen: Seen,
 }
 
 impl RunDone {
@@ -173,6 +176,8 @@ pub(crate) struct LocalPass {
     /// The sealed envelope to send; `None` when the remote already holds everything.
     pub next: Option<Envelope>,
     pub new_seen: u64,
+    /// What each local file held when the pass ended, written files included.
+    pub seen: Seen,
 }
 
 /// Why a path is kept out of the plan, if it is.
@@ -338,6 +343,7 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
             _ => {}
         }
     }
+    let seen = seen_after(&local.files, &plans, &applied);
     Ok(LocalPass {
         report: RunReport {
             plans,
@@ -349,7 +355,41 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
         push_bases,
         next,
         new_seen,
+        seen,
     })
+}
+
+/// The hash of each local file as the pass left it: what was read, then what was written or
+/// deleted. A file that changed under the pass, or could not be read, is `None`.
+fn seen_after(local: &BTreeMap<String, LocalFile>, plans: &[FilePlan], applied: &Applied) -> Seen {
+    let mut seen: Seen = local
+        .iter()
+        .map(|(path, file)| {
+            let hash = match file {
+                LocalFile::Text(text) => Some(sha256_hex(text.as_str())),
+                LocalFile::Skipped(_) => None,
+            };
+            (path.clone(), hash)
+        })
+        .collect();
+    for plan in plans
+        .iter()
+        .filter(|plan| applied.done.contains(&plan.path))
+    {
+        match &plan.action {
+            FileAction::Write { text, .. } => {
+                seen.insert(plan.path.clone(), Some(sha256_hex(text.as_str())));
+            }
+            FileAction::DeleteLocal => {
+                seen.remove(&plan.path);
+            }
+            _ => {}
+        }
+    }
+    for path in &applied.changed {
+        seen.insert(path.clone(), None);
+    }
+    seen
 }
 
 fn set_base(state: &mut SyncState, path: &str, base: Option<FileBase>) {
@@ -436,6 +476,7 @@ pub(crate) async fn run(
             push_bases,
             next,
             new_seen,
+            seen: seen_files,
         } = cx.background_spawn(async move { job.run() }).await?;
         let mut seen = new_seen;
         let mut bases = BTreeMap::new();
@@ -479,6 +520,7 @@ pub(crate) async fn run(
         return Ok(RunDone {
             state: saved,
             report,
+            seen: seen_files,
         });
     }
     Err(RunError::KeptChanging)

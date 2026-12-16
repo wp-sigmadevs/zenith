@@ -12,13 +12,25 @@
 //! sign_out`] deletes the token, then the key. One task slot runs one of load, sign-out or
 //! rejection at a time.
 //!
-//! One sync run (56.5c-2, `run.rs`) starts with [`SettingsSync::start_run`]; no trigger calls it
-//! yet (56.5d), there is no UI and `zenith::init` does not call this (decision D13). The run holds
-//! the task slot like a load does, and the client travels into it and back.
-//! `SyncSettings` must be registered before [`init_with`].
-use std::{path::PathBuf, sync::Arc};
+//! One sync run (56.5c-2, `run.rs`) starts with `SettingsSync::start_run`. The run holds the task
+//! slot like a load does, and the client travels into it and back.
+//!
+//! Triggers (56.5d, `triggers.rs`): a load that ends Ready arms one watcher on the settings folder
+//! and starts a run. A change event waits out the debounce, then runs; our own writes come back as
+//! events and are dropped by the echo check before any request. A trigger that arrives during a
+//! load or a run takes the one `queued` slot (the higher rank wins); a run that wrote a local file
+//! is followed by one rerun, and a rerun by none. [`SettingsSync::sync_now`] is the manual trigger.
+//! Without `Deps::watch` nothing starts on its own. There is no UI and `zenith::init` does not call
+//! this (decision D13). `SyncSettings` must be registered before [`init_with`].
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use chrono::{DateTime, NaiveDateTime, Timelike as _, Utc};
+use fs::{Fs, PathEvent, PathEventKind};
+use futures::StreamExt as _;
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, Subscription, Task};
 use http_client::HttpClient;
 use settings::{Settings as _, SettingsStore};
@@ -32,10 +44,12 @@ use crate::{
         Keychain, KeychainError, SIGNED_OUT_TEXT, SystemKeychain, delete_github_token,
         delete_github_token_if, delete_sync_key, load_github_token, load_sync_key,
     },
+    local_files::config_root,
     private_fs::DiskPrivateFs,
     run::{RunDone, RunError, RunReport, machine_tag, run},
     state::{StateError, SyncState},
     status::{ClockTime, Failure, NeedsYou, Status, rate_limit_time},
+    triggers::{Seen, Trigger, WATCH_LATENCY, echo_unchanged, synced_path},
 };
 
 #[cfg(test)]
@@ -72,6 +86,9 @@ pub struct Deps {
     pub config_dir: PathBuf,
     /// First 8 hex of SHA-256 of the host name (`machine_tag`).
     pub machine: String,
+    /// Watches the settings folder. `None` turns off every automatic run (a startup run, the
+    /// watcher, the rerun); `sync_now` still works while a load or a run is not in the way.
+    pub watch: Option<Arc<dyn Fs>>,
 }
 
 impl Deps {
@@ -86,6 +103,7 @@ impl Deps {
             clock: Arc::new(SystemWallClock),
             config_dir: paths::config_dir().clone(),
             machine: machine_tag(&sysinfo::System::host_name().unwrap_or_default()),
+            watch: Some(<dyn Fs>::global(cx)),
         })
     }
 }
@@ -119,6 +137,18 @@ pub struct SettingsSync {
     /// The operation in flight, or the last finished one; dropping it cancels it.
     task: Option<Task<()>>,
     busy: Option<Op>,
+    /// The watcher task; it holds the file watcher, so dropping it stops the watch.
+    watcher: Option<Task<()>>,
+    /// The timer that ends the quiet time after the last event.
+    debounce: Option<Task<()>>,
+    /// What the events seen so far ask for, until the debounce fires.
+    pending: Option<Trigger>,
+    /// One more run, started when the load or run in flight ends.
+    queued: Option<Trigger>,
+    /// Synced paths whose events wait in the debounce.
+    dirty: BTreeSet<String>,
+    /// What the settings files held after the last good run; `None` after a failed one.
+    seen: Option<Seen>,
     /// The last sign-out stopped at a Keychain failure: `retry` repeats it.
     sign_out_failed: bool,
     notice: Option<&'static str>,
@@ -140,6 +170,12 @@ impl SettingsSync {
             last_run: None,
             task: None,
             busy: None,
+            watcher: None,
+            debounce: None,
+            pending: None,
+            queued: None,
+            dirty: BTreeSet::new(),
+            seen: None,
             sign_out_failed: false,
             notice: None,
             _settings_watch: cx.observe_global::<SettingsStore>(|this, cx| {
@@ -185,34 +221,83 @@ impl SettingsSync {
 
     /// Starts one sync run. Does nothing unless sync is on, nothing else is running, and the
     /// session holds the state, the key and the client (a finished load). The client travels into
-    /// the task and back; `Unauthorized` hands it to `token_rejected`.
-    // The 56.5d triggers call this.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn start_run(&mut self, cx: &mut Context<Self>) {
+    /// the task and back; `Unauthorized` hands it to `token_rejected`. A `Change` whose paths all
+    /// still hold what the last run saw ends here without a request (the echo check).
+    pub(crate) fn start_run(&mut self, mut trigger: Trigger, cx: &mut Context<Self>) {
         if !self.enabled || self.busy.is_some() {
             return;
         }
-        let (Some(state), Some(key), Some(_)) = (
-            self.session.state.clone(),
-            self.session.key.clone(),
-            self.session.client.as_ref(),
-        ) else {
+        if self.session.state.is_none()
+            || self.session.key.is_none()
+            || self.session.client.is_none()
+        {
             return;
-        };
+        }
         let Some(client) = self.session.client.take() else {
             return;
         };
+        // Events still waiting in the debounce are answered by this run: their trigger is folded
+        // into it (a waiting Rescan makes a `Change` skip the echo check). The debounce is
+        // dropped only when something waited, so the task that is calling here is never dropped.
+        if let Some(waiting) = self.pending.take() {
+            self.debounce = None;
+            trigger = trigger.higher(waiting);
+        }
+        // The user's own triggers are how a settings folder that came back is noticed.
+        if matches!(trigger, Trigger::Startup | Trigger::Now) {
+            self.arm_watcher(cx);
+        }
+        self.queued = None;
+        let dirty = std::mem::take(&mut self.dirty);
+        let echo = match (trigger, &self.seen) {
+            (Trigger::Change, Some(seen)) => Some(seen.clone()),
+            _ => None,
+        };
         self.busy = Some(Op::Run);
-        self.set_status(Status::Syncing, cx);
+        // The echo path must not copy the state or the key: they are cloned only once the check
+        // says a file changed.
+        let start = echo.is_none().then(|| {
+            self.set_status(Status::Syncing, cx);
+            (self.session.state.clone(), self.session.key.clone())
+        });
         let deps = self.deps.clone();
         let settings = *SyncSettings::get_global(cx);
         let fingerprint = client.token.fingerprint();
         self.task = Some(cx.spawn(async move |this, cx| {
+            let start = match (start, echo) {
+                (Some(start), _) => start,
+                (None, Some(seen)) => {
+                    let config_dir = deps.config_dir.clone();
+                    let same = cx
+                        .background_spawn(async move { echo_unchanged(&config_dir, &dirty, &seen) })
+                        .await;
+                    if same {
+                        this.update(cx, |this, cx| {
+                            this.busy = None;
+                            this.session.client = Some(client);
+                            this.start_queued(cx);
+                        })
+                        .ok();
+                        return;
+                    }
+                    let Ok(start) = this.update(cx, |this, cx| {
+                        this.set_status(Status::Syncing, cx);
+                        (this.session.state.clone(), this.session.key.clone())
+                    }) else {
+                        return;
+                    };
+                    start
+                }
+                (None, None) => return,
+            };
+            let (Some(state), Some(key)) = start else {
+                return;
+            };
             let result = run(&deps, &client, state, key, settings, cx).await;
             this.update(cx, |this, cx| {
                 this.busy = None;
                 this.session.client = Some(client);
-                this.run_finished(result, fingerprint, cx);
+                this.run_finished(result, fingerprint, trigger, cx);
             })
             .ok();
         }));
@@ -222,11 +307,22 @@ impl SettingsSync {
         &mut self,
         result: Result<RunDone, RunError>,
         fingerprint: TokenFingerprint,
+        trigger: Trigger,
         cx: &mut Context<Self>,
     ) {
         let status = match result {
             Ok(done) => {
                 let status = done.status(self.deps.clock.now());
+                // A pull wrote local files: one rerun settles them (the merge is pushed, and the
+                // writes' echoes are known). A rerun is not followed by another, and without a
+                // watcher handle nothing starts on its own.
+                if self.deps.watch.is_some()
+                    && !done.report.applied.done.is_empty()
+                    && trigger != Trigger::AfterWrites
+                {
+                    Trigger::AfterWrites.raise(&mut self.queued);
+                }
+                self.seen = Some(done.seen);
                 self.session.state = Some(done.state);
                 self.last_run = Some(done.report);
                 status
@@ -235,9 +331,128 @@ impl SettingsSync {
                 self.token_rejected(fingerprint, cx);
                 return;
             }
-            Err(error) => error.status(self.deps.clock.as_ref()),
+            Err(error) => {
+                self.seen = None;
+                error.status(self.deps.clock.as_ref())
+            }
         };
         self.finish(status, cx);
+        self.start_queued(cx);
+    }
+
+    /// Starts the run that waited for the one that just ended.
+    fn start_queued(&mut self, cx: &mut Context<Self>) {
+        if let Some(trigger) = self.queued.take() {
+            self.start_run(trigger, cx);
+        }
+    }
+
+    /// Runs now, whatever changed: not through the echo check, not after the debounce. During a
+    /// load or a run it queues one more run. Does nothing while sync is off, while a sign-out or a
+    /// token rejection is running, or until the session is ready (a state, a key and a client).
+    /// Re-arms the watcher when its run starts (at once, or after the run it waited for), which is
+    /// how a settings folder that came back is noticed.
+    pub fn sync_now(&mut self, cx: &mut Context<Self>) {
+        if !self.enabled {
+            return;
+        }
+        match self.busy {
+            Some(Op::Load | Op::Run) => Trigger::Now.raise(&mut self.queued),
+            Some(Op::SignOut | Op::Rejected) => {}
+            None => {
+                let ready = self.session.state.is_some()
+                    && self.session.key.is_some()
+                    && self.session.client.is_some();
+                if ready {
+                    self.start_run(Trigger::Now, cx);
+                }
+            }
+        }
+    }
+
+    /// Watches the settings folder, replacing any watcher. The folder is resolved and the watch
+    /// registered on a background thread, which also holds the watcher and so drops it there. When
+    /// the folder cannot be resolved the task ends and the next run's own status says why.
+    /// (`FsWatcher::add` would wait for a missing folder to appear; that is not used: a folder that
+    /// came back is picked up by `Sync now`.)
+    fn arm_watcher(&mut self, cx: &mut Context<Self>) {
+        let Some(fs) = self.deps.watch.clone() else {
+            return;
+        };
+        let config_dir = self.deps.config_dir.clone();
+        self.watcher = Some(cx.spawn(async move |this, cx| {
+            let (tx, mut batches) = futures::channel::mpsc::unbounded();
+            let _watching = cx.background_spawn(async move {
+                let Ok(root) = config_root(&config_dir) else {
+                    return;
+                };
+                let (mut events, _watcher) = fs.watch(&root, WATCH_LATENCY).await;
+                while let Some(batch) = events.next().await {
+                    if tx.unbounded_send((root.clone(), batch)).is_err() {
+                        return;
+                    }
+                }
+            });
+            while let Some((root, batch)) = batches.next().await {
+                if this
+                    .update(cx, |this, cx| this.on_events(&batch, &root, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Cheap and on the main thread: a path filter, no file is read. Anything that matters
+    /// restarts the debounce.
+    fn on_events(&mut self, events: &[PathEvent], root: &Path, cx: &mut Context<Self>) {
+        let settings = *SyncSettings::get_global(cx);
+        let config_dir = self.deps.config_dir.clone();
+        let roots = [root, config_dir.as_path()];
+        let mut matched = false;
+        for event in events {
+            if event.kind == Some(PathEventKind::Rescan)
+                || event.path == root
+                || event.path == config_dir
+            {
+                Trigger::Rescan.raise(&mut self.pending);
+                matched = true;
+            }
+            if let Some(path) = synced_path(&event.path, &roots, &settings) {
+                self.dirty.insert(path);
+                Trigger::Change.raise(&mut self.pending);
+                matched = true;
+            }
+        }
+        if matched {
+            let quiet = settings.debounce;
+            self.debounce = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(quiet).await;
+                this.update(cx, |this, cx| this.debounce_fired(cx)).ok();
+            }));
+        }
+    }
+
+    fn debounce_fired(&mut self, cx: &mut Context<Self>) {
+        let Some(trigger) = self.pending.take() else {
+            return;
+        };
+        match self.busy {
+            Some(Op::Load | Op::Run) => trigger.raise(&mut self.queued),
+            Some(Op::SignOut | Op::Rejected) => {}
+            None => self.start_run(trigger, cx),
+        }
+    }
+
+    /// Drops the watcher, the debounce and everything waiting for them.
+    fn stop_triggers(&mut self) {
+        self.watcher = None;
+        self.debounce = None;
+        self.pending = None;
+        self.queued = None;
+        self.dirty.clear();
+        self.seen = None;
     }
 
     /// The text of the last successful sign-out, for the UI to show once.
@@ -254,6 +469,7 @@ impl SettingsSync {
             return;
         }
         self.session = Session::default();
+        self.stop_triggers();
         self.notice = None;
         self.sign_out_failed = false;
         self.busy = Some(Op::SignOut);
@@ -301,6 +517,7 @@ impl SettingsSync {
         }
         self.session.client = None;
         self.session.key = None;
+        self.stop_triggers();
         self.busy = Some(Op::Rejected);
         let deps = self.deps.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -362,6 +579,7 @@ impl SettingsSync {
                 self.busy = None;
             }
             self.session = Session::default();
+            self.stop_triggers();
             if !self.sign_out_failed {
                 self.set_status(Status::Off, cx);
             }
@@ -370,6 +588,7 @@ impl SettingsSync {
 
     fn start_load(&mut self, cx: &mut Context<Self>) {
         self.session = Session::default();
+        self.stop_triggers();
         self.notice = None;
         self.busy = Some(Op::Load);
         self.set_status(Status::Syncing, cx);
@@ -382,6 +601,14 @@ impl SettingsSync {
                 this.busy = None;
                 this.session = session;
                 this.set_status(status, cx);
+                // Only a load that ends Ready starts anything; a trigger that came during any
+                // other load end is dropped.
+                let queued = this.queued.take();
+                if status == Status::Ready && (this.deps.watch.is_some() || queued.is_some()) {
+                    let trigger =
+                        queued.map_or(Trigger::Startup, |queued| Trigger::Startup.higher(queued));
+                    this.start_run(trigger, cx);
+                }
             })
             .ok();
         }));
