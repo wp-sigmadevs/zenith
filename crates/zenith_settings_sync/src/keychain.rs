@@ -42,6 +42,18 @@ pub enum KeychainError {
 pub trait Keychain: Send + Sync + 'static {
     fn read(&self, key: &str, cx: &App) -> Task<gpui::Result<Option<(String, Vec<u8>)>>>;
     fn write(&self, key: &str, account: &str, secret: &[u8], cx: &App) -> Task<gpui::Result<()>>;
+    /// Adds the entry only if none exists for `key` under the same `account` (atomic on the real
+    /// Keychain, where server and account together are the clash key, `gpui_apple/src/keychain.rs`
+    /// `write_credentials_if_not_exists`): `Ok(false)` means one exists and was left as it was. An
+    /// entry under another account is no clash: the new one is added next to it. A call that timed
+    /// out may still land later.
+    fn write_new(
+        &self,
+        key: &str,
+        account: &str,
+        secret: &[u8],
+        cx: &App,
+    ) -> Task<gpui::Result<bool>>;
     /// A missing entry is an error here, as on the real Keychain; use [`delete_entry`].
     fn delete(&self, key: &str, cx: &App) -> Task<gpui::Result<()>>;
 }
@@ -55,6 +67,23 @@ impl Keychain for SystemKeychain {
 
     fn write(&self, key: &str, account: &str, secret: &[u8], cx: &App) -> Task<gpui::Result<()>> {
         cx.write_credentials(key, account, secret)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn write_new(
+        &self,
+        key: &str,
+        account: &str,
+        secret: &[u8],
+        cx: &App,
+    ) -> Task<gpui::Result<bool>> {
+        cx.write_credentials_if_not_exists(key, account, secret)
+    }
+
+    /// Only macOS has the atomic add; Zenith's Keychain is macOS-only.
+    #[cfg(not(target_os = "macos"))]
+    fn write_new(&self, _: &str, _: &str, _: &[u8], _: &App) -> Task<gpui::Result<bool>> {
+        Task::ready(Err(std::io::Error::other("unsupported platform").into()))
     }
 
     fn delete(&self, key: &str, cx: &App) -> Task<gpui::Result<()>> {
@@ -115,7 +144,7 @@ fn write_entry(
 /// reports a missing item as an error, so look first. There is no compare-and-delete, so read,
 /// compare and delete are not atomic. Only a load, a sign-out and a rejection share the session's
 /// one task slot and never overlap; `save_github_token` does not, so a sign-in must save through
-/// that slot (56.6), or a delete that already matched could remove the token it just stored.
+/// that slot (56.5f), or a delete that already matched could remove the token it just stored.
 fn delete_entry_if(
     keychain: &Arc<dyn Keychain>,
     entry: String,
@@ -148,7 +177,9 @@ fn delete_entry(
 }
 
 /// Stores the client's token under its login. Both were validated by `GithubClient::connect`;
-/// the login is checked again here so nothing odd can reach the Keychain.
+/// the login is checked again here so nothing odd can reach the Keychain. Tests only: a sign-in
+/// uses [`replace_github_token`].
+#[cfg(test)]
 pub fn save_github_token(
     keychain: &dyn Keychain,
     client: &GithubClient,
@@ -164,6 +195,35 @@ pub fn save_github_token(
         client.token.secret_bytes(),
         cx,
     )
+}
+
+/// What a sign-in stores (56.5f, O4): the old entry is deleted first, then the new one added only
+/// if none exists under this login, so an entry some other program created (with its own access
+/// list) is never reused, not even one that appears between the two steps under the same login
+/// (that is `Failed`). Residual: one that appears under another account is no clash for the
+/// Keychain, so the token is added next to it and a later read may return either. A write that
+/// timed out may still land later. Only a sign-in calls this, through the session's task slot.
+pub fn replace_github_token(
+    keychain: &Arc<dyn Keychain>,
+    client: &GithubClient,
+    cx: &App,
+) -> Task<Result<(), KeychainError>> {
+    if !valid_login(client.login()) {
+        return Task::ready(Err(KeychainError::BadLogin));
+    }
+    let deleted = delete_entry(keychain, GITHUB_ENTRY.to_string(), cx);
+    let keychain = keychain.clone();
+    let login = client.login().to_owned();
+    let secret = Zeroizing::new(client.token.secret_bytes().to_vec());
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        deleted.await?;
+        let write = cx.update(|cx| keychain.write_new(GITHUB_ENTRY, &login, &secret, cx));
+        match timed(write, &executor).await? {
+            true => Ok(()),
+            false => Err(KeychainError::Failed),
+        }
+    })
 }
 
 /// The stored login and token; `None` when nothing is stored. A stored value that is not a token
@@ -337,6 +397,20 @@ mod tests {
             }
             self.put(key, account, secret);
             Task::ready(Ok(()))
+        }
+
+        fn write_new(
+            &self,
+            key: &str,
+            account: &str,
+            secret: &[u8],
+            cx: &App,
+        ) -> Task<gpui::Result<bool>> {
+            if self.get(key).is_some_and(|(stored, _)| stored == account) {
+                return Task::ready(Ok(false));
+            }
+            let written = self.write(key, account, secret, cx);
+            cx.background_spawn(async move { written.await.map(|()| true) })
         }
 
         fn delete(&self, key: &str, cx: &App) -> Task<gpui::Result<()>> {

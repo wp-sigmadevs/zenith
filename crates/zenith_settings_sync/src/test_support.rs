@@ -2,7 +2,7 @@
 //! client and a wall clock that all write to one event log, so a test can pin the order of
 //! reads and requests.
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -73,23 +73,43 @@ impl EventLog {
 /// one-shot "the next read never answers".
 pub struct FakeKeychain {
     log: EventLog,
-    entries: Mutex<HashMap<String, (String, Vec<u8>)>>,
+    /// By (entry, account): the real Keychain keeps one item per server and account. `put` and
+    /// `write` replace what the entry held (one item); only `write_new` adds a second account.
+    entries: Mutex<BTreeMap<(String, String), Vec<u8>>>,
     hang_next_read: Mutex<bool>,
     /// The next read of this entry never answers (one-shot, by entry name).
     hang_read_of: Mutex<Option<String>>,
     fail_next_read: Mutex<bool>,
+    /// Another program adds this entry (key, account, secret) just before the next add-only write.
+    plant_before_write: Mutex<Option<(String, String, Vec<u8>)>>,
 }
 
 impl FakeKeychain {
     pub fn put(&self, key: &str, account: &str, secret: &[u8]) {
+        let mut entries = self.entries.lock().expect("lock");
+        entries.retain(|(entry, _), _| entry != key);
+        entries.insert((key.into(), account.into()), secret.to_vec());
+    }
+
+    /// The first item of the entry (by account), as a read returns one of them.
+    pub fn get(&self, key: &str) -> Option<(String, Vec<u8>)> {
         self.entries
             .lock()
             .expect("lock")
-            .insert(key.into(), (account.into(), secret.to_vec()));
+            .iter()
+            .find(|((entry, _), _)| entry == key)
+            .map(|((_, account), secret)| (account.clone(), secret.clone()))
     }
 
-    pub fn get(&self, key: &str) -> Option<(String, Vec<u8>)> {
-        self.entries.lock().expect("lock").get(key).cloned()
+    /// Every item of the entry, by account.
+    pub fn items(&self, key: &str) -> Vec<(String, Vec<u8>)> {
+        self.entries
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|((entry, _), _)| entry == key)
+            .map(|((_, account), secret)| (account.clone(), secret.clone()))
+            .collect()
     }
 
     pub fn hang_next_read(&self) {
@@ -104,6 +124,13 @@ impl FakeKeychain {
     /// The next read fails with an OS-looking text that must never surface.
     pub fn fail_next_read(&self) {
         *self.fail_next_read.lock().expect("lock") = true;
+    }
+
+    /// `entry` appears (under `account`) right before the next add-only write, as if another
+    /// program wrote it between the delete and the write.
+    pub fn plant_before_write(&self, entry: &str, account: &str, secret: &[u8]) {
+        *self.plant_before_write.lock().expect("lock") =
+            Some((entry.to_owned(), account.to_owned(), secret.to_vec()));
     }
 }
 
@@ -137,14 +164,38 @@ impl Keychain for FakeKeychain {
         Task::ready(Ok(()))
     }
 
+    fn write_new(
+        &self,
+        key: &str,
+        account: &str,
+        secret: &[u8],
+        _: &App,
+    ) -> Task<gpui::Result<bool>> {
+        self.log.push(format!("write {key}"));
+        let planted = self.plant_before_write.lock().expect("lock").take();
+        let mut entries = self.entries.lock().expect("lock");
+        if let Some((entry, account, secret)) = planted {
+            entries.insert((entry, account), secret);
+        }
+        // The clash is the same entry under the same account; another account is added next to it.
+        let slot = (key.to_owned(), account.to_owned());
+        if entries.contains_key(&slot) {
+            return Task::ready(Ok(false));
+        }
+        entries.insert(slot, secret.to_vec());
+        Task::ready(Ok(true))
+    }
+
     fn delete(&self, key: &str, _: &App) -> Task<gpui::Result<()>> {
         self.log.push(format!("delete {key}"));
-        let removed = self.entries.lock().expect("lock").remove(key);
-        Task::ready(
-            removed
-                .map(drop)
-                .ok_or_else(|| std::io::Error::other("item not found").into()),
-        )
+        let mut entries = self.entries.lock().expect("lock");
+        let before = entries.len();
+        entries.retain(|(entry, _), _| entry != key);
+        Task::ready(if entries.len() < before {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("item not found").into())
+        })
     }
 }
 
@@ -397,6 +448,7 @@ impl World {
             hang_next_read: Mutex::default(),
             hang_read_of: Mutex::default(),
             fail_next_read: Mutex::default(),
+            plant_before_write: Mutex::default(),
         });
         let fs = Arc::new(MemStateFs {
             log: log.clone(),

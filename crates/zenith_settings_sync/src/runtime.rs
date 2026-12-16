@@ -57,6 +57,7 @@ use crate::{
     local_files::config_root,
     private_fs::DiskPrivateFs,
     run::{RunDone, RunError, RunReport, machine_tag, run},
+    setup::{Setup, SignInEnd, sign_in_steps},
     state::{StateError, SyncState},
     status::{ClockTime, Failure, NeedsYou, Status, rate_limit_time},
     triggers::{Seen, Trigger, WATCH_LATENCY, echo_unchanged, synced_path},
@@ -118,21 +119,26 @@ impl Deps {
     }
 }
 
-/// What the one task slot is doing. Disable drops only a `Load` or a `Run`.
+/// What the one task slot is doing. Disable drops a `Load`, a `Run`, a `SignIn` or a `Setup`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     Load,
     Run,
     SignOut,
     Rejected,
+    /// The device flow of 56.5f-1.
+    SignIn,
+    /// A step after sign-in (56.5f-2 and -3).
+    #[expect(dead_code, reason = "first constructed by 56.5f-2 `finish_setup`")]
+    Setup,
 }
 
 /// What a load found. Dropped on disable, so the key leaves memory (it zeroes itself).
 #[derive(Default)]
-struct Session {
-    state: Option<SyncState>,
-    client: Option<GithubClient>,
-    key: Option<Zeroizing<[u8; KEY_LEN]>>,
+pub(crate) struct Session {
+    pub(crate) state: Option<SyncState>,
+    pub(crate) client: Option<GithubClient>,
+    pub(crate) key: Option<Zeroizing<[u8; KEY_LEN]>>,
 }
 
 pub struct SettingsSync {
@@ -142,6 +148,8 @@ pub struct SettingsSync {
     enabled: bool,
     status: Status,
     session: Session,
+    /// The open setup step, for the UI; never holds a secret.
+    setup: Setup,
     /// What the last finished run did, for the status item and the resolve dialog.
     last_run: Option<RunReport>,
     /// The operation in flight, or the last finished one; dropping it cancels it.
@@ -180,6 +188,7 @@ impl SettingsSync {
             enabled: SyncSettings::get_global(cx).enabled,
             status: Status::Off,
             session: Session::default(),
+            setup: Setup::None,
             last_run: None,
             task: None,
             busy: None,
@@ -375,7 +384,7 @@ impl SettingsSync {
         }
         match self.busy {
             Some(Op::Load | Op::Run) => Trigger::Now.raise(&mut self.queued),
-            Some(Op::SignOut | Op::Rejected) => {}
+            Some(Op::SignOut | Op::Rejected | Op::SignIn | Op::Setup) => {}
             None => {
                 if self.is_ready() {
                     self.start_run(Trigger::Now, cx);
@@ -471,7 +480,7 @@ impl SettingsSync {
         };
         match self.busy {
             Some(Op::Load | Op::Run) => trigger.raise(&mut self.queued),
-            Some(Op::SignOut | Op::Rejected) => {}
+            Some(Op::SignOut | Op::Rejected | Op::SignIn | Op::Setup) => {}
             None => self.start_run(trigger, cx),
         }
     }
@@ -502,6 +511,7 @@ impl SettingsSync {
             return;
         }
         self.session = Session::default();
+        self.clear_setup(cx);
         self.stop_triggers();
         self.notice = None;
         self.sign_out_failed = false;
@@ -612,10 +622,11 @@ impl SettingsSync {
                 self.start_load(cx);
             }
         } else {
-            if matches!(self.busy, Some(Op::Load | Op::Run)) {
+            if matches!(self.busy, Some(Op::Load | Op::Run | Op::SignIn | Op::Setup)) {
                 self.task = None;
                 self.busy = None;
             }
+            self.clear_setup(cx);
             self.session = Session::default();
             self.stop_triggers();
             if !self.sign_out_failed {
@@ -635,21 +646,96 @@ impl SettingsSync {
         self.task = Some(cx.spawn(async move |this, cx| {
             let mut session = Session::default();
             let status = load(&deps, transport, &mut session, cx).await;
-            this.update(cx, |this, cx| {
-                this.busy = None;
-                this.session = session;
-                this.set_status(status, cx);
-                // Only a load that ends Ready starts anything; a trigger that came during any
-                // other load end is dropped.
-                let queued = this.queued.take();
-                if status == Status::Ready && (this.deps.watch.is_some() || queued.is_some()) {
-                    let trigger =
-                        queued.map_or(Trigger::Startup, |queued| Trigger::Startup.higher(queued));
-                    this.start_run(trigger, cx);
-                }
-            })
-            .ok();
+            this.update(cx, |this, cx| this.load_finished(session, status, cx))
+                .ok();
         }));
+    }
+
+    /// A load, or a sign-in that reached the link check, ended with this session.
+    fn load_finished(&mut self, session: Session, status: Status, cx: &mut Context<Self>) {
+        self.busy = None;
+        self.session = session;
+        self.set_status(status, cx);
+        // Only an end that is Ready starts anything; a trigger that came during any other end is
+        // dropped.
+        let queued = self.queued.take();
+        if status == Status::Ready && (self.deps.watch.is_some() || queued.is_some()) {
+            let trigger = queued.map_or(Trigger::Startup, |queued| Trigger::Startup.higher(queued));
+            self.start_run(trigger, cx);
+        }
+    }
+
+    /// The open setup step; `Setup::None` when there is none.
+    pub fn setup(&self) -> &Setup {
+        &self.setup
+    }
+
+    pub(crate) fn show_setup(&mut self, setup: Setup, cx: &mut Context<Self>) {
+        self.setup = setup;
+        cx.notify();
+    }
+
+    /// Signs in with GitHub's device flow (56.5f-1): shows the code (`Setup::Code`), waits for the
+    /// user, saves the token, then ends at the link check a load uses (status `FinishSetup`,
+    /// `OtherAccount`, `Passphrase` or `Ready`). Does nothing unless sync is on and nothing else is
+    /// running. The status does not change while it runs; a denied or expired code ends as
+    /// `Setup::SignInFailed`, any other failure as a status.
+    pub fn sign_in(&mut self, cx: &mut Context<Self>) {
+        // A failed sign-out left the old token stored: `retry` finishes it before anything signs in.
+        if !self.enabled || self.busy.is_some() || self.sign_out_failed {
+            return;
+        }
+        self.busy = Some(Op::SignIn);
+        // What the UI shows (a closed step, the sign-out notice) goes now, not when the code comes.
+        self.clear_setup(cx);
+        if self.notice.take().is_some() {
+            cx.notify();
+        }
+        let deps = self.deps.clone();
+        let transport = self.transport.clone();
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let end = sign_in_steps(&deps, transport, &this, cx).await;
+            this.update(cx, |this, cx| this.sign_in_finished(end, cx))
+                .ok();
+        }));
+    }
+
+    fn sign_in_finished(&mut self, end: SignInEnd, cx: &mut Context<Self>) {
+        self.busy = None;
+        match end {
+            SignInEnd::Failed(failure) => self.show_setup(Setup::SignInFailed(failure), cx),
+            SignInEnd::Stopped(status) => {
+                self.setup = Setup::None;
+                self.finish(status, cx);
+            }
+            SignInEnd::Linked(session, status) => {
+                self.setup = Setup::None;
+                // The old session (if any) is replaced: its watcher and queued runs go with it.
+                self.stop_triggers();
+                self.load_finished(session, status, cx);
+            }
+        }
+    }
+
+    /// Closes the open setup step. A sign-in or setup step in flight has its task dropped (the
+    /// request, the timer and the polling go with it). A load, run, sign-out or rejection keeps
+    /// its slot: a step that is open then is a finished one (`SignInFailed`, a passphrase form),
+    /// and closing it is how the UI dismisses it.
+    pub fn cancel_setup(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.busy, Some(Op::SignIn | Op::Setup)) {
+            self.task = None;
+            self.busy = None;
+        }
+        self.setup = Setup::None;
+        cx.notify();
+    }
+
+    /// Closes the open setup step and tells the UI, if there was one.
+    fn clear_setup(&mut self, cx: &mut Context<Self>) {
+        if self.setup != Setup::None {
+            self.setup = Setup::None;
+            cx.notify();
+        }
     }
 
     /// The status an operation ends with; sync that was switched off meanwhile stays off.
@@ -672,6 +758,7 @@ impl std::fmt::Debug for SettingsSync {
             .field("enabled", &self.enabled)
             .field("status", &self.status)
             .field("busy", &self.busy)
+            .field("setup", &self.setup)
             .field("login", &self.login())
             .field("has_state", &self.session.state.is_some())
             .field("has_client", &self.session.client.is_some())
@@ -686,18 +773,9 @@ async fn load(
     session: &mut Session,
     cx: &mut AsyncApp,
 ) -> Status {
-    let fs = deps.state_fs.clone();
-    let dir = deps.state_dir.clone();
-    let state = cx
-        .background_executor()
-        .spawn(async move { SyncState::load(fs.as_ref(), &dir) })
-        .await;
-    session.state = match state {
+    session.state = match read_state(deps, cx).await {
         Ok(state) => state,
-        Err(StateError::Invalid | StateError::TooLarge) => {
-            return Status::NeedsYou(NeedsYou::StateDamaged);
-        }
-        Err(StateError::Fs(_)) => return Status::Failed(Failure::StateUnreadable),
+        Err(status) => return status,
     };
 
     let token = match cx
@@ -717,7 +795,38 @@ async fn load(
         Err(error) => return github_status(&error, deps.clock.as_ref()),
     };
     session.client = Some(client);
+    link_and_key(deps, session, cx).await
+}
 
+/// The state file, read off the main thread. A damaged or unreadable file is the status it ends a
+/// load, a sign-in or a setup step with.
+pub(crate) async fn read_state(
+    deps: &Deps,
+    cx: &mut AsyncApp,
+) -> Result<Option<SyncState>, Status> {
+    let fs = deps.state_fs.clone();
+    let dir = deps.state_dir.clone();
+    let state = cx
+        .background_executor()
+        .spawn(async move { SyncState::load(fs.as_ref(), &dir) })
+        .await;
+    match state {
+        Ok(state) => Ok(state),
+        Err(StateError::Invalid | StateError::TooLarge) => {
+            Err(Status::NeedsYou(NeedsYou::StateDamaged))
+        }
+        Err(StateError::Fs(_)) => Err(Status::Failed(Failure::StateUnreadable)),
+    }
+}
+
+/// The step a load and a sign-in share, once `session` holds the state and a connected client:
+/// no gist link is `FinishSetup`; a link to another account stops before the key; otherwise the
+/// key is read (found: `Ready` with the key in the session; missing: `Passphrase`).
+pub(crate) async fn link_and_key(deps: &Deps, session: &mut Session, cx: &mut AsyncApp) -> Status {
+    // The account check below needs the connected client; without one it must not be skipped.
+    let Some(client) = session.client.as_ref() else {
+        return Status::Failed(Failure::Unexpected);
+    };
     let link = session
         .state
         .as_ref()
@@ -726,15 +835,13 @@ async fn load(
     let Some((sync_id, owner)) = link else {
         return Status::NeedsYou(NeedsYou::FinishSetup);
     };
-    if let Some(client) = &session.client {
-        // A different id is a different account, whatever the login says; stop before the key.
-        if owner != Some(client.user_id()) {
-            return Status::NeedsYou(NeedsYou::OtherAccount);
-        }
-        // Same id, new login: a rename. Kept in memory; `state.json` changes at the next save.
-        if let Some(state) = session.state.as_mut() {
-            state.login = Some(client.login().to_owned());
-        }
+    // A different id is a different account, whatever the login says; stop before the key.
+    if owner != Some(client.user_id()) {
+        return Status::NeedsYou(NeedsYou::OtherAccount);
+    }
+    // Same id, new login: a rename. Kept in memory; `state.json` changes at the next save.
+    if let Some(state) = session.state.as_mut() {
+        state.login = Some(client.login().to_owned());
     }
     match cx
         .update(|cx| load_sync_key(deps.keychain.as_ref(), &sync_id, cx))
@@ -820,7 +927,7 @@ pub(crate) fn clock_time(now: NaiveDateTime) -> ClockTime {
     ClockTime::new(now.hour() as u8, now.minute() as u8)
 }
 
-fn keychain_status(error: KeychainError) -> Status {
+pub(crate) fn keychain_status(error: KeychainError) -> Status {
     match error {
         KeychainError::Timeout => Status::NeedsYou(NeedsYou::KeychainNoAnswer),
         _ => Status::Failed(Failure::Keychain),
