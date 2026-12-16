@@ -22,13 +22,13 @@ const PASSPHRASE: &str = "Settings sync needs you: enter your sync passphrase";
 const NO_ANSWER: &str = "Settings sync needs you: the Keychain did not answer";
 const READY: &str = "Settings sync is on";
 const SYNCING: &str = "Syncing settings…";
-const SIGN_IN_AGAIN: &str = "Sign in to GitHub again";
+const SIGN_IN_AGAIN: &str = "Settings sync needs you: sign in to GitHub again";
 const NETWORK: &str = "Settings sync failed: could not reach GitHub";
 const UNREADABLE: &str = "Settings sync failed: could not read the sync state file";
 const KEYCHAIN_FAILED: &str = "Settings sync failed: the Keychain could not complete the request";
 const UNEXPECTED: &str = "Settings sync failed: GitHub answered in an unexpected way";
 const OTHER: &str = "Settings sync needs you: this Mac syncs with a different GitHub account";
-const LIMITED: &str = "GitHub rate limit, try again after 12:31";
+const LIMITED: &str = "Settings sync paused: GitHub rate limit, try again after 12:31";
 
 fn key_entry_name() -> String {
     key_entry(SYNC_ID).unwrap()

@@ -5,7 +5,8 @@
 //! confirm prompt. 56.4 adds `github`, the only module that touches the network. 56.5c adds the
 //! local disk (`local_files` reads, `apply` backs up and writes, `private_fs` is the real file
 //! system); 56.5c-2 adds `run`, one sync run over all of them; 56.5d adds `triggers`, what starts
-//! one. The rest touches neither the network, the disk nor the UI.
+//! one; 56.5e-1 adds `status_item`, the status-bar icon and the `SyncNow` action, and `init`, the
+//! one call the app makes. The rest touches neither the network, the disk nor the UI.
 
 mod apply;
 mod backup;
@@ -27,6 +28,7 @@ mod runtime;
 mod secret_name;
 mod state;
 mod status;
+mod status_item;
 mod strip;
 mod sync_settings;
 #[cfg(test)]
@@ -50,7 +52,26 @@ pub use runtime::*;
 pub use secret_name::is_secret_name;
 pub use state::*;
 pub use status::*;
+pub use status_item::{SyncNow, SyncStatusItem};
 pub use strip::*;
 pub use sync_settings::*;
 pub use validators::*;
 pub use value_scan::*;
+
+/// Starts the session and adds the status-bar icon. Called once from `zenith::init`, which runs
+/// after the file system and the HTTP client are set up. Does nothing on a second call, and
+/// logs and does nothing if the state folder path is unusable.
+pub fn init(cx: &mut gpui::App) {
+    if cx.has_global::<GlobalSettingsSync>() {
+        return;
+    }
+    let deps = match Deps::system(cx) {
+        Ok(deps) => deps,
+        Err(error) => {
+            log::error!("settings sync is off: its state folder is unusable ({error:?})");
+            return;
+        }
+    };
+    init_with(deps, cx);
+    status_item::init(cx);
+}

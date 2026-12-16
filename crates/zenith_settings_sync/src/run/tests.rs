@@ -624,7 +624,10 @@ async fn github_errors_during_run(
     world.http.queue(Answer::status(401));
     go(cx_a, &sync);
     assert_eq!(after_ready(&world), [G, T, D]);
-    assert_eq!(text(cx_a, &sync), "Sign in to GitHub again");
+    assert_eq!(
+        text(cx_a, &sync),
+        "Settings sync needs you: sign in to GitHub again"
+    );
     assert_eq!(
         world
             .keychain
@@ -647,7 +650,7 @@ async fn github_errors_during_run(
     go(cx_b, &sync);
     assert_eq!(
         text(cx_b, &sync),
-        "GitHub rate limit, try again after 12:31"
+        "Settings sync paused: GitHub rate limit, try again after 12:31"
     );
     assert_eq!(state_bytes(&world), before);
 

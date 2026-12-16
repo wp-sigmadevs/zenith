@@ -16,6 +16,7 @@ use fs::{FakeFs, Fs, PathEventKind};
 use futures::AsyncReadExt as _;
 use gpui::{
     App, AppContext as _, BackgroundExecutor, BorrowAppContext as _, Entity, Task, TestAppContext,
+    VisualTestContext,
 };
 use http_client::{AsyncBody, FakeHttpClient, Method, Response};
 use settings::{Settings as _, SettingsStore, ZenithSettingsContent, ZenithSyncSettingsContent};
@@ -30,6 +31,7 @@ use crate::{
     run::machine_tag,
     runtime::{Deps, GlobalSettingsSync, SettingsSync, WallClock, init_with},
     seal,
+    status_item::SyncStatusItem,
 };
 
 pub const SYNC_ID: &str = "0b1c2d3e-4f50-4162-8394-a5b6c7d8e9f0";
@@ -737,6 +739,16 @@ pub fn start(cx: &mut TestAppContext, world: &World, enabled: bool) -> Entity<Se
     settings(cx, enabled);
     cx.update(|cx| init_with(world.deps.clone(), cx));
     session(cx)
+}
+
+/// The status icon in a window of its own. Needs `GlobalSettingsSync` (`start`). Sets up the theme
+/// and registers `SyncNow`, as `init` does.
+pub fn item_window(cx: &mut TestAppContext) -> (Entity<SyncStatusItem>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        crate::status_item::init(cx);
+    });
+    cx.add_window_view(|_, cx| SyncStatusItem::new(cx))
 }
 
 pub fn session(cx: &TestAppContext) -> Entity<SettingsSync> {

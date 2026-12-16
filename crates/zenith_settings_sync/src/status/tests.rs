@@ -38,7 +38,7 @@ fn status_tooltips_are_exact() {
         ),
         (
             Status::NeedsYou(NeedsYou::SignInAgain),
-            Some("Sign in to GitHub again"),
+            Some("Settings sync needs you: sign in to GitHub again"),
         ),
         (
             Status::Failed(Failure::Network),
@@ -58,7 +58,7 @@ fn status_tooltips_are_exact() {
         ),
         (
             Status::RateLimited(ClockTime::new(12, 31)),
-            Some("GitHub rate limit, try again after 12:31"),
+            Some("Settings sync paused: GitHub rate limit, try again after 12:31"),
         ),
     ];
     for (status, text) in rows {

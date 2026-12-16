@@ -90,7 +90,7 @@ impl Status {
                 "Settings sync needs you: {}",
                 match need {
                     NeedsYou::SignIn => "sign in with GitHub",
-                    NeedsYou::SignInAgain => return Some("Sign in to GitHub again".to_string()),
+                    NeedsYou::SignInAgain => "sign in to GitHub again",
                     NeedsYou::StateDamaged => "the sync state file is damaged",
                     NeedsYou::FinishSetup => "finish setting up sync",
                     NeedsYou::Passphrase => "enter your sync passphrase",
@@ -120,7 +120,9 @@ impl Status {
                     Failure::StateWrite => "could not save the sync state file",
                 }
             ),
-            Self::RateLimited(time) => format!("GitHub rate limit, try again after {time}"),
+            Self::RateLimited(time) => {
+                format!("Settings sync paused: GitHub rate limit, try again after {time}")
+            }
         };
         Some(text)
     }

@@ -25,7 +25,7 @@ const SYNCING: &str = "Syncing settings…";
 const PASSPHRASE: &str = "Settings sync needs you: enter your sync passphrase";
 const FOLDER: &str = "Settings sync failed: the settings folder is unavailable";
 const TOO_MANY: &str = "Settings sync needs you: more than 300 files to sync";
-const RATE: &str = "GitHub rate limit, try again after 12:31";
+const RATE: &str = "Settings sync paused: GitHub rate limit, try again after 12:31";
 /// The three merge texts of rows 6 and 7: base, local, remote and the clean merge.
 const B0: &str = r#"{"theme":"A","buffer_font_size":14}"#;
 const L0: &str = r#"{"theme":"B","buffer_font_size":14}"#;

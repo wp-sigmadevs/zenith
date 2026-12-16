@@ -91,6 +91,8 @@ pub fn init(cx: &mut App) {
     wire_menus(cx);
     #[cfg(feature = "terminal_agent_tabs")]
     terminal_view::zenith_agent_tab::init(cx);
+    #[cfg(feature = "settings_sync")]
+    zenith_settings_sync::init(cx);
 }
 
 /// Makes every menu rebuild apply the brand pass. `init` and its test both call this.

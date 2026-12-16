@@ -20,8 +20,8 @@
 //! events and are dropped by the echo check before any request. A trigger that arrives during a
 //! load or a run takes the one `queued` slot (the higher rank wins); a run that wrote a local file
 //! is followed by one rerun, and a rerun by none. [`SettingsSync::sync_now`] is the manual trigger.
-//! Without `Deps::watch` nothing starts on its own. There is no UI and `zenith::init` does not call
-//! this (decision D13). `SyncSettings` must be registered before [`init_with`].
+//! Without `Deps::watch` nothing starts on its own. `zenith::init` calls [`crate::init`] (56.5e-1,
+//! decision D13). `SyncSettings` must be registered before [`init_with`].
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -360,13 +360,27 @@ impl SettingsSync {
             Some(Op::Load | Op::Run) => Trigger::Now.raise(&mut self.queued),
             Some(Op::SignOut | Op::Rejected) => {}
             None => {
-                let ready = self.session.state.is_some()
-                    && self.session.key.is_some()
-                    && self.session.client.is_some();
-                if ready {
+                if self.is_ready() {
                     self.start_run(Trigger::Now, cx);
                 }
             }
+        }
+    }
+
+    /// The load finished: the session holds a state, a key and a client.
+    fn is_ready(&self) -> bool {
+        self.session.state.is_some() && self.session.key.is_some() && self.session.client.is_some()
+    }
+
+    /// What the status icon sends (`SyncNow`): `sync_now` when the session is ready or a load or
+    /// run is under way (it queues one run); otherwise `retry`, which reloads the session or
+    /// repeats a failed sign-out. While sync is off only that failed sign-out is repeated;
+    /// nothing else happens.
+    pub fn sync_now_or_retry(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_none() && !self.is_ready() {
+            self.retry(cx);
+        } else {
+            self.sync_now(cx);
         }
     }
 
