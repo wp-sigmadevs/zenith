@@ -1,0 +1,38 @@
+## Handoff — Zenith UI-56 Settings Sync — 2026-12-17 (branch `ui/00-design-tokens`)
+
+Rules still hold: push only on the owner's explicit "push"; Sonnet builds, Opus plans/reviews T2, never Fable; gates unpiped + rc; sabotage every new test (copy+touch restore); `export CARGO_INCREMENTAL=0; unset DEVELOPER_DIR`; `df -k ~` >= 30 GiB; never change an existing test (stop and flag).
+
+### Done (all local commits through e4a; last PUSHED head `d169960be1`)
+- SG-1 runtime shrink guard, SG-2 dialog shrink guard (`903b3311d0`, pushed), 56.6e-3/3b/3c all pushed.
+- e4a exec-confirm pure model: `dfe41a0518` (code), `a72cf2579b` (docs, plan fixes + e4 split). NOT pushed (ahead 2).
+- Gates after last edit: fmt rc 0, nextest 795/795 rc 0, clippy rc 0, `cargo check -p zenith` rc 0, grep gate rc 1.
+- Reviews: security R1 2 SHOULDs fixed, R2 ship; code pass with notes.
+
+### Next
+1. Owner: "push" for the 2 local commits (run `git log --oneline origin/ui/00-design-tokens..HEAD` + `git show --stat` first).
+2. e4b exec-confirm list view (gpui-ui-engineer, Sonnet, T2). Requirements: remove the `#![cfg_attr(not(test), expect(dead_code ...))]` block in `dialog/exec.rs` (gate `rg -n 'expect\(dead_code' crates/zenith_settings_sync/src/dialog/exec.rs` rc 1); wrap long rows, never clip (C3); cut badge and Show full value only from `Row.cut` (C2); compare `pending_exec()` with `approve()`, not counts (C5); Not now default (Enter/Esc) calling `decline_exec` per `files()`; Apply disabled until `can_apply()`; ignore click_count > 1 on Apply; disable while syncing; `sync_now` after approve. Reviews: security, accessibility, performance (all Opus). Do not ship between e4b and e4c.
+3. e4c Show full value view (uniform_list of 64-byte rows, built once on click; Esc/Enter = Back).
+4. e5 rollback UI: an Opus planner was launched (read-only); if its report is lost, re-run `lead-engineer` with the §7 e5 row. e6a rekey runtime, e6b rekey UI.
+5. Owner check (VoiceOver, light/dark, toasts, real Keychain + GitHub), then bundle build (ON HOLD at owner's request), then beta.4 by PR into main only on the owner's word.
+
+### Open owner decisions
+- O1: Enter on a snippet/theme deleted here = Keep local (deletes remote for all machines); a11y reviewer recommends Use remote. Unchanged.
+- Decide-later button not built. Checkbox label wrap fix in `zenith_ui` choice.rs undecided. T10 shrink-guard wording needs the owner's text.
+
+### Open risks (all in UI-56 plan §7)
+C1 Not now does not cancel an already-recorded answer (runtime); Merge.../Apply merge have no click filter; recreate note shows under a held file; classify cut-tail C1, shown-path cut C4; PBKDF2 test `envelope::tests::every_space_separator_derives_the_ascii_space_key` ~50 s vs 60 s limit under load; nothing from 56.5/56.6 has run in the real app, Keychain or GitHub.
+
+### Notes
+- Scanner false positives: subagent reports with exec/ExecChange vocabulary trip "hidden eval/exec"; plan doc lines 14 and 274 hold placeholder credential-shaped URLs (hosts `host`, `h.io`), not real.
+- Leave `.claude/agent-memory/*` out of commits. Hook rejects non-conventional commit messages; run commit as its own command (a compound with a heredoc was rejected once).
+
+### e5 plan (Opus planner, read at d169960be1; report otherwise lost)
+- Chunks serial, all T2, after e4b/e4c: e5a rust-core-engineer (~140 lines: payload `written_at_text`, `RunError::Rollback(Rollback, Option<DateTime>)`, `rollback_saved_at()`, `gist_id()`, `gist_page(id)` with `is_gist_id` check, new `dialog/rollback.rs` model with `expect(dead_code)`); e5b gpui-ui-engineer (~140: rollback step, focus/landing/follow branches, `first_click` pub(super), remove dead_code); e5c gpui-ui-engineer (~80: four kind checkboxes `zenith.sync.<kind>`, settings observer, Open gist link, update `tab_cycles_the_section` (flag to reviewer), fix "private GitHub gist" doc comments in settings_content/src/zenith.rs:71,522). ~360 lines total vs plan ~170.
+- Behaviour: step shows when status NeedsYou(Rollback); texts show only version numbers + decrypted `written_at` (printable ASCII, no remote strings); buttons Open gist (link), Not now (primary, default, Enter/Esc), Use it anyway (danger, first click only, calls `accept_rollback(model.shown)` then `sync_now` once; stale -> note + Not now focus); Enter on dialog = Not now.
+- Test rows A1-A6 (runtime/model), B1-B11 (dialog), C1-C5 (section); literal text in the planner report is lost: re-run lead-engineer if needed.
+- Owner questions (recommendation): 1 show saved date? yes. 2 link to gist page not /revisions: gist page. 3 disable kind checkboxes while syncing? no. 4 add "Keep this Mac's copy" repair as a separate T2 chunk: yes, plan it. 5 Not now closes the dialog: yes.
+- Risks: accept bound to version numbers not content (consider SHA-256); accept survives a failed run; rollback step hides Sign out/Set up again/checkboxes; Use it anyway spreads the older copy to other Macs (O5).
+- Plan-doc fixes still to apply: replace 56.6e-5 row with e5a/b/c; rename row `rollback_enter_does_nothing` -> `rollback_enter_sends_nothing`; add "Rollback prompt" subsection to §1.
+
+### Owner decisions 2026-12-17 (e5 questions, "go with your recommendation")
+Q1 show saved date: yes. Q2 link to gist page: yes. Q3 kind checkboxes stay enabled while syncing. Q4 plan "Keep this Mac's copy" as a separate T2 chunk (e5d, after e5c). Q5 Not now closes the dialog. "push" was NOT said: the 2 local commits (`dfe41a0518`, `a72cf2579b`) are still unpushed.
