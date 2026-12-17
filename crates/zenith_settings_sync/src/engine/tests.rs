@@ -144,7 +144,8 @@ fn a_conflict_on_the_keymap_backs_up_the_old_local_bytes() {
         action,
         FileAction::Conflict {
             keys: vec!["[0]".into()],
-            mergeable: true
+            mergeable: true,
+            shrink: None,
         }
     );
     assert!(action.backs_up_local());
@@ -208,7 +209,8 @@ fn a_real_conflict_lists_the_keys_and_resolutions_apply() {
         plan_file("settings.json", &input, &options),
         FileAction::Conflict {
             keys: vec!["a".into()],
-            mergeable: true
+            mergeable: true,
+            shrink: None,
         }
     );
     let go = |resolution| resolve_conflict("settings.json", &input, &options, &resolution);
@@ -240,6 +242,7 @@ fn a_conflict_that_cannot_be_merged_offers_only_keep_or_use() {
     let expected = FileAction::Conflict {
         keys: vec![],
         mergeable: false,
+        shrink: None,
     };
     assert_eq!(plan("templates/T.php", &input), expected);
     let input = FileInput {
@@ -642,7 +645,8 @@ fn a_pull_never_silently_drops_a_local_secret_with_its_removed_parent() {
             plan("settings.json", &input),
             FileAction::Conflict {
                 keys: vec![],
-                mergeable: false
+                mergeable: false,
+                shrink: None,
             },
             "{remote}"
         );
@@ -672,7 +676,8 @@ fn a_pull_never_silently_drops_a_local_secret_with_its_removed_parent() {
         plan("settings.json", &input),
         FileAction::Conflict {
             keys: vec![],
-            mergeable: false
+            mergeable: false,
+            shrink: None,
         }
     );
     // A remote that only changes a visible key inside `terminal` keeps the secret.
@@ -1258,6 +1263,7 @@ fn x6_a_copilot_enterprise_uri_the_migration_moves_is_asked_about() {
 const NO_MERGE: FileAction = FileAction::Conflict {
     keys: Vec::new(),
     mergeable: false,
+    shrink: None,
 };
 
 /// A file with no local copy, a remote copy and an older base: the conflict, `Keep local`

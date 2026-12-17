@@ -8,6 +8,7 @@ use crate::{
     files::check_path,
     run::ConflictId,
     runtime::SettingsSync,
+    shrink::Shrink,
 };
 
 /// A conflict the last run left open.
@@ -22,6 +23,9 @@ pub struct PendingConflict {
     /// Which sides hold the file: with one side missing, the answer that picks it settles the
     /// conflict without copying anything (see [`PendingConflict::outcome`]).
     pub sides: Sides,
+    /// Set when the local file would shrink the remote one; `held` says the run stopped a push
+    /// for it (Keep local then uploads anyway, Use remote backs up and pulls).
+    pub shrink: Option<Shrink>,
 }
 
 impl PendingConflict {
@@ -49,7 +53,11 @@ impl SettingsSync {
             .iter()
             .filter(|plan| run.conflict_ids.contains_key(&plan.path))
             .filter_map(|plan| match &plan.action {
-                FileAction::Conflict { keys, mergeable } => {
+                FileAction::Conflict {
+                    keys,
+                    mergeable,
+                    shrink,
+                } => {
                     let open = run.conflict_ids.get(&plan.path)?;
                     Some(PendingConflict {
                         path: plan.path.clone(),
@@ -57,6 +65,7 @@ impl SettingsSync {
                         mergeable: *mergeable,
                         id: open.id.clone(),
                         sides: open.sides,
+                        shrink: shrink.clone(),
                     })
                 }
                 _ => None,
@@ -66,7 +75,8 @@ impl SettingsSync {
 
     /// Records the user's choice per file, bound to the conflict the dialog showed (`id` from
     /// `pending_conflicts`). An answer whose id is not the open conflict's id now, or whose path
-    /// is not an open conflict, is ignored. Returns how many answers were recorded; fewer than
+    /// is not an open conflict, is ignored, and so is a `Merge` answer for a conflict that is not
+    /// mergeable. Returns how many answers were recorded; fewer than
     /// were sent means the dialog is stale. Starts nothing: the caller runs `sync_now` once.
     pub fn resolve_conflicts(&mut self, answers: Vec<(String, ConflictId, Resolution)>) -> usize {
         if !self.answerable() {
@@ -77,6 +87,20 @@ impl SettingsSync {
         };
         let mut recorded = 0;
         for (path, id, resolution) in answers {
+            // A merge answer needs a mergeable conflict: for a held push it would upload anyway.
+            let mergeable = run.plans.iter().any(|plan| {
+                plan.path == path
+                    && matches!(
+                        plan.action,
+                        FileAction::Conflict {
+                            mergeable: true,
+                            ..
+                        }
+                    )
+            });
+            if matches!(resolution, Resolution::Merge(_)) && !mergeable {
+                continue;
+            }
             if run
                 .conflict_ids
                 .get(&path)

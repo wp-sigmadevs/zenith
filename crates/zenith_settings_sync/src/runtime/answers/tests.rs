@@ -773,3 +773,201 @@ async fn n3_outcome_is_none_for_a_path_the_sync_does_not_handle(cx: &mut TestApp
         assert_eq!(conflict.outcome(&Resolution::UseRemote), None, "{path}");
     }
 }
+
+// 56.6e-3c-1: a push that would shrink the shared copy is held for the user.
+
+const SYNCED4: &str =
+    r#"{"theme":"One Dark","vim_mode":true,"tab_size":2,"languages":{"PHP":{"tab_size":4}}}"#;
+const SMALL: &str = r#"{"theme":"Driftwood","ui_font_size":16}"#;
+
+fn e1_shrink(held: bool) -> Option<Shrink> {
+    Some(Shrink {
+        names: ["languages", "tab_size", "vim_mode"]
+            .map(String::from)
+            .to_vec(),
+        removed: 3,
+        changed: 1,
+        total: 4,
+        held,
+    })
+}
+
+/// The remote is what the last run saw (the base), and the local file is a small new one.
+async fn shrunk(cx: &mut TestAppContext) -> (World, Entity<SettingsSync>) {
+    let world = World::new(cx);
+    world.set_remote(&remote(&[("settings.json", SYNCED4)], 3));
+    world.write_config("settings.json", SMALL);
+    let sync = ready(cx, &world, &bases(&[("settings.json", SYNCED4)]));
+    go(cx, &sync);
+    (world, sync)
+}
+
+#[gpui::test]
+async fn r1_a_push_that_shrinks_the_remote_is_held_as_a_conflict(cx: &mut TestAppContext) {
+    let (world, sync) = shrunk(cx).await;
+    assert_eq!(after_ready(&world), [G]);
+    assert_eq!(world.stored_envelope().generation, 3);
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(SMALL));
+    assert_eq!(
+        world.saved_state().unwrap().files["settings.json"],
+        FileBase::new(SYNCED4)
+    );
+    assert!(
+        world
+            .fs
+            .paths_under(Path::new("/settings_sync/backups"))
+            .is_empty()
+    );
+    assert_eq!(text(cx, &sync), CONFLICT);
+    let open = pending(cx, &sync);
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].shrink, e1_shrink(true));
+    assert_eq!(open[0].sides, Sides::Both);
+    assert!(!open[0].mergeable);
+}
+
+#[gpui::test]
+async fn r2_keep_local_on_a_held_push_uploads_it(cx: &mut TestAppContext) {
+    let (world, sync) = shrunk(cx).await;
+    assert_eq!(resolve(cx, &sync, Resolution::KeepLocal), 1);
+    go(cx, &sync);
+    assert_eq!(after_ready(&world), [G, G, G, P]);
+    assert_eq!(world.stored_envelope().generation, 4);
+    assert_eq!(
+        parse(world.stored_payload().text("settings.json").unwrap()),
+        parse(SMALL)
+    );
+    assert_eq!(text(cx, &sync), SYNCED);
+    go(cx, &sync);
+    assert_eq!(after_ready(&world), [G, G, G, P, G]);
+    assert_eq!(text(cx, &sync), SYNCED);
+}
+
+#[gpui::test]
+async fn r3_a_local_edit_after_the_answer_asks_again(cx: &mut TestAppContext) {
+    let (world, sync) = shrunk(cx).await;
+    let old = pending(cx, &sync)[0].id.clone();
+    assert_eq!(resolve(cx, &sync, Resolution::KeepLocal), 1);
+    world.write_config(
+        "settings.json",
+        r#"{"theme":"Driftwood","ui_font_size":17}"#,
+    );
+    go(cx, &sync);
+    assert_eq!(after_ready(&world), [G, G]);
+    assert_eq!(text(cx, &sync), CONFLICT);
+    let open = pending(cx, &sync);
+    assert_eq!(open.len(), 1);
+    assert_ne!(open[0].id, old);
+}
+
+#[gpui::test]
+async fn r4_use_remote_on_a_held_push_backs_up_and_downloads(cx: &mut TestAppContext) {
+    let (world, sync) = shrunk(cx).await;
+    assert_eq!(resolve(cx, &sync, Resolution::UseRemote), 1);
+    go(cx, &sync);
+    assert_eq!(after_ready(&world), [G, G]);
+    assert_eq!(
+        parse(&world.read_config("settings.json").unwrap()),
+        parse(SYNCED4)
+    );
+    assert_eq!(
+        world.fs.get(&Path::new(RUN).join("settings.json")),
+        Some(SMALL.as_bytes().to_vec())
+    );
+    assert_eq!(text(cx, &sync), SYNCED);
+}
+
+/// The 56.6e-3b sequence: a deleted file, `Keep local` (the base moves to the remote), and then
+/// the app writes its real template back. The remote is the template plus one key of the user's
+/// and another theme: too little is lost for the counts, so only the template rule holds it.
+#[gpui::test]
+async fn r5_a_recreated_template_does_not_overwrite_the_remote(cx: &mut TestAppContext) {
+    const TEMPLATE: &str =
+        include_str!("../../../../../assets/settings/initial_user_settings.json");
+    let mut synced =
+        match crate::jsonc::parse(TEMPLATE).map(|parsed| crate::jsonc::to_json(&parsed.root)) {
+            Ok(Value::Object(object)) => object,
+            other => panic!("{other:?}"),
+        };
+    synced.insert("vim_mode".into(), true.into());
+    synced.insert("theme".into(), "One Dark".into());
+    let synced = Value::Object(synced).to_string();
+    let world = World::new(cx);
+    world.set_remote(&remote(&[("settings.json", &synced)], 3));
+    let sync = ready(cx, &world, &bases(&[("settings.json", OLD)]));
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), CONFLICT);
+    assert_eq!(resolve(cx, &sync, Resolution::KeepLocal), 1);
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert_eq!(
+        world.saved_state().unwrap().files["settings.json"],
+        FileBase::new(&synced)
+    );
+
+    world.write_config("settings.json", TEMPLATE);
+    go(cx, &sync);
+    assert!(!after_ready(&world).iter().any(|event| event == P));
+    assert_eq!(text(cx, &sync), CONFLICT);
+    let open = pending(cx, &sync);
+    let shrink = open[0].shrink.as_ref().unwrap();
+    assert_eq!(shrink.names, ["vim_mode"]);
+    assert_eq!((shrink.removed, shrink.changed, shrink.total), (1, 1, 11));
+    assert!(shrink.held);
+}
+
+#[gpui::test]
+async fn r6_a_template_keymap_over_a_bound_one_is_held(cx: &mut TestAppContext) {
+    const KEYS: &str =
+        r#"[{"context":"Editor","bindings":{"cmd-k":"editor::Fold","cmd-j":"editor::Unfold"}}]"#;
+    let world = World::new(cx);
+    world.set_remote(&remote(&[("keymap.json", KEYS)], 3));
+    world.write_config(
+        "keymap.json",
+        include_str!("../../../../../assets/keymaps/initial.json"),
+    );
+    let sync = ready(cx, &world, &bases(&[("keymap.json", KEYS)]));
+    go(cx, &sync);
+    assert_eq!(after_ready(&world), [G]);
+    assert_eq!(text(cx, &sync), CONFLICT);
+    let open = pending(cx, &sync);
+    assert_eq!(open[0].path, "keymap.json");
+    assert_eq!(
+        open[0].shrink,
+        Some(Shrink {
+            names: Vec::new(),
+            removed: 2,
+            changed: 0,
+            total: 2,
+            held: true
+        })
+    );
+}
+
+#[gpui::test]
+async fn r7_losing_one_key_of_three_still_pushes(cx: &mut TestAppContext) {
+    const REMOTE3: &str = r#"{"a":1,"b":2,"c":3}"#;
+    let world = World::new(cx);
+    world.set_remote(&remote(&[("settings.json", REMOTE3)], 3));
+    world.write_config("settings.json", r#"{"a":1,"b":2}"#);
+    let sync = ready(cx, &world, &bases(&[("settings.json", REMOTE3)]));
+    go(cx, &sync);
+    assert_eq!(after_ready(&world), [G, G, P]);
+    assert_eq!(world.stored_envelope().generation, 4);
+    assert_eq!(text(cx, &sync), SYNCED);
+}
+
+#[gpui::test]
+async fn s_a_a_merge_answer_for_a_conflict_that_cannot_merge_is_ignored(cx: &mut TestAppContext) {
+    let (_world, sync) = shrunk(cx).await;
+    assert_eq!(resolve(cx, &sync, Resolution::Merge(Vec::new())), 0);
+    assert_eq!(
+        resolve(
+            cx,
+            &sync,
+            Resolution::Merge(vec![("theme".to_string(), Side::Remote)])
+        ),
+        0
+    );
+    assert!(sync.read_with(cx, |sync, _| sync.answers().resolutions.is_empty()));
+}

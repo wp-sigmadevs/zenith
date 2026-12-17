@@ -9,6 +9,7 @@ use crate::{
     classify::{ExecChange, exec_changes, keymap_exec_changes},
     files::{FileKind, PathError, check_path},
     merge::{MergeError, Merged, Side, merge_json},
+    shrink::{Shrink, shrink_of},
     state::{FileBase, sha256_hex},
     strip::{Dropped, StripError, hidden_added, prepare_for_push},
     validators::effective_text,
@@ -159,10 +160,13 @@ pub enum FileAction {
         dropped: Vec<Dropped>,
     },
     /// Both sides changed. Local is backed up first. `keys` are the conflicting key paths when
-    /// `mergeable`; otherwise the choices are Keep local or Use remote only.
+    /// `mergeable`; otherwise the choices are Keep local or Use remote only. `shrink` is set when
+    /// the local file would shrink the remote one (see `Shrink`); `held` says the run turned a
+    /// plain push into this conflict.
     Conflict {
         keys: Vec<String>,
         mergeable: bool,
+        shrink: Option<Shrink>,
     },
     Skipped(Skip),
 }
@@ -352,7 +356,7 @@ pub(crate) fn plan_file(
     let l = prepared.local.as_deref().map(sha256_hex);
     let r = prepared.remote.as_ref().map(|(text, _)| sha256_hex(text));
     let b = input.base.map(|base| base.base_sha256.as_str());
-    match decide(l.as_deref(), r.as_deref(), b, deletable(prepared.kind)) {
+    let action = match decide(l.as_deref(), r.as_deref(), b, deletable(prepared.kind)) {
         Decision::Nothing => FileAction::Nothing,
         Decision::Push => push(&prepared),
         Decision::BaseOnly => FileAction::SetBase {
@@ -365,6 +369,41 @@ pub(crate) fn plan_file(
         Decision::DeleteLocal => FileAction::DeleteLocal,
         Decision::Pull => pull(input, &prepared, options, false),
         Decision::Conflict => conflict(input, &prepared, options),
+    };
+    guard(&prepared, action, true)
+}
+
+/// The push shrink guard, applied last so every route to a push sees it. An automatic push that
+/// would shrink the remote file is held as a conflict that offers Keep local or Use remote; a
+/// conflict that is open anyway carries the same facts. An answer (`automatic` = false) is never
+/// held: Keep local is the user's word. Not part of `push`, which `Keep local`, `leave_both` and
+/// `finish` share.
+fn guard(prepared: &Prepared, action: FileAction, automatic: bool) -> FileAction {
+    let (Some(local), Some((remote, _))) = (&prepared.local, &prepared.remote) else {
+        return action;
+    };
+    match action {
+        FileAction::Push { .. } if automatic => match shrink_of(prepared.kind, local, remote) {
+            Some(shrink) => FileAction::Conflict {
+                keys: Vec::new(),
+                mergeable: false,
+                shrink: Some(Shrink {
+                    held: true,
+                    ..shrink
+                }),
+            },
+            None => action,
+        },
+        FileAction::Conflict {
+            keys,
+            mergeable,
+            shrink: None,
+        } => FileAction::Conflict {
+            keys,
+            mergeable,
+            shrink: shrink_of(prepared.kind, local, remote),
+        },
+        other => other,
     }
 }
 
@@ -382,7 +421,7 @@ pub fn resolve_conflict(
         Ok(prepared) => prepared,
         Err(skip) => return Ok(FileAction::Skipped(skip)),
     };
-    Ok(match resolution {
+    let action = match resolution {
         Resolution::KeepLocal => match (&prepared.local, deletable(prepared.kind)) {
             (Some(_), _) => push(&prepared),
             (None, true) => FileAction::DeleteRemote,
@@ -412,7 +451,10 @@ pub fn resolve_conflict(
                 Err(action) => action,
             }
         }
-    })
+    };
+    // A merge that ends in a push is automatic: only `Keep local` uploads a shrinking file.
+    let automatic = matches!(resolution, Resolution::Merge(_));
+    Ok(guard(&prepared, action, automatic))
 }
 
 /// Which sides of a conflict hold the file.
@@ -537,6 +579,7 @@ fn unmergeable() -> FileAction {
     FileAction::Conflict {
         keys: Vec::new(),
         mergeable: false,
+        shrink: None,
     }
 }
 
@@ -557,6 +600,7 @@ fn conflict(input: &FileInput<'_>, prepared: &Prepared, options: &PlanOptions<'_
         Ok(merged) => FileAction::Conflict {
             keys: merged.conflicts,
             mergeable: true,
+            shrink: None,
         },
         Err(action) => action,
     }
