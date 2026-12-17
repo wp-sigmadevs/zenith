@@ -29,8 +29,10 @@ use zenith_ui::{DialogFrame, FocusRingExt as _, Tone, ZBanner, ZButton, tokens};
 use crate::{
     Failure, GlobalSettingsSync, NeedsYou, SettingsSync, Setup, Status, status_item::look,
 };
+use conflicts::ConflictQueue;
 use steps::{CodeShown, PassFields, StepKind, step_kind};
 
+mod conflicts;
 mod steps;
 #[cfg(test)]
 mod tests;
@@ -169,6 +171,8 @@ pub(crate) struct SettingsSyncModal {
     /// moves focus back into the field. (Whether one is running is the session's to say:
     /// `waiting_on_session`.)
     submitted: Option<Setup>,
+    /// The conflict queue (56.6e-3): built when the status is a conflict, dropped with the dialog.
+    queue: Option<ConflictQueue>,
     pub(crate) status_focus: FocusHandle,
     pub(crate) submit_focus: FocusHandle,
     pub(crate) cancel_focus: FocusHandle,
@@ -182,6 +186,9 @@ pub(crate) struct SettingsSyncModal {
     pub(crate) set_up_again_focus: FocusHandle,
     pub(crate) try_again_focus: FocusHandle,
     pub(crate) sync_now_focus: FocusHandle,
+    pub(crate) keep_local_focus: FocusHandle,
+    pub(crate) use_remote_focus: FocusHandle,
+    pub(crate) merge_focus: FocusHandle,
     _observe: Subscription,
     _focus: Subscription,
 }
@@ -226,6 +233,10 @@ impl SettingsSyncModal {
             show: false,
             show_note: None,
             submitted: None,
+            queue: None,
+            keep_local_focus: cx.focus_handle(),
+            use_remote_focus: cx.focus_handle(),
+            merge_focus: cx.focus_handle(),
             submit_focus: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
             copy_focus: cx.focus_handle(),
@@ -245,6 +256,9 @@ impl SettingsSyncModal {
         this.ensure_listed_radios(cx);
         this.reset_fields(window, cx);
         this.finish_when_waiting(&status, cx);
+        if matches!(this.sync.read(cx).setup(), Setup::None) {
+            this.refresh_queue(&status, cx);
+        }
         this
     }
 
@@ -282,6 +296,14 @@ impl SettingsSyncModal {
     fn landing(&self, status: &Status) -> &FocusHandle {
         if let Some(handle) = self.step_landing(self.step) {
             handle
+        } else if self.queue.is_some() {
+            // A run goes: the buttons are off, so focus rests on the dialog itself (Esc still
+            // reaches the queue and closes it).
+            if *status == Status::Syncing {
+                &self.focus_handle
+            } else {
+                &self.keep_local_focus
+            }
         } else if *status == Status::Off {
             &self.turn_on_focus
         } else {
@@ -305,6 +327,16 @@ impl SettingsSyncModal {
         });
         self.notice = notice.or(self.notice);
         self.finish_when_waiting(&status, cx);
+        // A new status is a new run's answer: the queue follows it (fresh ids), see `refresh_queue`.
+        if self.last.0 != status && matches!(self.sync.read(cx).setup(), Setup::None) {
+            let had_queue = self.queue.is_some();
+            self.refresh_queue(&status, cx);
+            // The queue came, went or was rebuilt behind the user's focus (a background run
+            // ended, or switched sync off): focus goes where `landing` says, not where it was.
+            if had_queue || self.queue.is_some() {
+                self.landing(&status).clone().focus(window, cx);
+            }
+        }
         // The session answered a passphrase: it shows another step now (a wrong passphrase, or the
         // step ended).
         let answered = self.submitted.is_some() && !self.waiting_on_session(cx);
@@ -497,6 +529,9 @@ impl Render for SettingsSyncModal {
             }
             Setup::Create { .. } | Setup::Join { .. } => return self.passphrase_step(&setup, cx),
             Setup::None => {}
+        }
+        if self.queue.is_some() {
+            return self.conflict_step(cx);
         }
         let notice = self.notice;
         let wanted = buttons(&status, login.is_some());

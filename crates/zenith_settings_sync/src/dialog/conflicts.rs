@@ -1,0 +1,623 @@
+//! The conflict queue of the Settings Sync dialog (plan UI-56 56.6e-3): one step for each file the
+//! last run could not decide, in the order `pending_conflicts` gives. The queue is built when the
+//! status turns into `NeedsYou(Conflict)` (the dialog opening on it counts), bound to the ids it
+//! showed, and sent in ONE `resolve_conflicts` call after the last file; the dialog then calls
+//! `sync_now` (an answer never starts a run). Nothing is sent before that: closing the dialog
+//! drops the answers.
+//!
+//! Enter answers `Keep local` (the focus lands on it for each file, and a root handler covers
+//! focus that sits elsewhere); Esc skips the file (a skipped file asks again at the next run); all
+//! files skipped closes the dialog. The text of the files is never drawn: only the path and the
+//! conflicting key paths, and the queue has no `Debug`.
+use gpui::{AnyElement, Context, DismissEvent, ElementId, FocusHandle, Role, Window};
+use ui::{ToggleState, prelude::*};
+use zenith_ui::{AlertDialog, InlineMessage, Tone, ZButton, ZCheckbox, ZRadio, tokens};
+
+use super::{SYNCING_HINT, SettingsSyncModal, paragraph};
+use crate::{
+    ConflictId, FileKind, NeedsYou, PendingConflict, Resolution, Side, Status, check_path,
+};
+
+/// Said under a file whose `Use remote` can drop local secrets (only `settings.json` holds
+/// secrets, and only a file that cannot be merged key by key asks about them).
+const USE_REMOTE_SECRETS: &str = "Can remove API keys and tokens that only this Mac \
+    has in this file. A backup of your copy is made first.";
+const UNMERGEABLE: &str = "This file cannot be merged key by key: keep this Mac's copy or use \
+    the remote copy.";
+const KEEP_LOCAL_HINT: &str = "Keeps this Mac's copy and uploads it";
+const USE_REMOTE_HINT: &str =
+    "Replaces this Mac's copy with the remote copy; a backup of yours is made first";
+const MERGE_HINT: &str = "Choose this Mac's value or the remote value for each key";
+const BACK_HINT: &str = "Back to the three choices for this file";
+const APPLY_HINT: &str = "Merges this file with your choices, key by key";
+
+/// The queue and the state of the file on show.
+pub(super) struct ConflictQueue {
+    items: Vec<PendingConflict>,
+    at: usize,
+    /// What the user answered so far, bound to the ids that were shown.
+    answers: Vec<(String, ConflictId, Resolution)>,
+    /// The merge choices are open for this file.
+    merging: bool,
+    /// The side chosen for each conflicting key of this file (`Local` to start with).
+    picks: Vec<Side>,
+    /// The checkbox: the next `Keep local` or `Use remote` answers the other files too.
+    same_for_rest: bool,
+    /// Two handles for each key, `Local` then `Remote`.
+    radios: Vec<FocusHandle>,
+}
+
+impl ConflictQueue {
+    /// `None` when there is nothing to ask.
+    pub(super) fn new(items: Vec<PendingConflict>) -> Option<Self> {
+        let first = items.first()?;
+        let picks = vec![Side::Local; first.keys.len()];
+        Some(Self {
+            items,
+            at: 0,
+            answers: Vec::new(),
+            merging: false,
+            picks,
+            same_for_rest: false,
+            radios: Vec::new(),
+        })
+    }
+
+    fn current(&self) -> &PendingConflict {
+        &self.items[self.at]
+    }
+
+    fn rest(&self) -> usize {
+        self.items.len() - self.at - 1
+    }
+
+    /// The next file starts with nothing opened or picked.
+    fn next_file(&mut self, upto: usize) {
+        self.at = upto;
+        self.merging = false;
+        self.same_for_rest = false;
+        self.picks = self
+            .items
+            .get(upto)
+            .map(|item| vec![Side::Local; item.keys.len()])
+            .unwrap_or_default();
+    }
+
+    /// Where an answer to the open file and the ones after it ends. `Use remote` for the rest
+    /// stops before a later file that can lose local secrets: it is shown on its own, with its
+    /// warning, and answered there.
+    fn batch_end(&self, resolution: &Resolution) -> usize {
+        let later = &self.items[self.at + 1..];
+        match (resolution, later.iter().position(may_drop_secrets)) {
+            (Resolution::UseRemote, Some(stop)) => self.at + 1 + stop,
+            _ => self.items.len(),
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.at >= self.items.len()
+    }
+}
+
+#[cfg(test)]
+impl SettingsSyncModal {
+    /// The file on show (0-based) and how many files there are; `None` without a queue.
+    pub(super) fn queue_position(&self) -> Option<(usize, usize)> {
+        self.queue
+            .as_ref()
+            .map(|queue| (queue.at, queue.items.len()))
+    }
+
+    /// The sides picked for the keys of the file on show.
+    pub(super) fn queue_picks(&self) -> Vec<Side> {
+        self.queue
+            .as_ref()
+            .map(|queue| queue.picks.clone())
+            .unwrap_or_default()
+    }
+
+    /// What the step on show says: (message, Keep local description, Use remote description).
+    pub(super) fn queue_texts(&self, cx: &App) -> Option<(String, String, &'static str)> {
+        let queue = self.queue.as_ref()?;
+        let words = texts(
+            queue.current(),
+            queue.at,
+            queue.items.len(),
+            self.syncing(cx),
+        );
+        Some((words.message, words.keep_local, words.use_remote))
+    }
+
+    /// The element id Keep local has for the file on show.
+    pub(super) fn queue_keep_local_id(&self) -> Option<ElementId> {
+        self.queue.as_ref().map(|queue| keep_local_id(queue.at))
+    }
+
+    /// The checkbox state of the file on show.
+    pub(super) fn queue_same(&self) -> bool {
+        self.queue.as_ref().is_some_and(|queue| queue.same_for_rest)
+    }
+
+    /// How many answers wait for the last file.
+    pub(super) fn queue_answers(&self) -> usize {
+        self.queue.as_ref().map_or(0, |queue| queue.answers.len())
+    }
+
+    /// The focus handles of the merge radios, two for each key.
+    pub(super) fn queue_radio_handles(&self) -> Vec<FocusHandle> {
+        self.queue
+            .as_ref()
+            .map(|queue| queue.radios.clone())
+            .unwrap_or_default()
+    }
+
+    /// Gives the first two files each other's id, as a conflict that changed behind the dialog.
+    pub(super) fn swap_first_ids(&mut self) {
+        if let Some(queue) = self.queue.as_mut() {
+            let id = queue.items[1].id.clone();
+            queue.items[1].id = std::mem::replace(&mut queue.items[0].id, id);
+        }
+    }
+}
+
+/// The checkbox text for the files after the one on show.
+pub(super) fn same_label(rest: usize) -> String {
+    if rest == 1 {
+        "Do the same for the other file".to_owned()
+    } else {
+        format!("Do the same for the other {rest} files")
+    }
+}
+
+/// Whether `Use remote` on this conflict can drop local secrets.
+fn may_drop_secrets(conflict: &PendingConflict) -> bool {
+    !conflict.mergeable && check_path(&conflict.path) == Ok(FileKind::Settings)
+}
+
+/// Keep local is a new element for each file, so the accessibility tree sees a new control (and
+/// reads its description) even when focus stays on the same button.
+fn keep_local_id(at: usize) -> ElementId {
+    ElementId::from(("zenith-settings-sync-conflict-keep-local", at))
+}
+
+/// The words of one conflict step that depend on the file and on whether a run goes.
+struct Texts {
+    message: String,
+    keep_local: String,
+    use_remote: &'static str,
+}
+
+fn texts(conflict: &PendingConflict, at: usize, total: usize, syncing: bool) -> Texts {
+    let which = format!("File {} of {total}", at + 1);
+    let mut message = format!(
+        "{} changed on this Mac and on another machine. {which}.",
+        conflict.path
+    );
+    if syncing {
+        message.push(' ');
+        message.push_str(SYNCING_HINT);
+    }
+    let hint = |text: &'static str| if syncing { SYNCING_HINT } else { text };
+    Texts {
+        message,
+        keep_local: format!("{}, {which}. {}", conflict.path, hint(KEEP_LOCAL_HINT)),
+        use_remote: hint(if may_drop_secrets(conflict) {
+            USE_REMOTE_SECRETS
+        } else {
+            USE_REMOTE_HINT
+        }),
+    }
+}
+
+fn other(side: Side) -> Side {
+    match side {
+        Side::Local => Side::Remote,
+        Side::Remote => Side::Local,
+    }
+}
+
+impl SettingsSyncModal {
+    /// Builds the queue when the status is a conflict (and no sign-in step is open), keeps it while
+    /// a run goes (its buttons are off), and drops it for any other status.
+    pub(super) fn refresh_queue(&mut self, status: &Status, cx: &mut Context<Self>) {
+        let conflict = *status == Status::NeedsYou(NeedsYou::Conflict);
+        if conflict {
+            let items = self.sync.read(cx).pending_conflicts();
+            self.queue = ConflictQueue::new(items);
+        } else if *status != Status::Syncing {
+            self.queue = None;
+        }
+    }
+
+    fn syncing(&self, cx: &App) -> bool {
+        *self.sync.read(cx).status() == Status::Syncing
+    }
+
+    /// Makes the two focus handles each key of the open file needs.
+    fn ensure_merge_handles(&mut self, cx: &mut Context<Self>) {
+        let Some(queue) = self.queue.as_mut() else {
+            return;
+        };
+        while queue.radios.len() < queue.picks.len() * 2 {
+            queue.radios.push(cx.focus_handle());
+        }
+    }
+
+    /// Answers the open file (and, with the checkbox, the files after it) and moves on.
+    pub(super) fn answer(
+        &mut self,
+        resolution: Resolution,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.syncing(cx) {
+            return;
+        }
+        let Some(queue) = self.queue.as_mut() else {
+            return;
+        };
+        let also_rest = queue.same_for_rest && !matches!(resolution, Resolution::Merge(_));
+        let upto = if also_rest {
+            queue.batch_end(&resolution)
+        } else {
+            queue.at + 1
+        };
+        for item in &queue.items[queue.at..upto] {
+            queue
+                .answers
+                .push((item.path.clone(), item.id.clone(), resolution.clone()));
+        }
+        queue.next_file(upto);
+        self.after_file(window, cx);
+    }
+
+    /// Esc: the file keeps its conflict; nothing is sent for it. While a run goes there is
+    /// nothing to answer, so Esc closes the dialog as it does everywhere else.
+    pub(super) fn skip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.syncing(cx) {
+            cx.emit(DismissEvent);
+            return;
+        }
+        let Some(queue) = self.queue.as_mut() else {
+            return;
+        };
+        let upto = queue.at + 1;
+        queue.next_file(upto);
+        self.after_file(window, cx);
+    }
+
+    /// Focus for the next file, or the one send after the last.
+    fn after_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.queue.as_ref().is_some_and(|queue| !queue.done()) {
+            // Keep local carries a new element id for each file (`keep_local_id`), so a screen
+            // reader sees a new control and reads its description, which names the file.
+            self.keep_local_focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        let Some(queue) = self.queue.take() else {
+            return;
+        };
+        if queue.answers.is_empty() {
+            cx.emit(DismissEvent);
+            return;
+        }
+        let sent = queue.answers.len();
+        let recorded = self
+            .sync
+            .update(cx, |sync, _| sync.resolve_conflicts(queue.answers));
+        if recorded < sent {
+            // The conflicts moved since they were shown: ask again from what is open now.
+            let status = *self.sync.read(cx).status();
+            self.refresh_queue(&status, cx);
+        } else {
+            self.sync.update(cx, |sync, cx| sync.sync_now(cx));
+        }
+        let status = *self.sync.read(cx).status();
+        self.landing(&status).clone().focus(window, cx);
+        cx.notify();
+    }
+
+    fn set_merging(&mut self, merging: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_merge_handles(cx);
+        let Some(queue) = self.queue.as_mut() else {
+            return;
+        };
+        queue.merging = merging;
+        let first = queue.radios.first().cloned();
+        if let Some(handle) = first.filter(|_| merging) {
+            handle.focus(window, cx);
+        } else if !merging {
+            // Keep local while it can be pressed, else the dialog (a run goes).
+            let status = *self.sync.read(cx).status();
+            self.landing(&status).clone().focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Picks the side of one key and moves focus onto that radio.
+    fn pick(&mut self, key: usize, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(queue) = self.queue.as_mut() else {
+            return;
+        };
+        let Some(slot) = queue.picks.get_mut(key) else {
+            return;
+        };
+        *slot = side;
+        let handle = queue
+            .radios
+            .get(key * 2 + usize::from(side == Side::Remote))
+            .cloned();
+        if let Some(handle) = handle {
+            handle.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_merge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(queue) = self.queue.as_ref() else {
+            return;
+        };
+        let choices = queue
+            .current()
+            .keys
+            .iter()
+            .cloned()
+            .zip(queue.picks.iter().copied())
+            .collect();
+        self.answer(Resolution::Merge(choices), window, cx);
+    }
+
+    /// The root of the queue's steps: Esc skips the file (and stops there, so the dialog does not
+    /// close), Enter keeps local when focus is not on a control that answers it itself.
+    fn queue_wrap(&self, dialog: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
+                this.skip(window, cx);
+                cx.stop_propagation();
+            }))
+            .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
+                if !this.queue.as_ref().is_some_and(|queue| queue.merging) {
+                    this.answer(Resolution::KeepLocal, window, cx);
+                }
+            }))
+            .child(dialog)
+            .into_any_element()
+    }
+
+    /// One conflict: what it is, the three answers, and (for a mergeable file) the per-key choice.
+    pub(super) fn conflict_step(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_merge_handles(cx);
+        let syncing = self.syncing(cx);
+        let Some(queue) = self.queue.as_ref() else {
+            return self.queue_wrap(div(), cx);
+        };
+        let conflict = queue.current().clone();
+        let (at, total, rest) = (queue.at, queue.items.len(), queue.rest());
+        let (merging, same, picks) = (queue.merging, queue.same_for_rest, queue.picks.clone());
+        let handles = queue.radios.clone();
+        let colors = cx.theme().colors();
+        let (text, muted) = (colors.text, colors.text_muted);
+        let this = cx.entity().downgrade();
+
+        let words = texts(&conflict, at, total, syncing);
+        let mut dialog = AlertDialog::new(
+            "zenith-settings-sync-conflict-step",
+            Tone::Warn,
+            "Resolve a sync conflict",
+            &self.focus_handle,
+        )
+        .icon(IconName::Warning)
+        .message(words.message);
+
+        let mut body = v_flex().pt(px(8.)).gap(px(8.));
+        if merging {
+            body = body.child(self.merge_rows(&conflict, &picks, &handles, cx));
+        } else if conflict.mergeable {
+            body = body.child(paragraph(
+                "zenith-settings-sync-conflict-keys",
+                format!("Changed on both: {}", conflict.keys.join(", ")),
+                text,
+            ));
+        } else {
+            body = body.child(paragraph(
+                "zenith-settings-sync-conflict-note",
+                UNMERGEABLE,
+                muted,
+            ));
+        }
+        if !merging && may_drop_secrets(&conflict) {
+            body = body.child(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-conflict-secrets".into())
+                    .child(InlineMessage::new(Tone::Warn, USE_REMOTE_SECRETS)),
+            );
+        }
+        if !merging && rest > 0 {
+            let weak = this;
+            body = body.child(
+                h_flex()
+                    .debug_selector(|| "zenith-settings-sync-conflict-same".into())
+                    .child(
+                        ZCheckbox::new(
+                            "zenith-settings-sync-conflict-same",
+                            if same {
+                                ToggleState::Selected
+                            } else {
+                                ToggleState::Unselected
+                            },
+                        )
+                        .label(same_label(rest))
+                        .disabled(syncing)
+                        .tab_index(1)
+                        .on_click(move |state, _, cx| {
+                            let on = *state == ToggleState::Selected;
+                            weak.update(cx, |this, cx| {
+                                if let Some(queue) = this.queue.as_mut() {
+                                    queue.same_for_rest = on;
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                        }),
+                    ),
+            );
+        }
+        dialog = dialog.child(body);
+
+        let hint = |text: &'static str| if syncing { SYNCING_HINT } else { text };
+        if merging {
+            dialog = dialog
+                .footer(
+                    div()
+                        .debug_selector(|| "zenith-settings-sync-conflict-back".into())
+                        .child(
+                            ZButton::secondary("zenith-settings-sync-conflict-back", "Back")
+                                .medium()
+                                .aria_description(BACK_HINT)
+                                .tab_index(2)
+                                .track_focus(&self.cancel_focus)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.set_merging(false, window, cx)
+                                })),
+                        ),
+                )
+                .footer(
+                    div()
+                        .debug_selector(|| "zenith-settings-sync-conflict-apply".into())
+                        .child(
+                            ZButton::primary("zenith-settings-sync-conflict-apply", "Apply merge")
+                                .medium()
+                                .disabled(syncing)
+                                .aria_description(hint(APPLY_HINT))
+                                .tab_index(3)
+                                .track_focus(&self.submit_focus)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.apply_merge(window, cx)),
+                                ),
+                        ),
+                );
+        } else {
+            dialog = dialog.footer(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-conflict-use-remote".into())
+                    .child(
+                        ZButton::secondary(
+                            "zenith-settings-sync-conflict-use-remote",
+                            "Use remote",
+                        )
+                        .medium()
+                        .disabled(syncing)
+                        .aria_description(words.use_remote)
+                        .tab_index(2)
+                        .track_focus(&self.use_remote_focus)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.answer(Resolution::UseRemote, window, cx)
+                        })),
+                    ),
+            );
+            if conflict.mergeable {
+                dialog = dialog.footer(
+                    div()
+                        .debug_selector(|| "zenith-settings-sync-conflict-merge".into())
+                        .child(
+                            ZButton::secondary("zenith-settings-sync-conflict-merge", "Merge...")
+                                .medium()
+                                .disabled(syncing)
+                                .aria_description(hint(MERGE_HINT))
+                                .tab_index(3)
+                                .track_focus(&self.merge_focus)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.set_merging(true, window, cx)
+                                })),
+                        ),
+                );
+            }
+            dialog = dialog.footer(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-conflict-keep-local".into())
+                    .child(
+                        ZButton::primary(keep_local_id(at), "Keep local")
+                            .medium()
+                            .disabled(syncing)
+                            .aria_description(words.keep_local)
+                            .tab_index(4)
+                            .track_focus(&self.keep_local_focus)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.answer(Resolution::KeepLocal, window, cx)
+                            })),
+                    ),
+            );
+        }
+        self.queue_wrap(dialog, cx)
+    }
+
+    /// One Local/Remote group for each conflicting key; the group is one Tab stop (the picked
+    /// radio) and the arrow keys flip it.
+    fn merge_rows(
+        &self,
+        conflict: &PendingConflict,
+        picks: &[Side],
+        handles: &[FocusHandle],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let rows = conflict.keys.iter().enumerate().map(|(index, key)| {
+            let picked = picks.get(index).copied().unwrap_or(Side::Local);
+            let radio = |side: Side, label: &'static str, name: &'static str| {
+                let weak = this.clone();
+                let slot = index * 2 + usize::from(side == Side::Remote);
+                let radio =
+                    ZRadio::new(("zenith-settings-sync-merge", slot), label, picked == side)
+                        .tab_index(1)
+                        .tab_stop(picked == side)
+                        .on_select(move |window, cx| {
+                            weak.update(cx, |this, cx| this.pick(index, side, window, cx))
+                                .ok();
+                        });
+                let radio = match handles.get(slot) {
+                    Some(handle) => radio.track_focus(handle),
+                    None => radio,
+                };
+                div()
+                    .debug_selector(move || format!("zenith-settings-sync-merge-{index}-{name}"))
+                    .child(radio)
+            };
+            let arrows = this.clone();
+            v_flex()
+                .id(("zenith-settings-sync-merge-key", index))
+                .role(Role::RadioGroup)
+                .aria_label(key.clone())
+                .gap(px(4.))
+                .on_key_down(move |event, window, cx| {
+                    if !matches!(
+                        event.keystroke.key.as_str(),
+                        "left" | "right" | "up" | "down"
+                    ) {
+                        return;
+                    }
+                    arrows
+                        .update(cx, |this, cx| this.pick(index, other(picked), window, cx))
+                        .ok();
+                    cx.stop_propagation();
+                })
+                .child(
+                    Label::new(key.clone())
+                        .size(LabelSize::Custom(tokens::FS_BASE))
+                        .color(Color::Default),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(16.))
+                        .child(radio(Side::Local, "Local", "local"))
+                        .child(radio(Side::Remote, "Remote", "remote")),
+                )
+        });
+        v_flex()
+            .id("zenith-settings-sync-merge-rows")
+            .max_h(px(240.))
+            .overflow_y_scroll()
+            .gap(px(8.))
+            .children(rows)
+    }
+}

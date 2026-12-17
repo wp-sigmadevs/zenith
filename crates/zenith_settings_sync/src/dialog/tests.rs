@@ -17,8 +17,8 @@ use crate::{
     keychain::key_entry,
     status::{ClockTime, Failure, NeedsYou, Status},
     test_support::{
-        Answer, G, GIST_ID, STATE, SYNC_ID, USER, World, one_at_a_time, sealed_with, session,
-        start, tooltip,
+        Answer, G, GIST_ID, P, STATE, SYNC_ID, USER, World, bases, configure, one_at_a_time,
+        remote, sealed_with, session, start, tooltip,
     },
 };
 
@@ -1812,4 +1812,785 @@ async fn the_ui_holds_no_passphrase(cx: &mut TestAppContext) {
     // Esc closes the dialog; the fields go with it (they were empty).
     cx.simulate_keystrokes("escape");
     assert!(dialog.read_with(cx, |dialog, _| dialog.pass.is_none()));
+}
+
+// ---- the conflict queue (56.6e-3) ----
+
+const SETTINGS: &str = "settings.json";
+const SNIP_A: &str = "snippets/a.json";
+const SNIP_B: &str = "snippets/b.json";
+const MERGE_LOCAL: &str = r#"{"theme":"L","ui_font_size":15}"#;
+const MERGE_REMOTE: &str = r#"{"theme":"R","ui_font_size":16}"#;
+const MERGE_BASE: &str = r#"{"theme":"A","ui_font_size":14}"#;
+const KEEP: &str = "zenith-settings-sync-conflict-keep-local";
+const USE_REMOTE: &str = "zenith-settings-sync-conflict-use-remote";
+const MERGE: &str = "zenith-settings-sync-conflict-merge";
+const BACK: &str = "zenith-settings-sync-conflict-back";
+const APPLY: &str = "zenith-settings-sync-conflict-apply";
+const SAME: &str = "zenith-settings-sync-conflict-same";
+const SECRETS: &str = "zenith-settings-sync-conflict-secrets";
+const HIDDEN_LOCAL: &str =
+    "{\"a\":1,\"terminal\":{\"font_size\":12,\"env\":{\"PGPASSWORD\":\"hunter2\"}}}";
+
+/// path, local text, remote text (`None`: the file is gone there), merge base.
+type Spec = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+);
+/// Both sides changed two keys: a conflict that can be merged.
+const MERGEABLE: Spec = (SETTINGS, MERGE_LOCAL, Some(MERGE_REMOTE), MERGE_BASE);
+/// Changed here, gone there: a conflict that cannot be merged key by key.
+const GONE_A: Spec = (SNIP_A, r#"{"a":2}"#, None, r#"{"a":1}"#);
+const GONE_B: Spec = (SNIP_B, r#"{"b":2}"#, None, r#"{"b":1}"#);
+
+/// A session that has not run yet and will find these files in conflict.
+async fn conflict_world<'a>(
+    cx: &'a mut TestAppContext,
+    files: &[Spec],
+) -> (Fx, &'a mut VisualTestContext) {
+    fixture(cx, true, |world| {
+        let remote_files: Vec<(&str, &str)> = files
+            .iter()
+            .filter_map(|(path, _, remote, _)| remote.map(|text| (*path, text)))
+            .collect();
+        world.set_remote(&remote(&remote_files, 3));
+        for (path, local, _, _) in files {
+            world.write_config(path, local);
+        }
+        let bases_of: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, _, _, base)| (*path, *base))
+            .collect();
+        world.store_state(&bases(&bases_of));
+        world.store_token();
+        world.store_key();
+    })
+    .await
+}
+
+/// A session that ran once and found these files in conflict.
+async fn conflict_fixture<'a>(
+    cx: &'a mut TestAppContext,
+    files: &[Spec],
+) -> (Fx, &'a mut VisualTestContext) {
+    let (fx, cx) = conflict_world(cx, files).await;
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        status_of(cx, &fx),
+        Status::NeedsYou(NeedsYou::Conflict),
+        "{:?}",
+        fx.world.events()
+    );
+    (fx, cx)
+}
+
+/// A settings file that cannot be merged and holds a local secret `Use remote` would drop.
+fn hidden_spec() -> Spec {
+    let stripped = crate::prepare_for_push(SETTINGS, HIDDEN_LOCAL)
+        .expect("strips")
+        .text;
+    (
+        SETTINGS,
+        HIDDEN_LOCAL,
+        Some(r#"{"a":1}"#),
+        Box::leak(stripped.into_boxed_str()),
+    )
+}
+
+/// A keymap changed here and gone there: cannot be merged, holds no secrets.
+const GONE_KEYMAP: Spec = (
+    "keymap.json",
+    r#"[{"bindings":{"cmd-k":"editor::Fold"}}]"#,
+    None,
+    "[]",
+);
+
+fn position(
+    cx: &mut VisualTestContext,
+    dialog: &Entity<SettingsSyncModal>,
+) -> Option<(usize, usize)> {
+    dialog.read_with(cx, |dialog, _| dialog.queue_position())
+}
+
+fn handle(
+    cx: &mut VisualTestContext,
+    dialog: &Entity<SettingsSyncModal>,
+    pick: fn(&SettingsSyncModal) -> &FocusHandle,
+) -> FocusHandle {
+    dialog.read_with(cx, |dialog, _| pick(dialog).clone())
+}
+
+fn enter(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: Keystroke::parse("enter").expect("a keystroke"),
+    });
+    cx.run_until_parked();
+}
+
+fn open_paths(cx: &mut VisualTestContext, fx: &Fx) -> Vec<String> {
+    fx.sync.read_with(cx, |sync, _| {
+        sync.pending_conflicts()
+            .into_iter()
+            .map(|c| c.path)
+            .collect()
+    })
+}
+
+fn config_json(fx: &Fx, path: &str) -> serde_json::Value {
+    serde_json::from_str(&fx.world.read_config(path).expect("the file")).expect("json")
+}
+
+#[gpui::test]
+async fn conflict_enter_keeps_local(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE]).await;
+    let dialog = open(&fx, cx);
+    assert_eq!(position(cx, &dialog), Some((0, 1)));
+    let keep = handle(cx, &dialog, |d| &d.keep_local_focus);
+    assert!(focused(cx, &keep), "the dialog opens on Keep local");
+    let before = fx.world.events().len();
+
+    enter(cx);
+
+    // One run: Keep local pushed this Mac's copy (generation 3 -> 4); nothing was pulled.
+    assert_eq!(fx.world.events()[before..], [G, G, P]);
+    assert_eq!(fx.world.stored_envelope().generation, 4);
+    assert_eq!(
+        config_json(&fx, SETTINGS),
+        serde_json::from_str::<serde_json::Value>(MERGE_LOCAL).unwrap()
+    );
+    assert_eq!(status_of(cx, &fx), Status::Synced(ClockTime::new(12, 29)));
+    assert!(position(cx, &dialog).is_none(), "the queue is spent");
+}
+
+#[gpui::test]
+async fn enter_with_focus_on_the_dialog_keeps_local(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE]).await;
+    let dialog = open(&fx, cx);
+    let root = dialog.read_with(cx, |dialog, _| dialog.focus_handle.clone());
+    cx.update(|window, cx| root.focus(window, cx));
+    cx.run_until_parked();
+    let before = fx.world.events().len();
+
+    enter(cx);
+
+    assert_eq!(fx.world.events()[before..], [G, G, P]);
+}
+
+#[gpui::test]
+async fn enter_on_use_remote_is_use_remote(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE]).await;
+    let dialog = open(&fx, cx);
+    let use_remote = handle(cx, &dialog, |d| &d.use_remote_focus);
+    cx.update(|window, cx| use_remote.focus(window, cx));
+    enter(cx);
+    assert_eq!(
+        config_json(&fx, SETTINGS),
+        serde_json::from_str::<serde_json::Value>(MERGE_REMOTE).unwrap()
+    );
+}
+
+#[gpui::test]
+async fn conflict_escape_skips_file(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[GONE_A, GONE_B]).await;
+    let dialog = open(&fx, cx);
+    assert_eq!(position(cx, &dialog), Some((0, 2)));
+    let events = fx.world.events();
+
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        position(cx, &dialog),
+        Some((1, 2)),
+        "Esc moves to the next file"
+    );
+    assert!(modal(&fx, cx).is_some(), "and does not close the dialog");
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.queue_answers()),
+        0,
+        "Esc answers nothing"
+    );
+    assert!(shown(cx, KEEP));
+    assert_eq!(fx.world.events(), events, "nothing was sent");
+
+    // The last file skipped: nothing to send, the dialog closes and the conflicts stay.
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none());
+    assert_eq!(fx.world.events(), events);
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Conflict));
+    assert_eq!(open_paths(cx, &fx), [SNIP_A, SNIP_B]);
+    assert_eq!(fx.world.read_config(SNIP_A).as_deref(), Some(GONE_A.1));
+}
+
+#[gpui::test]
+async fn a_skipped_file_asks_again_after_the_others_are_sent(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[GONE_A, GONE_B]).await;
+    let dialog = open(&fx, cx);
+    click(cx, KEEP);
+    cx.simulate_keystrokes("escape");
+
+    // A was answered and sent; B keeps its conflict and the dialog asks about it again.
+    assert_eq!(open_paths(cx, &fx), [SNIP_B]);
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Conflict));
+    assert_eq!(position(cx, &dialog), Some((0, 1)));
+    assert_eq!(
+        fx.world.stored_payload().text(SNIP_A),
+        Some(GONE_A.1),
+        "A's local copy went up"
+    );
+    assert!(fx.world.stored_payload().text(SNIP_B).is_none());
+}
+
+#[gpui::test]
+async fn merge_sends_key_choices(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE]).await;
+    let dialog = open(&fx, cx);
+    assert!(!shown(cx, "zenith-settings-sync-merge-0-local"));
+    click(cx, MERGE);
+    assert!(
+        !shown(cx, KEEP),
+        "the merge choices replace the three answers"
+    );
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.queue_picks()),
+        [crate::Side::Local, crate::Side::Local],
+        "Local to start with"
+    );
+
+    click(cx, "zenith-settings-sync-merge-0-remote");
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.queue_picks()),
+        [crate::Side::Remote, crate::Side::Local]
+    );
+    // An arrow key flips the group, and Local can be picked again.
+    cx.simulate_keystrokes("right");
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.queue_picks()),
+        [crate::Side::Local, crate::Side::Local]
+    );
+    click(cx, "zenith-settings-sync-merge-0-remote");
+    // Back leaves the choices closed; Merge... opens them again with the picks kept.
+    click(cx, BACK);
+    assert!(shown(cx, KEEP));
+    click(cx, MERGE);
+    let before = fx.world.events().len();
+
+    click(cx, APPLY);
+
+    // `theme` takes the remote value; `ui_font_size` keeps the local one.
+    assert_eq!(
+        config_json(&fx, SETTINGS),
+        serde_json::json!({"theme":"R","ui_font_size":15})
+    );
+    // One run, which wrote the merged text.
+    assert_eq!(fx.world.events()[before..], [G]);
+}
+
+#[gpui::test]
+async fn queue_sends_once(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE, GONE_A, GONE_B]).await;
+    let dialog = open(&fx, cx);
+    assert_eq!(position(cx, &dialog), Some((0, 3)));
+    let events = fx.world.events();
+
+    click(cx, KEEP);
+    assert_eq!(position(cx, &dialog), Some((1, 3)));
+    click(cx, USE_REMOTE);
+    assert_eq!(position(cx, &dialog), Some((2, 3)));
+    assert_eq!(
+        fx.world.events(),
+        events,
+        "nothing is sent before the last file"
+    );
+    assert_eq!(dialog.read_with(cx, |d, _| d.queue_answers()), 2);
+
+    click(cx, KEEP);
+
+    // One run for the three answers, each as chosen.
+    assert_eq!(fx.world.events()[events.len()..], [G, G, P]);
+    assert_eq!(fx.world.stored_envelope().generation, 4);
+    assert_eq!(
+        fx.world.read_config(SNIP_A),
+        None,
+        "A took the remote (deleted)"
+    );
+    assert_eq!(fx.world.read_config(SNIP_B).as_deref(), Some(GONE_B.1));
+    assert_eq!(fx.world.stored_payload().text(SNIP_B), Some(GONE_B.1));
+    assert_eq!(status_of(cx, &fx), Status::Synced(ClockTime::new(12, 29)));
+}
+
+#[gpui::test]
+async fn tab_order_in_the_conflict_dialog(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE, GONE_A]).await;
+    let dialog = open(&fx, cx);
+    let [keep, use_remote, merge] = dialog.read_with(cx, |d, _| {
+        [
+            d.keep_local_focus.clone(),
+            d.use_remote_focus.clone(),
+            d.merge_focus.clone(),
+        ]
+    });
+    assert!(focused(cx, &keep));
+    // The checkbox (no handle of its own), Use remote, Merge..., Keep local, and round.
+    cx.simulate_keystrokes("tab");
+    for handle in [&keep, &use_remote, &merge] {
+        assert!(!focused(cx, handle), "the checkbox comes first");
+    }
+    // The checkbox has no handle of its own: Enter flips it only if it is what has focus.
+    assert!(!dialog.read_with(cx, |d, _| d.queue_same()));
+    cx.simulate_keystrokes("enter");
+    assert!(
+        dialog.read_with(cx, |d, _| d.queue_same()),
+        "Enter on the first stop ticks the checkbox"
+    );
+    cx.simulate_keystrokes("enter");
+    assert!(!dialog.read_with(cx, |d, _| d.queue_same()));
+    for (handle, what) in [
+        (&use_remote, "Use remote"),
+        (&merge, "Merge..."),
+        (&keep, "Keep local"),
+    ] {
+        cx.simulate_keystrokes("tab");
+        assert!(focused(cx, handle), "{what} is next");
+    }
+    cx.simulate_keystrokes("shift-tab");
+    assert!(focused(cx, &merge), "backwards from Keep local");
+
+    // The merge choices: one stop per key (the picked radio), Back, Apply merge, and round.
+    cx.simulate_keystrokes("enter");
+    let [back, apply] =
+        dialog.read_with(cx, |d, _| [d.cancel_focus.clone(), d.submit_focus.clone()]);
+    let radios = dialog.read_with(cx, |d, _| d.queue_radio_handles());
+    assert_eq!(radios.len(), 4);
+    assert!(focused(cx, &radios[0]), "focus opens on the first key");
+    cx.simulate_keystrokes("tab");
+    assert!(
+        focused(cx, &radios[2]),
+        "the next stop is the next key, not the Remote radio"
+    );
+    for (handle, what) in [
+        (&back, "Back"),
+        (&apply, "Apply merge"),
+        (&radios[0], "the first key"),
+    ] {
+        cx.simulate_keystrokes("tab");
+        assert!(focused(cx, handle), "{what} is next");
+    }
+}
+
+#[gpui::test]
+async fn same_for_rest_checkbox(cx: &mut TestAppContext) {
+    use super::conflicts::same_label;
+    assert_eq!(same_label(1), "Do the same for the other file");
+    assert_eq!(same_label(2), "Do the same for the other 2 files");
+
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE, GONE_A, GONE_B]).await;
+    let dialog = open(&fx, cx);
+    assert!(shown(cx, SAME), "two files follow");
+    let events = fx.world.events();
+
+    click(cx, SAME);
+    click(cx, USE_REMOTE);
+
+    // One click answered all three, and one run followed.
+    assert!(position(cx, &dialog).is_none());
+    assert_eq!(fx.world.events()[events.len()..], [G]);
+    assert_eq!(
+        config_json(&fx, SETTINGS),
+        serde_json::from_str::<serde_json::Value>(MERGE_REMOTE).unwrap()
+    );
+    assert_eq!(fx.world.read_config(SNIP_A), None);
+    assert_eq!(fx.world.read_config(SNIP_B), None);
+}
+
+#[gpui::test]
+async fn same_for_rest_is_not_offered_for_merge_or_the_last_file(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE, GONE_A]).await;
+    let dialog = open(&fx, cx);
+    click(cx, SAME);
+    click(cx, MERGE);
+    assert!(!shown(cx, SAME), "a merge answers one file");
+    click(cx, APPLY);
+    // Only the merged file was answered, and the box is clear for the next file.
+    assert_eq!(position(cx, &dialog), Some((1, 2)));
+    assert_eq!(dialog.read_with(cx, |d, _| d.queue_answers()), 1);
+    assert!(!shown(cx, SAME), "the last file has no other files");
+    click(cx, KEEP);
+    assert!(position(cx, &dialog).is_none());
+    assert_eq!(fx.world.read_config(SNIP_A).as_deref(), Some(GONE_A.1));
+}
+
+#[gpui::test]
+async fn stale_count_reopens(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[GONE_A, GONE_B]).await;
+    let dialog = open(&fx, cx);
+    let events = fx.world.events();
+    // The conflicts changed behind the dialog: the ids it shows are not the open ones.
+    dialog.update(cx, |dialog, _| dialog.swap_first_ids());
+
+    click(cx, KEEP);
+    click(cx, KEEP);
+
+    assert_eq!(
+        fx.world.events(),
+        events,
+        "nothing was recorded, so no run started"
+    );
+    assert_eq!(
+        position(cx, &dialog),
+        Some((0, 2)),
+        "the dialog asks again from what is open"
+    );
+    assert_eq!(dialog.read_with(cx, |d, _| d.queue_answers()), 0);
+    assert_eq!(open_paths(cx, &fx), [SNIP_A, SNIP_B]);
+    // The fresh queue answers for real.
+    click(cx, KEEP);
+    click(cx, KEEP);
+    assert!(fx.world.events().len() > events.len());
+    assert_eq!(status_of(cx, &fx), Status::Synced(ClockTime::new(12, 29)));
+}
+
+#[gpui::test]
+async fn buttons_disabled_while_syncing(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE]).await;
+    let dialog = open(&fx, cx);
+    fx.world.slow_next_get(Duration::from_secs(10));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+    assert_eq!(
+        position(cx, &dialog),
+        Some((0, 1)),
+        "the queue stays on show"
+    );
+    let events = fx.world.events();
+
+    // Disabled buttons take no part in the Tab order (checked here, apart from the guards that
+    // also refuse an answer).
+    let stops = dialog.read_with(cx, |d, _| {
+        [
+            d.keep_local_focus.clone(),
+            d.use_remote_focus.clone(),
+            d.merge_focus.clone(),
+        ]
+    });
+    for _ in 0..6 {
+        cx.simulate_keystrokes("tab");
+        for stop in &stops {
+            assert!(!focused(cx, stop), "a disabled button is not a Tab stop");
+        }
+    }
+    for id in [KEEP, USE_REMOTE, MERGE] {
+        click(cx, id);
+    }
+    enter(cx);
+    assert_eq!(position(cx, &dialog), Some((0, 1)));
+    assert!(!shown(cx, APPLY), "Merge... did not open");
+    assert_eq!(dialog.read_with(cx, |d, _| d.queue_answers()), 0);
+    assert_eq!(fx.world.events(), events);
+
+    // The run ends in the same conflict: the buttons work again, on a fresh queue.
+    wait(cx, 11);
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Conflict));
+    click(cx, KEEP);
+    assert_eq!(status_of(cx, &fx), Status::Synced(ClockTime::new(12, 29)));
+}
+
+#[gpui::test]
+async fn escape_while_syncing_closes_the_dialog(cx: &mut TestAppContext) {
+    // Two files: Esc would only skip the first when nothing could be answered.
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE, GONE_A]).await;
+    open(&fx, cx);
+    fx.world.slow_next_get(Duration::from_secs(10));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    assert!(
+        modal(&fx, cx).is_none(),
+        "nothing can be answered while a run goes"
+    );
+}
+
+#[gpui::test]
+async fn use_remote_secret_warning(cx: &mut TestAppContext) {
+    let stripped = crate::prepare_for_push(SETTINGS, HIDDEN_LOCAL)
+        .expect("strips")
+        .text;
+    let hidden: Spec = (
+        SETTINGS,
+        HIDDEN_LOCAL,
+        Some(r#"{"a":1}"#),
+        Box::leak(stripped.into_boxed_str()),
+    );
+    let (fx, cx) = conflict_fixture(cx, &[hidden, GONE_A]).await;
+    let dialog = open(&fx, cx);
+    assert_eq!(
+        fx.sync
+            .read_with(cx, |sync, _| sync.pending_conflicts()[0].mergeable),
+        false
+    );
+    assert!(
+        shown(cx, SECRETS),
+        "a settings file that cannot be merged warns"
+    );
+    assert!(!shown(cx, MERGE), "and cannot be merged");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(position(cx, &dialog), Some((1, 2)));
+    assert!(!shown(cx, SECRETS), "a snippet holds no secrets");
+}
+
+#[gpui::test]
+async fn a_mergeable_conflict_has_no_secret_warning(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE]).await;
+    open(&fx, cx);
+    assert!(!shown(cx, SECRETS));
+    assert!(shown(cx, MERGE));
+}
+
+#[gpui::test]
+async fn focus_lands_on_keep_local_when_a_run_ends_in_conflict(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_world(cx, &[MERGEABLE]).await;
+    let dialog = open(&fx, cx);
+    // The dialog is open on a quiet status with focus on the status row.
+    let row = handle(cx, &dialog, |d| &d.status_focus);
+    cx.update(|window, cx| row.focus(window, cx));
+    assert!(focused(cx, &row));
+
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Conflict));
+    let keep = handle(cx, &dialog, |d| &d.keep_local_focus);
+    assert!(focused(cx, &keep), "the new queue takes focus");
+    let before = fx.world.events().len();
+
+    enter(cx);
+
+    assert_eq!(fx.world.events()[before..], [G, G, P]);
+}
+
+#[gpui::test]
+async fn focus_rests_on_the_dialog_while_a_run_goes(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE]).await;
+    let dialog = open(&fx, cx);
+    let keep = handle(cx, &dialog, |d| &d.keep_local_focus);
+    assert!(focused(cx, &keep));
+    fx.world.slow_next_get(Duration::from_secs(10));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+
+    let root = handle(cx, &dialog, |d| &d.focus_handle);
+    assert!(focused(cx, &root), "the disabled button gave focus up");
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none(), "Esc from there closes the dialog");
+}
+
+#[gpui::test]
+async fn switching_sync_off_drops_the_queue_and_moves_focus(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE]).await;
+    let dialog = open(&fx, cx);
+    fx.world.slow_next_get(Duration::from_secs(10));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(position(cx, &dialog), Some((0, 1)));
+
+    configure(cx, Some(false), None);
+
+    assert_eq!(status_of(cx, &fx), Status::Off);
+    assert_eq!(position(cx, &dialog), None, "the queue is gone");
+    let turn_on = handle(cx, &dialog, |d| &d.turn_on_focus);
+    assert!(
+        focused(cx, &turn_on),
+        "focus goes to the control that is left"
+    );
+}
+
+#[gpui::test]
+async fn same_for_rest_use_remote_stops_before_a_secret_file(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[GONE_KEYMAP, hidden_spec()]).await;
+    let dialog = open(&fx, cx);
+    assert_eq!(position(cx, &dialog), Some((0, 2)));
+    assert!(!shown(cx, SECRETS), "the keymap holds no secrets");
+    let events = fx.world.events();
+
+    click(cx, SAME);
+    click(cx, USE_REMOTE);
+
+    // Only the keymap was answered; the settings file waits, with its warning.
+    assert_eq!(position(cx, &dialog), Some((1, 2)));
+    assert_eq!(dialog.read_with(cx, |d, _| d.queue_answers()), 1);
+    assert!(shown(cx, SECRETS));
+    assert!(!shown(cx, SAME), "nothing is left to apply to");
+    assert_eq!(fx.world.events(), events, "nothing was sent yet");
+    assert!(
+        fx.world.read_config(SETTINGS).unwrap().contains("hunter2"),
+        "the secret is still on disk"
+    );
+
+    click(cx, USE_REMOTE);
+
+    assert_eq!(position(cx, &dialog), None);
+    assert!(!fx.world.read_config(SETTINGS).unwrap().contains("hunter2"));
+    assert_eq!(status_of(cx, &fx), Status::Synced(ClockTime::new(12, 29)));
+}
+
+#[gpui::test]
+async fn the_step_texts_name_the_file_and_the_risk(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[GONE_KEYMAP, hidden_spec()]).await;
+    let dialog = open(&fx, cx);
+    let texts = |cx: &mut VisualTestContext| {
+        dialog.read_with(cx, |d, cx| d.queue_texts(cx).expect("a queue"))
+    };
+
+    let (message, keep, use_remote) = texts(cx);
+    assert_eq!(
+        message,
+        "keymap.json changed on this Mac and on another machine. File 1 of 2."
+    );
+    assert_eq!(
+        keep,
+        "keymap.json, File 1 of 2. Keeps this Mac's copy and uploads it"
+    );
+    assert_eq!(
+        use_remote,
+        "Replaces this Mac's copy with the remote copy; a backup of yours is made first"
+    );
+
+    cx.simulate_keystrokes("escape");
+    let (message, keep, use_remote) = texts(cx);
+    assert!(message.starts_with("settings.json changed"), "{message}");
+    assert!(keep.starts_with("settings.json, File 2 of 2. "), "{keep}");
+    assert_eq!(
+        use_remote,
+        "Can remove API keys and tokens that only this Mac has in this file. A backup of your copy is made first."
+    );
+}
+
+#[gpui::test]
+async fn the_message_says_a_run_goes_only_while_it_does(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE]).await;
+    let dialog = open(&fx, cx);
+    let message = |cx: &mut VisualTestContext| {
+        dialog.read_with(cx, |d, cx| d.queue_texts(cx).expect("a queue").0)
+    };
+    let hint = "A sync is running; available when it ends";
+    assert!(!message(cx).contains(hint));
+
+    fx.world.slow_next_get(Duration::from_secs(10));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert!(message(cx).ends_with(hint), "{}", message(cx));
+
+    wait(cx, 11);
+    assert!(!message(cx).contains(hint));
+}
+
+#[gpui::test]
+async fn the_next_file_is_announced_from_its_start(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[GONE_A, GONE_B]).await;
+    let dialog = open(&fx, cx);
+
+    enter(cx);
+
+    // Keep local has focus at once (no frame in between that a screen reader would skip) and
+    // its description names the file.
+    assert_eq!(position(cx, &dialog), Some((1, 2)));
+    let keep = handle(cx, &dialog, |d| &d.keep_local_focus);
+    assert!(focused(cx, &keep), "focus is on Keep local for file 2");
+    let (_, description, _) = dialog.read_with(cx, |d, cx| d.queue_texts(cx).expect("a queue"));
+    assert!(
+        description.starts_with("snippets/b.json, File 2 of 2"),
+        "{description}"
+    );
+}
+
+#[gpui::test]
+async fn keep_local_is_a_new_element_for_each_file(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[GONE_A, GONE_B]).await;
+    let dialog = open(&fx, cx);
+    let id = |cx: &mut VisualTestContext| {
+        dialog.read_with(cx, |d, _| d.queue_keep_local_id().expect("a queue"))
+    };
+    let first = id(cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(position(cx, &dialog), Some((1, 2)));
+    assert_ne!(
+        id(cx),
+        first,
+        "the accessibility tree sees a new control for the next file"
+    );
+}
+
+#[gpui::test]
+async fn a_run_right_after_an_answer_leaves_focus_on_the_dialog(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[GONE_A, GONE_B]).await;
+    let dialog = open(&fx, cx);
+    fx.world.slow_next_get(Duration::from_secs(10));
+
+    // Answer file 1 and have a background run start before anything is drawn.
+    press(cx, "enter");
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+    assert_eq!(position(cx, &dialog), Some((1, 2)));
+    let root = handle(cx, &dialog, |d| &d.focus_handle);
+    assert!(
+        focused(cx, &root),
+        "no focus hop lands on a disabled button"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none());
+}
+
+#[gpui::test]
+async fn back_while_a_run_goes_focuses_the_dialog(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE]).await;
+    let dialog = open(&fx, cx);
+    click(cx, MERGE);
+    fx.world.slow_next_get(Duration::from_secs(10));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+
+    let back = handle(cx, &dialog, |d| &d.cancel_focus);
+    cx.update(|window, cx| back.focus(window, cx));
+    assert!(focused(cx, &back));
+    press(cx, "enter");
+
+    let root = handle(cx, &dialog, |d| &d.focus_handle);
+    assert!(
+        focused(cx, &root),
+        "Keep local is disabled, so the dialog has focus"
+    );
+    cx.run_until_parked();
+    assert!(!shown(cx, APPLY), "the three answers are back");
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none());
+}
+
+#[gpui::test]
+async fn a_focused_radio_gives_focus_up_when_a_run_starts(cx: &mut TestAppContext) {
+    // The merge radios stay enabled while a run goes, so focus would stay on one of them.
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE]).await;
+    let dialog = open(&fx, cx);
+    click(cx, MERGE);
+    let radios = dialog.read_with(cx, |d, _| d.queue_radio_handles());
+    assert!(focused(cx, &radios[0]));
+
+    fx.world.slow_next_get(Duration::from_secs(10));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+    let root = handle(cx, &dialog, |d| &d.focus_handle);
+    assert!(
+        focused(cx, &root),
+        "focus rests on the dialog, not on a radio"
+    );
 }
