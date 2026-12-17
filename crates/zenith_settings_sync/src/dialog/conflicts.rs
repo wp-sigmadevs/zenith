@@ -6,10 +6,12 @@
 //! drops the answers.
 //!
 //! Enter answers `Keep local` (the focus lands on it for each file, and a root handler covers
-//! focus that sits elsewhere); Esc skips the file (a skipped file asks again at the next run); all
+//! focus that sits elsewhere); for a file that carries a shrink (the synced copy would lose
+//! settings) Enter is `Not now` instead, which skips the file, and focus lands on that; Esc skips
+//! the file (a skipped file asks again at the next run); all
 //! files skipped closes the dialog. The text of the files is never drawn: only the path and the
 //! conflicting key paths, and the queue has no `Debug`.
-use gpui::{AnyElement, Context, DismissEvent, ElementId, FocusHandle, Role, Window};
+use gpui::{AnyElement, ClickEvent, Context, DismissEvent, ElementId, FocusHandle, Role, Window};
 use ui::{ToggleState, prelude::*};
 use zenith_ui::{AlertDialog, InlineMessage, Tone, ZButton, ZCheckbox, ZRadio, tokens};
 
@@ -49,6 +51,19 @@ const WARN_REMOTE_GONE: &str = "Use remote deletes this Mac's copy after making 
     Keep local uploads it again.";
 /// Added to the checkbox text when a later file would be stopped at.
 const SAME_EXCEPT: &str = ", except where this would delete a file or remove API keys";
+/// The same, when a later file would also shrink the synced copy (such a file is always shown on
+/// its own and answered there).
+const SAME_EXCEPT_SHRINK: &str = ", except where this would delete a file, remove API keys or \
+    upload a file that lost settings or keybindings";
+/// Under a file the run did not upload because it would shrink the remote copy.
+const NOTE_HELD: &str = "Nothing was uploaded. Not now leaves both copies as they are and sync \
+    asks again at the next run.";
+/// Under a settings or keymap file that is gone on this Mac, and a held upload: a file that comes
+/// back small is held again.
+const NOTE_RECREATED: &str = "If Zenith creates the file again, sync asks before uploading it.";
+const KEEP_LOCAL_SHRINK_HINT: &str = "Uploads this Mac's copy and replaces the remote copy; your \
+    other machines then get it at their next sync";
+const NOT_NOW_HINT: &str = "Leaves both copies as they are; sync asks again at the next run";
 const USE_REMOTE_HINT: &str =
     "Replaces this Mac's copy with the remote copy; a backup of yours is made first";
 const MERGE_HINT: &str = "Choose this Mac's value or the remote value for each key";
@@ -125,7 +140,9 @@ impl ConflictQueue {
     fn same_text(&self) -> String {
         let mut label = same_label(self.rest());
         let later = &self.items[self.at + 1..];
-        if later.iter().any(|conflict| {
+        if later.iter().any(|conflict| conflict.shrink.is_some()) {
+            label.push_str(SAME_EXCEPT_SHRINK);
+        } else if later.iter().any(|conflict| {
             stops(&Resolution::KeepLocal, conflict) || stops(&Resolution::UseRemote, conflict)
         }) {
             label.push_str(SAME_EXCEPT);
@@ -165,6 +182,20 @@ impl SettingsSyncModal {
             self.syncing(cx),
         );
         Some((words.message, words.keep_local, words.use_remote))
+    }
+
+    /// The description Not now has for the file on show (empty without a shrink).
+    pub(super) fn queue_not_now_description(&self, cx: &App) -> Option<String> {
+        let queue = self.queue.as_ref()?;
+        Some(
+            texts(
+                queue.current(),
+                queue.at,
+                queue.items.len(),
+                self.syncing(cx),
+            )
+            .not_now,
+        )
     }
 
     /// The accessible names of Keep local and Use remote for the file on show.
@@ -252,8 +283,12 @@ fn may_hold_secrets(conflict: &PendingConflict) -> bool {
 
 /// Whether "do the same for the rest" must stop before this conflict for this answer: it would
 /// delete a file, `Use remote` could remove API keys (fail closed: any settings file on both
-/// sides, `may_drop_secrets` only decides the warning), or the outcome is unknown.
+/// sides, `may_drop_secrets` only decides the warning), the outcome is unknown, or the file carries
+/// a shrink (held upload or not): either answer changes what other Macs get, so it is seen first.
 fn stops(resolution: &Resolution, conflict: &PendingConflict) -> bool {
+    if conflict.shrink.is_some() {
+        return true;
+    }
     match conflict.outcome(resolution) {
         None | Some(AnswerOutcome::DeleteRemote | AnswerOutcome::DeleteLocal) => true,
         Some(_) => *resolution == Resolution::UseRemote && may_hold_secrets(conflict),
@@ -261,20 +296,24 @@ fn stops(resolution: &Resolution, conflict: &PendingConflict) -> bool {
 }
 
 /// What sits under the message of a conflict that is not mergeable key by key.
-enum Note {
+#[derive(Debug, PartialEq)]
+pub(super) enum Note {
     /// Said quietly.
     Plain(&'static str),
     /// A warning: an answer deletes a file.
     Deletes(&'static str),
 }
 
-fn note(conflict: &PendingConflict) -> Note {
+pub(super) fn note(conflict: &PendingConflict) -> Note {
     let deletes = |resolution| {
         matches!(
             conflict.outcome(&resolution),
             Some(AnswerOutcome::DeleteRemote | AnswerOutcome::DeleteLocal)
         )
     };
+    if conflict.sides == Sides::Both && conflict.shrink.as_ref().is_some_and(|shrink| shrink.held) {
+        return Note::Plain(NOTE_HELD);
+    }
     match conflict.sides {
         Sides::Both => Note::Plain(UNMERGEABLE),
         Sides::LocalMissing if deletes(Resolution::KeepLocal) => Note::Deletes(WARN_LOCAL_GONE),
@@ -284,16 +323,116 @@ fn note(conflict: &PendingConflict) -> Note {
     }
 }
 
+/// A second quiet line under the note: a settings or keymap file that is gone here, or that was
+/// held, is asked about again when it comes back (the shrink guard), so Keep local does not leave a
+/// trap for the next editor write.
+fn recreated_note(conflict: &PendingConflict) -> Option<&'static str> {
+    let held = conflict.shrink.as_ref().is_some_and(|shrink| shrink.held);
+    let gone_here = conflict.sides == Sides::LocalMissing
+        && matches!(
+            check_path(&conflict.path),
+            Ok(FileKind::Settings | FileKind::Keymap)
+        );
+    (held || gone_here).then_some(NOTE_RECREATED)
+}
+
+/// What a file that would shrink the synced copy says, without the file's place in the queue and
+/// without a closing full stop; `None` without a shrink. A held upload says it was not uploaded,
+/// any other conflict says what Keep local would do.
+fn shrink_sentence(conflict: &PendingConflict) -> Option<String> {
+    let shrink = conflict.shrink.as_ref()?;
+    let path = &conflict.path;
+    let (one, many) = match check_path(path) {
+        Ok(FileKind::Settings) => ("top-level setting", "top-level settings"),
+        Ok(FileKind::Keymap) => ("keybinding", "keybindings"),
+        _ => ("entry", "entries"),
+    };
+    let lacks = if shrink.removed >= shrink.total && shrink.total == 1 {
+        format!("the only {one}")
+    } else if shrink.removed >= shrink.total {
+        format!("all {} {many}", shrink.total)
+    } else {
+        format!("{} of the {} {many}", shrink.removed, shrink.total)
+    };
+    let changes = match shrink.changed {
+        0 => String::new(),
+        changed => format!(" and changes {changed} more"),
+    };
+    Some(if shrink.held {
+        format!(
+            "{path} on this Mac lacks {lacks} in the synced copy{changes}, so it was not uploaded"
+        )
+    } else {
+        let drops = changes.replace("changes", "change");
+        format!(
+            "{path} changed on this Mac and on another machine. Keeping this Mac's copy would \
+            drop {lacks} in the synced copy{drops}"
+        )
+    })
+}
+
+/// The "Missing: ..." line of a shrink: the removed top-level keys of a settings file (the list is
+/// already safe to show and capped; what is cut off is counted).
+pub(super) fn missing_line(conflict: &PendingConflict) -> Option<String> {
+    let shrink = conflict
+        .shrink
+        .as_ref()
+        .filter(|shrink| !shrink.names.is_empty())?;
+    let mut line = format!("Missing: {}", shrink.names.join(", "));
+    if shrink.removed > shrink.names.len() {
+        line.push_str(&format!(
+            ", and {} more",
+            shrink.removed - shrink.names.len()
+        ));
+    }
+    Some(line)
+}
+
 /// Keep local is a new element for each file, so the accessibility tree sees a new control (and
 /// reads its description) even when focus stays on the same button.
 fn keep_local_id(at: usize) -> ElementId {
     ElementId::from(("zenith-settings-sync-conflict-keep-local", at))
 }
 
+/// A repeated click (a double click) is not an answer. The next file draws a button at the same
+/// spot (Upload anyway is wider than Keep local), so the second click of a double click could
+/// answer it before the user has seen it. A key press counts as one click.
+fn first_click(event: &ClickEvent) -> bool {
+    event.click_count() <= 1
+}
+
+/// The tab index of each footer button of a step (the checkbox is 1). Not now comes first for a
+/// file that shrinks the synced copy and the others move one place.
+pub(super) struct TabIndexes {
+    pub(super) not_now: isize,
+    pub(super) use_remote: isize,
+    pub(super) merge: isize,
+    pub(super) keep_local: isize,
+}
+
+pub(super) fn tab_indexes(shrinks: bool) -> TabIndexes {
+    let shift = isize::from(shrinks);
+    TabIndexes {
+        not_now: 2,
+        use_remote: 2 + shift,
+        merge: 3 + shift,
+        keep_local: 4 + shift,
+    }
+}
+
+/// Not now (the default of a file that shrinks the synced copy) is a new element for each file for
+/// the same reason.
+fn not_now_id(at: usize) -> ElementId {
+    ElementId::from(("zenith-settings-sync-conflict-not-now", at))
+}
+
 /// The words of one conflict step that depend on the file and on whether a run goes.
 struct Texts {
     message: String,
     keep_local: String,
+    /// The description of Not now (a file that shrinks the synced copy): the file, its place and
+    /// what is lost, so a screen reader reads them when focus lands on it. Empty without a shrink.
+    not_now: String,
     use_remote: &'static str,
     /// The accessible names of the two buttons: the consequence is in the name (a description is
     /// only a hint to a screen reader), so a deleting answer says so.
@@ -305,7 +444,10 @@ fn texts(conflict: &PendingConflict, at: usize, total: usize, syncing: bool) -> 
     let which = format!("File {} of {total}", at + 1);
     let path = &conflict.path;
     let mut message = match conflict.sides {
-        Sides::Both => format!("{path} changed on this Mac and on another machine. {which}."),
+        Sides::Both => match shrink_sentence(conflict) {
+            Some(sentence) => format!("{sentence}. {which}."),
+            None => format!("{path} changed on this Mac and on another machine. {which}."),
+        },
         Sides::LocalMissing => {
             format!("{path} was deleted on this Mac and changed on another machine. {which}.")
         }
@@ -319,6 +461,7 @@ fn texts(conflict: &PendingConflict, at: usize, total: usize, syncing: bool) -> 
     }
     let hint = |text: &'static str| if syncing { SYNCING_HINT } else { text };
     let keep_local = match conflict.outcome(&Resolution::KeepLocal) {
+        _ if conflict.shrink.is_some() => KEEP_LOCAL_SHRINK_HINT,
         Some(AnswerOutcome::DeleteRemote) => KEEP_LOCAL_DELETES_HINT,
         Some(AnswerOutcome::LeaveBoth) => KEEP_LOCAL_LEAVES_HINT,
         _ => KEEP_LOCAL_HINT,
@@ -335,8 +478,12 @@ fn texts(conflict: &PendingConflict, at: usize, total: usize, syncing: bool) -> 
     Texts {
         message,
         keep_local: format!("{path}, {which}. {}", hint(keep_local)),
+        not_now: shrink_sentence(conflict)
+            .map(|sentence| format!("{path}, {which}. {sentence}. {}", hint(NOT_NOW_HINT)))
+            .unwrap_or_default(),
         use_remote: hint(use_remote),
         keep_name: match conflict.outcome(&Resolution::KeepLocal) {
+            _ if conflict.shrink.is_some() => "Upload anyway and replace the remote copy",
             Some(AnswerOutcome::DeleteRemote) => "Keep local and delete the remote copy",
             _ => "Keep local",
         },
@@ -365,6 +512,16 @@ impl SettingsSyncModal {
         } else if *status != Status::Syncing {
             self.queue = None;
         }
+    }
+
+    /// Whether the file on show carries a shrink (held or not): its default is Not now.
+    pub(super) fn shrinks(&self) -> bool {
+        self.queue.as_ref().is_some_and(|queue| {
+            queue
+                .items
+                .get(queue.at)
+                .is_some_and(|conflict| conflict.shrink.is_some())
+        })
     }
 
     fn syncing(&self, cx: &App) -> bool {
@@ -427,9 +584,11 @@ impl SettingsSyncModal {
     /// Focus for the next file, or the one send after the last.
     fn after_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.queue.as_ref().is_some_and(|queue| !queue.done()) {
-            // Keep local carries a new element id for each file (`keep_local_id`), so a screen
-            // reader sees a new control and reads its description, which names the file.
-            self.keep_local_focus.focus(window, cx);
+            // Keep local and Not now carry a new element id for each file (`keep_local_id`,
+            // `not_now_id`), so a screen reader sees a new control and reads its description,
+            // which names the file.
+            let status = *self.sync.read(cx).status();
+            self.landing(&status).clone().focus(window, cx);
             cx.notify();
             return;
         }
@@ -507,7 +666,8 @@ impl SettingsSyncModal {
     }
 
     /// The root of the queue's steps: Esc skips the file (and stops there, so the dialog does not
-    /// close), Enter keeps local when focus is not on a control that answers it itself.
+    /// close), Enter keeps local (Not now for a file that shrinks the synced copy) when focus is not
+    /// on a control that answers it itself.
     fn queue_wrap(&self, dialog: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
         div()
             .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
@@ -515,7 +675,15 @@ impl SettingsSyncModal {
                 cx.stop_propagation();
             }))
             .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| {
-                if !this.queue.as_ref().is_some_and(|queue| queue.merging) {
+                if this.queue.as_ref().is_some_and(|queue| queue.merging) {
+                    return;
+                }
+                // A file that shrinks the synced copy never answers itself: Enter is Not now.
+                if this.shrinks() {
+                    if !this.syncing(cx) {
+                        this.skip(window, cx);
+                    }
+                } else {
                     this.answer(Resolution::KeepLocal, window, cx);
                 }
             }))
@@ -550,6 +718,13 @@ impl SettingsSyncModal {
         .message(words.message);
 
         let mut body = v_flex().pt(px(8.)).gap(px(8.));
+        if !merging && let Some(line) = missing_line(&conflict) {
+            body = body.child(paragraph(
+                "zenith-settings-sync-conflict-missing",
+                line,
+                text,
+            ));
+        }
         if merging {
             body = body.child(self.merge_rows(&conflict, &picks, &handles, cx));
         } else if conflict.mergeable {
@@ -568,6 +743,13 @@ impl SettingsSyncModal {
                     .child(InlineMessage::new(Tone::Warn, text))
                     .into_any_element(),
             });
+        }
+        if !merging && let Some(note) = recreated_note(&conflict) {
+            body = body.child(paragraph(
+                "zenith-settings-sync-conflict-recreate",
+                note,
+                muted,
+            ));
         }
         if !merging && may_drop_secrets(&conflict) {
             body = body.child(
@@ -641,6 +823,25 @@ impl SettingsSyncModal {
                         ),
                 );
         } else {
+            // A file that shrinks the synced copy gets Not now first, and the stops after it move
+            // one place.
+            let shrinks = conflict.shrink.is_some();
+            let tabs = tab_indexes(shrinks);
+            if shrinks {
+                dialog = dialog.footer(
+                    div()
+                        .debug_selector(|| "zenith-settings-sync-conflict-not-now".into())
+                        .child(
+                            ZButton::primary(not_now_id(at), "Not now")
+                                .medium()
+                                .disabled(syncing)
+                                .aria_description(words.not_now)
+                                .tab_index(tabs.not_now)
+                                .track_focus(&self.cancel_focus)
+                                .on_click(cx.listener(|this, _, window, cx| this.skip(window, cx))),
+                        ),
+                );
+            }
             dialog = dialog.footer(
                 div()
                     .debug_selector(|| "zenith-settings-sync-conflict-use-remote".into())
@@ -653,11 +854,15 @@ impl SettingsSyncModal {
                         .disabled(syncing)
                         .aria_label(words.use_name)
                         .aria_description(words.use_remote)
-                        .tab_index(2)
+                        .tab_index(tabs.use_remote)
                         .track_focus(&self.use_remote_focus)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.answer(Resolution::UseRemote, window, cx)
-                        })),
+                        .on_click(cx.listener(
+                            |this, event: &ClickEvent, window, cx| {
+                                if first_click(event) {
+                                    this.answer(Resolution::UseRemote, window, cx)
+                                }
+                            },
+                        )),
                     ),
             );
             if conflict.mergeable {
@@ -669,7 +874,7 @@ impl SettingsSyncModal {
                                 .medium()
                                 .disabled(syncing)
                                 .aria_description(hint(MERGE_HINT))
-                                .tab_index(3)
+                                .tab_index(tabs.merge)
                                 .track_focus(&self.merge_focus)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.set_merging(true, window, cx)
@@ -677,19 +882,31 @@ impl SettingsSyncModal {
                         ),
                 );
             }
+            let keep_label = if shrinks {
+                "Upload anyway"
+            } else {
+                "Keep local"
+            };
+            let keep_button = if shrinks {
+                ZButton::danger(keep_local_id(at), keep_label)
+            } else {
+                ZButton::primary(keep_local_id(at), keep_label)
+            };
             dialog = dialog.footer(
                 div()
                     .debug_selector(|| "zenith-settings-sync-conflict-keep-local".into())
                     .child(
-                        ZButton::primary(keep_local_id(at), "Keep local")
+                        keep_button
                             .medium()
                             .disabled(syncing)
                             .aria_label(words.keep_name)
                             .aria_description(words.keep_local)
-                            .tab_index(4)
+                            .tab_index(tabs.keep_local)
                             .track_focus(&self.keep_local_focus)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.answer(Resolution::KeepLocal, window, cx)
+                            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                                if first_click(event) {
+                                    this.answer(Resolution::KeepLocal, window, cx)
+                                }
                             })),
                     ),
             );

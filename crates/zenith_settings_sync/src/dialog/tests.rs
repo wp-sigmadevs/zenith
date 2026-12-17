@@ -2900,3 +2900,487 @@ async fn a_focused_radio_gives_focus_up_when_a_run_starts(cx: &mut TestAppContex
         "focus rests on the dialog, not on a radio"
     );
 }
+
+// ---- the shrink guard in the conflict queue (56.6e-3c-2, SG-2) ----
+
+const NOT_NOW: &str = "zenith-settings-sync-conflict-not-now";
+const MISSING: &str = "zenith-settings-sync-conflict-missing";
+const RECREATE: &str = "zenith-settings-sync-conflict-recreate";
+const SHRINK_REMOTE: &str = r#"{"a":1,"b":2,"c":3,"d":4}"#;
+/// An automatic upload that lacks three of the four remote settings and changes the fourth: the
+/// run holds it (`held: true`, nothing to merge).
+const HELD: Spec = (SETTINGS, r#"{"a":9}"#, Some(SHRINK_REMOTE), SHRINK_REMOTE);
+/// Both sides changed `a`; Keep local would also drop `b`, `c` and `d`: a normal conflict that
+/// carries a shrink (`held: false`).
+const SHRINKING_BOTH: Spec = (
+    SETTINGS,
+    r#"{"a":9}"#,
+    Some(r#"{"a":10,"b":2,"c":3,"d":4}"#),
+    SHRINK_REMOTE,
+);
+/// A keymap conflict that changes a value and drops nothing: no shrink.
+const PLAIN_KEYMAP: Spec = (
+    "keymap.json",
+    r#"[{"bindings":{"cmd-k":"editor::Fold"}}]"#,
+    Some(r#"[{"bindings":{"cmd-k":"editor::UnfoldLines"}}]"#),
+    "[]",
+);
+
+fn open_shrinks(cx: &mut VisualTestContext, fx: &Fx) -> Vec<(bool, usize)> {
+    fx.sync.read_with(cx, |sync, _| {
+        sync.pending_conflicts()
+            .into_iter()
+            .filter_map(|c| c.shrink.map(|s| (s.held, s.removed)))
+            .collect()
+    })
+}
+
+/// D1: Enter on a held upload is Not now: nothing is sent and the conflict stays.
+#[gpui::test]
+async fn enter_on_a_held_upload_sends_nothing(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[HELD]).await;
+    assert_eq!(open_shrinks(cx, &fx), [(true, 3)]);
+    let dialog = open(&fx, cx);
+    let not_now = handle(cx, &dialog, |d| &d.cancel_focus);
+    assert!(focused(cx, &not_now), "the dialog opens on Not now");
+    let events = fx.world.events();
+
+    enter(cx);
+
+    assert_eq!(fx.world.events(), events, "no run, no answers");
+    assert!(modal(&fx, cx).is_none(), "the dialog closes");
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Conflict));
+    assert_eq!(open_paths(cx, &fx), [SETTINGS]);
+    assert_eq!(fx.world.read_config(SETTINGS).as_deref(), Some(HELD.1));
+}
+
+/// D1 with focus on the dialog root: Enter is Not now there too.
+#[gpui::test]
+async fn enter_with_focus_on_the_dialog_does_not_upload_a_held_file(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[HELD]).await;
+    let dialog = open(&fx, cx);
+    let root = handle(cx, &dialog, |d| &d.focus_handle);
+    cx.update(|window, cx| root.focus(window, cx));
+    cx.run_until_parked();
+    let events = fx.world.events();
+
+    enter(cx);
+
+    assert_eq!(fx.world.events(), events);
+    assert_eq!(dialog.read_with(cx, |d, _| d.queue_answers()), 0);
+    assert!(modal(&fx, cx).is_none());
+}
+
+/// D2: Upload anyway is Keep local: one run uploads this Mac's copy.
+#[gpui::test]
+async fn upload_anyway_keeps_local(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[HELD]).await;
+    let _dialog = open(&fx, cx);
+    let before = fx.world.events().len();
+
+    click(cx, KEEP);
+
+    assert_eq!(fx.world.events()[before..], [G, G, P]);
+    assert_eq!(fx.world.stored_envelope().generation, 4);
+    assert_eq!(status_of(cx, &fx), Status::Synced(ClockTime::new(12, 29)));
+}
+
+/// D3: the words of a held settings.json.
+#[gpui::test]
+async fn a_held_upload_says_what_is_missing(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[HELD]).await;
+    let dialog = open(&fx, cx);
+    let (message, keep, use_remote) = dialog.read_with(cx, |d, cx| d.queue_texts(cx)).unwrap();
+    assert_eq!(
+        message,
+        "settings.json on this Mac lacks 3 of the 4 top-level settings in the synced copy and changes 1 more, so it was not uploaded. File 1 of 1."
+    );
+    assert_eq!(
+        keep,
+        "settings.json, File 1 of 1. Uploads this Mac's copy and replaces the remote copy; your other machines then get it at their next sync"
+    );
+    assert_eq!(
+        use_remote,
+        "Can remove API keys and tokens that only this Mac has in this file. A backup of your copy is made first."
+    );
+    assert_eq!(
+        dialog.read_with(cx, |d, cx| d.queue_button_names(cx)),
+        Some(("Upload anyway and replace the remote copy", "Use remote"))
+    );
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.queue_note()),
+        Some((
+            "Nothing was uploaded. Not now leaves both copies as they are and sync asks again at the next run.",
+            false
+        ))
+    );
+    assert!(shown(cx, MISSING), "the Missing line is drawn");
+    assert!(shown(cx, RECREATE), "so is the file-comes-back note");
+    assert!(shown(cx, NOT_NOW));
+    assert!(!shown(cx, MERGE), "a held upload has nothing to merge");
+}
+
+/// The Missing line lists the names, capped, and counts what is cut off.
+#[gpui::test]
+async fn the_missing_line_counts_what_it_cuts(cx: &mut TestAppContext) {
+    let many: &'static str = Box::leak(
+        format!(
+            "{{{}}}",
+            (1..=24)
+                .map(|n| format!("\"k{n:02}\":{n}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+        .into_boxed_str(),
+    );
+    let (fx, cx) = conflict_fixture(cx, &[(SETTINGS, r#"{"a":9}"#, Some(many), many)]).await;
+    let line = fx.sync.read_with(cx, |sync, _| {
+        super::conflicts::missing_line(&sync.pending_conflicts()[0])
+    });
+    assert_eq!(
+        line.as_deref(),
+        Some(
+            "Missing: k01, k02, k03, k04, k05, k06, k07, k08, k09, k10, k11, k12, k13, k14, k15, k16, k17, k18, k19, k20, and 4 more"
+        )
+    );
+}
+
+/// D4: "the same for the rest" stops at a file that shrinks the synced copy, and says so.
+#[gpui::test]
+async fn same_for_rest_stops_at_a_shrinking_file(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[PLAIN_KEYMAP, HELD]).await;
+    assert_eq!(open_shrinks(cx, &fx), [(true, 3)]);
+    let dialog = open(&fx, cx);
+    assert_eq!(position(cx, &dialog), Some((0, 2)));
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.queue_same_label()).as_deref(),
+        Some(
+            "Do the same for the other file, except where this would delete a file, remove API keys or upload a file that lost settings or keybindings"
+        )
+    );
+    let events = fx.world.events();
+
+    click(cx, SAME);
+    click(cx, KEEP);
+
+    assert_eq!(
+        position(cx, &dialog),
+        Some((1, 2)),
+        "stopped at settings.json"
+    );
+    assert_eq!(dialog.read_with(cx, |d, _| d.queue_answers()), 1);
+    assert!(shown(cx, NOT_NOW), "the held file is shown on its own");
+    assert_eq!(fx.world.events(), events, "nothing was sent yet");
+    assert!(
+        !dialog.read_with(cx, |d, _| d.queue_same()),
+        "the checkbox starts clear for the held file"
+    );
+}
+
+/// D5: a normal conflict whose Keep local would shrink the copy also defaults to Not now.
+#[gpui::test]
+async fn enter_on_a_shrinking_conflict_sends_nothing(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[SHRINKING_BOTH]).await;
+    assert_eq!(open_shrinks(cx, &fx), [(false, 3)]);
+    let dialog = open(&fx, cx);
+    let not_now = handle(cx, &dialog, |d| &d.cancel_focus);
+    assert!(focused(cx, &not_now));
+    assert_eq!(
+        dialog
+            .read_with(cx, |d, cx| d.queue_texts(cx))
+            .map(|(message, ..)| message)
+            .as_deref(),
+        Some(
+            "settings.json changed on this Mac and on another machine. Keeping this Mac's copy would drop 3 of the 4 top-level settings in the synced copy and change 1 more. File 1 of 1."
+        )
+    );
+    assert!(shown(cx, MERGE), "it can still be merged key by key");
+    let events = fx.world.events();
+
+    enter(cx);
+
+    assert_eq!(fx.world.events(), events);
+    assert!(modal(&fx, cx).is_none());
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Conflict));
+}
+
+/// D6: Tab goes Not now, Use remote, Upload anyway.
+#[gpui::test]
+async fn tab_order_with_a_held_upload(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[HELD]).await;
+    let dialog = open(&fx, cx);
+    let [not_now, use_remote, upload] = dialog.read_with(cx, |d, _| {
+        [
+            d.cancel_focus.clone(),
+            d.use_remote_focus.clone(),
+            d.keep_local_focus.clone(),
+        ]
+    });
+    assert!(focused(cx, &not_now));
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &use_remote), "Use remote is next");
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &upload), "Upload anyway is next");
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &not_now), "and round to Not now");
+}
+
+/// A file gone on this Mac says it asks again when it comes back.
+#[gpui::test]
+async fn a_deleted_settings_file_says_it_asks_before_uploading_again(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture_with(cx, &[], &[(SETTINGS, r#"{"a":2}"#, r#"{"a":1}"#)]).await;
+    let _dialog = open(&fx, cx);
+    assert!(shown(cx, RECREATE));
+    assert!(!shown(cx, NOT_NOW), "no shrink, no Not now button");
+    assert!(!shown(cx, MISSING));
+}
+
+// ---- the shrink guard, fix round 1 ----
+
+/// A keymap that lacks three of the four remote bindings and changes the fourth: held.
+const HELD_KEYMAP: Spec = (
+    "keymap.json",
+    r#"[{"bindings":{"cmd-1":"editor::Unfold"}}]"#,
+    Some(HELD_KEYMAP_REMOTE),
+    HELD_KEYMAP_REMOTE,
+);
+const HELD_KEYMAP_REMOTE: &str = r#"[{"bindings":{"cmd-1":"editor::Fold","cmd-2":"editor::Cut","cmd-3":"editor::Copy","cmd-4":"editor::Paste"}}]"#;
+
+/// A click with its own count, as the platform sends the second click of a double click.
+fn click_counted(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>, count: usize) {
+    let down = MouseDownEvent {
+        position,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: count,
+        first_mouse: false,
+    };
+    let up = MouseUpEvent {
+        position,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: count,
+    };
+    for event in [down.to_platform_input(), up.to_platform_input()] {
+        cx.update(|window, cx| {
+            window.dispatch_event(event, cx);
+        });
+    }
+    cx.run_until_parked();
+}
+
+/// S1: the second click of a double click on Keep local lands on the next file's button (Upload
+/// anyway is wider and sits at the same spot); it must not answer a file the user has not seen.
+#[gpui::test]
+async fn a_double_click_does_not_answer_the_next_file(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[PLAIN_KEYMAP, HELD]).await;
+    let dialog = open(&fx, cx);
+    let spot = cx.debug_bounds(KEEP).expect("Keep local is shown").center();
+    let events = fx.world.events();
+
+    click_counted(cx, spot, 1);
+    assert_eq!(
+        position(cx, &dialog),
+        Some((1, 2)),
+        "the first click answers file 1"
+    );
+    assert!(shown(cx, NOT_NOW), "settings.json is on show");
+    // The next file's message is longer, so its buttons sit lower: the second click is where
+    // Upload anyway is now.
+    let spot = cx
+        .debug_bounds(KEEP)
+        .expect("Upload anyway is shown")
+        .center();
+    click_counted(cx, spot, 2);
+
+    assert_eq!(
+        position(cx, &dialog),
+        Some((1, 2)),
+        "the second click answers nothing"
+    );
+    assert_eq!(dialog.read_with(cx, |d, _| d.queue_answers()), 1);
+    assert_eq!(fx.world.events(), events, "nothing was sent");
+    assert_eq!(open_paths(cx, &fx), ["keymap.json", SETTINGS]);
+}
+
+/// Use remote has the same filter.
+#[gpui::test]
+async fn a_double_click_on_use_remote_does_not_answer_the_next_file(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[PLAIN_KEYMAP, HELD]).await;
+    let dialog = open(&fx, cx);
+    let spot = cx
+        .debug_bounds(USE_REMOTE)
+        .expect("Use remote is shown")
+        .center();
+
+    click_counted(cx, spot, 1);
+    assert_eq!(position(cx, &dialog), Some((1, 2)));
+    let spot = cx
+        .debug_bounds(USE_REMOTE)
+        .expect("Use remote is shown")
+        .center();
+    click_counted(cx, spot, 2);
+
+    assert_eq!(position(cx, &dialog), Some((1, 2)));
+    assert_eq!(dialog.read_with(cx, |d, _| d.queue_answers()), 1);
+}
+
+/// A11Y 1: Not now names the file, its place and what is lost.
+#[gpui::test]
+async fn not_now_describes_the_file_and_the_loss(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[PLAIN_KEYMAP, HELD]).await;
+    let dialog = open(&fx, cx);
+    assert_eq!(
+        dialog
+            .read_with(cx, |d, cx| d.queue_not_now_description(cx))
+            .as_deref(),
+        Some(""),
+        "no shrink on file 1, no Not now"
+    );
+    enter(cx);
+    assert_eq!(position(cx, &dialog), Some((1, 2)));
+    assert_eq!(
+        dialog
+            .read_with(cx, |d, cx| d.queue_not_now_description(cx))
+            .as_deref(),
+        Some(
+            "settings.json, File 2 of 2. settings.json on this Mac lacks 3 of the 4 top-level settings in the synced copy and changes 1 more, so it was not uploaded. Leaves both copies as they are; sync asks again at the next run"
+        )
+    );
+}
+
+/// A11Y 2a and security C2: Enter on a plain file moves to the shrinking one with focus on Not now
+/// (not on the dialog frame), and Enter there does not upload it.
+#[gpui::test]
+async fn focus_moves_to_not_now_for_a_shrinking_file_and_enter_does_not_upload(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = conflict_fixture(cx, &[PLAIN_KEYMAP, HELD]).await;
+    let dialog = open(&fx, cx);
+    enter(cx);
+    assert_eq!(position(cx, &dialog), Some((1, 2)));
+    let not_now = handle(cx, &dialog, |d| &d.cancel_focus);
+    let root = handle(cx, &dialog, |d| &d.focus_handle);
+    assert!(focused(cx, &not_now), "focus is on Not now");
+    assert!(!focused(cx, &root));
+
+    enter(cx);
+
+    assert_eq!(
+        open_paths(cx, &fx),
+        [SETTINGS],
+        "settings.json was not uploaded"
+    );
+    assert_eq!(fx.world.read_config(SETTINGS).as_deref(), Some(HELD.1));
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Conflict));
+}
+
+/// A11Y 2b: from a shrinking file to a plain one focus goes back to Keep local.
+#[gpui::test]
+async fn focus_moves_back_to_keep_local_after_a_shrinking_file(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[HELD_KEYMAP, MERGEABLE]).await;
+    let dialog = open(&fx, cx);
+    assert_eq!(position(cx, &dialog), Some((0, 2)));
+    let not_now = handle(cx, &dialog, |d| &d.cancel_focus);
+    assert!(focused(cx, &not_now));
+
+    enter(cx);
+
+    assert_eq!(position(cx, &dialog), Some((1, 2)));
+    let keep = handle(cx, &dialog, |d| &d.keep_local_focus);
+    let root = handle(cx, &dialog, |d| &d.focus_handle);
+    assert!(focused(cx, &keep), "focus is on Keep local");
+    assert!(!focused(cx, &root));
+    assert!(!shown(cx, NOT_NOW));
+}
+
+/// A11Y 2c: a run that ends in a conflict whose first file shrinks the copy lands on Not now.
+#[gpui::test]
+async fn a_new_queue_with_a_shrinking_first_file_lands_on_not_now(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_world(cx, &[HELD]).await;
+    let dialog = open(&fx, cx);
+    let row = handle(cx, &dialog, |d| &d.status_focus);
+    cx.update(|window, cx| row.focus(window, cx));
+
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Conflict));
+    let not_now = handle(cx, &dialog, |d| &d.cancel_focus);
+    assert!(focused(cx, &not_now), "the new queue lands on Not now");
+}
+
+/// A11Y 2d: Back from the merge choices of a shrinking conflict lands on Not now.
+#[gpui::test]
+async fn back_from_merging_lands_on_not_now_for_a_shrinking_conflict(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[SHRINKING_BOTH]).await;
+    let dialog = open(&fx, cx);
+    click(cx, MERGE);
+    assert!(shown(cx, BACK));
+
+    click(cx, BACK);
+
+    assert!(!shown(cx, APPLY));
+    assert!(shown(cx, NOT_NOW));
+    let not_now = handle(cx, &dialog, |d| &d.cancel_focus);
+    assert!(focused(cx, &not_now), "Not now, not Keep local");
+}
+
+/// Code D6: the tab indexes themselves (tied indexes would still tab in render order, so the order
+/// test alone does not show the shift).
+#[test]
+fn the_tab_indexes_move_one_place_for_a_shrinking_file() {
+    use super::conflicts::tab_indexes;
+    let shrinking = tab_indexes(true);
+    assert_eq!(
+        [
+            shrinking.not_now,
+            shrinking.use_remote,
+            shrinking.merge,
+            shrinking.keep_local
+        ],
+        [2, 3, 4, 5]
+    );
+    let plain = tab_indexes(false);
+    assert_eq!([plain.use_remote, plain.merge, plain.keep_local], [2, 3, 4]);
+}
+
+/// The only setting of the synced file is the one missing.
+#[gpui::test]
+async fn the_only_setting_is_said_in_the_singular(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(
+        cx,
+        &[(SETTINGS, r#"{"b":9}"#, Some(r#"{"a":1}"#), r#"{"a":1}"#)],
+    )
+    .await;
+    let dialog = open(&fx, cx);
+    assert_eq!(
+        dialog
+            .read_with(cx, |d, cx| d.queue_texts(cx))
+            .map(|(message, ..)| message)
+            .as_deref(),
+        Some(
+            "settings.json on this Mac lacks the only top-level setting in the synced copy, so it was not uploaded. File 1 of 1."
+        )
+    );
+}
+
+/// "Asks again at the next run" only fits a held upload of a file that is on both sides.
+#[gpui::test]
+async fn the_held_note_needs_both_sides(cx: &mut TestAppContext) {
+    use super::conflicts::{Note, note};
+    let (fx, cx) = conflict_fixture(cx, &[HELD]).await;
+    let mut conflict = fx
+        .sync
+        .read_with(cx, |sync, _| sync.pending_conflicts().remove(0));
+    assert!(
+        matches!(note(&conflict), Note::Plain(text) if text.starts_with("Nothing was uploaded"))
+    );
+    conflict.sides = crate::Sides::LocalMissing;
+    assert_eq!(
+        note(&conflict),
+        Note::Plain(
+            "Keep local keeps it deleted on this Mac. Use remote downloads the remote copy."
+        )
+    );
+}

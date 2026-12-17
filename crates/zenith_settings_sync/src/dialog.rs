@@ -301,6 +301,9 @@ impl SettingsSyncModal {
             // reaches the queue and closes it).
             if *status == Status::Syncing {
                 &self.focus_handle
+            } else if self.shrinks() {
+                // A file that shrinks the synced copy rests on Not now, never on an upload.
+                &self.cancel_focus
             } else {
                 &self.keep_local_focus
             }
