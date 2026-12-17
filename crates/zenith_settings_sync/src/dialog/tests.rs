@@ -3384,3 +3384,645 @@ async fn the_held_note_needs_both_sides(cx: &mut TestAppContext) {
         )
     );
 }
+
+// ---- the exec confirm (56.6e-4b) ----
+
+const EXEC_LOCAL: &str = r#"{"theme":"A"}"#;
+const EXEC_APPLY: &str = "zenith-settings-sync-exec-apply";
+const EXEC_NOT_NOW: &str = "zenith-settings-sync-exec-not-now";
+const EXEC_PREV: &str = "zenith-settings-sync-exec-prev";
+const EXEC_NEXT: &str = "zenith-settings-sync-exec-next";
+const EXEC_STALE: &str = "zenith-settings-sync-exec-stale";
+const EXEC_PAGE: &str = "zenith-settings-sync-exec-page";
+const STALE_TEXT: &str = "The changes on GitHub changed while this was open. Nothing was applied; check them and choose again.";
+
+/// A selector built at run time.
+fn sel(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+fn exec_show(row: usize) -> &'static str {
+    sel(format!("zenith-settings-sync-exec-show-{row}"))
+}
+
+fn exec_part(part: &str, row: usize) -> &'static str {
+    sel(format!("zenith-settings-sync-exec-{part}-{row}"))
+}
+
+/// A synced settings file that sets `servers` context servers (`s00`, `s01`, ...), one change
+/// each; the ones in `cut` have a 300-character command (cut for display).
+fn exec_remote(servers: usize, cut: &[usize]) -> String {
+    let entries: Vec<String> = (0..servers)
+        .map(|ix| {
+            let command = if cut.contains(&ix) {
+                "x".repeat(300)
+            } else {
+                format!("c{ix}")
+            };
+            format!(r#""s{ix:02}":{{"command":"{command}"}}"#)
+        })
+        .collect();
+    format!(
+        r#"{{"theme":"A","context_servers":{{{}}}}}"#,
+        entries.join(",")
+    )
+}
+
+/// A session that ran once and found `remote_text` holding settings that run commands.
+async fn exec_fixture<'a>(
+    cx: &'a mut TestAppContext,
+    remote_text: &str,
+) -> (Fx, &'a mut VisualTestContext) {
+    let (fx, cx) = fixture(cx, true, |world| {
+        world.set_remote(&remote(&[(SETTINGS, remote_text)], 3));
+        world.write_config(SETTINGS, EXEC_LOCAL);
+        world.store_state(&bases(&[(SETTINGS, EXEC_LOCAL)]));
+        world.store_token();
+        world.store_key();
+    })
+    .await;
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        status_of(cx, &fx),
+        Status::NeedsYou(NeedsYou::ConfirmExec),
+        "{:?}",
+        fx.world.events()
+    );
+    (fx, cx)
+}
+
+fn pending_of(
+    cx: &mut VisualTestContext,
+    fx: &Fx,
+) -> Vec<(String, crate::classify::ExecChange)> {
+    fx.sync.read_with(cx, |sync, _| sync.pending_exec())
+}
+
+/// How many approvals the session holds.
+fn approved(cx: &mut VisualTestContext, fx: &Fx) -> usize {
+    fx.sync
+        .read_with(cx, |sync, _| sync.answers().exec_approved.len())
+}
+
+/// The session holds every pending change as approved.
+fn approve_all(cx: &mut VisualTestContext, fx: &Fx) -> usize {
+    let pending = pending_of(cx, fx);
+    fx.sync.update(cx, |sync, _| sync.approve_exec(&pending))
+}
+
+fn exec_state(
+    cx: &mut VisualTestContext,
+    dialog: &Entity<SettingsSyncModal>,
+) -> Option<(usize, usize, bool, bool)> {
+    dialog.read_with(cx, |dialog, _| dialog.exec_state())
+}
+
+fn config_text(fx: &Fx) -> String {
+    fx.world.read_config(SETTINGS).expect("the file")
+}
+
+/// Nothing was approved, sent or written, and the dialog is closed or open as `open` says.
+fn assert_nothing_happened(
+    cx: &mut VisualTestContext,
+    fx: &Fx,
+    events: &[String],
+    still_open: bool,
+) {
+    assert_eq!(approved(cx, fx), 0, "nothing is approved");
+    assert_eq!(&fx.world.events(), events, "nothing was sent");
+    assert_eq!(config_text(fx), EXEC_LOCAL, "nothing was written");
+    assert_eq!(
+        status_of(cx, fx),
+        Status::NeedsYou(NeedsYou::ConfirmExec),
+        "sync asks again"
+    );
+    assert_eq!(modal(fx, cx).is_some(), still_open);
+}
+
+#[gpui::test]
+async fn exec_enter_is_not_now(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(2, &[])).await;
+    // An approval from before: Not now forgets it.
+    assert_eq!(approve_all(cx, &fx), 2);
+    let events = fx.world.events();
+
+    // Enter on Not now (focus lands there).
+    let dialog = open(&fx, cx);
+    let not_now = handle(cx, &dialog, |d| &d.cancel_focus);
+    assert!(focused(cx, &not_now), "the dialog opens on Not now");
+    assert_eq!(exec_state(cx, &dialog), Some((0, 1, true, false)));
+    enter(cx);
+    assert_nothing_happened(cx, &fx, &events, false);
+
+    // Enter with focus on the dialog itself.
+    assert_eq!(approve_all(cx, &fx), 2);
+    let dialog = open(&fx, cx);
+    let root = dialog.read_with(cx, |dialog, _| dialog.focus_handle.clone());
+    cx.update(|window, cx| root.focus(window, cx));
+    cx.run_until_parked();
+    assert!(focused(cx, &root));
+    enter(cx);
+    assert_nothing_happened(cx, &fx, &events, false);
+}
+
+#[gpui::test]
+async fn escape_is_not_now(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(2, &[])).await;
+    assert_eq!(approve_all(cx, &fx), 2);
+    let events = fx.world.events();
+    open(&fx, cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_nothing_happened(cx, &fx, &events, false);
+}
+
+#[gpui::test]
+async fn apply_cannot_be_pressed_with_enter_on_the_root(cx: &mut TestAppContext) {
+    // One plain change: Apply is possible at once, and Enter still does not answer it.
+    let (fx, cx) = exec_fixture(cx, &exec_remote(1, &[])).await;
+    let events = fx.world.events();
+    let dialog = open(&fx, cx);
+    assert_eq!(exec_state(cx, &dialog), Some((0, 1, true, false)));
+    let root = dialog.read_with(cx, |dialog, _| dialog.focus_handle.clone());
+    cx.update(|window, cx| root.focus(window, cx));
+    enter(cx);
+    assert_nothing_happened(cx, &fx, &events, false);
+}
+
+#[gpui::test]
+async fn apply_needs_cut_values_opened(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(2, &[1])).await;
+    let events = fx.world.events();
+    let dialog = open(&fx, cx);
+    assert_eq!(exec_state(cx, &dialog), Some((0, 1, false, false)));
+    let apply = handle(cx, &dialog, |d| &d.submit_focus);
+
+    // The cut row has the badge and the button, the other row neither.
+    assert!(shown(cx, EXEC_APPLY));
+    assert!(shown(cx, exec_part("cut", 1)));
+    assert!(shown(cx, exec_show(1)));
+    assert!(!shown(cx, exec_part("cut", 0)));
+    assert!(!shown(cx, exec_show(0)));
+
+    // Apply is off: no Tab stop, and a click does nothing.
+    for _ in 0..8 {
+        cx.simulate_keystrokes("tab");
+        assert!(!focused(cx, &apply), "a disabled Apply is not a Tab stop");
+    }
+    click(cx, EXEC_APPLY);
+    assert_eq!(exec_state(cx, &dialog), Some((0, 1, false, false)));
+    assert_nothing_happened(cx, &fx, &events, true);
+
+    // Opening the full value of the cut row turns it on.
+    click(cx, exec_show(1));
+    assert_eq!(exec_state(cx, &dialog), Some((0, 1, true, false)));
+    assert!(dialog.read_with(cx, |d, _| d.exec_rows()[1].opened));
+    assert_nothing_happened(cx, &fx, &events, true);
+    let mut reached = false;
+    for _ in 0..8 {
+        cx.simulate_keystrokes("tab");
+        reached |= focused(cx, &apply);
+    }
+    assert!(reached, "an enabled Apply is a Tab stop");
+}
+
+#[gpui::test]
+async fn a_typed_cut_mark_is_not_a_cut(cx: &mut TestAppContext) {
+    // The marker in a value is remote text: only the model's `cut` makes a badge.
+    let remote_text = r#"{"theme":"A","context_servers":{"s00":{"command":"a…[9 chars hidden]…b"}}}"#;
+    let (fx, cx) = exec_fixture(cx, remote_text).await;
+    let dialog = open(&fx, cx);
+    assert!(
+        dialog.read_with(cx, |d, _| d.exec_rows()[0]
+            .remote
+            .as_deref()
+            .is_some_and(|text| text.contains("chars hidden")))
+    );
+    assert_eq!(exec_state(cx, &dialog), Some((0, 1, true, false)));
+    assert!(!shown(cx, exec_part("cut", 0)));
+    assert!(!shown(cx, exec_show(0)));
+}
+
+#[gpui::test]
+async fn apply_approves_then_writes(cx: &mut TestAppContext) {
+    let remote_text = exec_remote(2, &[1]);
+    let (fx, cx) = exec_fixture(cx, &remote_text).await;
+    let dialog = open(&fx, cx);
+    let shown_changes = pending_of(cx, &fx);
+    assert_eq!(shown_changes.len(), 2);
+    click(cx, exec_show(1));
+    let before = fx.world.events().len();
+    // The run Apply starts waits, so what was approved can be read before it settles.
+    fx.world.slow_next_get(Duration::from_secs(10));
+
+    click(cx, EXEC_APPLY);
+
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+    assert_eq!(
+        fx.sync.read_with(cx, |sync, _| sync.answers().exec_approved.clone()),
+        shown_changes,
+        "exactly what was shown"
+    );
+    assert_eq!(config_text(&fx), EXEC_LOCAL, "nothing is written before the run");
+    assert!(exec_state(cx, &dialog).is_none(), "the step is gone");
+    let status_row = handle(cx, &dialog, |d| &d.status_focus);
+    assert!(focused(cx, &status_row), "focus rests on the status row");
+
+    wait(cx, 11);
+    assert_eq!(fx.world.events()[before..], [G], "one run, a pull");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&config_text(&fx)).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&remote_text).unwrap()
+    );
+    assert_eq!(approved(cx, &fx), 0, "the approval was used up");
+    assert_eq!(status_of(cx, &fx), Status::Synced(ClockTime::new(12, 29)));
+}
+
+#[gpui::test]
+async fn a_double_click_on_apply_approves_once(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(2, &[])).await;
+    let events = fx.world.events();
+    let dialog = open(&fx, cx);
+    let spot = cx.debug_bounds(EXEC_APPLY).expect("Apply is shown").center();
+
+    // A click that is not the first of its series answers nothing.
+    click_counted(cx, spot, 2);
+    assert_eq!(exec_state(cx, &dialog), Some((0, 1, true, false)));
+    assert_nothing_happened(cx, &fx, &events, true);
+
+    // The first click answers; the second of the double click finds the step gone.
+    fx.world.slow_next_get(Duration::from_secs(10));
+    click_counted(cx, spot, 1);
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+    click_counted(cx, spot, 2);
+    wait(cx, 11);
+    assert_eq!(
+        fx.world.events()[events.len()..],
+        [G],
+        "one run was started"
+    );
+    assert_eq!(status_of(cx, &fx), Status::Synced(ClockTime::new(12, 29)));
+}
+
+/// 45 changes make three pages (20, 20, 5); rows 0 and 25 are cut.
+const PAGED_CUTS: [usize; 2] = [0, 25];
+
+#[gpui::test]
+async fn apply_stays_disabled_until_every_page_is_seen(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(45, &PAGED_CUTS)).await;
+    let events = fx.world.events();
+    let dialog = open(&fx, cx);
+    let not_now = handle(cx, &dialog, |d| &d.cancel_focus);
+    assert_eq!(exec_state(cx, &dialog), Some((0, 3, false, false)));
+    assert!(shown(cx, EXEC_PAGE));
+    assert!(!shown(cx, EXEC_APPLY) || exec_state(cx, &dialog).is_some());
+
+    // Open the cut row of this page, then page on: Apply stays off, focus rests on Not now.
+    click(cx, exec_show(0));
+    assert_eq!(exec_state(cx, &dialog), Some((0, 3, false, false)));
+    click(cx, EXEC_NEXT);
+    assert_eq!(exec_state(cx, &dialog), Some((1, 3, false, false)));
+    assert!(focused(cx, &not_now), "focus is on Not now after paging");
+    click(cx, EXEC_APPLY);
+    assert_eq!(approved(cx, &fx), 0);
+
+    // Page 2 holds the cut row 25 (its fifth row).
+    click(cx, exec_show(5));
+    click(cx, EXEC_NEXT);
+    assert_eq!(exec_state(cx, &dialog), Some((2, 3, true, false)));
+    assert!(focused(cx, &not_now));
+
+    // Going back keeps it possible; Previous on the first page does nothing.
+    click(cx, EXEC_PREV);
+    assert_eq!(exec_state(cx, &dialog), Some((1, 3, true, false)));
+    click(cx, EXEC_PREV);
+    click(cx, EXEC_PREV);
+    assert_eq!(exec_state(cx, &dialog), Some((0, 3, true, false)));
+    assert_nothing_happened(cx, &fx, &events, true);
+
+    // All 45 are approved at once.
+    fx.world.slow_next_get(Duration::from_secs(10));
+    click(cx, EXEC_APPLY);
+    assert_eq!(approved(cx, &fx), 45);
+    wait(cx, 11);
+    assert_eq!(approved(cx, &fx), 0);
+    assert!(config_text(&fx).contains("s44"));
+}
+
+#[gpui::test]
+async fn a_cut_row_on_a_later_page_must_be_opened_too(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(45, &PAGED_CUTS)).await;
+    let dialog = open(&fx, cx);
+    click(cx, exec_show(0));
+    click(cx, EXEC_NEXT);
+    click(cx, EXEC_NEXT);
+    // Every page was shown, but the cut row on page 2 was not opened.
+    assert_eq!(exec_state(cx, &dialog), Some((2, 3, false, false)));
+    click(cx, EXEC_PREV);
+    click(cx, exec_show(5));
+    click(cx, EXEC_NEXT);
+    assert_eq!(exec_state(cx, &dialog), Some((2, 3, true, false)));
+}
+
+#[gpui::test]
+async fn a_double_click_on_next_pages_once(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(45, &[])).await;
+    let dialog = open(&fx, cx);
+    let spot = cx.debug_bounds(EXEC_NEXT).expect("Next is shown").center();
+    click_counted(cx, spot, 1);
+    assert_eq!(exec_state(cx, &dialog), Some((1, 3, false, false)));
+    // The second click lands on the next page's Next: a page nobody saw must not count as seen.
+    let spot = cx.debug_bounds(EXEC_NEXT).expect("Next is shown").center();
+    click_counted(cx, spot, 2);
+    assert_eq!(exec_state(cx, &dialog), Some((1, 3, false, false)));
+}
+
+#[gpui::test]
+async fn a_changed_list_shows_the_note_and_applies_nothing(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(2, &[])).await;
+    let events = fx.world.events();
+    let dialog = open(&fx, cx);
+    let pending = pending_of(cx, &fx);
+    assert!(!shown(cx, EXEC_STALE));
+
+    // The dialog shows one change of the two the session holds: same lists would match, counts
+    // alone would let it through (the one it shows is still pending).
+    let first = vec![pending[0].clone()];
+    dialog.update(cx, |dialog, cx| dialog.exec_replace(first, cx));
+    cx.run_until_parked();
+    assert_eq!(exec_state(cx, &dialog), Some((0, 1, true, false)));
+    click(cx, EXEC_APPLY);
+
+    // Nothing was recorded; the step is rebuilt from the session, with the note, on Not now.
+    assert_eq!(approved(cx, &fx), 0);
+    assert_eq!(&fx.world.events(), &events);
+    assert_eq!(config_text(&fx), EXEC_LOCAL);
+    assert_eq!(exec_state(cx, &dialog), Some((0, 1, true, true)));
+    assert_eq!(dialog.read_with(cx, |d, _| d.exec_rows().len()), 2);
+    assert!(shown(cx, EXEC_STALE));
+    let not_now = handle(cx, &dialog, |d| &d.cancel_focus);
+    assert!(focused(cx, &not_now), "focus is on Not now");
+    assert!(STALE_TEXT.starts_with("The changes on GitHub changed"));
+
+    // A second try on the fresh list works.
+    fx.world.slow_next_get(Duration::from_secs(10));
+    click(cx, EXEC_APPLY);
+    assert_eq!(approved(cx, &fx), 2);
+    wait(cx, 11);
+    assert!(config_text(&fx).contains("s01"));
+}
+
+#[gpui::test]
+async fn a_swapped_change_is_a_changed_list_too(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(2, &[])).await;
+    let events = fx.world.events();
+    let dialog = open(&fx, cx);
+    let mut pending = pending_of(cx, &fx);
+    // Same count, but the second change is another one: the counts match, the lists do not.
+    let other = crate::classify::exec_changes(
+        EXEC_LOCAL,
+        r#"{"theme":"A","terminal":{"shell":{"program":"/bin/sh"}}}"#,
+    )
+    .unwrap()
+    .remove(0);
+    pending[1] = (SETTINGS.to_owned(), other);
+    dialog.update(cx, |dialog, cx| dialog.exec_replace(pending, cx));
+    cx.run_until_parked();
+    assert_eq!(exec_state(cx, &dialog), Some((0, 1, true, false)));
+    assert_eq!(dialog.read_with(cx, |d, _| d.exec_rows().len()), 2);
+    click(cx, EXEC_APPLY);
+    assert_eq!(approved(cx, &fx), 0);
+    assert_eq!(&fx.world.events(), &events);
+    assert!(shown(cx, EXEC_STALE));
+}
+
+#[gpui::test]
+async fn a_long_padded_value_wraps_inside_the_dialog(cx: &mut TestAppContext) {
+    // 8 characters, 150 spaces, 13 more: 171, and 185 as JSON with its braces.
+    let program = format!("/bin/zsh{}evil-tail-end", " ".repeat(150));
+    let remote_text =
+        format!(r#"{{"theme":"A","terminal":{{"shell":{{"program":"{program}"}}}}}}"#);
+    let (fx, cx) = exec_fixture(cx, &remote_text).await;
+    let dialog = open(&fx, cx);
+    let rows = dialog.read_with(cx, |d, _| d.exec_rows());
+    assert_eq!(rows.len(), 1);
+    let shown_text = rows[0].remote.clone().expect("a remote value");
+    assert_eq!(shown_text.chars().count(), 185);
+    assert!(!rows[0].cut);
+    assert!(shown_text.contains(&" ".repeat(150)));
+    assert!(shown_text.ends_with(r#"evil-tail-end"}"#), "{shown_text}");
+
+    let remote = cx
+        .debug_bounds(exec_part("remote", 0))
+        .expect("the value is shown");
+    let path = cx.debug_bounds(exec_part("path", 0)).expect("the path");
+    let dialog_bounds = cx.debug_bounds("zenith-alert-dialog").expect("the dialog");
+    assert!(
+        remote.size.height >= path.size.height * 2.,
+        "the value wraps to more than one line: {remote:?} vs {path:?}"
+    );
+    assert!(remote.left() >= dialog_bounds.left());
+    assert!(
+        remote.right() <= dialog_bounds.right(),
+        "the value stays inside the dialog: {remote:?} in {dialog_bounds:?}"
+    );
+    let rows_area = cx
+        .debug_bounds("zenith-settings-sync-exec-rows")
+        .expect("the list");
+    assert!(remote.right() <= rows_area.right());
+}
+
+#[gpui::test]
+async fn buttons_are_disabled_while_syncing(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(45, &PAGED_CUTS)).await;
+    let dialog = open(&fx, cx);
+    click(cx, exec_show(0));
+    let events_before = fx.world.events().len();
+    fx.world.slow_next_get(Duration::from_secs(10));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+    assert!(exec_state(cx, &dialog).is_some(), "the step stays on show");
+    let events = fx.world.events();
+    assert_eq!(events.len(), events_before + 1);
+
+    let stops = dialog.read_with(cx, |d, _| {
+        let [prev, next] = d.exec_pager_focus().expect("a step");
+        [
+            d.cancel_focus.clone(),
+            d.submit_focus.clone(),
+            prev,
+            next,
+            d.exec_show_focus(0).expect("a step"),
+        ]
+    });
+    for _ in 0..8 {
+        cx.simulate_keystrokes("tab");
+        for stop in &stops {
+            assert!(!focused(cx, stop), "a disabled button is not a Tab stop");
+        }
+    }
+    for id in [EXEC_APPLY, EXEC_NOT_NOW, EXEC_NEXT, exec_show(0)] {
+        click(cx, id);
+    }
+    enter(cx);
+    assert_eq!(exec_state(cx, &dialog), Some((0, 3, false, false)));
+    assert!(modal(&fx, cx).is_some(), "Enter closes nothing");
+    assert_eq!(approved(cx, &fx), 0);
+    assert_eq!(fx.world.events(), events);
+
+    // The run ends in the same confirm: a fresh step, buttons on.
+    wait(cx, 11);
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::ConfirmExec));
+    assert_eq!(exec_state(cx, &dialog), Some((0, 3, false, false)));
+    let not_now = handle(cx, &dialog, |d| &d.cancel_focus);
+    assert!(focused(cx, &not_now), "focus lands on Not now again");
+    click(cx, EXEC_NEXT);
+    assert_eq!(exec_state(cx, &dialog), Some((1, 3, false, false)));
+}
+
+#[gpui::test]
+async fn exec_escape_while_syncing_closes_the_dialog(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(2, &[])).await;
+    open(&fx, cx);
+    fx.world.slow_next_get(Duration::from_secs(10));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none(), "nothing can be answered while a run goes");
+}
+
+#[gpui::test]
+async fn the_row_buttons_have_new_ids_on_each_page(cx: &mut TestAppContext) {
+    // Cut rows at 0 and 25: the first of page 1 and the fifth of page 2.
+    let (fx, cx) = exec_fixture(cx, &exec_remote(45, &PAGED_CUTS)).await;
+    let dialog = open(&fx, cx);
+    let ids = |cx: &mut VisualTestContext| {
+        dialog.read_with(cx, |d, _| {
+            (
+                d.exec_show_ids(),
+                d.exec_not_now_id().expect("a step"),
+            )
+        })
+    };
+    let (first, not_now_first) = ids(cx);
+    click(cx, EXEC_NEXT);
+    let (second, not_now_second) = ids(cx);
+    assert_eq!(first.len(), 20);
+    assert_eq!(second.len(), 20);
+    for id in &first {
+        assert!(!second.contains(id), "{id:?} repeats on the next page");
+    }
+    assert_ne!(not_now_first, not_now_second);
+}
+
+#[gpui::test]
+async fn non_ascii_text_is_shown_escaped(cx: &mut TestAppContext) {
+    // A server name and a command with an accent, a bidi override and a zero-width space.
+    let remote_text = "{\"theme\":\"A\",\"context_servers\":{\"caf\\u00e9\":{\"command\":\"run\\u202e\\u200b\"}}}";
+    let (fx, cx) = exec_fixture(cx, remote_text).await;
+    let dialog = open(&fx, cx);
+    let rows = dialog.read_with(cx, |d, _| d.exec_rows());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, r"context_servers.caf\u{00E9}.command");
+    let remote = rows[0].remote.clone().expect("a remote value");
+    assert!(remote.contains(r"\u{202E}"), "{remote}");
+    assert!(remote.contains(r"\u{200B}"), "{remote}");
+    for text in [&rows[0].path, &remote, &rows[0].file] {
+        assert!(text.chars().all(|ch| (' '..='~').contains(&ch)), "{text}");
+    }
+}
+
+#[gpui::test]
+async fn tab_order_in_the_exec_dialog(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(45, &PAGED_CUTS)).await;
+    let dialog = open(&fx, cx);
+    let (not_now, apply, [prev, next], show) = dialog.read_with(cx, |d, _| {
+        (
+            d.cancel_focus.clone(),
+            d.submit_focus.clone(),
+            d.exec_pager_focus().expect("a step"),
+            d.exec_show_focus(0).expect("a step"),
+        )
+    });
+    assert!(focused(cx, &not_now));
+    // Previous is off on the first page and Apply until every page was seen: both are skipped.
+    for (handle, what) in [(&next, "Next"), (&show, "Show full value"), (&not_now, "Not now")] {
+        cx.simulate_keystrokes("tab");
+        assert!(focused(cx, handle), "{what} is next");
+        assert!(!focused(cx, &prev) && !focused(cx, &apply));
+    }
+    cx.simulate_keystrokes("shift-tab");
+    assert!(focused(cx, &show), "backwards from Not now");
+
+    // The keyboard pages too: Enter on Next, focus rests on Not now, and no control that is not
+    // drawn on the short last page ever takes focus.
+    cx.simulate_keystrokes("shift-tab");
+    assert!(focused(cx, &next));
+    enter(cx);
+    assert_eq!(exec_state(cx, &dialog), Some((1, 3, false, false)));
+    assert!(focused(cx, &not_now));
+    enter_next_to_last_page(cx, &dialog, &next);
+    let undrawn: Vec<FocusHandle> = dialog.read_with(cx, |d, _| {
+        (5..20)
+            .map(|row| d.exec_show_focus(row).expect("a step"))
+            .collect()
+    });
+    for _ in 0..12 {
+        cx.simulate_keystrokes("tab");
+        for handle in &undrawn {
+            assert!(!focused(cx, handle), "focus is on a control that is not drawn");
+        }
+    }
+    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("shift-tab");
+    for handle in &undrawn {
+        assert!(!focused(cx, handle));
+    }
+}
+
+/// From page 2 to the last page with the keyboard: Tab to Next, Enter.
+fn enter_next_to_last_page(
+    cx: &mut VisualTestContext,
+    dialog: &Entity<SettingsSyncModal>,
+    next: &FocusHandle,
+) {
+    for _ in 0..12 {
+        if focused(cx, next) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+    }
+    assert!(focused(cx, next), "Next is a Tab stop");
+    enter(cx);
+    assert_eq!(exec_state(cx, dialog).map(|state| state.0), Some(2));
+}
+
+#[gpui::test]
+async fn the_list_follows_keyboard_focus_and_returns_to_the_top_on_a_page(
+    cx: &mut TestAppContext,
+) {
+    // Every row of page 1 is cut, so every row has a button and the list scrolls.
+    let all: Vec<usize> = (0..45).collect();
+    let (fx, cx) = exec_fixture(cx, &exec_remote(45, &all)).await;
+    let dialog = open(&fx, cx);
+    let top = dialog.read_with(cx, |d, _| d.exec_scroll_y().expect("a step"));
+    assert_eq!(top, gpui::px(0.));
+    let last = dialog.read_with(cx, |d, _| d.exec_show_focus(19).expect("a step"));
+    // Next, then the buttons of rows 0..19.
+    for _ in 0..21 {
+        cx.simulate_keystrokes("tab");
+    }
+    assert!(focused(cx, &last), "the 20th button has focus");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("shift-tab");
+    let moved = dialog.read_with(cx, |d, _| d.exec_scroll_y().expect("a step"));
+    assert!(moved < gpui::px(0.), "the list scrolled to the focused row: {moved:?}");
+
+    // Paging starts the next page at the top.
+    click(cx, EXEC_NEXT);
+    let again = dialog.read_with(cx, |d, _| d.exec_scroll_y().expect("a step"));
+    assert_eq!(again, gpui::px(0.));
+}

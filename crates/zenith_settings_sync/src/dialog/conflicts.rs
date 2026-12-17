@@ -397,7 +397,7 @@ fn keep_local_id(at: usize) -> ElementId {
 /// A repeated click (a double click) is not an answer. The next file draws a button at the same
 /// spot (Upload anyway is wider than Keep local), so the second click of a double click could
 /// answer it before the user has seen it. A key press counts as one click.
-fn first_click(event: &ClickEvent) -> bool {
+pub(super) fn first_click(event: &ClickEvent) -> bool {
     event.click_count() <= 1
 }
 
@@ -524,7 +524,7 @@ impl SettingsSyncModal {
         })
     }
 
-    fn syncing(&self, cx: &App) -> bool {
+    pub(super) fn syncing(&self, cx: &App) -> bool {
         *self.sync.read(cx).status() == Status::Syncing
     }
 

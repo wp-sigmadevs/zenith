@@ -30,10 +30,12 @@ use crate::{
     Failure, GlobalSettingsSync, NeedsYou, SettingsSync, Setup, Status, status_item::look,
 };
 use conflicts::ConflictQueue;
+use exec_step::ExecView;
 use steps::{CodeShown, PassFields, StepKind, step_kind};
 
 mod conflicts;
 mod exec;
+mod exec_step;
 mod steps;
 #[cfg(test)]
 mod tests;
@@ -174,6 +176,8 @@ pub(crate) struct SettingsSyncModal {
     submitted: Option<Setup>,
     /// The conflict queue (56.6e-3): built when the status is a conflict, dropped with the dialog.
     queue: Option<ConflictQueue>,
+    /// The exec confirm (56.6e-4): built when the status asks for one, dropped with the dialog.
+    exec: Option<ExecView>,
     pub(crate) status_focus: FocusHandle,
     pub(crate) submit_focus: FocusHandle,
     pub(crate) cancel_focus: FocusHandle,
@@ -235,6 +239,7 @@ impl SettingsSyncModal {
             show_note: None,
             submitted: None,
             queue: None,
+            exec: None,
             keep_local_focus: cx.focus_handle(),
             use_remote_focus: cx.focus_handle(),
             merge_focus: cx.focus_handle(),
@@ -259,6 +264,7 @@ impl SettingsSyncModal {
         this.finish_when_waiting(&status, cx);
         if matches!(this.sync.read(cx).setup(), Setup::None) {
             this.refresh_queue(&status, cx);
+            this.refresh_exec(&status, cx);
         }
         this
     }
@@ -297,6 +303,14 @@ impl SettingsSyncModal {
     fn landing(&self, status: &Status) -> &FocusHandle {
         if let Some(handle) = self.step_landing(self.step) {
             handle
+        } else if self.exec.is_some() {
+            // A run goes: the buttons are off and focus rests on the dialog (Esc still closes it).
+            // Else Not now, the default: Apply is never where focus lands.
+            if *status == Status::Syncing {
+                &self.focus_handle
+            } else {
+                &self.cancel_focus
+            }
         } else if self.queue.is_some() {
             // A run goes: the buttons are off, so focus rests on the dialog itself (Esc still
             // reaches the queue and closes it).
@@ -333,11 +347,12 @@ impl SettingsSyncModal {
         self.finish_when_waiting(&status, cx);
         // A new status is a new run's answer: the queue follows it (fresh ids), see `refresh_queue`.
         if self.last.0 != status && matches!(self.sync.read(cx).setup(), Setup::None) {
-            let had_queue = self.queue.is_some();
+            let had_queue = self.queue.is_some() || self.exec.is_some();
             self.refresh_queue(&status, cx);
+            self.refresh_exec(&status, cx);
             // The queue came, went or was rebuilt behind the user's focus (a background run
             // ended, or switched sync off): focus goes where `landing` says, not where it was.
-            if had_queue || self.queue.is_some() {
+            if had_queue || self.queue.is_some() || self.exec.is_some() {
                 self.landing(&status).clone().focus(window, cx);
             }
         }
@@ -512,7 +527,7 @@ fn wrap(dialog: impl IntoElement, cx: &mut Context<SettingsSyncModal>) -> AnyEle
 }
 
 impl Render for SettingsSyncModal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (status, login, setup) = {
             let sync = self.sync.read(cx);
             (
@@ -536,6 +551,9 @@ impl Render for SettingsSyncModal {
         }
         if self.queue.is_some() {
             return self.conflict_step(cx);
+        }
+        if self.exec.is_some() {
+            return self.exec_step(window, cx);
         }
         let notice = self.notice;
         let wanted = buttons(&status, login.is_some());

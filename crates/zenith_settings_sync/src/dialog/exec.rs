@@ -15,10 +15,6 @@
 //! mark of `classify`; that mark is itself non-ASCII, so it shows escaped) has been opened with
 //! its full value. [`ExecModel::approve`] then gives exactly the items for
 //! `SettingsSync::approve_exec`; `Not now` declines every file in [`ExecModel::files`].
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "drawn by the exec confirm view (56.6e-4b)")
-)]
 use std::collections::HashSet;
 
 use crate::classify::ExecChange;
@@ -239,6 +235,21 @@ impl ExecModel {
     /// stale and must be rebuilt from a fresh `pending_exec`.
     pub fn approve(&self) -> Option<&[(String, ExecChange)]> {
         self.can_apply().then_some(self.shown.as_slice())
+    }
+
+    /// Whether `pending` (a fresh `SettingsSync::pending_exec`) holds exactly the changes this
+    /// model shows, in the same order (a change that appears twice counts once, as in `new`).
+    /// The view asks this before it approves: a list that grew or shrank since it was drawn is
+    /// not what the user looked at, and the counts alone would not tell (one change in, one out).
+    pub fn is_current(&self, pending: &[(String, ExecChange)]) -> bool {
+        let mut seen = HashSet::new();
+        let mut shown = self.shown.iter();
+        for item in pending {
+            if seen.insert(item) && shown.next() != Some(item) {
+                return false;
+            }
+        }
+        shown.next().is_none()
     }
 
     /// The files to call `SettingsSync::decline_exec` for on `Not now`, each once, in order.
