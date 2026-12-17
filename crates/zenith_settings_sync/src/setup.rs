@@ -12,7 +12,14 @@
 //! `join` (56.5f-3) fetches the gist, derives the key and saves it only after it opened the
 //! envelope; `unlink` deletes the key and `state.json` and leaves the token and the gist alone.
 //! No logging here: nothing in this module may see a secret.
-use std::{collections::BTreeMap, sync::Arc, time::Instant};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
 
 use chrono::{DateTime, Utc};
 use gpui::{AppContext as _, AsyncApp, WeakEntity};
@@ -190,11 +197,13 @@ fn first_envelope(
 
 /// Seals the first envelope, makes the gist, saves the key, then saves the state, last: a failure
 /// before the state leaves nothing linked (at worst an empty gist that the next setup finds). The
-/// passphrase is moved into the background task and zeroed there.
+/// passphrase is moved into the background task and zeroed there. `writing` is set right before the
+/// POST, the first write: from then on `cancel_setup` lets this run to its end.
 pub(crate) async fn create_steps(
     deps: &Deps,
     client: &GithubClient,
     passphrase: Zeroizing<String>,
+    writing: &AtomicBool,
     cx: &mut AsyncApp,
 ) -> Result<Created, StepStop> {
     let now = deps.clock.utc();
@@ -205,6 +214,7 @@ pub(crate) async fn create_steps(
     let Some((envelope, key)) = sealed else {
         return Err(StepStop::Status(Status::Failed(Failure::Unexpected)));
     };
+    writing.store(true, Ordering::SeqCst);
     let gist = client
         .create_gist(&envelope)
         .await
@@ -262,13 +272,15 @@ fn update_zenith() -> JoinEnd {
 /// sync id for a linked one), then the key is derived and tried on a background thread. Only a key
 /// that opens the envelope is saved (delete, then add-only), and only a new link writes the state
 /// file, with `generation_seen` = the joined generation (O7). The passphrase is moved into the
-/// background task and zeroed there.
+/// background task and zeroed there. `writing` is set right before the Keychain write, the first
+/// one: from then on `cancel_setup` lets this run to its end.
 pub(crate) async fn join_steps(
     deps: &Deps,
     client: &GithubClient,
     gist_id: &str,
     linked_sync_id: Option<&str>,
     passphrase: Zeroizing<String>,
+    writing: &AtomicBool,
     cx: &mut AsyncApp,
 ) -> JoinEnd {
     let fetched = match linked_sync_id {
@@ -298,6 +310,7 @@ pub(crate) async fn join_steps(
             return JoinEnd::Stopped(StepStop::Status(Status::Failed(Failure::RemoteInvalid)));
         }
     };
+    writing.store(true, Ordering::SeqCst);
     if let Err(error) = cx
         .update(|cx| replace_sync_key(&deps.keychain, &sync_id, &key, cx))
         .await

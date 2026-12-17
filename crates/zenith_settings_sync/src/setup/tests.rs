@@ -841,11 +841,13 @@ async fn a_failed_list_shows_the_status_and_no_step(
     assert_eq!(setup_of(cx_server, &sync), Setup::None);
 }
 
+/// A cancel before the task has written anything (here: before it ran at all; since 56.6e-1 a
+/// cancel after the gist POST began lets the create finish, see `create_cancel_after_post_still_links`).
 #[gpui::test]
 async fn cancel_during_create_keeps_the_session(cx: &mut TestAppContext) {
     let (world, sync) = at_create(cx);
-    world.slow_next_get(Duration::from_secs(10));
-    create(cx, &sync, PASSPHRASE);
+    let passphrase = Zeroizing::new(PASSPHRASE.to_owned());
+    sync.update(cx, |sync, cx| sync.create(passphrase, cx));
     assert!(sync.read_with(cx, |sync, _| sync.is_busy()));
     sync.update(cx, |sync, cx| sync.cancel_setup(cx));
     wait(cx, 10);
@@ -866,6 +868,156 @@ async fn cancel_during_create_keeps_the_session(cx: &mut TestAppContext) {
     create(cx, &sync, PASSPHRASE);
     assert_eq!(tooltip(cx, &sync).as_deref(), Some(READY));
     assert!(world.saved_state().is_some());
+}
+
+/// Cancel once the gist POST has begun does not drop the create: the step closes, the task ends on
+/// its own, and the gist is linked (56.6e-1).
+#[gpui::test]
+async fn create_cancel_after_post_still_links(cx: &mut TestAppContext) {
+    let (world, sync) = at_create(cx);
+    world.slow_next_get(Duration::from_secs(10));
+    create(cx, &sync, PASSPHRASE);
+    assert!(
+        world.events().iter().any(|event| event == POST_GIST),
+        "the POST is on its way"
+    );
+    sync.update(cx, |sync, cx| sync.cancel_setup(cx));
+    assert_eq!(setup_of(cx, &sync), Setup::None);
+    assert!(
+        sync.read_with(cx, |sync, _| sync.is_busy()),
+        "still running"
+    );
+
+    wait(cx, 10);
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(READY));
+    assert_eq!(world.posted_bodies().len(), 1);
+    assert!(world.saved_state().is_some(), "the state is saved");
+    assert_eq!(setup_of(cx, &sync), Setup::None);
+    assert!(!sync.read_with(cx, |sync, _| sync.is_busy()));
+}
+
+/// A Keychain that never answers ends the create after its own timeout with the Keychain status,
+/// whatever the dialog did meanwhile (56.6e-1).
+#[gpui::test]
+async fn hung_keychain_ends_keychain_no_answer(cx: &mut TestAppContext) {
+    let (world, sync) = at_create(cx);
+    world.keychain.hold_next_write();
+    create(cx, &sync, PASSPHRASE);
+    assert!(sync.read_with(cx, |sync, _| sync.is_busy()));
+    // The dialog is closed while the Keychain hangs; the task is not dropped.
+    sync.update(cx, |sync, cx| sync.cancel_setup(cx));
+    wait(cx, 100);
+    assert!(sync.read_with(cx, |sync, _| sync.is_busy()), "inside 120 s");
+
+    wait(cx, 21);
+    assert_eq!(
+        tooltip(cx, &sync).as_deref(),
+        Some("Settings sync needs you: the Keychain did not answer")
+    );
+    assert!(!sync.read_with(cx, |sync, _| sync.is_busy()));
+    assert_eq!(setup_of(cx, &sync), Setup::None);
+    assert!(world.saved_state().is_none(), "nothing is linked");
+}
+
+/// A create whose Keychain save hangs, cancelled (the dialog closed): `writing` is set.
+fn create_saving_detached(cx: &mut TestAppContext) -> (World, Entity<SettingsSync>) {
+    let (world, sync) = at_create(cx);
+    world.keychain.hold_next_write();
+    create(cx, &sync, PASSPHRASE);
+    sync.update(cx, |sync, cx| sync.cancel_setup(cx));
+    assert_eq!(setup_of(cx, &sync), Setup::None);
+    assert!(sync.read_with(cx, |sync, _| sync.setup_finishing()));
+    (world, sync)
+}
+
+/// Sign out while a closed create still saves is refused: the save ends, and the token, the key
+/// and the state stay consistent (no key behind a signed-out account).
+#[gpui::test]
+async fn sign_out_while_create_writes_leaves_no_key(cx: &mut TestAppContext) {
+    let (world, sync) = create_saving_detached(cx);
+    sync.update(cx, |sync, cx| sync.sign_out(cx));
+    cx.run_until_parked();
+    assert_eq!(token_entry(&world), secret_entry(), "the token stays");
+    assert!(sync.read_with(cx, |sync, _| sync.setup_finishing()));
+
+    world.keychain.release_writes();
+    cx.run_until_parked();
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(READY));
+    assert!(world.saved_state().is_some());
+    let sync_id = world.saved_state().and_then(|state| state.sync_id);
+    let entry = key_entry(&sync_id.expect("a sync id")).expect("entry");
+    assert!(world.keychain.get(&entry).is_some(), "the key is stored");
+    assert_eq!(token_entry(&world), secret_entry());
+}
+
+/// Sync switched off while a closed create still saves: the save ends, sync stays off.
+#[gpui::test]
+async fn disable_while_create_writes_does_not_re_enable(cx: &mut TestAppContext) {
+    let (world, sync) = create_saving_detached(cx);
+    configure(cx, Some(false), None);
+    assert_eq!(tooltip(cx, &sync), None);
+    assert!(
+        sync.read_with(cx, |sync, _| sync.is_busy()),
+        "the save was not dropped"
+    );
+    let requests = world.http.count();
+
+    world.keychain.release_writes();
+    cx.run_until_parked();
+    assert_eq!(tooltip(cx, &sync), None, "still off");
+    assert!(!sync.read_with(cx, |sync, _| sync.has_client()));
+    assert!(world.saved_state().is_some(), "what it saved stays saved");
+    assert_eq!(world.http.count(), requests, "no run, no request");
+    assert!(!sync.read_with(cx, |sync, _| sync.is_busy()));
+}
+
+/// Off and on again while the save runs: when it ends the session loads what it stored.
+#[gpui::test]
+async fn reenable_while_create_writes_reloads(cx: &mut TestAppContext) {
+    let (world, sync) = create_saving_detached(cx);
+    configure(cx, Some(false), None);
+    configure(cx, Some(true), None);
+    world.keychain.release_writes();
+    cx.run_until_parked();
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(READY));
+    assert!(sync.read_with(cx, |sync, _| sync.key().is_some()));
+}
+
+/// Off and on again while the POST is in flight, and GitHub then refuses the token: the session is
+/// empty, so nothing could match the rejection; the dialog-less task ends in a load, which meets
+/// the refusal again and asks for a new sign-in.
+#[gpui::test]
+async fn reenable_while_create_writes_then_401_reloads(cx: &mut TestAppContext) {
+    let (world, sync) = at_create(cx);
+    world.slow_next_post(Duration::from_secs(10));
+    // The POST, then the load's `GET /user`.
+    world.http.queue(Answer::status(401));
+    world.http.queue(Answer::status(401));
+    create(cx, &sync, PASSPHRASE);
+    sync.update(cx, |sync, cx| sync.cancel_setup(cx));
+    assert!(sync.read_with(cx, |sync, _| sync.setup_finishing()));
+    configure(cx, Some(false), None);
+    configure(cx, Some(true), None);
+
+    wait(cx, 10);
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(SIGN_IN_AGAIN));
+    assert!(!sync.read_with(cx, |sync, _| sync.is_busy()));
+    assert_eq!(token_entry(&world), None, "the refused token is deleted");
+}
+
+/// The flag stays unset while the key is derived: a cancel then drops the task and no gist is made.
+#[gpui::test]
+async fn create_cancel_during_derivation_posts_nothing(cx: &mut TestAppContext) {
+    let (world, sync) = at_create(cx);
+    let passphrase = Zeroizing::new(PASSPHRASE.to_owned());
+    sync.update(cx, |sync, cx| sync.create(passphrase, cx));
+    cx.executor().tick();
+    assert!(!sync.read_with(cx, |sync, _| sync.setup_finishing()));
+    sync.update(cx, |sync, cx| sync.cancel_setup(cx));
+    wait(cx, 60);
+    assert!(world.events().iter().all(|event| event != POST_GIST));
+    assert!(world.saved_state().is_none());
+    assert!(!sync.read_with(cx, |sync, _| sync.is_busy()));
 }
 
 #[gpui::test]
@@ -944,6 +1096,45 @@ fn deletes(world: &World) -> usize {
         .iter()
         .filter(|event| event.starts_with("delete"))
         .count()
+}
+
+/// Cancel while the Keychain saves the key of a join does not drop it: when the Keychain answers
+/// the key and the state are stored and no step reopens (56.6e-1).
+#[gpui::test]
+async fn join_cancel_while_saving_still_links(cx: &mut TestAppContext) {
+    let (world, sync) = at_join(cx);
+    world.keychain.hold_next_write();
+    join(cx, &sync, PASSPHRASE);
+    assert!(sync.read_with(cx, |sync, _| sync.is_busy()));
+    sync.update(cx, |sync, cx| sync.cancel_setup(cx));
+    assert_eq!(setup_of(cx, &sync), Setup::None);
+    assert!(
+        sync.read_with(cx, |sync, _| sync.is_busy()),
+        "still running"
+    );
+
+    world.keychain.release_writes();
+    cx.run_until_parked();
+    assert_eq!(tooltip(cx, &sync).as_deref(), Some(READY));
+    assert!(key_entry_of(&world).is_some());
+    assert!(world.saved_state().is_some());
+    assert_eq!(setup_of(cx, &sync), Setup::None);
+    assert!(!sync.read_with(cx, |sync, _| sync.is_busy()));
+}
+
+/// Cancel while the join still checks (nothing written) drops the task: no Keychain write, no
+/// state file.
+#[gpui::test]
+async fn join_cancel_before_the_write_drops_the_task(cx: &mut TestAppContext) {
+    let (world, sync) = at_join(cx);
+    world.slow_next_get(Duration::from_secs(10));
+    join(cx, &sync, PASSPHRASE);
+    sync.update(cx, |sync, cx| sync.cancel_setup(cx));
+    assert!(!sync.read_with(cx, |sync, _| sync.is_busy()));
+    wait(cx, 60);
+    assert!(key_entry_of(&world).is_none());
+    assert!(world.saved_state().is_none());
+    assert_eq!(setup_of(cx, &sync), Setup::None);
 }
 
 #[gpui::test]

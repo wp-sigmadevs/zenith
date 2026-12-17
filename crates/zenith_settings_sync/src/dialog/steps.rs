@@ -9,12 +9,15 @@
 //! (empty text, no undo history), so the UI keeps no passphrase after it. A submit the session
 //! refused (another operation runs) leaves the fields as typed. While `create` or `join` runs (the
 //! session says so, `setup_running`, so a second window's dialog waits too), the primary button is
-//! disabled and Esc, Cancel and a click outside are ignored: dismissing would drop the task through
-//! `cancel_setup`, and a Keychain add or state save already under way would still land (an orphan
-//! key or a late `state.json`). The wait ends with the derivation, one gist request and two
-//! Keychain writes; the step closes itself when it ends. Text typed during the wait stays in the
-//! field, also after a wrong answer (plan O8 said the field clears: it clears at submit, not at the
-//! answer).
+//! disabled; Esc, Cancel and a click outside still close the dialog (56.6e-1). `cancel_setup` drops
+//! the task while it has not written yet (the derivation and the reads); once it writes (the gist
+//! POST, the Keychain key) it finishes by itself on the existing timeouts and the step only goes
+//! away, so a key or a `state.json` never lands half done and never reopens a step. Text typed
+//! during the wait stays in the field, also after a wrong answer (plan O8 said the field clears:
+//! it clears at submit, not at the answer).
+//!
+//! The Create step says "too short" only once the second field has text or the first field lost
+//! focus (`PassFields::first_left`): the first keystrokes of a long passphrase are not an error.
 //!
 //! The fields are password inputs to a screen reader (`TextField::set_masked`), never expose their
 //! value, and carry the error or hint as their description. Copy, cut and the kill ring are
@@ -149,6 +152,18 @@ const JOIN_BODY: &str = "Your synced settings are encrypted. Enter the passphras
     you set up sync; it stays on this Mac in the Keychain.";
 const SHOWN_NOTE: &str = "Passphrases are now visible";
 const HIDDEN_NOTE: &str = "Passphrases are now hidden";
+/// While the passphrase is checked: before the first write Cancel stops it, after it setup ends by
+/// itself (the flag flips on the main thread without a `notify`, so the text covers both).
+const CANCEL_WAITING_HINT: &str = "Closes this dialog; if sync is already being saved, setting up sync finishes in the background";
+
+/// What Cancel says about itself.
+pub(super) fn cancel_hint(waiting: bool) -> &'static str {
+    if waiting {
+        CANCEL_WAITING_HINT
+    } else {
+        "Closes this dialog without setting up sync"
+    }
+}
 const WAIT_HINT: &str = "Checking the passphrase; available when it ends";
 
 /// What the Create step's fields add up to.
@@ -229,6 +244,8 @@ pub(super) struct PassFields {
     second: Option<Entity<TextField>>,
     /// The editors' focus handles, in Tab order.
     pub(super) focus: Vec<FocusHandle>,
+    /// The first field has lost focus once since these fields were made: its "too short" shows.
+    first_left: bool,
     /// Redraw when the text changes (the match and length checks follow it).
     _edits: Vec<Subscription>,
 }
@@ -265,16 +282,40 @@ impl PassFields {
             window,
         );
         let second = create.then(|| make(2, "Confirm passphrase", window));
-        let focus = std::iter::once(&first)
+        let focus: Vec<FocusHandle> = std::iter::once(&first)
             .chain(second.as_ref())
             .map(|field| field.focus_handle(cx))
             .collect();
+        // Moving on from the first field (Tab, a click, Show) is when "too short" may show.
+        edits.push(cx.on_focus_out(&focus[0], window, |this, _, _, cx| {
+            if let Some(pass) = this.pass.as_mut() {
+                pass.first_left = true;
+            }
+            this.sync_descriptions(cx);
+            cx.notify();
+        }));
         Self {
             create,
             first,
             second,
             focus,
+            first_left: false,
             _edits: edits,
+        }
+    }
+
+    /// The entry as the UI says it: a too-short first field stays quiet (no message, no error
+    /// description) until the second field has text or the first field was left.
+    fn spoken_entry(&self, cx: &App) -> Entry {
+        let entry = self.entry(cx);
+        let second_typed = self
+            .second
+            .as_ref()
+            .is_some_and(|second| !second.read(cx).text(cx).is_empty());
+        if entry == Entry::TooShort && !(self.first_left || second_typed) {
+            Entry::Empty
+        } else {
+            entry
         }
     }
 
@@ -333,6 +374,14 @@ impl PassFields {
 }
 
 impl SettingsSyncModal {
+    /// Puts text in the second field without moving focus (what typing there would also do).
+    #[cfg(test)]
+    pub(super) fn set_second_text(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(second) = self.pass.as_ref().and_then(|pass| pass.second.as_ref()) {
+            second.update(cx, |field, cx| field.set_text(text, window, cx));
+        }
+    }
+
     /// Replaces the passphrase fields with fresh ones for the step on show (none for any other
     /// step), masked again. A fresh editor has no text and no undo history, so nothing typed before
     /// can come back with Cmd-Z.
@@ -367,7 +416,7 @@ impl SettingsSyncModal {
         let (first, second) = if waiting {
             (Some(WAIT_HINT), None)
         } else {
-            match pass.entry(cx) {
+            match pass.spoken_entry(cx) {
                 Entry::TooShort => (Some(SetupError::TooShort.text()), None),
                 Entry::Mismatch => (session_error.or(Some(MIN_HINT)), Some(MISMATCH)),
                 _ => (session_error.or(pass.create.then_some(MIN_HINT)), None),
@@ -445,7 +494,7 @@ impl SettingsSyncModal {
             return wrap(div(), cx);
         };
         let waiting = self.waiting_on_session(cx);
-        let entry = pass.entry(cx);
+        let entry = pass.spoken_entry(cx);
         // The line under the fields: the wait while the session checks, else the error. (The same
         // texts are the fields' descriptions; see `sync_descriptions`.)
         let line = if waiting {
@@ -548,12 +597,7 @@ impl SettingsSyncModal {
                 .child(
                     ZButton::secondary("zenith-settings-sync-cancel", "Cancel")
                         .medium()
-                        .disabled(waiting)
-                        .aria_description(if waiting {
-                            WAIT_HINT
-                        } else {
-                            "Closes this dialog without setting up sync"
-                        })
+                        .aria_description(cancel_hint(waiting))
                         .tab_index(show_index + 1)
                         .track_focus(&self.cancel_focus)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),

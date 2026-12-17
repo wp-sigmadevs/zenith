@@ -8,15 +8,22 @@
 //! the gist choice (56.6b) and the passphrase steps (56.6c) are in `steps`. After a sign-in
 //! the dialog calls `finish_setup` itself, once for each time the status turns into
 //! `FinishSetup` or `Passphrase` while it is open. Esc, the close button and a click outside all
-//! end in `on_before_dismiss`, which closes the open setup step, except while a passphrase is
-//! being checked: then they are ignored (see `steps`).
+//! end in `on_before_dismiss`, which closes the open setup step and always lets the dialog close
+//! (a passphrase check before its first write is dropped, one that writes finishes by itself; see
+//! `steps`).
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     Role, SharedString, Subscription, Window,
 };
 use settings::update_settings_file;
 use ui::{CommonAnimationExt as _, prelude::*};
-use workspace::{DismissDecision, ModalView, Workspace};
+use workspace::{
+    DismissDecision, ModalView, Workspace,
+    notifications::{
+        NotificationId, dismiss_app_notification, show_app_notification,
+        simple_message_notification::MessageNotification,
+    },
+};
 use zenith_ui::{DialogFrame, FocusRingExt as _, Tone, ZBanner, ZButton, tokens};
 
 use crate::{
@@ -117,6 +124,17 @@ fn needs_attention(status: &Status) -> bool {
         Status::NeedsYou(_) | Status::Failed(_) | Status::RateLimited(_)
     )
 }
+
+/// The id of the toast that says a closed setup keeps going.
+pub(crate) struct SetupContinues;
+
+/// The setup task ended (any way): the toast that said it goes on has done its job.
+pub(crate) fn dismiss_setup_continues(cx: &mut App) {
+    dismiss_app_notification(&NotificationId::unique::<SetupContinues>(), cx);
+}
+
+const SETUP_CONTINUES: &str = "Setting up sync continues in the background";
+const SETUP_FINISHING_HINT: &str = "Setup is finishing";
 
 pub(crate) struct SettingsSyncModal {
     sync: Entity<SettingsSync>,
@@ -394,11 +412,23 @@ impl ModalView for SettingsSyncModal {
     /// Esc, the close button and a click outside all end here: a step still open (a sign-in
     /// waiting for the code, a form) is closed with the dialog and never reopens by itself.
     fn on_before_dismiss(&mut self, _: &mut Window, cx: &mut Context<Self>) -> DismissDecision {
-        // A passphrase is being checked: closing would drop that task half way (`cancel_setup`),
-        // yet a Keychain add or the state save already running would still land. Wait for it; the
-        // step closes itself when it ends.
-        if self.waiting_on_session(cx) {
-            return DismissDecision::Pending;
+        // Always closes, also while a passphrase is checked: `cancel_setup` drops that task before
+        // its first write, and after it lets the task finish by itself (a late Keychain prompt or
+        // state file is then the task's, never a half-written one).
+        // A setup that already writes is not cancelled (`cancel_setup`): say so, once.
+        if self.sync.read(cx).setup_finishing() {
+            show_app_notification(NotificationId::unique::<SetupContinues>(), cx, |cx| {
+                cx.new(|cx| {
+                    MessageNotification::zenith(
+                        SETUP_CONTINUES,
+                        None,
+                        IconName::Info,
+                        Color::Muted,
+                        cx,
+                    )
+                    .show_suppress_button(false)
+                })
+            });
         }
         // What was typed and not sent goes with the dialog (`cancel_setup` ends the step, and the
         // step change drops the fields).
@@ -532,18 +562,24 @@ impl Render for SettingsSyncModal {
             index
         };
         if wanted.sign_out {
+            // A setup that is writing ends first (`setup_finishing`); sign-out would cut it off.
+            let finishing = self.sync.read(cx).setup_finishing();
+            let mut button =
+                ZButton::secondary("zenith-settings-sync-sign-out", "Sign out")
+                    .medium()
+                    .disabled(finishing)
+                    .tab_index(next())
+                    .track_focus(&self.sign_out_focus)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sync.update(cx, |sync, cx| sync.sign_out(cx))
+                    }));
+            if finishing {
+                button = button.aria_description(SETUP_FINISHING_HINT);
+            }
             dialog = dialog.footer(
                 div()
                     .debug_selector(|| "zenith-settings-sync-sign-out".into())
-                    .child(
-                        ZButton::secondary("zenith-settings-sync-sign-out", "Sign out")
-                            .medium()
-                            .tab_index(next())
-                            .track_focus(&self.sign_out_focus)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sync.update(cx, |sync, cx| sync.sign_out(cx))
-                            })),
-                    ),
+                    .child(button),
             );
         }
         if wanted.set_up_again {

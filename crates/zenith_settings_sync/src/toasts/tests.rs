@@ -10,7 +10,7 @@ use crate::{
     dialog::SettingsSyncModal,
     runtime::SettingsSync,
     status::{ClockTime, Failure},
-    test_support::{Answer, World, bases, remote, session, settings},
+    test_support::{Answer, World, bases, one_at_a_time, remote, session, settings},
 };
 
 const OLD: &str = r#"{"theme":"A"}"#;
@@ -52,15 +52,6 @@ fn toast_step_rules() {
 /// `cargo test` (one process, threads) the two gpui rows must not overlap, and each starts by
 /// clearing the list.
 ///
-/// A blocking lock, not an async one: the test scheduler forbids parking on another test's guard.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
-    ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 /// READY+ with the toast observer and a workspace window to show toasts in.
 async fn setup(
     cx: &mut TestAppContext,

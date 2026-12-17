@@ -125,7 +125,7 @@ impl Deps {
 }
 
 /// What the one task slot is doing. Disable drops a `Load`, a `Run`, a `SignIn`, a `Setup` or an
-/// `Unlink`; `cancel_setup` drops only a `SignIn` or a `Setup`.
+/// `Unlink`; `cancel_setup` drops only a `SignIn` or a `Setup` that has not begun to write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     Load,
@@ -157,6 +157,9 @@ pub struct SettingsSync {
     session: Session,
     /// The open setup step, for the UI; never holds a secret.
     setup: Setup,
+    /// Set by the `create` or `join` task right before its first write (the gist POST, the Keychain
+    /// key); `cancel_setup` then leaves the task running to its end. `None` while no such task runs.
+    setup_writing: Option<Arc<AtomicBool>>,
     /// What the last finished run did, for the status item and the resolve dialog.
     last_run: Option<RunReport>,
     /// The operation in flight, or the last finished one; dropping it cancels it.
@@ -196,6 +199,7 @@ impl SettingsSync {
             status: Status::Off,
             session: Session::default(),
             setup: Setup::None,
+            setup_writing: None,
             last_run: None,
             task: None,
             busy: None,
@@ -520,7 +524,9 @@ impl SettingsSync {
     /// sync key. A failing step stops the rest and shows its Keychain status; `retry` repeats the
     /// sign-out. The status does not change while it runs.
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
-        if self.busy == Some(Op::SignOut) {
+        // A setup that is writing ends first: dropping it would leave a key or a state file
+        // behind a signed-out account.
+        if self.busy == Some(Op::SignOut) || self.setup_finishing() {
             return;
         }
         self.session = Session::default();
@@ -619,8 +625,18 @@ impl SettingsSync {
         self.session.client.is_some()
     }
 
-    /// A setup task is running: finding gists, creating one or joining one. The dialog ignores
-    /// Esc and Cancel then (`cancel_setup` would drop the task).
+    /// A `create` or `join` task has begun to write (the gist POST, the Keychain key). It must not be
+    /// dropped by anything but its own end: a sign-out waits for it and a switch-off lets it finish.
+    pub(crate) fn setup_finishing(&self) -> bool {
+        self.busy == Some(Op::Setup)
+            && self
+                .setup_writing
+                .as_ref()
+                .is_some_and(|writing| writing.load(Ordering::SeqCst))
+    }
+
+    /// A setup task is running: finding gists, creating one or joining one. The dialog still
+    /// closes on Esc and Cancel: `cancel_setup` drops the task before it writes, else it lets it end.
     pub(crate) fn setup_running(&self) -> bool {
         self.busy == Some(Op::Setup)
     }
@@ -643,10 +659,13 @@ impl SettingsSync {
                 self.start_load(cx);
             }
         } else {
-            if matches!(
-                self.busy,
-                Some(Op::Load | Op::Run | Op::SignIn | Op::Setup | Op::Unlink)
-            ) {
+            // A setup that is writing finishes by itself (see `reload_after_reset`).
+            if !self.setup_finishing()
+                && matches!(
+                    self.busy,
+                    Some(Op::Load | Op::Run | Op::SignIn | Op::Setup | Op::Unlink)
+                )
+            {
                 self.task = None;
                 self.busy = None;
             }
@@ -744,11 +763,14 @@ impl SettingsSync {
     }
 
     /// Closes the open setup step. A sign-in or setup step in flight has its task dropped (the
-    /// request, the timer and the polling go with it). A load, run, sign-out or rejection keeps
-    /// its slot: a step that is open then is a finished one (`SignInFailed`, a passphrase form),
-    /// and closing it is how the UI dismisses it.
+    /// request, the timer and the polling go with it), except a `create` or `join` that has begun
+    /// to write (`setup_writing`): that task keeps its slot and finishes on the existing timeouts
+    /// (30 s per request, 120 s per Keychain call), so a gist, a key and the state file never end
+    /// half done; only the step is cleared, and the end of the task never reopens it. A load, run,
+    /// sign-out or rejection keeps its slot: a step that is open then is a finished one
+    /// (`SignInFailed`, a passphrase form), and closing it is how the UI dismisses it.
     pub fn cancel_setup(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.busy, Some(Op::SignIn | Op::Setup)) {
+        if matches!(self.busy, Some(Op::SignIn | Op::Setup)) && !self.setup_finishing() {
             self.task = None;
             self.busy = None;
         }
@@ -800,6 +822,7 @@ impl SettingsSync {
         let client = client.duplicate();
         let fingerprint = client.token.fingerprint();
         self.busy = Some(Op::Setup);
+        self.setup_writing = None;
         self.clear_setup(cx);
         self.task = Some(cx.spawn(async move |this, cx| {
             let found = client.find_gists().await;
@@ -884,13 +907,26 @@ impl SettingsSync {
         }
         self.show_setup(Setup::Create { login, error: None }, cx);
         self.busy = Some(Op::Setup);
+        let writing = Arc::new(AtomicBool::new(false));
+        self.setup_writing = Some(writing.clone());
         let deps = self.deps.clone();
         let fingerprint = client.token.fingerprint();
         self.task = Some(cx.spawn(async move |this, cx| {
-            let end = create_steps(&deps, &client, passphrase, cx).await;
+            let end = create_steps(&deps, &client, passphrase, &writing, cx).await;
             this.update(cx, |this, cx| this.create_finished(end, fingerprint, cx))
                 .ok();
         }));
+    }
+
+    /// A create or join that was writing when sync was switched off ended: the session it started
+    /// from is gone, so nothing starts from its result. Off stays off; on again (the setting came
+    /// back meanwhile) loads what the task stored.
+    fn reload_after_reset(&mut self, cx: &mut Context<Self>) {
+        if self.enabled {
+            self.start_load(cx);
+        } else {
+            self.set_status(Status::Off, cx);
+        }
     }
 
     fn create_finished(
@@ -901,10 +937,11 @@ impl SettingsSync {
     ) {
         self.busy = None;
         self.clear_setup(cx);
+        crate::dialog::dismiss_setup_continues(cx);
         match end {
             Ok((state, key)) => {
                 let Some(client) = self.session.client.take() else {
-                    self.finish(Status::Failed(Failure::Unexpected), cx);
+                    self.reload_after_reset(cx);
                     return;
                 };
                 let session = Session {
@@ -915,6 +952,9 @@ impl SettingsSync {
                 self.stop_triggers();
                 self.load_finished(session, Status::Ready, cx);
             }
+            // The session was reset while the task wrote (sync off, then on): there is no client
+            // for `token_rejected` to match, so load again.
+            Err(StepStop::Rejected) if self.session.client.is_none() => self.reload_after_reset(cx),
             Err(StepStop::Rejected) => self.token_rejected(fingerprint, cx),
             Err(StepStop::Status(status)) => self.finish(status, cx),
         }
@@ -947,6 +987,8 @@ impl SettingsSync {
         };
         self.show_setup(step.clone(), cx);
         self.busy = Some(Op::Setup);
+        let writing = Arc::new(AtomicBool::new(false));
+        self.setup_writing = Some(writing.clone());
         let deps = self.deps.clone();
         let fingerprint = client.token.fingerprint();
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -956,6 +998,7 @@ impl SettingsSync {
                 &gist_id,
                 linked_sync_id.as_deref(),
                 passphrase,
+                &writing,
                 cx,
             )
             .await;
@@ -974,6 +1017,7 @@ impl SettingsSync {
         cx: &mut Context<Self>,
     ) {
         self.busy = None;
+        crate::dialog::dismiss_setup_continues(cx);
         match end {
             JoinEnd::WrongPassphrase => {
                 let Setup::Join { login, gist_id, .. } = step else {
@@ -992,7 +1036,7 @@ impl SettingsSync {
             JoinEnd::Joined(state, key) => {
                 self.clear_setup(cx);
                 let Some(client) = self.session.client.take() else {
-                    self.finish(Status::Failed(Failure::Unexpected), cx);
+                    self.reload_after_reset(cx);
                     return;
                 };
                 let session = Session {
@@ -1002,6 +1046,10 @@ impl SettingsSync {
                 };
                 self.stop_triggers();
                 self.load_finished(session, Status::Ready, cx);
+            }
+            JoinEnd::Stopped(StepStop::Rejected) if self.session.client.is_none() => {
+                self.clear_setup(cx);
+                self.reload_after_reset(cx);
             }
             JoinEnd::Stopped(StepStop::Rejected) => {
                 self.clear_setup(cx);

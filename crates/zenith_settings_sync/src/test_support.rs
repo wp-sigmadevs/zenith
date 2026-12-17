@@ -76,7 +76,9 @@ pub struct FakeKeychain {
     log: EventLog,
     /// By (entry, account): the real Keychain keeps one item per server and account. `put` and
     /// `write` replace what the entry held (one item); only `write_new` adds a second account.
-    entries: Mutex<BTreeMap<(String, String), Vec<u8>>>,
+    entries: Arc<Mutex<BTreeMap<(String, String), Vec<u8>>>>,
+    /// The next add-only write waits for `release_writes` (one-shot), then lands.
+    hold: Mutex<Hold>,
     hang_next_read: Mutex<bool>,
     /// The next read of this entry never answers (one-shot, by entry name).
     hang_read_of: Mutex<Option<String>>,
@@ -87,7 +89,27 @@ pub struct FakeKeychain {
     plant_before_write: Mutex<Option<(String, String, Vec<u8>)>>,
 }
 
+/// The state of the one-shot "the next add-only write waits".
+#[derive(Default)]
+struct Hold {
+    armed: bool,
+    release: Option<futures::channel::oneshot::Sender<()>>,
+}
+
 impl FakeKeychain {
+    /// The next add-only write (`write_new`) does not answer until `release_writes`; it lands then.
+    /// Never released, it never answers (the caller's own timeout ends it).
+    pub fn hold_next_write(&self) {
+        self.hold.lock().expect("lock").armed = true;
+    }
+
+    /// Lets the held write land and answer.
+    pub fn release_writes(&self) {
+        if let Some(release) = self.hold.lock().expect("lock").release.take() {
+            release.send(()).ok();
+        }
+    }
+
     pub fn put(&self, key: &str, account: &str, secret: &[u8]) {
         let mut entries = self.entries.lock().expect("lock");
         entries.retain(|(entry, _), _| entry != key);
@@ -186,9 +208,24 @@ impl Keychain for FakeKeychain {
         key: &str,
         account: &str,
         secret: &[u8],
-        _: &App,
+        cx: &App,
     ) -> Task<gpui::Result<bool>> {
         self.log.push(format!("write {key}"));
+        {
+            let mut hold = self.hold.lock().expect("lock");
+            if std::mem::take(&mut hold.armed) {
+                let (release, released) = futures::channel::oneshot::channel();
+                hold.release = Some(release);
+                let entries = self.entries.clone();
+                let slot = (key.to_owned(), account.to_owned());
+                let secret = secret.to_vec();
+                return cx.background_spawn(async move {
+                    released.await.ok();
+                    entries.lock().expect("lock").insert(slot, secret);
+                    Ok(true)
+                });
+            }
+        }
         if self.write_fails() {
             return Task::ready(Err(std::io::Error::other("OSStatus -25293").into()));
         }
@@ -370,6 +407,8 @@ struct GistState {
     patch_delay: Option<Duration>,
     /// The next GET of the gist answers this long after it was sent.
     get_delay: Option<Duration>,
+    /// The next `POST /gists` answers this long after it was sent, whatever answers it.
+    post_delay: Option<Duration>,
     /// The body of every `POST /gists` served, in order.
     posted: Vec<Vec<u8>>,
 }
@@ -477,7 +516,8 @@ impl World {
         let log = EventLog::default();
         let keychain = Arc::new(FakeKeychain {
             log: log.clone(),
-            entries: Mutex::default(),
+            entries: Arc::default(),
+            hold: Mutex::default(),
             hang_next_read: Mutex::default(),
             hang_read_of: Mutex::default(),
             fail_next_read: Mutex::default(),
@@ -506,6 +546,7 @@ impl World {
             patch_faulted: false,
             patch_delay: None,
             get_delay: None,
+            post_delay: None,
             posted: Vec::new(),
         })));
         let tap = http.clone();
@@ -522,7 +563,14 @@ impl World {
             let on_gist = on_create || request.uri().path() == format!("/gists/{GIST_ID}");
             let mut request_body = request.into_body();
             let served = served.clone();
-            let delay = if on_gist && answer.is_none() {
+            let post_delay = if on_create {
+                served.0.lock().expect("lock").post_delay.take()
+            } else {
+                None
+            };
+            let delay = if post_delay.is_some() {
+                post_delay
+            } else if on_gist && answer.is_none() {
                 served.take_delay(&method)
             } else {
                 None
@@ -632,6 +680,11 @@ impl World {
     /// The next gist GET (or `POST /gists`) answers `delay` later on the executor clock.
     pub fn slow_next_get(&self, delay: Duration) {
         self.gist.0.lock().expect("lock").get_delay = Some(delay);
+    }
+
+    /// The next `POST /gists` answers `delay` later, also when an answer is queued for it.
+    pub fn slow_next_post(&self, delay: Duration) {
+        self.gist.0.lock().expect("lock").post_delay = Some(delay);
     }
 
     /// The next PATCH answers `delay` later on the executor clock, then is stored.
@@ -747,6 +800,8 @@ impl World {
     ) -> (Entity<Workspace>, &mut VisualTestContext) {
         let app_state = cx.update(AppState::test);
         cx.update(|cx| workspace::init(app_state.clone(), cx));
+        // App notifications live in a process-wide list: another test's must not show here.
+        cx.update(crate::dialog::dismiss_setup_continues);
         let project = project::Project::test(app_state.fs.clone(), [], cx).await;
         let (multi, vcx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
@@ -908,4 +963,15 @@ pub(crate) fn all_kinds() -> SyncSettings {
         extensions: true,
         debounce: std::time::Duration::from_secs(5),
     }
+}
+
+/// Held by every test that shows an app notification: they live in one global list, which a
+/// workspace made by another test in the same process would show. A blocking lock, not an async
+/// one: the test scheduler forbids parking on another test's guard.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
