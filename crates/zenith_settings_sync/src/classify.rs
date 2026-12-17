@@ -15,10 +15,20 @@ pub struct ExecChange {
     pub path: String,
     pub local: Option<String>,
     pub remote: Option<String>,
+    /// The whole remote value, uncut, for the `Show full value` row. Never in `Debug`.
+    remote_full: Option<String>,
     /// SHA-256 over each raw path segment and array index (separate parts), the full values and (keymap) the context and key. `path`,
     /// `local` and `remote` are cut and sanitised for display, so two different changes can show
     /// the same; an approval must match this too. Never shown, never in `Debug`.
     fingerprint: String,
+}
+
+impl ExecChange {
+    /// The remote value as it is, where `remote` is cut for display. `None` when the remote has
+    /// no such value.
+    pub fn remote_full(&self) -> Option<&str> {
+        self.remote_full.as_deref()
+    }
 }
 
 impl std::fmt::Debug for ExecChange {
@@ -159,6 +169,7 @@ pub fn keymap_exec_changes(local: &str, remote: &str) -> Result<Vec<ExecChange>,
                 path: format!("keymap.{}", safe_segment(&binding.keystroke)),
                 local: before.map(shown_binding),
                 remote: Some(shown_binding(binding)),
+                remote_full: Some(binding.action.to_string()),
                 fingerprint: fingerprint(&[
                     "keymap",
                     &binding.context,
@@ -253,6 +264,7 @@ fn walk(
                     path: safe_path(path),
                     local: before.as_ref().map(shown),
                     remote: after.as_ref().map(shown),
+                    remote_full: after.as_ref().map(ToString::to_string),
                     fingerprint: fingerprint(
                         &std::iter::once("settings")
                             .chain(fp.iter().map(String::as_str))

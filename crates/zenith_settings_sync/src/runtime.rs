@@ -50,6 +50,7 @@ use crate::{
     KEY_LEN, SyncSettings,
     backup::{FsError, PrivateFs},
     check_new_passphrase,
+    engine::Rollback,
     gist::Found,
     github::{GithubClient, GithubError, TokenFingerprint, Transport},
     keychain::{
@@ -58,7 +59,7 @@ use crate::{
     },
     local_files::config_root,
     private_fs::DiskPrivateFs,
-    run::{RunDone, RunError, RunReport, machine_tag, run},
+    run::{RunAnswers, RunDone, RunError, RunReport, machine_tag, run},
     setup::{
         Created, JoinEnd, Setup, SetupError, SignInEnd, StepStop, create_steps, join_steps,
         sign_in_steps, unlink_steps,
@@ -68,8 +69,11 @@ use crate::{
     triggers::{Seen, Trigger, WATCH_LATENCY, echo_unchanged, synced_path},
 };
 
+mod answers;
 #[cfg(test)]
 mod tests;
+
+pub use answers::PendingConflict;
 
 /// The local wall-clock time, behind a trait so tests can fix it.
 pub trait WallClock: Send + Sync + 'static {
@@ -162,6 +166,10 @@ pub struct SettingsSync {
     setup_writing: Option<Arc<AtomicBool>>,
     /// What the last finished run did, for the status item and the resolve dialog.
     last_run: Option<RunReport>,
+    /// What the user answered since; handed to every run, dropped by `stop_triggers`.
+    answers: RunAnswers,
+    /// The rollback the last run refused, until a run ends otherwise.
+    rollback: Option<Rollback>,
     /// The operation in flight, or the last finished one; dropping it cancels it.
     task: Option<Task<()>>,
     busy: Option<Op>,
@@ -201,6 +209,8 @@ impl SettingsSync {
             setup: Setup::None,
             setup_writing: None,
             last_run: None,
+            answers: RunAnswers::default(),
+            rollback: None,
             task: None,
             busy: None,
             watcher: None,
@@ -300,6 +310,7 @@ impl SettingsSync {
         let deps = self.deps.clone();
         let settings = *SyncSettings::get_global(cx);
         let fingerprint = client.token.fingerprint();
+        let answers = self.answers.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
             let start = match (start, echo) {
                 (Some(start), _) => start,
@@ -330,11 +341,21 @@ impl SettingsSync {
             let (Some(state), Some(key)) = start else {
                 return;
             };
-            let result = run(&deps, &client, state, key, settings, cancel, cx).await;
+            let result = run(
+                &deps,
+                &client,
+                state,
+                key,
+                settings,
+                cancel,
+                answers.clone(),
+                cx,
+            )
+            .await;
             this.update(cx, |this, cx| {
                 this.busy = None;
                 this.session.client = Some(client);
-                this.run_finished(result, fingerprint, trigger, cx);
+                this.run_finished(result, &answers, fingerprint, trigger, cx);
             })
             .ok();
         }));
@@ -343,12 +364,15 @@ impl SettingsSync {
     fn run_finished(
         &mut self,
         result: Result<RunDone, RunError>,
+        sent: &RunAnswers,
         fingerprint: TokenFingerprint,
         trigger: Trigger,
         cx: &mut Context<Self>,
     ) {
+        self.rollback = None;
         let status = match result {
             Ok(done) => {
+                self.answers.settle(sent, &done.report.plans);
                 let status = done.status(self.deps.clock.now());
                 // A pull wrote local files: one rerun settles them (the merge is pushed, and the
                 // writes' echoes are known). A rerun is not followed by another, and without a
@@ -370,6 +394,10 @@ impl SettingsSync {
             }
             Err(error) => {
                 self.seen = None;
+                if let RunError::Rollback(rollback) = &error {
+                    self.rollback = Some(*rollback);
+                    self.answers.settle_rollback(sent);
+                }
                 error.status(self.deps.clock.as_ref())
             }
         };
@@ -506,6 +534,10 @@ impl SettingsSync {
         self.queued = None;
         self.dirty.clear();
         self.seen = None;
+        self.answers = RunAnswers::default();
+        self.rollback = None;
+        // The report names conflicts and changes of a session that has ended.
+        self.last_run = None;
     }
 
     /// The text of the last successful sign-out, for the UI to show once.

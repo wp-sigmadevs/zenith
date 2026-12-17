@@ -345,6 +345,7 @@ fn changed_since_read_keeps_old_base() {
         state: &state,
         remote: &envelope,
         cancel: &AtomicBool::new(false),
+        answers: &RunAnswers::default(),
     })
     .unwrap();
 
@@ -383,6 +384,7 @@ fn a_cancelled_pass_writes_nothing() {
             state: &state,
             remote: &envelope,
             cancel: &AtomicBool::new(cancel),
+            answers: &RunAnswers::default(),
         })
     };
 

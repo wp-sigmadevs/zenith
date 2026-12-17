@@ -1,0 +1,655 @@
+use std::path::Path;
+
+use gpui::{Entity, TestAppContext};
+use serde_json::Value;
+
+use super::*;
+use crate::{
+    Side,
+    run::RunAnswers,
+    runtime::SettingsSync,
+    state::FileBase,
+    test_support::{D, G, K, P, S, STATE, T, U, World, bases, configure, remote, start, tooltip},
+};
+
+const OLD: &str = r#"{"theme":"A"}"#;
+const NEW: &str = r#"{"theme":"B"}"#;
+const EDIT: &str = r#"{"theme":"C"}"#;
+const SHELL: &str = r#"{"theme":"B","terminal":{"shell":{"program":"/bin/zsh"}}}"#;
+const EVIL: &str = r#"{"theme":"B","terminal":{"shell":{"program":"/bin/evil"}}}"#;
+const RUN: &str = "/settings_sync/backups/20261215T122900Z";
+const SYNCED: &str = "Settings synced 12:29";
+const CONFLICT: &str = "Settings sync needs you: resolve a sync conflict";
+const EXEC: &str = "Settings sync needs you: confirm settings that run commands";
+const ROLLBACK: &str = "Settings sync needs you: the settings on GitHub are older than this Mac's";
+
+fn parse(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+fn ready(cx: &mut TestAppContext, world: &World, state: &str) -> Entity<SettingsSync> {
+    world.store_state(state);
+    world.store_token();
+    world.store_key();
+    let sync = start(cx, world, true);
+    cx.run_until_parked();
+    assert_eq!(world.events(), [S, T, U, K]);
+    sync
+}
+
+fn go(cx: &mut TestAppContext, sync: &Entity<SettingsSync>) {
+    sync.update(cx, |sync, cx| {
+        sync.start_run(crate::triggers::Trigger::Now, cx)
+    });
+    cx.run_until_parked();
+}
+
+fn after_ready(world: &World) -> Vec<String> {
+    world.events()[4..].to_vec()
+}
+
+fn text(cx: &TestAppContext, sync: &Entity<SettingsSync>) -> String {
+    tooltip(cx, sync).unwrap_or_default()
+}
+
+/// Both sides changed `settings.json` from `OLD`: a conflict after one run.
+async fn conflicted(
+    cx: &mut TestAppContext,
+    local: &str,
+    remote_text: &str,
+    base: &str,
+) -> (World, Entity<SettingsSync>) {
+    let world = World::new(cx);
+    world.set_remote(&remote(&[("settings.json", remote_text)], 3));
+    world.write_config("settings.json", local);
+    let sync = ready(cx, &world, &bases(&[("settings.json", base)]));
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), CONFLICT);
+    (world, sync)
+}
+
+/// Returns how many answers were recorded.
+fn resolve(cx: &mut TestAppContext, sync: &Entity<SettingsSync>, resolution: Resolution) -> usize {
+    let id = pending(cx, sync)[0].id.clone();
+    sync.update(cx, |sync, _| {
+        sync.resolve_conflicts(vec![("settings.json".to_string(), id, resolution)])
+    })
+}
+
+/// Approves what the dialog would have shown right now.
+fn approve(cx: &mut TestAppContext, sync: &Entity<SettingsSync>) -> usize {
+    let shown = sync.read_with(cx, |sync, _| sync.pending_exec());
+    sync.update(cx, |sync, _| sync.approve_exec(&shown))
+}
+
+/// `Use it anyway` for the rollback the last run refused.
+fn accept(cx: &mut TestAppContext, sync: &Entity<SettingsSync>) -> bool {
+    let shown = sync.read_with(cx, |sync, _| sync.rollback()).unwrap();
+    sync.update(cx, |sync, _| sync.accept_rollback(shown))
+}
+
+fn pending(cx: &TestAppContext, sync: &Entity<SettingsSync>) -> Vec<PendingConflict> {
+    sync.read_with(cx, |sync, _| sync.pending_conflicts())
+}
+
+#[gpui::test]
+async fn keep_local_pushes_local(cx: &mut TestAppContext) {
+    let (world, sync) = conflicted(cx, EDIT, NEW, OLD).await;
+    let open = pending(cx, &sync);
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].path, "settings.json");
+    assert_eq!(open[0].keys, ["theme".to_string()]);
+    assert!(open[0].mergeable);
+    assert_eq!(after_ready(&world), [G]);
+
+    assert_eq!(resolve(cx, &sync, Resolution::KeepLocal), 1);
+    go(cx, &sync);
+
+    assert_eq!(after_ready(&world), [G, G, G, P]);
+    assert_eq!(world.stored_envelope().generation, 4);
+    assert_eq!(
+        parse(world.stored_payload().text("settings.json").unwrap()),
+        parse(EDIT)
+    );
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(EDIT));
+    assert_eq!(
+        world.saved_state().unwrap().files["settings.json"],
+        FileBase::new(EDIT)
+    );
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert!(pending(cx, &sync).is_empty());
+}
+
+#[gpui::test]
+async fn use_remote_backs_up_then_writes(cx: &mut TestAppContext) {
+    let (world, sync) = conflicted(cx, EDIT, NEW, OLD).await;
+    assert!(
+        world
+            .fs
+            .paths_under(Path::new("/settings_sync/backups"))
+            .is_empty()
+    );
+
+    resolve(cx, &sync, Resolution::UseRemote);
+    go(cx, &sync);
+
+    assert_eq!(after_ready(&world), [G, G]);
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(NEW));
+    assert_eq!(
+        world.fs.get(&Path::new(RUN).join("settings.json")),
+        Some(EDIT.as_bytes().to_vec())
+    );
+    assert_eq!(
+        world.saved_state().unwrap().files["settings.json"],
+        FileBase::new(NEW)
+    );
+    assert_eq!(text(cx, &sync), SYNCED);
+}
+
+#[gpui::test]
+async fn merge_choices_per_key(cx: &mut TestAppContext) {
+    let base = r#"{"theme":"A","ui_font_size":14}"#;
+    let local = r#"{"theme":"L","ui_font_size":15}"#;
+    let remote_text = r#"{"theme":"R","ui_font_size":16}"#;
+    let (world, sync) = conflicted(cx, local, remote_text, base).await;
+    assert_eq!(
+        pending(cx, &sync)[0].keys,
+        ["theme".to_string(), "ui_font_size".to_string()]
+    );
+
+    // `theme` takes the remote value; `ui_font_size` is not listed and keeps the local one.
+    resolve(
+        cx,
+        &sync,
+        Resolution::Merge(vec![("theme".to_string(), Side::Remote)]),
+    );
+    go(cx, &sync);
+
+    assert_eq!(
+        parse(&world.read_config("settings.json").unwrap()),
+        parse(r#"{"theme":"R","ui_font_size":15}"#)
+    );
+    assert_eq!(
+        world.fs.get(&Path::new(RUN).join("settings.json")),
+        Some(local.as_bytes().to_vec())
+    );
+    assert_eq!(text(cx, &sync), SYNCED);
+}
+
+#[gpui::test]
+async fn stale_answer_asks_again(cx_a: &mut TestAppContext, cx_b: &mut TestAppContext) {
+    // (a) the local file changed after the prompt.
+    let (world, sync) = conflicted(cx_a, EDIT, NEW, OLD).await;
+    resolve(cx_a, &sync, Resolution::KeepLocal);
+    world.write_config("settings.json", r#"{"theme":"D"}"#);
+    go(cx_a, &sync);
+    assert_eq!(text(cx_a, &sync), CONFLICT);
+    assert_eq!(after_ready(&world), [G, G]);
+    assert_eq!(world.stored_payload().text("settings.json"), Some(NEW));
+    assert_eq!(pending(cx_a, &sync).len(), 1);
+
+    // (b) the remote changed after the prompt.
+    let (world, sync) = conflicted(cx_b, EDIT, NEW, OLD).await;
+    resolve(cx_b, &sync, Resolution::UseRemote);
+    world.set_remote(&remote(&[("settings.json", r#"{"theme":"E"}"#)], 4));
+    go(cx_b, &sync);
+    assert_eq!(text(cx_b, &sync), CONFLICT);
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(EDIT));
+    assert_eq!(pending(cx_b, &sync).len(), 1);
+}
+
+#[gpui::test]
+async fn use_remote_with_new_command_asks_then_applies(cx: &mut TestAppContext) {
+    let (world, sync) = conflicted(cx, EDIT, SHELL, OLD).await;
+    resolve(cx, &sync, Resolution::UseRemote);
+    go(cx, &sync);
+
+    // The remote brings a new shell: nothing is written, the choice waits for the approval.
+    assert_eq!(text(cx, &sync), EXEC);
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(EDIT));
+    assert!(pending(cx, &sync).is_empty());
+    let exec = sync.read_with(cx, |sync, _| sync.pending_exec());
+    assert_eq!(exec.len(), 1);
+    assert_eq!(exec[0].0, "settings.json");
+    assert_eq!(exec[0].1.path, "terminal.shell");
+
+    assert_eq!(approve(cx, &sync), 1);
+    go(cx, &sync);
+
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert_eq!(
+        parse(&world.read_config("settings.json").unwrap()),
+        parse(SHELL)
+    );
+    assert_eq!(
+        world.fs.get(&Path::new(RUN).join("settings.json")),
+        Some(EDIT.as_bytes().to_vec())
+    );
+    assert!(sync.read_with(cx, |sync, _| sync.pending_exec()).is_empty());
+}
+
+#[gpui::test]
+async fn approval_covers_only_what_was_shown(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    world.set_remote(&remote(&[("settings.json", SHELL)], 3));
+    world.write_config("settings.json", OLD);
+    let sync = ready(cx, &world, &bases(&[("settings.json", OLD)]));
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), EXEC);
+    approve(cx, &sync);
+
+    // The payload changed to another program after the prompt: it asks again, nothing is written.
+    world.set_remote(&remote(&[("settings.json", EVIL)], 4));
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), EXEC);
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(OLD));
+    let exec = sync.read_with(cx, |sync, _| sync.pending_exec());
+    assert_eq!(
+        exec[0].1.remote.as_deref(),
+        Some(r#"{"program":"/bin/evil"}"#)
+    );
+
+    // Approving what is shown now applies it.
+    approve(cx, &sync);
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert_eq!(
+        parse(&world.read_config("settings.json").unwrap()),
+        parse(EVIL)
+    );
+}
+
+fn seen_42() -> String {
+    STATE.replace(r#""generation_seen":3"#, r#""generation_seen":42"#)
+}
+
+#[gpui::test]
+async fn use_it_anyway_binds_generation_and_reseals(
+    cx_a: &mut TestAppContext,
+    cx_b: &mut TestAppContext,
+) {
+    // (a) seen 42, remote 40: accepted, the older copy is republished at 43.
+    let world = World::new(cx_a);
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    world.write_config("settings.json", OLD);
+    let sync = ready(cx_a, &world, &seen_42());
+    go(cx_a, &sync);
+    assert_eq!(text(cx_a, &sync), ROLLBACK);
+    assert_eq!(after_ready(&world), [G]);
+    let rollback = sync.read_with(cx_a, |sync, _| sync.rollback());
+    assert_eq!(
+        rollback,
+        Some(Rollback {
+            remote: 40,
+            seen: 42
+        })
+    );
+
+    assert!(accept(cx_a, &sync));
+    go(cx_a, &sync);
+    assert_eq!(after_ready(&world), [G, G, G, P]);
+    assert_eq!(world.stored_envelope().generation, 43);
+    assert_eq!(world.stored_payload().text("settings.json"), Some(OLD));
+    assert_eq!(world.saved_state().unwrap().generation_seen, 43);
+    assert_eq!(text(cx_a, &sync), SYNCED);
+    assert_eq!(sync.read_with(cx_a, |sync, _| sync.rollback()), None);
+
+    // (b) accepted for 40, but the gist is now at 39: asked again, nothing is sent.
+    let world = World::new(cx_b);
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    world.write_config("settings.json", OLD);
+    let sync = ready(cx_b, &world, &seen_42());
+    go(cx_b, &sync);
+    accept(cx_b, &sync);
+    world.set_remote(&remote(&[("settings.json", OLD)], 39));
+    go(cx_b, &sync);
+    assert_eq!(text(cx_b, &sync), ROLLBACK);
+    assert_eq!(after_ready(&world), [G, G]);
+    assert_eq!(world.stored_envelope().generation, 39);
+    let rollback = sync.read_with(cx_b, |sync, _| sync.rollback());
+    assert_eq!(
+        rollback,
+        Some(Rollback {
+            remote: 39,
+            seen: 42
+        })
+    );
+}
+
+#[gpui::test]
+async fn answers_dropped_on_disable(
+    cx_a: &mut TestAppContext,
+    cx_b: &mut TestAppContext,
+    cx_c: &mut TestAppContext,
+) {
+    // (a) switch off, then on: the startup run asks the conflict again.
+    let (world, sync) = conflicted(cx_a, EDIT, NEW, OLD).await;
+    resolve(cx_a, &sync, Resolution::KeepLocal);
+    assert_ne!(
+        sync.read_with(cx_a, |sync, _| sync.answers().clone()),
+        RunAnswers::default()
+    );
+    configure(cx_a, Some(false), None);
+    assert_eq!(
+        sync.read_with(cx_a, |sync, _| sync.answers().clone()),
+        RunAnswers::default()
+    );
+    assert!(pending(cx_a, &sync).is_empty());
+    configure(cx_a, Some(true), None);
+    go(cx_a, &sync);
+    assert_eq!(text(cx_a, &sync), CONFLICT);
+    assert_eq!(world.stored_payload().text("settings.json"), Some(NEW));
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(EDIT));
+
+    // (b) sign out: the answers and a recorded rollback are gone with the session.
+    let world = World::new(cx_b);
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    world.write_config("settings.json", OLD);
+    let sync = ready(cx_b, &world, &seen_42());
+    go(cx_b, &sync);
+    accept(cx_b, &sync);
+    assert_eq!(
+        sync.read_with(cx_b, |sync, _| sync.answers().accept_rollback),
+        Some(Rollback {
+            remote: 40,
+            seen: 42
+        })
+    );
+    sync.update(cx_b, |sync, cx| sync.sign_out(cx));
+    cx_b.run_until_parked();
+    assert_eq!(
+        sync.read_with(cx_b, |sync, _| sync.answers().clone()),
+        RunAnswers::default()
+    );
+    assert_eq!(world.events()[4..], [G, T, D, S, K, crate::test_support::X]);
+    assert_eq!(sync.read_with(cx_b, |sync, _| sync.rollback()), None);
+    assert!(
+        sync.read_with(cx_b, |sync, _| sync.pending_exec())
+            .is_empty()
+    );
+
+    // (c) an approval that was recorded is gone after a switch-off.
+    let world = World::new(cx_c);
+    world.set_remote(&remote(&[("settings.json", SHELL)], 3));
+    world.write_config("settings.json", OLD);
+    let sync = ready(cx_c, &world, &bases(&[("settings.json", OLD)]));
+    go(cx_c, &sync);
+    assert_eq!(text(cx_c, &sync), EXEC);
+    approve(cx_c, &sync);
+    assert_eq!(
+        sync.read_with(cx_c, |sync, _| sync.answers().exec_approved.len()),
+        1
+    );
+    configure(cx_c, Some(false), None);
+    assert_eq!(
+        sync.read_with(cx_c, |sync, _| sync.answers().clone()),
+        RunAnswers::default()
+    );
+}
+
+#[gpui::test]
+async fn approval_binds_to_what_was_shown(
+    cx_a: &mut TestAppContext,
+    cx_b: &mut TestAppContext,
+    cx_c: &mut TestAppContext,
+) {
+    // (a) exec: the dialog showed SHELL; the last run now holds EVIL; the approval is ignored.
+    let world = World::new(cx_a);
+    world.set_remote(&remote(&[("settings.json", SHELL)], 3));
+    world.write_config("settings.json", OLD);
+    let sync = ready(cx_a, &world, &bases(&[("settings.json", OLD)]));
+    go(cx_a, &sync);
+    let shown = sync.read_with(cx_a, |sync, _| sync.pending_exec());
+    assert_eq!(shown.len(), 1);
+    world.set_remote(&remote(&[("settings.json", EVIL)], 4));
+    go(cx_a, &sync);
+    assert_eq!(sync.update(cx_a, |sync, _| sync.approve_exec(&shown)), 0);
+    assert!(sync.read_with(cx_a, |sync, _| sync.answers().exec_approved.is_empty()));
+    go(cx_a, &sync);
+    assert_eq!(text(cx_a, &sync), EXEC);
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(OLD));
+
+    // (b) rollback: the dialog showed remote 40; the last run now holds remote 39.
+    let world = World::new(cx_b);
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    world.write_config("settings.json", OLD);
+    let sync = ready(cx_b, &world, &seen_42());
+    go(cx_b, &sync);
+    let shown = sync.read_with(cx_b, |sync, _| sync.rollback()).unwrap();
+    world.set_remote(&remote(&[("settings.json", OLD)], 39));
+    go(cx_b, &sync);
+    assert!(!sync.update(cx_b, |sync, _| sync.accept_rollback(shown)));
+    assert_eq!(
+        sync.read_with(cx_b, |sync, _| sync.answers().accept_rollback),
+        None
+    );
+    go(cx_b, &sync);
+    assert_eq!(text(cx_b, &sync), ROLLBACK);
+    assert_eq!(after_ready(&world), [G, G, G]);
+    assert_eq!(world.stored_envelope().generation, 39);
+
+    // (c) conflict: the dialog showed one conflict; the file changed and the run found another.
+    let (world, sync) = conflicted(cx_c, EDIT, NEW, OLD).await;
+    let shown = pending(cx_c, &sync)[0].id.clone();
+    world.write_config("settings.json", r#"{"theme":"D"}"#);
+    go(cx_c, &sync);
+    assert_ne!(pending(cx_c, &sync)[0].id, shown);
+    let recorded = sync.update(cx_c, |sync, _| {
+        sync.resolve_conflicts(vec![(
+            "settings.json".to_string(),
+            shown,
+            Resolution::KeepLocal,
+        )])
+    });
+    assert_eq!(recorded, 0);
+    assert!(sync.read_with(cx_c, |sync, _| sync.answers().resolutions.is_empty()));
+    go(cx_c, &sync);
+    assert_eq!(text(cx_c, &sync), CONFLICT);
+    assert_eq!(world.stored_payload().text("settings.json"), Some(NEW));
+}
+
+#[gpui::test]
+async fn use_it_anyway_binds_to_seen(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    world.write_config("settings.json", OLD);
+    let sync = ready(cx, &world, &seen_42());
+    go(cx, &sync);
+    // The choice is made while a run that was not sent it is on its way; that run ends at 44.
+    world.set_remote(&remote(&[("settings.json", OLD)], 44));
+    sync.update(cx, |sync, cx| {
+        sync.start_run(crate::triggers::Trigger::Now, cx)
+    });
+    accept(cx, &sync);
+    cx.run_until_parked();
+    assert_eq!(world.saved_state().unwrap().generation_seen, 44);
+
+    // The gist goes back to 40, but this Mac has now seen 44: asked again, nothing is sent.
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), ROLLBACK);
+    assert_eq!(after_ready(&world), [G, G, G]);
+    assert_eq!(world.stored_envelope().generation, 40);
+    assert_eq!(
+        sync.read_with(cx, |sync, _| sync.rollback()),
+        Some(Rollback {
+            remote: 40,
+            seen: 44
+        })
+    );
+}
+
+#[gpui::test]
+async fn declining_exec_returns_the_file_to_the_queue(cx: &mut TestAppContext) {
+    let (world, sync) = conflicted(cx, EDIT, SHELL, OLD).await;
+    resolve(cx, &sync, Resolution::UseRemote);
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), EXEC);
+    assert!(pending(cx, &sync).is_empty());
+
+    sync.update(cx, |sync, _| sync.decline_exec("settings.json"));
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), CONFLICT);
+    assert_eq!(pending(cx, &sync).len(), 1);
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(EDIT));
+
+    resolve(cx, &sync, Resolution::KeepLocal);
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert_eq!(
+        parse(world.stored_payload().text("settings.json").unwrap()),
+        parse(EDIT)
+    );
+}
+
+#[gpui::test]
+async fn answers_given_during_a_run_survive_it(
+    cx_a: &mut TestAppContext,
+    cx_b: &mut TestAppContext,
+) {
+    // (a) a resolution given while a run is on its way is used by the next run.
+    let (world, sync) = conflicted(cx_a, EDIT, NEW, OLD).await;
+    sync.update(cx_a, |sync, cx| {
+        sync.start_run(crate::triggers::Trigger::Now, cx)
+    });
+    resolve(cx_a, &sync, Resolution::KeepLocal);
+    cx_a.run_until_parked();
+    assert_eq!(text(cx_a, &sync), CONFLICT);
+    go(cx_a, &sync);
+    assert_eq!(text(cx_a, &sync), SYNCED);
+    assert_eq!(world.stored_envelope().generation, 4);
+
+    // (b) so is an approval.
+    let world = World::new(cx_b);
+    world.set_remote(&remote(&[("settings.json", SHELL)], 3));
+    world.write_config("settings.json", OLD);
+    let sync = ready(cx_b, &world, &bases(&[("settings.json", OLD)]));
+    go(cx_b, &sync);
+    sync.update(cx_b, |sync, cx| {
+        sync.start_run(crate::triggers::Trigger::Now, cx)
+    });
+    approve(cx_b, &sync);
+    cx_b.run_until_parked();
+    assert_eq!(text(cx_b, &sync), EXEC);
+    go(cx_b, &sync);
+    assert_eq!(text(cx_b, &sync), SYNCED);
+    assert_eq!(
+        parse(&world.read_config("settings.json").unwrap()),
+        parse(SHELL)
+    );
+}
+
+#[gpui::test]
+async fn the_report_ends_with_the_session(cx_a: &mut TestAppContext, cx_b: &mut TestAppContext) {
+    // (a) switch off and on: nothing is pending until a run has finished.
+    let (_world, sync) = conflicted(cx_a, EDIT, NEW, OLD).await;
+    configure(cx_a, Some(false), None);
+    configure(cx_a, Some(true), None);
+    assert!(sync.read_with(cx_a, |sync, _| sync.last_run().is_none()));
+    assert!(pending(cx_a, &sync).is_empty());
+    assert!(sync.read_with(cx_a, |sync, _| sync.pending_exec().is_empty()));
+    go(cx_a, &sync);
+    assert_eq!(pending(cx_a, &sync).len(), 1);
+
+    // (b) sign out.
+    let world = World::new(cx_b);
+    world.set_remote(&remote(&[("settings.json", SHELL)], 3));
+    world.write_config("settings.json", OLD);
+    let sync = ready(cx_b, &world, &bases(&[("settings.json", OLD)]));
+    go(cx_b, &sync);
+    assert_eq!(sync.read_with(cx_b, |sync, _| sync.pending_exec().len()), 1);
+    sync.update(cx_b, |sync, cx| sync.sign_out(cx));
+    cx_b.run_until_parked();
+    assert!(sync.read_with(cx_b, |sync, _| sync.last_run().is_none()));
+    assert!(sync.read_with(cx_b, |sync, _| sync.pending_exec().is_empty()));
+}
+
+const KEYMAP: &str = r#"[{"bindings":{"cmd-k":["terminal::SendText","echo hi"]}}]"#;
+
+#[gpui::test]
+async fn a_rollback_accept_does_not_outlive_an_ok_run(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    world.write_config("settings.json", OLD);
+    let sync = ready(cx, &world, &seen_42());
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), ROLLBACK);
+
+    // The gist is fine again at 42; the accept is given while that run is on its way.
+    world.set_remote(&remote(&[("settings.json", OLD)], 42));
+    sync.update(cx, |sync, cx| {
+        sync.start_run(crate::triggers::Trigger::Now, cx)
+    });
+    assert!(accept(cx, &sync));
+    cx.run_until_parked();
+    assert_eq!(text(cx, &sync), SYNCED);
+
+    // Back at 40 with other settings: the old accept is spent, so it is refused again.
+    world.set_remote(&remote(&[("settings.json", NEW)], 40));
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), ROLLBACK);
+    assert_eq!(after_ready(&world), [G, G, G]);
+    assert_eq!(world.stored_envelope().generation, 40);
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(OLD));
+}
+
+#[gpui::test]
+async fn approving_one_file_keeps_the_other_approval(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    world.set_remote(&remote(
+        &[("settings.json", SHELL), ("keymap.json", KEYMAP)],
+        3,
+    ));
+    world.write_config("settings.json", OLD);
+    world.write_config("keymap.json", "[]");
+    let sync = ready(
+        cx,
+        &world,
+        &bases(&[("settings.json", OLD), ("keymap.json", "[]")]),
+    );
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), EXEC);
+    let shown = sync.read_with(cx, |sync, _| sync.pending_exec());
+    assert_eq!(
+        shown
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect::<Vec<_>>(),
+        ["keymap.json", "settings.json"]
+    );
+
+    assert_eq!(sync.update(cx, |sync, _| sync.approve_exec(&shown[..1])), 1);
+    assert_eq!(sync.update(cx, |sync, _| sync.approve_exec(&shown[1..])), 1);
+    assert_eq!(
+        sync.read_with(cx, |sync, _| sync.answers().exec_approved.len()),
+        2
+    );
+    // The same answer twice is one approval.
+    assert_eq!(sync.update(cx, |sync, _| sync.approve_exec(&shown)), 2);
+    assert_eq!(
+        sync.read_with(cx, |sync, _| sync.answers().exec_approved.len()),
+        2
+    );
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert_eq!(world.read_config("keymap.json").as_deref(), Some(KEYMAP));
+}
+
+#[gpui::test]
+async fn a_stale_decline_keeps_a_newer_resolution(cx: &mut TestAppContext) {
+    let (world, sync) = conflicted(cx, EDIT, NEW, OLD).await;
+    assert_eq!(resolve(cx, &sync, Resolution::KeepLocal), 1);
+
+    // A dialog that was open on an older exec confirm declines the file: no longer held back.
+    sync.update(cx, |sync, _| sync.decline_exec("settings.json"));
+    assert_eq!(
+        sync.read_with(cx, |sync, _| sync.answers().resolutions.len()),
+        1
+    );
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert_eq!(
+        parse(world.stored_payload().text("settings.json").unwrap()),
+        parse(EDIT)
+    );
+}

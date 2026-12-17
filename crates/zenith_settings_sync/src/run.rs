@@ -16,6 +16,7 @@
 //! settles them as `BaseOnly`.
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -31,7 +32,11 @@ use crate::{
     KEY_LEN, SyncSettings,
     apply::{Applied, ApplyError, LocalChange, LocalOp, apply_local},
     backup::{FsError, PrivateFs},
-    engine::{FileAction, FileInput, FilePlan, Generations, PlanOptions, RunOutcome, plan_run},
+    classify::ExecChange,
+    engine::{
+        FileAction, FileInput, FilePlan, Generations, PlanOptions, Resolution, Rollback,
+        RunOutcome, plan_run, resolve_conflict,
+    },
     envelope::{Envelope, SyncError, open, seal},
     files::{FileKind, check_path},
     github::{GithubClient, GithubError},
@@ -69,10 +74,74 @@ pub enum Carry {
     NotSynced,
 }
 
+/// Names the exact conflict the user saw: SHA-256 over the local, remote and base texts, each
+/// length-prefixed (absent differs from empty). An answer counts only while the same three texts
+/// are still there, so a file edited since the prompt asks again. `Debug` hides the hash: it is
+/// derived from local text that may hold secrets.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConflictId(String);
+
+impl fmt::Debug for ConflictId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConflictId").finish_non_exhaustive()
+    }
+}
+
+impl ConflictId {
+    fn of(input: &FileInput<'_>) -> Self {
+        let part = |text: Option<&str>| match text {
+            Some(text) => format!("+{}:{text}", text.len()),
+            None => "-".to_string(),
+        };
+        let base = input.base.map(|base| base.base_text.as_str());
+        Self(sha256_hex(
+            &[part(input.local), part(input.remote), part(base)].concat(),
+        ))
+    }
+}
+
+/// What the user answered, kept in memory only and handed to every run. Each answer is bound to
+/// what it was given for, so a changed file or payload asks again: a resolution to its
+/// [`ConflictId`], an approval to the exact change, a rollback to the remote generation shown.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct RunAnswers {
+    pub resolutions: BTreeMap<String, (ConflictId, Resolution)>,
+    pub exec_approved: Vec<(String, ExecChange)>,
+    /// The rollback the user chose `Use it anyway` for: it counts only while the remote
+    /// generation and the highest one seen are both still what was shown.
+    pub accept_rollback: Option<Rollback>,
+}
+
+impl RunAnswers {
+    /// Drops what the finished run `sent` used up; an answer given while it ran stays. A
+    /// resolution whose file now waits on an exec confirm stays: the approval is the next step.
+    pub(crate) fn settle(&mut self, sent: &RunAnswers, plans: &[FilePlan]) {
+        let waits = |path: &str| {
+            plans.iter().any(|plan| {
+                plan.path == path && matches!(plan.action, FileAction::NeedsExecConfirm { .. })
+            })
+        };
+        self.resolutions
+            .retain(|path, answer| sent.resolutions.get(path) != Some(answer) || waits(path));
+        self.exec_approved
+            .retain(|approved| !sent.exec_approved.contains(approved));
+        // An accept answers the refusal it was given for; a run that ended well ends it.
+        self.accept_rollback = None;
+    }
+
+    pub(crate) fn settle_rollback(&mut self, sent: &RunAnswers) {
+        if self.accept_rollback == sent.accept_rollback {
+            self.accept_rollback = None;
+        }
+    }
+}
+
 /// What a run found and did, for the status item and the resolve dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunReport {
     pub plans: Vec<FilePlan>,
+    /// The id of each conflict still open, for `resolve_conflicts`.
+    pub conflict_ids: BTreeMap<String, ConflictId>,
     pub carried: BTreeMap<String, Carry>,
     pub applied: Applied,
     /// A PATCH landed.
@@ -110,7 +179,7 @@ pub(crate) enum RunError {
     Open(SyncError),
     /// The decrypted payload is not valid.
     RemoteInvalid,
-    Rollback,
+    Rollback(Rollback),
     /// The settings folder is missing or not a real folder.
     Folder,
     TooManyFiles,
@@ -140,7 +209,7 @@ impl RunError {
             Self::NotLinked => Status::NeedsYou(NeedsYou::FinishSetup),
             Self::Open(SyncError::Decrypt) => Status::NeedsYou(NeedsYou::Passphrase),
             Self::Open(_) | Self::RemoteInvalid => Status::Failed(Failure::RemoteInvalid),
-            Self::Rollback => Status::NeedsYou(NeedsYou::Rollback),
+            Self::Rollback(_) => Status::NeedsYou(NeedsYou::Rollback),
             Self::Folder => Status::Failed(Failure::Folder),
             Self::TooManyFiles => Status::NeedsYou(NeedsYou::TooManyFiles),
             Self::Build(
@@ -175,6 +244,7 @@ pub(crate) struct LocalInputs<'a> {
     pub remote: &'a Envelope,
     /// Set when sync is switched off or the user signs out: checked once, before the first write.
     pub cancel: &'a AtomicBool,
+    pub answers: &'a RunAnswers,
 }
 
 pub(crate) struct LocalPass {
@@ -259,27 +329,57 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
         );
     }
 
+    // `Use it anyway` counts only for the remote generation the user was shown.
+    let shown = Rollback {
+        remote: inputs.remote.generation,
+        seen: state.generation_seen,
+    };
+    let accepted = inputs.answers.accept_rollback == Some(shown);
     let generations = Generations {
         seen: state.generation_seen,
         remote: inputs.remote.generation,
-        accept_rollback: false,
+        accept_rollback: accepted,
     };
-    // Executable-class changes wait for the user's approval (56.6): none is approved here.
+    // An accepted rollback is republished at a new generation, so every machine follows it.
+    let reseal = accepted && generations.remote < generations.seen;
+    // Executable-class changes wait for the user's approval: only what was approved is applied.
     let options = PlanOptions {
         validate: &validate_pulled,
-        exec_approved: &[],
+        exec_approved: &inputs.answers.exec_approved,
     };
-    let (plans, new_seen) = match plan_run(&generations, &inputs_by_path, &options) {
-        RunOutcome::Rollback(_) => return Err(RunError::Rollback),
+    let (mut plans, new_seen) = match plan_run(&generations, &inputs_by_path, &options) {
+        RunOutcome::Rollback(rollback) => return Err(RunError::Rollback(rollback)),
         RunOutcome::Files { plans, new_seen } => (plans, new_seen),
     };
+    // A conflict whose id matches an answer is resolved; any other stays open and says its id.
+    let mut conflict_ids = BTreeMap::new();
+    for plan in &mut plans {
+        let (FileAction::Conflict { .. }, Some(input)) =
+            (&plan.action, inputs_by_path.get(&plan.path))
+        else {
+            continue;
+        };
+        let id = ConflictId::of(input);
+        if let Some((_, resolution)) = inputs
+            .answers
+            .resolutions
+            .get(&plan.path)
+            .filter(|(answered, _)| *answered == id)
+        {
+            plan.action = resolve_conflict(&generations, &plan.path, input, &options, resolution)
+                .map_err(RunError::Rollback)?;
+        }
+        if matches!(plan.action, FileAction::Conflict { .. }) {
+            conflict_ids.insert(plan.path.clone(), id);
+        }
+    }
 
     // The next payload: the remote's files, with each push set and each remote delete removed.
     let mut next_files: BTreeMap<String, String> = payload
         .paths()
         .filter_map(|path| Some((path.to_string(), payload.text(path)?.to_string())))
         .collect();
-    let mut dirty = false;
+    let mut dirty = reseal;
     for plan in &plans {
         match &plan.action {
             FileAction::Push { text } if next_files.get(&plan.path) != Some(text) => {
@@ -363,6 +463,7 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
     Ok(LocalPass {
         report: RunReport {
             plans,
+            conflict_ids,
             carried,
             applied,
             pushed: false,
@@ -436,6 +537,7 @@ struct PassJob {
     state: SyncState,
     remote: Envelope,
     cancel: Arc<AtomicBool>,
+    answers: RunAnswers,
 }
 
 impl PassJob {
@@ -454,6 +556,7 @@ impl PassJob {
             state: &self.state,
             remote: &self.remote,
             cancel: &self.cancel,
+            answers: &self.answers,
         })
     }
 }
@@ -467,6 +570,7 @@ pub(crate) async fn run(
     key: Zeroizing<[u8; KEY_LEN]>,
     settings: SyncSettings,
     cancel: Arc<AtomicBool>,
+    answers: RunAnswers,
     cx: &mut AsyncApp,
 ) -> Result<RunDone, RunError> {
     let (Some(gist_id), Some(sync_id)) = (state.gist_id.clone(), state.sync_id.clone()) else {
@@ -489,6 +593,7 @@ pub(crate) async fn run(
             state: work,
             remote: gist.envelope().clone(),
             cancel: cancel.clone(),
+            answers: answers.clone(),
         };
         let LocalPass {
             mut report,

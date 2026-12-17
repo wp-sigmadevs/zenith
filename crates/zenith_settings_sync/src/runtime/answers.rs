@@ -1,0 +1,144 @@
+//! What the user can answer after a run (plan UI-56 56.6e-2): conflicts, executable-class
+//! changes and a refused rollback. An answer only records; the next run (`sync_now`) uses it, and
+//! only while it still fits (see `RunAnswers`). Answers live in memory and are dropped by
+//! `stop_triggers` (switch off, sign out, reload), so a restart asks again.
+use crate::{
+    classify::ExecChange,
+    engine::{FileAction, Resolution, Rollback},
+    run::ConflictId,
+    runtime::SettingsSync,
+};
+
+/// A conflict the last run left open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingConflict {
+    pub path: String,
+    /// The conflicting key paths when `mergeable`; otherwise Keep local or Use remote only.
+    pub keys: Vec<String>,
+    pub mergeable: bool,
+    /// Names the texts the user sees; `resolve_conflicts` takes it back.
+    pub id: ConflictId,
+}
+
+impl SettingsSync {
+    /// Answers apply to a session that is on and loaded; after a switch-off or a sign-out the
+    /// last run's report is stale.
+    fn answerable(&self) -> bool {
+        self.enabled && self.session.state.is_some()
+    }
+
+    /// The conflicts the last run left open, in path order.
+    pub fn pending_conflicts(&self) -> Vec<PendingConflict> {
+        let Some(run) = self.last_run().filter(|_| self.answerable()) else {
+            return Vec::new();
+        };
+        run.plans
+            .iter()
+            .filter(|plan| run.conflict_ids.contains_key(&plan.path))
+            .filter_map(|plan| match &plan.action {
+                FileAction::Conflict { keys, mergeable } => Some(PendingConflict {
+                    path: plan.path.clone(),
+                    keys: keys.clone(),
+                    mergeable: *mergeable,
+                    id: run.conflict_ids.get(&plan.path)?.clone(),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Records the user's choice per file, bound to the conflict the dialog showed (`id` from
+    /// `pending_conflicts`). An answer whose id is not the open conflict's id now, or whose path
+    /// is not an open conflict, is ignored. Returns how many answers were recorded; fewer than
+    /// were sent means the dialog is stale. Starts nothing: the caller runs `sync_now` once.
+    pub fn resolve_conflicts(&mut self, answers: Vec<(String, ConflictId, Resolution)>) -> usize {
+        if !self.answerable() {
+            return 0;
+        }
+        let Some(run) = self.last_run.as_ref() else {
+            return 0;
+        };
+        let mut recorded = 0;
+        for (path, id, resolution) in answers {
+            if run.conflict_ids.get(&path) == Some(&id) {
+                self.answers.resolutions.insert(path, (id, resolution));
+                recorded += 1;
+            }
+        }
+        recorded
+    }
+
+    /// The executable-class changes the last run held back: (file path, change).
+    pub fn pending_exec(&self) -> Vec<(String, ExecChange)> {
+        let Some(run) = self.last_run().filter(|_| self.answerable()) else {
+            return Vec::new();
+        };
+        run.plans
+            .iter()
+            .filter_map(|plan| match &plan.action {
+                FileAction::NeedsExecConfirm { changes, .. } => Some(
+                    changes
+                        .iter()
+                        .map(|change| (plan.path.clone(), change.clone())),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// Approves `shown` (what the dialog got from `pending_exec`), but only the part that
+    /// `pending_exec` still holds: a change that came in since, or one that went, is not approved.
+    /// Approvals of other files stay; those of a file in `shown` are replaced. Returns how many of
+    /// `shown` were recorded; fewer than were sent means the dialog is stale. Starts nothing.
+    pub fn approve_exec(&mut self, shown: &[(String, ExecChange)]) -> usize {
+        let now = self.pending_exec();
+        let mut valid: Vec<(String, ExecChange)> = Vec::new();
+        for change in shown.iter().filter(|change| now.contains(change)) {
+            if !valid.contains(change) {
+                valid.push(change.clone());
+            }
+        }
+        self.answers
+            .exec_approved
+            .retain(|(path, _)| !valid.iter().any(|(shown, _)| shown == path));
+        self.answers.exec_approved.extend(valid.iter().cloned());
+        valid.len()
+    }
+
+    /// `Not now` on an exec confirm: forgets the file's recorded choice and approvals, so the file
+    /// is a conflict again (and can be answered again) at the next run. Does nothing for a file the
+    /// last run does not hold back: a newer answer of that file stays.
+    pub fn decline_exec(&mut self, path: &str) {
+        if !self.pending_exec().iter().any(|(file, _)| file == path) {
+            return;
+        }
+        self.answers.resolutions.remove(path);
+        self.answers.exec_approved.retain(|(file, _)| file != path);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn answers(&self) -> &crate::run::RunAnswers {
+        &self.answers
+    }
+
+    /// The rollback the last run refused: the remote generation and the highest one seen.
+    pub fn rollback(&self) -> Option<Rollback> {
+        self.rollback.filter(|_| self.answerable())
+    }
+
+    /// `Use it anyway` for `shown` (what `rollback` gave the dialog): recorded only while the last
+    /// run still refused exactly that. The next run republishes the older copy one generation
+    /// above the highest seen; a remote or a highest-seen that differs asks again. Returns whether
+    /// it was recorded (false: the dialog is stale). Starts nothing.
+    pub fn accept_rollback(&mut self, shown: Rollback) -> bool {
+        let fresh = self.rollback() == Some(shown);
+        if fresh {
+            self.answers.accept_rollback = Some(shown);
+        }
+        fresh
+    }
+}
+
+#[cfg(test)]
+mod tests;

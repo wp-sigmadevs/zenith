@@ -581,3 +581,29 @@ fn x7_keys_that_only_contain_the_letters_of_a_listed_word_are_not_exec_class() {
         .is_empty()
     );
 }
+
+#[test]
+fn exec_full_value_available() {
+    let program = "a".repeat(500);
+    let remote = format!(r#"{{"terminal":{{"shell":"{program}"}}}}"#);
+    let changes = exec_changes("{}", &remote).unwrap();
+    assert_eq!(changes.len(), 1);
+    let shown = changes[0].remote.as_deref().unwrap();
+    assert!(shown.contains("[302 chars hidden]"), "{shown}");
+    assert!(shown.chars().count() < 300);
+    assert_eq!(
+        changes[0].remote_full(),
+        Some(format!("\"{program}\"").as_str())
+    );
+    assert_eq!(changes[0].remote_full().map(str::len), Some(502));
+    // No remote value, no full value.
+    let gone = exec_changes(&remote, "{}").unwrap();
+    assert_eq!(gone[0].remote_full(), None);
+    // A keymap binding gives the whole action.
+    let keymap = r#"[{"bindings":{"cmd-k":["terminal::SendText","rm -rf"]}}]"#;
+    let bound = keymap_exec_changes("[]", keymap).unwrap();
+    assert_eq!(
+        bound[0].remote_full(),
+        Some(r#"["terminal::SendText","rm -rf"]"#)
+    );
+}

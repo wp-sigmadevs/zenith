@@ -51,7 +51,7 @@ pub use local_files::*;
 pub use merge::Side;
 pub use payload::*;
 pub use private_fs::*;
-pub use run::{Carry, RunReport};
+pub use run::{Carry, ConflictId, RunReport};
 pub use runtime::*;
 pub use secret_name::is_secret_name;
 pub use setup::{Setup, SetupError, SignInFailure};

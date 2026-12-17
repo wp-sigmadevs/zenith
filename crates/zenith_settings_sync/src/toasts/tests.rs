@@ -187,6 +187,7 @@ fn report(plans: Vec<(&str, FileAction)>, applied: Applied) -> RunReport {
                 action,
             })
             .collect(),
+        conflict_ids: Default::default(),
         carried: Default::default(),
         applied,
         pushed: false,
