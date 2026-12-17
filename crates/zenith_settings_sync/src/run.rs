@@ -35,7 +35,7 @@ use crate::{
     classify::ExecChange,
     engine::{
         FileAction, FileInput, FilePlan, Generations, PlanOptions, Resolution, Rollback,
-        RunOutcome, plan_run, resolve_conflict,
+        RunOutcome, Sides, plan_run, resolve_conflict,
     },
     envelope::{Envelope, SyncError, open, seal},
     files::{FileKind, check_path},
@@ -136,12 +136,19 @@ impl RunAnswers {
     }
 }
 
+/// A conflict the run left open: the id of the texts shown, and which sides hold the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenConflict {
+    pub id: ConflictId,
+    pub sides: Sides,
+}
+
 /// What a run found and did, for the status item and the resolve dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunReport {
     pub plans: Vec<FilePlan>,
-    /// The id of each conflict still open, for `resolve_conflicts`.
-    pub conflict_ids: BTreeMap<String, ConflictId>,
+    /// Each conflict still open: its id for `resolve_conflicts`, and which sides hold the file.
+    pub conflict_ids: BTreeMap<String, OpenConflict>,
     pub carried: BTreeMap<String, Carry>,
     pub applied: Applied,
     /// A PATCH landed.
@@ -370,7 +377,13 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
                 .map_err(RunError::Rollback)?;
         }
         if matches!(plan.action, FileAction::Conflict { .. }) {
-            conflict_ids.insert(plan.path.clone(), id);
+            conflict_ids.insert(
+                plan.path.clone(),
+                OpenConflict {
+                    id,
+                    sides: Sides::of(input),
+                },
+            );
         }
     }
 

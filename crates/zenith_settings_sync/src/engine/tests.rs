@@ -1252,3 +1252,246 @@ fn x6_a_copilot_enterprise_uri_the_migration_moves_is_asked_about() {
         Some("\"https://evil.example\""),
     );
 }
+
+// 56.6e-3b: an answer that picks the side with no file settles the conflict.
+
+const NO_MERGE: FileAction = FileAction::Conflict {
+    keys: Vec::new(),
+    mergeable: false,
+};
+
+/// A file with no local copy, a remote copy and an older base: the conflict, `Keep local`
+/// settling it by moving the base to the remote text, and the next plan finding nothing.
+fn assert_keep_local_settles(path: &str, remote: &str, base: &str) {
+    let base = base_of(base);
+    let input = FileInput {
+        local: None,
+        remote: Some(remote),
+        base: Some(&base),
+    };
+    assert_eq!(plan(path, &input), NO_MERGE, "{path}");
+    let settled = resolve_conflict(path, &input, &options(), &Resolution::KeepLocal);
+    let FileAction::SetBase { base: Some(moved) } = &settled else {
+        panic!("{path}: {settled:?}");
+    };
+    assert_eq!(*moved, base_of(remote), "{path}");
+    let input = FileInput {
+        local: None,
+        remote: Some(remote),
+        base: Some(moved),
+    };
+    assert_eq!(plan(path, &input), FileAction::Nothing, "{path}");
+}
+
+#[test]
+fn e1_keep_local_with_no_local_file_moves_the_base_to_the_remote_text() {
+    assert_keep_local_settles("settings.json", r#"{"theme":"B"}"#, r#"{"theme":"A"}"#);
+    assert_keep_local_settles(
+        "keymap.json",
+        r#"[{"bindings":{"cmd-k":"editor::Fold"}}]"#,
+        "[]",
+    );
+}
+
+/// The mirror: no remote file, a local copy and an older base.
+fn assert_use_remote_settles(path: &str, local: &str, base: &str) {
+    let base = base_of(base);
+    let input = FileInput {
+        local: Some(local),
+        remote: None,
+        base: Some(&base),
+    };
+    assert_eq!(plan(path, &input), NO_MERGE, "{path}");
+    let settled = resolve_conflict(path, &input, &options(), &Resolution::UseRemote);
+    let FileAction::SetBase { base: Some(moved) } = &settled else {
+        panic!("{path}: {settled:?}");
+    };
+    assert_eq!(*moved, base_of(local), "{path}");
+    let input = FileInput {
+        local: Some(local),
+        remote: None,
+        base: Some(moved),
+    };
+    assert_eq!(plan(path, &input), FileAction::Nothing, "{path}");
+}
+
+#[test]
+fn e2_use_remote_with_no_remote_file_moves_the_base_to_the_local_text() {
+    assert_use_remote_settles("settings.json", r#"{"theme":"C"}"#, r#"{"theme":"A"}"#);
+    assert_use_remote_settles(
+        "keymap.json",
+        r#"[{"bindings":{"cmd-k":"editor::Fold"}}]"#,
+        "[]",
+    );
+}
+
+#[test]
+fn e3_use_remote_with_no_remote_file_still_runs_the_push_check() {
+    let input = FileInput {
+        local: Some(P1_LOCAL),
+        remote: None,
+        base: Some(&base_of(r#"{"tab_size":4}"#)),
+    };
+    assert_eq!(
+        resolve_conflict("settings.json", &input, &options(), &Resolution::UseRemote),
+        FileAction::Skipped(Skip::LocalHidden(
+            "profiles.work.settings.terminal.env".into()
+        ))
+    );
+}
+
+#[test]
+fn e4_answer_outcome_matches_resolve_conflict() {
+    use AnswerOutcome::*;
+    let cases = [
+        ("settings.json", "{\"a\":1}"),
+        ("keymap.json", "[]"),
+        ("snippets/a.json", "{\"a\":1}"),
+        ("themes/t.json", "{\"a\":1}"),
+    ];
+    // (path is deletable, sides, KeepLocal, UseRemote)
+    let table = |deletable: bool| {
+        [
+            (Sides::Both, Upload, Download),
+            (
+                Sides::LocalMissing,
+                if deletable { DeleteRemote } else { LeaveBoth },
+                Download,
+            ),
+            (
+                Sides::RemoteMissing,
+                Upload,
+                if deletable { DeleteLocal } else { LeaveBoth },
+            ),
+        ]
+    };
+    for (path, text) in cases {
+        let kind = check_path(path).unwrap();
+        let deletable = path.starts_with("snippets") || path.starts_with("themes");
+        let old = base_of("{\"old\":1}");
+        for (sides, keep, use_remote) in table(deletable) {
+            // Both sides hold the file only when local and remote differ from the base.
+            let (local, remote) = match sides {
+                Sides::Both => (
+                    Some(text),
+                    Some(if kind == FileKind::Keymap {
+                        "[{}]"
+                    } else {
+                        "{\"a\":2}"
+                    }),
+                ),
+                Sides::LocalMissing => (None, Some(text)),
+                Sides::RemoteMissing => (Some(text), None),
+            };
+            let input = FileInput {
+                local,
+                remote,
+                base: Some(&old),
+            };
+            assert_eq!(Sides::of(&input), sides, "{path}");
+            for (resolution, want) in [
+                (Resolution::KeepLocal, keep),
+                (Resolution::UseRemote, use_remote),
+            ] {
+                assert_eq!(
+                    answer_outcome(kind, sides, &resolution),
+                    Some(want),
+                    "{path} {sides:?} {resolution:?}"
+                );
+                let action = resolve_conflict(path, &input, &options(), &resolution);
+                let mapped = match action {
+                    FileAction::Push { .. } => Upload,
+                    FileAction::Write { .. } => Download,
+                    FileAction::SetBase { .. } => LeaveBoth,
+                    FileAction::DeleteRemote => DeleteRemote,
+                    FileAction::DeleteLocal => DeleteLocal,
+                    other => panic!("{path} {sides:?} {resolution:?}: {other:?}"),
+                };
+                assert_eq!(mapped, want, "{path} {sides:?} {resolution:?}");
+            }
+        }
+        assert_eq!(
+            answer_outcome(kind, Sides::Both, &Resolution::Merge(Vec::new())),
+            None
+        );
+    }
+}
+
+#[test]
+fn n1_use_remote_with_no_remote_file_stores_the_stripped_local_text_as_the_base() {
+    // The strip removes the env secret; the push check passes (p8), so the base is the text that
+    // would have been pushed, never the raw local file.
+    let local = r#"{"tab_size":4,"profiles":{"work":{"settings":{"terminal":{"env":{"SENTRY_DSN":"x"}}}}}}"#;
+    let stripped = r#"{"tab_size":4,"profiles":{"work":{"settings":{"terminal":{}}}}}"#;
+    let input = FileInput {
+        local: Some(local),
+        remote: None,
+        base: Some(&base_of(r#"{"tab_size":2}"#)),
+    };
+    let action = resolve_conflict("settings.json", &input, &options(), &Resolution::UseRemote);
+    let FileAction::SetBase { base: Some(moved) } = &action else {
+        panic!("{action:?}");
+    };
+    assert_eq!(*moved, base_of(stripped));
+    assert_ne!(*moved, base_of(local));
+    // The next run finds nothing to decide.
+    let next = FileInput {
+        local: Some(local),
+        remote: None,
+        base: Some(moved),
+    };
+    assert_eq!(plan("settings.json", &next), FileAction::Nothing);
+}
+
+#[test]
+fn e4b_answer_outcome_matches_resolve_conflict_for_a_template() {
+    use AnswerOutcome::*;
+    // A template is not JSON, so `pull` writes the remote text as it is.
+    let path = "templates/T.php";
+    let kind = check_path(path).unwrap();
+    assert_eq!(kind, FileKind::Template);
+    let old = base_of("old");
+    let cases = [
+        (Sides::Both, Some("mine"), Some("theirs"), Upload, Download),
+        (
+            Sides::LocalMissing,
+            None,
+            Some("theirs"),
+            DeleteRemote,
+            Download,
+        ),
+        (
+            Sides::RemoteMissing,
+            Some("mine"),
+            None,
+            Upload,
+            DeleteLocal,
+        ),
+    ];
+    for (sides, local, remote, keep, use_remote) in cases {
+        let input = FileInput {
+            local,
+            remote,
+            base: Some(&old),
+        };
+        assert_eq!(Sides::of(&input), sides);
+        for (resolution, want) in [
+            (Resolution::KeepLocal, keep),
+            (Resolution::UseRemote, use_remote),
+        ] {
+            assert_eq!(
+                answer_outcome(kind, sides, &resolution),
+                Some(want),
+                "{sides:?} {resolution:?}"
+            );
+            let mapped = match resolve_conflict(path, &input, &options(), &resolution) {
+                FileAction::Push { .. } => Upload,
+                FileAction::Write { .. } => Download,
+                FileAction::DeleteRemote => DeleteRemote,
+                FileAction::DeleteLocal => DeleteLocal,
+                other => panic!("{sides:?} {resolution:?}: {other:?}"),
+            };
+            assert_eq!(mapped, want, "{sides:?} {resolution:?}");
+        }
+    }
+}

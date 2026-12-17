@@ -4,7 +4,8 @@
 //! `stop_triggers` (switch off, sign out, reload), so a restart asks again.
 use crate::{
     classify::ExecChange,
-    engine::{FileAction, Resolution, Rollback},
+    engine::{AnswerOutcome, FileAction, Resolution, Rollback, Sides, answer_outcome},
+    files::check_path,
     run::ConflictId,
     runtime::SettingsSync,
 };
@@ -18,6 +19,18 @@ pub struct PendingConflict {
     pub mergeable: bool,
     /// Names the texts the user sees; `resolve_conflicts` takes it back.
     pub id: ConflictId,
+    /// Which sides hold the file: with one side missing, the answer that picks it settles the
+    /// conflict without copying anything (see [`PendingConflict::outcome`]).
+    pub sides: Sides,
+}
+
+impl PendingConflict {
+    /// What `resolution` does to the files, for the dialog's wording; `None` for a merge or a
+    /// path the sync does not handle.
+    pub fn outcome(&self, resolution: &Resolution) -> Option<AnswerOutcome> {
+        let kind = check_path(&self.path).ok()?;
+        answer_outcome(kind, self.sides, resolution)
+    }
 }
 
 impl SettingsSync {
@@ -36,12 +49,16 @@ impl SettingsSync {
             .iter()
             .filter(|plan| run.conflict_ids.contains_key(&plan.path))
             .filter_map(|plan| match &plan.action {
-                FileAction::Conflict { keys, mergeable } => Some(PendingConflict {
-                    path: plan.path.clone(),
-                    keys: keys.clone(),
-                    mergeable: *mergeable,
-                    id: run.conflict_ids.get(&plan.path)?.clone(),
-                }),
+                FileAction::Conflict { keys, mergeable } => {
+                    let open = run.conflict_ids.get(&plan.path)?;
+                    Some(PendingConflict {
+                        path: plan.path.clone(),
+                        keys: keys.clone(),
+                        mergeable: *mergeable,
+                        id: open.id.clone(),
+                        sides: open.sides,
+                    })
+                }
                 _ => None,
             })
             .collect()
@@ -60,7 +77,11 @@ impl SettingsSync {
         };
         let mut recorded = 0;
         for (path, id, resolution) in answers {
-            if run.conflict_ids.get(&path) == Some(&id) {
+            if run
+                .conflict_ids
+                .get(&path)
+                .is_some_and(|open| open.id == id)
+            {
                 self.answers.resolutions.insert(path, (id, resolution));
                 recorded += 1;
             }

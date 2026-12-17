@@ -386,12 +386,12 @@ pub fn resolve_conflict(
         Resolution::KeepLocal => match (&prepared.local, deletable(prepared.kind)) {
             (Some(_), _) => push(&prepared),
             (None, true) => FileAction::DeleteRemote,
-            (None, false) => FileAction::Nothing,
+            (None, false) => leave_both(&prepared),
         },
         Resolution::UseRemote => match (&prepared.remote, deletable(prepared.kind)) {
             (Some(_), _) => pull(input, &prepared, options, true),
             (None, true) => FileAction::DeleteLocal,
-            (None, false) => FileAction::Nothing,
+            (None, false) => leave_both(&prepared),
         },
         Resolution::Merge(choices) => {
             let pick = |key: &str| {
@@ -413,6 +413,80 @@ pub fn resolve_conflict(
             }
         }
     })
+}
+
+/// Which sides of a conflict hold the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sides {
+    Both,
+    LocalMissing,
+    RemoteMissing,
+}
+
+impl Sides {
+    /// A path missing on both sides is never a conflict; it reads as `Both`.
+    pub(crate) fn of(input: &FileInput<'_>) -> Self {
+        match (input.local, input.remote) {
+            (None, Some(_)) => Self::LocalMissing,
+            (Some(_), None) => Self::RemoteMissing,
+            _ => Self::Both,
+        }
+    }
+}
+
+/// What an answer does to the files, for the dialog's wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerOutcome {
+    /// The local file replaces the remote one.
+    Upload,
+    /// The remote file replaces the local one.
+    Download,
+    DeleteRemote,
+    DeleteLocal,
+    /// Nothing is copied: the answer picks the side that has no file, and `settings.json` and
+    /// `keymap.json` are never deleted, so the conflict settles with the base moved to the
+    /// side that has the file.
+    LeaveBoth,
+}
+
+/// The INTENDED outcome of `resolution` on a conflict of `kind` with `sides`; `None` for a merge
+/// (it needs both files). `resolve_conflict` takes the matching action, but the run can still end
+/// differently: an `Upload` may be `Skipped` by the push check, and a `Download` may wait for an
+/// exec confirm or be `Skipped`.
+pub fn answer_outcome(
+    kind: FileKind,
+    sides: Sides,
+    resolution: &Resolution,
+) -> Option<AnswerOutcome> {
+    let deletable = deletable(kind);
+    Some(match (resolution, sides) {
+        (Resolution::Merge(_), _) => return None,
+        (Resolution::KeepLocal, Sides::Both | Sides::RemoteMissing) => AnswerOutcome::Upload,
+        (Resolution::KeepLocal, Sides::LocalMissing) if deletable => AnswerOutcome::DeleteRemote,
+        (Resolution::KeepLocal, Sides::LocalMissing) => AnswerOutcome::LeaveBoth,
+        (Resolution::UseRemote, Sides::Both | Sides::LocalMissing) => AnswerOutcome::Download,
+        (Resolution::UseRemote, Sides::RemoteMissing) if deletable => AnswerOutcome::DeleteLocal,
+        (Resolution::UseRemote, Sides::RemoteMissing) => AnswerOutcome::LeaveBoth,
+    })
+}
+
+/// The answer picks the side that has no file, and the file is never deleted: nothing is copied
+/// and the saved base moves to the side that has the file, so the next run finds nothing to
+/// decide. A local file goes through `push`, so the push check still applies.
+fn leave_both(prepared: &Prepared) -> FileAction {
+    match (&prepared.local, &prepared.remote) {
+        (None, Some((text, _))) => FileAction::SetBase {
+            base: Some(FileBase::new(text)),
+        },
+        (Some(_), None) => match push(prepared) {
+            FileAction::Push { text } => FileAction::SetBase {
+                base: Some(FileBase::new(&text)),
+            },
+            FileAction::Nothing => unmergeable(),
+            other => other,
+        },
+        _ => unmergeable(),
+    }
 }
 
 fn empty_base(kind: FileKind) -> &'static str {

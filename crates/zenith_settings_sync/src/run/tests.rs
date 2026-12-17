@@ -865,3 +865,25 @@ fn seen_after_tracks_writes_deletes_and_changes() {
         ])
     );
 }
+
+#[test]
+fn r5_a_missing_local_file_is_another_conflict_than_an_empty_one() {
+    let base = FileBase::new(OLD);
+    let input = |local| FileInput {
+        local,
+        remote: Some(NEW),
+        base: Some(&base),
+    };
+    assert_ne!(
+        ConflictId::of(&input(None)),
+        ConflictId::of(&input(Some("")))
+    );
+    assert_eq!(Sides::of(&input(None)), Sides::LocalMissing);
+    assert_eq!(Sides::of(&input(Some(""))), Sides::Both);
+    let no_remote = FileInput {
+        local: Some(EDIT),
+        remote: None,
+        base: Some(&base),
+    };
+    assert_eq!(Sides::of(&no_remote), Sides::RemoteMissing);
+}

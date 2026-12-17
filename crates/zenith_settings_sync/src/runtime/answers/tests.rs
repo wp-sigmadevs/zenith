@@ -653,3 +653,123 @@ async fn a_stale_decline_keeps_a_newer_resolution(cx: &mut TestAppContext) {
         parse(EDIT)
     );
 }
+
+// 56.6e-3b: an answer that picks the side with no file settles the conflict.
+
+#[gpui::test]
+async fn r1_keep_local_with_no_local_file_settles_without_a_push(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    world.set_remote(&remote(&[("settings.json", NEW)], 3));
+    let sync = ready(cx, &world, &bases(&[("settings.json", OLD)]));
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), CONFLICT);
+    let open = pending(cx, &sync);
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].sides, Sides::LocalMissing);
+    assert!(!open[0].mergeable);
+
+    assert_eq!(resolve(cx, &sync, Resolution::KeepLocal), 1);
+    go(cx, &sync);
+
+    assert_eq!(after_ready(&world), [G, G]);
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert!(pending(cx, &sync).is_empty());
+    assert_eq!(
+        world.saved_state().unwrap().files["settings.json"],
+        FileBase::new(NEW)
+    );
+    assert_eq!(world.read_config("settings.json"), None);
+
+    // The conflict does not come back.
+    go(cx, &sync);
+    assert_eq!(after_ready(&world), [G, G, G]);
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert!(pending(cx, &sync).is_empty());
+}
+
+#[gpui::test]
+async fn r2_use_remote_with_no_remote_file_settles_without_a_write(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    world.set_remote(&remote(&[], 3));
+    world.write_config("settings.json", EDIT);
+    let sync = ready(cx, &world, &bases(&[("settings.json", OLD)]));
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), CONFLICT);
+    let open = pending(cx, &sync);
+    assert_eq!(open[0].sides, Sides::RemoteMissing);
+
+    assert_eq!(resolve(cx, &sync, Resolution::UseRemote), 1);
+    go(cx, &sync);
+
+    assert_eq!(after_ready(&world), [G, G]);
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert_eq!(
+        world.saved_state().unwrap().files["settings.json"],
+        FileBase::new(EDIT)
+    );
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(EDIT));
+    assert_eq!(world.stored_payload().text("settings.json"), None);
+
+    go(cx, &sync);
+    assert_eq!(after_ready(&world), [G, G, G]);
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert!(pending(cx, &sync).is_empty());
+}
+
+#[gpui::test]
+async fn r4_each_pending_conflict_says_which_sides_hold_the_file(cx: &mut TestAppContext) {
+    const KEY_REMOTE: &str = r#"[{"bindings":{"cmd-k":"editor::Fold"}}]"#;
+    let world = World::new(cx);
+    world.set_remote(&remote(
+        &[("keymap.json", KEY_REMOTE), ("settings.json", NEW)],
+        3,
+    ));
+    world.write_config("settings.json", EDIT);
+    world.write_config("snippets/a.json", r#"{"a":2}"#);
+    let sync = ready(
+        cx,
+        &world,
+        &bases(&[
+            ("keymap.json", "[]"),
+            ("settings.json", OLD),
+            ("snippets/a.json", r#"{"a":1}"#),
+        ]),
+    );
+    go(cx, &sync);
+
+    let open = pending(cx, &sync);
+    assert_eq!(
+        open.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(),
+        ["keymap.json", "settings.json", "snippets/a.json"]
+    );
+    assert_eq!(
+        open.iter().map(|c| c.sides).collect::<Vec<_>>(),
+        [Sides::LocalMissing, Sides::Both, Sides::RemoteMissing]
+    );
+    assert_eq!(
+        open.iter()
+            .map(|c| c.outcome(&Resolution::KeepLocal))
+            .collect::<Vec<_>>(),
+        [
+            Some(AnswerOutcome::LeaveBoth),
+            Some(AnswerOutcome::Upload),
+            Some(AnswerOutcome::Upload)
+        ]
+    );
+    assert_eq!(open[1].outcome(&Resolution::Merge(Vec::new())), None);
+}
+
+#[gpui::test]
+async fn n3_outcome_is_none_for_a_path_the_sync_does_not_handle(cx: &mut TestAppContext) {
+    let (_world, sync) = conflicted(cx, EDIT, NEW, OLD).await;
+    let mut conflict = pending(cx, &sync)[0].clone();
+    assert_eq!(
+        conflict.outcome(&Resolution::KeepLocal),
+        Some(AnswerOutcome::Upload)
+    );
+    for path in ["../settings.json", "other/x.json", "settings.json.bak"] {
+        conflict.path = path.to_string();
+        assert_eq!(conflict.outcome(&Resolution::KeepLocal), None, "{path}");
+        assert_eq!(conflict.outcome(&Resolution::UseRemote), None, "{path}");
+    }
+}
