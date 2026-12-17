@@ -15,7 +15,8 @@ use zenith_ui::{AlertDialog, InlineMessage, Tone, ZButton, ZCheckbox, ZRadio, to
 
 use super::{SYNCING_HINT, SettingsSyncModal, paragraph};
 use crate::{
-    ConflictId, FileKind, NeedsYou, PendingConflict, Resolution, Side, Status, check_path,
+    AnswerOutcome, ConflictId, FileKind, NeedsYou, PendingConflict, Resolution, Side, Sides,
+    Status, check_path,
 };
 
 /// Said under a file whose `Use remote` can drop local secrets (only `settings.json` holds
@@ -25,6 +26,29 @@ const USE_REMOTE_SECRETS: &str = "Can remove API keys and tokens that only this 
 const UNMERGEABLE: &str = "This file cannot be merged key by key: keep this Mac's copy or use \
     the remote copy.";
 const KEEP_LOCAL_HINT: &str = "Keeps this Mac's copy and uploads it";
+const KEEP_LOCAL_DELETES_HINT: &str = "Deletes the remote copy; your other machines then delete \
+    theirs at their next sync, each backing up its own copy first. This Mac keeps no copy of the \
+    remote file.";
+const KEEP_LOCAL_LEAVES_HINT: &str =
+    "Leaves this Mac without the file and does not download the remote copy";
+const USE_REMOTE_DOWNLOADS_HINT: &str = "Downloads the remote copy to this Mac";
+const USE_REMOTE_DELETES_HINT: &str = "Deletes this Mac's copy after making a backup of it";
+const USE_REMOTE_LEAVES_HINT: &str = "Leaves this Mac's copy as it is and does not upload it";
+/// Under a settings or keymap file that is gone on this Mac (neither file is ever deleted).
+const NOTE_LOCAL_GONE: &str =
+    "Keep local keeps it deleted on this Mac. Use remote downloads the remote copy.";
+/// Under a settings or keymap file that is gone from the remote copy.
+const NOTE_REMOTE_GONE: &str = "Keep local uploads this Mac's copy. Use remote leaves it on \
+    this Mac without uploading it.";
+/// Under a snippet or theme that is gone on this Mac: Keep local deletes the remote copy.
+const WARN_LOCAL_GONE: &str = "Keep local deletes the remote copy too, and your other machines \
+    delete theirs at their next sync (each makes a backup first). Use remote puts the remote \
+    copy back on this Mac.";
+/// Under a snippet or theme that is gone from the remote copy: Use remote deletes this Mac's.
+const WARN_REMOTE_GONE: &str = "Use remote deletes this Mac's copy after making a backup of it. \
+    Keep local uploads it again.";
+/// Added to the checkbox text when a later file would be stopped at.
+const SAME_EXCEPT: &str = ", except where this would delete a file or remove API keys";
 const USE_REMOTE_HINT: &str =
     "Replaces this Mac's copy with the remote copy; a backup of yours is made first";
 const MERGE_HINT: &str = "Choose this Mac's value or the remote value for each key";
@@ -83,15 +107,30 @@ impl ConflictQueue {
             .unwrap_or_default();
     }
 
-    /// Where an answer to the open file and the ones after it ends. `Use remote` for the rest
-    /// stops before a later file that can lose local secrets: it is shown on its own, with its
-    /// warning, and answered there.
+    /// Where an answer to the open file and the ones after it ends: before the first later file
+    /// the answer would delete or strip secrets from (see `stops`). That file is shown on its
+    /// own, with its warning, and answered there.
     fn batch_end(&self, resolution: &Resolution) -> usize {
         let later = &self.items[self.at + 1..];
-        match (resolution, later.iter().position(may_drop_secrets)) {
-            (Resolution::UseRemote, Some(stop)) => self.at + 1 + stop,
-            _ => self.items.len(),
+        match later
+            .iter()
+            .position(|conflict| stops(resolution, conflict))
+        {
+            Some(stop) => self.at + 1 + stop,
+            None => self.items.len(),
         }
+    }
+
+    /// The checkbox text: the count, and the exception when a later file would be stopped at.
+    fn same_text(&self) -> String {
+        let mut label = same_label(self.rest());
+        let later = &self.items[self.at + 1..];
+        if later.iter().any(|conflict| {
+            stops(&Resolution::KeepLocal, conflict) || stops(&Resolution::UseRemote, conflict)
+        }) {
+            label.push_str(SAME_EXCEPT);
+        }
+        label
     }
 
     fn done(&self) -> bool {
@@ -126,6 +165,33 @@ impl SettingsSyncModal {
             self.syncing(cx),
         );
         Some((words.message, words.keep_local, words.use_remote))
+    }
+
+    /// The accessible names of Keep local and Use remote for the file on show.
+    pub(super) fn queue_button_names(&self, cx: &App) -> Option<(&'static str, &'static str)> {
+        let queue = self.queue.as_ref()?;
+        let words = texts(
+            queue.current(),
+            queue.at,
+            queue.items.len(),
+            self.syncing(cx),
+        );
+        Some((words.keep_name, words.use_name))
+    }
+
+    /// The note under the message of the file on show when it is not mergeable (`None` when
+    /// there is no queue or the file is mergeable), and whether it is a delete warning.
+    pub(super) fn queue_note(&self) -> Option<(&'static str, bool)> {
+        let conflict = self.queue.as_ref()?.current();
+        Some(match note(conflict) {
+            Note::Plain(text) => (text, false),
+            Note::Deletes(text) => (text, true),
+        })
+    }
+
+    /// The checkbox text of the file on show.
+    pub(super) fn queue_same_label(&self) -> Option<String> {
+        self.queue.as_ref().map(ConflictQueue::same_text)
     }
 
     /// The element id Keep local has for the file on show.
@@ -169,9 +235,53 @@ pub(super) fn same_label(rest: usize) -> String {
     }
 }
 
-/// Whether `Use remote` on this conflict can drop local secrets.
+/// Whether `Use remote` on this conflict can drop local secrets: a settings file that holds
+/// them here (so not one that is gone on this Mac or from the remote copy) and cannot be merged
+/// key by key.
 fn may_drop_secrets(conflict: &PendingConflict) -> bool {
-    !conflict.mergeable && check_path(&conflict.path) == Ok(FileKind::Settings)
+    conflict.sides == Sides::Both
+        && !conflict.mergeable
+        && check_path(&conflict.path) == Ok(FileKind::Settings)
+}
+
+/// Whether this conflict is a settings file that exists on both sides, mergeable or not: it can
+/// hold secrets that `Use remote` would remove, so it is never answered in a batch.
+fn may_hold_secrets(conflict: &PendingConflict) -> bool {
+    conflict.sides == Sides::Both && check_path(&conflict.path) == Ok(FileKind::Settings)
+}
+
+/// Whether "do the same for the rest" must stop before this conflict for this answer: it would
+/// delete a file, `Use remote` could remove API keys (fail closed: any settings file on both
+/// sides, `may_drop_secrets` only decides the warning), or the outcome is unknown.
+fn stops(resolution: &Resolution, conflict: &PendingConflict) -> bool {
+    match conflict.outcome(resolution) {
+        None | Some(AnswerOutcome::DeleteRemote | AnswerOutcome::DeleteLocal) => true,
+        Some(_) => *resolution == Resolution::UseRemote && may_hold_secrets(conflict),
+    }
+}
+
+/// What sits under the message of a conflict that is not mergeable key by key.
+enum Note {
+    /// Said quietly.
+    Plain(&'static str),
+    /// A warning: an answer deletes a file.
+    Deletes(&'static str),
+}
+
+fn note(conflict: &PendingConflict) -> Note {
+    let deletes = |resolution| {
+        matches!(
+            conflict.outcome(&resolution),
+            Some(AnswerOutcome::DeleteRemote | AnswerOutcome::DeleteLocal)
+        )
+    };
+    match conflict.sides {
+        Sides::Both => Note::Plain(UNMERGEABLE),
+        Sides::LocalMissing if deletes(Resolution::KeepLocal) => Note::Deletes(WARN_LOCAL_GONE),
+        Sides::LocalMissing => Note::Plain(NOTE_LOCAL_GONE),
+        Sides::RemoteMissing if deletes(Resolution::UseRemote) => Note::Deletes(WARN_REMOTE_GONE),
+        Sides::RemoteMissing => Note::Plain(NOTE_REMOTE_GONE),
+    }
 }
 
 /// Keep local is a new element for each file, so the accessibility tree sees a new control (and
@@ -185,27 +295,55 @@ struct Texts {
     message: String,
     keep_local: String,
     use_remote: &'static str,
+    /// The accessible names of the two buttons: the consequence is in the name (a description is
+    /// only a hint to a screen reader), so a deleting answer says so.
+    keep_name: &'static str,
+    use_name: &'static str,
 }
 
 fn texts(conflict: &PendingConflict, at: usize, total: usize, syncing: bool) -> Texts {
     let which = format!("File {} of {total}", at + 1);
-    let mut message = format!(
-        "{} changed on this Mac and on another machine. {which}.",
-        conflict.path
-    );
+    let path = &conflict.path;
+    let mut message = match conflict.sides {
+        Sides::Both => format!("{path} changed on this Mac and on another machine. {which}."),
+        Sides::LocalMissing => {
+            format!("{path} was deleted on this Mac and changed on another machine. {which}.")
+        }
+        Sides::RemoteMissing => {
+            format!("{path} changed on this Mac and was deleted from the remote copy. {which}.")
+        }
+    };
     if syncing {
         message.push(' ');
         message.push_str(SYNCING_HINT);
     }
     let hint = |text: &'static str| if syncing { SYNCING_HINT } else { text };
+    let keep_local = match conflict.outcome(&Resolution::KeepLocal) {
+        Some(AnswerOutcome::DeleteRemote) => KEEP_LOCAL_DELETES_HINT,
+        Some(AnswerOutcome::LeaveBoth) => KEEP_LOCAL_LEAVES_HINT,
+        _ => KEEP_LOCAL_HINT,
+    };
+    let use_remote = match conflict.outcome(&Resolution::UseRemote) {
+        Some(AnswerOutcome::DeleteLocal) => USE_REMOTE_DELETES_HINT,
+        Some(AnswerOutcome::LeaveBoth) => USE_REMOTE_LEAVES_HINT,
+        Some(AnswerOutcome::Download) if conflict.sides == Sides::LocalMissing => {
+            USE_REMOTE_DOWNLOADS_HINT
+        }
+        _ if may_drop_secrets(conflict) => USE_REMOTE_SECRETS,
+        _ => USE_REMOTE_HINT,
+    };
     Texts {
         message,
-        keep_local: format!("{}, {which}. {}", conflict.path, hint(KEEP_LOCAL_HINT)),
-        use_remote: hint(if may_drop_secrets(conflict) {
-            USE_REMOTE_SECRETS
-        } else {
-            USE_REMOTE_HINT
-        }),
+        keep_local: format!("{path}, {which}. {}", hint(keep_local)),
+        use_remote: hint(use_remote),
+        keep_name: match conflict.outcome(&Resolution::KeepLocal) {
+            Some(AnswerOutcome::DeleteRemote) => "Keep local and delete the remote copy",
+            _ => "Keep local",
+        },
+        use_name: match conflict.outcome(&Resolution::UseRemote) {
+            Some(AnswerOutcome::DeleteLocal) => "Use remote and delete this Mac's copy",
+            _ => "Use remote",
+        },
     }
 }
 
@@ -394,6 +532,7 @@ impl SettingsSyncModal {
         };
         let conflict = queue.current().clone();
         let (at, total, rest) = (queue.at, queue.items.len(), queue.rest());
+        let same_text = queue.same_text();
         let (merging, same, picks) = (queue.merging, queue.same_for_rest, queue.picks.clone());
         let handles = queue.radios.clone();
         let colors = cx.theme().colors();
@@ -420,11 +559,15 @@ impl SettingsSyncModal {
                 text,
             ));
         } else {
-            body = body.child(paragraph(
-                "zenith-settings-sync-conflict-note",
-                UNMERGEABLE,
-                muted,
-            ));
+            body = body.child(match note(&conflict) {
+                Note::Plain(text) => {
+                    paragraph("zenith-settings-sync-conflict-note", text, muted).into_any_element()
+                }
+                Note::Deletes(text) => div()
+                    .debug_selector(|| "zenith-settings-sync-conflict-deletes".into())
+                    .child(InlineMessage::new(Tone::Warn, text))
+                    .into_any_element(),
+            });
         }
         if !merging && may_drop_secrets(&conflict) {
             body = body.child(
@@ -447,7 +590,7 @@ impl SettingsSyncModal {
                                 ToggleState::Unselected
                             },
                         )
-                        .label(same_label(rest))
+                        .label(same_text)
                         .disabled(syncing)
                         .tab_index(1)
                         .on_click(move |state, _, cx| {
@@ -508,6 +651,7 @@ impl SettingsSyncModal {
                         )
                         .medium()
                         .disabled(syncing)
+                        .aria_label(words.use_name)
                         .aria_description(words.use_remote)
                         .tab_index(2)
                         .track_focus(&self.use_remote_focus)
@@ -540,6 +684,7 @@ impl SettingsSyncModal {
                         ZButton::primary(keep_local_id(at), "Keep local")
                             .medium()
                             .disabled(syncing)
+                            .aria_label(words.keep_name)
                             .aria_description(words.keep_local)
                             .tab_index(4)
                             .track_focus(&self.keep_local_focus)

@@ -1829,6 +1829,8 @@ const BACK: &str = "zenith-settings-sync-conflict-back";
 const APPLY: &str = "zenith-settings-sync-conflict-apply";
 const SAME: &str = "zenith-settings-sync-conflict-same";
 const SECRETS: &str = "zenith-settings-sync-conflict-secrets";
+const DELETES: &str = "zenith-settings-sync-conflict-deletes";
+const NOTE: &str = "zenith-settings-sync-conflict-note";
 const HIDDEN_LOCAL: &str =
     "{\"a\":1,\"terminal\":{\"font_size\":12,\"env\":{\"PGPASSWORD\":\"hunter2\"}}}";
 
@@ -1844,25 +1846,42 @@ const MERGEABLE: Spec = (SETTINGS, MERGE_LOCAL, Some(MERGE_REMOTE), MERGE_BASE);
 /// Changed here, gone there: a conflict that cannot be merged key by key.
 const GONE_A: Spec = (SNIP_A, r#"{"a":2}"#, None, r#"{"a":1}"#);
 const GONE_B: Spec = (SNIP_B, r#"{"b":2}"#, None, r#"{"b":1}"#);
+/// Changed on both sides: a snippet conflict that holds the file on both sides.
+const BOTH_A: Spec = (SNIP_A, r#"{"a":2}"#, Some(r#"{"a":3}"#), r#"{"a":1}"#);
+const BOTH_B: Spec = (SNIP_B, r#"{"b":2}"#, Some(r#"{"b":3}"#), r#"{"b":1}"#);
+/// A file deleted on this Mac and changed on another machine: path, remote text, merge base.
+type GoneHere = (&'static str, &'static str, &'static str);
+const SNIP_B_GONE_HERE: GoneHere = (SNIP_B, r#"{"b":2}"#, r#"{"b":1}"#);
 
 /// A session that has not run yet and will find these files in conflict.
 async fn conflict_world<'a>(
     cx: &'a mut TestAppContext,
     files: &[Spec],
 ) -> (Fx, &'a mut VisualTestContext) {
+    conflict_world_with(cx, files, &[]).await
+}
+
+/// `conflict_world` plus files that are gone on this Mac (no local file) and changed remotely.
+async fn conflict_world_with<'a>(
+    cx: &'a mut TestAppContext,
+    files: &[Spec],
+    gone_here: &[GoneHere],
+) -> (Fx, &'a mut VisualTestContext) {
     fixture(cx, true, |world| {
-        let remote_files: Vec<(&str, &str)> = files
+        let mut remote_files: Vec<(&str, &str)> = files
             .iter()
             .filter_map(|(path, _, remote, _)| remote.map(|text| (*path, text)))
             .collect();
+        remote_files.extend(gone_here.iter().map(|(path, remote, _)| (*path, *remote)));
         world.set_remote(&remote(&remote_files, 3));
         for (path, local, _, _) in files {
             world.write_config(path, local);
         }
-        let bases_of: Vec<(&str, &str)> = files
+        let mut bases_of: Vec<(&str, &str)> = files
             .iter()
             .map(|(path, _, _, base)| (*path, *base))
             .collect();
+        bases_of.extend(gone_here.iter().map(|(path, _, base)| (*path, *base)));
         world.store_state(&bases(&bases_of));
         world.store_token();
         world.store_key();
@@ -1875,7 +1894,16 @@ async fn conflict_fixture<'a>(
     cx: &'a mut TestAppContext,
     files: &[Spec],
 ) -> (Fx, &'a mut VisualTestContext) {
-    let (fx, cx) = conflict_world(cx, files).await;
+    conflict_fixture_with(cx, files, &[]).await
+}
+
+/// `conflict_fixture` plus files that are gone on this Mac.
+async fn conflict_fixture_with<'a>(
+    cx: &'a mut TestAppContext,
+    files: &[Spec],
+    gone_here: &[GoneHere],
+) -> (Fx, &'a mut VisualTestContext) {
+    let (fx, cx) = conflict_world_with(cx, files, gone_here).await;
     fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
     cx.run_until_parked();
     assert_eq!(
@@ -2186,7 +2214,7 @@ async fn same_for_rest_checkbox(cx: &mut TestAppContext) {
     assert_eq!(same_label(1), "Do the same for the other file");
     assert_eq!(same_label(2), "Do the same for the other 2 files");
 
-    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE, GONE_A, GONE_B]).await;
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE, BOTH_A, BOTH_B]).await;
     let dialog = open(&fx, cx);
     assert!(shown(cx, SAME), "two files follow");
     let events = fx.world.events();
@@ -2201,8 +2229,8 @@ async fn same_for_rest_checkbox(cx: &mut TestAppContext) {
         config_json(&fx, SETTINGS),
         serde_json::from_str::<serde_json::Value>(MERGE_REMOTE).unwrap()
     );
-    assert_eq!(fx.world.read_config(SNIP_A), None);
-    assert_eq!(fx.world.read_config(SNIP_B), None);
+    assert_eq!(fx.world.read_config(SNIP_A).as_deref(), Some(r#"{"a":3}"#));
+    assert_eq!(fx.world.read_config(SNIP_B).as_deref(), Some(r#"{"b":3}"#));
 }
 
 #[gpui::test]
@@ -2447,7 +2475,7 @@ async fn the_step_texts_name_the_file_and_the_risk(cx: &mut TestAppContext) {
     let (message, keep, use_remote) = texts(cx);
     assert_eq!(
         message,
-        "keymap.json changed on this Mac and on another machine. File 1 of 2."
+        "keymap.json changed on this Mac and was deleted from the remote copy. File 1 of 2."
     );
     assert_eq!(
         keep,
@@ -2455,7 +2483,7 @@ async fn the_step_texts_name_the_file_and_the_risk(cx: &mut TestAppContext) {
     );
     assert_eq!(
         use_remote,
-        "Replaces this Mac's copy with the remote copy; a backup of yours is made first"
+        "Leaves this Mac's copy as it is and does not upload it"
     );
 
     cx.simulate_keystrokes("escape");
@@ -2465,6 +2493,284 @@ async fn the_step_texts_name_the_file_and_the_risk(cx: &mut TestAppContext) {
     assert_eq!(
         use_remote,
         "Can remove API keys and tokens that only this Mac has in this file. A backup of your copy is made first."
+    );
+}
+
+/// D1: Enter on a settings file that is gone on this Mac settles it: no upload, no loop.
+#[gpui::test]
+async fn missing_local_settings_enter_does_not_loop(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture_with(cx, &[], &[(SETTINGS, MERGE_REMOTE, MERGE_BASE)]).await;
+    let dialog = open(&fx, cx);
+    assert_eq!(position(cx, &dialog), Some((0, 1)));
+    let before = fx.world.events().len();
+
+    enter(cx);
+
+    assert_eq!(fx.world.events()[before..], [G], "one run, no PATCH");
+    assert_eq!(status_of(cx, &fx), Status::Synced(ClockTime::new(12, 29)));
+    assert_eq!(fx.world.read_config(SETTINGS), None, "no file came back");
+    assert!(position(cx, &dialog).is_none(), "the queue is spent");
+    assert!(open_paths(cx, &fx).is_empty());
+
+    // The conflict does not come back.
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::Synced(ClockTime::new(12, 29)));
+    assert!(open_paths(cx, &fx).is_empty());
+}
+
+/// D2: a settings file that is gone on this Mac has no secrets to lose and nothing to delete.
+#[gpui::test]
+async fn no_secret_warning_when_local_settings_gone(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture_with(cx, &[], &[(SETTINGS, MERGE_REMOTE, MERGE_BASE)]).await;
+    let dialog = open(&fx, cx);
+    assert!(!shown(cx, SECRETS));
+    assert!(!shown(cx, DELETES));
+    assert!(shown(cx, NOTE));
+    let (message, keep, use_remote) =
+        dialog.read_with(cx, |d, cx| d.queue_texts(cx).expect("a queue"));
+    assert_eq!(
+        message,
+        "settings.json was deleted on this Mac and changed on another machine. File 1 of 1."
+    );
+    assert_eq!(
+        keep,
+        "settings.json, File 1 of 1. Leaves this Mac without the file and does not download the remote copy"
+    );
+    assert_eq!(use_remote, "Downloads the remote copy to this Mac");
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.queue_note()),
+        Some((
+            "Keep local keeps it deleted on this Mac. Use remote downloads the remote copy.",
+            false
+        ))
+    );
+}
+
+/// D3: a snippet that is deleted on one side says, on both steps, that an answer deletes a file.
+#[gpui::test]
+async fn snippet_delete_descriptions(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture_with(cx, &[GONE_A], &[SNIP_B_GONE_HERE]).await;
+    let dialog = open(&fx, cx);
+    let texts = |cx: &mut VisualTestContext| {
+        dialog.read_with(cx, |d, cx| d.queue_texts(cx).expect("a queue"))
+    };
+
+    // snippets/a.json: changed here, gone from the remote copy.
+    assert!(shown(cx, DELETES));
+    let (message, keep, use_remote) = texts(cx);
+    assert_eq!(
+        message,
+        "snippets/a.json changed on this Mac and was deleted from the remote copy. File 1 of 2."
+    );
+    assert_eq!(
+        keep,
+        "snippets/a.json, File 1 of 2. Keeps this Mac's copy and uploads it"
+    );
+    assert_eq!(
+        use_remote,
+        "Deletes this Mac's copy after making a backup of it"
+    );
+    // The consequence is in the accessible NAME, not only in the description.
+    let names = |cx: &mut VisualTestContext| {
+        dialog.read_with(cx, |d, cx| d.queue_button_names(cx).expect("a queue"))
+    };
+    assert_eq!(
+        names(cx),
+        ("Keep local", "Use remote and delete this Mac's copy")
+    );
+
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        names(cx),
+        ("Keep local and delete the remote copy", "Use remote")
+    );
+    // snippets/b.json: deleted here, changed remotely.
+    assert!(shown(cx, DELETES));
+    let (message, keep, use_remote) = texts(cx);
+    assert_eq!(
+        message,
+        "snippets/b.json was deleted on this Mac and changed on another machine. File 2 of 2."
+    );
+    assert_eq!(
+        keep,
+        "snippets/b.json, File 2 of 2. Deletes the remote copy; your other machines then delete theirs at their next sync, each backing up its own copy first. This Mac keeps no copy of the remote file."
+    );
+    assert_eq!(use_remote, "Downloads the remote copy to this Mac");
+}
+
+/// D4: "the same for the rest" never deletes a file on its own: it stops before one.
+#[gpui::test]
+async fn same_for_rest_stops_before_a_file_it_would_delete(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE, GONE_A, GONE_B]).await;
+    let dialog = open(&fx, cx);
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.queue_same_label()).as_deref(),
+        Some(
+            "Do the same for the other 2 files, except where this would delete a file or remove API keys"
+        )
+    );
+    let events = fx.world.events();
+
+    click(cx, SAME);
+    click(cx, USE_REMOTE);
+
+    // Only the first file was answered; the snippets wait, each with its warning.
+    assert_eq!(position(cx, &dialog), Some((1, 3)));
+    assert_eq!(dialog.read_with(cx, |d, _| d.queue_answers()), 1);
+    assert!(shown(cx, DELETES));
+    assert_eq!(fx.world.events(), events, "nothing was sent yet");
+    assert_eq!(fx.world.read_config(SNIP_A).as_deref(), Some(GONE_A.1));
+    assert_eq!(fx.world.read_config(SNIP_B).as_deref(), Some(GONE_B.1));
+    // Keep local on the first snippet goes to the end: it uploads both snippets, and the one
+    // run also carries the answer for the settings file.
+    click(cx, SAME);
+    click(cx, KEEP);
+    assert!(position(cx, &dialog).is_none());
+    assert_eq!(fx.world.events()[events.len()..], [G, G, P], "one run");
+    assert_eq!(
+        config_json(&fx, SETTINGS),
+        serde_json::from_str::<serde_json::Value>(MERGE_REMOTE).unwrap(),
+        "the answer for the settings file landed"
+    );
+    assert_eq!(fx.world.read_config(SNIP_A).as_deref(), Some(GONE_A.1));
+    assert_eq!(fx.world.read_config(SNIP_B).as_deref(), Some(GONE_B.1));
+    let payload = fx.world.stored_payload();
+    assert_eq!(payload.text(SNIP_A), Some(GONE_A.1));
+    assert_eq!(payload.text(SNIP_B), Some(GONE_B.1));
+}
+
+/// D5: Keep local for the rest also stops before a snippet it would delete from the remote copy.
+#[gpui::test]
+async fn same_for_rest_keep_local_stops_before_a_remote_delete(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture_with(cx, &[MERGEABLE], &[SNIP_B_GONE_HERE]).await;
+    let dialog = open(&fx, cx);
+    let events = fx.world.events();
+
+    click(cx, SAME);
+    click(cx, KEEP);
+
+    assert_eq!(position(cx, &dialog), Some((1, 2)));
+    assert_eq!(fx.world.events(), events, "nothing was sent yet");
+    assert!(
+        fx.world.stored_payload().text(SNIP_B).is_some(),
+        "the remote copy is still there"
+    );
+
+    click(cx, USE_REMOTE);
+
+    assert!(position(cx, &dialog).is_none());
+    assert_eq!(fx.world.read_config(SNIP_B).as_deref(), Some(r#"{"b":2}"#));
+}
+
+/// D6: the exception is not mentioned when nothing after the open file can stop the batch.
+#[gpui::test]
+async fn the_checkbox_names_no_exception_when_nothing_stops(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE, BOTH_A]).await;
+    let dialog = open(&fx, cx);
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.queue_same_label()).as_deref(),
+        Some("Do the same for the other file")
+    );
+    // The two-sided snippet keeps the plain wording.
+    cx.simulate_keystrokes("escape");
+    assert_eq!(position(cx, &dialog), Some((1, 2)));
+    let (message, keep, use_remote) =
+        dialog.read_with(cx, |d, cx| d.queue_texts(cx).expect("a queue"));
+    assert_eq!(
+        message,
+        "snippets/a.json changed on this Mac and on another machine. File 2 of 2."
+    );
+    assert_eq!(
+        keep,
+        "snippets/a.json, File 2 of 2. Keeps this Mac's copy and uploads it"
+    );
+    assert_eq!(
+        use_remote,
+        "Replaces this Mac's copy with the remote copy; a backup of yours is made first"
+    );
+}
+
+/// The note under each kind of conflict that is missing on one side, word for word.
+#[gpui::test]
+async fn each_missing_side_note_is_worded(cx: &mut TestAppContext) {
+    let settings_remote_gone: Spec = (SETTINGS, MERGE_LOCAL, None, MERGE_BASE);
+    let (fx, cx) =
+        conflict_fixture_with(cx, &[settings_remote_gone, GONE_A], &[SNIP_B_GONE_HERE]).await;
+    let dialog = open(&fx, cx);
+    let note = |cx: &mut VisualTestContext| dialog.read_with(cx, |d, _| d.queue_note());
+
+    assert_eq!(
+        note(cx),
+        Some((
+            "Keep local uploads this Mac's copy. Use remote leaves it on this Mac without uploading it.",
+            false
+        ))
+    );
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        note(cx),
+        Some((
+            "Use remote deletes this Mac's copy after making a backup of it. Keep local uploads it again.",
+            true
+        ))
+    );
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        note(cx),
+        Some((
+            "Keep local deletes the remote copy too, and your other machines delete theirs at their next sync (each makes a backup first). Use remote puts the remote copy back on this Mac.",
+            true
+        ))
+    );
+}
+
+/// "The same for the rest" never answers Use remote for a settings file that exists on both
+/// sides, even one that merges: the remote copy may drop a local secret's parent key.
+#[gpui::test]
+async fn same_for_rest_use_remote_stops_before_any_two_sided_settings_file(
+    cx: &mut TestAppContext,
+) {
+    let secret_local =
+        r#"{"theme":"L","terminal":{"font_size":12,"env":{"PGPASSWORD":"hunter2"}}}"#;
+    let stripped = crate::prepare_for_push(
+        SETTINGS,
+        r#"{"theme":"A","terminal":{"font_size":12,"env":{"PGPASSWORD":"hunter2"}}}"#,
+    )
+    .expect("strips")
+    .text;
+    // Both sides changed `theme`; the remote also removed `terminal`, which holds the secret.
+    let settings: Spec = (
+        SETTINGS,
+        secret_local,
+        Some(r#"{"theme":"R"}"#),
+        Box::leak(stripped.into_boxed_str()),
+    );
+    let keymap_both: Spec = (
+        "keymap.json",
+        r#"[{"bindings":{"cmd-k":"editor::Fold"}}]"#,
+        Some(r#"[{"bindings":{"cmd-k":"editor::UnfoldLines"}}]"#),
+        "[]",
+    );
+    let (fx, cx) = conflict_fixture(cx, &[keymap_both, settings, GONE_A]).await;
+    let dialog = open(&fx, cx);
+    assert!(
+        fx.sync
+            .read_with(cx, |sync, _| sync.pending_conflicts()[1].mergeable),
+        "the settings file merges key by key"
+    );
+    let events = fx.world.events();
+
+    click(cx, SAME);
+    click(cx, USE_REMOTE);
+
+    // Only the keymap was answered; the settings file is shown on its own.
+    assert_eq!(position(cx, &dialog), Some((1, 3)));
+    assert_eq!(dialog.read_with(cx, |d, _| d.queue_answers()), 1);
+    assert_eq!(fx.world.events(), events, "nothing was sent yet");
+    assert!(
+        fx.world.read_config(SETTINGS).unwrap().contains("hunter2"),
+        "the secret is still on disk"
     );
 }
 
