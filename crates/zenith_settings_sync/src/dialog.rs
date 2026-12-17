@@ -33,6 +33,7 @@ use conflicts::ConflictQueue;
 use steps::{CodeShown, PassFields, StepKind, step_kind};
 
 mod conflicts;
+mod exec;
 mod steps;
 #[cfg(test)]
 mod tests;

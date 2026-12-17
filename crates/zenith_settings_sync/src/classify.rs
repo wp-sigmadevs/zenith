@@ -10,7 +10,7 @@ use crate::{
 mod tests;
 
 /// One executable-class value that differs between local and remote.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ExecChange {
     pub path: String,
     pub local: Option<String>,
