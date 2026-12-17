@@ -14,14 +14,17 @@
 //! path and both values) is the remote copy's, escaped by the model; it wraps and is never cut or
 //! ellipsized, so padding cannot push other text out of view.
 //!
-//! The values of a cut row open in their own view (56.6e-4c). Until that is built `Show full
-//! value` only marks the row opened (the model's `open_row`) and says so: the step must not ship
-//! before 4c.
-use std::rc::Rc;
+//! The values of a cut row open in their own view (56.6e-4c, `exec_full`), which replaces the list
+//! inside the dialog; Esc, Enter and Back return to the list on the same page. A row counts as
+//! opened only once every row of its synced value was drawn in that view (opening it is not
+//! enough); the list says how many were not shown when it is left too early. A page counts as seen
+//! only once its list was scrolled to the bottom (or fits without scrolling), not when it is
+//! drawn; `Apply` waits for every page.
+use std::{collections::HashMap, rc::Rc};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, DismissEvent, ElementId, FocusHandle, Role, ScrollHandle,
-    Window, point,
+    AnyElement, ClickEvent, Context, DismissEvent, ElementId, FocusHandle, Pixels, Role,
+    ScrollHandle, Window, canvas,
 };
 use ui::prelude::*;
 use zenith_ui::{AlertDialog, Badge, InlineMessage, Tone, ZButton, tokens};
@@ -30,6 +33,7 @@ use super::{
     SYNCING_HINT, SettingsSyncModal,
     conflicts::first_click,
     exec::{ExecModel, PAGE_ROWS, Row},
+    exec_full::{FullView, scroll_key},
     paragraph,
 };
 use crate::{NeedsYou, Status, classify::ExecChange};
@@ -39,8 +43,8 @@ const NOT_NOW_HINT: &str = "Applies nothing; sync asks again at the next sync";
 pub(super) const STALE_NOTE: &str = "The changes on GitHub changed while this was open. Nothing was applied; \
     check them and choose again.";
 const CUT_NOTE: &str = "This value is longer than shown. Open the full value before applying.";
-const NOT_SET: &str = "Not set";
-const REMOVED: &str = "Removed by the synced copy";
+pub(super) const NOT_SET: &str = "Not set";
+pub(super) const REMOVED: &str = "Removed by the synced copy";
 const APPLY_HINT: &str = "Records your approval and syncs now";
 const APPLY_READY: &str = "Apply is now available";
 
@@ -58,10 +62,12 @@ struct ShownRow {
     remote: SharedString,
     remote_label: SharedString,
     show_label: SharedString,
+    /// The local value is cut for display (the model's word, like `row.cut`).
+    local_cut: bool,
 }
 
 impl ShownRow {
-    fn new(row: Row) -> Self {
+    fn new(row: Row, local_cut: bool) -> Self {
         let value = |caption: &str, shown: Option<&str>, empty: &str, cut: bool| {
             let spoken = shown.unwrap_or(empty);
             let label = if cut {
@@ -74,7 +80,7 @@ impl ShownRow {
                 SharedString::from(label),
             )
         };
-        let (local, local_label) = value("On this Mac", row.local.as_deref(), NOT_SET, false);
+        let (local, local_label) = value("On this Mac", row.local.as_deref(), NOT_SET, local_cut);
         let (remote, remote_label) = value(
             "In the synced copy",
             row.remote.as_deref(),
@@ -95,6 +101,7 @@ impl ShownRow {
             remote,
             remote_label,
             show_label: show_label.into(),
+            local_cut,
             row,
         }
     }
@@ -111,9 +118,20 @@ pub(super) struct ExecView {
     next_focus: FocusHandle,
     /// One handle for each `Show full value` button of a page.
     show_focus: Vec<FocusHandle>,
+    /// A new handle for each page: its measurements are of that page only.
     scroll: ScrollHandle,
     /// The row the list last scrolled to because its button took focus.
     followed: Option<usize>,
+    /// For each page: its list was scrolled to the bottom (or fits). Set from what the last frame
+    /// laid out, never by drawing a page.
+    scrolled: Vec<bool>,
+    /// The full-value view, built once when `Show full value` is pressed.
+    pub(super) full: Option<FullView>,
+    /// Rows (by index among all) whose view was left before every row of the synced value was
+    /// drawn: (rows not shown, rows of the value).
+    partial: HashMap<usize, (usize, usize)>,
+    /// The Back button of the full-value view.
+    pub(super) back_focus: FocusHandle,
 }
 
 impl ExecView {
@@ -125,6 +143,10 @@ impl ExecView {
     ) -> Option<Self> {
         let model = ExecModel::new(pending)?;
         let mut view = Self {
+            scrolled: vec![false; model.pages()],
+            full: None,
+            partial: HashMap::new(),
+            back_focus: cx.focus_handle().tab_stop(true),
             model,
             rows: Rc::default(),
             stale,
@@ -140,8 +162,94 @@ impl ExecView {
 
     /// Builds the rows of the page on show.
     fn refresh_rows(&mut self) {
-        self.rows = Rc::new(self.model.rows().into_iter().map(ShownRow::new).collect());
+        let model = &self.model;
+        self.rows = Rc::new(
+            model
+                .rows()
+                .into_iter()
+                .enumerate()
+                .map(|(ix, row)| ShownRow::new(row, model.local_cut(ix)))
+                .collect(),
+        );
     }
+
+    /// `Apply` is possible: every cut value opened, every page shown and read to its end.
+    fn can_apply(&self) -> bool {
+        self.model.can_apply() && self.scrolled.iter().all(|done| *done)
+    }
+
+    /// Notes that the page on show was scrolled to its bottom, from what the last frame laid out
+    /// (nothing is laid out yet: not read). True when that changed.
+    fn note_scroll(&mut self) -> bool {
+        let page = self.model.page();
+        if self.full.is_some() || self.scrolled.get(page).is_none_or(|done| *done) {
+            return false;
+        }
+        if self.scroll.bounds().size.height <= px(0.) {
+            return false;
+        }
+        let (max, offset) = (self.scroll.max_offset().y, self.scroll.offset().y);
+        if max <= px(0.) || -offset >= max - px(1.) {
+            self.scrolled[page] = true;
+            return true;
+        }
+        false
+    }
+
+    /// Counts the row of the open full-value view as opened once every row of its synced value
+    /// was drawn (the lists record what they draw). True when the view needs to be drawn again:
+    /// the count of rows not shown moved, or the row was marked.
+    pub(super) fn note_drawn(&mut self) -> bool {
+        let Some(full) = self.full.as_ref() else {
+            return false;
+        };
+        let (moved, row, done) = (full.count_moved(), full.row, full.remote_missing() == 0);
+        moved | (done && self.mark_opened(row))
+    }
+
+    /// Marks `row` of the page on show opened, in the model and in the row the list reads. False
+    /// when it was opened already or has no remote value.
+    fn mark_opened(&mut self, row: usize) -> bool {
+        let Some(shown) = self.rows.get(row) else {
+            return false;
+        };
+        if shown.row.opened || !self.model.mark_opened(row) {
+            return false;
+        }
+        let (mut after, local_cut) = (shown.row.clone(), shown.local_cut);
+        after.opened = true;
+        // Only this row changes: its button reads as opened when the list comes back.
+        if let Some(slot) = Rc::make_mut(&mut self.rows).get_mut(row) {
+            *slot = ShownRow::new(after, local_cut);
+        }
+        true
+    }
+}
+
+/// An element that paints nothing; once the frame is painted it reads what was laid out with
+/// `note` (a method of the step that says whether anything changed) and, if so, repaints. It
+/// waits for the paint because a list's size, and which rows it drew, are known only then.
+pub(super) fn measure_after_paint(
+    cx: &mut Context<SettingsSyncModal>,
+    note: fn(&mut ExecView) -> bool,
+) -> AnyElement {
+    let this = cx.entity().downgrade();
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, cx| {
+            window.defer(cx, move |_, cx| {
+                this.update(cx, |this, cx| {
+                    if this.exec.as_mut().is_some_and(note) {
+                        cx.notify();
+                    }
+                })
+                .ok();
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+    .into_any_element()
 }
 
 /// The ids of a page's row buttons differ from page to page, so the accessibility tree sees new
@@ -164,23 +272,43 @@ fn changes_text(count: usize) -> String {
 }
 
 /// What stops `Apply`, in words (`None` when nothing does).
-fn apply_reason(model: &ExecModel) -> Option<String> {
+fn apply_reason(view: &ExecView) -> Option<String> {
+    let model = &view.model;
     let mut parts = Vec::new();
-    let pages = model.unseen_pages();
-    if pages > 0 {
-        let noun = if pages == 1 { "page" } else { "pages" };
-        parts.push(format!("show the {pages} {noun} you have not seen"));
+    let unseen = model.unseen_pages();
+    if unseen > 0 {
+        let noun = if unseen == 1 { "page" } else { "pages" };
+        parts.push(format!("show the {unseen} {noun} you have not seen"));
+    }
+    // A page that was not shown cannot have been scrolled: those are counted above.
+    let unread = view
+        .scrolled
+        .iter()
+        .filter(|done| !**done)
+        .count()
+        .saturating_sub(unseen);
+    if unread > 0 {
+        let noun = if unread == 1 { "page" } else { "pages" };
+        parts.push(format!("scroll to the end of {unread} {noun} (press End)"));
     }
     let cut = model.unopened();
     if cut > 0 {
         let noun = if cut == 1 { "change" } else { "changes" };
         parts.push(format!("open the full value of {cut} cut {noun}"));
     }
+    let last = parts.pop()?;
     if parts.is_empty() {
-        None
+        Some(format!("To apply: {last}."))
     } else {
-        Some(format!("To apply: {}.", parts.join(" and ")))
+        Some(format!("To apply: {} and {last}.", parts.join(", ")))
     }
+}
+
+/// What the line under the rows says: what stops `Apply`, or that it is possible now.
+fn slot_text(reason: Option<&SharedString>, can_apply: bool) -> Option<SharedString> {
+    reason
+        .cloned()
+        .or_else(|| can_apply.then(|| APPLY_READY.into()))
 }
 
 /// What Previous and Next say besides their names: the page on show.
@@ -237,7 +365,7 @@ impl SettingsSyncModal {
             (
                 view.model.page(),
                 view.model.pages(),
-                view.model.can_apply(),
+                view.can_apply(),
                 view.stale,
             )
         })
@@ -290,6 +418,50 @@ impl SettingsSyncModal {
         cx.notify();
     }
 
+    /// `Show full value` as the button calls it, for a state the button cannot be pressed in.
+    pub(super) fn exec_call_open(
+        &mut self,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.exec_open(row, window, cx)
+    }
+
+    /// `Apply` as the button calls it, for a state the button cannot be pressed in.
+    pub(super) fn exec_call_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.exec_apply(window, cx)
+    }
+
+    /// What the line under the rows says.
+    pub(super) fn exec_slot(&self) -> Option<String> {
+        let view = self.exec.as_ref()?;
+        let reason: Option<SharedString> = apply_reason(view).map(Into::into);
+        slot_text(reason.as_ref(), view.can_apply()).map(|text| text.to_string())
+    }
+
+    /// The rows whose full value was left before every row was shown: (row among all, (rows not
+    /// shown, rows)).
+    pub(super) fn exec_partial(&self) -> Vec<(usize, (usize, usize))> {
+        let mut rows: Vec<_> = self
+            .exec
+            .iter()
+            .flat_map(|view| view.partial.iter().map(|(row, count)| (*row, *count)))
+            .collect();
+        rows.sort_unstable();
+        rows
+    }
+
+    /// The full-value view, if it is open.
+    pub(super) fn exec_full(&self) -> Option<&FullView> {
+        self.exec.as_ref().and_then(|view| view.full.as_ref())
+    }
+
+    /// The Back button's focus handle.
+    pub(super) fn exec_back_focus(&self) -> Option<FocusHandle> {
+        self.exec.as_ref().map(|view| view.back_focus.clone())
+    }
+
     /// The offset of the row list (0 at the top).
     pub(super) fn exec_scroll_y(&self) -> Option<Pixels> {
         self.exec.as_ref().map(|view| view.scroll.offset().y)
@@ -311,28 +483,66 @@ impl SettingsSyncModal {
         }
     }
 
-    /// `Show full value` for a row of the page on show. Until 56.6e-4c this only marks the row
-    /// opened.
-    fn exec_open(&mut self, row: usize, cx: &mut Context<Self>) {
+    /// `Show full value` for a row of the page on show: the full-value view opens in place of the
+    /// list, built once now (where each row of the values starts, nothing more). The row does not
+    /// count as opened yet (`ExecView::note_drawn`). Focus lands on Back.
+    fn exec_open(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.syncing(cx) {
             return;
         }
         let Some(view) = self.exec.as_mut() else {
             return;
         };
-        let wanted = view
-            .model
-            .row_flags(row)
-            .is_some_and(|(cut, opened)| cut && !opened);
-        if wanted && view.model.mark_opened(row) {
-            // Only this row changes: its button now reads as opened.
-            let rows = Rc::make_mut(&mut view.rows);
-            if let Some(shown) = rows.get_mut(row) {
-                let mut opened = shown.row.clone();
-                opened.opened = true;
-                *shown = ShownRow::new(opened);
-            }
+        if view.full.is_some() {
+            return;
         }
+        let global = view.model.page() * PAGE_ROWS + row;
+        let Some(shown) = view.rows.get(row).cloned() else {
+            return;
+        };
+        let Some(opened) = view.model.open(row) else {
+            return;
+        };
+        let total = view.model.len();
+        // Nothing is marked opened here: the row counts once its rows were drawn.
+        view.full = Some(FullView::new(
+            row,
+            &shown.path,
+            (global, total),
+            opened,
+            (shown.row.cut, shown.local_cut),
+            cx,
+        ));
+        view.back_focus.clone().focus(window, cx);
+        cx.notify();
+    }
+
+    /// Back from the full-value view (Esc, Enter, the button): the list on the same page, focus on
+    /// the `Show full value` button of the row. Nothing is declined or applied. While a run goes
+    /// there is nothing to go back to (Esc closes the dialog, see `exec_wrap`).
+    pub(super) fn exec_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.syncing(cx) {
+            return;
+        }
+        let Some(view) = self.exec.as_mut() else {
+            return;
+        };
+        let Some(full) = view.full.take() else {
+            return;
+        };
+        // The row counts as opened only when every row of the synced value was drawn; else the
+        // list says how many were not.
+        let global = view.model.page() * PAGE_ROWS + full.row;
+        let missing = full.remote_missing();
+        if missing == 0 {
+            view.mark_opened(full.row);
+            view.partial.remove(&global);
+        } else {
+            view.partial.insert(global, (missing, full.remote_count()));
+        }
+        // The list scrolls to the focused row, as for any focus that moved there.
+        view.followed = None;
+        view.show_focus[full.row].clone().focus(window, cx);
         cx.notify();
     }
 
@@ -351,7 +561,8 @@ impl SettingsSyncModal {
         };
         if moved {
             view.refresh_rows();
-            view.scroll.set_offset(point(px(0.), px(0.)));
+            // A new handle: it knows nothing of the page just left (its size, how far it went).
+            view.scroll = ScrollHandle::new();
             view.followed = None;
         }
         self.cancel_focus.clone().focus(window, cx);
@@ -387,7 +598,7 @@ impl SettingsSyncModal {
         let Some(view) = self.exec.take() else {
             return;
         };
-        let Some(approval) = view.model.approve() else {
+        let Some(approval) = view.can_apply().then(|| view.model.approve()).flatten() else {
             self.exec = Some(view);
             return;
         };
@@ -428,20 +639,51 @@ impl SettingsSyncModal {
         cx.notify();
     }
 
+    /// The full-value view is on show.
+    fn full_open(&self) -> bool {
+        self.exec.as_ref().is_some_and(|view| view.full.is_some())
+    }
+
     /// The root of the step: Esc and Enter are Not now (and stop there), unless focus is on a
-    /// control that answers Enter itself.
-    fn exec_wrap(&self, dialog: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
+    /// control that answers Enter itself. In the full-value view they are Back instead, and
+    /// nothing is declined. While a run goes Enter answers nothing, and Esc closes the dialog. The
+    /// scroll keys move `scroll` (the list of changes), which has no Tab stop of its own.
+    pub(super) fn exec_wrap(
+        &self,
+        dialog: impl IntoElement,
+        scroll: Option<(ScrollHandle, Pixels)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
-            .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| {
-                this.exec_not_now(cx);
+            .on_action(cx.listener(move |this, _: &menu::Cancel, window, cx| {
+                // Asked when the key arrives, not when the step was drawn.
+                if this.full_open() && !this.syncing(cx) {
+                    this.exec_back(window, cx);
+                } else {
+                    this.exec_not_now(cx);
+                }
                 cx.stop_propagation();
             }))
-            .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| {
+            .on_action(cx.listener(move |this, _: &menu::Confirm, window, cx| {
                 // While a run goes the buttons are off and Enter has nothing to answer.
-                if !this.syncing(cx) {
+                if this.syncing(cx) {
+                    return;
+                }
+                if this.full_open() {
+                    this.exec_back(window, cx);
+                } else {
                     this.exec_not_now(cx);
                 }
             }))
+            .when_some(scroll, |root, (handle, line)| {
+                root.on_key_down(move |event, window, cx| {
+                    let page = (handle.bounds().size.height - line).max(line);
+                    if scroll_key(&handle, event.keystroke.key.as_str(), line, page) {
+                        window.refresh();
+                        cx.stop_propagation();
+                    }
+                })
+            })
             .child(dialog)
             .into_any_element()
     }
@@ -449,9 +691,16 @@ impl SettingsSyncModal {
     /// The list of changes, a page at a time.
     pub(super) fn exec_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let syncing = self.syncing(cx);
+        if self.exec.as_ref().is_some_and(|view| view.full.is_some()) {
+            return self.exec_full_step(window, cx);
+        }
         let Some(view) = self.exec.as_mut() else {
-            return self.exec_wrap(div(), cx);
+            return self.exec_wrap(div(), None, cx);
         };
+        // What the last frame laid out says whether this page was read to its end; the frame that
+        // lays a page out is read right after it is painted (`measure_after_paint`).
+        view.note_scroll();
+        let waiting = !view.scrolled[view.model.page()];
         // Tab moved focus to a button below the fold: the list follows it.
         let focused = view.show_focus.iter().position(|h| h.is_focused(window));
         if let Some(row) = focused.filter(|row| view.followed != Some(*row)) {
@@ -459,10 +708,10 @@ impl SettingsSyncModal {
         }
         view.followed = focused;
         let (page, pages, total) = (view.model.page(), view.model.pages(), view.model.len());
-        let (rows, can_apply) = (Rc::clone(&view.rows), view.model.can_apply());
-        let reason: Option<SharedString> = apply_reason(&view.model).map(Into::into);
+        let (rows, can_apply) = (Rc::clone(&view.rows), view.can_apply());
+        let reason: Option<SharedString> = apply_reason(view).map(Into::into);
         let (stale, scroll) = (view.stale, view.scroll.clone());
-        let show_focus = view.show_focus.clone();
+        let (show_focus, partial) = (view.show_focus.clone(), view.partial.clone());
         let (prev_focus, next_focus) = (view.prev_focus.clone(), view.next_focus.clone());
         let page_text = SharedString::from(page_text(page, pages));
 
@@ -570,6 +819,7 @@ impl SettingsSyncModal {
                         can_apply,
                         tab,
                         reason: reason.as_ref(),
+                        partial: partial.get(&(page * PAGE_ROWS + ix)).copied(),
                     },
                     row,
                     &show_focus[ix],
@@ -581,14 +831,19 @@ impl SettingsSyncModal {
             v_flex()
                 .id("zenith-settings-sync-exec-rows")
                 .debug_selector(|| "zenith-settings-sync-exec-rows".into())
+                .aria_keyshortcuts("End")
                 .max_h(list_height)
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
                 .gap(px(8.))
                 .children(row_elements),
         );
-        if let Some(reason) = reason.clone() {
-            body = body.child(paragraph("zenith-settings-sync-exec-reason", reason, muted));
+        // The slot always says something: what stops Apply, or that it is possible now.
+        if let Some(slot) = slot_text(reason.as_ref(), can_apply) {
+            body = body.child(paragraph("zenith-settings-sync-exec-reason", slot, muted));
+        }
+        if waiting {
+            body = body.child(measure_after_paint(cx, ExecView::note_scroll));
         }
         dialog = dialog.child(body);
 
@@ -602,7 +857,11 @@ impl SettingsSyncModal {
         } else {
             reason.unwrap_or_else(|| APPLY_HINT.into())
         };
-        let not_now_hint = SharedString::from(not_now_hint(syncing, stale, page, pages));
+        let mut not_now_hint = not_now_hint(syncing, stale, page, pages);
+        if can_apply && !syncing {
+            not_now_hint = format!("{not_now_hint}. {APPLY_READY}");
+        }
+        let not_now_hint = SharedString::from(not_now_hint);
         dialog = dialog
             .footer(
                 div()
@@ -633,10 +892,16 @@ impl SettingsSyncModal {
                             .aria_description(not_now_hint)
                             .tab_index(next())
                             .track_focus(&self.cancel_focus)
-                            .on_click(cx.listener(|this, _, _, cx| this.exec_not_now(cx))),
+                            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                                // A double click answers once.
+                                if first_click(event) {
+                                    this.exec_not_now(cx)
+                                }
+                            })),
                     ),
             );
-        self.exec_wrap(dialog, cx)
+        let line = rems(1.3).to_pixels(window.rem_size());
+        self.exec_wrap(dialog, Some((scroll, line)), cx)
     }
 
     /// One change: its place, the two values, and for a cut value the badge and the button.
@@ -654,6 +919,7 @@ impl SettingsSyncModal {
             can_apply,
             tab,
             reason,
+            partial,
         } = args;
         let row = &shown.row;
         let colors = cx.theme().colors();
@@ -692,6 +958,17 @@ impl SettingsSyncModal {
                 .text_color(muted)
                 .child(text)
         };
+        let mut local_head = h_flex()
+            .gap(px(6.))
+            .items_center()
+            .child(caption("On this Mac"));
+        if shown.local_cut {
+            local_head = local_head.child(
+                div()
+                    .debug_selector(move || format!("zenith-settings-sync-exec-local-cut-{ix}"))
+                    .child(Badge::new("Cut", Tone::Warn)),
+            );
+        }
         let mut remote_head = h_flex()
             .gap(px(6.))
             .items_center()
@@ -712,7 +989,7 @@ impl SettingsSyncModal {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .child(caption("On this Mac"))
+                    .child(local_head)
                     .child(local),
             )
             .child(
@@ -755,7 +1032,7 @@ impl SettingsSyncModal {
                     .child(shown.in_file.clone()),
             )
             .child(values);
-        if row.cut {
+        if row.cut || shown.local_cut {
             let label = if row.opened {
                 "Opened"
             } else {
@@ -763,7 +1040,18 @@ impl SettingsSyncModal {
             };
             let hint = show_hint(syncing, row.opened, can_apply, reason);
             card = card
-                .child(cut_note(ix, if row.opened { "" } else { CUT_NOTE }, muted))
+                .child(cut_note(
+                    ix,
+                    match partial {
+                        _ if row.opened || !row.cut => None,
+                        Some((missing, total)) => Some(format!(
+                            "{missing} of {total} rows not yet shown. Open the full value again \
+                             and scroll through all of it."
+                        )),
+                        None => Some(CUT_NOTE.to_owned()),
+                    },
+                    muted,
+                ))
                 .child(
                     div()
                         .debug_selector(move || format!("zenith-settings-sync-exec-show-{ix}"))
@@ -778,7 +1066,15 @@ impl SettingsSyncModal {
                             .when_some(hint, |b, hint| b.aria_description(hint))
                             .tab_index(tab)
                             .track_focus(focus)
-                            .on_click(cx.listener(move |this, _, _, cx| this.exec_open(ix, cx))),
+                            .on_click(cx.listener(
+                                move |this, event: &ClickEvent, window, cx| {
+                                    // The second click of a double click lands in the view that
+                                    // just opened.
+                                    if first_click(event) {
+                                        this.exec_open(ix, window, cx)
+                                    }
+                                },
+                            )),
                         ),
                 );
         }
@@ -795,13 +1091,15 @@ struct ExecRowArgs<'a> {
     tab: isize,
     /// What stops `Apply`, in words.
     reason: Option<&'a SharedString>,
+    /// The full value of this row was left before every row was shown: (not shown, rows).
+    partial: Option<(usize, usize)>,
 }
 
 /// The note under a cut value (nothing once it is opened).
-fn cut_note(ix: usize, text: &'static str, color: gpui::Hsla) -> AnyElement {
-    if text.is_empty() {
+fn cut_note(ix: usize, text: Option<String>, color: gpui::Hsla) -> AnyElement {
+    let Some(text) = text else {
         return div().into_any_element();
-    }
+    };
     div()
         .debug_selector(move || format!("zenith-settings-sync-exec-cut-note-{ix}"))
         .min_w_0()

@@ -3469,6 +3469,18 @@ fn approve_all(cx: &mut VisualTestContext, fx: &Fx) -> usize {
     fx.sync.update(cx, |sync, _| sync.approve_exec(&pending))
 }
 
+/// Show full value of a row, then Back: the row counts as opened and the list is shown again.
+fn open_and_go_back(cx: &mut VisualTestContext, row: usize) {
+    click(cx, exec_show(row));
+    click(cx, "zenith-settings-sync-exec-back");
+}
+
+/// Reads the page on show to its end (the keyboard path).
+fn read_page(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+}
+
 fn exec_state(
     cx: &mut VisualTestContext,
     dialog: &Entity<SettingsSyncModal>,
@@ -3573,7 +3585,7 @@ async fn apply_needs_cut_values_opened(cx: &mut TestAppContext) {
     assert_nothing_happened(cx, &fx, &events, true);
 
     // Opening the full value of the cut row turns it on.
-    click(cx, exec_show(1));
+    open_and_go_back(cx, 1);
     assert_eq!(exec_state(cx, &dialog), Some((0, 1, true, false)));
     assert!(dialog.read_with(cx, |d, _| d.exec_rows()[1].opened));
     assert_nothing_happened(cx, &fx, &events, true);
@@ -3610,7 +3622,7 @@ async fn apply_approves_then_writes(cx: &mut TestAppContext) {
     let dialog = open(&fx, cx);
     let shown_changes = pending_of(cx, &fx);
     assert_eq!(shown_changes.len(), 2);
-    click(cx, exec_show(1));
+    open_and_go_back(cx, 1);
     let before = fx.world.events().len();
     // The run Apply starts waits, so what was approved can be read before it settles.
     fx.world.slow_next_get(Duration::from_secs(10));
@@ -3686,7 +3698,8 @@ async fn apply_stays_disabled_until_every_page_is_seen(cx: &mut TestAppContext) 
     assert!(!shown(cx, EXEC_APPLY) || exec_state(cx, &dialog).is_some());
 
     // Open the cut row of this page, then page on: Apply stays off, focus rests on Not now.
-    click(cx, exec_show(0));
+    open_and_go_back(cx, 0);
+    read_page(cx);
     assert_eq!(exec_state(cx, &dialog), Some((0, 3, false, false)));
     click(cx, EXEC_NEXT);
     assert_eq!(exec_state(cx, &dialog), Some((1, 3, false, false)));
@@ -3695,7 +3708,8 @@ async fn apply_stays_disabled_until_every_page_is_seen(cx: &mut TestAppContext) 
     assert_eq!(approved(cx, &fx), 0);
 
     // Page 2 holds the cut row 25 (its fifth row).
-    click(cx, exec_show(5));
+    open_and_go_back(cx, 5);
+    read_page(cx);
     click(cx, EXEC_NEXT);
     assert_eq!(exec_state(cx, &dialog), Some((2, 3, true, false)));
     assert!(focused(cx, &not_now));
@@ -3721,13 +3735,15 @@ async fn apply_stays_disabled_until_every_page_is_seen(cx: &mut TestAppContext) 
 async fn a_cut_row_on_a_later_page_must_be_opened_too(cx: &mut TestAppContext) {
     let (fx, cx) = exec_fixture(cx, &exec_remote(45, &PAGED_CUTS)).await;
     let dialog = open(&fx, cx);
-    click(cx, exec_show(0));
+    open_and_go_back(cx, 0);
+    read_page(cx);
     click(cx, EXEC_NEXT);
+    read_page(cx);
     click(cx, EXEC_NEXT);
     // Every page was shown, but the cut row on page 2 was not opened.
     assert_eq!(exec_state(cx, &dialog), Some((2, 3, false, false)));
     click(cx, EXEC_PREV);
-    click(cx, exec_show(5));
+    open_and_go_back(cx, 5);
     click(cx, EXEC_NEXT);
     assert_eq!(exec_state(cx, &dialog), Some((2, 3, true, false)));
 }
@@ -3844,7 +3860,7 @@ async fn a_long_padded_value_wraps_inside_the_dialog(cx: &mut TestAppContext) {
 async fn buttons_are_disabled_while_syncing(cx: &mut TestAppContext) {
     let (fx, cx) = exec_fixture(cx, &exec_remote(45, &PAGED_CUTS)).await;
     let dialog = open(&fx, cx);
-    click(cx, exec_show(0));
+    open_and_go_back(cx, 0);
     let events_before = fx.world.events().len();
     fx.world.slow_next_get(Duration::from_secs(10));
     fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
@@ -4102,10 +4118,14 @@ async fn show_full_value_by_keyboard(cx: &mut TestAppContext) {
     assert!(focused(cx, &show), "the button is a Tab stop");
 
     enter(cx);
+    // The full value opens, focus on Back; Enter there is Back.
+    let back = dialog.read_with(cx, |d, _| d.exec_back_focus().expect("a step"));
+    assert!(focused(cx, &back));
+    enter(cx);
 
     assert!(dialog.read_with(cx, |d, _| d.exec_rows()[1].opened));
     assert_eq!(exec_state(cx, &dialog), Some((0, 1, true, false)));
-    assert!(focused(cx, &show), "focus stays on the button");
+    assert!(focused(cx, &show), "focus returns to the button");
     assert!(
         modal(&fx, cx).is_some(),
         "Enter on the button does not reach Not now"
@@ -4183,3 +4203,7 @@ async fn the_list_leaves_room_for_the_footer_at_twice_the_text_size(cx: &mut Tes
         );
     }
 }
+
+// ---- the exec full-value view (56.6e-4c) ----
+
+mod full;

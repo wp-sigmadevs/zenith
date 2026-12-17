@@ -477,3 +477,78 @@ fn a_removed_value_cannot_be_marked_opened() {
     assert!(!model.mark_opened(0));
     assert_eq!(model.row_flags(0), Some((false, false)));
 }
+
+/// The rows `FullText` makes (where they start, escaped when asked for) are the rows `split_rows`
+/// builds whole, for every shape of text that moves a row boundary.
+#[test]
+fn full_text_rows_are_split_rows() {
+    let mut cases: Vec<String> = vec![
+        String::new(),
+        "\\".into(),
+        "a\\".into(),
+        "\\\\\\".into(),
+        "\u{1F600}".into(),
+        "\u{10FFFF}".into(),
+        "\u{0}".into(),
+    ];
+    // Every offset where an escape, a surrogate-range-free astral character or a backslash
+    // pair meets the 64-byte limit.
+    for pad in 40..70 {
+        for tail in [
+            "\u{202E}",
+            "\u{E9}",
+            "\u{1F600}",
+            "\u{10FFFF}",
+            "\\n",
+            "\\\\",
+            "\\\u{202E}",
+            "\\u{202E}",
+            "\n",
+            "\\",
+        ] {
+            cases.push(format!("{}{tail}{tail}b", "a".repeat(pad)));
+            cases.push(format!("{}{tail}", "\\".repeat(pad)));
+        }
+    }
+    let long: String = [
+        "a",
+        "\u{E9}",
+        "\u{1F600}",
+        "\\",
+        "\n",
+        "\u{200B}",
+        "bc",
+        "\\\\",
+    ]
+    .iter()
+    .cycle()
+    .take(5_001)
+    .copied()
+    .collect();
+    cases.push(long);
+    for text in &cases {
+        let whole = split_rows(text);
+        let lazy = FullText::new(text);
+        assert_eq!(lazy.count(), whole.len(), "{text:?}");
+        for (ix, row) in whole.iter().enumerate() {
+            assert_eq!(
+                lazy.row(ix).as_deref(),
+                Some(row.as_str()),
+                "{text:?} row {ix}"
+            );
+        }
+        assert_eq!(lazy.row(whole.len()), None);
+        let put_together: String = (0..lazy.count()).filter_map(|ix| lazy.row(ix)).collect();
+        assert_eq!(put_together, visible(text));
+    }
+}
+
+#[test]
+fn opening_marks_nothing_and_mark_opened_does() {
+    let mut model = model(vec![cut()]);
+    let opened = model.open(0).expect("the change is cut");
+    assert!(opened.remote.is_some());
+    assert_eq!(model.row_flags(0), Some((true, false)));
+    assert!(model.mark_opened(0));
+    assert_eq!(model.row_flags(0), Some((true, true)));
+}

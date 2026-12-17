@@ -35,6 +35,7 @@ use steps::{CodeShown, PassFields, StepKind, step_kind};
 
 mod conflicts;
 mod exec;
+mod exec_full;
 mod exec_step;
 mod steps;
 #[cfg(test)]
@@ -307,11 +308,14 @@ impl SettingsSyncModal {
     fn landing(&self, status: &Status) -> &FocusHandle {
         if let Some(handle) = self.step_landing(self.step) {
             handle
-        } else if self.exec.is_some() {
+        } else if let Some(view) = self.exec.as_ref() {
             // A run goes: the buttons are off and focus rests on the dialog (Esc still closes it).
-            // Else Not now, the default: Apply is never where focus lands.
+            // Else Not now, the default (Back in the full-value view): Apply is never where focus
+            // lands.
             if *status == Status::Syncing {
                 &self.focus_handle
+            } else if view.full.is_some() {
+                &view.back_focus
             } else {
                 &self.cancel_focus
             }

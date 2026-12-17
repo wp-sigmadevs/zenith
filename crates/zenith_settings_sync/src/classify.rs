@@ -21,6 +21,8 @@ pub struct ExecChange {
     shown_path: String,
     pub local: Option<String>,
     pub remote: Option<String>,
+    /// The whole local value, uncut, for the `Show full value` view. Never in `Debug`.
+    local_full: Option<String>,
     /// The whole remote value, uncut, for the `Show full value` row. Never in `Debug`.
     remote_full: Option<String>,
     /// SHA-256 over each raw path segment and array index (separate parts), the full values and (keymap) the context and key. `path`,
@@ -36,9 +38,36 @@ impl ExecChange {
         self.remote_full.as_deref()
     }
 
+    /// The local value as it is, where `local` is cut for display. `None` when this Mac has no
+    /// such value.
+    pub fn local_full(&self) -> Option<&str> {
+        self.local_full.as_deref()
+    }
+
+    /// The fingerprint: what two changes are the same by (see the field). Never shown.
+    pub(crate) fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
     /// The path with its characters as they are, secrets hidden; escape it before showing it.
     pub fn shown_path(&self) -> &str {
         &self.shown_path
+    }
+}
+
+#[cfg(test)]
+impl ExecChange {
+    /// This change with `full` as its uncut remote value: a value larger than a settings file can
+    /// hold (`MAX_FILE_BYTES`), for views that must cope with far more rows than a file gives.
+    pub(crate) fn with_remote_full(mut self, full: String) -> Self {
+        self.remote_full = Some(full);
+        self
+    }
+
+    /// This change with `full` as its uncut local value (see `with_remote_full`).
+    pub(crate) fn with_local_full(mut self, full: String) -> Self {
+        self.local_full = Some(full);
+        self
     }
 }
 
@@ -181,6 +210,7 @@ pub fn keymap_exec_changes(local: &str, remote: &str) -> Result<Vec<ExecChange>,
                 shown_path: format!("keymap.{}", display_segment(&binding.keystroke)),
                 local: before.map(shown_binding),
                 remote: Some(shown_binding(binding)),
+                local_full: before.map(|b| b.action.to_string()),
                 remote_full: Some(binding.action.to_string()),
                 fingerprint: fingerprint(&[
                     "keymap",
@@ -277,6 +307,7 @@ fn walk(
                     shown_path: display_path(path),
                     local: before.as_ref().map(shown),
                     remote: after.as_ref().map(shown),
+                    local_full: before.as_ref().map(ToString::to_string),
                     remote_full: after.as_ref().map(ToString::to_string),
                     fingerprint: fingerprint(
                         &std::iter::once("settings")

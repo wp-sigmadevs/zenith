@@ -13,7 +13,8 @@
 //! The rows are the changes, [`PAGE_ROWS`] to a page. `Apply` is possible only when every page
 //! has been shown and every row whose remote value was cut for display (the `…[N chars hidden]…`
 //! mark of `classify`; that mark is itself non-ASCII, so it shows escaped) has been opened with
-//! its full value. [`ExecModel::approve`] then gives exactly the items for
+//! its full value (the view marks it, [`ExecModel::mark_opened`], once every row of the remote
+//! value was drawn). [`ExecModel::approve`] then gives exactly the items for
 //! `SettingsSync::approve_exec`; `Not now` declines every file in [`ExecModel::files`].
 use std::{collections::HashSet, fmt::Write as _};
 
@@ -43,11 +44,85 @@ fn push_visible(out: &mut String, ch: char) {
     }
 }
 
-/// [`visible`] text cut into rows of at most [`ROW_CHARS`] bytes. The escaped form is ASCII and
-/// is what is split, and an escape is never split: it moves whole to the next row (the longest,
-/// `\u{10FFFF}`, is 10 bytes), and neither is a backslash of the text together with the character
-/// after it (at most 11 bytes), so a typed `\u{..}` cannot start a row as a real escape would.
-/// The rows put together are `visible(text)`.
+/// Bytes of [`visible`] text for `ch`: 1, or `\u{` + at least four hex digits + `}`.
+fn visible_len(ch: char) -> usize {
+    if matches!(ch, ' '..='~') {
+        1
+    } else {
+        let digits = match u32::from(ch) {
+            0..=0xFFFF => 4,
+            0x1_0000..=0xF_FFFF => 5,
+            _ => 6,
+        };
+        4 + digits
+    }
+}
+
+/// Where each row of the full-value view starts, as a byte offset into the raw `text`: one pass,
+/// no escaping, no row built. The rows are the ones [`split_rows`] makes: [`ROW_CHARS`] bytes of
+/// [`visible`] text at most, an escape never split, and a backslash of the text kept together
+/// with the character after it (so a typed `\u{..}` cannot start a row as a real escape would).
+pub(super) fn row_starts(text: &str) -> Vec<u32> {
+    let mut starts = Vec::new();
+    let mut used = 0;
+    let mut chars = text.char_indices();
+    while let Some((at, ch)) = chars.next() {
+        let mut len = visible_len(ch);
+        if ch == '\\'
+            && let Some((_, next)) = chars.next()
+        {
+            len += visible_len(next);
+        }
+        if starts.is_empty() || used + len > ROW_CHARS {
+            // A value past 4 GiB cannot be a settings file; `FullText::row` shows nothing for it.
+            starts.push(u32::try_from(at).unwrap_or(u32::MAX));
+            used = 0;
+        }
+        used += len;
+    }
+    starts
+}
+
+/// One value of the full-value view: the raw text and where its rows start. A row is escaped when
+/// it is drawn ([`FullText::row`]), so opening the view costs one pass over the text, however
+/// long it is (up to 256 KiB of JSON, 4,096 rows; the view does not rely on that).
+pub(super) struct FullText {
+    raw: Box<str>,
+    starts: Vec<u32>,
+}
+
+impl FullText {
+    pub fn new(raw: &str) -> Self {
+        Self {
+            starts: row_starts(raw),
+            raw: raw.into(),
+        }
+    }
+
+    /// How many rows there are.
+    pub fn count(&self) -> usize {
+        self.starts.len()
+    }
+
+    /// The escaped text of row `ix` (`None`: no such row). The rows put together are
+    /// `visible(raw)`.
+    pub fn row(&self, ix: usize) -> Option<String> {
+        let start = usize::try_from(*self.starts.get(ix)?).ok()?;
+        let end = match self.starts.get(ix + 1) {
+            Some(next) => usize::try_from(*next).ok()?,
+            None => self.raw.len(),
+        };
+        self.raw.get(start..end).map(visible)
+    }
+}
+
+/// [`visible`] text cut into rows of at most [`ROW_CHARS`] bytes, built whole: the reference
+/// [`row_starts`] and [`FullText`] are held to in tests. The escaped form is ASCII and is what is
+/// split, and an escape is never split: it moves whole to the next row (the longest, `\u{10FFFF}`,
+/// is 10 bytes), and neither is a backslash of the text together with the character after it (at
+/// most 11 bytes), so a typed `\u{..}` cannot start a row as a real escape would. The rows put
+/// together are `visible(text)`.
+#[cfg(test)]
 pub(super) fn split_rows(text: &str) -> Vec<String> {
     let mut rows = Vec::new();
     let mut row = String::new();
@@ -94,17 +169,25 @@ pub(super) struct Row {
 }
 
 struct Item {
-    file: String,
-    change: ExecChange,
     /// Cut for display. Also true when the shown text differs from the full value for another
     /// reason (a keymap action that is nested in a sequence gets a name in front): the safe side.
     cut: bool,
+    /// The local value is cut for display (it is the user's own, so it never blocks `Apply`).
+    local_cut: bool,
     opened: bool,
 }
 
+/// What the full-value view shows for one change: each side's full value (`None`: that side has
+/// no value).
+pub(super) struct Opened {
+    pub remote: Option<FullText>,
+    pub local: Option<FullText>,
+}
+
 pub(super) struct ExecModel {
+    /// One for each of `shown`, in the same order.
     items: Vec<Item>,
-    /// The `(file, change)` pairs of `items`, as `approve_exec` takes them.
+    /// The `(file, change)` pairs, as `approve_exec` takes them.
     shown: Vec<(String, ExecChange)>,
     page: usize,
     seen: Vec<bool>,
@@ -112,25 +195,29 @@ pub(super) struct ExecModel {
 
 impl ExecModel {
     /// The model for `pending` (from `SettingsSync::pending_exec`); `None` when nothing waits.
-    /// A change that appears twice is kept once, so `len()` is what `approve_exec` reports when
-    /// it records everything.
+    /// A change that appears twice (same file, same fingerprint) is kept once, so `len()` is what
+    /// `approve_exec` reports when it records everything.
     pub fn new(pending: Vec<(String, ExecChange)>) -> Option<Self> {
-        let mut shown: Vec<(String, ExecChange)> = Vec::new();
-        let mut seen: HashSet<(String, ExecChange)> = HashSet::new();
-        for pair in pending {
-            if seen.insert(pair.clone()) {
-                shown.push(pair);
-            }
-        }
+        let keep: Vec<bool> = {
+            let mut seen = HashSet::new();
+            pending
+                .iter()
+                .map(|(file, change)| seen.insert((file.as_str(), change.fingerprint())))
+                .collect()
+        };
+        let shown: Vec<(String, ExecChange)> = pending
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(pair, keep)| keep.then_some(pair))
+            .collect();
         if shown.is_empty() {
             return None;
         }
         let items = shown
             .iter()
-            .map(|(file, change)| Item {
-                file: file.clone(),
+            .map(|(_, change)| Item {
                 cut: change.remote.as_deref() != change.remote_full(),
-                change: change.clone(),
+                local_cut: change.local.as_deref() != change.local_full(),
                 opened: false,
             })
             .collect::<Vec<_>>();
@@ -164,13 +251,14 @@ impl ExecModel {
         let start = self.page * PAGE_ROWS;
         self.items
             .iter()
+            .zip(&self.shown)
             .skip(start)
             .take(PAGE_ROWS)
-            .map(|item| Row {
-                file: visible(&item.file),
-                path: visible(item.change.shown_path()),
-                local: item.change.local.as_deref().map(visible),
-                remote: item.change.remote.as_deref().map(visible),
+            .map(|(item, (file, change))| Row {
+                file: visible(file),
+                path: visible(change.shown_path()),
+                local: change.local.as_deref().map(visible),
+                remote: change.remote.as_deref().map(visible),
                 cut: item.cut,
                 opened: item.opened,
             })
@@ -198,23 +286,49 @@ impl ExecModel {
         true
     }
 
-    /// `Show full value` for `row` (its index on the page on show): marks it opened and gives the
-    /// rows of its escaped full remote value (up to 256 KiB of JSON, so draw them as a list, only
-    /// now). `None` for a row that is not there or has no remote value; nothing changes then.
-    // The full-value view (56.6e-4c) calls this; until then the list only marks (`mark_opened`).
-    #[allow(dead_code)]
+    /// `Show full value` for `row` (its index on the page on show), with every row made now and
+    /// marked opened: the rows of its escaped full remote value. `None` for a row that is not
+    /// there or has no remote value; nothing changes then. The view uses [`ExecModel::open`] and
+    /// [`ExecModel::mark_opened`] instead.
+    #[cfg(test)]
     pub fn open_row(&mut self, row: usize) -> Option<Vec<String>> {
-        let item = self.page_item_mut(row)?;
-        let rows = split_rows(item.change.remote_full()?);
-        item.opened = true;
+        let index = self.page_index(row)?;
+        let rows = split_rows(self.shown.get(index)?.1.remote_full()?);
+        self.items.get_mut(index)?.opened = true;
         Some(rows)
     }
 
-    /// `open_row` without the rows: marks the row opened and splits nothing. False (and nothing
-    /// changes) for a row that is not there or has no remote value.
+    /// What the full-value view of `row` shows: nothing is marked opened (the view does that,
+    /// [`ExecModel::mark_opened`], once the rows of the remote value were all drawn). `None` for a
+    /// row that is not on the page or whose two values are both shown whole.
+    pub fn open(&self, row: usize) -> Option<Opened> {
+        let index = self.page_index(row)?;
+        let item = self.items.get(index)?;
+        if !item.cut && !item.local_cut {
+            return None;
+        }
+        let change = &self.shown.get(index)?.1;
+        Some(Opened {
+            remote: change.remote_full().map(FullText::new),
+            local: change.local_full().map(FullText::new),
+        })
+    }
+
+    /// The local value of `row` of the page on show is cut for display.
+    pub fn local_cut(&self, row: usize) -> bool {
+        self.page_index(row)
+            .and_then(|index| self.items.get(index))
+            .is_some_and(|item| item.local_cut)
+    }
+
+    /// Marks `row` opened. False (and nothing changes) for a row that is not there or has no
+    /// remote value.
     pub fn mark_opened(&mut self, row: usize) -> bool {
-        match self.page_item_mut(row) {
-            Some(item) if item.change.remote_full().is_some() => {
+        let Some(index) = self.page_index(row) else {
+            return false;
+        };
+        match (self.items.get_mut(index), self.shown.get(index)) {
+            (Some(item), Some((_, change))) if change.remote_full().is_some() => {
                 item.opened = true;
                 true
             }
@@ -223,18 +337,16 @@ impl ExecModel {
     }
 
     /// (cut, opened) of `row` of the page on show; `None` for a row that is not there.
+    #[cfg(test)]
     pub fn row_flags(&self, row: usize) -> Option<(bool, bool)> {
-        let index = self.page.checked_mul(PAGE_ROWS)?.checked_add(row)?;
-        self.items
-            .get(index)
-            .filter(|_| row < PAGE_ROWS)
-            .map(|item| (item.cut, item.opened))
+        let index = self.page_index(row)?;
+        self.items.get(index).map(|item| (item.cut, item.opened))
     }
 
-    fn page_item_mut(&mut self, row: usize) -> Option<&mut Item> {
-        self.items
-            .get_mut(self.page.checked_mul(PAGE_ROWS)?.checked_add(row)?)
-            .filter(|_| row < PAGE_ROWS)
+    /// The index among all changes of `row` of the page on show.
+    fn page_index(&self, row: usize) -> Option<usize> {
+        let index = self.page.checked_mul(PAGE_ROWS)?.checked_add(row)?;
+        (row < PAGE_ROWS && index < self.items.len()).then_some(index)
     }
 
     /// Cut rows (on any page) whose full value is not opened yet.
@@ -269,7 +381,7 @@ impl ExecModel {
         let mut seen = HashSet::new();
         let mut shown = self.shown.iter();
         for item in pending {
-            if seen.insert(item) && shown.next() != Some(item) {
+            if seen.insert((item.0.as_str(), item.1.fingerprint())) && shown.next() != Some(item) {
                 return false;
             }
         }
@@ -279,9 +391,9 @@ impl ExecModel {
     /// The files to call `SettingsSync::decline_exec` for on `Not now`, each once, in order.
     pub fn files(&self) -> Vec<&str> {
         let mut files: Vec<&str> = Vec::new();
-        for item in &self.items {
-            if !files.contains(&item.file.as_str()) {
-                files.push(&item.file);
+        for (file, _) in &self.shown {
+            if !files.contains(&file.as_str()) {
+                files.push(file);
             }
         }
         files
