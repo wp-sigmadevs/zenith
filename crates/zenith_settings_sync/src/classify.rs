@@ -3,7 +3,10 @@ use crate::{
     jsonc::{self, Member, Value, to_json},
     secret_name::name_segments,
     state::sha256_hex,
-    strip::{StripError, check_duplicates, path_matches, safe_path, safe_segment},
+    strip::{
+        StripError, check_duplicates, display_path, display_segment, path_matches, safe_path,
+        safe_segment,
+    },
 };
 
 #[cfg(test)]
@@ -13,6 +16,9 @@ mod tests;
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ExecChange {
     pub path: String,
+    /// `path` with its characters as they are (secrets still hidden), for a view that escapes
+    /// them itself: `?` in `path` stands for any character, so two keys can look the same.
+    shown_path: String,
     pub local: Option<String>,
     pub remote: Option<String>,
     /// The whole remote value, uncut, for the `Show full value` row. Never in `Debug`.
@@ -28,6 +34,11 @@ impl ExecChange {
     /// no such value.
     pub fn remote_full(&self) -> Option<&str> {
         self.remote_full.as_deref()
+    }
+
+    /// The path with its characters as they are, secrets hidden; escape it before showing it.
+    pub fn shown_path(&self) -> &str {
+        &self.shown_path
     }
 }
 
@@ -167,6 +178,7 @@ pub fn keymap_exec_changes(local: &str, remote: &str) -> Result<Vec<ExecChange>,
                 .find(|l| l.context == binding.context && l.keystroke == binding.keystroke);
             ExecChange {
                 path: format!("keymap.{}", safe_segment(&binding.keystroke)),
+                shown_path: format!("keymap.{}", display_segment(&binding.keystroke)),
                 local: before.map(shown_binding),
                 remote: Some(shown_binding(binding)),
                 remote_full: Some(binding.action.to_string()),
@@ -262,6 +274,7 @@ fn walk(
             if before != after {
                 changes.push(ExecChange {
                     path: safe_path(path),
+                    shown_path: display_path(path),
                     local: before.as_ref().map(shown),
                     remote: after.as_ref().map(shown),
                     remote_full: after.as_ref().map(ToString::to_string),

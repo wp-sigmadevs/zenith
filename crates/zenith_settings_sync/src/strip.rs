@@ -103,6 +103,36 @@ pub(crate) fn safe_segment(segment: &str) -> String {
     }
 }
 
+/// Like [`safe_segment`], but every other character stays as it is, for a caller that escapes it
+/// itself (the exec confirm shows `\u{00E9}` where [`sanitize`] shows `?`). Not cut: the view
+/// wraps it. `\` and `"` are doubled with a backslash, and a segment with a `.` in it (or none at
+/// all) is quoted, so `{"a.b":1}` and `{"a":{"b":1}}` differ and a typed backslash is not an escape.
+pub(crate) fn display_segment(segment: &str) -> String {
+    if text_has_secret(segment) {
+        return "<key>".to_string();
+    }
+    let mut out = String::with_capacity(segment.len() + 2);
+    for ch in segment.chars() {
+        if matches!(ch, '\\' | '"') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    if segment.is_empty() || segment.contains('.') {
+        out = format!("\"{out}\"");
+    }
+    out
+}
+
+/// [`safe_path`] with [`display_segment`]: raw characters, secrets still hidden, no length cap.
+pub(crate) fn display_path(path: &[String]) -> String {
+    let joined: Vec<String> = path
+        .iter()
+        .map(|segment| display_segment(segment))
+        .collect();
+    joined.join(".")
+}
+
 pub(crate) fn safe_path(path: &[String]) -> String {
     let joined: Vec<String> = path.iter().map(|segment| safe_segment(segment)).collect();
     joined.join(".").chars().take(MAX_PATH_CHARS).collect()

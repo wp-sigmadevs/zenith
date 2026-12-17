@@ -3394,6 +3394,7 @@ const EXEC_PREV: &str = "zenith-settings-sync-exec-prev";
 const EXEC_NEXT: &str = "zenith-settings-sync-exec-next";
 const EXEC_STALE: &str = "zenith-settings-sync-exec-stale";
 const EXEC_PAGE: &str = "zenith-settings-sync-exec-page";
+const EXEC_NOTE: &str = "zenith-settings-sync-exec-stale-note";
 const STALE_TEXT: &str = "The changes on GitHub changed while this was open. Nothing was applied; check them and choose again.";
 
 /// A selector built at run time.
@@ -3452,10 +3453,7 @@ async fn exec_fixture<'a>(
     (fx, cx)
 }
 
-fn pending_of(
-    cx: &mut VisualTestContext,
-    fx: &Fx,
-) -> Vec<(String, crate::classify::ExecChange)> {
+fn pending_of(cx: &mut VisualTestContext, fx: &Fx) -> Vec<(String, crate::classify::ExecChange)> {
     fx.sync.read_with(cx, |sync, _| sync.pending_exec())
 }
 
@@ -3590,15 +3588,16 @@ async fn apply_needs_cut_values_opened(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_typed_cut_mark_is_not_a_cut(cx: &mut TestAppContext) {
     // The marker in a value is remote text: only the model's `cut` makes a badge.
-    let remote_text = r#"{"theme":"A","context_servers":{"s00":{"command":"a…[9 chars hidden]…b"}}}"#;
+    let remote_text =
+        r#"{"theme":"A","context_servers":{"s00":{"command":"a…[9 chars hidden]…b"}}}"#;
     let (fx, cx) = exec_fixture(cx, remote_text).await;
     let dialog = open(&fx, cx);
-    assert!(
-        dialog.read_with(cx, |d, _| d.exec_rows()[0]
+    assert!(dialog.read_with(cx, |d, _| {
+        d.exec_rows()[0]
             .remote
             .as_deref()
-            .is_some_and(|text| text.contains("chars hidden")))
-    );
+            .is_some_and(|text| text.contains("chars hidden"))
+    }));
     assert_eq!(exec_state(cx, &dialog), Some((0, 1, true, false)));
     assert!(!shown(cx, exec_part("cut", 0)));
     assert!(!shown(cx, exec_show(0)));
@@ -3620,11 +3619,16 @@ async fn apply_approves_then_writes(cx: &mut TestAppContext) {
 
     assert_eq!(status_of(cx, &fx), Status::Syncing);
     assert_eq!(
-        fx.sync.read_with(cx, |sync, _| sync.answers().exec_approved.clone()),
+        fx.sync
+            .read_with(cx, |sync, _| sync.answers().exec_approved.clone()),
         shown_changes,
         "exactly what was shown"
     );
-    assert_eq!(config_text(&fx), EXEC_LOCAL, "nothing is written before the run");
+    assert_eq!(
+        config_text(&fx),
+        EXEC_LOCAL,
+        "nothing is written before the run"
+    );
     assert!(exec_state(cx, &dialog).is_none(), "the step is gone");
     let status_row = handle(cx, &dialog, |d| &d.status_focus);
     assert!(focused(cx, &status_row), "focus rests on the status row");
@@ -3644,7 +3648,10 @@ async fn a_double_click_on_apply_approves_once(cx: &mut TestAppContext) {
     let (fx, cx) = exec_fixture(cx, &exec_remote(2, &[])).await;
     let events = fx.world.events();
     let dialog = open(&fx, cx);
-    let spot = cx.debug_bounds(EXEC_APPLY).expect("Apply is shown").center();
+    let spot = cx
+        .debug_bounds(EXEC_APPLY)
+        .expect("Apply is shown")
+        .center();
 
     // A click that is not the first of its series answers nothing.
     click_counted(cx, spot, 2);
@@ -3890,7 +3897,10 @@ async fn exec_escape_while_syncing_closes_the_dialog(cx: &mut TestAppContext) {
     fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
     cx.run_until_parked();
     cx.simulate_keystrokes("escape");
-    assert!(modal(&fx, cx).is_none(), "nothing can be answered while a run goes");
+    assert!(
+        modal(&fx, cx).is_none(),
+        "nothing can be answered while a run goes"
+    );
 }
 
 #[gpui::test]
@@ -3900,10 +3910,7 @@ async fn the_row_buttons_have_new_ids_on_each_page(cx: &mut TestAppContext) {
     let dialog = open(&fx, cx);
     let ids = |cx: &mut VisualTestContext| {
         dialog.read_with(cx, |d, _| {
-            (
-                d.exec_show_ids(),
-                d.exec_not_now_id().expect("a step"),
-            )
+            (d.exec_show_ids(), d.exec_not_now_id().expect("a step"))
         })
     };
     let (first, not_now_first) = ids(cx);
@@ -3948,7 +3955,11 @@ async fn tab_order_in_the_exec_dialog(cx: &mut TestAppContext) {
     });
     assert!(focused(cx, &not_now));
     // Previous is off on the first page and Apply until every page was seen: both are skipped.
-    for (handle, what) in [(&next, "Next"), (&show, "Show full value"), (&not_now, "Not now")] {
+    for (handle, what) in [
+        (&next, "Next"),
+        (&show, "Show full value"),
+        (&not_now, "Not now"),
+    ] {
         cx.simulate_keystrokes("tab");
         assert!(focused(cx, handle), "{what} is next");
         assert!(!focused(cx, &prev) && !focused(cx, &apply));
@@ -3972,7 +3983,10 @@ async fn tab_order_in_the_exec_dialog(cx: &mut TestAppContext) {
     for _ in 0..12 {
         cx.simulate_keystrokes("tab");
         for handle in &undrawn {
-            assert!(!focused(cx, handle), "focus is on a control that is not drawn");
+            assert!(
+                !focused(cx, handle),
+                "focus is on a control that is not drawn"
+            );
         }
     }
     cx.simulate_keystrokes("tab");
@@ -4000,9 +4014,7 @@ fn enter_next_to_last_page(
 }
 
 #[gpui::test]
-async fn the_list_follows_keyboard_focus_and_returns_to_the_top_on_a_page(
-    cx: &mut TestAppContext,
-) {
+async fn the_list_follows_keyboard_focus_and_returns_to_the_top_on_a_page(cx: &mut TestAppContext) {
     // Every row of page 1 is cut, so every row has a button and the list scrolls.
     let all: Vec<usize> = (0..45).collect();
     let (fx, cx) = exec_fixture(cx, &exec_remote(45, &all)).await;
@@ -4019,10 +4031,155 @@ async fn the_list_follows_keyboard_focus_and_returns_to_the_top_on_a_page(
     cx.simulate_keystrokes("tab");
     cx.simulate_keystrokes("shift-tab");
     let moved = dialog.read_with(cx, |d, _| d.exec_scroll_y().expect("a step"));
-    assert!(moved < gpui::px(0.), "the list scrolled to the focused row: {moved:?}");
+    assert!(
+        moved < gpui::px(0.),
+        "the list scrolled to the focused row: {moved:?}"
+    );
 
     // Paging starts the next page at the top.
     click(cx, EXEC_NEXT);
     let again = dialog.read_with(cx, |d, _| d.exec_scroll_y().expect("a step"));
     assert_eq!(again, gpui::px(0.));
+}
+
+#[test]
+fn the_pager_and_not_now_say_the_page() {
+    use super::exec_step::{not_now_hint, pager_hint};
+    const NOT_NOW: &str = "Applies nothing; sync asks again at the next sync";
+    assert_eq!(pager_hint(false, 1, 3), "Page 2 of 3");
+    assert_eq!(pager_hint(true, 1, 3), SYNCING_HINT);
+    assert_eq!(not_now_hint(false, false, 0, 1), NOT_NOW);
+    assert_eq!(
+        not_now_hint(false, false, 1, 3),
+        format!("Page 2 of 3 shown. {NOT_NOW}")
+    );
+    assert_eq!(
+        not_now_hint(false, true, 1, 3),
+        format!("{STALE_TEXT} Page 2 of 3 shown. {NOT_NOW}")
+    );
+    assert_eq!(
+        not_now_hint(false, true, 0, 1),
+        format!("{STALE_TEXT} {NOT_NOW}")
+    );
+    assert_eq!(not_now_hint(true, true, 1, 3), SYNCING_HINT);
+}
+
+#[test]
+fn show_full_value_says_why_or_that_apply_is_ready() {
+    use super::exec_step::show_hint;
+    let reason = SharedString::from("To apply: show the 1 page you have not seen.");
+    let hint = |syncing, opened, can_apply, reason| {
+        show_hint(syncing, opened, can_apply, reason).map(|hint| hint.to_string())
+    };
+    assert_eq!(
+        hint(false, true, true, None).as_deref(),
+        Some("Apply is now available")
+    );
+    // Opened, but another page or row still blocks Apply: the reason, not the good news.
+    assert_eq!(
+        hint(false, true, false, Some(&reason)).as_deref(),
+        Some(reason.as_ref())
+    );
+    assert_eq!(
+        hint(false, false, false, Some(&reason)).as_deref(),
+        Some(reason.as_ref())
+    );
+    assert_eq!(hint(true, true, true, None).as_deref(), Some(SYNCING_HINT));
+}
+
+#[gpui::test]
+async fn show_full_value_by_keyboard(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(2, &[1])).await;
+    let dialog = open(&fx, cx);
+    assert_eq!(exec_state(cx, &dialog), Some((0, 1, false, false)));
+    let show = dialog.read_with(cx, |d, _| d.exec_show_focus(1).expect("a step"));
+    for _ in 0..4 {
+        if focused(cx, &show) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+    }
+    assert!(focused(cx, &show), "the button is a Tab stop");
+
+    enter(cx);
+
+    assert!(dialog.read_with(cx, |d, _| d.exec_rows()[1].opened));
+    assert_eq!(exec_state(cx, &dialog), Some((0, 1, true, false)));
+    assert!(focused(cx, &show), "focus stays on the button");
+    assert!(
+        modal(&fx, cx).is_some(),
+        "Enter on the button does not reach Not now"
+    );
+    assert_eq!(approved(cx, &fx), 0);
+}
+
+#[gpui::test]
+async fn a_long_path_is_shown_in_full(cx: &mut TestAppContext) {
+    let name = "s".repeat(300);
+    let remote_text =
+        format!(r#"{{"theme":"A","context_servers":{{"{name}":{{"command":"c"}}}}}}"#);
+    let (fx, cx) = exec_fixture(cx, &remote_text).await;
+    let dialog = open(&fx, cx);
+    let rows = dialog.read_with(cx, |d, _| d.exec_rows());
+    assert_eq!(rows[0].path, format!("context_servers.{name}.command"));
+}
+
+#[gpui::test]
+async fn nothing_left_to_confirm_says_nothing_was_applied(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(2, &[])).await;
+    let events = fx.world.events();
+    let dialog = open(&fx, cx);
+    assert!(!shown(cx, EXEC_NOTE));
+    let held = pending_of(cx, &fx);
+    // Sync is switched off behind the dialog and the step is shown again, as when the dialog is
+    // slower than the session: the session holds nothing to approve.
+    configure(cx, Some(false), None);
+    dialog.update(cx, |dialog, cx| dialog.exec_replace(held, cx));
+    cx.run_until_parked();
+    assert_eq!(exec_state(cx, &dialog), Some((0, 1, true, false)));
+
+    click(cx, EXEC_APPLY);
+
+    assert_eq!(exec_state(cx, &dialog), None, "no step is left");
+    assert!(shown(cx, EXEC_NOTE), "the status view says it");
+    assert_eq!(approved(cx, &fx), 0);
+    assert_eq!(&fx.world.events(), &events);
+    assert_eq!(config_text(&fx), EXEC_LOCAL);
+    assert!(modal(&fx, cx).is_some());
+}
+
+#[gpui::test]
+async fn the_list_leaves_room_for_the_footer_at_twice_the_text_size(cx: &mut TestAppContext) {
+    let all: Vec<usize> = (0..45).collect();
+    let (fx, cx) = exec_fixture(cx, &exec_remote(45, &all)).await;
+    let before = cx.update(|window, _| window.rem_size());
+    cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |size| size * 2.));
+    cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+    open(&fx, cx);
+    let rem = cx.update(|window, _| window.rem_size());
+    assert!(
+        rem >= before * 1.9,
+        "the text size doubled: {before:?} to {rem:?}"
+    );
+
+    let window = gpui::Bounds::from_corners(
+        gpui::point(gpui::px(0.), gpui::px(0.)),
+        gpui::point(gpui::px(1400.), gpui::px(900.)),
+    );
+    // The list's share of the window follows the text size: its chrome (title, pager, footer)
+    // grows with it, and the dialog itself keeps within the window either way.
+    let list = cx
+        .debug_bounds("zenith-settings-sync-exec-rows")
+        .expect("the list");
+    assert_eq!(
+        list.size.height,
+        window.size.height - gpui::rems(300. / 16.).to_pixels(rem)
+    );
+    for id in [EXEC_NOT_NOW, EXEC_APPLY] {
+        let button = cx.debug_bounds(id).expect(id);
+        assert!(
+            window.contains(&button.origin) && window.contains(&button.bottom_right()),
+            "{id} is inside the window: {button:?}"
+        );
+    }
 }

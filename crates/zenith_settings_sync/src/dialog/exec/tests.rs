@@ -448,3 +448,32 @@ async fn the_runtime_takes_what_the_model_approves(cx: &mut TestAppContext) {
         serde_json::from_str::<serde_json::Value>(SHELL).unwrap()
     );
 }
+
+#[test]
+fn mark_opened_is_open_row_without_the_rows() {
+    let mut pending = changes(25);
+    pending[20] = cut();
+    let mut model = model(pending);
+    assert_eq!(model.row_flags(0), Some((false, false)));
+    assert_eq!(model.row_flags(20), None, "a page holds 20 rows");
+
+    // Nothing is marked for a row that is not on the page.
+    assert!(!model.mark_opened(20));
+    assert!(!model.mark_opened(usize::MAX));
+    assert_eq!(model.unopened(), 1);
+
+    assert!(model.next_page());
+    assert_eq!(model.row_flags(0), Some((true, false)));
+    assert!(model.mark_opened(0));
+    assert_eq!(model.row_flags(0), Some((true, true)));
+    assert_eq!(model.unopened(), 0);
+    assert!(model.rows()[0].opened);
+}
+
+#[test]
+fn a_removed_value_cannot_be_marked_opened() {
+    let found = exec_changes(r#"{"proxy":"http://a"}"#, "{}").unwrap();
+    let mut model = model(vec![(FILE.to_string(), found[0].clone())]);
+    assert!(!model.mark_opened(0));
+    assert_eq!(model.row_flags(0), Some((false, false)));
+}

@@ -284,6 +284,52 @@ fn a_secret_in_a_key_is_not_echoed_in_the_error_path() {
 }
 
 #[test]
+fn display_path_keeps_characters_but_hides_secret_keys() {
+    // `safe_path` shows `?` for any odd character; the exec confirm escapes the real one.
+    let path = ["a".into(), "caf\u{e9}".into(), "ghp_abcdef".into()];
+    assert_eq!(display_path(&path), "a.caf\u{e9}.<key>");
+    assert_eq!(safe_path(&path), "a.caf?.<key>");
+}
+
+#[test]
+fn display_path_is_not_cut() {
+    // `safe_path` stops at 120 characters; the exec confirm wraps instead, so nothing is hidden.
+    let long = "k".repeat(300);
+    let path = ["a".to_string(), long.clone()];
+    assert_eq!(display_path(&path), format!("a.{long}"));
+    assert_eq!(safe_path(&path).chars().count(), 120);
+}
+
+#[test]
+fn display_path_tells_a_dotted_key_from_a_nested_one() {
+    let nested = ["a".to_string(), "b".to_string()];
+    let dotted = ["a.b".to_string()];
+    assert_eq!(display_path(&nested), "a.b");
+    assert_eq!(display_path(&dotted), "\"a.b\"");
+    assert_ne!(display_path(&nested), display_path(&dotted));
+    assert_eq!(display_path(&["".to_string(), "x".to_string()]), "\"\".x");
+}
+
+#[test]
+fn display_path_doubles_a_backslash_and_a_quote() {
+    // A typed `\u{202E}` must not read as the escape the exec confirm writes for U+202E.
+    assert_eq!(display_path(&[r"a\u{202E}".to_string()]), r"a\\u{202E}");
+    assert_ne!(
+        display_path(&["\\".to_string()]),
+        display_path(&["\\\\".to_string()])
+    );
+    // A literal `""` is not an empty key, and a quoted dotted key cannot be imitated.
+    assert_ne!(
+        display_path(&["\"\"".to_string()]),
+        display_path(&["".to_string()])
+    );
+    assert_ne!(
+        display_path(&["\"a.b\"".to_string()]),
+        display_path(&["a.b".to_string()])
+    );
+}
+
+#[test]
 fn block_comment_opener_star_does_not_close_it() {
     // serde_json_lenient closes `/*/` at once, so `"api_key"` would be live there.
     let hidden = "{\"a\":1,/*/ \"api_key\":\"S\" /**/}";

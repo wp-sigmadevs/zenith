@@ -178,6 +178,9 @@ pub(crate) struct SettingsSyncModal {
     queue: Option<ConflictQueue>,
     /// The exec confirm (56.6e-4): built when the status asks for one, dropped with the dialog.
     exec: Option<ExecView>,
+    /// The step was rebuilt after a change behind the dialog and nothing is left to confirm: the
+    /// status view says nothing was applied.
+    exec_stale: bool,
     pub(crate) status_focus: FocusHandle,
     pub(crate) submit_focus: FocusHandle,
     pub(crate) cancel_focus: FocusHandle,
@@ -240,6 +243,7 @@ impl SettingsSyncModal {
             submitted: None,
             queue: None,
             exec: None,
+            exec_stale: false,
             keep_local_focus: cx.focus_handle(),
             use_remote_focus: cx.focus_handle(),
             merge_focus: cx.focus_handle(),
@@ -555,7 +559,7 @@ impl Render for SettingsSyncModal {
         if self.exec.is_some() {
             return self.exec_step(window, cx);
         }
-        let notice = self.notice;
+        let (notice, exec_stale) = (self.notice, self.exec_stale);
         let wanted = buttons(&status, login.is_some());
         let colors = cx.theme().colors();
         let (text, muted) = (colors.text, colors.text_muted);
@@ -609,6 +613,13 @@ impl Render for SettingsSyncModal {
                 div()
                     .debug_selector(|| "zenith-settings-sync-notice".into())
                     .child(ZBanner::new(Tone::Info, notice)),
+            );
+        }
+        if exec_stale {
+            dialog = dialog.child(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-exec-stale-note".into())
+                    .child(ZBanner::new(Tone::Warn, exec_step::STALE_NOTE)),
             );
         }
 

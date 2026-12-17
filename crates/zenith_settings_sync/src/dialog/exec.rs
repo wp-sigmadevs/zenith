@@ -15,7 +15,7 @@
 //! mark of `classify`; that mark is itself non-ASCII, so it shows escaped) has been opened with
 //! its full value. [`ExecModel::approve`] then gives exactly the items for
 //! `SettingsSync::approve_exec`; `Not now` declines every file in [`ExecModel::files`].
-use std::collections::HashSet;
+use std::{collections::HashSet, fmt::Write as _};
 
 use crate::classify::ExecChange;
 
@@ -28,11 +28,8 @@ pub(super) const ROW_CHARS: usize = 64;
 /// `\u{XXXX}` (uppercase hex, at least four digits).
 pub(super) fn visible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut token = String::new();
     for ch in text.chars() {
-        token.clear();
-        push_visible(&mut token, ch);
-        out.push_str(&token);
+        push_visible(&mut out, ch);
     }
     out
 }
@@ -41,7 +38,8 @@ fn push_visible(out: &mut String, ch: char) {
     if matches!(ch, ' '..='~') {
         out.push(ch);
     } else {
-        out.push_str(&format!("\\u{{{:04X}}}", u32::from(ch)));
+        // Writing into a `String` cannot fail.
+        let _ = write!(out, "\\u{{{:04X}}}", u32::from(ch));
     }
 }
 
@@ -170,7 +168,7 @@ impl ExecModel {
             .take(PAGE_ROWS)
             .map(|item| Row {
                 file: visible(&item.file),
-                path: visible(&item.change.path),
+                path: visible(item.change.shown_path()),
                 local: item.change.local.as_deref().map(visible),
                 remote: item.change.remote.as_deref().map(visible),
                 cut: item.cut,
@@ -203,14 +201,40 @@ impl ExecModel {
     /// `Show full value` for `row` (its index on the page on show): marks it opened and gives the
     /// rows of its escaped full remote value (up to 256 KiB of JSON, so draw them as a list, only
     /// now). `None` for a row that is not there or has no remote value; nothing changes then.
+    // The full-value view (56.6e-4c) calls this; until then the list only marks (`mark_opened`).
+    #[allow(dead_code)]
     pub fn open_row(&mut self, row: usize) -> Option<Vec<String>> {
-        let item = self
-            .items
-            .get_mut(self.page.checked_mul(PAGE_ROWS)?.checked_add(row)?)
-            .filter(|_| row < PAGE_ROWS)?;
+        let item = self.page_item_mut(row)?;
         let rows = split_rows(item.change.remote_full()?);
         item.opened = true;
         Some(rows)
+    }
+
+    /// `open_row` without the rows: marks the row opened and splits nothing. False (and nothing
+    /// changes) for a row that is not there or has no remote value.
+    pub fn mark_opened(&mut self, row: usize) -> bool {
+        match self.page_item_mut(row) {
+            Some(item) if item.change.remote_full().is_some() => {
+                item.opened = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// (cut, opened) of `row` of the page on show; `None` for a row that is not there.
+    pub fn row_flags(&self, row: usize) -> Option<(bool, bool)> {
+        let index = self.page.checked_mul(PAGE_ROWS)?.checked_add(row)?;
+        self.items
+            .get(index)
+            .filter(|_| row < PAGE_ROWS)
+            .map(|item| (item.cut, item.opened))
+    }
+
+    fn page_item_mut(&mut self, row: usize) -> Option<&mut Item> {
+        self.items
+            .get_mut(self.page.checked_mul(PAGE_ROWS)?.checked_add(row)?)
+            .filter(|_| row < PAGE_ROWS)
     }
 
     /// Cut rows (on any page) whose full value is not opened yet.
