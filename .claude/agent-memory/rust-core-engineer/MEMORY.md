@@ -26,3 +26,8 @@
 - [menus B5 R5 facts](menus-b5-r5-facts.md) — Help menu real names, dev gate in resolve(cx), OpenLog pty caveat, Keymap D6 outcome
 - [triggers 56.5d facts](triggers-56-5d-facts.md) — FakeFs watch semantics, rerun gated on watch, row-8 sabotage needs two drop sites
 - [toasts/cancel 56.5e-2 facts](toasts-cancel-56-5e2-facts.md) — toasts::init wiring, workspace_window test recipe, cancel flag sites, gist parse move
+- [file toast 56.6d](file-toast-56-6d-facts.md) — dedupe/empty-list rule, toast button test recipe (scan-click, Open without icon)
+- [answers 56.6e-2](answers-56-6e2-facts.md) — RunAnswers/ConflictId/settle design, answers module, no-watcher test trap
+- [settle missing side 56.6e-3b](settle-missing-side-56-6e3b.md) — Sides/AnswerOutcome/OpenConflict, leave_both settles one-side-missing settings/keymap conflicts
+- [shrink guard 56.6e-3c-1](shrink-guard-56-6e3c1.md) — Shrink/guard design, double backup site, push run event order, PBKDF2 test timeout flake
+- [exec model 56.6e-4a](exec-model-56-6e4a-facts.md) — ExecModel/visible design, dead_code expect trick, cut rule, sabotage recipe

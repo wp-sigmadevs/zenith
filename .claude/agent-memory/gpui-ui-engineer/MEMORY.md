@@ -48,3 +48,6 @@
 - [Trust via chip facts](gpui-trust-via-chip-facts.md) — shared popover_shell, label-wrap truncate test, 2-button tab-order trap (zenith_title_bar 9.3b iii)
 - [Run gate tooltip facts](gpui-run-gate-tooltip-facts.md) — hover-test tooltips, aria recording, first-gate counter (zenith_title_bar run.rs 9.4 R1)
 - [Sync status item facts](gpui-sync-status-item-facts.md) — key-up Enter trap, render-access tracking, theme dev-deps, selector width (zenith_settings_sync 56.5e-1)
+- [Passphrase cancel facts](gpui-passphrase-cancel-facts.md) — bounded cancel flag, on_focus_out, FakeKeychain write hold, nextest -E traps (zenith_settings_sync 56.6e-1)
+- [Conflict queue facts](gpui-conflict-queue-facts.md) — output elision trap, Enter on focused buttons, queue refresh rule, conflict fixtures (zenith_settings_sync 56.6e-3)
+- [Shrink dialog facts](gpui-shrink-dialog-facts.md) — held/shrink fixtures, Not now focus reuse, tie-index mutant, BSD sed && trap (zenith_settings_sync SG-2)
