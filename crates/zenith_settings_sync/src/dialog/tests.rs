@@ -1309,13 +1309,19 @@ async fn tab_order_in_the_passphrase_dialog(cx: &mut TestAppContext) {
             dialog.pass.as_ref().expect("the fields").masked(cx)
         })
     };
+    let note = |cx: &mut VisualTestContext| dialog.read_with(cx, |dialog, _| dialog.show_note);
     assert!(!show(cx));
     assert_eq!(masked(cx), [true, true]);
+    assert_eq!(note(cx), None, "nothing is said before the first toggle");
+    assert!(!shown(cx, "zenith-settings-sync-pass-note"));
     cx.simulate_keystrokes("enter");
     assert!(show(cx), "Enter on Show shows the passphrases");
     assert_eq!(masked(cx), [false, false], "Show unmasks both fields");
+    assert_eq!(note(cx), Some("Passphrases are now visible"));
+    assert!(shown(cx, "zenith-settings-sync-pass-note"));
     cx.simulate_keystrokes("enter");
     assert!(!show(cx));
+    assert_eq!(note(cx), Some("Passphrases are now hidden"));
     assert_eq!(masked(cx), [true, true], "and hiding masks them again");
     cx.simulate_keystrokes("tab");
     assert!(focused(cx, &cancel));
@@ -1581,6 +1587,16 @@ async fn copy_cut_and_kill_are_blocked_in_a_passphrase_field(cx: &mut TestAppCon
     cx.simulate_keystrokes("ctrl-e ctrl-y");
     assert_eq!(typed(cx, &dialog).0, PASS, "nothing is on the kill ring");
     assert_eq!(clipboard_text(cx).as_deref(), Some("before"));
+    // Copy as JSON carries the real text too.
+    cx.simulate_keystrokes("cmd-a");
+    cx.dispatch_action(editor::actions::CopyHighlightJson);
+    assert_eq!(
+        clipboard_text(cx).as_deref(),
+        Some("before"),
+        "copy highlight json"
+    );
+    // Back to the end of the line, nothing selected, so the paste below appends.
+    cx.simulate_keystrokes("ctrl-e");
 
     // Paste still works.
     cx.write_to_clipboard(ClipboardItem::new_string("xyz".to_owned()));

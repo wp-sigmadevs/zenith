@@ -147,6 +147,8 @@ pub(super) const MIN_HINT: &str = "At least 12 characters";
 const CHECKING: &str = "Checking the passphrase…";
 const JOIN_BODY: &str = "Your synced settings are encrypted. Enter the passphrase you chose when \
     you set up sync; it stays on this Mac in the Keychain.";
+const SHOWN_NOTE: &str = "Passphrases are now visible";
+const HIDDEN_NOTE: &str = "Passphrases are now hidden";
 const WAIT_HINT: &str = "Checking the passphrase; available when it ends";
 
 /// What the Create step's fields add up to.
@@ -336,6 +338,7 @@ impl SettingsSyncModal {
     /// can come back with Cmd-Z.
     pub(super) fn reset_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show = false;
+        self.show_note = None;
         self.pass = match self.step {
             StepKind::Create => Some(PassFields::new(true, window, cx)),
             StepKind::Join => Some(PassFields::new(false, window, cx)),
@@ -375,6 +378,7 @@ impl SettingsSyncModal {
 
     pub(super) fn set_show(&mut self, show: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.show = show;
+        self.show_note = Some(if show { SHOWN_NOTE } else { HIDDEN_NOTE });
         if let Some(pass) = &self.pass {
             pass.set_masked(!show, window, cx);
         }
@@ -451,6 +455,9 @@ impl SettingsSyncModal {
                 .message()
                 .or(step_error(setup).map(SetupError::text))
                 .map(|text| (Tone::Error, text, "zenith-settings-sync-pass-error"))
+                .or(self
+                    .show_note
+                    .map(|note| (Tone::Info, note, "zenith-settings-sync-pass-note")))
         };
         let show = self.show;
         let colors = cx.theme().colors();
@@ -471,6 +478,7 @@ impl SettingsSyncModal {
             .capture_action(|_: &actions::CopyAndTrim, _, cx| cx.stop_propagation())
             .capture_action(|_: &actions::KillRingCut, _, cx| cx.stop_propagation())
             .capture_action(|_: &actions::CutToEndOfLine, _, cx| cx.stop_propagation())
+            .capture_action(|_: &actions::CopyHighlightJson, _, cx| cx.stop_propagation())
             .on_action(cx.listener(|this, _: &menu::Confirm, window, cx| this.submit(window, cx)))
             .child(boxed("zenith-settings-sync-pass-first", &pass.first))
             .children(

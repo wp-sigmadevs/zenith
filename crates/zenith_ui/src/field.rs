@@ -331,15 +331,27 @@ pub(crate) fn inline_colors(tone: Tone, theme: &theme::Theme) -> (IconName, gpui
     (icon, tokens::readable_on(color, theme.colors().background))
 }
 
+/// What a screen reader gets for an inline message: an alert for errors and warnings, a status
+/// for the rest, and the text as the label (a `Label` inside is not in the accessibility tree).
+pub(crate) fn inline_a11y(tone: Tone, text: &SharedString) -> (Role, SharedString) {
+    let role = if matches!(tone, Tone::Error | Tone::Warn) {
+        Role::Alert
+    } else {
+        Role::Status
+    };
+    (role, text.clone())
+}
+
 impl RenderOnce for InlineMessage {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (icon, color) = inline_colors(self.tone, cx.theme());
-        let is_alert = matches!(self.tone, Tone::Error | Tone::Warn);
+        let (role, label) = inline_a11y(self.tone, &self.text);
 
         let row = h_flex()
             .id(SharedString::from(format!("inline-msg-{}", self.text)))
             .gap(px(4.))
-            .when(is_alert, |d| d.role(Role::Alert))
+            .role(role)
+            .aria_label(label)
             .child(
                 Icon::new(icon)
                     .size(IconSize::XSmall)
@@ -357,6 +369,25 @@ impl RenderOnce for InlineMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_inline_message_role_and_label() {
+        let text = SharedString::from("The passphrases do not match");
+        for (tone, role) in [
+            (Tone::Error, Role::Alert),
+            (Tone::Warn, Role::Alert),
+            (Tone::Info, Role::Status),
+            (Tone::Ok, Role::Status),
+            (Tone::Neutral, Role::Status),
+            (Tone::Agent, Role::Status),
+        ] {
+            assert_eq!(
+                inline_a11y(tone, &text),
+                (role, SharedString::from("The passphrases do not match")),
+                "{tone:?}"
+            );
+        }
+    }
     use crate::{DIALOG_CONTEXT, FocusNextControl, FocusPreviousControl, move_focus};
     use gpui::{Entity, KeyBinding};
 

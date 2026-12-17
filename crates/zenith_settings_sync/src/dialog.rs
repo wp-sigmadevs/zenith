@@ -145,6 +145,8 @@ pub(crate) struct SettingsSyncModal {
     pass: Option<PassFields>,
     /// `Show` is on: the passphrase fields are not masked.
     show: bool,
+    /// What the last `Show` toggle said, shown as a status line until the step changes.
+    show_note: Option<&'static str>,
     /// A passphrase was sent from this dialog and the session has not answered yet; the answer
     /// moves focus back into the field. (Whether one is running is the session's to say:
     /// `waiting_on_session`.)
@@ -204,6 +206,7 @@ impl SettingsSyncModal {
             finish_for: None,
             pass: None,
             show: false,
+            show_note: None,
             submitted: None,
             submit_focus: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
