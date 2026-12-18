@@ -25,6 +25,7 @@ mod local_files;
 mod merge;
 mod payload;
 mod private_fs;
+mod rekey;
 mod run;
 mod runtime;
 mod secret_name;

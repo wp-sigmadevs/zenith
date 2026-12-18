@@ -39,6 +39,7 @@ use crate::{
     },
     envelope::{Envelope, SyncError, open, seal},
     files::{FileKind, check_path},
+    gist::CheckedGist,
     github::{GithubClient, GithubError},
     local_files::{LocalFile, LocalReadError, LocalSkip, case_clashes, config_root, read_local},
     payload::{Payload, PayloadError, parse_payload, written_at},
@@ -653,8 +654,32 @@ fn set_base(state: &mut SyncState, path: &str, base: Option<FileBase>) {
 }
 
 /// A PATCH that may have landed: the answer was lost (network) or a 5xx.
-fn is_unclear(error: &GithubError) -> bool {
+pub(crate) fn is_unclear(error: &GithubError) -> bool {
     matches!(error, GithubError::Network | GithubError::Status(500..=599))
+}
+
+/// Sends `next` as the one write `gist` allows. An unclear answer is settled by one more GET: the
+/// PATCH counts as landed if the gist now holds exactly `next`; otherwise the first error stands.
+/// `RemoteChanged` comes back as it is: the caller decides whether to start over.
+pub(crate) async fn update_or_confirm(
+    client: &GithubClient,
+    gist: CheckedGist,
+    next: &Envelope,
+    gist_id: &str,
+    sync_id: &str,
+) -> Result<(), GithubError> {
+    match client.update_gist(gist, next).await {
+        Ok(_) => Ok(()),
+        Err(error) if is_unclear(&error) => {
+            // The PATCH may have landed: it did if the gist now holds our envelope.
+            let landed = client
+                .fetch_gist(gist_id, sync_id)
+                .await
+                .is_ok_and(|checked| checked.envelope() == next);
+            if landed { Ok(()) } else { Err(error) }
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Everything the blocking pass owns, so it can move into `background_spawn`.
@@ -738,21 +763,11 @@ pub(crate) async fn run(
         let mut seen = new_seen;
         let mut bases = BTreeMap::new();
         if let Some(next) = next {
-            match client.update_gist(gist, &next).await {
-                Ok(_) => {}
+            match update_or_confirm(client, gist, &next, &gist_id, &sync_id).await {
+                Ok(()) => {}
                 Err(GithubError::RemoteChanged) => {
                     work = pulled;
                     continue;
-                }
-                Err(error) if is_unclear(&error) => {
-                    // The PATCH may have landed: it did if the gist now holds our envelope.
-                    let landed = client
-                        .fetch_gist(&gist_id, &sync_id)
-                        .await
-                        .is_ok_and(|checked| checked.envelope() == &next);
-                    if !landed {
-                        return Err(RunError::Github(error));
-                    }
                 }
                 Err(error) => return Err(RunError::Github(error)),
             }
