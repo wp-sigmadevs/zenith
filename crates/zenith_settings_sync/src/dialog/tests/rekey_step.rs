@@ -1,0 +1,980 @@
+//! Changing the sync passphrase from the dialog (56.6e-6b): the section button, the form, the done
+//! step, the texts and the notices that say how a change ended when its step was closed.
+use workspace::notifications::NotificationId;
+
+use super::super::rekey_step::{
+    CAVEAT, CHANGE_HINT, CHANGE_ID, CHANGE_LABEL, CHANGE_RUNNING_HINT, CHANGE_SYNCING_HINT,
+    CHANGED_NOTE, NOT_CHANGED_NOTE, REFUSED_NOTE, REKEY_BODY, REKEY_CANCEL_HINT,
+    REKEY_CANCEL_WAITING_HINT, REKEY_CONTINUES, REKEY_FINISHING_HINT, REKEY_NOT_READY_HINT,
+    REKEY_OK_HINT, REKEY_PRIMARY, REKEY_TITLE, REKEY_WAIT_HINT, REKEY_WORKING, REKEYED_BODY,
+    REKEYED_DONE, REKEYED_TITLE, RekeyChangedNote, RekeyNotChangedNote, RekeyNote,
+    RekeyRefusedNote, RekeyUnclearNote, UNCLEAR, can_change_passphrase, rekey_note,
+};
+use super::*;
+
+const UNCLEAR_BANNER: &str = "zenith-settings-sync-rekey-unclear";
+const PASS_WORKING: &str = "zenith-settings-sync-pass-checking";
+
+async fn ready(cx: &mut TestAppContext) -> (Fx, &mut VisualTestContext) {
+    let (fx, cx) = fixture(cx, true, World::store_everything).await;
+    assert_eq!(status_of(cx, &fx), Status::Ready);
+    (fx, cx)
+}
+
+/// Opens the dialog and the form with the button, as a user does.
+fn open_form(fx: &Fx, cx: &mut VisualTestContext) -> Entity<SettingsSyncModal> {
+    let dialog = open(fx, cx);
+    click(cx, CHANGE_ID);
+    assert!(matches!(setup_of(cx, fx), Setup::Rekey { error: None, .. }));
+    dialog
+}
+
+/// Types the new passphrase in both fields.
+fn type_both(cx: &mut VisualTestContext, first: &str, second: &str) {
+    cx.simulate_input(first);
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input(second);
+}
+
+fn patches(fx: &Fx) -> usize {
+    fx.world.events().iter().filter(|event| *event == P).count()
+}
+
+fn a11y_nodes(cx: &mut VisualTestContext) -> Vec<serde_json::Value> {
+    cx.simulate_accessibility_activation();
+    let json = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.debug_a11y_tree_json().expect("a tree")
+    });
+    let tree: serde_json::Value = serde_json::from_str(&json).expect("json");
+    tree["nodes"]
+        .as_object()
+        .expect("nodes")
+        .values()
+        .map(|node| node["aria"].clone())
+        .collect()
+}
+
+/// The nodes with this role and label.
+fn nodes(cx: &mut VisualTestContext, role: &str, label: &str) -> Vec<serde_json::Value> {
+    a11y_nodes(cx)
+        .into_iter()
+        .filter(|aria| aria["role"] == role && aria["label"] == label)
+        .collect()
+}
+
+fn has_note<Id: 'static>(fx: &Fx, cx: &mut VisualTestContext) -> bool {
+    let id = NotificationId::unique::<Id>();
+    fx.workspace
+        .read_with(cx, |workspace, _| workspace.has_notification(&id))
+}
+
+/// The fields and the buttons are on screen and a passphrase change that goes through ends here.
+async fn done_fixture(cx: &mut TestAppContext) -> (Fx, &mut VisualTestContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(setup_of(cx, &fx), Setup::Rekeyed);
+    (fx, cx)
+}
+
+#[test]
+fn the_button_shows_for_a_linked_ready_synced_or_syncing_session() {
+    let time = ClockTime::new(10, 0);
+    let rows: [(Status, bool, bool); 14] = [
+        (Status::Ready, true, true),
+        (Status::Synced(time), true, true),
+        (Status::Syncing, true, true),
+        (Status::Ready, false, false),
+        (Status::Synced(time), false, false),
+        (Status::Syncing, false, false),
+        (Status::Off, true, false),
+        (Status::RateLimited(time), true, false),
+        (Status::Failed(Failure::Network), true, false),
+        (Status::NeedsYou(NeedsYou::SignIn), true, false),
+        (Status::NeedsYou(NeedsYou::Passphrase), true, false),
+        (Status::NeedsYou(NeedsYou::Conflict), true, false),
+        (Status::NeedsYou(NeedsYou::Rollback), true, false),
+        (Status::NeedsYou(NeedsYou::GistGone), true, false),
+    ];
+    for (status, linked, shown) in rows {
+        assert_eq!(can_change_passphrase(&status, linked), shown, "{status:?}");
+    }
+}
+
+/// C1: shown and described when idle; while a sync runs it stays, is described as waiting for the
+/// sync, and focus on it moves to the status row.
+#[gpui::test]
+async fn change_passphrase_button_rules(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    let dialog = open(&fx, cx);
+    assert!(shown(cx, CHANGE_ID));
+    let idle = nodes(cx, "Button", "Change passphrase...");
+    assert_eq!(idle.len(), 1);
+    assert_eq!(
+        idle[0]["description"],
+        "Opens a form to choose a new sync passphrase"
+    );
+
+    let button = dialog.read_with(cx, |dialog, _| dialog.change_passphrase_focus.clone());
+    let status = dialog.read_with(cx, |dialog, _| dialog.status_focus.clone());
+    cx.update(|window, cx| button.focus(window, cx));
+    assert!(focused(cx, &button));
+
+    fx.world.slow_next_get(Duration::from_secs(10));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+    assert!(shown(cx, CHANGE_ID), "it stays while a sync runs");
+    let busy = nodes(cx, "Button", "Change passphrase..., unavailable");
+    assert_eq!(busy[0]["description"], "Available when the sync ends");
+    assert!(!focused(cx, &button), "focus never stays on it");
+    assert!(focused(cx, &status), "it moves to the status row");
+    click(cx, CHANGE_ID);
+    assert_eq!(
+        setup_of(cx, &fx),
+        Setup::None,
+        "a disabled button opens nothing"
+    );
+
+    wait(cx, 10);
+    assert!(READY_OR_SYNCED(&status_of(cx, &fx)));
+    let idle = nodes(cx, "Button", "Change passphrase...");
+    assert_eq!(
+        idle[0]["description"],
+        "Opens a form to choose a new sync passphrase"
+    );
+}
+
+/// C2: 11 characters are too short, two different 12-character entries are a mismatch, and the
+/// primary does nothing until both agree.
+#[gpui::test]
+async fn rekey_form_rules(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    let dialog = open_form(&fx, cx);
+    assert_eq!(
+        dialog.read_with(cx, |dialog, _| dialog
+            .pass
+            .as_ref()
+            .map(|pass| pass.focus.len())),
+        Some(2),
+        "a new passphrase and its confirmation"
+    );
+    assert!(shown(cx, "zenith-settings-sync-pass-second"));
+
+    type_both(cx, "eleven char", "eleven char");
+    assert_eq!(entry_of(cx, &dialog), Entry::TooShort);
+    assert!(shown(cx, PASS_ERROR));
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(patches(&fx), 0, "11 characters send nothing");
+    assert!(matches!(setup_of(cx, &fx), Setup::Rekey { .. }));
+
+    // 12 characters against another 12: the first one counts characters, not bytes.
+    cx.simulate_keystrokes("shift-tab");
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("twelve chars");
+    cx.simulate_keystrokes("tab cmd-a");
+    cx.simulate_input("twelve chaos");
+    assert_eq!(entry_of(cx, &dialog), Entry::Mismatch);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(patches(&fx), 0, "a mismatch sends nothing");
+
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("twelve chars");
+    assert_eq!(entry_of(cx, &dialog), Entry::Ok);
+    assert_eq!(patches(&fx), 0);
+}
+
+/// The caveat word for word (not taken from the code under test): no Mac is signed out by the
+/// change, and access is revoked at the OAuth app list.
+const CAVEAT_LITERAL: &str = "Older copies stay in the gist's history on GitHub and still open \
+    with the old passphrase. To remove them, delete the gist on github.com, then choose Set up \
+    again. Changing the passphrase signs no Mac out. If a Mac or your GitHub sign-in may be in \
+    the wrong hands, revoke Zenith's access by removing Zenith at \
+    github.com/settings/applications.";
+
+/// What a screen reader reads after a dialog's title: its message.
+fn dialog_description(cx: &mut VisualTestContext, title: &str) -> Option<String> {
+    let found = nodes(cx, "AlertDialog", title);
+    assert_eq!(found.len(), 1, "one dialog called {title}");
+    found[0]["description"].as_str().map(str::to_owned)
+}
+
+/// C3: the caveat is part of the form's message, word for word, after the body.
+#[gpui::test]
+async fn rekey_caveat_shown(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    let expected = format!(
+        "Your synced settings are encrypted again with the new passphrase. Each of your other \
+         Macs asks for it at its next sync. It needs at least 12 characters.\n\n{CAVEAT_LITERAL}"
+    );
+    assert_eq!(
+        dialog_description(cx, "Change your sync passphrase"),
+        Some(expected),
+        "title, body and caveat are one message"
+    );
+    assert!(
+        !shown(cx, "zenith-settings-sync-rekey-caveat"),
+        "no body row"
+    );
+}
+
+/// C3b: the done step has the same caveat after its own body.
+#[gpui::test]
+async fn rekey_caveat_shown_on_the_done_step(cx: &mut TestAppContext) {
+    let (_fx, cx) = done_fixture(cx).await;
+    let expected = format!(
+        "Enter the new passphrase on each of your other Macs when they ask for it.\n\n{CAVEAT_LITERAL}"
+    );
+    assert_eq!(
+        dialog_description(cx, "Sync passphrase changed"),
+        Some(expected)
+    );
+    assert!(!shown(cx, "zenith-settings-sync-rekey-caveat"));
+}
+
+#[test]
+fn every_rekey_text_is_printable_ascii() {
+    let texts = [
+        CAVEAT,
+        CHANGED_NOTE,
+        CHANGE_HINT,
+        CHANGE_LABEL,
+        CHANGE_RUNNING_HINT,
+        CHANGE_SYNCING_HINT,
+        REFUSED_NOTE,
+        NOT_CHANGED_NOTE,
+        REKEY_NOT_READY_HINT,
+        REKEYED_BODY,
+        REKEYED_TITLE,
+        REKEY_BODY,
+        REKEY_CANCEL_HINT,
+        REKEY_CANCEL_WAITING_HINT,
+        REKEY_CONTINUES,
+        REKEY_FINISHING_HINT,
+        REKEY_OK_HINT,
+        REKEY_PRIMARY,
+        REKEY_TITLE,
+        REKEY_WAIT_HINT,
+        REKEY_WORKING,
+        UNCLEAR,
+    ];
+    for text in texts {
+        assert!(
+            text.chars().all(|c| (' '..='~').contains(&c)),
+            "not printable ASCII: {text}"
+        );
+        assert!(!text.contains('\u{2026}'), "{text}");
+    }
+    assert_eq!(CAVEAT, CAVEAT_LITERAL);
+    assert!(CAVEAT.contains("Changing the passphrase signs no Mac out."));
+    assert!(
+        !CAVEAT.contains("sign out and sign in"),
+        "the wrong claim is gone"
+    );
+    assert!(REKEY_WORKING.ends_with("..."));
+    assert!(CHANGE_LABEL.ends_with("..."));
+    assert_eq!(
+        REKEY_CONTINUES,
+        "Changing the sync passphrase continues in the background"
+    );
+    assert_eq!(REKEY_FINISHING_HINT, "The passphrase change is finishing");
+    assert_eq!(
+        UNCLEAR,
+        "Passphrase change unclear: if asked for a passphrase, try the new one first."
+    );
+    assert_eq!(
+        CHANGED_NOTE,
+        "Sync passphrase changed. Enter it on your other Macs when they ask."
+    );
+    assert_eq!(
+        REFUSED_NOTE,
+        "Passphrase not changed. The synced copy changed. Choose Sync now, then try again."
+    );
+}
+
+/// C4: Enter in a field sends the passphrase once and clears both fields at once; the work shows
+/// as "Changing the passphrase..." and ends on the done step.
+#[gpui::test]
+async fn rekey_submits_with_enter_and_clears(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    let dialog = open_form(&fx, cx);
+    type_both(cx, PASS, PASS);
+    assert_eq!(entry_of(cx, &dialog), Entry::Ok);
+
+    press(cx, "enter");
+    assert_eq!(
+        typed(cx, &dialog),
+        (String::new(), String::new()),
+        "the fields are empty as soon as the passphrase is sent"
+    );
+    assert!(dialog.read_with(cx, |dialog, cx| dialog.waiting_on_session(cx)));
+    assert_eq!(patches(&fx), 0, "the task has not run yet");
+    let first = field_focus(cx, &dialog, 0);
+    assert!(focused(cx, &first), "focus stays where the user types");
+    // A second Enter while it works sends nothing.
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(patches(&fx), 1, "one change, one write");
+    assert_eq!(setup_of(cx, &fx), Setup::Rekeyed);
+    assert!(dialog.read_with(cx, |dialog, _| dialog.pass.is_none()));
+    assert!(!shown(cx, SUBMIT));
+}
+
+/// C4b: while it works the line says so and the primary is described as waiting.
+#[gpui::test]
+async fn the_form_says_the_passphrase_is_being_changed(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    let dialog = open_form(&fx, cx);
+    fx.world.slow_next_patch(Duration::from_secs(10));
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert!(dialog.read_with(cx, |dialog, cx| dialog.waiting_on_session(cx)));
+    assert!(shown(cx, PASS_WORKING));
+    assert_eq!(nodes(cx, "Status", "Changing the passphrase...").len(), 1);
+    let primary = nodes(cx, "Button", "Change passphrase, unavailable");
+    assert_eq!(
+        primary[0]["description"],
+        "Changing the passphrase; available when it ends"
+    );
+    let cancel = nodes(cx, "Button", "Cancel");
+    assert_eq!(
+        cancel[0]["description"],
+        "Closes this dialog; if the new copy is already being saved, the change finishes in the background; otherwise nothing changes"
+    );
+    wait(cx, 10);
+    assert_eq!(setup_of(cx, &fx), Setup::Rekeyed);
+}
+
+/// C5: field 1, field 2, Show, Cancel, the primary, then round.
+#[gpui::test]
+async fn tab_order_in_the_rekey_step(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    let dialog = open_form(&fx, cx);
+    type_both(cx, PASS, PASS);
+    let [first, second, submit, cancel] = dialog.read_with(cx, |dialog, _| {
+        let pass = dialog.pass.as_ref().expect("the fields");
+        [
+            pass.focus[0].clone(),
+            pass.focus[1].clone(),
+            dialog.submit_focus.clone(),
+            dialog.cancel_focus.clone(),
+        ]
+    });
+    cx.simulate_keystrokes("shift-tab");
+    assert!(focused(cx, &first));
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &second), "the confirmation is second");
+    cx.simulate_keystrokes("tab");
+    for handle in [&first, &second, &submit, &cancel] {
+        assert!(!focused(cx, handle), "Show comes third");
+    }
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &cancel), "then Cancel");
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &submit), "then the primary");
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &first), "and round to the first field");
+    cx.simulate_keystrokes("shift-tab");
+    assert!(focused(cx, &submit), "backwards wraps to the primary");
+}
+
+/// C6: the done step lands on Done; Enter closes the dialog and sends nothing; Esc does too.
+#[gpui::test]
+async fn rekeyed_enter_closes_and_sends_nothing(cx: &mut TestAppContext) {
+    let (fx, cx) = done_fixture(cx).await;
+    let dialog = modal(&fx, cx).expect("the dialog");
+    let done = dialog.read_with(cx, |dialog, _| dialog.close_focus.clone());
+    assert!(shown(cx, REKEYED_DONE));
+    assert!(focused(cx, &done), "focus lands on Done");
+    let done_button = nodes(cx, "Button", "Done");
+    assert_eq!(done_button[0]["description"], "Closes this dialog");
+    let (patched, requests) = (patches(&fx), fx.world.http.count());
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(modal(&fx, cx).is_none(), "Enter on Done closes the dialog");
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    assert_eq!(patches(&fx), patched, "no second change");
+    assert_eq!(fx.world.http.count(), requests, "no request at all");
+}
+
+/// C6b: Esc closes the done step too.
+#[gpui::test]
+async fn escape_closes_the_done_step(cx: &mut TestAppContext) {
+    let (fx, cx) = done_fixture(cx).await;
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none());
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+}
+
+/// C7: a copy that changed behind the form is refused: the form stays, says why as an alert, and
+/// takes the next try; nothing was written.
+#[gpui::test]
+async fn a_refused_rekey_keeps_the_step_and_says_why(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    let dialog = open_form(&fx, cx);
+    fx.world.queue_other_writes(vec![remote(&[], 4)]);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+
+    assert!(matches!(
+        setup_of(cx, &fx),
+        Setup::Rekey {
+            error: Some(SetupError::Changed),
+            ..
+        }
+    ));
+    assert_eq!(patches(&fx), 0, "nothing was written");
+    assert!(shown(cx, PASS_ERROR));
+    let alert = nodes(
+        cx,
+        "Alert",
+        "The synced copy changed. Close this, choose Sync now, then try again.",
+    );
+    assert_eq!(alert.len(), 1, "the error is an alert");
+    // Focus goes through the dialog and into the field on the next frame.
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    let first = field_focus(cx, &dialog, 0);
+    assert!(focused(cx, &first), "focus is back in the field");
+    assert_eq!(typed(cx, &dialog), (String::new(), String::new()));
+}
+
+/// C8: the section's Tab order: status row, the checkboxes and the link, Sign out, Sync now, then
+/// Change passphrase, then the close button and round.
+#[gpui::test]
+async fn section_tab_order_with_change_passphrase(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    let dialog = open(&fx, cx);
+    let [status, link, sign_out, sync_now, change] = dialog.read_with(cx, |dialog, _| {
+        [
+            dialog.status_focus.clone(),
+            dialog.open_github_focus.clone(),
+            dialog.sign_out_focus.clone(),
+            dialog.sync_now_focus.clone(),
+            dialog.change_passphrase_focus.clone(),
+        ]
+    });
+    let all = [&status, &link, &sign_out, &sync_now, &change];
+    cx.update(|window, cx| status.focus(window, cx));
+    for _ in 0..4 {
+        cx.simulate_keystrokes("tab");
+        assert!(
+            !all.iter().any(|handle| focused(cx, handle)),
+            "a kind checkbox comes next"
+        );
+    }
+    for (handle, what) in [
+        (&link, "the gist link"),
+        (&sign_out, "Sign out"),
+        (&sync_now, "Sync now"),
+        (&change, "Change passphrase"),
+    ] {
+        cx.simulate_keystrokes("tab");
+        assert!(focused(cx, handle), "{what} comes next");
+    }
+    cx.simulate_keystrokes("tab");
+    assert!(
+        !all.iter().any(|handle| focused(cx, handle)),
+        "then the close button"
+    );
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &status), "and round to the status row");
+    cx.simulate_keystrokes("shift-tab shift-tab");
+    assert!(focused(cx, &change), "backwards wraps to the last button");
+}
+
+/// Enter on the focused button opens the form, and focus lands in its first field.
+#[gpui::test]
+async fn enter_on_the_button_opens_the_form(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    let dialog = open(&fx, cx);
+    let change = dialog.read_with(cx, |dialog, _| dialog.change_passphrase_focus.clone());
+    cx.update(|window, cx| change.focus(window, cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(matches!(setup_of(cx, &fx), Setup::Rekey { .. }));
+    let first = field_focus(cx, &dialog, 0);
+    assert!(focused(cx, &first));
+    assert_eq!(patches(&fx), 0, "opening the form writes nothing");
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none());
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+}
+
+/// C9: the toast for a closed step says it is the passphrase change that goes on, and Sign out
+/// says the change is finishing.
+#[gpui::test]
+async fn dismiss_toast_says_changing_the_passphrase(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.slow_next_patch(Duration::from_secs(10));
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert!(fx.sync.read_with(cx, |sync, _| sync.setup_finishing()));
+
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none());
+    assert!(continues_toast(&fx, cx), "the user is told it goes on");
+    assert_eq!(
+        continues_text(true),
+        "Changing the sync passphrase continues in the background"
+    );
+    assert_eq!(
+        continues_text(false),
+        "Setting up sync continues in the background"
+    );
+
+    // Another dialog while it writes: Sign out and the new button wait for it.
+    open(&fx, cx);
+    let sign_out = nodes(cx, "Button", "Sign out, unavailable");
+    assert_eq!(
+        sign_out[0]["description"],
+        "The passphrase change is finishing"
+    );
+    let change = nodes(cx, "Button", "Change passphrase..., unavailable");
+    assert_eq!(
+        change[0]["description"],
+        "Available when the passphrase change ends"
+    );
+    click(cx, CHANGE_ID);
+    assert!(
+        !matches!(setup_of(cx, &fx), Setup::Rekey { .. }),
+        "no second form while one change runs"
+    );
+
+    wait(cx, 10);
+    assert!(!continues_toast(&fx, cx), "the toast went with the task");
+    assert!(
+        has_note::<RekeyChangedNote>(&fx, cx),
+        "and the result is said"
+    );
+}
+
+/// C10a: a change that ended without its key saved says the new passphrase may be in effect, never
+/// success.
+#[gpui::test]
+async fn an_unclear_change_says_the_new_passphrase_may_be_in_effect(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.keychain.fail_next_write();
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+
+    assert_eq!(status_of(cx, &fx), Status::Failed(Failure::Keychain));
+    assert_ne!(setup_of(cx, &fx), Setup::Rekeyed);
+    assert!(!shown(cx, REKEYED_DONE), "never a success");
+    assert!(shown(cx, UNCLEAR_BANNER));
+    assert_eq!(nodes(cx, "Alert", UNCLEAR).len(), 1);
+    assert!(
+        !has_note::<RekeyChangedNote>(&fx, cx),
+        "no success notice either"
+    );
+
+    // The next load asks for the passphrase: the note is still there to say which one to try.
+    fx.sync.update(cx, |sync, cx| sync.sync_now_or_retry(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Passphrase));
+    assert!(
+        matches!(setup_of(cx, &fx), Setup::Join { .. }),
+        "the dialog asks for the passphrase"
+    );
+    assert!(shown(cx, UNCLEAR_BANNER), "and says which one to try");
+    assert_eq!(nodes(cx, "Alert", UNCLEAR).len(), 1);
+    // The field says it too, after its label.
+    let dialog = modal(&fx, cx).expect("the dialog");
+    let described = dialog.read_with(cx, |dialog, cx| {
+        dialog.pass.as_ref().expect("the fields").descriptions(cx)
+    });
+    assert_eq!(described, [Some(UNCLEAR.to_owned())]);
+}
+
+/// C10b: a dialog that never saw a change shows no such note.
+#[gpui::test]
+async fn no_note_without_an_unclear_change(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| {
+        world.store_token();
+    })
+    .await;
+    open(&fx, cx);
+    assert!(!shown(cx, UNCLEAR_BANNER));
+}
+
+/// C10c: a step closed while the change was writing: a notice says it changed.
+#[gpui::test]
+async fn a_closed_step_that_changed_the_passphrase_says_so(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.slow_next_patch(Duration::from_secs(10));
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    assert!(!has_note::<RekeyChangedNote>(&fx, cx));
+    wait(cx, 10);
+    assert!(has_note::<RekeyChangedNote>(&fx, cx));
+    assert!(!has_note::<RekeyRefusedNote>(&fx, cx));
+    assert!(!has_note::<RekeyUnclearNote>(&fx, cx));
+    assert_eq!(setup_of(cx, &fx), Setup::None, "a closed step stays closed");
+}
+
+/// C10d: a step closed (synthetically) before the refusal: a notice says nothing changed. An open
+/// step needs none.
+#[gpui::test]
+async fn a_closed_step_that_was_refused_says_so(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.slow_next_get(Duration::from_secs(5));
+    fx.world.queue_other_writes(vec![remote(&[], 4)]);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    // The step goes (as an Esc that lands once the task has begun would); the task goes on.
+    fx.sync
+        .update(cx, |sync, cx| sync.show_setup(Setup::None, cx));
+    wait(cx, 5);
+    assert_eq!(patches(&fx), 0);
+    assert!(has_note::<RekeyRefusedNote>(&fx, cx));
+    assert!(!has_note::<RekeyChangedNote>(&fx, cx));
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+}
+
+/// An open step says it itself: no notice.
+#[gpui::test]
+async fn an_open_step_needs_no_notice(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.queue_other_writes(vec![remote(&[], 4)]);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert!(!has_note::<RekeyRefusedNote>(&fx, cx));
+    assert!(!has_note::<RekeyChangedNote>(&fx, cx));
+}
+
+/// A change that ended without its key saved (the Keychain write failed): the unclear state.
+async fn unclear_fixture(cx: &mut TestAppContext) -> (Fx, &mut VisualTestContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.keychain.fail_next_write();
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::Failed(Failure::Keychain));
+    assert!(fx.sync.read_with(cx, |sync, _| sync.rekey_unclear()));
+    (fx, cx)
+}
+
+fn unclear(fx: &Fx, cx: &mut VisualTestContext) -> bool {
+    fx.sync.read_with(cx, |sync, _| sync.rekey_unclear())
+}
+
+/// S2, the reviewer's repro: the PATCH landed but its answer and the confirming GET were lost.
+/// The reload asks for the passphrase, and the dialog still says which one to try.
+#[gpui::test]
+async fn an_unclear_patch_keeps_the_note_until_the_passphrase_is_asked(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.fault_next_patch(Answer::Down, true);
+    fx.world.fault_get_after_patch(Answer::Down);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert!(unclear(&fx, cx), "the PATCH may have landed");
+    assert_ne!(setup_of(cx, &fx), Setup::Rekeyed);
+
+    // The reload reaches Ready (the link is fine); the first sync then finds the copy the old key
+    // no longer opens. Ready must not have cleared the note on the way.
+    fx.sync.update(cx, |sync, cx| sync.sync_now_or_retry(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::Ready);
+    assert!(unclear(&fx, cx), "Ready proves nothing about the key");
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Passphrase));
+    assert!(unclear(&fx, cx));
+    assert!(
+        shown(cx, UNCLEAR_BANNER),
+        "and the dialog says which one to try"
+    );
+}
+
+/// A3: the note sits right under the status row, which says it too.
+#[gpui::test]
+async fn the_unclear_note_is_under_the_status_row_and_the_row_says_it(cx: &mut TestAppContext) {
+    let (_fx, cx) = unclear_fixture(cx).await;
+    let row = cx
+        .debug_bounds("zenith-settings-sync-status-row")
+        .expect("the status row");
+    let banner = cx.debug_bounds(UNCLEAR_BANNER).expect("the note");
+    let account = cx
+        .debug_bounds("zenith-settings-sync-account")
+        .expect("the account line");
+    assert!(
+        banner.origin.y >= row.bottom() && banner.bottom() <= account.origin.y,
+        "the note sits between the status row and the account line: {row:?} {banner:?} {account:?}"
+    );
+    let rows: Vec<_> = a11y_nodes(cx)
+        .into_iter()
+        .filter(|aria| {
+            aria["role"] == "Alert"
+                && aria["label"]
+                    == "Settings sync failed: the Keychain could not complete the request"
+        })
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["description"], UNCLEAR);
+}
+
+/// C-2a: a join with the new passphrase reaches Ready, which keeps the note; the next sync that
+/// ends Synced takes the note and its notice away.
+#[gpui::test]
+async fn the_note_goes_when_a_sync_proves_the_new_passphrase(cx: &mut TestAppContext) {
+    let (fx, cx) = unclear_fixture(cx).await;
+    fx.sync.update(cx, |sync, cx| sync.sync_now_or_retry(cx));
+    cx.run_until_parked();
+    assert!(matches!(setup_of(cx, &fx), Setup::Join { .. }));
+    cx.simulate_input(PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::Ready);
+    assert!(unclear(&fx, cx), "Ready alone proves nothing about the key");
+    cx.update(|_, cx| rekey_note(RekeyNote::Unclear, cx));
+    cx.run_until_parked();
+    assert!(has_note::<RekeyUnclearNote>(&fx, cx));
+
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert!(matches!(status_of(cx, &fx), Status::Synced(_)));
+    assert!(!unclear(&fx, cx), "a sync with the new key clears it");
+    assert!(!shown(cx, UNCLEAR_BANNER));
+    assert!(!has_note::<RekeyUnclearNote>(&fx, cx), "and its notice");
+}
+
+/// C-2b: sign-out clears the note and the notices of the old change.
+#[gpui::test]
+async fn sign_out_clears_the_note_and_the_notices(cx: &mut TestAppContext) {
+    let (fx, cx) = unclear_fixture(cx).await;
+    cx.update(|_, cx| rekey_note(RekeyNote::Refused, cx));
+    cx.run_until_parked();
+    assert!(has_note::<RekeyRefusedNote>(&fx, cx));
+    click(cx, "zenith-settings-sync-sign-out");
+    assert!(!unclear(&fx, cx));
+    assert!(!shown(cx, UNCLEAR_BANNER));
+    assert!(!has_note::<RekeyRefusedNote>(&fx, cx));
+}
+
+/// C-2c: Set up again clears the note and the notices of the old change.
+#[gpui::test]
+async fn set_up_again_clears_the_note_and_the_notices(cx: &mut TestAppContext) {
+    let (fx, cx) = unclear_fixture(cx).await;
+    cx.update(|_, cx| rekey_note(RekeyNote::Refused, cx));
+    cx.run_until_parked();
+    assert!(has_note::<RekeyRefusedNote>(&fx, cx));
+    fx.sync.update(cx, |sync, cx| sync.unlink(cx));
+    cx.run_until_parked();
+    assert!(!unclear(&fx, cx));
+    assert!(!has_note::<RekeyRefusedNote>(&fx, cx));
+}
+
+/// C-3: a new change takes the notices of an older one away.
+#[gpui::test]
+async fn a_new_change_takes_the_old_notices_away(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    cx.update(|_, cx| rekey_note(RekeyNote::Refused, cx));
+    cx.run_until_parked();
+    assert!(has_note::<RekeyRefusedNote>(&fx, cx));
+    open_form(&fx, cx);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(setup_of(cx, &fx), Setup::Rekeyed);
+    assert!(
+        !has_note::<RekeyRefusedNote>(&fx, cx),
+        "the stale notice is gone"
+    );
+}
+
+/// S3: a closed step whose change stopped (GitHub refused the write) says nothing changed.
+#[gpui::test]
+async fn a_closed_step_that_stopped_says_not_changed(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.slow_next_patch(Duration::from_secs(10));
+    fx.world.fault_next_patch(Answer::status(422), false);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert!(fx.sync.read_with(cx, |sync, _| sync.setup_finishing()));
+    cx.simulate_keystrokes("escape");
+    assert!(!has_note::<RekeyNotChangedNote>(&fx, cx));
+    wait(cx, 10);
+    assert!(has_note::<RekeyNotChangedNote>(&fx, cx));
+    assert!(!has_note::<RekeyChangedNote>(&fx, cx));
+    assert!(!has_note::<RekeyUnclearNote>(&fx, cx));
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    assert!(!unclear(&fx, cx), "nothing may be in effect");
+}
+
+/// S3b: the same when GitHub rejects the token while the closed step's change writes.
+#[gpui::test]
+async fn a_closed_step_with_a_rejected_token_says_not_changed(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.slow_next_patch(Duration::from_secs(10));
+    fx.world.fault_next_patch(Answer::status(401), false);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    wait(cx, 10);
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::SignInAgain));
+    assert!(has_note::<RekeyNotChangedNote>(&fx, cx));
+    assert!(!has_note::<RekeyChangedNote>(&fx, cx));
+}
+
+/// C-4: a real Esc after the write began, then a copy that changed behind it: the notice says
+/// nothing changed.
+#[gpui::test]
+async fn a_refused_rekey_after_a_real_escape_says_so(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.queue_other_writes(vec![remote(&[], 4)]);
+    // The fresh GET inside the PATCH step comes second, after the writing flag is set.
+    fx.world.slow_get_after(1, Duration::from_secs(5));
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert!(
+        fx.sync.read_with(cx, |sync, _| sync.setup_finishing()),
+        "the task is writing"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none());
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    assert!(
+        fx.sync.read_with(cx, |sync, _| sync.is_busy()),
+        "it goes on"
+    );
+    wait(cx, 5);
+    assert_eq!(patches(&fx), 0);
+    assert!(has_note::<RekeyRefusedNote>(&fx, cx));
+    assert!(!has_note::<RekeyChangedNote>(&fx, cx));
+    assert_eq!(setup_of(cx, &fx), Setup::None, "a closed step stays closed");
+}
+
+/// C-1: while a sync runs the form's primary is off and says why; Enter sends nothing; when the
+/// sync ends the primary comes back.
+#[gpui::test]
+async fn the_form_waits_while_a_sync_runs(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    type_both(cx, PASS, PASS);
+    fx.world.slow_next_get(Duration::from_secs(10));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+    assert!(
+        matches!(setup_of(cx, &fx), Setup::Rekey { .. }),
+        "the form stays"
+    );
+    let blocked = nodes(cx, "Button", "Change passphrase, unavailable");
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked[0]["description"], "Available when the sync ends");
+    assert!(shown(cx, "zenith-settings-sync-rekey-blocked"));
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(patches(&fx), 0, "Enter sends nothing now");
+    assert!(matches!(setup_of(cx, &fx), Setup::Rekey { .. }));
+
+    wait(cx, 10);
+    assert!(READY_OR_SYNCED(&status_of(cx, &fx)));
+    assert!(!shown(cx, "zenith-settings-sync-rekey-blocked"));
+    assert_eq!(
+        nodes(cx, "Button", "Change passphrase").len(),
+        1,
+        "the primary is back"
+    );
+}
+
+/// C-1b: Cancel closes the form while it waits.
+#[gpui::test]
+async fn cancel_works_while_the_form_waits(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.slow_next_get(Duration::from_secs(10));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+    click(cx, CANCEL);
+    assert!(modal(&fx, cx).is_none());
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+}
+
+/// A1: at twice the text size in a narrow window the footer wraps: its buttons keep the width
+/// they have in a wide window (they are not squeezed), and stay inside the window.
+#[gpui::test]
+async fn the_footer_wraps_at_twice_the_text_size(cx: &mut TestAppContext) {
+    const IDS: [&str; 3] = [
+        CHANGE_ID,
+        "zenith-settings-sync-sync-now",
+        "zenith-settings-sync-sign-out",
+    ];
+    let (fx, cx) = ready(cx).await;
+    cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |size| size * 2.));
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    open(&fx, cx);
+    let wide = IDS.map(|id| cx.debug_bounds(id).expect(id).size.width);
+    cx.simulate_resize(gpui::size(gpui::px(500.), gpui::px(900.)));
+    cx.run_until_parked();
+    for (id, width) in IDS.into_iter().zip(wide) {
+        let button = cx.debug_bounds(id).expect(id);
+        assert_eq!(button.size.width, width, "{id} keeps its width: {button:?}");
+        assert!(
+            button.origin.x >= gpui::px(0.) && button.bottom_right().x <= gpui::px(500.),
+            "{id} is inside the window: {button:?}"
+        );
+    }
+}
+
+/// A2: at twice the text size in a short window the form's buttons stay inside the window (the
+/// caveat scrolls inside the message).
+#[gpui::test]
+async fn the_form_buttons_stay_inside_at_twice_the_text_size(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |size| size * 2.));
+    cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(650.)));
+    open_form(&fx, cx);
+    for id in [SUBMIT, CANCEL] {
+        let button = cx.debug_bounds(id).expect(id);
+        assert!(
+            button.bottom_right().y <= gpui::px(650.) && button.bottom_right().x <= gpui::px(1400.),
+            "{id} is inside the window: {button:?}"
+        );
+    }
+}
+
+/// A2b: the same for Done, in a window too short for the caveat as a body row.
+#[gpui::test]
+async fn done_stays_inside_at_twice_the_text_size(cx: &mut TestAppContext) {
+    let (_fx, cx) = done_fixture(cx).await;
+    cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |size| size * 2.));
+    cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(450.)));
+    cx.run_until_parked();
+    let done = cx.debug_bounds(REKEYED_DONE).expect("Done");
+    assert!(
+        done.bottom_right().y <= gpui::px(450.) && done.bottom_right().x <= gpui::px(1400.),
+        "Done is inside the window: {done:?}"
+    );
+}

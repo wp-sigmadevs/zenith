@@ -407,6 +407,8 @@ struct GistState {
     patch_delay: Option<Duration>,
     /// The next GET of the gist answers this long after it was sent.
     get_delay: Option<Duration>,
+    /// GETs that go by before `get_delay` applies.
+    get_skip: usize,
     /// The next `POST /gists` answers this long after it was sent, whatever answers it.
     post_delay: Option<Duration>,
     /// The body of every `POST /gists` served, in order.
@@ -441,6 +443,9 @@ impl FakeGist {
         let mut state = self.0.lock().expect("lock");
         if method.as_str() == "PATCH" {
             state.patch_delay.take()
+        } else if state.get_skip > 0 {
+            state.get_skip -= 1;
+            None
         } else {
             state.get_delay.take()
         }
@@ -546,6 +551,7 @@ impl World {
             patch_faulted: false,
             patch_delay: None,
             get_delay: None,
+            get_skip: 0,
             post_delay: None,
             posted: Vec::new(),
         })));
@@ -682,6 +688,14 @@ impl World {
         self.gist.0.lock().expect("lock").get_delay = Some(delay);
     }
 
+    /// The GET after the next `skip` GETs answers `delay` later (a rekey's fresh GET inside the
+    /// PATCH step comes after its first one).
+    pub fn slow_get_after(&self, skip: usize, delay: Duration) {
+        let mut state = self.gist.0.lock().expect("lock");
+        state.get_skip = skip;
+        state.get_delay = Some(delay);
+    }
+
     /// The next `POST /gists` answers `delay` later, also when an answer is queued for it.
     pub fn slow_next_post(&self, delay: Duration) {
         self.gist.0.lock().expect("lock").post_delay = Some(delay);
@@ -802,6 +816,7 @@ impl World {
         cx.update(|cx| workspace::init(app_state.clone(), cx));
         // App notifications live in a process-wide list: another test's must not show here.
         cx.update(crate::dialog::dismiss_setup_continues);
+        cx.update(crate::dialog::dismiss_rekey_notes);
         let project = project::Project::test(app_state.fs.clone(), [], cx).await;
         let (multi, vcx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));

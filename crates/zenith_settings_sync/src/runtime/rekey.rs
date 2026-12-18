@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     check_new_passphrase,
+    dialog::RekeyNote,
     github::{GithubClient, TokenFingerprint},
     rekey::{RekeyEnd, rekey_steps},
     runtime::{Op, SettingsSync},
@@ -20,12 +21,14 @@ mod tests;
 
 impl SettingsSync {
     /// A rekey task is running (the dialog waits for it).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the rekey dialog, 56.6e-6b")
-    )]
     pub(crate) fn rekey_running(&self) -> bool {
         self.busy == Some(Op::Rekey)
+    }
+
+    /// The last passphrase change may be in effect although the new key is not saved here: the
+    /// dialog says to try the new passphrase first.
+    pub(crate) fn rekey_unclear(&self) -> bool {
+        self.rekey_unclear
     }
 
     /// A rekey may start or its step may open: sync is on, nothing else runs, the session is ready
@@ -74,6 +77,8 @@ impl SettingsSync {
             return;
         };
         self.show_setup(Setup::Rekey { login, error: None }, cx);
+        // What an older change said is stale now.
+        crate::dialog::dismiss_rekey_notes(cx);
         self.busy = Some(Op::Rekey);
         let writing = Arc::new(AtomicBool::new(false));
         self.setup_writing = Some(writing.clone());
@@ -113,6 +118,12 @@ impl SettingsSync {
             return;
         }
         let open = matches!(self.setup, Setup::Rekey { .. });
+        // A step the user closed meanwhile cannot say how it ended: a notice does.
+        let closed_note = |note, cx: &mut Context<Self>| {
+            if !open {
+                crate::dialog::rekey_note(note, cx);
+            }
+        };
         match end {
             RekeyEnd::Done(state, key, warning) => {
                 self.session.state = Some(state);
@@ -120,16 +131,21 @@ impl SettingsSync {
                 if open {
                     self.show_setup(Setup::Rekeyed, cx);
                 }
+                closed_note(RekeyNote::Changed, cx);
                 if let Some(warning) = warning {
                     self.finish(warning, cx);
                 }
             }
             RekeyEnd::KeyNotSaved(status) => {
                 self.session.key = None;
+                // Before the status: whoever hears the status change reads the flag.
+                self.rekey_unclear = self.enabled;
                 self.clear_setup(cx);
                 self.finish(status, cx);
+                closed_note(RekeyNote::Unclear, cx);
             }
             RekeyEnd::Refused => {
+                closed_note(RekeyNote::Refused, cx);
                 if let Setup::Rekey { login, .. } = &self.setup {
                     let login = login.clone();
                     let error = Some(SetupError::Changed);
@@ -137,11 +153,13 @@ impl SettingsSync {
                 }
             }
             RekeyEnd::Stopped(StepStop::Rejected) => {
+                closed_note(RekeyNote::NotChanged, cx);
                 self.clear_setup(cx);
                 self.token_rejected(fingerprint, cx);
                 return;
             }
             RekeyEnd::Stopped(StepStop::Status(status)) => {
+                closed_note(RekeyNote::NotChanged, cx);
                 self.clear_setup(cx);
                 self.finish(status, cx);
             }

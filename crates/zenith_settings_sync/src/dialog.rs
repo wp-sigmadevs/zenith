@@ -31,6 +31,7 @@ use crate::{
 };
 use conflicts::ConflictQueue;
 use exec_step::ExecView;
+use rekey_step::{REKEY_CONTINUES, REKEY_FINISHING_HINT, UNCLEAR, can_change_passphrase};
 use rollback::RollbackModel;
 use steps::{CodeShown, PassFields, StepKind, step_kind};
 use sync_kinds::Kind;
@@ -39,6 +40,7 @@ mod conflicts;
 mod exec;
 mod exec_full;
 mod exec_step;
+mod rekey_step;
 mod rollback;
 mod rollback_step;
 mod steps;
@@ -145,6 +147,17 @@ pub(crate) fn dismiss_setup_continues(cx: &mut App) {
 }
 
 const SETUP_CONTINUES: &str = "Setting up sync continues in the background";
+pub(crate) use rekey_step::{RekeyNote, dismiss_rekey_notes, dismiss_unclear_note, rekey_note};
+
+/// What the toast says about a closed step that goes on: a setup or a passphrase change.
+fn continues_text(rekey: bool) -> &'static str {
+    if rekey {
+        REKEY_CONTINUES
+    } else {
+        SETUP_CONTINUES
+    }
+}
+
 const SETUP_FINISHING_HINT: &str = "Setup is finishing";
 
 pub(crate) struct SettingsSyncModal {
@@ -204,6 +217,7 @@ pub(crate) struct SettingsSyncModal {
     pub(crate) set_up_again_focus: FocusHandle,
     pub(crate) try_again_focus: FocusHandle,
     pub(crate) sync_now_focus: FocusHandle,
+    pub(crate) change_passphrase_focus: FocusHandle,
     pub(crate) keep_local_focus: FocusHandle,
     pub(crate) use_remote_focus: FocusHandle,
     pub(crate) merge_focus: FocusHandle,
@@ -275,6 +289,7 @@ impl SettingsSyncModal {
             set_up_again_focus: cx.focus_handle(),
             try_again_focus: cx.focus_handle(),
             sync_now_focus: cx.focus_handle(),
+            change_passphrase_focus: cx.focus_handle(),
             _observe: observe,
             _settings: settings,
             _focus: focus,
@@ -453,6 +468,11 @@ impl SettingsSyncModal {
                 &self.sync_now_focus,
                 wanted.sync_now && status != Status::Syncing,
             ),
+            (
+                &self.change_passphrase_focus,
+                can_change_passphrase(&status, self.sync.read(cx).linked())
+                    && self.change_passphrase_enabled(&status, cx),
+            ),
         ]
         .into_iter()
         .any(|(handle, shown)| !shown && handle.is_focused(window));
@@ -471,6 +491,11 @@ impl SettingsSyncModal {
                 .get_or_insert_default()
                 .enabled = Some(true);
         });
+    }
+
+    /// The status asks something of the user and the last passphrase change may be in effect.
+    fn rekey_unclear_shown(&self, status: &Status, cx: &App) -> bool {
+        self.sync.read(cx).rekey_unclear() && needs_attention(status)
     }
 
     fn status_row_element(&self, status: &Status, cx: &App) -> Option<impl IntoElement> {
@@ -492,6 +517,9 @@ impl SettingsSyncModal {
                         .track_focus(&self.status_focus)
                         .role(role)
                         .aria_label(look.label.clone())
+                        .when(self.rekey_unclear_shown(status, cx), |row| {
+                            row.aria_description(UNCLEAR)
+                        })
                         .gap(px(8.))
                         .px(px(10.))
                         .py(px(8.))
@@ -521,16 +549,11 @@ impl ModalView for SettingsSyncModal {
         // state file is then the task's, never a half-written one).
         // A setup that already writes is not cancelled (`cancel_setup`): say so, once.
         if self.sync.read(cx).setup_finishing() {
-            show_app_notification(NotificationId::unique::<SetupContinues>(), cx, |cx| {
+            let text = continues_text(self.sync.read(cx).rekey_running());
+            show_app_notification(NotificationId::unique::<SetupContinues>(), cx, move |cx| {
                 cx.new(|cx| {
-                    MessageNotification::zenith(
-                        SETUP_CONTINUES,
-                        None,
-                        IconName::Info,
-                        Color::Muted,
-                        cx,
-                    )
-                    .show_suppress_button(false)
+                    MessageNotification::zenith(text, None, IconName::Info, Color::Muted, cx)
+                        .show_suppress_button(false)
                 })
             });
         }
@@ -599,8 +622,11 @@ impl Render for SettingsSyncModal {
                 self.ensure_radios(gists.len(), cx);
                 return self.choose_step(&login, &gists, cx);
             }
-            Setup::Create { .. } | Setup::Join { .. } => return self.passphrase_step(&setup, cx),
-            Setup::Rekey { .. } | Setup::Rekeyed | Setup::None => {}
+            Setup::Create { .. } | Setup::Join { .. } | Setup::Rekey { .. } => {
+                return self.passphrase_step(&setup, cx);
+            }
+            Setup::Rekeyed => return self.rekeyed_step(cx),
+            Setup::None => {}
         }
         if self.queue.is_some() {
             return self.conflict_step(cx);
@@ -626,6 +652,15 @@ impl Render for SettingsSyncModal {
 
         if let Some(row) = self.status_row_element(&status, cx) {
             dialog = dialog.child(row);
+        }
+        // The last passphrase change may be in effect although this Mac has no key for it: right
+        // under the status, where the user reads what went wrong.
+        if self.rekey_unclear_shown(&status, cx) {
+            dialog = dialog.child(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-rekey-unclear".into())
+                    .child(ZBanner::new(Tone::Warn, UNCLEAR)),
+            );
         }
         if status == Status::Off || wanted.sign_in {
             let hint = if wanted.turn_on {
@@ -711,7 +746,11 @@ impl Render for SettingsSyncModal {
                         this.sync.update(cx, |sync, cx| sync.sign_out(cx))
                     }));
             if finishing {
-                button = button.aria_description(SETUP_FINISHING_HINT);
+                button = button.aria_description(if self.sync.read(cx).rekey_running() {
+                    REKEY_FINISHING_HINT
+                } else {
+                    SETUP_FINISHING_HINT
+                });
             }
             dialog = dialog.footer(
                 div()
@@ -769,6 +808,9 @@ impl Render for SettingsSyncModal {
                     .debug_selector(|| "zenith-settings-sync-sync-now".into())
                     .child(button),
             );
+        }
+        if let Some(button) = self.change_passphrase_button(&status, next(), cx) {
+            dialog = dialog.footer(button);
         }
         if wanted.sign_in {
             dialog = dialog.footer(

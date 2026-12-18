@@ -169,6 +169,10 @@ pub struct SettingsSync {
     /// PATCH, the Keychain key); `cancel_setup` then leaves the task running to its end. `None`
     /// while no such task runs.
     setup_writing: Option<Arc<AtomicBool>>,
+    /// The last passphrase change ended unclear or without the new key saved: the new passphrase
+    /// MAY be in effect. Cleared when the session is reset (sign-out, set up again) or a status
+    /// that needs nothing is reached.
+    rekey_unclear: bool,
     /// What the last finished run did, for the status item and the resolve dialog.
     last_run: Option<RunReport>,
     /// What the user answered since; handed to every run, dropped by `stop_triggers`.
@@ -213,6 +217,7 @@ impl SettingsSync {
             session: Session::default(),
             setup: Setup::None,
             setup_writing: None,
+            rekey_unclear: false,
             last_run: None,
             answers: RunAnswers::default(),
             rollback: None,
@@ -568,6 +573,8 @@ impl SettingsSync {
             return;
         }
         self.session = Session::default();
+        self.rekey_unclear = false;
+        crate::dialog::dismiss_rekey_notes(cx);
         self.clear_setup(cx);
         self.stop_triggers();
         self.notice = None;
@@ -1116,6 +1123,8 @@ impl SettingsSync {
             return;
         }
         self.session = Session::default();
+        self.rekey_unclear = false;
+        crate::dialog::dismiss_rekey_notes(cx);
         self.clear_setup(cx);
         self.stop_triggers();
         self.busy = Some(Op::Unlink);
@@ -1148,6 +1157,12 @@ impl SettingsSync {
     }
 
     fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
+        // Only a status that proves the key works clears it: Ready is reached before the gist is
+        // opened with whichever key the Keychain holds.
+        if matches!(status, Status::Off | Status::Synced(_)) && self.rekey_unclear {
+            self.rekey_unclear = false;
+            crate::dialog::dismiss_unclear_note(cx);
+        }
         self.status = status;
         cx.emit(StatusChanged(status));
         cx.notify();

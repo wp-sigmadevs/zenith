@@ -120,6 +120,7 @@ impl RenderOnce for DialogFrame {
             .py(px(12.))
             .px(px(18.))
             .gap(px(8.))
+            .flex_wrap()
             .justify_end()
             .bg(c.border)
             .border_t_1()

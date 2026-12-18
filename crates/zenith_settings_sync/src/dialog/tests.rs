@@ -4217,6 +4217,8 @@ async fn the_list_leaves_room_for_the_footer_at_twice_the_text_size(cx: &mut Tes
 
 mod full;
 
+mod rekey_step;
+
 mod rollback_step;
 
 mod sync_kinds;

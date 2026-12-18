@@ -34,7 +34,14 @@ use ui::{ToggleState, prelude::*};
 use zenith_ui::{AlertDialog, InlineMessage, TextField, Tone, ZButton, ZCheckbox, ZRadio, tokens};
 use zeroize::Zeroizing;
 
-use super::{SettingsSyncModal, paragraph, wrap};
+use super::{
+    SettingsSyncModal, paragraph,
+    rekey_step::{
+        CAVEAT, REKEY_BODY, REKEY_OK_HINT, REKEY_PRIMARY, REKEY_TITLE, REKEY_WAIT_HINT,
+        REKEY_WORKING, UNCLEAR, rekey_cancel_hint,
+    },
+    wrap,
+};
 use crate::{
     Setup, SetupError, SignInFailure, check_new_passphrase, device_flow::VERIFICATION_URI,
     gist::GistSummary,
@@ -53,11 +60,17 @@ pub(super) enum StepKind {
     Create,
     /// The passphrase of an existing gist, typed once (also re-entry after a stale key).
     Join,
+    /// A new passphrase for the gist this Mac is linked to, typed twice (56.6e-6b).
+    Rekey,
+    /// The passphrase was changed.
+    Rekeyed,
 }
 
 pub(super) fn step_kind(setup: &Setup) -> StepKind {
     match setup {
-        Setup::None | Setup::Rekey { .. } | Setup::Rekeyed => StepKind::Plain,
+        Setup::None => StepKind::Plain,
+        Setup::Rekey { .. } => StepKind::Rekey,
+        Setup::Rekeyed => StepKind::Rekeyed,
         Setup::Create { .. } => StepKind::Create,
         Setup::Join { .. } => StepKind::Join,
         Setup::Code { .. } => StepKind::Code,
@@ -231,7 +244,9 @@ pub(super) fn join_entry(first: &str) -> Entry {
 /// The error a passphrase step carries from the session.
 fn step_error(setup: &Setup) -> Option<SetupError> {
     match setup {
-        Setup::Create { error, .. } | Setup::Join { error, .. } => *error,
+        Setup::Create { error, .. } | Setup::Join { error, .. } | Setup::Rekey { error, .. } => {
+            *error
+        }
         _ => None,
     }
 }
@@ -361,10 +376,9 @@ impl PassFields {
             .collect()
     }
 
-    fn describe(&self, first: Option<&'static str>, second: Option<&'static str>, cx: &mut App) {
-        self.first.update(cx, |field, cx| {
-            field.set_aria_description(first.map(Into::into), cx)
-        });
+    fn describe(&self, first: Option<SharedString>, second: Option<&'static str>, cx: &mut App) {
+        self.first
+            .update(cx, |field, cx| field.set_aria_description(first, cx));
         if let Some(field) = &self.second {
             field.update(cx, |field, cx| {
                 field.set_aria_description(second.map(Into::into), cx)
@@ -389,7 +403,7 @@ impl SettingsSyncModal {
         self.show = false;
         self.show_note = None;
         self.pass = match self.step {
-            StepKind::Create => Some(PassFields::new(true, window, cx)),
+            StepKind::Create | StepKind::Rekey => Some(PassFields::new(true, window, cx)),
             StepKind::Join => Some(PassFields::new(false, window, cx)),
             _ => None,
         };
@@ -400,7 +414,11 @@ impl SettingsSyncModal {
     /// step shows `Create` or `Join` and the task slot holds that task.
     pub(super) fn waiting_on_session(&self, cx: &App) -> bool {
         let sync = self.sync.read(cx);
-        sync.setup_running() && matches!(sync.setup(), Setup::Create { .. } | Setup::Join { .. })
+        sync.setup_running()
+            && matches!(
+                sync.setup(),
+                Setup::Create { .. } | Setup::Join { .. } | Setup::Rekey { .. }
+            )
     }
 
     /// What each field tells a screen reader after its label: the error on the field it belongs to
@@ -413,13 +431,32 @@ impl SettingsSyncModal {
         };
         let waiting = self.waiting_on_session(cx);
         let session_error = step_error(self.sync.read(cx).setup()).map(SetupError::text);
-        let (first, second) = if waiting {
-            (Some(WAIT_HINT), None)
+        let rekey = matches!(self.sync.read(cx).setup(), Setup::Rekey { .. });
+        // The last passphrase change may be in effect: the Join field says which one to try.
+        let unclear = !pass.create && self.sync.read(cx).rekey_unclear();
+        let (first, second): (Option<SharedString>, _) = if waiting {
+            let hint = if rekey { REKEY_WAIT_HINT } else { WAIT_HINT };
+            (Some(hint.into()), None)
         } else {
             match pass.spoken_entry(cx) {
-                Entry::TooShort => (Some(SetupError::TooShort.text()), None),
-                Entry::Mismatch => (session_error.or(Some(MIN_HINT)), Some(MISMATCH)),
-                _ => (session_error.or(pass.create.then_some(MIN_HINT)), None),
+                Entry::TooShort => (Some(SetupError::TooShort.text().into()), None),
+                Entry::Mismatch => (
+                    Some(session_error.unwrap_or(MIN_HINT).into()),
+                    Some(MISMATCH),
+                ),
+                _ if unclear => (
+                    Some(match session_error {
+                        Some(error) => format!("{error}. {UNCLEAR}").into(),
+                        None => UNCLEAR.into(),
+                    }),
+                    None,
+                ),
+                _ => (
+                    session_error
+                        .or(pass.create.then_some(MIN_HINT))
+                        .map(Into::into),
+                    None,
+                ),
             }
         };
         pass.describe(first, second, cx);
@@ -442,11 +479,18 @@ impl SettingsSyncModal {
         if self.waiting_on_session(cx) {
             return;
         }
+        // A change the session cannot take now (a sync runs): the primary says so, Enter waits.
+        if matches!(self.sync.read(cx).setup(), Setup::Rekey { .. })
+            && self.rekey_blocked(cx).is_some()
+        {
+            return;
+        }
         let create = match self.sync.read(cx).setup() {
-            Setup::Create { .. } => true,
+            Setup::Create { .. } | Setup::Rekey { .. } => true,
             Setup::Join { .. } => false,
             _ => return,
         };
+        let rekey = matches!(self.sync.read(cx).setup(), Setup::Rekey { .. });
         let Some(pass) = self.pass.as_ref().filter(|pass| pass.create == create) else {
             return;
         };
@@ -455,7 +499,9 @@ impl SettingsSyncModal {
         }
         let (passphrase, _) = pass.texts(cx);
         self.sync.update(cx, |sync, cx| {
-            if create {
+            if rekey {
+                sync.change_passphrase(passphrase, cx)
+            } else if create {
                 sync.create(passphrase, cx)
             } else {
                 sync.join(passphrase, cx)
@@ -485,10 +531,11 @@ impl SettingsSyncModal {
     /// entry is valid and while the session works on the last one.
     pub(super) fn passphrase_step(&mut self, setup: &Setup, cx: &mut Context<Self>) -> AnyElement {
         let (login, create) = match setup {
-            Setup::Create { login, .. } => (login, true),
+            Setup::Create { login, .. } | Setup::Rekey { login, .. } => (login, true),
             Setup::Join { login, .. } => (login, false),
             _ => return wrap(div(), cx),
         };
+        let rekey = matches!(setup, Setup::Rekey { .. });
         let Some(pass) = self.pass.as_ref().filter(|pass| pass.create == create) else {
             // The fields come with the step change, which the next notification delivers.
             return wrap(div(), cx);
@@ -497,8 +544,12 @@ impl SettingsSyncModal {
         let entry = pass.spoken_entry(cx);
         // The line under the fields: the wait while the session checks, else the error. (The same
         // texts are the fields' descriptions; see `sync_descriptions`.)
+        let blocked = if rekey { self.rekey_blocked(cx) } else { None };
         let line = if waiting {
-            Some((Tone::Info, CHECKING, "zenith-settings-sync-pass-checking"))
+            let text = if rekey { REKEY_WORKING } else { CHECKING };
+            Some((Tone::Info, text, "zenith-settings-sync-pass-checking"))
+        } else if let Some(hint) = blocked {
+            Some((Tone::Info, hint, "zenith-settings-sync-rekey-blocked"))
         } else {
             entry
                 .message()
@@ -508,6 +559,8 @@ impl SettingsSyncModal {
                     .show_note
                     .map(|note| (Tone::Info, note, "zenith-settings-sync-pass-note")))
         };
+        // The last passphrase change may be in effect: this is where the user types which one.
+        let unclear = !create && self.sync.read(cx).rekey_unclear();
         let show = self.show;
         let colors = cx.theme().colors();
         let account = paragraph(
@@ -557,16 +610,34 @@ impl SettingsSyncModal {
                     this.set_show(*state == ToggleState::Selected, window, cx)
                 })),
             );
-        let enabled = entry == Entry::Ok && !waiting;
+        let enabled = entry == Entry::Ok && !waiting && blocked.is_none();
         let hint = if waiting {
-            WAIT_HINT
+            if rekey { REKEY_WAIT_HINT } else { WAIT_HINT }
+        } else if let Some(blocked) = blocked {
+            blocked
+        } else if rekey && entry == Entry::Ok {
+            REKEY_OK_HINT
         } else {
             entry.hint(create)
         };
-        let (title, body, primary) = if create {
-            ("Choose a sync passphrase", CREATE_BODY, "Encrypt and sync")
+        let (title, body, primary) = if rekey {
+            (
+                REKEY_TITLE,
+                format!("{REKEY_BODY}\n\n{CAVEAT}"),
+                REKEY_PRIMARY,
+            )
+        } else if create {
+            (
+                "Choose a sync passphrase",
+                CREATE_BODY.to_owned(),
+                "Encrypt and sync",
+            )
         } else {
-            ("Enter your sync passphrase", JOIN_BODY, "Unlock and sync")
+            (
+                "Enter your sync passphrase",
+                JOIN_BODY.to_owned(),
+                "Unlock and sync",
+            )
         };
         let dialog = AlertDialog::new(
             "zenith-settings-sync-pass-step",
@@ -589,6 +660,13 @@ impl SettingsSyncModal {
                             .debug_selector(|| id.into())
                             .child(InlineMessage::new(tone, text)),
                     )
+                })
+                .when(unclear, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "zenith-settings-sync-rekey-unclear".into())
+                            .child(InlineMessage::new(Tone::Warn, UNCLEAR)),
+                    )
                 }),
         )
         .footer(
@@ -597,7 +675,11 @@ impl SettingsSyncModal {
                 .child(
                     ZButton::secondary("zenith-settings-sync-cancel", "Cancel")
                         .medium()
-                        .aria_description(cancel_hint(waiting))
+                        .aria_description(if rekey {
+                            rekey_cancel_hint(waiting)
+                        } else {
+                            cancel_hint(waiting)
+                        })
                         .tab_index(show_index + 1)
                         .track_focus(&self.cancel_focus)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
@@ -623,9 +705,10 @@ impl SettingsSyncModal {
     pub(super) fn step_landing(&self, step: StepKind) -> Option<&FocusHandle> {
         match step {
             StepKind::Plain => None,
-            StepKind::Create | StepKind::Join => {
+            StepKind::Create | StepKind::Join | StepKind::Rekey => {
                 self.pass.as_ref().and_then(|pass| pass.focus.first())
             }
+            StepKind::Rekeyed => Some(&self.close_focus),
             StepKind::Code => Some(&self.open_github_focus),
             StepKind::Denied => Some(&self.close_focus),
             StepKind::Expired => Some(&self.try_again_focus),
