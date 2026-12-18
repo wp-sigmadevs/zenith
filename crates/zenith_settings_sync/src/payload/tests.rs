@@ -406,3 +406,52 @@ fn written_at_makes_text_that_a_payload_accepts() {
     assert_eq!(written_at(now), "2026-12-15T12:04:05Z");
     assert!(Payload::build(&written_at(now), "0123abcd", BTreeMap::new(), vec![]).is_ok());
 }
+
+#[test]
+fn written_at_text_is_the_saved_date() {
+    assert_eq!(
+        build(&[]).unwrap().written_at_text().as_deref(),
+        Some(WRITTEN_AT)
+    );
+    let parsed = parse_payload(&build(&[]).unwrap().to_bytes().unwrap()).unwrap();
+    assert_eq!(parsed.written_at_text().as_deref(), Some(WRITTEN_AT));
+}
+
+#[test]
+fn written_at_text_gives_nothing_that_is_not_printable_ascii() {
+    let payload = build(&[]).unwrap();
+    let long = "1".repeat(33);
+    for text in [
+        "2026-12-15\n10:00:00Z",
+        "2026-12-15\u{202E}10:00:00Z",
+        "2026-12-15\u{200B}10:00:00Z",
+        "\u{FF12}\u{FF10}",
+        "x\u{7f}",
+        "",
+        long.as_str(),
+    ] {
+        let hostile = Payload {
+            written_at: text.to_string(),
+            ..payload.clone()
+        };
+        assert_eq!(hostile.written_at_text(), None, "{text:?}");
+        assert_eq!(printable_ascii(text), None, "{text:?}");
+    }
+    assert_eq!(printable_ascii(&"1".repeat(32)), Some("1".repeat(32)));
+    assert_eq!(printable_ascii(" ~"), Some(" ~".to_string()));
+}
+
+#[test]
+fn a_date_with_control_or_non_ascii_characters_never_parses() {
+    for date in ["2026-12-15\n10:00:00Z", "2026-12-15T10:00:00\u{200B}", ""] {
+        let json = format!(
+            "{{\"written_at\":{},\"machine\":\"{MACHINE}\",\"files\":{{}},\"extensions\":[]}}",
+            serde_json::to_string(date).unwrap()
+        );
+        assert_eq!(
+            parse_err(json.as_bytes()),
+            PayloadError::BadField("written_at"),
+            "{date:?}"
+        );
+    }
+}

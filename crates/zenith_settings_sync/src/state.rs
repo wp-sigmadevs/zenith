@@ -32,7 +32,7 @@ pub enum StateError {
 }
 
 /// Gist ids are lowercase hex.
-fn is_gist_id(id: &str) -> bool {
+pub(crate) fn is_gist_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 

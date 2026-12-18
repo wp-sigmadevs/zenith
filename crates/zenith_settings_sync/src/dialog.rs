@@ -37,6 +37,7 @@ mod conflicts;
 mod exec;
 mod exec_full;
 mod exec_step;
+mod rollback;
 mod steps;
 #[cfg(test)]
 mod tests;

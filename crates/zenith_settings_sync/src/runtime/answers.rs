@@ -169,7 +169,22 @@ impl SettingsSync {
 
     /// The rollback the last run refused: the remote generation and the highest one seen.
     pub fn rollback(&self) -> Option<Rollback> {
-        self.rollback.filter(|_| self.answerable())
+        self.rollback
+            .as_ref()
+            .filter(|_| self.answerable())
+            .map(|(rollback, _)| *rollback)
+    }
+
+    /// When the remote copy of the refused rollback was saved, as printable ASCII (the decrypted
+    /// `written_at`); `None` when there is no rollback or the date was not printable.
+    pub fn rollback_saved_at(&self) -> Option<&str> {
+        let (_, saved_at) = self.rollback.as_ref().filter(|_| self.answerable())?;
+        saved_at.as_deref()
+    }
+
+    /// The gist this Mac is linked to; `github::gist_page` makes the `Open gist` link from it.
+    pub fn gist_id(&self) -> Option<&str> {
+        self.session.state.as_ref()?.gist_id.as_deref()
     }
 
     /// `Use it anyway` for `shown` (what `rollback` gave the dialog): recorded only while the last

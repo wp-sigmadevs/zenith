@@ -191,6 +191,23 @@ impl Payload {
     pub fn extensions(&self) -> &[String] {
         &self.extensions
     }
+
+    /// When the payload was saved, as text for the rollback prompt: `None` unless it is
+    /// printable ASCII (see [`printable_ascii`]). `validate` already holds it to the date form.
+    pub fn written_at_text(&self) -> Option<String> {
+        printable_ascii(&self.written_at)
+    }
+}
+
+/// Most characters of a remote date that may reach UI text.
+const MAX_DATE_CHARS: usize = 32;
+
+/// `text` when it is 1 to 32 characters, all printable ASCII (0x20 to 0x7E); otherwise `None`, so
+/// a control, bidi or other non-ASCII character of a remote string never reaches UI text.
+pub(crate) fn printable_ascii(text: &str) -> Option<String> {
+    let ok = (1..=MAX_DATE_CHARS).contains(&text.len())
+        && text.bytes().all(|b| matches!(b, b' '..=b'~'));
+    ok.then(|| text.to_string())
 }
 
 /// Every check on a payload's parts, in order: counts, fields, then per file path, duplicate,

@@ -971,3 +971,55 @@ async fn s_a_a_merge_answer_for_a_conflict_that_cannot_merge_is_ignored(cx: &mut
     );
     assert!(sync.read_with(cx, |sync, _| sync.answers().resolutions.is_empty()));
 }
+
+#[gpui::test]
+async fn rollback_carries_the_saved_date_and_the_gist(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    world.write_config("settings.json", OLD);
+    let sync = ready(cx, &world, &seen_42());
+    sync.read_with(cx, |sync, _| {
+        assert_eq!(sync.rollback_saved_at(), None);
+        assert_eq!(sync.gist_id(), Some(crate::test_support::GIST_ID));
+    });
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), ROLLBACK);
+    // The date the other machine saved the copy (`remote` writes it at 10:00 on 2026-12-15).
+    sync.read_with(cx, |sync, _| {
+        assert_eq!(sync.rollback_saved_at(), Some("2026-12-15T10:00:00Z"));
+    });
+    // It goes with the rollback: gone when the answer is accepted and the run ends well.
+    assert!(accept(cx, &sync));
+    go(cx, &sync);
+    sync.read_with(cx, |sync, _| {
+        assert_eq!(sync.rollback(), None);
+        assert_eq!(sync.rollback_saved_at(), None);
+    });
+}
+
+#[gpui::test]
+async fn an_accept_for_one_version_does_not_accept_the_next(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    world.write_config("settings.json", OLD);
+    let sync = ready(cx, &world, &seen_42());
+    go(cx, &sync);
+    let shown = sync.read_with(cx, |sync, _| sync.rollback()).unwrap();
+    for other in [
+        Rollback {
+            remote: shown.remote + 1,
+            ..shown
+        },
+        Rollback {
+            seen: shown.seen + 1,
+            ..shown
+        },
+    ] {
+        assert!(!sync.update(cx, |sync, _| sync.accept_rollback(other)));
+        assert_eq!(
+            sync.read_with(cx, |sync, _| sync.answers().accept_rollback),
+            None
+        );
+    }
+    assert!(sync.update(cx, |sync, _| sync.accept_rollback(shown)));
+}

@@ -186,7 +186,8 @@ pub(crate) enum RunError {
     Open(SyncError),
     /// The decrypted payload is not valid.
     RemoteInvalid,
-    Rollback(Rollback),
+    /// What was refused, and when the remote copy was saved (`Payload::written_at_text`).
+    Rollback(Rollback, Option<String>),
     /// The settings folder is missing or not a real folder.
     Folder,
     TooManyFiles,
@@ -216,7 +217,7 @@ impl RunError {
             Self::NotLinked => Status::NeedsYou(NeedsYou::FinishSetup),
             Self::Open(SyncError::Decrypt) => Status::NeedsYou(NeedsYou::Passphrase),
             Self::Open(_) | Self::RemoteInvalid => Status::Failed(Failure::RemoteInvalid),
-            Self::Rollback(_) => Status::NeedsYou(NeedsYou::Rollback),
+            Self::Rollback(..) => Status::NeedsYou(NeedsYou::Rollback),
             Self::Folder => Status::Failed(Failure::Folder),
             Self::TooManyFiles => Status::NeedsYou(NeedsYou::TooManyFiles),
             Self::Build(
@@ -355,7 +356,9 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
         exec_approved: &inputs.answers.exec_approved,
     };
     let (mut plans, new_seen) = match plan_run(&generations, &inputs_by_path, &options) {
-        RunOutcome::Rollback(rollback) => return Err(RunError::Rollback(rollback)),
+        RunOutcome::Rollback(rollback) => {
+            return Err(RunError::Rollback(rollback, payload.written_at_text()));
+        }
         RunOutcome::Files { plans, new_seen } => (plans, new_seen),
     };
     // A conflict whose id matches an answer is resolved; any other stays open and says its id.
@@ -373,8 +376,9 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
             .get(&plan.path)
             .filter(|(answered, _)| *answered == id)
         {
-            plan.action = resolve_conflict(&generations, &plan.path, input, &options, resolution)
-                .map_err(RunError::Rollback)?;
+            plan.action =
+                resolve_conflict(&generations, &plan.path, input, &options, resolution)
+                    .map_err(|rollback| RunError::Rollback(rollback, payload.written_at_text()))?;
         }
         if matches!(plan.action, FileAction::Conflict { .. }) {
             conflict_ids.insert(

@@ -23,7 +23,7 @@ use ring::digest;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use crate::SyncError;
+use crate::{SyncError, state::is_gist_id};
 
 /// Public OAuth App id of "Zenith Settings Sync"; device flow needs no client secret.
 pub const CLIENT_ID: &str = "Ov23liy6tK7LSSDj64CV";
@@ -32,6 +32,8 @@ pub const GIST_FILE: &str = "zenith-settings-sync.json";
 pub const GIST_DESCRIPTION: &str = "Zenith settings sync (encrypted). Do not edit.";
 /// An OAuth app cannot revoke a token without its client secret, so sign-out links here.
 pub const REVOKE_URL: &str = "https://github.com/settings/applications";
+/// The page of a gist, for `gist_page`; no `/revisions`, no query.
+pub const GIST_PAGE: &str = "https://gist.github.com/";
 pub const MAX_BODY_BYTES: u64 = 2 * 1024 * 1024;
 pub const API: &str = "https://api.github.com";
 /// Checked against docs.github.com/en/rest/about-the-rest-api/api-versions on 2026-12-07.
@@ -205,6 +207,13 @@ pub fn gist_url(id: &str) -> Result<String, GithubError> {
     } else {
         Err(GithubError::Malformed)
     }
+}
+
+/// The web page of gist `id`, only for a gist id as the sync state holds it (`is_gist_id`: 1 to 64
+/// lowercase hex characters). Anything else (a `/`, `..`, a `?`, a `#`, a space) gives `None`, so
+/// a hostile value cannot steer the link elsewhere.
+pub fn gist_page(id: &str) -> Option<String> {
+    is_gist_id(id).then(|| format!("{GIST_PAGE}{id}"))
 }
 
 /// The one GitHub login rule: 1 to 39 letters, digits or `-`. `connect`, the Keychain and the
@@ -1017,5 +1026,40 @@ mod tests {
             get(&transport, "https://api.github.com/user").await,
             Err(GithubError::Network)
         );
+    }
+}
+
+#[cfg(test)]
+mod gist_page_tests {
+    use super::gist_page;
+
+    #[test]
+    fn gist_page_is_made_only_for_a_real_gist_id() {
+        assert_eq!(
+            gist_page("aa5a315d61ae9438b18d").as_deref(),
+            Some("https://gist.github.com/aa5a315d61ae9438b18d")
+        );
+        let longest = "a".repeat(64);
+        assert_eq!(
+            gist_page(&longest),
+            Some(format!("https://gist.github.com/{longest}"))
+        );
+        for id in [
+            "",
+            "../x",
+            "aa5a/..",
+            "aa5a/revisions",
+            "aa5a?x=1",
+            "aa5a#frag",
+            "aa5a b",
+            "aa5a\n",
+            "AA5A315D",
+            "aa5g",
+            "aa5a.evil.example",
+            "\u{FF41}\u{FF41}",
+            &"a".repeat(65),
+        ] {
+            assert_eq!(gist_page(id), None, "{id:?}");
+        }
     }
 }
