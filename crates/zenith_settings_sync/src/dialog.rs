@@ -15,7 +15,7 @@ use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     Role, SharedString, Subscription, Window,
 };
-use settings::update_settings_file;
+use settings::{SettingsStore, update_settings_file};
 use ui::{CommonAnimationExt as _, prelude::*};
 use workspace::{
     DismissDecision, ModalView, Workspace,
@@ -33,6 +33,7 @@ use conflicts::ConflictQueue;
 use exec_step::ExecView;
 use rollback::RollbackModel;
 use steps::{CodeShown, PassFields, StepKind, step_kind};
+use sync_kinds::Kind;
 
 mod conflicts;
 mod exec;
@@ -41,6 +42,7 @@ mod exec_step;
 mod rollback;
 mod rollback_step;
 mod steps;
+mod sync_kinds;
 #[cfg(test)]
 mod tests;
 
@@ -187,6 +189,8 @@ pub(crate) struct SettingsSyncModal {
     exec_stale: bool,
     /// The rollback step (56.6e-5b): built when the status is a rollback, dropped with the dialog.
     rollback: Option<RollbackModel>,
+    /// Focus inside the kind checkboxes' group (not a Tab stop): the dialog moves it when they go.
+    kinds_focus: FocusHandle,
     pub(crate) status_focus: FocusHandle,
     pub(crate) submit_focus: FocusHandle,
     pub(crate) cancel_focus: FocusHandle,
@@ -204,6 +208,8 @@ pub(crate) struct SettingsSyncModal {
     pub(crate) use_remote_focus: FocusHandle,
     pub(crate) merge_focus: FocusHandle,
     _observe: Subscription,
+    /// The kind checkboxes show settings: they redraw when the settings change (56.6e-5c).
+    _settings: Subscription,
     _focus: Subscription,
 }
 
@@ -221,6 +227,7 @@ impl SettingsSyncModal {
             this.follow(window, cx);
             cx.notify();
         });
+        let settings = cx.observe_global::<SettingsStore>(|_, cx| cx.notify());
         let (status, signed_in, notice, step) = sync.update(cx, |sync, _| {
             (
                 *sync.status(),
@@ -251,6 +258,7 @@ impl SettingsSyncModal {
             exec: None,
             exec_stale: false,
             rollback: None,
+            kinds_focus: cx.focus_handle(),
             keep_local_focus: cx.focus_handle(),
             use_remote_focus: cx.focus_handle(),
             merge_focus: cx.focus_handle(),
@@ -268,6 +276,7 @@ impl SettingsSyncModal {
             try_again_focus: cx.focus_handle(),
             sync_now_focus: cx.focus_handle(),
             _observe: observe,
+            _settings: settings,
             _focus: focus,
         };
         this.ensure_listed_radios(cx);
@@ -412,6 +421,21 @@ impl SettingsSyncModal {
             cx.on_next_frame(window, |this, window, cx| {
                 this.focus_first_field(window, cx)
             });
+        }
+        // The kind checkboxes or the gist link went away under focus (sync switched off, a
+        // sign-out, a rejected token): focus would be left on nothing, so it goes where `landing`
+        // says. Checked before the early return: the status may not have changed for the dialog.
+        if step == StepKind::Plain
+            && self.queue.is_none()
+            && self.exec.is_none()
+            && self.rollback.is_none()
+        {
+            let kinds_gone = !self.kinds_shown(cx) && self.kinds_focus.contains_focused(window, cx);
+            let link_gone =
+                self.gist_link_target(cx).is_none() && self.open_github_focus.is_focused(window);
+            if kinds_gone || link_gone {
+                self.landing(&status).clone().focus(window, cx);
+            }
         }
         if self.last == (status, signed_in) {
             return;
@@ -627,14 +651,37 @@ impl Render for SettingsSyncModal {
                     ),
             );
         }
-        if let Some(login) = &login {
-            dialog = dialog
-                .child(paragraph(
-                    "zenith-settings-sync-account",
-                    format!("Signed in to GitHub as @{login}"),
-                    text,
-                ))
-                .child(paragraph("zenith-settings-sync-never", NEVER_SYNCED, muted));
+        // Tab order: the close button (0), the status row (1), the kind checkboxes and the gist
+        // link when they show (they sit above the buttons), then the buttons left to right.
+        let mut index = 1;
+        let mut next = move || {
+            index += 1;
+            index
+        };
+        // A run holds the GitHub client, so `login` is `None` while one goes; the link does not
+        // change, so the account line, the kind checkboxes (which stay usable) and the gist link
+        // stay and nothing moves.
+        let account = login.or_else(|| self.sync.read(cx).signed_in_login().map(str::to_owned));
+        if let Some(account) = &account {
+            dialog = dialog.child(paragraph(
+                "zenith-settings-sync-account",
+                format!("Signed in to GitHub as @{account}"),
+                text,
+            ));
+        }
+        if self.kinds_shown(cx) {
+            let first = next();
+            for _ in 1..Kind::ALL.len() {
+                next();
+            }
+            dialog = dialog.child(self.kind_checkboxes(first, cx));
+            if self.gist_link_target(cx).is_some() {
+                dialog = dialog.child(self.gist_link(next(), cx));
+            }
+        }
+        // The dialog is centred, so a line that came and went with a run would move everything.
+        if account.is_some() {
+            dialog = dialog.child(paragraph("zenith-settings-sync-never", NEVER_SYNCED, muted));
         } else if let Some(notice) = notice {
             dialog = dialog.child(
                 div()
@@ -650,12 +697,6 @@ impl Render for SettingsSyncModal {
             );
         }
 
-        // Tab order: the close button (0), the status row (1), then the buttons left to right.
-        let mut index = 1;
-        let mut next = move || {
-            index += 1;
-            index
-        };
         if wanted.sign_out {
             // A setup that is writing ends first (`setup_finishing`); sign-out would cut it off.
             let finishing = self.sync.read(cx).setup_finishing();

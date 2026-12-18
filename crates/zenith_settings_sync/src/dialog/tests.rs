@@ -457,6 +457,15 @@ async fn tab_cycles_the_section(cx: &mut TestAppContext) {
         ]
     });
     assert!(focused(cx, &handles[0]));
+    // The four kind checkboxes (no handle of their own) come first (56.6e-5c). The gist link does
+    // not: this Mac is signed in to another account, so it is not linked here.
+    for _ in 0..4 {
+        cx.simulate_keystrokes("tab");
+        assert!(
+            !handles.iter().any(|handle| focused(cx, handle)),
+            "a kind checkbox comes next"
+        );
+    }
     // Forward from the status row through the buttons, past the close button, and round.
     for (at, what) in [
         (1, "Sign out"),
@@ -4209,3 +4218,5 @@ async fn the_list_leaves_room_for_the_footer_at_twice_the_text_size(cx: &mut Tes
 mod full;
 
 mod rollback_step;
+
+mod sync_kinds;

@@ -68,7 +68,8 @@ pub struct ZenithSettingsContent {
     pub updates: Option<ZenithUpdatesSettingsContent>,
     /// Settings for the terminal.
     pub terminal: Option<ZenithTerminalSettingsContent>,
-    /// Settings for syncing settings through a private GitHub gist.
+    /// Settings for syncing settings through a secret GitHub gist: unlisted, but anyone with the
+    /// link can read it; the contents are encrypted.
     pub sync: Option<ZenithSyncSettingsContent>,
 }
 
@@ -519,8 +520,9 @@ pub struct ZenithScratchesSettingsContent {
     pub project_panel_node: Option<bool>,
 }
 
-/// Settings for syncing settings through a private GitHub gist. They belong to this machine:
-/// `zenith.sync` is never uploaded and a pull never changes it.
+/// Settings for syncing settings through a secret GitHub gist: unlisted, but anyone with the link
+/// can read it; the contents are encrypted. They belong to this machine: `zenith.sync` is never
+/// uploaded and a pull never changes it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct ZenithSyncSettingsContent {
     /// Whether settings sync runs on this machine.

@@ -199,6 +199,22 @@ impl SettingsSync {
         self.rollback_held()?.saved_at
     }
 
+    /// The login this Mac is linked to while it is signed in: sync is on, the sync key is loaded
+    /// (it is set only after the account check, and sign-out and a rejected token clear it) and
+    /// the state names the account. Unlike `login`, it stays set while a run holds the GitHub
+    /// client, so a view of the link need not flicker during a sync.
+    pub fn signed_in_login(&self) -> Option<&str> {
+        if !self.answerable() || self.session.key.is_none() {
+            return None;
+        }
+        self.session.state.as_ref()?.login.as_deref()
+    }
+
+    /// Whether this Mac is linked and signed in (`signed_in_login` is set).
+    pub fn linked(&self) -> bool {
+        self.signed_in_login().is_some()
+    }
+
     /// The gist this Mac is linked to; `github::gist_page` makes the `Open gist` link from it.
     pub fn gist_id(&self) -> Option<&str> {
         let state = self.session.state.as_ref().filter(|_| self.answerable())?;
