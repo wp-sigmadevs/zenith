@@ -2,7 +2,13 @@
 
 Rules still hold: push only on the owner's explicit "push"; Sonnet builds, Opus plans/reviews T2, never Fable; gates unpiped + rc; sabotage every new test (copy+touch restore); `export CARGO_INCREMENTAL=0; unset DEVELOPER_DIR`; `df -k ~` >= 30 GiB; never change an existing test (stop and flag).
 
-### Update 2026-12-18 (read this first; the sections below are older)
+### Update 2026-12-18 (evening) (read this first; the sections below are older)
+- Done, built, Opus-reviewed, committed AND pushed (origin head `47d1ea08d9`): e5a `a8fa67a3a0` rollback runtime and pure model (security ship, no MUST/SHOULD); e5b `9f19daf016` rollback step view (C1 fixed: accept bound to the copy shown via `CopyId`; security ship with 1 low SHOULD, accessibility round 1 fixed + delta ship; nextest 813); e5c `47d1ea08d9` four kind checkboxes + Open gist link (security ship, accessibility MUST fixed + delta pass; nextest 834). The e4b/e4c "NOT pushed" note below is out of date: they are pushed.
+- Next: e5d (Keep this Mac's copy), then e6a/e6b. Plan rows: UI-56 §7 56.6e-5a/b/c.
+- Open (new): a kind unchecked during a run is still synced by that run (no visible note); a checkbox write during a pull of settings.json can be overwritten by that pull (5/10); the Open gist link stays after GistGone; an accept survives a non-rollback failed run (documented in `RunAnswers`; owner decision pending); real-app check (VoiceOver, 2x text, short window) owed by the owner, bundle build ON HOLD; e5d and e6a/e6b not built. Open owner decisions below are unchanged.
+- The "Plan-doc fixes still to apply" under the e5 plan are now applied.
+
+### Update 2026-12-18 (earlier)
 - e4b `6874f5178f` and e4c `2cab894c5d`, `60b420ba69`, `9c53831fcc` are built, Opus-reviewed (final review: no MUST/SHOULD) and committed LOCALLY. Last pushed head `238e1790e1`; NOT pushed (owner has not said "push"; run `git log --oneline origin/ui/00-design-tokens..HEAD` + `git show --stat` first). Gates after the last edit: fmt rc 0, nextest 860/860 rc 0, clippy rc 0, `cargo check -p zenith` rc 0, grep gates rc 1.
 - Next: owner "push", then e5a rollback UI (plan below), e5b, e5c, e5d, e6a/e6b. Real-app check of e4b/e4c still owed (VoiceOver, 2x text, short window, "Widen the window" notice, 2 px focus ring).
 - Open (owner): S1b collapse long space runs; appearance keys sync without a confirm; `exec_page` guard; `whole_rows` vs window bounds; C2 font test; cap on very long synced values.
