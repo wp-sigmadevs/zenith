@@ -336,7 +336,9 @@ impl RenderOnce for AlertDialog {
             .px(px(20.))
             .pb(px(16.))
             .gap(px(8.))
-            .child(div().flex_1())
+            // Many or long buttons wrap to a second row instead of leaving the dialog.
+            .flex_wrap()
+            .justify_end()
             .children(self.footer);
 
         let frame = v_flex()

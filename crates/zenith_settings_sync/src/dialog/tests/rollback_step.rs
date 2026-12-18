@@ -1,5 +1,6 @@
 //! The rollback step of the dialog (56.6e-5b): what it shows, which buttons it has, and that
 //! only the first click of `Use it anyway` accepts, once, for the copy that was shown.
+use super::super::rollback::Button;
 use super::*;
 use crate::{Rollback, run::CopyId};
 
@@ -11,6 +12,11 @@ const OPEN_GIST: &str = "zenith-settings-sync-rollback-open-gist";
 const NOT_NOW_BUTTON: &str = "zenith-settings-sync-rollback-not-now";
 const USE_ANYWAY: &str = "zenith-settings-sync-rollback-use-anyway";
 const NOTE: &str = "zenith-settings-sync-rollback-note";
+const KEEP_LOCAL: &str = "zenith-settings-sync-rollback-keep-local";
+const KEEP_WARNING_TEXT: &str = "zenith-settings-sync-rollback-keep-warning";
+const NEW: &str = r#"{"theme":"B"}"#;
+const FIVE: &str =
+    r#"{"theme":"One Dark","vim_mode":true,"tab_size":2,"ui_font_size":16,"buffer_font_size":14}"#;
 const GIST_PAGE: &str = "https://gist.github.com/aa5a315d61ae9438b18d";
 const SHOWN: Rollback = Rollback {
     remote: 40,
@@ -106,15 +112,21 @@ async fn the_step_names_the_versions_and_has_only_its_buttons(cx: &mut TestAppCo
 async fn the_step_opens_on_not_now_and_tab_cycles(cx: &mut TestAppContext) {
     let (fx, cx) = rollback_fixture(cx).await;
     let dialog = open(&fx, cx);
-    let [link, not_now, use_anyway] = [
+    let [link, not_now, keep, use_anyway] = [
         |d: &SettingsSyncModal| d.open_github_focus.clone(),
         |d: &SettingsSyncModal| d.cancel_focus.clone(),
+        |d: &SettingsSyncModal| d.keep_local_focus.clone(),
         |d: &SettingsSyncModal| d.submit_focus.clone(),
     ]
     .map(|pick| dialog.read_with(cx, |dialog, _| pick(dialog)));
     assert!(focused(cx, &not_now), "the dialog opens on Not now");
     cx.simulate_keystrokes("tab");
-    assert!(focused(cx, &use_anyway), "Use it anyway follows Not now");
+    assert!(focused(cx, &keep), "Keep this Mac's copy follows Not now");
+    cx.simulate_keystrokes("tab");
+    assert!(
+        focused(cx, &use_anyway),
+        "Use it anyway follows Keep this Mac's copy"
+    );
     cx.simulate_keystrokes("tab");
     assert!(focused(cx, &link), "and round to Open gist");
     cx.simulate_keystrokes("tab");
@@ -325,16 +337,19 @@ async fn without_a_gist_id_there_is_no_link(cx: &mut TestAppContext) {
     );
     assert!(!shown(cx, OPEN_GIST));
     assert!(shown(cx, NOT_NOW_BUTTON) && shown(cx, USE_ANYWAY));
-    let [not_now, use_anyway] = [
+    let [not_now, keep, use_anyway] = [
         |d: &SettingsSyncModal| d.cancel_focus.clone(),
+        |d: &SettingsSyncModal| d.keep_local_focus.clone(),
         |d: &SettingsSyncModal| d.submit_focus.clone(),
     ]
     .map(|pick| dialog.read_with(cx, |dialog, _| pick(dialog)));
     cx.update(|window, cx| not_now.focus(window, cx));
     cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &keep));
+    cx.simulate_keystrokes("tab");
     assert!(focused(cx, &use_anyway));
     cx.simulate_keystrokes("tab");
-    assert!(focused(cx, &not_now), "two stops only");
+    assert!(focused(cx, &not_now), "three stops only");
 }
 
 #[gpui::test]
@@ -441,4 +456,341 @@ fn not_now_says_the_note_the_run_or_what_it_does() {
     assert_eq!(stale, format!("{STALE_NOTE} {plain}"));
     assert_eq!(not_now_hint(true, Some(STALE_NOTE)), SYNCING_HINT);
     assert_eq!(not_now_hint(true, None), SYNCING_HINT);
+}
+
+/// Seen 42, the gist at 40 holds `OLD`, this Mac holds `local` and last synced `base`.
+async fn keep_fixture<'a>(
+    cx: &'a mut TestAppContext,
+    local: &str,
+    base: &[(&str, &str)],
+) -> (Fx, &'a mut VisualTestContext) {
+    let state = crate::test_support::bases(base)
+        .replace(r#""generation_seen":3"#, r#""generation_seen":42"#);
+    let (fx, cx) = fixture(cx, true, |world| {
+        world.set_remote(&remote(&[(SETTINGS, OLD)], 40));
+        world.write_config(SETTINGS, local);
+        world.store_state(&state);
+        world.store_token();
+        world.store_key();
+    })
+    .await;
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Rollback));
+    (fx, cx)
+}
+
+fn kept(cx: &mut VisualTestContext, fx: &Fx) -> bool {
+    fx.sync.read_with(cx, |sync, _| sync.answers().keep_local)
+}
+
+fn press_keep(cx: &mut VisualTestContext, dialog: &Entity<SettingsSyncModal>) {
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.rollback_call_keep(window, cx)
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn keep_first_click_keeps_and_syncs_once(cx: &mut TestAppContext) {
+    let (fx, cx) = keep_fixture(cx, NEW, &[]).await;
+    let dialog = open(&fx, cx);
+    assert!(shown(cx, KEEP_LOCAL) && shown(cx, KEEP_WARNING_TEXT));
+    let patches = count(&fx, P);
+    let fetches = count(&fx, G);
+    fx.world.slow_next_patch(Duration::from_secs(10));
+    click(cx, KEEP_LOCAL);
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+    assert_eq!(
+        accepted(cx, &fx),
+        Some(SHOWN),
+        "recorded for what was shown"
+    );
+    assert!(kept(cx, &fx), "as Keep, not as Use it anyway");
+    assert!(shown(cx, RUNNING), "the step says what goes on");
+    assert!(
+        focused(cx, &dialog.read_with(cx, |d, _| d.focus_handle.clone())),
+        "focus rests on the dialog while its buttons are off"
+    );
+
+    // A second click, the other answer, Enter, the model's own calls: none starts anything.
+    click(cx, KEEP_LOCAL);
+    click(cx, USE_ANYWAY);
+    press_keep(cx, &dialog);
+    press_use_anyway(cx, &dialog);
+    enter(cx);
+    assert!(
+        modal(&fx, cx).is_some(),
+        "Enter closes nothing during a run"
+    );
+    assert!(kept(cx, &fx), "the other answer did not replace the keep");
+    assert_eq!(
+        (count(&fx, G), count(&fx, P)),
+        (fetches + 2, patches + 1),
+        "one run: two fetches (as every run) and its PATCH"
+    );
+    let run_events = fx.world.events();
+
+    wait(cx, 11);
+    assert_eq!(
+        fx.world.events(),
+        run_events,
+        "the extra clicks started nothing"
+    );
+    assert_eq!(fx.world.stored_envelope().generation, 43);
+    assert_eq!(
+        fx.world.stored_payload().text(SETTINGS),
+        Some(NEW),
+        "this Mac's copy was published"
+    );
+    assert_eq!(fx.world.read_config(SETTINGS).as_deref(), Some(NEW));
+    assert_eq!(
+        status_of(cx, &fx),
+        Status::Synced(crate::status::ClockTime::new(12, 29))
+    );
+    assert!(!shown(cx, KEEP_LOCAL), "the step is gone with the rollback");
+    assert_eq!(accepted(cx, &fx), None, "the answer was used up");
+    assert!(!kept(cx, &fx));
+}
+
+#[gpui::test]
+async fn blocked_keep_shows_reason(cx: &mut TestAppContext) {
+    // This Mac's settings shrank from five keys to none since its last sync.
+    let (fx, cx) = keep_fixture(cx, "{}", &[(SETTINGS, FIVE)]).await;
+    let events = fx.world.events();
+    let dialog = open(&fx, cx);
+    let note =
+        "Keep this Mac's copy is off: settings.json here can't safely replace the older copy.";
+    assert_eq!(
+        dialog.read_with(cx, |d, _| d.rollback_model().and_then(|m| m.keep_note())),
+        Some(note.to_owned())
+    );
+    assert!(shown(cx, KEEP_LOCAL) && shown(cx, KEEP_WARNING_TEXT));
+    assert!(!shown(cx, NOTE), "off is not out of date");
+    // Keyboard: Tab skips the button that is off.
+    let use_anyway = dialog.read_with(cx, |d, _| d.submit_focus.clone());
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &use_anyway), "Tab skips Keep this Mac's copy");
+
+    click(cx, KEEP_LOCAL);
+    press_keep(cx, &dialog);
+    assert!(!kept(cx, &fx));
+    assert_eq!(accepted(cx, &fx), None, "nothing is recorded");
+    assert_eq!(fx.world.events(), events, "nothing is sent");
+    assert!(modal(&fx, cx).is_some());
+    assert!(
+        !shown(cx, NOTE),
+        "a press on an off button is not a stale dialog"
+    );
+    // Use it anyway still works.
+    click(cx, USE_ANYWAY);
+    assert_eq!(
+        fx.world.stored_envelope().generation,
+        43,
+        "the older copy was republished"
+    );
+    assert!(!kept(cx, &fx));
+}
+
+#[gpui::test]
+async fn stale_dialog_keeps_nothing(cx: &mut TestAppContext) {
+    let (fx, cx) = keep_fixture(cx, NEW, &[]).await;
+    let events = fx.world.events();
+    let held_copy = fx
+        .sync
+        .read_with(cx, |sync, _| sync.rollback_held().expect("held").copy);
+    let models = [
+        // Another copy of the gist at the same versions.
+        RollbackModel::new(SHOWN, Some(DATE), Some(GIST_ID)).with_copy(other_copy()),
+        // Other versions of the same copy.
+        RollbackModel::new(
+            Rollback {
+                remote: 39,
+                seen: 42,
+            },
+            Some(DATE),
+            Some(GIST_ID),
+        )
+        .with_copy(held_copy),
+    ];
+    for model in models {
+        let dialog = open(&fx, cx);
+        replace_model(cx, &dialog, model);
+        let keep = dialog.read_with(cx, |d, _| d.keep_local_focus.clone());
+        cx.update(|window, cx| keep.focus(window, cx));
+        click(cx, KEEP_LOCAL);
+        assert!(shown(cx, NOTE), "the note shows");
+        assert!(
+            focused(cx, &dialog.read_with(cx, |d, _| d.cancel_focus.clone())),
+            "focus goes to Not now"
+        );
+        assert!(!kept(cx, &fx), "nothing is kept");
+        assert_eq!(accepted(cx, &fx), None);
+        assert_eq!(fx.world.events(), events, "nothing is sent");
+        // Once out of date, always: another press does nothing either.
+        click(cx, KEEP_LOCAL);
+        press_keep(cx, &dialog);
+        assert!(!kept(cx, &fx));
+        assert_eq!(fx.world.events(), events);
+        assert!(modal(&fx, cx).is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(modal(&fx, cx).is_none());
+    }
+}
+
+#[gpui::test]
+async fn footer_fits_the_dialog(cx: &mut TestAppContext) {
+    let (fx, cx) = rollback_fixture(cx).await;
+    open(&fx, cx);
+    let frame = cx.debug_bounds("zenith-alert-dialog").expect("the dialog");
+    let ids = [OPEN_GIST, NOT_NOW_BUTTON, KEEP_LOCAL, USE_ANYWAY];
+    let boxes = ids.map(|id| (id, cx.debug_bounds(id).expect("shown")));
+    for (id, b) in boxes {
+        assert!(
+            b.left() >= frame.left() && b.right() <= frame.right(),
+            "{id} {b:?} leaves the dialog {frame:?}"
+        );
+        assert!(b.bottom() <= frame.bottom(), "{id} is below the dialog");
+    }
+    for (ix, (a_id, a)) in boxes.iter().enumerate() {
+        for (b_id, b) in &boxes[ix + 1..] {
+            assert!(!a.intersects(b), "{a_id} overlaps {b_id}");
+        }
+    }
+    // Reading order is the button order: each next button is below the one before, or on the same
+    // row and to its right.
+    for pair in boxes.windows(2) {
+        let ((a_id, a), (b_id, b)) = (pair[0], pair[1]);
+        let below = b.top() >= a.bottom();
+        let right_of = b.left() >= a.right() && b.top() < a.bottom();
+        assert!(
+            below || right_of,
+            "{b_id} {b:?} does not follow {a_id} {a:?}"
+        );
+    }
+}
+
+/// The accessibility tree of the last frame, one `aria` object per node.
+fn a11y_nodes(cx: &mut VisualTestContext) -> Vec<serde_json::Value> {
+    cx.simulate_accessibility_activation();
+    let json = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.debug_a11y_tree_json().expect("a tree")
+    });
+    let tree: serde_json::Value = serde_json::from_str(&json).expect("json");
+    tree["nodes"]
+        .as_object()
+        .expect("nodes")
+        .values()
+        .map(|node| node["aria"].clone())
+        .collect()
+}
+
+/// The nodes of `role` whose label starts with `label`.
+fn a11y_with(cx: &mut VisualTestContext, role: &str, label: &str) -> Vec<serde_json::Value> {
+    a11y_nodes(cx)
+        .into_iter()
+        .filter(|aria| {
+            aria["role"] == role && aria["label"].as_str().is_some_and(|l| l.starts_with(label))
+        })
+        .collect()
+}
+
+fn space(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: Keystroke::parse("space").expect("a keystroke"),
+    });
+    cx.run_until_parked();
+}
+
+/// Tab from Not now to Keep, then `press` it; the run is held on its PATCH.
+async fn keep_by_key(cx: &mut TestAppContext, press: fn(&mut VisualTestContext)) {
+    let (fx, cx) = keep_fixture(cx, NEW, &[]).await;
+    let dialog = open(&fx, cx);
+    fx.world.slow_next_patch(Duration::from_secs(10));
+    cx.simulate_keystrokes("tab");
+    assert!(
+        focused(cx, &dialog.read_with(cx, |d, _| d.keep_local_focus.clone())),
+        "Tab reaches Keep this Mac's copy"
+    );
+    press(cx);
+    assert!(modal(&fx, cx).is_some(), "the dialog stays open");
+    assert!(kept(cx, &fx), "kept");
+    assert_eq!(accepted(cx, &fx), Some(SHOWN));
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+    assert!(shown(cx, RUNNING), "the step says what goes on");
+}
+
+#[gpui::test]
+async fn enter_on_keep_keeps(cx: &mut TestAppContext) {
+    keep_by_key(cx, enter).await;
+}
+
+#[gpui::test]
+async fn space_on_keep_keeps(cx: &mut TestAppContext) {
+    keep_by_key(cx, space).await;
+}
+
+#[gpui::test]
+async fn while_a_run_goes_the_answer_buttons_say_why_they_are_off(cx: &mut TestAppContext) {
+    let (fx, cx) = keep_fixture(cx, NEW, &[]).await;
+    open(&fx, cx);
+    // Idle: they say what they do.
+    let idle = a11y_with(cx, "Button", "Keep this Mac's copy");
+    assert_eq!(idle.len(), 1, "{idle:?}");
+    assert_ne!(idle[0]["description"], SYNCING_HINT);
+    fx.world.slow_next_patch(Duration::from_secs(10));
+    click(cx, KEEP_LOCAL);
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+    for label in ["Keep this Mac's copy", "Use it anyway"] {
+        let nodes = a11y_with(cx, "Button", label);
+        assert_eq!(nodes.len(), 1, "{label}: {nodes:?}");
+        assert_eq!(nodes[0]["description"], SYNCING_HINT, "{label}");
+    }
+}
+
+#[gpui::test]
+async fn keep_says_it_publishes_this_macs_copy_while_it_runs(cx: &mut TestAppContext) {
+    let (fx, cx) = keep_fixture(cx, NEW, &[]).await;
+    open(&fx, cx);
+    fx.world.slow_next_patch(Duration::from_secs(10));
+    click(cx, KEEP_LOCAL);
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+    let running = a11y_with(cx, "Status", "Publishing");
+    let labels: Vec<_> = running.iter().map(|aria| aria["label"].clone()).collect();
+    assert_eq!(labels, ["Publishing this Mac's copy\u{2026}"]);
+}
+
+#[gpui::test]
+async fn a_blocked_keep_shows_its_note_and_not_the_warning(cx: &mut TestAppContext) {
+    let (fx, cx) = keep_fixture(cx, "{}", &[(SETTINGS, FIVE)]).await;
+    open(&fx, cx);
+    let labels: Vec<_> = a11y_with(cx, "Label", "Keep this Mac's copy")
+        .iter()
+        .map(|aria| aria["label"].clone())
+        .collect();
+    assert_eq!(
+        labels,
+        ["Keep this Mac's copy is off: settings.json here can't safely replace the older copy."],
+        "only the note, not the warning"
+    );
+}
+
+#[gpui::test]
+async fn not_now_and_open_gist_answer_nothing_through_the_press_path(cx: &mut TestAppContext) {
+    let (fx, cx) = keep_fixture(cx, NEW, &[]).await;
+    let events = fx.world.events();
+    let dialog = open(&fx, cx);
+    for button in [Button::NotNow, Button::OpenGist] {
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.rollback_call(button, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(accepted(cx, &fx), None, "{button:?}");
+        assert!(!kept(cx, &fx), "{button:?}");
+        assert_eq!(fx.world.events(), events, "{button:?}");
+        assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Rollback));
+    }
 }

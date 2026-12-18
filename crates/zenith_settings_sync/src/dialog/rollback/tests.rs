@@ -97,7 +97,7 @@ fn the_link_needs_a_real_gist_id() {
         assert_eq!(model.link(), None, "{id:?}");
         assert_eq!(
             model.buttons(),
-            [Button::NotNow, Button::UseAnyway],
+            [Button::NotNow, Button::KeepLocal, Button::UseAnyway],
             "{id:?}"
         );
     }
@@ -114,7 +114,12 @@ fn not_now_is_the_default_and_use_it_anyway_is_the_danger() {
     assert_eq!(Button::OpenGist.role(), Role::Link);
     assert_eq!(
         model.buttons(),
-        [Button::OpenGist, Button::NotNow, Button::UseAnyway]
+        [
+            Button::OpenGist,
+            Button::NotNow,
+            Button::KeepLocal,
+            Button::UseAnyway
+        ]
     );
     assert!(model.enabled(Button::NotNow) && model.enabled(Button::UseAnyway));
 }
@@ -269,4 +274,166 @@ fn another_copy_at_the_same_versions_makes_the_model_stale() {
     let mut stays = model().with_copy(a.clone());
     stays.check_held(Some((SHOWN, &b)));
     assert!(stays.check_held(Some((SHOWN, &a))));
+}
+
+fn names(blocked: &[&str]) -> Vec<String> {
+    blocked.iter().map(|path| path.to_string()).collect()
+}
+
+#[test]
+fn keep_is_secondary_before_use_it_anyway() {
+    let copy = copy_of("{}");
+    let mut model = model().with_copy(copy.clone());
+    assert_eq!(Button::KeepLocal.label(), "Keep this Mac's copy");
+    assert_eq!(Button::KeepLocal.role(), Role::Secondary);
+    assert_eq!(
+        model.buttons(),
+        [
+            Button::OpenGist,
+            Button::NotNow,
+            Button::KeepLocal,
+            Button::UseAnyway
+        ]
+    );
+    // Not now stays the default; Keep is on and acts through the copy shown.
+    assert_eq!(model.default_button(), Button::NotNow);
+    assert!(model.enabled(Button::KeepLocal));
+    let given = std::cell::RefCell::new(None);
+    let answer = model.keep_this_mac(|shown, copy| {
+        *given.borrow_mut() = Some((shown, copy.clone()));
+        true
+    });
+    assert_eq!(answer, Answer::Accepted);
+    assert_eq!(given.take(), Some((SHOWN, copy)));
+    assert_eq!(model.pressed(), Some(Button::KeepLocal));
+    // A model without a copy keeps nothing: stale, and the closure is never asked.
+    let calls = Cell::new(0);
+    let answer = self::model().keep_this_mac(|_, _| {
+        calls.set(1);
+        true
+    });
+    assert_eq!(answer, Answer::Stale);
+    assert_eq!(calls.get(), 0);
+}
+
+#[test]
+fn one_answer_per_dialog() {
+    type Press = fn(&mut RollbackModel, &Cell<u32>) -> Answer;
+    let presses: [(Button, Press); 2] = [
+        (Button::KeepLocal, |model, calls| {
+            model.keep_this_mac(|_, _| {
+                calls.set(calls.get() + 1);
+                true
+            })
+        }),
+        (Button::UseAnyway, |model, calls| {
+            model.use_it_anyway_copy(|_, _| {
+                calls.set(calls.get() + 1);
+                true
+            })
+        }),
+    ];
+    for (first, press_first) in presses {
+        for (second, press_second) in presses {
+            let mut model = model().with_copy(copy_of("{}"));
+            let calls = Cell::new(0);
+            assert_eq!(press_first(&mut model, &calls), Answer::Accepted);
+            let answer = press_second(&mut model, &calls);
+            assert_eq!(answer, Answer::Ignored, "{second:?} after {first:?}");
+            assert_eq!(calls.get(), 1, "{second:?} after {first:?}");
+            assert_eq!(model.pressed(), Some(first));
+            assert!(!model.enabled(Button::KeepLocal) && !model.enabled(Button::UseAnyway));
+        }
+        // Not now answered first: neither of the others is accepted.
+        let mut model = model().with_copy(copy_of("{}"));
+        model.not_now();
+        let calls = Cell::new(0);
+        assert_eq!(press_first(&mut model, &calls), Answer::Ignored);
+        assert_eq!(calls.get(), 0, "{first:?} after Not now");
+        assert_eq!(model.pressed(), Some(Button::NotNow));
+    }
+    // And after Keep or Use it anyway, Not now does not replace the answer.
+    let mut model = model().with_copy(copy_of("{}"));
+    assert_eq!(model.keep_this_mac(|_, _| true), Answer::Accepted);
+    model.not_now();
+    assert_eq!(model.pressed(), Some(Button::KeepLocal));
+}
+
+#[test]
+fn blocked_keep_is_off_and_says_why() {
+    let copy = copy_of("{}");
+    assert_eq!(model().keep_note(), None);
+    let cases = [
+        (
+            names(&["settings.json"]),
+            "Keep this Mac's copy is off: settings.json here can't safely replace the older copy.",
+        ),
+        (
+            names(&["keymap.json"]),
+            "Keep this Mac's copy is off: keymap.json here can't safely replace the older copy.",
+        ),
+        (
+            names(&["keymap.json", "settings.json"]),
+            "Keep this Mac's copy is off: settings.json and keymap.json here can't safely replace the \
+older copy.",
+        ),
+    ];
+    for (blocked, note) in cases {
+        let mut model = model().with_copy(copy.clone()).with_keep_blocked(&blocked);
+        assert_eq!(model.keep_note().as_deref(), Some(note), "{blocked:?}");
+        assert!(!model.enabled(Button::KeepLocal), "{blocked:?}");
+        // Off is not stale, and the other answers stay.
+        assert_eq!(model.note(), None);
+        assert!(model.enabled(Button::UseAnyway) && model.enabled(Button::NotNow));
+        let calls = Cell::new(0);
+        let answer = model.keep_this_mac(|_, _| {
+            calls.set(1);
+            true
+        });
+        assert_eq!(answer, Answer::Ignored);
+        assert_eq!(calls.get(), 0, "{blocked:?}: keep is not even asked");
+        assert_eq!(model.pressed(), None);
+        assert_eq!(model.note(), None);
+    }
+    // A path the note does not name still turns Keep off, and its text never shows.
+    let odd = names(&["evil\n.json"]);
+    let model = model().with_copy(copy).with_keep_blocked(&odd);
+    assert!(!model.enabled(Button::KeepLocal));
+    assert!(!model.keep_note().unwrap().contains("evil"));
+    assert_eq!(
+        model.keep_note().as_deref(),
+        Some("Keep this Mac's copy is off: Some files can't safely replace the older copy.")
+    );
+}
+
+#[test]
+fn keep_texts_printable_ascii() {
+    assert_eq!(
+        KEEP_WARNING,
+        "Keep this Mac's copy publishes this Mac's settings as the newest copy, and your other \
+Macs will follow it. Snippets and themes that are not on this Mac are removed from the gist and \
+from your other Macs at their next sync (each Mac keeps a backup). File types this Mac doesn't \
+sync keep the older copy."
+    );
+    assert_eq!(
+        KEEP_ARIA,
+        "Keep this Mac's copy, publish this Mac's settings as the newest"
+    );
+    let mut texts = vec![
+        KEEP_WARNING.to_owned(),
+        KEEP_ARIA.to_owned(),
+        Button::KeepLocal.label().to_owned(),
+    ];
+    for blocked in [
+        names(&["settings.json"]),
+        names(&["keymap.json"]),
+        names(&["settings.json", "keymap.json"]),
+        names(&["other"]),
+    ] {
+        texts.extend(model().with_keep_blocked(&blocked).keep_note());
+    }
+    assert_eq!(texts.len(), 7);
+    for text in texts {
+        assert!(printable(&text), "{text:?}");
+    }
 }

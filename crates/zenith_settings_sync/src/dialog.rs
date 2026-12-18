@@ -336,8 +336,9 @@ impl SettingsSyncModal {
                 &self.cancel_focus
             }
         } else if let Some(model) = self.rollback.as_ref() {
-            // Not now, the default; Use it anyway and Open gist are never where focus lands. A run
-            // goes: the buttons are off, so focus rests on the dialog itself (Esc still closes it).
+            // Not now, the default; Keep, Use it anyway and Open gist are never where focus
+            // lands. A run goes: the buttons are off, so focus rests on the dialog itself (Esc
+            // still closes it).
             if *status == Status::Syncing {
                 &self.focus_handle
             } else {

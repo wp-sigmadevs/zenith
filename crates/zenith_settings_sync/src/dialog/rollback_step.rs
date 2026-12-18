@@ -12,6 +12,9 @@
 //! answer nothing. While a run goes its buttons are off, focus rests on the dialog, Enter does
 //! nothing and Esc closes the dialog (the run goes on).
 //!
+//! `Keep this Mac's copy` goes the same way with `SettingsSync::keep_local_copy`; the dialog takes
+//! one answer, and Keep is off with a reason while the runtime lists blocked paths.
+//!
 //! `Use it anyway` acts on its first click only: the model is compared with the
 //! session first (a dialog that is out of date shows a note and never accepts), then the accept is
 //! recorded for the versions and the copy shown, then exactly one `sync_now` runs.
@@ -22,13 +25,16 @@ use zenith_ui::{AlertDialog, FocusRingExt as _, InlineMessage, Tone, ZButton, to
 use super::{
     SYNCING_HINT, SettingsSyncModal,
     conflicts::first_click,
-    rollback::{Answer, Button, Role as ButtonRole, RollbackModel, TITLE, WARNING},
+    rollback::{
+        Answer, Button, KEEP_ARIA, KEEP_WARNING, Role as ButtonRole, RollbackModel, TITLE, WARNING,
+    },
 };
 use crate::{NeedsYou, Status};
 
 const NOT_NOW_HINT: &str = "Changes nothing; sync asks again at the next sync";
 const OPEN_GIST_HINT: &str = "Opens the gist in your browser";
 const PUBLISHING: &str = "Publishing the older copy\u{2026}";
+const PUBLISHING_KEEP: &str = "Publishing this Mac's copy\u{2026}";
 
 /// What Not now says besides its name: why it is off while a run goes, else the note about an
 /// out-of-date dialog (when there is one) and what it does.
@@ -49,6 +55,7 @@ impl SettingsSyncModal {
             self.rollback = sync.rollback_held().map(|held| {
                 RollbackModel::new(held.rollback, held.saved_at, sync.gist_id())
                     .with_copy(held.copy)
+                    .with_keep_blocked(held.keep_blocked)
             });
         } else if *status != Status::Syncing {
             self.rollback = None;
@@ -89,12 +96,16 @@ impl SettingsSyncModal {
         match button {
             Button::OpenGist => &self.open_github_focus,
             Button::NotNow => &self.cancel_focus,
+            Button::KeepLocal => &self.keep_local_focus,
             Button::UseAnyway => &self.submit_focus,
         }
     }
 
     /// Not now (Enter, Esc, the button): nothing is answered and the dialog closes.
     pub(super) fn rollback_not_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(model) = self.rollback.as_mut() {
+            model.not_now();
+        }
         cx.emit(DismissEvent);
     }
 
@@ -109,10 +120,11 @@ impl SettingsSyncModal {
         }
     }
 
-    /// Use it anyway: compared with the session first, then recorded for the versions and the copy
-    /// shown, then one sync. A refused accept shows the note and focus rests on Not now. Only the
-    /// first click acts (the model); a run that goes ignores the rest.
-    fn rollback_use_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Use it anyway and Keep this Mac's copy: compared with the session first, then recorded for
+    /// the versions and the copy shown, then exactly one `sync_now`. A refused answer shows the
+    /// note and focus rests on Not now. Only the first answer of the dialog acts (the model); a
+    /// run that goes ignores the rest.
+    fn rollback_answer(&mut self, button: Button, window: &mut Window, cx: &mut Context<Self>) {
         if self.syncing(cx) || self.rollback_out_of_date(window, cx) {
             return;
         }
@@ -120,9 +132,16 @@ impl SettingsSyncModal {
             return;
         };
         let sync = self.sync.clone();
-        let answer = model.use_it_anyway_copy(|shown, copy| {
-            sync.update(cx, |sync, _| sync.accept_rollback_copy(shown, copy))
-        });
+        let answer = match button {
+            Button::KeepLocal => model.keep_this_mac(|shown, copy| {
+                sync.update(cx, |sync, _| sync.keep_local_copy(shown, copy))
+            }),
+            Button::UseAnyway => model.use_it_anyway_copy(|shown, copy| {
+                sync.update(cx, |sync, _| sync.accept_rollback_copy(shown, copy))
+            }),
+            // Not now and Open gist answer nothing here.
+            Button::NotNow | Button::OpenGist => return,
+        };
         match answer {
             Answer::Accepted => {
                 self.sync.update(cx, |sync, cx| sync.sync_now(cx));
@@ -198,6 +217,11 @@ impl SettingsSyncModal {
         };
         let headline = SharedString::from(model.headline());
         let (note, buttons, remote) = (model.note(), model.buttons(), model.shown().remote);
+        let keep_note = model.keep_note();
+        let publishing = match model.pressed() {
+            Some(Button::KeepLocal) => PUBLISHING_KEEP,
+            _ => PUBLISHING,
+        };
         let colors = cx.theme().colors();
         let (text, muted) = (colors.text, colors.text_muted);
 
@@ -206,16 +230,22 @@ impl SettingsSyncModal {
             WARNING,
             muted,
         ));
+        // Under the warning, above the buttons: what Keep does, or why it is off.
+        body = body.child(super::paragraph(
+            "zenith-settings-sync-rollback-keep-warning",
+            keep_note.clone().unwrap_or_else(|| KEEP_WARNING.to_owned()),
+            muted,
+        ));
         if syncing {
             body = body.child(
                 div()
                     .debug_selector(|| "zenith-settings-sync-rollback-running".into())
                     .id("zenith-settings-sync-rollback-running")
                     .role(Role::Status)
-                    .aria_label(PUBLISHING)
+                    .aria_label(publishing)
                     .text_size(tokens::FS_BASE)
                     .text_color(text)
-                    .child(PUBLISHING),
+                    .child(publishing),
             );
         }
         if let Some(note) = note {
@@ -261,6 +291,35 @@ impl SettingsSyncModal {
                             })),
                     )
                     .into_any_element(),
+                ButtonRole::Secondary => div()
+                    .debug_selector(|| "zenith-settings-sync-rollback-keep-local".into())
+                    .child(
+                        ZButton::secondary(
+                            "zenith-settings-sync-rollback-keep-local",
+                            button.label(),
+                        )
+                        .medium()
+                        .disabled(syncing || !enabled)
+                        .aria_label(KEEP_ARIA)
+                        .aria_description(if syncing {
+                            SYNCING_HINT.to_owned()
+                        } else {
+                            note.map(str::to_owned)
+                                .or_else(|| keep_note.clone())
+                                .unwrap_or_else(|| KEEP_WARNING.to_owned())
+                        })
+                        .tab_index(tab)
+                        .track_focus(self.focus_of(button))
+                        .on_click(cx.listener(
+                            |this, event: &ClickEvent, window, cx| {
+                                // A double click is one answer, not two.
+                                if first_click(event) {
+                                    this.rollback_answer(Button::KeepLocal, window, cx)
+                                }
+                            },
+                        )),
+                    )
+                    .into_any_element(),
                 ButtonRole::Danger => div()
                     .debug_selector(|| "zenith-settings-sync-rollback-use-anyway".into())
                     .child(
@@ -270,13 +329,17 @@ impl SettingsSyncModal {
                             .aria_label(format!(
                                 "Use it anyway, publish the version {remote} copy as the newest"
                             ))
-                            .aria_description(note.unwrap_or(WARNING))
+                            .aria_description(if syncing {
+                                SYNCING_HINT
+                            } else {
+                                note.unwrap_or(WARNING)
+                            })
                             .tab_index(tab)
                             .track_focus(self.focus_of(button))
                             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                                 // A double click is one answer, not two.
                                 if first_click(event) {
-                                    this.rollback_use_anyway(window, cx)
+                                    this.rollback_answer(Button::UseAnyway, window, cx)
                                 }
                             })),
                     )
@@ -297,7 +360,22 @@ impl SettingsSyncModal {
 
     /// `Use it anyway` as the button calls it, for a state the button cannot be pressed in.
     pub(super) fn rollback_call_use_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.rollback_use_anyway(window, cx)
+        self.rollback_answer(Button::UseAnyway, window, cx)
+    }
+
+    /// The shared press path for any button, as a test calls it.
+    pub(super) fn rollback_call(
+        &mut self,
+        button: Button,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rollback_answer(button, window, cx)
+    }
+
+    /// `Keep this Mac's copy` as the button calls it, for a state the button cannot be pressed in.
+    pub(super) fn rollback_call_keep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rollback_answer(Button::KeepLocal, window, cx)
     }
 
     /// Replaces the step's model by one the session does not hold (a dialog that is out of date).
