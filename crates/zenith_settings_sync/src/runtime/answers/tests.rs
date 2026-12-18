@@ -1135,3 +1135,379 @@ fn copies_of_the_gist_have_their_own_ids() {
     );
     assert_ne!(CopyId::of(&a), CopyId::of(&later));
 }
+
+// 56.6e-5d-1: `Keep this Mac's copy` publishes this Mac's files over the older remote copy.
+
+const FIVE: &str =
+    r#"{"theme":"One Dark","vim_mode":true,"tab_size":2,"ui_font_size":16,"buffer_font_size":14}"#;
+const SNIPPET: &str = r#"{"x":{"prefix":"p","body":"b"}}"#;
+
+/// `bases` with the highest generation seen at 42.
+fn bases_42(files: &[(&str, &str)]) -> String {
+    let state = bases(files);
+    let state = state.replace(r#""generation_seen":3"#, r#""generation_seen":42"#);
+    assert!(state.contains(r#""generation_seen":42"#), "{state}");
+    state
+}
+
+/// `Keep this Mac's copy` for the rollback the last run refused.
+fn keep(cx: &mut TestAppContext, sync: &Entity<SettingsSync>) -> bool {
+    let (shown, copy) = held(cx, sync);
+    sync.update(cx, |sync, _| sync.keep_local_copy(shown, &copy))
+}
+
+fn keep_local(cx: &TestAppContext, sync: &Entity<SettingsSync>) -> bool {
+    sync.read_with(cx, |sync, _| sync.answers().keep_local)
+}
+
+/// Seen 42, the gist at 40 with `remote_files`, this Mac holds `local` and the base `base`.
+async fn refused(
+    cx: &mut TestAppContext,
+    remote_files: &[(&str, &str)],
+    local: &str,
+    base: &[(&str, &str)],
+) -> (World, Entity<SettingsSync>) {
+    let world = World::new(cx);
+    world.set_remote(&remote(remote_files, 40));
+    world.write_config("settings.json", local);
+    let sync = ready(cx, &world, &bases_42(base));
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), ROLLBACK);
+    (world, sync)
+}
+
+#[gpui::test]
+async fn keep_this_macs_copy_republishes_local(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    world.write_config("settings.json", NEW);
+    let sync = ready(cx, &world, &seen_42());
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), ROLLBACK);
+
+    assert!(keep(cx, &sync));
+    assert!(keep_local(cx, &sync));
+    go(cx, &sync);
+
+    assert_eq!(after_ready(&world), [G, G, G, P]);
+    assert_eq!(world.stored_envelope().generation, 43);
+    assert_eq!(world.stored_payload().text("settings.json"), Some(NEW));
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(NEW));
+    assert_eq!(world.saved_state().unwrap().generation_seen, 43);
+    assert_eq!(text(cx, &sync), SYNCED);
+    sync.read_with(cx, |sync, _| {
+        assert_eq!(*sync.answers(), RunAnswers::default());
+    });
+}
+
+#[gpui::test]
+async fn keep_never_writes_a_local_file(cx: &mut TestAppContext) {
+    let (world, sync) = refused(
+        cx,
+        &[("settings.json", OLD), ("snippets/php.json", SNIPPET)],
+        NEW,
+        &[("settings.json", NEW)],
+    )
+    .await;
+    assert!(keep(cx, &sync));
+    go(cx, &sync);
+
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(NEW));
+    assert_eq!(world.read_config("snippets/php.json"), None);
+    let payload = world.stored_payload();
+    assert_eq!(payload.text("snippets/php.json"), None);
+    assert_eq!(payload.text("settings.json"), Some(NEW));
+    assert!(
+        world
+            .fs
+            .paths_under(Path::new("/settings_sync/backups"))
+            .is_empty()
+    );
+}
+
+#[gpui::test]
+async fn keep_binds_to_the_copy_shown(cx: &mut TestAppContext) {
+    let (world, sync) = refused(cx, &[("settings.json", OLD)], NEW, &[]).await;
+    assert!(keep(cx, &sync));
+    // Another copy of the gist, same content and generation, is there when the run starts.
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    go(cx, &sync);
+
+    assert_eq!(text(cx, &sync), ROLLBACK);
+    assert_eq!(after_ready(&world), [G, G]);
+    assert_eq!(world.stored_envelope().generation, 40);
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(NEW));
+}
+
+#[gpui::test]
+async fn stale_keep_never_becomes_use_it_anyway(cx: &mut TestAppContext) {
+    let (world, sync) = refused(cx, &[("settings.json", OLD)], NEW, &[]).await;
+    let (shown, copy_a) = held(cx, &sync);
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    go(cx, &sync);
+    let (_, copy_b) = held(cx, &sync);
+    assert_ne!(copy_a, copy_b);
+    let answers = |sync: &Entity<SettingsSync>, cx: &TestAppContext| {
+        sync.read_with(cx, |sync, _| sync.answers().clone())
+    };
+
+    // A keep for the other copy or other generations records nothing at all.
+    assert!(!sync.update(cx, |sync, _| sync.keep_local_copy(shown, &copy_a)));
+    let other = Rollback {
+        remote: shown.remote + 1,
+        ..shown
+    };
+    assert!(!sync.update(cx, |sync, _| sync.keep_local_copy(other, &copy_b)));
+    assert_eq!(answers(&sync, cx), RunAnswers::default());
+
+    // Keep, keep again, a stale keep leaves it, a Use it anyway ends it, a Keep brings it back.
+    let mut flags = vec![keep(cx, &sync), keep_local(cx, &sync)];
+    assert!(!sync.update(cx, |sync, _| sync.keep_local_copy(shown, &copy_a)));
+    flags.push(keep_local(cx, &sync));
+    assert!(accept(cx, &sync));
+    flags.push(keep_local(cx, &sync));
+    // A stale Use it anyway leaves the keep alone.
+    assert!(keep(cx, &sync));
+    assert!(!sync.update(cx, |sync, _| sync.accept_rollback_copy(shown, &copy_a)));
+    flags.push(keep_local(cx, &sync));
+    assert_eq!(flags, [true, true, true, false, true]);
+}
+
+#[gpui::test]
+async fn keep_skips_the_exec_gate_here(cx: &mut TestAppContext) {
+    let (world, sync) = refused(
+        cx,
+        &[("settings.json", SHELL)],
+        OLD,
+        &[("settings.json", OLD)],
+    )
+    .await;
+    assert!(keep(cx, &sync));
+    go(cx, &sync);
+
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert!(sync.read_with(cx, |sync, _| sync.pending_exec()).is_empty());
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(OLD));
+    assert_eq!(world.stored_payload().text("settings.json"), Some(OLD));
+}
+
+#[gpui::test]
+async fn keep_refused_when_this_macs_file_shrank(cx: &mut TestAppContext) {
+    let (world, sync) = refused(
+        cx,
+        &[("settings.json", OLD)],
+        "{}",
+        &[("settings.json", FIVE)],
+    )
+    .await;
+    sync.read_with(cx, |sync, _| {
+        let held = sync.rollback_held().unwrap();
+        assert_eq!(held.keep_blocked, ["settings.json".to_string()]);
+    });
+    assert!(!keep(cx, &sync));
+    sync.read_with(cx, |sync, _| {
+        assert_eq!(*sync.answers(), RunAnswers::default());
+    });
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), ROLLBACK);
+    assert_eq!(after_ready(&world), [G, G]);
+    assert_eq!(world.stored_envelope().generation, 40);
+}
+
+#[gpui::test]
+async fn keep_rechecked_in_the_run(cx: &mut TestAppContext) {
+    let (world, sync) = refused(
+        cx,
+        &[("settings.json", OLD)],
+        FIVE,
+        &[("settings.json", FIVE)],
+    )
+    .await;
+    assert!(keep(cx, &sync));
+    // The file shrinks after the prompt: the run asks again and sends nothing.
+    world.write_config("settings.json", "{}");
+    go(cx, &sync);
+
+    assert_eq!(text(cx, &sync), ROLLBACK);
+    assert_eq!(after_ready(&world), [G, G]);
+    assert_eq!(world.stored_envelope().generation, 40);
+    assert_eq!(world.read_config("settings.json").as_deref(), Some("{}"));
+    assert!(!keep_local(cx, &sync));
+    sync.read_with(cx, |sync, _| {
+        let held = sync.rollback_held().unwrap();
+        assert_eq!(held.keep_blocked, ["settings.json".to_string()]);
+    });
+}
+
+#[gpui::test]
+async fn keep_ignores_shrink_against_the_older_copy(cx: &mut TestAppContext) {
+    // This Mac holds exactly what it last synced; the older gist copy has five keys.
+    let (world, sync) = refused(
+        cx,
+        &[("settings.json", FIVE)],
+        OLD,
+        &[("settings.json", OLD)],
+    )
+    .await;
+    assert!(keep(cx, &sync));
+    go(cx, &sync);
+
+    assert_eq!(after_ready(&world), [G, G, G, P]);
+    assert_eq!(world.stored_payload().text("settings.json"), Some(OLD));
+    assert_eq!(world.stored_envelope().generation, 43);
+}
+
+#[gpui::test]
+async fn carried_kinds_keep_the_gist_entry(cx: &mut TestAppContext) {
+    let (world, sync) = refused(
+        cx,
+        &[("settings.json", OLD), ("themes/x.json", SNIPPET)],
+        NEW,
+        &[],
+    )
+    .await;
+    crate::test_support::configure_with(cx, |sync| sync.themes = Some(false));
+    assert!(keep(cx, &sync));
+    go(cx, &sync);
+
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert_eq!(world.stored_envelope().generation, 43);
+    let payload = world.stored_payload();
+    assert_eq!(payload.text("themes/x.json"), Some(SNIPPET));
+    assert_eq!(payload.text("settings.json"), Some(NEW));
+}
+
+#[gpui::test]
+async fn a_keep_given_during_a_run_survives_its_refusal(cx: &mut TestAppContext) {
+    let (world, sync) = refused(cx, &[("settings.json", OLD)], NEW, &[]).await;
+    assert!(accept(cx, &sync));
+    // Another copy refuses the run that was sent only the accept; the keep is given meanwhile.
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    sync.update(cx, |sync, cx| {
+        sync.start_run(crate::triggers::Trigger::Now, cx)
+    });
+    assert!(keep(cx, &sync));
+    cx.run_until_parked();
+
+    assert_eq!(text(cx, &sync), ROLLBACK);
+    assert!(keep_local(cx, &sync));
+}
+
+/// Seen 42, the gist at 40 holds `remote_files`, this Mac has no base; `put` makes the local files.
+async fn refused_without_base(
+    cx: &mut TestAppContext,
+    remote_files: &[(&str, &str)],
+    put: impl FnOnce(&World),
+) -> (World, Entity<SettingsSync>) {
+    let world = World::new(cx);
+    world.set_remote(&remote(remote_files, 40));
+    put(&world);
+    let sync = ready(cx, &world, &seen_42());
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), ROLLBACK);
+    (world, sync)
+}
+
+/// Keep is refused for `path`, at record time and by the run, and nothing is sent.
+fn assert_keep_refused(
+    cx: &mut TestAppContext,
+    world: &World,
+    sync: &Entity<SettingsSync>,
+    path: &str,
+) {
+    sync.read_with(cx, |sync, _| {
+        let held = sync.rollback_held().unwrap();
+        assert_eq!(held.keep_blocked, [path.to_string()]);
+    });
+    assert!(!keep(cx, sync));
+    sync.read_with(cx, |sync, _| {
+        assert_eq!(*sync.answers(), RunAnswers::default());
+    });
+    go(cx, sync);
+    assert_eq!(text(cx, sync), ROLLBACK);
+    assert_eq!(after_ready(world), [G, G], "nothing was sent");
+    assert_eq!(world.stored_envelope().generation, 40);
+}
+
+#[gpui::test]
+async fn keep_refused_when_this_macs_settings_file_is_missing(cx: &mut TestAppContext) {
+    let (world, sync) = refused_without_base(cx, &[("settings.json", OLD)], |_| {}).await;
+    assert_keep_refused(cx, &world, &sync, "settings.json");
+    assert_eq!(world.read_config("settings.json"), None);
+}
+
+#[gpui::test]
+async fn keep_refused_when_this_macs_settings_file_is_unparseable(cx: &mut TestAppContext) {
+    let (world, sync) = refused_without_base(cx, &[("settings.json", OLD)], |world| {
+        world.write_config("settings.json", "{ not json");
+    })
+    .await;
+    assert_keep_refused(cx, &world, &sync, "settings.json");
+    assert_eq!(
+        world.read_config("settings.json").as_deref(),
+        Some("{ not json")
+    );
+}
+
+#[gpui::test]
+async fn keep_refused_when_this_macs_settings_file_cannot_be_read(cx: &mut TestAppContext) {
+    let (world, sync) = refused_without_base(cx, &[("settings.json", OLD)], |world| {
+        std::fs::write(world.config_path("settings.json"), [0xff, 0xfe]).unwrap();
+    })
+    .await;
+    assert_keep_refused(cx, &world, &sync, "settings.json");
+}
+
+#[gpui::test]
+async fn keep_refused_for_a_tiny_keymap_with_no_base(cx: &mut TestAppContext) {
+    const KEYS: &str =
+        r#"[{"bindings":{"cmd-a":"x::A","cmd-b":"x::B","cmd-c":"x::C","cmd-d":"x::D"}}]"#;
+    let (world, sync) = refused_without_base(cx, &[("keymap.json", KEYS)], |world| {
+        world.write_config("keymap.json", "[]");
+    })
+    .await;
+    assert_keep_refused(cx, &world, &sync, "keymap.json");
+    assert_eq!(world.read_config("keymap.json").as_deref(), Some("[]"));
+}
+
+const BAD_TYPE: &str = r#"{"theme":"A","tab_size":"wide"}"#;
+
+#[gpui::test]
+async fn keep_publishes_local_when_the_older_text_fails_the_pull_checks(cx: &mut TestAppContext) {
+    // This Mac holds what it last synced; the older copy has a wrong-typed value, so the pull
+    // is skipped. Keep must still replace it.
+    let (world, sync) = refused(
+        cx,
+        &[("settings.json", BAD_TYPE)],
+        OLD,
+        &[("settings.json", OLD)],
+    )
+    .await;
+    assert!(keep(cx, &sync));
+    go(cx, &sync);
+
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert_eq!(world.stored_payload().text("settings.json"), Some(OLD));
+    assert_eq!(world.stored_envelope().generation, 43);
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(OLD));
+}
+
+#[gpui::test]
+async fn keep_publishes_local_when_a_clean_merge_fails_the_pull_checks(cx: &mut TestAppContext) {
+    // Both sides changed; the merge of the older copy would carry the wrong-typed value.
+    let local = r#"{"theme":"A","ui_font_size":16}"#;
+    let (world, sync) = refused(
+        cx,
+        &[("settings.json", BAD_TYPE)],
+        local,
+        &[("settings.json", OLD)],
+    )
+    .await;
+    assert!(keep(cx, &sync));
+    go(cx, &sync);
+
+    assert_eq!(text(cx, &sync), SYNCED);
+    assert_eq!(world.stored_payload().text("settings.json"), Some(local));
+    assert_eq!(world.read_config("settings.json").as_deref(), Some(local));
+}

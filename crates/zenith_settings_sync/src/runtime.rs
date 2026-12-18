@@ -169,7 +169,7 @@ pub struct SettingsSync {
     /// What the user answered since; handed to every run, dropped by `stop_triggers`.
     answers: RunAnswers,
     /// The rollback the last run refused, until a run ends otherwise.
-    rollback: Option<(Rollback, CopyId, Option<String>)>,
+    rollback: Option<(Rollback, CopyId, Option<String>, Vec<String>)>,
     /// The operation in flight, or the last finished one; dropping it cancels it.
     task: Option<Task<()>>,
     busy: Option<Op>,
@@ -394,8 +394,9 @@ impl SettingsSync {
             }
             Err(error) => {
                 self.seen = None;
-                if let RunError::Rollback(rollback, copy, saved_at) = &error {
-                    self.rollback = Some((*rollback, copy.clone(), saved_at.clone()));
+                if let RunError::Rollback(rollback, copy, saved_at, blocked) = &error {
+                    self.rollback =
+                        Some((*rollback, copy.clone(), saved_at.clone(), blocked.clone()));
                     self.answers.settle_rollback(sent);
                 }
                 error.status(self.deps.clock.as_ref())

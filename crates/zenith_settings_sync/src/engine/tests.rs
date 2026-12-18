@@ -1501,3 +1501,124 @@ fn e4b_answer_outcome_matches_resolve_conflict_for_a_template() {
         }
     }
 }
+
+#[test]
+fn keep_blocked_rule() {
+    const BIG: &str = r#"{"theme":"One Dark","vim_mode":true,"tab_size":2,"ui_font_size":16,"buffer_font_size":14}"#;
+    // The older remote copy has more than this Mac: it is never the yardstick.
+    const HUGE: &str = r#"{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9,"j":10}"#;
+    let base = FileBase::new(BIG);
+    let blocked = |input: FileInput<'_>| {
+        keep_blocked(&BTreeMap::from([("settings.json".to_string(), input)]))
+    };
+    let mine = |local, base| FileInput {
+        local,
+        remote: Some(HUGE),
+        base,
+    };
+    assert_eq!(blocked(mine(Some("{}"), Some(&base))), ["settings.json"]);
+    assert!(blocked(mine(Some(BIG), Some(&base))).is_empty());
+    assert_eq!(blocked(mine(Some("{}"), None)), ["settings.json"]);
+    assert_eq!(blocked(mine(None, Some(&base))), ["settings.json"]);
+    // Only settings and keymap are judged.
+    let snippet = FileInput {
+        local: Some("{}"),
+        remote: None,
+        base: Some(&base),
+    };
+    assert!(keep_blocked(&BTreeMap::from([("snippets/a.json".to_string(), snippet)])).is_empty());
+}
+
+#[test]
+fn keep_blocked_no_base_judges_against_remote() {
+    const BIG: &str = r#"{"theme":"One Dark","vim_mode":true,"tab_size":2,"ui_font_size":16,"buffer_font_size":14}"#;
+    let blocked = |path: &str, local, remote| {
+        keep_blocked(&BTreeMap::from([(
+            path.to_string(),
+            FileInput {
+                local,
+                remote,
+                base: None,
+            },
+        )]))
+    };
+    // No base: the only copy this Mac knows of is the older one.
+    assert_eq!(
+        blocked("settings.json", Some("{}"), Some(BIG)),
+        ["settings.json"]
+    );
+    assert_eq!(
+        blocked("keymap.json", Some("[]"), Some(KEYS)),
+        ["keymap.json"]
+    );
+    assert!(blocked("settings.json", Some(BIG), Some(BIG)).is_empty());
+    assert!(blocked("settings.json", Some("{}"), None).is_empty());
+}
+
+const KEYS: &str =
+    r#"[{"bindings":{"cmd-a":"x::A","cmd-b":"x::B","cmd-c":"x::C","cmd-d":"x::D"}}]"#;
+
+#[test]
+fn keep_blocked_a_file_that_leaves_the_older_copy_in_place() {
+    const BIG: &str = r#"{"theme":"One Dark","vim_mode":true,"tab_size":2,"ui_font_size":16,"buffer_font_size":14}"#;
+    const OTHER: &str = r#"{"theme":"Other"}"#;
+    let base = FileBase::new(BIG);
+    let blocked = |path: &str, local, remote, base| {
+        keep_blocked(&BTreeMap::from([(
+            path.to_string(),
+            FileInput {
+                local,
+                remote,
+                base,
+            },
+        )]))
+    };
+    // A missing or unreadable local file stays the older copy's text, resealed as the newest.
+    for local in [None, Some("{ not json")] {
+        assert_eq!(
+            blocked("settings.json", local, Some(OTHER), None),
+            ["settings.json"]
+        );
+        assert_eq!(
+            blocked("settings.json", local, Some(OTHER), Some(&base)),
+            ["settings.json"]
+        );
+        // The older copy is what this Mac last synced, or there is none: nothing is lost.
+        assert!(blocked("settings.json", local, Some(BIG), Some(&base)).is_empty());
+        assert!(blocked("settings.json", local, None, Some(&base)).is_empty());
+    }
+    assert_eq!(
+        blocked("keymap.json", None, Some(KEYS), None),
+        ["keymap.json"]
+    );
+    assert!(blocked("snippets/a.json", None, Some(OTHER), None).is_empty());
+}
+
+#[test]
+fn keeps_older_copy_when_the_remote_text_cannot_be_read() {
+    let base = FileBase::new(r#"{"theme":"A"}"#);
+    assert!(keeps_older_copy(
+        "settings.json",
+        Some("{ not json"),
+        Some(&base)
+    ));
+    assert!(keeps_older_copy("settings.json", Some("{ not json"), None));
+}
+
+#[test]
+fn keep_blocked_a_local_file_the_push_checks_refuse_leaves_the_older_copy() {
+    // The older copy shares the key, so only the push check can stop this local file.
+    let remote = r#"{"profiles":{"work":{"theme":"B"}}}"#;
+    let blocked = |remote| {
+        keep_blocked(&BTreeMap::from([(
+            "settings.json".to_string(),
+            FileInput {
+                local: Some(P1_LOCAL),
+                remote,
+                base: None,
+            },
+        )]))
+    };
+    assert_eq!(blocked(Some(remote)), ["settings.json"]);
+    assert!(blocked(None).is_empty());
+}

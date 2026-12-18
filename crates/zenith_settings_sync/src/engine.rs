@@ -407,6 +407,54 @@ fn guard(prepared: &Prepared, action: FileAction, automatic: bool) -> FileAction
     }
 }
 
+/// The paths `Keep this Mac's copy` must refuse, so that it never loses what this Mac does not
+/// hold. Only settings and keymap are judged. A file that would replace the older copy is refused
+/// when it shrinks this Mac's last-synced copy (the base), or, with no base, the older copy itself.
+/// A file that would not replace it (missing, unreadable, or turned back by the push checks) leaves
+/// the older copy's text in the gist, so it is refused unless that text is the base.
+pub(crate) fn keep_blocked(files: &BTreeMap<String, FileInput<'_>>) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(path, input)| keep_refused(path, input))
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+/// A settings or keymap path that `Keep this Mac's copy` cannot replace (the local file is missing,
+/// unreadable or turned back by the push checks) keeps the older copy's text, which the run then
+/// reseals as the newest. Harmless only when that text is the base this Mac last synced.
+pub(crate) fn keeps_older_copy(path: &str, remote: Option<&str>, base: Option<&FileBase>) -> bool {
+    let guarded = check_path(path).is_ok_and(|kind| !deletable(kind));
+    guarded
+        && remote.is_some_and(|remote| match prepare_for_push(path, remote) {
+            Ok(stripped) => base.is_none_or(|base| base.base_text != stripped.text),
+            Err(_) => true,
+        })
+}
+
+fn keep_refused(path: &str, input: &FileInput<'_>) -> bool {
+    let Ok(kind) = check_path(path) else {
+        return false;
+    };
+    if deletable(kind) {
+        return false;
+    }
+    let replacing = prepare(path, input)
+        .ok()
+        .filter(|prepared| matches!(push(prepared), FileAction::Push { .. }));
+    let Some(prepared) = replacing else {
+        return keeps_older_copy(path, input.remote, input.base);
+    };
+    let Some(local) = prepared.local.as_deref() else {
+        return false;
+    };
+    let yardstick = match input.base {
+        Some(base) => Some(base.base_text.as_str()),
+        None => prepared.remote.as_ref().map(|(text, _)| text.as_str()),
+    };
+    yardstick.is_some_and(|older| shrink_of(kind, local, older).is_some())
+}
+
 /// Applies the user's answer to a conflict reported by `plan_run`. The rollback check applies
 /// here too.
 pub fn resolve_conflict(

@@ -19,6 +19,12 @@ pub struct RollbackHeld<'a> {
     pub copy: CopyId,
     /// When that copy was saved, printable ASCII only.
     pub saved_at: Option<&'a str>,
+    /// The settings or keymap paths `Keep this Mac's copy` would get wrong: this Mac's file would
+    /// shrink the copy it last synced (or the older copy, with no base), or it is missing,
+    /// unreadable or refused by the push checks, or the older copy's own text fails the strip
+    /// checks, so the older copy's text would stay in place (unless that text equals the base).
+    /// Keep is refused while any is listed.
+    pub keep_blocked: &'a [String],
 }
 
 /// A conflict the last run left open.
@@ -180,11 +186,13 @@ impl SettingsSync {
     /// The rollback the last run refused, read once: the generations, the copy of the gist it was
     /// and when that copy was saved. The dialog takes all three from here so they are of one run.
     pub fn rollback_held(&self) -> Option<RollbackHeld<'_>> {
-        let (rollback, copy, saved_at) = self.rollback.as_ref().filter(|_| self.answerable())?;
+        let (rollback, copy, saved_at, keep_blocked) =
+            self.rollback.as_ref().filter(|_| self.answerable())?;
         Some(RollbackHeld {
             rollback: *rollback,
             copy: copy.clone(),
             saved_at: saved_at.as_deref(),
+            keep_blocked,
         })
     }
 
@@ -233,6 +241,23 @@ impl SettingsSync {
         if fresh {
             self.answers.accept_rollback = Some(shown);
             self.answers.accept_copy = Some(copy.clone());
+            self.answers.keep_local = false;
+        }
+        fresh
+    }
+
+    /// `Keep this Mac's copy` for `shown` and `copy`, bound exactly like `accept_rollback_copy`,
+    /// and refused while `keep_blocked` lists a path. The next run republishes this Mac's files one
+    /// generation above the highest seen and writes no local file. Returns whether it was
+    /// recorded; a refused call changes nothing. Starts nothing.
+    pub fn keep_local_copy(&mut self, shown: Rollback, copy: &CopyId) -> bool {
+        let fresh = self.rollback_held().is_some_and(|held| {
+            held.rollback == shown && held.copy == *copy && held.keep_blocked.is_empty()
+        });
+        if fresh {
+            self.answers.accept_rollback = Some(shown);
+            self.answers.accept_copy = Some(copy.clone());
+            self.answers.keep_local = true;
         }
         fresh
     }

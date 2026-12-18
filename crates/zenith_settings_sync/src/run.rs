@@ -35,7 +35,7 @@ use crate::{
     classify::ExecChange,
     engine::{
         FileAction, FileInput, FilePlan, Generations, PlanOptions, Resolution, Rollback,
-        RunOutcome, Sides, plan_run, resolve_conflict,
+        RunOutcome, Sides, keep_blocked, keeps_older_copy, plan_run, resolve_conflict,
     },
     envelope::{Envelope, SyncError, open, seal},
     files::{FileKind, check_path},
@@ -140,6 +140,9 @@ pub(crate) struct RunAnswers {
     /// The copy of the gist that was shown with `accept_rollback`: another copy at the same
     /// generations is not accepted.
     pub accept_copy: Option<CopyId>,
+    /// `Keep this Mac's copy`: counts only together with `accept_rollback` and `accept_copy`. The
+    /// run then republishes this Mac's files and never writes a local one.
+    pub keep_local: bool,
 }
 
 impl RunAnswers {
@@ -158,12 +161,17 @@ impl RunAnswers {
         // An accept answers the refusal it was given for; a run that ended well ends it.
         self.accept_rollback = None;
         self.accept_copy = None;
+        self.keep_local = false;
     }
 
     pub(crate) fn settle_rollback(&mut self, sent: &RunAnswers) {
-        if self.accept_rollback == sent.accept_rollback && self.accept_copy == sent.accept_copy {
+        if self.accept_rollback == sent.accept_rollback
+            && self.accept_copy == sent.accept_copy
+            && self.keep_local == sent.keep_local
+        {
             self.accept_rollback = None;
             self.accept_copy = None;
+            self.keep_local = false;
         }
     }
 }
@@ -218,9 +226,10 @@ pub(crate) enum RunError {
     Open(SyncError),
     /// The decrypted payload is not valid.
     RemoteInvalid,
-    /// What was refused, which copy of the gist it was, and when that copy was saved
-    /// (`Payload::written_at_text`).
-    Rollback(Rollback, CopyId, Option<String>),
+    /// What was refused, which copy of the gist it was, when that copy was saved
+    /// (`Payload::written_at_text`), and the paths `Keep this Mac's copy` would refuse
+    /// (`keep_blocked`).
+    Rollback(Rollback, CopyId, Option<String>, Vec<String>),
     /// The settings folder is missing or not a real folder.
     Folder,
     TooManyFiles,
@@ -378,6 +387,35 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
     let copy = CopyId::of(inputs.remote);
     let accepted = inputs.answers.accept_rollback == Some(shown)
         && inputs.answers.accept_copy.as_ref() == Some(&copy);
+    // The paths `Keep this Mac's copy` refuses: the planned ones, and a settings or keymap file this
+    // Mac could not read, which stays the older copy's text like a missing one.
+    let blocked_now = || {
+        let mut blocked = keep_blocked(&inputs_by_path);
+        blocked.extend(
+            carried
+                .iter()
+                .filter(|(_, reason)| !matches!(reason, Carry::NotSynced))
+                .filter(|(path, _)| {
+                    keeps_older_copy(path, payload.text(path), state.files.get(*path))
+                })
+                .map(|(path, _)| path.clone()),
+        );
+        blocked
+    };
+    // `Keep this Mac's copy` is a `Use it anyway` that publishes this Mac's files; a file this Mac
+    // shrank since its last sync stops it, here too, so one changed after the prompt is caught.
+    let keep = accepted && inputs.answers.keep_local;
+    if keep {
+        let blocked = blocked_now();
+        if !blocked.is_empty() {
+            return Err(RunError::Rollback(
+                shown,
+                copy,
+                payload.written_at_text(),
+                blocked,
+            ));
+        }
+    }
     let generations = Generations {
         seen: state.generation_seen,
         remote: inputs.remote.generation,
@@ -396,6 +434,7 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
                 rollback,
                 copy,
                 payload.written_at_text(),
+                blocked_now(),
             ));
         }
         RunOutcome::Files { plans, new_seen } => (plans, new_seen),
@@ -403,6 +442,37 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
     // A conflict whose id matches an answer is resolved; any other stays open and says its id.
     let mut conflict_ids = BTreeMap::new();
     for plan in &mut plans {
+        // Keep: whatever would take the remote's side or wait for the user publishes this Mac's
+        // file instead (or deletes the remote one this Mac lacks); nothing local is touched. A pull
+        // that was skipped (the remote text failed a check) would reseal the older text, so it too.
+        if keep
+            && let Some(input) = inputs_by_path.get(&plan.path)
+            && matches!(
+                plan.action,
+                FileAction::Write { .. }
+                    | FileAction::DeleteLocal
+                    | FileAction::NeedsExecConfirm { .. }
+                    | FileAction::Conflict { .. }
+                    | FileAction::Skipped(_)
+            )
+        {
+            plan.action = resolve_conflict(
+                &generations,
+                &plan.path,
+                input,
+                &options,
+                &Resolution::KeepLocal,
+            )
+            .map_err(|rollback| {
+                RunError::Rollback(
+                    rollback,
+                    copy.clone(),
+                    payload.written_at_text(),
+                    blocked_now(),
+                )
+            })?;
+            continue;
+        }
         let (FileAction::Conflict { .. }, Some(input)) =
             (&plan.action, inputs_by_path.get(&plan.path))
         else {
@@ -417,7 +487,12 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
         {
             plan.action = resolve_conflict(&generations, &plan.path, input, &options, resolution)
                 .map_err(|rollback| {
-                RunError::Rollback(rollback, copy.clone(), payload.written_at_text())
+                RunError::Rollback(
+                    rollback,
+                    copy.clone(),
+                    payload.written_at_text(),
+                    blocked_now(),
+                )
             })?;
         }
         if matches!(plan.action, FileAction::Conflict { .. }) {
