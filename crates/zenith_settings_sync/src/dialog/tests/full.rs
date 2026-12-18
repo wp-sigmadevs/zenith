@@ -939,6 +939,39 @@ async fn at_a_very_large_text_size_a_whole_row_still_fits_the_list(cx: &mut Test
     );
 }
 
+#[gpui::test]
+async fn with_the_keyboard_on_the_list_a_whole_row_still_fits_at_a_very_large_text_size(
+    cx: &mut TestAppContext,
+) {
+    // Text x4: the list has the room of one row (plus the border). The focus ring is a 2 px border
+    // instead of 1 px, which took 2 px of the row: no row after the first was ever whole.
+    let (_fx, cx, dialog) = long_fixture(cx, long_value(), None).await;
+    cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |size| size * 4.));
+    cx.update(|window, cx| dialog.update(cx, |d, cx| d.exec_call_open(0, window, cx)));
+    cx.run_until_parked();
+    assert!(full_open(cx, &dialog));
+    assert!(dialog.read_with(cx, |d, _| d.exec_full().expect("view").fits()));
+    let row_h = row_height(cx);
+    assert!(row_h > gpui::px(80.), "{row_h:?}");
+    let (_, inner) = remote_view(cx, &dialog);
+    assert!(inner < row_h * 2., "one row in view: {inner:?}");
+    assert!(
+        remote_shown(cx, &dialog, 0),
+        "the first row, before any key"
+    );
+    assert!(!remote_shown(cx, &dialog, 1));
+    focus_list(cx, &dialog, false);
+    cx.simulate_keystrokes("pagedown");
+    cx.simulate_keystrokes("pagedown");
+    let (top, inner) = remote_view(cx, &dialog);
+    assert!(top > row_h, "scrolled by the keys: {top:?}");
+    assert!(inner >= row_h, "a whole row fits with the ring: {inner:?}");
+    assert!(
+        remote_shown(cx, &dialog, 1),
+        "row 1 was whole under the ring"
+    );
+}
+
 // ---- the row height is snapped to a device pixel (round 3, M1) ----
 
 /// A row's height as the layout has it: snapped to a device pixel.
@@ -1008,6 +1041,10 @@ async fn a_row_height_that_rounds_up_does_not_count_a_bottom_sliver(cx: &mut Tes
     assert!(
         row_h * (sliver + 1) as f32 > top + height + gpui::px(1.),
         "the list ends inside row {sliver}: {top:?} {height:?}"
+    );
+    assert!(
+        row_h * (sliver as f32) < top + height - gpui::px(1.),
+        "the list does not end on a row boundary: {top:?} {height:?}"
     );
     assert!(remote_shown(cx, &dialog, sliver - 1), "the last whole row");
     assert!(

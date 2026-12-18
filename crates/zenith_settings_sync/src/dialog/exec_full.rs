@@ -403,10 +403,12 @@ impl SettingsSyncModal {
         // The dialog's chrome (title, message, two headings, footer) takes about 360 px at the
         // standard text size and grows with it: the two lists share the rest.
         let chrome = rems(360. / 16.).to_pixels(rem);
-        // At least one whole row, so a very large text size still lets a row be shown.
+        // At least one whole row, so a very large text size still lets a row be shown. The focus
+        // ring is a 2 px border against the 1 px one (2 px less inside the list): a row more than
+        // that, so a row is whole with the keyboard focus on the list as well.
         let room = ((window.viewport_size().height - chrome).max(px(160.)) / 2.)
             .max(px(80.))
-            .max(row_h);
+            .max(row_h + px(2.));
         // A row's text may use the dialog's width less its frame (2), its body padding (40), the
         // list's border (2), the row's padding (16) and a little more.
         let avail = extra_wide_width(window.viewport_size().width, rem) - px(64.);
