@@ -792,3 +792,244 @@ async fn a_double_click_on_not_now_answers_once_not_twice(cx: &mut TestAppContex
         "a single click declines and closes"
     );
 }
+
+// ---- security review round 2 of 56.6e-4c: only rows whole in the list count as shown ----
+
+const NARROW: &str = "zenith-settings-sync-exec-full-narrow";
+
+fn remote_view(
+    cx: &mut VisualTestContext,
+    dialog: &Entity<SettingsSyncModal>,
+) -> (gpui::Pixels, gpui::Pixels) {
+    dialog
+        .read_with(cx, |d, _| d.exec_full().expect("view").remote_view())
+        .expect("the list has been laid out")
+}
+
+fn remote_shown(cx: &mut VisualTestContext, dialog: &Entity<SettingsSyncModal>, ix: usize) -> bool {
+    dialog.read_with(cx, |d, _| d.exec_full().expect("view").remote_shown(ix))
+}
+
+fn row_height(cx: &mut VisualTestContext) -> gpui::Pixels {
+    cx.update(|window, _| gpui::rems(1.5).to_pixels(window.rem_size()))
+}
+
+#[gpui::test]
+async fn a_row_with_only_a_sliver_in_the_list_is_not_shown(cx: &mut TestAppContext) {
+    let (_fx, cx, dialog) = long_fixture(cx, long_value(), None).await;
+    click(cx, exec_show(0));
+    let (top, height) = remote_view(cx, &dialog);
+    let row_h = row_height(cx);
+    assert_eq!(top, gpui::px(0.));
+    let whole = (height / row_h).floor() as usize;
+    // The list ends inside a row: the one under the last whole row shows a sliver.
+    assert!(
+        row_h * (whole + 1) as f32 > height + gpui::px(1.),
+        "{height:?}"
+    );
+    assert!(row_h * (whole as f32) < height - gpui::px(1.), "{height:?}");
+    assert!(whole > 5);
+    assert!(remote_shown(cx, &dialog, whole - 1), "the last whole row");
+    assert!(
+        !remote_shown(cx, &dialog, whole),
+        "the sliver is not a row that was shown"
+    );
+    assert_eq!(drawn_counts(cx, &dialog).0, 296 - whole);
+}
+
+#[gpui::test]
+async fn a_flick_leaves_the_rows_at_both_edges_out_when_they_are_cut(cx: &mut TestAppContext) {
+    let (_fx, cx, dialog) = long_fixture(cx, long_value(), None).await;
+    click(cx, exec_show(0));
+    let row_h = row_height(cx);
+    let list = cx
+        .debug_bounds(sel(format!("{REMOTE}-list")))
+        .expect("list");
+    // Half a row past row 100: row 100 is cut at the top and one more at the bottom.
+    let delta = row_h * 100. + row_h / 2.;
+    cx.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Pixels(gpui::point(gpui::px(0.), -delta)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let (top, height) = remote_view(cx, &dialog);
+    assert!(
+        top > row_h * 100. + gpui::px(1.),
+        "scrolled into row 100: {top:?}"
+    );
+    assert!(top < row_h * 101. - gpui::px(1.), "{top:?}");
+    assert!(!remote_shown(cx, &dialog, 100), "cut at the top");
+    assert!(remote_shown(cx, &dialog, 101), "whole");
+    let last_whole = ((top + height) / row_h).floor() as usize - 1;
+    assert!(remote_shown(cx, &dialog, last_whole), "whole at the bottom");
+    assert!(
+        !remote_shown(cx, &dialog, last_whole + 1),
+        "cut at the bottom"
+    );
+}
+
+#[test]
+fn no_row_counts_before_the_list_has_measured_itself() {
+    use super::super::exec_full::whole_rows;
+    let (row_h, px) = (gpui::px(24.), gpui::px);
+    assert_eq!(whole_rows(0..3, row_h, None).count(), 0);
+    assert_eq!(
+        whole_rows(0..3, row_h, Some((px(0.), px(48.)))).collect::<Vec<_>>(),
+        [0, 1]
+    );
+    assert_eq!(
+        whole_rows(0..4, row_h, Some((px(12.), px(48.)))).collect::<Vec<_>>(),
+        [1]
+    );
+    // Rounding of a row's position is allowed for.
+    assert_eq!(
+        whole_rows(0..3, row_h, Some((px(0.2), px(47.8)))).collect::<Vec<_>>(),
+        [0, 1]
+    );
+}
+
+#[gpui::test]
+async fn a_row_that_would_clip_is_not_shown_and_the_view_says_to_widen(cx: &mut TestAppContext) {
+    let (fx, cx, dialog) = long_fixture(cx, "\"short\"".into(), None).await;
+    cx.simulate_resize(gpui::size(gpui::px(300.), gpui::px(900.)));
+    cx.update(|window, cx| dialog.update(cx, |d, cx| d.exec_call_open(0, window, cx)));
+    cx.run_until_parked();
+    assert!(full_open(cx, &dialog));
+    assert!(!dialog.read_with(cx, |d, _| d.exec_full().expect("view").fits()));
+    assert!(shown(cx, NARROW), "the view says to widen the window");
+    assert_eq!(drawn_counts(cx, &dialog), (1, 1), "the row was not shown");
+    assert!(!opened(cx, &dialog));
+    enter_back(cx);
+    assert!(!full_open(cx, &dialog));
+    click(cx, EXEC_APPLY);
+    cx.update(|window, cx| dialog.update(cx, |d, cx| d.exec_call_apply(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(approved(cx, &fx), 0, "Apply stays locked");
+    still_asking(cx, &fx);
+
+    // Wide again: the same row fits, is shown, and the change counts as read.
+    cx.simulate_resize(gpui::size(gpui::px(1536.), gpui::px(1095.)));
+    cx.update(|window, cx| dialog.update(cx, |d, cx| d.exec_call_open(0, window, cx)));
+    cx.run_until_parked();
+    assert!(dialog.read_with(cx, |d, _| d.exec_full().expect("view").fits()));
+    assert!(!shown(cx, NARROW));
+    assert!(opened(cx, &dialog));
+}
+
+#[gpui::test]
+async fn at_a_very_large_text_size_a_whole_row_still_fits_the_list(cx: &mut TestAppContext) {
+    let (_fx, cx, dialog) = long_fixture(cx, "\"short\"".into(), None).await;
+    cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |size| size * 4.));
+    cx.update(|window, cx| dialog.update(cx, |d, cx| d.exec_call_open(0, window, cx)));
+    cx.run_until_parked();
+    assert!(full_open(cx, &dialog));
+    assert!(dialog.read_with(cx, |d, _| d.exec_full().expect("view").fits()));
+    let (row_h, room) = cx.update(|window, _| {
+        let row_h = gpui::rems(1.5).to_pixels(window.rem_size());
+        (row_h, window.viewport_size().height)
+    });
+    assert!(
+        row_h > gpui::px(80.),
+        "a row is taller than the old floor: {row_h:?} in {room:?}"
+    );
+    assert!(
+        opened(cx, &dialog),
+        "the one row was whole in its list: Apply can come"
+    );
+}
+
+// ---- the row height is snapped to a device pixel (round 3, M1) ----
+
+/// A row's height as the layout has it: snapped to a device pixel.
+fn laid_out_row_height(cx: &mut VisualTestContext) -> gpui::Pixels {
+    cx.update(|window, _| window.pixel_snap(gpui::rems(1.5).to_pixels(window.rem_size())))
+}
+
+#[gpui::test]
+async fn a_row_height_that_rounds_down_still_lets_every_row_count(cx: &mut TestAppContext) {
+    // Scale 2, text 15.5: a row is 23.25 px, laid out as 23.0. Unsnapped, the last rows never
+    // counted as whole and Apply stayed locked for good.
+    let (_fx, cx, dialog) = long_fixture(cx, long_value(), None).await;
+    cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |_| gpui::px(15.5)));
+    cx.update(|window, cx| dialog.update(cx, |d, cx| d.exec_call_open(0, window, cx)));
+    cx.run_until_parked();
+    assert!(full_open(cx, &dialog));
+    let row_h = cx.update(|window, _| gpui::rems(1.5).to_pixels(window.rem_size()));
+    assert_eq!(row_h, gpui::px(23.25), "the unsnapped row height");
+    assert_eq!(
+        laid_out_row_height(cx),
+        gpui::px(23.),
+        "laid out one px less"
+    );
+    assert!(!opened(cx, &dialog), "showing the view opens nothing");
+    focus_list(cx, &dialog, false);
+    for _ in 0..150 {
+        if drawn_counts(cx, &dialog).0 == 0 {
+            break;
+        }
+        cx.simulate_keystrokes("pagedown");
+    }
+    cx.simulate_keystrokes("end");
+    assert_eq!(drawn_counts(cx, &dialog).0, 0, "paging reaches every row");
+    assert!(opened(cx, &dialog), "every row was whole once: Apply comes");
+}
+
+#[gpui::test]
+async fn a_row_height_that_rounds_up_does_not_count_a_bottom_sliver(cx: &mut TestAppContext) {
+    // Scale 1, text 14.5: a row is 21.75 px, laid out as 22. Unsnapped, the error grows with the
+    // row index and a sliver row far down counted as shown.
+    let (_fx, cx, dialog) = long_fixture(cx, long_value(), None).await;
+    cx.simulate_scale_factor_change(1.);
+    cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |_| gpui::px(14.5)));
+    cx.update(|window, cx| dialog.update(cx, |d, cx| d.exec_call_open(0, window, cx)));
+    cx.run_until_parked();
+    assert!(full_open(cx, &dialog));
+    let unsnapped = cx.update(|window, _| gpui::rems(1.5).to_pixels(window.rem_size()));
+    let row_h = laid_out_row_height(cx);
+    assert_eq!(unsnapped, gpui::px(21.75));
+    assert_eq!(row_h, gpui::px(22.), "laid out one quarter px more");
+    let list = cx
+        .debug_bounds(sel(format!("{REMOTE}-list")))
+        .expect("list");
+    // Half a row past row 100: the row under the last whole one shows a sliver.
+    cx.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Pixels(gpui::point(gpui::px(0.), -(row_h * 100. + row_h / 2.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let (top, height) = remote_view(cx, &dialog);
+    assert!(
+        top > row_h * 100. + gpui::px(1.),
+        "scrolled into row 100: {top:?}"
+    );
+    let sliver = ((top + height) / row_h).floor() as usize;
+    assert!(
+        row_h * (sliver + 1) as f32 > top + height + gpui::px(1.),
+        "the list ends inside row {sliver}: {top:?} {height:?}"
+    );
+    assert!(remote_shown(cx, &dialog, sliver - 1), "the last whole row");
+    assert!(
+        !remote_shown(cx, &dialog, sliver),
+        "the sliver row is not shown"
+    );
+}
+
+#[gpui::test]
+async fn widening_the_window_with_the_view_open_opens_the_row(cx: &mut TestAppContext) {
+    let (_fx, cx, dialog) = long_fixture(cx, "\"short\"".into(), None).await;
+    cx.simulate_resize(gpui::size(gpui::px(300.), gpui::px(900.)));
+    cx.update(|window, cx| dialog.update(cx, |d, cx| d.exec_call_open(0, window, cx)));
+    cx.run_until_parked();
+    assert!(full_open(cx, &dialog));
+    assert!(!dialog.read_with(cx, |d, _| d.exec_full().expect("view").fits()));
+    assert!(!opened(cx, &dialog));
+
+    // The same view stays open: the resize alone shows the row.
+    cx.simulate_resize(gpui::size(gpui::px(1536.), gpui::px(1095.)));
+    cx.run_until_parked();
+    assert!(full_open(cx, &dialog));
+    assert!(dialog.read_with(cx, |d, _| d.exec_full().expect("view").fits()));
+    assert!(opened(cx, &dialog), "the row fits now and was shown");
+}

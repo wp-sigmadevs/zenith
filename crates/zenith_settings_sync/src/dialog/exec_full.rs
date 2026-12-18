@@ -7,11 +7,13 @@
 //! ([`FullText`], one pass over the text); a row is escaped when `uniform_list` draws it, so only
 //! the rows in view exist as text or elements. The text is the model's escaped text (printable
 //! ASCII only), set in the buffer font at one height per row, at a size at which a whole row
-//! always fits the list's width ([`fitted_size`]): a row never wraps and never clips.
+//! fits the list's width ([`fitted_size`]): a row never wraps. When even the smallest size does
+//! not fit, rows would clip: the view says so and counts nothing as shown.
 //!
-//! The view records which rows of each value were drawn. The change counts as opened only when
-//! every row of the synced value was drawn (`ExecView::note_drawn`): a payload in the middle of a
-//! long value that was scrolled past cannot reach `Apply` unseen. The list says how many rows are
+//! The view records which rows of each value were shown. A row counts only when it lies whole
+//! inside the list (a sliver of it does not). The change counts as opened only when every row of
+//! the synced value was shown (`ExecView::note_drawn`): a payload in the middle of a long value
+//! that was scrolled past cannot reach `Apply` unseen. The list says how many rows are
 //! not yet shown. The local value is the user's own and is not required.
 //!
 //! The lists follow the active-descendant pattern: the list holds focus, a cursor row is the
@@ -25,8 +27,8 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Context, ElementId, FocusHandle, Pixels, Role, ScrollHandle, ScrollStrategy,
-    UniformListScrollHandle, Window, point, uniform_list,
+    AnyElement, App, Context, ElementId, FocusHandle, FontFeatures, FontWeight, Pixels, Role,
+    ScrollHandle, ScrollStrategy, UniformListScrollHandle, Window, point, uniform_list,
 };
 use ui::prelude::*;
 use zenith_ui::{AlertDialog, Badge, Tone, ZButton, surface::extra_wide_width, tokens};
@@ -43,6 +45,7 @@ const BACK_HINT: &str = "Returns to the list of changes; nothing is applied or d
     Shift-Tab reaches the values.";
 const KEYS_HINT: &str = "Up, Down, Page Up, Page Down, Home and End move through the rows";
 const KEYS: &str = "Up Down PageUp PageDown Home End";
+const NARROW: &str = "Widen the window to read this value";
 /// The smallest size a row is shrunk to (a window narrower than this fits clips instead).
 const MIN_TEXT: Pixels = px(6.);
 
@@ -60,8 +63,8 @@ impl Drawn {
         }
     }
 
-    fn mark(&mut self, range: &Range<usize>) {
-        for ix in range.clone() {
+    fn mark(&mut self, rows: impl Iterator<Item = usize>) {
+        for ix in rows {
             if let Some(slot) = self.seen.get_mut(ix)
                 && !*slot
             {
@@ -74,6 +77,23 @@ impl Drawn {
     fn missing(&self) -> usize {
         self.seen.len() - self.count
     }
+}
+
+/// Slack for rounding of row positions.
+const SLOP: Pixels = px(0.5);
+
+/// The rows of `range` that lie whole inside the list. `view` is how far the list is scrolled and
+/// how tall its inside is; `None` before the list has measured itself (then no row counts).
+pub(super) fn whole_rows(
+    range: Range<usize>,
+    row_h: Pixels,
+    view: Option<(Pixels, Pixels)>,
+) -> impl Iterator<Item = usize> {
+    range.filter(move |&ix| {
+        view.is_some_and(|(top, height)| {
+            row_h * ix as f32 >= top - SLOP && row_h * (ix + 1) as f32 <= top + height + SLOP
+        })
+    })
 }
 
 /// One value of the view: its rows, or why there are none.
@@ -150,6 +170,8 @@ pub(super) struct FullView {
     local: Side,
     /// The text size the rows were set at in the last render.
     fit: Cell<Pixels>,
+    /// A whole row fits the list's width at that size (else rows clip and none count as shown).
+    fits: Cell<bool>,
 }
 
 impl FullView {
@@ -184,6 +206,7 @@ impl FullView {
                 cx,
             ),
             fit: Cell::new(px(0.)),
+            fits: Cell::new(true),
         }
     }
 
@@ -254,6 +277,26 @@ impl FullView {
     }
 
     #[cfg(test)]
+    /// A whole row fits the list's width at the size the rows were set at.
+    pub(super) fn fits(&self) -> bool {
+        self.fits.get()
+    }
+
+    #[cfg(test)]
+    /// Whether row `ix` of the synced value was shown.
+    pub(super) fn remote_shown(&self, ix: usize) -> bool {
+        self.remote.drawn.borrow().seen.get(ix).copied() == Some(true)
+    }
+
+    #[cfg(test)]
+    /// How far the synced list is scrolled and how tall it is inside (`None` before layout).
+    pub(super) fn remote_view(&self) -> Option<(Pixels, Pixels)> {
+        let state = self.remote.scroll.0.borrow();
+        let size = state.last_item_size?;
+        Some((-state.base_handle.offset().y, size.item.height))
+    }
+
+    #[cfg(test)]
     /// Rows of the synced value not drawn yet, and how many it has.
     pub(super) fn drawn_counts(&self) -> (usize, usize) {
         (self.remote.missing(), self.remote.count())
@@ -307,21 +350,35 @@ pub(super) fn scroll_key(handle: &ScrollHandle, key: &str, line: Pixels, page: P
 }
 
 /// The text size at which [`ROW_CHARS`] of the widest printable character of the buffer font fit
-/// in `avail`: `base` when they do, else smaller, never under [`MIN_TEXT`]. The widest, not the
-/// advance of one letter, so a proportional buffer font fits as well.
-fn fitted_size(base: Pixels, avail: Pixels, window: &Window, cx: &App) -> Pixels {
+/// in `avail`, and whether they do: `base` when they fit, else smaller, never under [`MIN_TEXT`].
+/// The widest, not the advance of one letter, so a proportional buffer font fits as well. Not
+/// fitting (the floor is still too wide, or no advance could be measured) is `false`.
+fn fitted_size(base: Pixels, avail: Pixels, window: &Window, cx: &App) -> (Pixels, bool) {
     let family = theme::theme_settings(cx).buffer_font(cx).family.clone();
     let system = window.text_system();
-    let font_id = system.resolve_font(&gpui::font(family));
+    // The font the rows are set in: the buffer family, normal weight (`side_block` sets both).
+    let mut style = window.text_style();
+    style.font_family = family;
+    style.font_weight = FontWeight::NORMAL;
+    style.font_features = FontFeatures::default();
+    let font_id = system.resolve_font(&style.font());
     let widest = (' '..='~')
         .filter_map(|ch| system.advance(font_id, base, ch).ok())
         .fold(px(0.), |widest, size| widest.max(size.width));
     // A little room over the sum of the advances: glyph positions are rounded.
     let need = widest * (ROW_CHARS as f32 * 1.02);
-    if need <= avail || need <= px(0.) {
-        return base;
+    if need <= px(0.) {
+        return (base, false);
     }
-    (base * (avail / need)).max(MIN_TEXT)
+    if need <= avail {
+        return (base, true);
+    }
+    let size = base * (avail / need);
+    if size >= MIN_TEXT {
+        (size, true)
+    } else {
+        (MIN_TEXT, false)
+    }
 }
 
 impl SettingsSyncModal {
@@ -340,22 +397,45 @@ impl SettingsSyncModal {
             return self.exec_wrap(div(), None, cx);
         };
         let rem = window.rem_size();
-        let row_h = rems(1.5).to_pixels(rem);
+        // Snapped to a device pixel as the layout does: the list places row `ix` at the snapped
+        // height times `ix`, so the whole-row test must use the same height.
+        let row_h = window.pixel_snap(rems(1.5).to_pixels(rem));
         // The dialog's chrome (title, message, two headings, footer) takes about 360 px at the
         // standard text size and grows with it: the two lists share the rest.
         let chrome = rems(360. / 16.).to_pixels(rem);
-        let room = ((window.viewport_size().height - chrome).max(px(160.)) / 2.).max(px(80.));
+        // At least one whole row, so a very large text size still lets a row be shown.
+        let room = ((window.viewport_size().height - chrome).max(px(160.)) / 2.)
+            .max(px(80.))
+            .max(row_h);
         // A row's text may use the dialog's width less its frame (2), its body padding (40), the
         // list's border (2), the row's padding (16) and a little more.
         let avail = extra_wide_width(window.viewport_size().width, rem) - px(64.);
-        let size = fitted_size(tokens::FS_BASE.to_pixels(rem), avail, window, cx);
+        let (size, fits) = fitted_size(tokens::FS_BASE.to_pixels(rem), avail, window, cx);
         full.fit.set(size);
+        full.fits.set(fits);
         full.remote.rendered.set(full.remote.missing());
         let body = v_flex()
             .pt(px(8.))
             .gap(px(10.))
-            .child(side_block(&full.remote, true, (row_h, room, size), cx))
-            .child(side_block(&full.local, false, (row_h, room, size), cx))
+            .when(!fits, |body| {
+                body.child(paragraph(
+                    "zenith-settings-sync-exec-full-narrow",
+                    NARROW,
+                    cx.theme().colors().text,
+                ))
+            })
+            .child(side_block(
+                &full.remote,
+                true,
+                (row_h, room, size, fits),
+                cx,
+            ))
+            .child(side_block(
+                &full.local,
+                false,
+                (row_h, room, size, fits),
+                cx,
+            ))
             .when(full.remote.missing() > 0, |body| {
                 // The synced value waits for its last rows: read what was drawn after painting.
                 body.child(super::exec_step::measure_after_paint(
@@ -403,14 +483,15 @@ impl SettingsSyncModal {
 }
 
 /// A value: its heading (what it is, the cut badge, how many rows, for the synced value how many
-/// were not drawn yet) and its list. `sizes` is (row height, room for the list, text size).
+/// were not drawn yet) and its list. `sizes` is (row height, room for the list, text size, whether
+/// a whole row fits the width at that size).
 fn side_block(
     side: &Side,
     synced: bool,
-    sizes: (Pixels, Pixels, Pixels),
+    sizes: (Pixels, Pixels, Pixels, bool),
     cx: &mut Context<SettingsSyncModal>,
 ) -> AnyElement {
-    let (row_h, room, text_size) = sizes;
+    let (row_h, room, text_size, fits) = sizes;
     let colors = cx.theme().colors();
     let (text, muted) = (colors.text, colors.text_muted);
     let name = side.name;
@@ -454,13 +535,27 @@ fn side_block(
             let (shown, drawn) = (Rc::clone(rows), Rc::clone(&side.drawn));
             let (cursor, focus) = (Rc::clone(&side.cursor), side.focus.clone());
             let (this, scroll) = (cx.entity_id(), side.scroll.clone());
+            let handle = side.scroll.clone();
             let list = uniform_list(
                 ElementId::from(SharedString::from(format!("{name}-rows"))),
                 count,
                 {
                     let (cursor, focus) = (Rc::clone(&cursor), focus);
                     move |range, window, cx| {
-                        drawn.borrow_mut().mark(&range);
+                        // Only rows whole inside the list count, and only when they do not clip.
+                        // The list measured itself before it asks for rows (and `None` is its
+                        // first measuring call): a row it has not placed counts for nothing.
+                        if fits {
+                            let view = {
+                                let state = handle.0.borrow();
+                                state
+                                    .last_item_size
+                                    .map(|size| (-state.base_handle.offset().y, size.item.height))
+                            };
+                            drawn
+                                .borrow_mut()
+                                .mark(whole_rows(range.clone(), row_h, view));
+                        }
                         let colors = cx.theme().colors();
                         let (selected, active) = (cursor.get(), focus.is_focused(window));
                         range
@@ -487,6 +582,9 @@ fn side_block(
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .font_buffer(cx)
+                                    // The width the text was fitted with.
+                                    .font_weight(FontWeight::NORMAL)
+                                    .font_features(FontFeatures::default())
                                     .text_size(text_size)
                                     .text_color(colors.text)
                                     .child(line)
