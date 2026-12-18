@@ -2,7 +2,13 @@
 
 Rules still hold: push only on the owner's explicit "push"; Sonnet builds, Opus plans/reviews T2, never Fable; gates unpiped + rc; sabotage every new test (copy+touch restore); `export CARGO_INCREMENTAL=0; unset DEVELOPER_DIR`; `df -k ~` >= 30 GiB; never change an existing test (stop and flag).
 
-### Update 2026-12-18 (night) (read this first; the evening block below is older)
+### Update 2026-12-18 (late night) (read this first; the blocks below are older)
+- e6 (change passphrase) is done and committed LOCALLY, NOT pushed. Head `8e4461d50a`, 6 commits ahead of origin: `d90a1ea4f9`, `c9dd29898c`, `84f58a485c`, `8e60695e10` (e6a-1 rekey core; Opus security 2 rounds, ship; nextest 959), `1da5fbcdbc` (e6a-2 rekey runtime; code review MUST fixed; nextest 975), `8e4461d50a` (e6b dialog `dialog/rekey_step.rs`; Opus security, accessibility, code round 1 + security delta round 2, no MUST; nextest 1009, lib 928). Run `git log origin/ui/00-design-tokens..HEAD` + `git show --stat` before any push.
+- Real-app check owed by the owner: rekey form, caveat, 3-button footer wrap, VoiceOver, 2x text, unclear notice Warning icon, consent modal footer.
+- Next: beta.4 after the owner's app check, via PR into `develop` on the owner's word.
+- Open: see UI-56 §7 "56.6e-6 open" and §9.
+
+### Update 2026-12-18 (night) (the blocks below are older)
 - e5d (Keep this Mac's copy) is done and committed LOCALLY, NOT pushed (head `c9dd29898c`; run `git log --oneline origin/ui/00-design-tokens..HEAD` + `git show --stat` first): e5d-1 `d90a1ea4f9` runtime (`keep_local_copy`, `keep_blocked`/`keeps_older_copy`, Keep override over Write, DeleteLocal, NeedsExecConfirm, Conflict, Skipped; Opus security 3 rounds, no MUST; nextest 855) and e5d-2 `c9dd29898c` UI (`Button::KeepLocal`, order Not now / Keep this Mac's copy / Use it anyway, one answer per dialog, `KEEP_WARNING`, `zenith_ui` footer `flex_wrap` + `justify_end`; Opus security/a11y/code round 1 + delta round 2, no MUST; nextest 950).
 - Next: e6a/e6b (not built). Real-app check owed by the owner: VoiceOver, 2x text, short window, wrapped 4-button footer at 440 px, IDE-server consent modal footer after the `flex_wrap` change.
 - Open (e5d): Keep with a kind switched off keeps the older gist entry for that kind (warning says so); Keep is Secondary though it deletes snippets/themes remotely (O-d4 kept); a blocked Keep's description says "available when it ends" while a run goes (CONSIDER); snippet/theme deletions are not judged by the Keep guard; no end-to-end runtime test for the older-text-fails-strip refusal; body does not scroll at 2x text in a short window.

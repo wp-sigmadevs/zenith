@@ -37,6 +37,8 @@ Xcode notes from the work machine:
 
 ## 2. State
 
+**Update 2026-12-18 (late night):** UI-56 e6 (change passphrase) is done and committed locally, NOT pushed. Head `8e4461d50a`, 6 commits ahead of origin: `d90a1ea4f9`, `c9dd29898c`, `84f58a485c`, `8e60695e10`, `1da5fbcdbc`, `8e4461d50a`. Owner: run `git log origin/ui/00-design-tokens..HEAD` and `git show --stat` before any push. Real-app check owed: rekey form, caveat, 3-button footer wrap, VoiceOver, 2x text, unclear notice Warning icon, consent modal footer. Next: beta.4 after the owner's app check, via PR into `develop` on the owner's word.
+
 One line per area; full rows and shas in the archive (§2). Code wins over this file.
 
 | Area | State |
