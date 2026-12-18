@@ -2,6 +2,11 @@
 
 Rules still hold: push only on the owner's explicit "push"; Sonnet builds, Opus plans/reviews T2, never Fable; gates unpiped + rc; sabotage every new test (copy+touch restore); `export CARGO_INCREMENTAL=0; unset DEVELOPER_DIR`; `df -k ~` >= 30 GiB; never change an existing test (stop and flag).
 
+### Update 2026-12-18 (read this first; the sections below are older)
+- e4b `6874f5178f` and e4c `2cab894c5d`, `60b420ba69`, `9c53831fcc` are built, Opus-reviewed (final review: no MUST/SHOULD) and committed LOCALLY. Last pushed head `238e1790e1`; NOT pushed (owner has not said "push"; run `git log --oneline origin/ui/00-design-tokens..HEAD` + `git show --stat` first). Gates after the last edit: fmt rc 0, nextest 860/860 rc 0, clippy rc 0, `cargo check -p zenith` rc 0, grep gates rc 1.
+- Next: owner "push", then e5a rollback UI (plan below), e5b, e5c, e5d, e6a/e6b. Real-app check of e4b/e4c still owed (VoiceOver, 2x text, short window, "Widen the window" notice, 2 px focus ring).
+- Open (owner): S1b collapse long space runs; appearance keys sync without a confirm; `exec_page` guard; `whole_rows` vs window bounds; C2 font test; cap on very long synced values.
+
 ### Done (all local commits through e4a; last PUSHED head `d169960be1`)
 - SG-1 runtime shrink guard, SG-2 dialog shrink guard (`903b3311d0`, pushed), 56.6e-3/3b/3c all pushed.
 - e4a exec-confirm pure model: `dfe41a0518` (code), `a72cf2579b` (docs, plan fixes + e4 split). NOT pushed (ahead 2).
