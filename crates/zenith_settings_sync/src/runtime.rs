@@ -18,7 +18,7 @@
 //! Triggers (56.5d, `triggers.rs`): a load that ends Ready arms one watcher on the settings folder
 //! and starts a run. A change event waits out the debounce, then runs; our own writes come back as
 //! events and are dropped by the echo check before any request. A trigger that arrives during a
-//! load or a run takes the one `queued` slot (the higher rank wins); a run that wrote a local file
+//! load, a run or a rekey takes the one `queued` slot (the higher rank wins); a run that wrote a local file
 //! is followed by one rerun, and a rerun by none. [`SettingsSync::sync_now`] is the manual trigger.
 //! Without `Deps::watch` nothing starts on its own. `zenith::init` calls [`crate::init`] (56.5e-1,
 //! decision D13). `SyncSettings` must be registered before [`init_with`].
@@ -70,6 +70,7 @@ use crate::{
 };
 
 mod answers;
+mod rekey;
 #[cfg(test)]
 mod tests;
 
@@ -128,8 +129,9 @@ impl Deps {
     }
 }
 
-/// What the one task slot is doing. Disable drops a `Load`, a `Run`, a `SignIn`, a `Setup` or an
-/// `Unlink`; `cancel_setup` drops only a `SignIn` or a `Setup` that has not begun to write.
+/// What the one task slot is doing. Disable drops a `Load`, a `Run`, a `SignIn`, a `Setup`, a
+/// `Rekey` or an `Unlink`; `cancel_setup` drops only a `SignIn`, a `Setup` or a `Rekey` that has
+/// not begun to write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     Load,
@@ -142,6 +144,8 @@ enum Op {
     Setup,
     /// "Set up again" (56.5f-3): the session is already gone, so a step cancel must not stop it.
     Unlink,
+    /// Changing the passphrase (56.6e-6a): the session itself is kept until it ends.
+    Rekey,
 }
 
 /// What a load found. Dropped on disable, so the key leaves memory (it zeroes itself).
@@ -161,8 +165,9 @@ pub struct SettingsSync {
     session: Session,
     /// The open setup step, for the UI; never holds a secret.
     setup: Setup,
-    /// Set by the `create` or `join` task right before its first write (the gist POST, the Keychain
-    /// key); `cancel_setup` then leaves the task running to its end. `None` while no such task runs.
+    /// Set by the `create`, `join` or rekey task right before its first write (the gist POST or
+    /// PATCH, the Keychain key); `cancel_setup` then leaves the task running to its end. `None`
+    /// while no such task runs.
     setup_writing: Option<Arc<AtomicBool>>,
     /// What the last finished run did, for the status item and the resolve dialog.
     last_run: Option<RunReport>,
@@ -414,7 +419,7 @@ impl SettingsSync {
     }
 
     /// Runs now, whatever changed: not through the echo check, not after the debounce. During a
-    /// load or a run it queues one more run. Does nothing while sync is off, while a sign-out or a
+    /// load, a run or a rekey it queues one more run. Does nothing while sync is off, while a sign-out or a
     /// token rejection is running, or until the session is ready (a state, a key and a client).
     /// Re-arms the watcher when its run starts (at once, or after the run it waited for), which is
     /// how a settings folder that came back is noticed.
@@ -423,7 +428,7 @@ impl SettingsSync {
             return;
         }
         match self.busy {
-            Some(Op::Load | Op::Run) => Trigger::Now.raise(&mut self.queued),
+            Some(Op::Load | Op::Run | Op::Rekey) => Trigger::Now.raise(&mut self.queued),
             Some(Op::SignOut | Op::Rejected | Op::SignIn | Op::Setup | Op::Unlink) => {}
             None => {
                 if self.is_ready() {
@@ -438,8 +443,8 @@ impl SettingsSync {
         self.session.state.is_some() && self.session.key.is_some() && self.session.client.is_some()
     }
 
-    /// What the status icon sends (`SyncNow`): `sync_now` when the session is ready or a load or
-    /// run is under way (it queues one run); otherwise `retry`, which reloads the session or
+    /// What the status icon sends (`SyncNow`): `sync_now` when the session is ready or a load, run
+    /// or rekey is under way (it queues one run); otherwise `retry`, which reloads the session or
     /// repeats a failed sign-out. While sync is off only that failed sign-out is repeated;
     /// nothing else happens.
     pub fn sync_now_or_retry(&mut self, cx: &mut Context<Self>) {
@@ -519,7 +524,7 @@ impl SettingsSync {
             return;
         };
         match self.busy {
-            Some(Op::Load | Op::Run) => trigger.raise(&mut self.queued),
+            Some(Op::Load | Op::Run | Op::Rekey) => trigger.raise(&mut self.queued),
             Some(Op::SignOut | Op::Rejected | Op::SignIn | Op::Setup | Op::Unlink) => {}
             None => self.start_run(trigger, cx),
         }
@@ -658,20 +663,22 @@ impl SettingsSync {
         self.session.client.is_some()
     }
 
-    /// A `create` or `join` task has begun to write (the gist POST, the Keychain key). It must not be
-    /// dropped by anything but its own end: a sign-out waits for it and a switch-off lets it finish.
+    /// A `create`, `join` or rekey task has begun to write (the gist POST or PATCH, the Keychain key).
+    /// It must not be dropped by anything but its own end: a sign-out waits for it and a switch-off
+    /// lets it finish.
     pub(crate) fn setup_finishing(&self) -> bool {
-        self.busy == Some(Op::Setup)
+        matches!(self.busy, Some(Op::Setup | Op::Rekey))
             && self
                 .setup_writing
                 .as_ref()
                 .is_some_and(|writing| writing.load(Ordering::SeqCst))
     }
 
-    /// A setup task is running: finding gists, creating one or joining one. The dialog still
-    /// closes on Esc and Cancel: `cancel_setup` drops the task before it writes, else it lets it end.
+    /// A setup task is running: finding gists, creating one, joining one or changing the
+    /// passphrase. The dialog still closes on Esc and Cancel: `cancel_setup` drops the task before
+    /// it writes, else it lets it end.
     pub(crate) fn setup_running(&self) -> bool {
-        self.busy == Some(Op::Setup)
+        matches!(self.busy, Some(Op::Setup | Op::Rekey))
     }
 
     #[cfg(test)]
@@ -696,7 +703,7 @@ impl SettingsSync {
             if !self.setup_finishing()
                 && matches!(
                     self.busy,
-                    Some(Op::Load | Op::Run | Op::SignIn | Op::Setup | Op::Unlink)
+                    Some(Op::Load | Op::Run | Op::SignIn | Op::Setup | Op::Rekey | Op::Unlink)
                 )
             {
                 self.task = None;
@@ -796,19 +803,25 @@ impl SettingsSync {
     }
 
     /// Closes the open setup step. A sign-in or setup step in flight has its task dropped (the
-    /// request, the timer and the polling go with it), except a `create` or `join` that has begun
-    /// to write (`setup_writing`): that task keeps its slot and finishes on the existing timeouts
-    /// (30 s per request, 120 s per Keychain call), so a gist, a key and the state file never end
-    /// half done; only the step is cleared, and the end of the task never reopens it. A load, run,
+    /// request, the timer and the polling go with it), except a `create`, `join` or rekey that has
+    /// begun to write (`setup_writing`): that task keeps its slot and finishes on the existing
+    /// timeouts (30 s per request, 120 s per Keychain call), so a gist, a key and the state file
+    /// never end half done; only the step is cleared, and the end of the task never reopens it. A
+    /// rekey dropped before it wrote starts the run that queued behind it. A load, run,
     /// sign-out or rejection keeps its slot: a step that is open then is a finished one
     /// (`SignInFailed`, a passphrase form), and closing it is how the UI dismisses it.
     pub fn cancel_setup(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.busy, Some(Op::SignIn | Op::Setup)) && !self.setup_finishing() {
+        let dropped_rekey = self.busy == Some(Op::Rekey) && !self.setup_finishing();
+        if matches!(self.busy, Some(Op::SignIn | Op::Setup | Op::Rekey)) && !self.setup_finishing()
+        {
             self.task = None;
             self.busy = None;
         }
         self.setup = Setup::None;
         cx.notify();
+        if dropped_rekey {
+            self.start_queued(cx);
+        }
     }
 
     /// A setup method may start: sync is on, nothing else runs, and no sign-out is waiting for its
@@ -951,7 +964,7 @@ impl SettingsSync {
         }));
     }
 
-    /// A create or join that was writing when sync was switched off ended: the session it started
+    /// A create, join or rekey that was writing when sync was switched off ended: the session it started
     /// from is gone, so nothing starts from its result. Off stays off; on again (the setting came
     /// back meanwhile) loads what the task stored.
     fn reload_after_reset(&mut self, cx: &mut Context<Self>) {

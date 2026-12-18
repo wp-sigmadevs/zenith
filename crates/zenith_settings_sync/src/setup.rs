@@ -69,6 +69,13 @@ pub enum Setup {
         error: Option<SetupError>,
     },
     SignInFailed(SignInFailure),
+    /// Change the passphrase (56.6e-6a): the new one is typed twice.
+    Rekey {
+        login: String,
+        error: Option<SetupError>,
+    },
+    /// The passphrase was changed.
+    Rekeyed,
 }
 
 /// Why a passphrase was refused.
@@ -76,6 +83,8 @@ pub enum Setup {
 pub enum SetupError {
     TooShort,
     WrongPassphrase,
+    /// A rekey found the synced copy changed (or older than this Mac has seen): nothing was written.
+    Changed,
 }
 
 impl SetupError {
@@ -84,6 +93,9 @@ impl SetupError {
         match self {
             Self::TooShort => "Use at least 12 characters",
             Self::WrongPassphrase => "Wrong passphrase",
+            Self::Changed => {
+                "The synced copy changed. Close this, choose Sync now, then try again."
+            }
         }
     }
 }

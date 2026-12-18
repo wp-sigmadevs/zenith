@@ -1,4 +1,3 @@
-#![cfg_attr(not(test), expect(dead_code, reason = "wired by 56.6e-6a-2"))]
 //! Changing the passphrase from this Mac (plan UI-56, rekey). The gist is opened with the old key
 //! and its same plaintext is sealed again under a key derived from the new passphrase with a fresh
 //! salt, so every other Mac must enter the new passphrase once.

@@ -57,7 +57,7 @@ pub(super) enum StepKind {
 
 pub(super) fn step_kind(setup: &Setup) -> StepKind {
     match setup {
-        Setup::None => StepKind::Plain,
+        Setup::None | Setup::Rekey { .. } | Setup::Rekeyed => StepKind::Plain,
         Setup::Create { .. } => StepKind::Create,
         Setup::Join { .. } => StepKind::Join,
         Setup::Code { .. } => StepKind::Code,

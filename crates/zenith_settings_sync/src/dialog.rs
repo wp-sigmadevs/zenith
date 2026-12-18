@@ -600,7 +600,7 @@ impl Render for SettingsSyncModal {
                 return self.choose_step(&login, &gists, cx);
             }
             Setup::Create { .. } | Setup::Join { .. } => return self.passphrase_step(&setup, cx),
-            Setup::None => {}
+            Setup::Rekey { .. } | Setup::Rekeyed | Setup::None => {}
         }
         if self.queue.is_some() {
             return self.conflict_step(cx);
