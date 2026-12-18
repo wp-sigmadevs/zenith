@@ -1023,3 +1023,115 @@ async fn an_accept_for_one_version_does_not_accept_the_next(cx: &mut TestAppCont
     }
     assert!(sync.update(cx, |sync, _| sync.accept_rollback(shown)));
 }
+
+/// The held rollback, read once: the generations and the copy of the gist.
+fn held(cx: &TestAppContext, sync: &Entity<SettingsSync>) -> (Rollback, crate::run::CopyId) {
+    sync.read_with(cx, |sync, _| {
+        let held = sync.rollback_held().expect("a rollback is held");
+        (held.rollback, held.copy)
+    })
+}
+
+#[gpui::test]
+async fn an_accept_for_one_copy_does_not_accept_another_at_the_same_generations(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new(cx);
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    world.write_config("settings.json", OLD);
+    let sync = ready(cx, &world, &seen_42());
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), ROLLBACK);
+    let (shown, copy_a) = held(cx, &sync);
+    assert!(sync.update(cx, |sync, _| sync.accept_rollback_copy(shown, &copy_a)));
+
+    // Another copy of the gist, same content, same generation (a fresh seal has a fresh nonce),
+    // is there when the run starts: the accept was for copy A.
+    world.set_remote(&remote(&[("settings.json", OLD)], 40));
+    go(cx, &sync);
+    assert_eq!(text(cx, &sync), ROLLBACK);
+    assert_eq!(after_ready(&world), [G, G], "nothing was sent");
+    assert_eq!(world.stored_envelope().generation, 40);
+    let (shown_b, copy_b) = held(cx, &sync);
+    assert_eq!(shown_b, shown, "the same generations");
+    assert_ne!(copy_a, copy_b, "another copy");
+    sync.read_with(cx, |sync, _| {
+        assert_eq!(sync.answers().accept_rollback, None);
+        assert_eq!(sync.answers().accept_copy, None);
+    });
+
+    // The id of copy A does not accept copy B either; B's own id does.
+    assert!(!sync.update(cx, |sync, _| sync.accept_rollback_copy(shown, &copy_a)));
+    sync.read_with(cx, |sync, _| {
+        assert_eq!(sync.answers().accept_rollback, None);
+        assert_eq!(sync.answers().accept_copy, None);
+    });
+    assert!(sync.update(cx, |sync, _| sync.accept_rollback_copy(shown_b, &copy_b)));
+    go(cx, &sync);
+    assert_eq!(after_ready(&world), [G, G, G, G, P]);
+    assert_eq!(world.stored_envelope().generation, 43);
+    assert_eq!(text(cx, &sync), SYNCED);
+}
+
+#[gpui::test]
+async fn the_rollback_is_read_once_and_gone_when_sync_is_off_or_signed_out(
+    cx_a: &mut TestAppContext,
+    cx_b: &mut TestAppContext,
+) {
+    let held_now = |cx: &TestAppContext, sync: &Entity<SettingsSync>| {
+        sync.read_with(cx, |sync, _| {
+            (
+                sync.rollback_held().map(|held| held.rollback),
+                sync.rollback(),
+                sync.rollback_saved_at().map(str::to_owned),
+                sync.gist_id().map(str::to_owned),
+            )
+        })
+    };
+    let shown = Some(Rollback {
+        remote: 40,
+        seen: 42,
+    });
+    for (cx, switch_off) in [(cx_a, true), (cx_b, false)] {
+        let world = World::new(cx);
+        world.set_remote(&remote(&[("settings.json", OLD)], 40));
+        world.write_config("settings.json", OLD);
+        let sync = ready(cx, &world, &seen_42());
+        go(cx, &sync);
+        assert_eq!(
+            held_now(cx, &sync),
+            (
+                shown,
+                shown,
+                Some("2026-12-15T10:00:00Z".to_owned()),
+                Some(crate::test_support::GIST_ID.to_owned())
+            )
+        );
+        if switch_off {
+            configure(cx, Some(false), None);
+        } else {
+            sync.update(cx, |sync, cx| sync.sign_out(cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(held_now(cx, &sync), (None, None, None, None));
+    }
+}
+
+#[test]
+fn copies_of_the_gist_have_their_own_ids() {
+    let a = remote(&[("settings.json", OLD)], 40);
+    let same_a = a.clone();
+    let b = remote(&[("settings.json", OLD)], 40);
+    let later = crate::envelope::Envelope {
+        generation: 41,
+        ..a.clone()
+    };
+    use crate::run::CopyId;
+    assert_eq!(CopyId::of(&a), CopyId::of(&same_a));
+    assert_ne!(
+        CopyId::of(&a),
+        CopyId::of(&b),
+        "a fresh seal has a fresh nonce"
+    );
+    assert_ne!(CopyId::of(&a), CopyId::of(&later));
+}

@@ -100,16 +100,46 @@ impl ConflictId {
     }
 }
 
+/// Names the exact copy of the gist the user was shown (CWE-345): SHA-256 over the sync id,
+/// generation, nonce and ciphertext of the envelope, each length-prefixed. The nonce is fresh for
+/// every seal and the ciphertext ends in the authentication tag, so two sealed copies never share
+/// it, even at the same generation. An accept counts only for the copy it was given for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyId(String);
+
+impl CopyId {
+    pub(crate) fn of(envelope: &Envelope) -> Self {
+        let generation = envelope.generation.to_string();
+        let part = |text: &str| format!("{}:{text}", text.len());
+        Self(sha256_hex(
+            &[
+                part(&envelope.sync_id),
+                part(&generation),
+                part(&envelope.nonce),
+                part(&envelope.ciphertext),
+            ]
+            .concat(),
+        ))
+    }
+}
+
 /// What the user answered, kept in memory only and handed to every run. Each answer is bound to
 /// what it was given for, so a changed file or payload asks again: a resolution to its
-/// [`ConflictId`], an approval to the exact change, a rollback to the remote generation shown.
+/// [`ConflictId`], an approval to the exact change, a rollback to the generations and the copy
+/// shown.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct RunAnswers {
     pub resolutions: BTreeMap<String, (ConflictId, Resolution)>,
     pub exec_approved: Vec<(String, ExecChange)>,
     /// The rollback the user chose `Use it anyway` for: it counts only while the remote
-    /// generation and the highest one seen are both still what was shown.
+    /// generation and the highest one seen are both still what was shown, and only together with
+    /// `accept_copy`. It stays recorded across a run that fails for another reason (a network
+    /// error, say) and then applies only to that same copy of the gist; sign-out, switch-off, a
+    /// new refusal (`settle_rollback`) or a run that ends well (`settle`) clears it.
     pub accept_rollback: Option<Rollback>,
+    /// The copy of the gist that was shown with `accept_rollback`: another copy at the same
+    /// generations is not accepted.
+    pub accept_copy: Option<CopyId>,
 }
 
 impl RunAnswers {
@@ -127,11 +157,13 @@ impl RunAnswers {
             .retain(|approved| !sent.exec_approved.contains(approved));
         // An accept answers the refusal it was given for; a run that ended well ends it.
         self.accept_rollback = None;
+        self.accept_copy = None;
     }
 
     pub(crate) fn settle_rollback(&mut self, sent: &RunAnswers) {
-        if self.accept_rollback == sent.accept_rollback {
+        if self.accept_rollback == sent.accept_rollback && self.accept_copy == sent.accept_copy {
             self.accept_rollback = None;
+            self.accept_copy = None;
         }
     }
 }
@@ -186,8 +218,9 @@ pub(crate) enum RunError {
     Open(SyncError),
     /// The decrypted payload is not valid.
     RemoteInvalid,
-    /// What was refused, and when the remote copy was saved (`Payload::written_at_text`).
-    Rollback(Rollback, Option<String>),
+    /// What was refused, which copy of the gist it was, and when that copy was saved
+    /// (`Payload::written_at_text`).
+    Rollback(Rollback, CopyId, Option<String>),
     /// The settings folder is missing or not a real folder.
     Folder,
     TooManyFiles,
@@ -337,12 +370,14 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
         );
     }
 
-    // `Use it anyway` counts only for the remote generation the user was shown.
+    // `Use it anyway` counts only for the generations and the copy the user was shown.
     let shown = Rollback {
         remote: inputs.remote.generation,
         seen: state.generation_seen,
     };
-    let accepted = inputs.answers.accept_rollback == Some(shown);
+    let copy = CopyId::of(inputs.remote);
+    let accepted = inputs.answers.accept_rollback == Some(shown)
+        && inputs.answers.accept_copy.as_ref() == Some(&copy);
     let generations = Generations {
         seen: state.generation_seen,
         remote: inputs.remote.generation,
@@ -357,7 +392,11 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
     };
     let (mut plans, new_seen) = match plan_run(&generations, &inputs_by_path, &options) {
         RunOutcome::Rollback(rollback) => {
-            return Err(RunError::Rollback(rollback, payload.written_at_text()));
+            return Err(RunError::Rollback(
+                rollback,
+                copy,
+                payload.written_at_text(),
+            ));
         }
         RunOutcome::Files { plans, new_seen } => (plans, new_seen),
     };
@@ -376,9 +415,10 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
             .get(&plan.path)
             .filter(|(answered, _)| *answered == id)
         {
-            plan.action =
-                resolve_conflict(&generations, &plan.path, input, &options, resolution)
-                    .map_err(|rollback| RunError::Rollback(rollback, payload.written_at_text()))?;
+            plan.action = resolve_conflict(&generations, &plan.path, input, &options, resolution)
+                .map_err(|rollback| {
+                RunError::Rollback(rollback, copy.clone(), payload.written_at_text())
+            })?;
         }
         if matches!(plan.action, FileAction::Conflict { .. }) {
             conflict_ids.insert(

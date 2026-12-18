@@ -31,6 +31,7 @@ use crate::{
 };
 use conflicts::ConflictQueue;
 use exec_step::ExecView;
+use rollback::RollbackModel;
 use steps::{CodeShown, PassFields, StepKind, step_kind};
 
 mod conflicts;
@@ -38,6 +39,7 @@ mod exec;
 mod exec_full;
 mod exec_step;
 mod rollback;
+mod rollback_step;
 mod steps;
 #[cfg(test)]
 mod tests;
@@ -183,6 +185,8 @@ pub(crate) struct SettingsSyncModal {
     /// The step was rebuilt after a change behind the dialog and nothing is left to confirm: the
     /// status view says nothing was applied.
     exec_stale: bool,
+    /// The rollback step (56.6e-5b): built when the status is a rollback, dropped with the dialog.
+    rollback: Option<RollbackModel>,
     pub(crate) status_focus: FocusHandle,
     pub(crate) submit_focus: FocusHandle,
     pub(crate) cancel_focus: FocusHandle,
@@ -246,6 +250,7 @@ impl SettingsSyncModal {
             queue: None,
             exec: None,
             exec_stale: false,
+            rollback: None,
             keep_local_focus: cx.focus_handle(),
             use_remote_focus: cx.focus_handle(),
             merge_focus: cx.focus_handle(),
@@ -271,6 +276,7 @@ impl SettingsSyncModal {
         if matches!(this.sync.read(cx).setup(), Setup::None) {
             this.refresh_queue(&status, cx);
             this.refresh_exec(&status, cx);
+            this.refresh_rollback(&status, cx);
         }
         this
     }
@@ -320,6 +326,14 @@ impl SettingsSyncModal {
             } else {
                 &self.cancel_focus
             }
+        } else if let Some(model) = self.rollback.as_ref() {
+            // Not now, the default; Use it anyway and Open gist are never where focus lands. A run
+            // goes: the buttons are off, so focus rests on the dialog itself (Esc still closes it).
+            if *status == Status::Syncing {
+                &self.focus_handle
+            } else {
+                self.focus_of(model.default_button())
+            }
         } else if self.queue.is_some() {
             // A run goes: the buttons are off, so focus rests on the dialog itself (Esc still
             // reaches the queue and closes it).
@@ -356,14 +370,19 @@ impl SettingsSyncModal {
         self.finish_when_waiting(&status, cx);
         // A new status is a new run's answer: the queue follows it (fresh ids), see `refresh_queue`.
         if self.last.0 != status && matches!(self.sync.read(cx).setup(), Setup::None) {
-            let had_queue = self.queue.is_some() || self.exec.is_some();
+            let had_queue = self.queue.is_some() || self.exec.is_some() || self.rollback.is_some();
             self.refresh_queue(&status, cx);
             self.refresh_exec(&status, cx);
+            self.refresh_rollback(&status, cx);
             // The queue came, went or was rebuilt behind the user's focus (a background run
             // ended, or switched sync off): focus goes where `landing` says, not where it was.
-            if had_queue || self.queue.is_some() || self.exec.is_some() {
+            if had_queue || self.queue.is_some() || self.exec.is_some() || self.rollback.is_some() {
                 self.landing(&status).clone().focus(window, cx);
             }
+        }
+        // The rollback it was built for is not the one the session holds any more.
+        if matches!(self.sync.read(cx).setup(), Setup::None) {
+            self.rollback_follow(&status, window, cx);
         }
         // The session answered a passphrase: it shows another step now (a wrong passphrase, or the
         // step ended).
@@ -563,6 +582,9 @@ impl Render for SettingsSyncModal {
         }
         if self.exec.is_some() {
             return self.exec_step(window, cx);
+        }
+        if self.rollback.is_some() {
+            return self.rollback_step(cx);
         }
         let (notice, exec_stale) = (self.notice, self.exec_stale);
         let wanted = buttons(&status, login.is_some());

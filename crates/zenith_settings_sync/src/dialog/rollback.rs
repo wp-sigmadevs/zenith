@@ -9,17 +9,11 @@
 //!
 //! `Not now` is the default button (Enter and Esc); `Use it anyway` is the dangerous one, and
 //! only its first click acts: it calls the accept closure (the view passes
-//! `SettingsSync::accept_rollback`) with exactly the versions shown, and the view calls
-//! `sync_now` once when the answer is [`Answer::Accepted`]. A refused accept means the dialog is
-//! stale: it says so and `Use it anyway` stays off.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the rollback step of the dialog uses this in 56.6e-5b"
-    )
-)]
-use crate::{engine::Rollback, github::gist_page, payload::printable_ascii};
+//! `SettingsSync::accept_rollback_copy`) with exactly the versions and the copy of the gist shown
+//! (`CopyId`, CWE-345), and the view calls `sync_now` once when the answer is
+//! [`Answer::Accepted`]. A refused accept means the dialog is stale: it says so and
+//! `Use it anyway` stays off.
+use crate::{engine::Rollback, github::gist_page, payload::printable_ascii, run::CopyId};
 
 pub(super) const TITLE: &str = "The settings on GitHub are older";
 pub(super) const WARNING: &str = "Use it anyway publishes the older copy as the newest one, \
@@ -72,6 +66,8 @@ pub(super) enum Answer {
 
 pub(super) struct RollbackModel {
     shown: Rollback,
+    /// The copy of the gist the numbers and the date are of; without it nothing can be accepted.
+    copy: Option<CopyId>,
     saved_at: Option<String>,
     link: Option<String>,
     clicked: bool,
@@ -84,6 +80,7 @@ impl RollbackModel {
     pub fn new(shown: Rollback, saved_at: Option<&str>, gist_id: Option<&str>) -> Self {
         Self {
             shown,
+            copy: None,
             saved_at: saved_at.and_then(printable_ascii),
             link: gist_id.and_then(gist_page),
             clicked: false,
@@ -91,7 +88,13 @@ impl RollbackModel {
         }
     }
 
-    /// The versions the user is shown; `accept_rollback` takes exactly these.
+    /// Binds the model to the copy of the gist the user is shown (`SettingsSync::rollback_held`).
+    pub fn with_copy(mut self, copy: CopyId) -> Self {
+        self.copy = Some(copy);
+        self
+    }
+
+    /// The versions the user is shown; the accept takes exactly these.
     pub fn shown(&self) -> Rollback {
         self.shown
     }
@@ -145,6 +148,14 @@ impl RollbackModel {
         self.stale
     }
 
+    /// Like [`check`](Self::check), for what `SettingsSync::rollback_held` says now: another copy
+    /// of the gist at the same versions makes the dialog stale too.
+    pub fn check_held(&mut self, current: Option<(Rollback, &CopyId)>) -> bool {
+        let same_copy = current.is_some_and(|(_, copy)| self.copy.as_ref() == Some(copy));
+        self.stale |= !same_copy;
+        self.check(current.map(|(rollback, _)| rollback))
+    }
+
     /// `Use it anyway`: the first click gives `accept` the versions shown. Later clicks, and any
     /// click once stale, do nothing and do not call it.
     pub fn use_it_anyway(&mut self, accept: impl FnOnce(Rollback) -> bool) -> Answer {
@@ -158,6 +169,13 @@ impl RollbackModel {
             self.stale = true;
             Answer::Stale
         }
+    }
+
+    /// `use_it_anyway` with the copy of the gist the model is bound to: `accept` gets the versions
+    /// and the copy shown. A model without a copy refuses (stale).
+    pub fn use_it_anyway_copy(&mut self, accept: impl FnOnce(Rollback, &CopyId) -> bool) -> Answer {
+        let copy = self.copy.clone();
+        self.use_it_anyway(|shown| copy.is_some_and(|copy| accept(shown, &copy)))
     }
 }
 

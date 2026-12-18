@@ -4207,3 +4207,5 @@ async fn the_list_leaves_room_for_the_footer_at_twice_the_text_size(cx: &mut Tes
 // ---- the exec full-value view (56.6e-4c) ----
 
 mod full;
+
+mod rollback_step;

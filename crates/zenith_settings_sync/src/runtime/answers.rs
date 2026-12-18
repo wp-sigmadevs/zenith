@@ -6,10 +6,20 @@ use crate::{
     classify::ExecChange,
     engine::{AnswerOutcome, FileAction, Resolution, Rollback, Sides, answer_outcome},
     files::check_path,
-    run::ConflictId,
+    run::{ConflictId, CopyId},
     runtime::SettingsSync,
     shrink::Shrink,
 };
+
+/// What the last run refused as a rollback, read together (see `SettingsSync::rollback_held`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RollbackHeld<'a> {
+    pub rollback: Rollback,
+    /// Names the copy of the gist that was refused.
+    pub copy: CopyId,
+    /// When that copy was saved, printable ASCII only.
+    pub saved_at: Option<&'a str>,
+}
 
 /// A conflict the last run left open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,36 +177,55 @@ impl SettingsSync {
         &self.answers
     }
 
+    /// The rollback the last run refused, read once: the generations, the copy of the gist it was
+    /// and when that copy was saved. The dialog takes all three from here so they are of one run.
+    pub fn rollback_held(&self) -> Option<RollbackHeld<'_>> {
+        let (rollback, copy, saved_at) = self.rollback.as_ref().filter(|_| self.answerable())?;
+        Some(RollbackHeld {
+            rollback: *rollback,
+            copy: copy.clone(),
+            saved_at: saved_at.as_deref(),
+        })
+    }
+
     /// The rollback the last run refused: the remote generation and the highest one seen.
     pub fn rollback(&self) -> Option<Rollback> {
-        self.rollback
-            .as_ref()
-            .filter(|_| self.answerable())
-            .map(|(rollback, _)| *rollback)
+        self.rollback_held().map(|held| held.rollback)
     }
 
     /// When the remote copy of the refused rollback was saved, as printable ASCII (the decrypted
     /// `written_at`); `None` when there is no rollback or the date was not printable.
     pub fn rollback_saved_at(&self) -> Option<&str> {
-        let (_, saved_at) = self.rollback.as_ref().filter(|_| self.answerable())?;
-        saved_at.as_deref()
+        self.rollback_held()?.saved_at
     }
 
     /// The gist this Mac is linked to; `github::gist_page` makes the `Open gist` link from it.
     pub fn gist_id(&self) -> Option<&str> {
-        self.session.state.as_ref()?.gist_id.as_deref()
+        let state = self.session.state.as_ref().filter(|_| self.answerable())?;
+        state.gist_id.as_deref()
     }
 
-    /// `Use it anyway` for `shown` (what `rollback` gave the dialog): recorded only while the last
-    /// run still refused exactly that. The next run republishes the older copy one generation
-    /// above the highest seen; a remote or a highest-seen that differs asks again. Returns whether
-    /// it was recorded (false: the dialog is stale). Starts nothing.
-    pub fn accept_rollback(&mut self, shown: Rollback) -> bool {
-        let fresh = self.rollback() == Some(shown);
+    /// `Use it anyway` for `shown` and `copy` (what `rollback_held` gave the dialog): recorded only
+    /// while the last run still refused exactly that, the same copy of the gist included. The
+    /// next run republishes the older copy one generation above the highest seen; a remote or a
+    /// highest-seen that differs, or another copy of the gist, asks again. Returns whether it was
+    /// recorded (false: the dialog is stale). Starts nothing.
+    pub fn accept_rollback_copy(&mut self, shown: Rollback, copy: &CopyId) -> bool {
+        let fresh = self
+            .rollback_held()
+            .is_some_and(|held| held.rollback == shown && held.copy == *copy);
         if fresh {
             self.answers.accept_rollback = Some(shown);
+            self.answers.accept_copy = Some(copy.clone());
         }
         fresh
+    }
+
+    /// Test shorthand: accepts the copy the session holds now, if its generations are `shown`.
+    #[cfg(test)]
+    pub(crate) fn accept_rollback(&mut self, shown: Rollback) -> bool {
+        let copy = self.rollback_held().map(|held| held.copy);
+        copy.is_some_and(|copy| self.accept_rollback_copy(shown, &copy))
     }
 }
 

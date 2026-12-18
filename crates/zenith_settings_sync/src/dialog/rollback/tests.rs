@@ -205,3 +205,68 @@ fn a_changed_rollback_makes_the_model_stale() {
     model.check(None);
     assert!(model.check(Some(SHOWN)));
 }
+
+fn copy_of(text: &str) -> CopyId {
+    CopyId::of(&crate::test_support::remote(&[("settings.json", text)], 40))
+}
+
+#[test]
+fn the_accept_gets_the_copy_the_model_is_bound_to() {
+    let copy = copy_of("{}");
+    let mut bound = model().with_copy(copy.clone());
+    let given = std::cell::RefCell::new(None);
+    let answer = bound.use_it_anyway_copy(|shown, copy| {
+        *given.borrow_mut() = Some((shown, copy.clone()));
+        true
+    });
+    assert_eq!(answer, Answer::Accepted);
+    assert_eq!(given.take(), Some((SHOWN, copy)));
+    // The first click only.
+    assert_eq!(bound.use_it_anyway_copy(|_, _| true), Answer::Ignored);
+}
+
+#[test]
+fn a_model_without_a_copy_accepts_nothing() {
+    let mut unbound = model();
+    let calls = Cell::new(0);
+    let answer = unbound.use_it_anyway_copy(|_, _| {
+        calls.set(calls.get() + 1);
+        true
+    });
+    assert_eq!(answer, Answer::Stale);
+    assert_eq!(calls.get(), 0, "the accept is not even asked");
+    assert_eq!(unbound.note(), Some(STALE_NOTE));
+}
+
+#[test]
+fn another_copy_at_the_same_versions_makes_the_model_stale() {
+    let (a, b) = (copy_of("{}"), copy_of("{}"));
+    assert_ne!(a, b);
+    let mut same = model().with_copy(a.clone());
+    assert!(!same.check_held(Some((SHOWN, &a))));
+    assert_eq!(same.note(), None);
+
+    let mut other = model().with_copy(a.clone());
+    assert!(other.check_held(Some((SHOWN, &b))));
+    assert_eq!(other.note(), Some(STALE_NOTE));
+    assert!(!other.enabled(Button::UseAnyway));
+    assert_eq!(other.use_it_anyway_copy(|_, _| true), Answer::Ignored);
+
+    // Other versions, or nothing held, are stale too; and it stays so.
+    for current in [
+        None,
+        Some((
+            Rollback {
+                remote: 41,
+                seen: 42,
+            },
+            &a,
+        )),
+    ] {
+        let mut model = model().with_copy(a.clone());
+        assert!(model.check_held(current), "{current:?}");
+    }
+    let mut stays = model().with_copy(a.clone());
+    stays.check_held(Some((SHOWN, &b)));
+    assert!(stays.check_held(Some((SHOWN, &a))));
+}
