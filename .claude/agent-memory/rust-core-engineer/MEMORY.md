@@ -31,3 +31,5 @@
 - [settle missing side 56.6e-3b](settle-missing-side-56-6e3b.md) — Sides/AnswerOutcome/OpenConflict, leave_both settles one-side-missing settings/keymap conflicts
 - [shrink guard 56.6e-3c-1](shrink-guard-56-6e3c1.md) — Shrink/guard design, double backup site, push run event order, PBKDF2 test timeout flake
 - [exec model 56.6e-4a](exec-model-56-6e4a-facts.md) — ExecModel/visible design, dead_code expect trick, cut rule, sabotage recipe
+- [rollback e5a facts](rollback-e5a-facts.md) — Rollback(…, Option<String>) date, gist_page/is_gist_id rule, model API, hook trap on 'pass it'
+- [rekey e6a2 facts](rekey-e6a2-facts.md) — runtime/rekey.rs design, KeyNotSaved choice, reset-session rule, unpinned bits

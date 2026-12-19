@@ -51,3 +51,8 @@
 - [Passphrase cancel facts](gpui-passphrase-cancel-facts.md) — bounded cancel flag, on_focus_out, FakeKeychain write hold, nextest -E traps (zenith_settings_sync 56.6e-1)
 - [Conflict queue facts](gpui-conflict-queue-facts.md) — output elision trap, Enter on focused buttons, queue refresh rule, conflict fixtures (zenith_settings_sync 56.6e-3)
 - [Shrink dialog facts](gpui-shrink-dialog-facts.md) — held/shrink fixtures, Not now focus reuse, tie-index mutant, BSD sed && trap (zenith_settings_sync SG-2)
+- [Exec full-view facts](gpui-exec-full-view-facts.md) — paint-time measure via canvas+defer, uniform_list sizing, 256 KiB cap vs 40k rows, spec-vs-old-tests conflict (zenith_settings_sync 56.6e-4c)
+- [Rollback step facts](gpui-rollback-step-facts.md) — CopyId digest beside Rollback, additive model API, Link div, layered sabotage (zenith_settings_sync 56.6e-5b)
+- [Sync kinds facts](gpui-sync-kinds-facts.md) — login() None during run -> linked(), store applied at once, a11y-tree test recipe, null keys (zenith_settings_sync 56.6e-5c)
+- [Keep local button facts](gpui-keep-local-button-facts.md) — footer wrap fix, press core, layered stale sabotage, 4th existing test hit (zenith_settings_sync e5d-2)
+- [Rekey step facts](gpui-rekey-step-facts.md) — disabled ZButton label suffix, StepKind reuse, closed-step notices, flag-before-status trap (zenith_settings_sync 56.6e-6b)
