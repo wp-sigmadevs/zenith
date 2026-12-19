@@ -321,6 +321,7 @@ impl SettingsSync {
         let settings = *SyncSettings::get_global(cx);
         let fingerprint = client.token.fingerprint();
         let answers = self.answers.clone();
+        let opened = Arc::<AtomicBool>::default();
         self.task = Some(cx.spawn(async move |this, cx| {
             let start = match (start, echo) {
                 (Some(start), _) => start,
@@ -359,12 +360,18 @@ impl SettingsSync {
                 settings,
                 cancel,
                 answers.clone(),
+                opened.clone(),
                 cx,
             )
             .await;
             this.update(cx, |this, cx| {
                 this.busy = None;
                 this.session.client = Some(client);
+                // The gist opened with this Mac's key: whatever a change of passphrase left
+                // unclear is settled, whatever else the run ended with.
+                if opened.load(Ordering::SeqCst) {
+                    this.clear_rekey_unclear(cx);
+                }
                 this.run_finished(result, &answers, fingerprint, trigger, cx);
             })
             .ok();
@@ -1087,6 +1094,8 @@ impl SettingsSync {
                 );
             }
             JoinEnd::Joined(state, key) => {
+                // The passphrase opened the gist: whatever a change left unclear is settled.
+                self.clear_rekey_unclear(cx);
                 self.clear_setup(cx);
                 let Some(client) = self.session.client.take() else {
                     self.reload_after_reset(cx);
@@ -1156,12 +1165,19 @@ impl SettingsSync {
         self.set_status(status, cx);
     }
 
-    fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
-        // Only a status that proves the key works clears it: Ready is reached before the gist is
-        // opened with whichever key the Keychain holds.
-        if matches!(status, Status::Off | Status::Synced(_)) && self.rekey_unclear {
+    /// The last passphrase change is settled (a sync opened the gist, a join or a change worked).
+    pub(crate) fn clear_rekey_unclear(&mut self, cx: &mut Context<Self>) {
+        if self.rekey_unclear {
             self.rekey_unclear = false;
             crate::dialog::dismiss_unclear_note(cx);
+        }
+    }
+
+    fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
+        // Only a status that proves the key works clears it: Ready is reached before the gist is
+        // opened with whichever key the Keychain holds, and being off proves nothing.
+        if matches!(status, Status::Synced(_)) {
+            self.clear_rekey_unclear(cx);
         }
         self.status = status;
         cx.emit(StatusChanged(status));

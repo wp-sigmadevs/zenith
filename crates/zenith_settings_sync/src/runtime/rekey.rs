@@ -113,6 +113,11 @@ impl SettingsSync {
         // The session was reset while the task wrote (sync off, then on): there is no client for
         // `token_rejected` to match and nothing to swap into, so what the task saved is loaded.
         if self.session.client.is_none() {
+            if matches!(end, RekeyEnd::KeyNotSaved(_)) {
+                // The new passphrase may be in effect although this result is dropped.
+                self.rekey_unclear = true;
+                crate::dialog::rekey_note(RekeyNote::Unclear, cx);
+            }
             self.clear_setup(cx);
             self.reload_after_reset(cx);
             return;
@@ -128,6 +133,8 @@ impl SettingsSync {
             RekeyEnd::Done(state, key, warning) => {
                 self.session.state = Some(state);
                 self.session.key = Some(key);
+                // This passphrase works: an older unclear change is settled.
+                self.clear_rekey_unclear(cx);
                 if open {
                     self.show_setup(Setup::Rekeyed, cx);
                 }
@@ -139,7 +146,7 @@ impl SettingsSync {
             RekeyEnd::KeyNotSaved(status) => {
                 self.session.key = None;
                 // Before the status: whoever hears the status change reads the flag.
-                self.rekey_unclear = self.enabled;
+                self.rekey_unclear = true;
                 self.clear_setup(cx);
                 self.finish(status, cx);
                 closed_note(RekeyNote::Unclear, cx);
@@ -153,13 +160,14 @@ impl SettingsSync {
                 }
             }
             RekeyEnd::Stopped(StepStop::Rejected) => {
-                closed_note(RekeyNote::NotChanged, cx);
+                crate::dialog::rekey_note(RekeyNote::NotChanged, cx);
                 self.clear_setup(cx);
                 self.token_rejected(fingerprint, cx);
                 return;
             }
             RekeyEnd::Stopped(StepStop::Status(status)) => {
-                closed_note(RekeyNote::NotChanged, cx);
+                // Open or closed, the step ends with the status: say nothing changed.
+                crate::dialog::rekey_note(RekeyNote::NotChanged, cx);
                 self.clear_setup(cx);
                 self.finish(status, cx);
             }

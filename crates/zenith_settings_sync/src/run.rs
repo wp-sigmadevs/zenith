@@ -695,13 +695,15 @@ struct PassJob {
     remote: Envelope,
     cancel: Arc<AtomicBool>,
     answers: RunAnswers,
+    /// Set once the gist's envelope opened with the key (whatever the pass did after).
+    opened: Arc<AtomicBool>,
 }
 
 impl PassJob {
     fn run(self) -> Result<LocalPass, RunError> {
         let root = config_root(&self.config_dir).map_err(|_| RunError::Folder)?;
         let config_fs = DiskPrivateFs::new(root.clone()).map_err(|_| RunError::Folder)?;
-        local_pass(&LocalInputs {
+        let result = local_pass(&LocalInputs {
             config_fs: &config_fs,
             root: &root,
             backups_fs: self.backups_fs.as_ref(),
@@ -714,12 +716,19 @@ impl PassJob {
             remote: &self.remote,
             cancel: &self.cancel,
             answers: &self.answers,
-        })
+        });
+        // Only a failed decrypt leaves the question of the key open.
+        if !matches!(result, Err(RunError::Open(_))) {
+            self.opened.store(true, Ordering::SeqCst);
+        }
+        result
     }
 }
 
 /// One run, at most `MAX_TRIES` fetch, pass and write rounds. Every file call is on the
 /// background executor.
+/// `opened` is set as soon as a pass opened the gist's envelope with `key`, whatever
+/// the run ends with (a conflict, a confirmation, a rollback, a failed write).
 pub(crate) async fn run(
     deps: &Deps,
     client: &GithubClient,
@@ -728,6 +737,7 @@ pub(crate) async fn run(
     settings: SyncSettings,
     cancel: Arc<AtomicBool>,
     answers: RunAnswers,
+    opened: Arc<AtomicBool>,
     cx: &mut AsyncApp,
 ) -> Result<RunDone, RunError> {
     let (Some(gist_id), Some(sync_id)) = (state.gist_id.clone(), state.sync_id.clone()) else {
@@ -751,6 +761,7 @@ pub(crate) async fn run(
             remote: gist.envelope().clone(),
             cancel: cancel.clone(),
             answers: answers.clone(),
+            opened: opened.clone(),
         };
         let LocalPass {
             mut report,

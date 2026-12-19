@@ -33,9 +33,9 @@ pub(super) const REKEY_NOT_READY_HINT: &str = "Available when sync is ready";
 /// itself signs no Mac out.
 pub(super) const CAVEAT: &str = "Older copies stay in the gist's history on GitHub and still open \
     with the old passphrase. To remove them, delete the gist on github.com, then choose Set up \
-    again. Changing the passphrase signs no Mac out. If a Mac or your GitHub sign-in may be in \
-    the wrong hands, revoke Zenith's access by removing Zenith at \
-    github.com/settings/applications.";
+    again. Changing the passphrase signs no Mac out. If a Mac, or the GitHub sign-in Zenith saved \
+    on it, may be in the wrong hands, revoke Zenith's access by removing Zenith at \
+    github.com/settings/applications. Each Mac then asks you to sign in again.";
 
 pub(super) const REKEYED_TITLE: &str = "Sync passphrase changed";
 pub(super) const REKEYED_BODY: &str =

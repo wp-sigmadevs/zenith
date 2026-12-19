@@ -193,9 +193,9 @@ async fn rekey_form_rules(cx: &mut TestAppContext) {
 /// change, and access is revoked at the OAuth app list.
 const CAVEAT_LITERAL: &str = "Older copies stay in the gist's history on GitHub and still open \
     with the old passphrase. To remove them, delete the gist on github.com, then choose Set up \
-    again. Changing the passphrase signs no Mac out. If a Mac or your GitHub sign-in may be in \
-    the wrong hands, revoke Zenith's access by removing Zenith at \
-    github.com/settings/applications.";
+    again. Changing the passphrase signs no Mac out. If a Mac, or the GitHub sign-in Zenith saved \
+    on it, may be in the wrong hands, revoke Zenith's access by removing Zenith at \
+    github.com/settings/applications. Each Mac then asks you to sign in again.";
 
 /// What a screen reader reads after a dialog's title: its message.
 fn dialog_description(cx: &mut VisualTestContext, title: &str) -> Option<String> {
@@ -737,22 +737,23 @@ async fn the_unclear_note_is_under_the_status_row_and_the_row_says_it(cx: &mut T
     assert_eq!(rows[0]["description"], UNCLEAR);
 }
 
-/// C-2a: a join with the new passphrase reaches Ready, which keeps the note; the next sync that
-/// ends Synced takes the note and its notice away.
+/// C-2a: a join with the new passphrase opened the gist: it takes the note and its notice away
+/// (round 2: Ready alone used to keep them), and the next sync ends Synced without them.
 #[gpui::test]
 async fn the_note_goes_when_a_sync_proves_the_new_passphrase(cx: &mut TestAppContext) {
     let (fx, cx) = unclear_fixture(cx).await;
     fx.sync.update(cx, |sync, cx| sync.sync_now_or_retry(cx));
     cx.run_until_parked();
     assert!(matches!(setup_of(cx, &fx), Setup::Join { .. }));
+    cx.update(|_, cx| rekey_note(RekeyNote::Unclear, cx));
+    cx.run_until_parked();
+    assert!(has_note::<RekeyUnclearNote>(&fx, cx));
     cx.simulate_input(PASS);
     press(cx, "enter");
     cx.run_until_parked();
     assert_eq!(status_of(cx, &fx), Status::Ready);
-    assert!(unclear(&fx, cx), "Ready alone proves nothing about the key");
-    cx.update(|_, cx| rekey_note(RekeyNote::Unclear, cx));
-    cx.run_until_parked();
-    assert!(has_note::<RekeyUnclearNote>(&fx, cx));
+    assert!(!unclear(&fx, cx), "the passphrase opened the gist");
+    assert!(!has_note::<RekeyUnclearNote>(&fx, cx), "and its notice");
 
     fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
     cx.run_until_parked();
@@ -977,4 +978,101 @@ async fn done_stays_inside_at_twice_the_text_size(cx: &mut TestAppContext) {
         done.bottom_right().y <= gpui::px(450.) && done.bottom_right().x <= gpui::px(1400.),
         "Done is inside the window: {done:?}"
     );
+}
+
+/// The PATCH never landed and nothing could be confirmed: unclear, but the old key still works.
+async fn unlanded_fixture(cx: &mut TestAppContext) -> (Fx, &mut VisualTestContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.fault_next_patch(Answer::Down, false);
+    fx.world.fault_get_after_patch(Answer::Down);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert!(unclear(&fx, cx));
+    // The reload finds the old key in the Keychain and reaches Ready.
+    fx.sync.update(cx, |sync, cx| sync.sync_now_or_retry(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::Ready);
+    assert!(unclear(&fx, cx), "Ready proves nothing about the key");
+    (fx, cx)
+}
+
+/// S1 (round 2): a sync that opened the gist with the old key settles the question, whatever it
+/// ends with: here a rollback the user must answer.
+#[gpui::test]
+async fn a_sync_that_opened_the_gist_clears_the_note_whatever_it_ends_with(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = unlanded_fixture(cx).await;
+    cx.update(|_, cx| rekey_note(RekeyNote::Unclear, cx));
+    cx.run_until_parked();
+    assert!(has_note::<RekeyUnclearNote>(&fx, cx));
+    // The copy on GitHub is older than this Mac has seen: opened, then refused.
+    fx.world.set_remote(&remote(&[], 2));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Rollback));
+    assert!(!unclear(&fx, cx), "the old key opened the gist");
+    assert!(!has_note::<RekeyUnclearNote>(&fx, cx), "and its notice");
+}
+
+/// S1 (round 2): a change that works takes an older unclear change's note away.
+#[gpui::test]
+async fn a_change_that_works_clears_an_older_unclear_note(cx: &mut TestAppContext) {
+    let (fx, cx) = unlanded_fixture(cx).await;
+    cx.update(|_, cx| rekey_note(RekeyNote::Unclear, cx));
+    cx.run_until_parked();
+    open_form(&fx, cx);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(setup_of(cx, &fx), Setup::Rekeyed);
+    assert!(!unclear(&fx, cx));
+    assert!(!has_note::<RekeyUnclearNote>(&fx, cx));
+}
+
+/// C2 (round 2): being off proves nothing about the key.
+#[gpui::test]
+async fn switching_sync_off_keeps_the_unclear_note(cx: &mut TestAppContext) {
+    let (fx, cx) = unclear_fixture(cx).await;
+    configure(cx, Some(false), None);
+    cx.run_until_parked();
+    assert_eq!(fx.sync.read_with(cx, |sync, _| *sync.status()), Status::Off);
+    assert!(unclear(&fx, cx));
+}
+
+/// C2 (round 2): the session was reset while the change wrote (sync off); its KeyNotSaved result
+/// is dropped, but the new passphrase may be in effect: the note and the notice still come.
+#[gpui::test]
+async fn a_dropped_unclear_result_still_sets_the_note(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.slow_next_patch(Duration::from_secs(10));
+    fx.world.keychain.fail_next_write();
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert!(fx.sync.read_with(cx, |sync, _| sync.setup_finishing()));
+    configure(cx, Some(false), None);
+    assert!(!unclear(&fx, cx));
+    wait(cx, 10);
+    assert!(unclear(&fx, cx), "the new passphrase may be in effect");
+    assert!(has_note::<RekeyUnclearNote>(&fx, cx));
+    assert!(!has_note::<RekeyChangedNote>(&fx, cx));
+}
+
+/// C3 (round 2): a change that stops while the form is open closes it with a notice, not silently.
+#[gpui::test]
+async fn a_stop_while_the_form_is_open_says_not_changed(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.fault_next_patch(Answer::status(422), false);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(setup_of(cx, &fx), Setup::None, "the form closed");
+    assert!(modal(&fx, cx).is_some(), "the dialog is still open");
+    assert!(has_note::<RekeyNotChangedNote>(&fx, cx));
+    assert!(!has_note::<RekeyChangedNote>(&fx, cx));
 }
