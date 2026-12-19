@@ -19,7 +19,7 @@ use std::{
     fmt,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -29,7 +29,7 @@ use gpui::{AppContext as _, AsyncApp};
 use zeroize::Zeroizing;
 
 use crate::{
-    KEY_LEN, SyncSettings,
+    KEY_LEN, SALT_LEN, SyncSettings,
     apply::{Applied, ApplyError, LocalChange, LocalOp, apply_local},
     backup::{FsError, PrivateFs},
     classify::ExecChange,
@@ -738,6 +738,7 @@ pub(crate) async fn run(
     cancel: Arc<AtomicBool>,
     answers: RunAnswers,
     opened: Arc<AtomicBool>,
+    seen_salt: Arc<Mutex<Option<[u8; SALT_LEN]>>>,
     cx: &mut AsyncApp,
 ) -> Result<RunDone, RunError> {
     let (Some(gist_id), Some(sync_id)) = (state.gist_id.clone(), state.sync_id.clone()) else {
@@ -749,6 +750,10 @@ pub(crate) async fn run(
             .fetch_gist(&gist_id, &sync_id)
             .await
             .map_err(RunError::Github)?;
+        // The salt is public: it tells whether the copy is the one a passphrase change wrote.
+        if let (Ok(header), Ok(mut slot)) = (gist.envelope().header(), seen_salt.lock()) {
+            *slot = Some(header.salt);
+        }
         let job = PassJob {
             config_dir: deps.config_dir.clone(),
             backups_fs: deps.state_fs.clone(),

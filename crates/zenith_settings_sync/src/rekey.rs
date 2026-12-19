@@ -10,7 +10,10 @@
 //! because the PATCH may have landed. The new passphrase MAY be the one in effect.
 //! Nothing here retries `RemoteChanged` or reads the old passphrase from the user. No
 //! logging: nothing in this module may see a secret.
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use gpui::{AppContext as _, AsyncApp};
 use zeroize::Zeroizing;
@@ -91,8 +94,8 @@ pub(crate) fn reseal(
     seal(new_key, &header, &plain).map_err(Reseal::Seal)
 }
 
-/// Runs a rekey. `writing` is set right before the PATCH, the first write: from then on a cancel
-/// lets this run to its end. The passphrase is moved into the background task and zeroed there.
+/// `rekey_run` without the salt hand-over (what the end-to-end tests of this module use).
+#[cfg(test)]
 pub(crate) async fn rekey_steps(
     deps: &Deps,
     client: &GithubClient,
@@ -100,6 +103,24 @@ pub(crate) async fn rekey_steps(
     old_key: &Zeroizing<[u8; KEY_LEN]>,
     passphrase: Zeroizing<String>,
     writing: &AtomicBool,
+    cx: &mut AsyncApp,
+) -> RekeyEnd {
+    let salt = Mutex::new(None);
+    rekey_run(deps, client, state, old_key, passphrase, writing, &salt, cx).await
+}
+
+/// Runs a rekey. `writing` is set right before the PATCH, the first write: from then on a cancel
+/// lets this run to its end. The passphrase is moved into the background task and zeroed there.
+/// `new_salt` gets the new copy's salt (public, it sits in the envelope header) before the PATCH,
+/// so an unclear end can later be compared with what the gist holds.
+pub(crate) async fn rekey_run(
+    deps: &Deps,
+    client: &GithubClient,
+    state: &SyncState,
+    old_key: &Zeroizing<[u8; KEY_LEN]>,
+    passphrase: Zeroizing<String>,
+    writing: &AtomicBool,
+    new_salt: &Mutex<Option<[u8; SALT_LEN]>>,
     cx: &mut AsyncApp,
 ) -> RekeyEnd {
     let clock = deps.clock.as_ref();
@@ -123,6 +144,9 @@ pub(crate) async fn rekey_steps(
         Err(error) => return github(error),
     };
     let remote = gist.envelope().clone();
+    if let Ok(mut slot) = new_salt.lock() {
+        *slot = Some(salt);
+    }
     let (old, new, seen) = (old_key.clone(), new_key.clone(), state.generation_seen);
     let next = cx
         .background_spawn(async move { reseal(&old, &remote, seen, &salt, &new) })

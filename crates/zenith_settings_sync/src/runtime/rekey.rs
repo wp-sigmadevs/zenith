@@ -1,16 +1,16 @@
 //! Changing the passphrase from the session (plan UI-56 56.6e-6a): `open_rekey` shows the step,
 //! `change_passphrase` runs `rekey_steps` in the one task slot and `rekey_finished` settles it.
 //! The passphrase is only ever a `Zeroizing` moved into the task. A closed step never reopens.
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 use gpui::Context;
 use zeroize::Zeroizing;
 
 use crate::{
-    check_new_passphrase,
+    SALT_LEN, check_new_passphrase,
     dialog::RekeyNote,
     github::{GithubClient, TokenFingerprint},
-    rekey::{RekeyEnd, rekey_steps},
+    rekey::{RekeyEnd, rekey_run},
     runtime::{Op, SettingsSync},
     setup::{Setup, SetupError, StepStop},
     status::Status,
@@ -29,6 +29,12 @@ impl SettingsSync {
     /// dialog says to try the new passphrase first.
     pub(crate) fn rekey_unclear(&self) -> bool {
         self.rekey_unclear
+    }
+
+    /// The salt an unclear change is compared by (tests read it; nothing secret).
+    #[cfg(test)]
+    pub(crate) fn rekey_salt(&self) -> Option<[u8; SALT_LEN]> {
+        self.rekey_salt
     }
 
     /// A rekey may start or its step may open: sync is on, nothing else runs, the session is ready
@@ -84,10 +90,17 @@ impl SettingsSync {
         self.setup_writing = Some(writing.clone());
         let deps = self.deps.clone();
         let fingerprint = client.token.fingerprint();
+        let new_salt = Arc::<Mutex<Option<[u8; SALT_LEN]>>>::default();
         self.task = Some(cx.spawn(async move |this, cx| {
-            let end = rekey_steps(&deps, &client, &state, &key, passphrase, &writing, cx).await;
-            this.update(cx, |this, cx| this.rekey_finished(end, fingerprint, cx))
-                .ok();
+            let end = rekey_run(
+                &deps, &client, &state, &key, passphrase, &writing, &new_salt, cx,
+            )
+            .await;
+            let salt = new_salt.lock().ok().and_then(|slot| *slot);
+            this.update(cx, |this, cx| {
+                this.rekey_finished(end, fingerprint, salt, cx)
+            })
+            .ok();
         }));
     }
 
@@ -105,6 +118,7 @@ impl SettingsSync {
         &mut self,
         end: RekeyEnd,
         fingerprint: TokenFingerprint,
+        new_salt: Option<[u8; SALT_LEN]>,
         cx: &mut Context<Self>,
     ) {
         self.busy = None;
@@ -116,6 +130,7 @@ impl SettingsSync {
             if matches!(end, RekeyEnd::KeyNotSaved(_)) {
                 // The new passphrase may be in effect although this result is dropped.
                 self.rekey_unclear = true;
+                self.rekey_salt = new_salt;
                 crate::dialog::rekey_note(RekeyNote::Unclear, cx);
             }
             self.clear_setup(cx);
@@ -147,6 +162,7 @@ impl SettingsSync {
                 self.session.key = None;
                 // Before the status: whoever hears the status change reads the flag.
                 self.rekey_unclear = true;
+                self.rekey_salt = new_salt;
                 self.clear_setup(cx);
                 self.finish(status, cx);
                 closed_note(RekeyNote::Unclear, cx);

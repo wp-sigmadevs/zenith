@@ -240,7 +240,13 @@ impl GithubClient {
         }
         self.transport
             .send(Method::PATCH, &url, Some(&self.token), Some(request))
-            .await?;
+            .await
+            // A 2xx answer too big to read is a lost answer: the write went through, so it is
+            // unclear (and confirmed by a GET), not a failure that proves nothing landed.
+            .map_err(|error| match error {
+                GithubError::TooLarge => GithubError::Network,
+                other => other,
+            })?;
         Ok(CheckedGist { envelope, ..gist })
     }
 

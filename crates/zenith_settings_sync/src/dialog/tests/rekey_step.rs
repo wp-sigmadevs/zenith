@@ -4,7 +4,7 @@ use workspace::notifications::NotificationId;
 
 use super::super::rekey_step::{
     CAVEAT, CHANGE_HINT, CHANGE_ID, CHANGE_LABEL, CHANGE_RUNNING_HINT, CHANGE_SYNCING_HINT,
-    CHANGED_NOTE, NOT_CHANGED_NOTE, REFUSED_NOTE, REKEY_BODY, REKEY_CANCEL_HINT,
+    CHANGED_NOTE, NOT_CHANGED_NOTE, NOT_LANDED_NOTE, REFUSED_NOTE, REKEY_BODY, REKEY_CANCEL_HINT,
     REKEY_CANCEL_WAITING_HINT, REKEY_CONTINUES, REKEY_FINISHING_HINT, REKEY_NOT_READY_HINT,
     REKEY_OK_HINT, REKEY_PRIMARY, REKEY_TITLE, REKEY_WAIT_HINT, REKEY_WORKING, REKEYED_BODY,
     REKEYED_DONE, REKEYED_TITLE, RekeyChangedNote, RekeyNotChangedNote, RekeyNote,
@@ -1075,4 +1075,129 @@ async fn a_stop_while_the_form_is_open_says_not_changed(cx: &mut TestAppContext)
     assert!(modal(&fx, cx).is_some(), "the dialog is still open");
     assert!(has_note::<RekeyNotChangedNote>(&fx, cx));
     assert!(!has_note::<RekeyChangedNote>(&fx, cx));
+}
+
+fn salt(fx: &Fx, cx: &mut VisualTestContext) -> Option<[u8; crate::SALT_LEN]> {
+    fx.sync.read_with(cx, |sync, _| sync.rekey_salt())
+}
+
+/// S-a: an unclear change remembers the new copy's salt, and no more than the salt.
+#[gpui::test]
+async fn an_unclear_change_remembers_the_new_salt(cx: &mut TestAppContext) {
+    let (fx, cx) = unclear_fixture(cx).await;
+    let stored = fx.world.stored_envelope().header().expect("header").salt;
+    assert_eq!(salt(&fx, cx), Some(stored), "the PATCH landed: its salt");
+}
+
+/// S-a: the change never reached GitHub; the next run opens the gist with the old key and says so.
+#[gpui::test]
+async fn a_change_that_never_landed_says_so_when_a_sync_opens_the_gist(cx: &mut TestAppContext) {
+    let (fx, cx) = unlanded_fixture(cx).await;
+    let old = fx.world.stored_envelope().header().expect("header").salt;
+    assert!(salt(&fx, cx).is_some_and(|mine| mine != old), "a new salt");
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert!(!unclear(&fx, cx), "the old key opened the gist");
+    assert_eq!(salt(&fx, cx), None, "settled");
+    assert!(has_note::<RekeyNotChangedNote>(&fx, cx));
+    assert!(!has_note::<RekeyChangedNote>(&fx, cx));
+    assert!(!has_note::<RekeyUnclearNote>(&fx, cx));
+}
+
+/// S-a: the change landed; the old key cannot open that copy, so a run that finds its salt says
+/// the passphrase changed and the dialog keeps asking for the new one.
+#[gpui::test]
+async fn a_change_that_landed_says_so_when_a_sync_sees_its_salt(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.fault_next_patch(Answer::Down, true);
+    fx.world.fault_get_after_patch(Answer::Down);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert!(salt(&fx, cx).is_some());
+    fx.sync.update(cx, |sync, cx| sync.sync_now_or_retry(cx));
+    cx.run_until_parked();
+    assert!(!has_note::<RekeyChangedNote>(&fx, cx), "nothing seen yet");
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Passphrase));
+    assert!(has_note::<RekeyChangedNote>(&fx, cx));
+    assert!(!has_note::<RekeyNotChangedNote>(&fx, cx));
+    assert_eq!(salt(&fx, cx), None, "settled");
+    assert!(
+        unclear(&fx, cx),
+        "the new passphrase is still the one to try"
+    );
+}
+
+/// S-a: the salt goes with the flag: sign-out.
+#[gpui::test]
+async fn sign_out_forgets_the_remembered_salt(cx: &mut TestAppContext) {
+    let (fx, cx) = unclear_fixture(cx).await;
+    assert!(salt(&fx, cx).is_some());
+    click(cx, "zenith-settings-sync-sign-out");
+    assert_eq!(salt(&fx, cx), None);
+}
+
+/// S-a: the salt goes with the flag: set up again.
+#[gpui::test]
+async fn set_up_again_forgets_the_remembered_salt(cx: &mut TestAppContext) {
+    let (fx, cx) = unclear_fixture(cx).await;
+    assert!(salt(&fx, cx).is_some());
+    fx.sync.update(cx, |sync, cx| sync.unlink(cx));
+    cx.run_until_parked();
+    assert_eq!(salt(&fx, cx), None);
+}
+
+/// S-a: the salt goes with the flag: a change that works.
+#[gpui::test]
+async fn a_change_that_works_forgets_the_remembered_salt(cx: &mut TestAppContext) {
+    let (fx, cx) = unlanded_fixture(cx).await;
+    assert!(salt(&fx, cx).is_some());
+    open_form(&fx, cx);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(setup_of(cx, &fx), Setup::Rekeyed);
+    assert_eq!(salt(&fx, cx), None);
+}
+
+/// S-a: neither notice carries a passphrase, a key or a salt.
+#[test]
+fn the_new_notices_hold_no_secret() {
+    assert!(NOT_LANDED_NOTE.is_ascii() && NOT_LANDED_NOTE.starts_with(NOT_CHANGED_NOTE));
+    assert!(!NOT_LANDED_NOTE.contains(PASS));
+}
+
+/// C-c: a PATCH answered 2xx with a body too big to read went through: with the confirming GET
+/// lost too it is unclear, not a stop that says "not changed".
+#[gpui::test]
+async fn a_patch_answer_too_big_to_read_is_unclear(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world
+        .fault_next_patch(Answer::json("x".repeat(2 * 1024 * 1024 + 8)), true);
+    fx.world.fault_get_after_patch(Answer::Down);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert!(unclear(&fx, cx));
+    assert!(salt(&fx, cx).is_some());
+    assert!(!has_note::<RekeyNotChangedNote>(&fx, cx));
+    assert!(has_note::<RekeyUnclearNote>(&fx, cx) || shown(cx, UNCLEAR_BANNER));
+}
+
+/// C-c: the confirming GET shows the copy: the change is done, as for any unclear answer.
+#[gpui::test]
+async fn a_patch_answer_too_big_to_read_is_confirmed_by_the_gist(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world
+        .fault_next_patch(Answer::json("x".repeat(2 * 1024 * 1024 + 8)), true);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(setup_of(cx, &fx), Setup::Rekeyed);
+    assert!(!unclear(&fx, cx));
 }

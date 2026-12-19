@@ -31,7 +31,7 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -47,7 +47,7 @@ use settings::{Settings as _, SettingsStore};
 use zeroize::Zeroizing;
 
 use crate::{
-    KEY_LEN, SyncSettings,
+    KEY_LEN, SALT_LEN, SyncSettings,
     backup::{FsError, PrivateFs},
     check_new_passphrase,
     engine::Rollback,
@@ -173,6 +173,10 @@ pub struct SettingsSync {
     /// MAY be in effect. Cleared when the session is reset (sign-out, set up again) or a status
     /// that needs nothing is reached.
     rekey_unclear: bool,
+    /// The salt of the copy an unclear change may have written (public: it is in the envelope
+    /// header, no key or passphrase is kept). A run that sees the gist compares it. `None` when
+    /// no change is unclear.
+    rekey_salt: Option<[u8; SALT_LEN]>,
     /// What the last finished run did, for the status item and the resolve dialog.
     last_run: Option<RunReport>,
     /// What the user answered since; handed to every run, dropped by `stop_triggers`.
@@ -218,6 +222,7 @@ impl SettingsSync {
             setup: Setup::None,
             setup_writing: None,
             rekey_unclear: false,
+            rekey_salt: None,
             last_run: None,
             answers: RunAnswers::default(),
             rollback: None,
@@ -322,6 +327,7 @@ impl SettingsSync {
         let fingerprint = client.token.fingerprint();
         let answers = self.answers.clone();
         let opened = Arc::<AtomicBool>::default();
+        let seen_salt = Arc::<Mutex<Option<[u8; SALT_LEN]>>>::default();
         self.task = Some(cx.spawn(async move |this, cx| {
             let start = match (start, echo) {
                 (Some(start), _) => start,
@@ -361,6 +367,7 @@ impl SettingsSync {
                 cancel,
                 answers.clone(),
                 opened.clone(),
+                seen_salt.clone(),
                 cx,
             )
             .await;
@@ -369,9 +376,8 @@ impl SettingsSync {
                 this.session.client = Some(client);
                 // The gist opened with this Mac's key: whatever a change of passphrase left
                 // unclear is settled, whatever else the run ended with.
-                if opened.load(Ordering::SeqCst) {
-                    this.clear_rekey_unclear(cx);
-                }
+                let seen = seen_salt.lock().ok().and_then(|slot| *slot);
+                this.rekey_gist_seen(seen, opened.load(Ordering::SeqCst), cx);
                 this.run_finished(result, &answers, fingerprint, trigger, cx);
             })
             .ok();
@@ -581,6 +587,7 @@ impl SettingsSync {
         }
         self.session = Session::default();
         self.rekey_unclear = false;
+        self.rekey_salt = None;
         crate::dialog::dismiss_rekey_notes(cx);
         self.clear_setup(cx);
         self.stop_triggers();
@@ -1133,6 +1140,7 @@ impl SettingsSync {
         }
         self.session = Session::default();
         self.rekey_unclear = false;
+        self.rekey_salt = None;
         crate::dialog::dismiss_rekey_notes(cx);
         self.clear_setup(cx);
         self.stop_triggers();
@@ -1165,8 +1173,34 @@ impl SettingsSync {
         self.set_status(status, cx);
     }
 
+    /// A run saw the gist. If an unclear change is waiting, the salt of the copy it found says
+    /// what became of it: the change's own salt means it landed (this Mac's old key cannot open
+    /// that copy: the status asks for the new passphrase), another salt that the old key opened
+    /// means it never reached GitHub. A copy that neither matches nor opens says nothing.
+    /// Opening the gist settles the question either way.
+    fn rekey_gist_seen(
+        &mut self,
+        seen: Option<[u8; SALT_LEN]>,
+        opened: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let (Some(mine), Some(seen)) = (self.rekey_salt, seen) {
+            if mine == seen {
+                self.rekey_salt = None;
+                crate::dialog::rekey_note(crate::dialog::RekeyNote::Changed, cx);
+            } else if opened {
+                self.rekey_salt = None;
+                crate::dialog::rekey_note(crate::dialog::RekeyNote::NotLanded, cx);
+            }
+        }
+        if opened {
+            self.clear_rekey_unclear(cx);
+        }
+    }
+
     /// The last passphrase change is settled (a sync opened the gist, a join or a change worked).
     pub(crate) fn clear_rekey_unclear(&mut self, cx: &mut Context<Self>) {
+        self.rekey_salt = None;
         if self.rekey_unclear {
             self.rekey_unclear = false;
             crate::dialog::dismiss_unclear_note(cx);

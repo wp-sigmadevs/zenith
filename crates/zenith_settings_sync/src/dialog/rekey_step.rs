@@ -58,6 +58,9 @@ pub(super) const CHANGED_NOTE: &str =
 pub(super) const REFUSED_NOTE: &str =
     "Passphrase not changed. The synced copy changed. Choose Sync now, then try again.";
 pub(super) const NOT_CHANGED_NOTE: &str = "Passphrase not changed.";
+/// A later sync showed that an unclear change never reached GitHub.
+pub(super) const NOT_LANDED_NOTE: &str =
+    "Passphrase not changed. Choose Change passphrase in Settings Sync to try again.";
 
 /// What Cancel says on the rekey form.
 pub(super) fn rekey_cancel_hint(waiting: bool) -> &'static str {
@@ -82,6 +85,9 @@ pub(crate) enum RekeyNote {
     Unclear,
     /// The change stopped before it was saved (GitHub refused or answered badly).
     NotChanged,
+    /// A later sync opened the gist with the old key and found the copy the unclear change would
+    /// have written is not there.
+    NotLanded,
 }
 
 pub(crate) struct RekeyChangedNote;
@@ -100,6 +106,9 @@ pub(crate) fn rekey_note(note: RekeyNote, cx: &mut App) {
         }
         RekeyNote::Unclear => {
             notice::<RekeyUnclearNote>(UNCLEAR, IconName::Warning, Color::Warning, cx)
+        }
+        RekeyNote::NotLanded => {
+            notice::<RekeyNotChangedNote>(NOT_LANDED_NOTE, IconName::Info, Color::Muted, cx)
         }
         RekeyNote::NotChanged => {
             notice::<RekeyNotChangedNote>(NOT_CHANGED_NOTE, IconName::Info, Color::Muted, cx)
