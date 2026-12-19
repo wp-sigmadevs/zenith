@@ -851,7 +851,16 @@ pub fn remote(files: &[(&str, &str)], generation: u64) -> Envelope {
 /// An empty payload sealed the way another machine does it for a new gist: the key
 /// `derive_key(pass, [1; 16], 600 000)`, this sync id and generation.
 pub fn sealed_with(pass: &str, sync_id: &str, generation: u64) -> Envelope {
-    let salt = [1u8; crate::SALT_LEN];
+    sealed_with_salt(pass, [1u8; crate::SALT_LEN], sync_id, generation)
+}
+
+/// `sealed_with` under this salt (another Mac that changed the passphrase).
+pub fn sealed_with_salt(
+    pass: &str,
+    salt: [u8; crate::SALT_LEN],
+    sync_id: &str,
+    generation: u64,
+) -> Envelope {
     let key = crate::derive_key(pass, &salt, crate::MIN_ITERATIONS).expect("key");
     let payload = Payload::build(
         "2026-12-15T10:00:00Z",

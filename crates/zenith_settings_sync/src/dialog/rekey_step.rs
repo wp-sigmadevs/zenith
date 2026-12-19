@@ -58,6 +58,9 @@ pub(super) const CHANGED_NOTE: &str =
 pub(super) const REFUSED_NOTE: &str =
     "Passphrase not changed. The synced copy changed. Choose Sync now, then try again.";
 pub(super) const NOT_CHANGED_NOTE: &str = "Passphrase not changed.";
+/// A later sync found the copy an unclear change wrote, which this Mac's old key cannot open.
+pub(super) const CHANGED_HERE_NOTE: &str =
+    "Sync passphrase changed. Enter the new passphrase on this Mac and your other Macs.";
 /// A later sync showed that an unclear change never reached GitHub.
 pub(super) const NOT_LANDED_NOTE: &str =
     "Passphrase not changed. Choose Change passphrase in Settings Sync to try again.";
@@ -88,6 +91,8 @@ pub(crate) enum RekeyNote {
     /// A later sync opened the gist with the old key and found the copy the unclear change would
     /// have written is not there.
     NotLanded,
+    /// The change landed and this Mac still holds the old key.
+    ChangedHere,
 }
 
 pub(crate) struct RekeyChangedNote;
@@ -106,6 +111,9 @@ pub(crate) fn rekey_note(note: RekeyNote, cx: &mut App) {
         }
         RekeyNote::Unclear => {
             notice::<RekeyUnclearNote>(UNCLEAR, IconName::Warning, Color::Warning, cx)
+        }
+        RekeyNote::ChangedHere => {
+            notice::<RekeyChangedNote>(CHANGED_HERE_NOTE, IconName::Info, Color::Muted, cx)
         }
         RekeyNote::NotLanded => {
             notice::<RekeyNotChangedNote>(NOT_LANDED_NOTE, IconName::Info, Color::Muted, cx)

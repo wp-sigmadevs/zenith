@@ -4,11 +4,12 @@ use workspace::notifications::NotificationId;
 
 use super::super::rekey_step::{
     CAVEAT, CHANGE_HINT, CHANGE_ID, CHANGE_LABEL, CHANGE_RUNNING_HINT, CHANGE_SYNCING_HINT,
-    CHANGED_NOTE, NOT_CHANGED_NOTE, NOT_LANDED_NOTE, REFUSED_NOTE, REKEY_BODY, REKEY_CANCEL_HINT,
-    REKEY_CANCEL_WAITING_HINT, REKEY_CONTINUES, REKEY_FINISHING_HINT, REKEY_NOT_READY_HINT,
-    REKEY_OK_HINT, REKEY_PRIMARY, REKEY_TITLE, REKEY_WAIT_HINT, REKEY_WORKING, REKEYED_BODY,
-    REKEYED_DONE, REKEYED_TITLE, RekeyChangedNote, RekeyNotChangedNote, RekeyNote,
-    RekeyRefusedNote, RekeyUnclearNote, UNCLEAR, can_change_passphrase, rekey_note,
+    CHANGED_HERE_NOTE, CHANGED_NOTE, NOT_CHANGED_NOTE, NOT_LANDED_NOTE, REFUSED_NOTE, REKEY_BODY,
+    REKEY_CANCEL_HINT, REKEY_CANCEL_WAITING_HINT, REKEY_CONTINUES, REKEY_FINISHING_HINT,
+    REKEY_NOT_READY_HINT, REKEY_OK_HINT, REKEY_PRIMARY, REKEY_TITLE, REKEY_WAIT_HINT,
+    REKEY_WORKING, REKEYED_BODY, REKEYED_DONE, REKEYED_TITLE, RekeyChangedNote,
+    RekeyNotChangedNote, RekeyNote, RekeyRefusedNote, RekeyUnclearNote, UNCLEAR,
+    can_change_passphrase, rekey_note,
 };
 use super::*;
 
@@ -1168,6 +1169,70 @@ async fn a_change_that_works_forgets_the_remembered_salt(cx: &mut TestAppContext
 fn the_new_notices_hold_no_secret() {
     assert!(NOT_LANDED_NOTE.is_ascii() && NOT_LANDED_NOTE.starts_with(NOT_CHANGED_NOTE));
     assert!(!NOT_LANDED_NOTE.contains(PASS));
+    assert!(CHANGED_HERE_NOTE.is_ascii() && !CHANGED_HERE_NOTE.contains(PASS));
+    assert_eq!(
+        CHANGED_HERE_NOTE,
+        "Sync passphrase changed. Enter the new passphrase on this Mac and your other Macs."
+    );
+}
+
+/// Round 4, S1: the change landed and this Mac still has the old key: the notice says to enter the
+/// new passphrase here too, and the earlier "unclear" notice goes (the flag stays for the form).
+#[gpui::test]
+async fn a_landed_change_tells_this_mac_to_enter_the_new_passphrase(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    open_form(&fx, cx);
+    fx.world.fault_next_patch(Answer::Down, true);
+    fx.world.fault_get_after_patch(Answer::Down);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| rekey_note(RekeyNote::Unclear, cx));
+    cx.run_until_parked();
+    assert!(has_note::<RekeyUnclearNote>(&fx, cx));
+    fx.sync.update(cx, |sync, cx| sync.sync_now_or_retry(cx));
+    cx.run_until_parked();
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Passphrase));
+    assert!(has_note::<RekeyChangedNote>(&fx, cx));
+    assert!(
+        !has_note::<RekeyUnclearNote>(&fx, cx),
+        "answered by the new notice"
+    );
+    assert!(unclear(&fx, cx), "the flag stays for the form's hint");
+    let said = |cx: &mut VisualTestContext, text: &str| {
+        a11y_nodes(cx).iter().any(|aria| {
+            aria["label"]
+                .as_str()
+                .is_some_and(|label| label.contains(text))
+        })
+    };
+    assert!(said(cx, CHANGED_HERE_NOTE), "the notice on screen says it");
+    assert!(!said(cx, CHANGED_NOTE));
+}
+
+/// Round 4, S2: a copy from another Mac's passphrase change (neither the old salt nor ours) that
+/// the old key cannot open says nothing about our change: the salt and the flag stay.
+#[gpui::test]
+async fn a_copy_nobody_here_can_open_leaves_the_unclear_change_alone(cx: &mut TestAppContext) {
+    let (fx, cx) = unlanded_fixture(cx).await;
+    let mine = salt(&fx, cx).expect("salt");
+    let other = [5u8; crate::SALT_LEN];
+    assert_ne!(other, mine);
+    fx.world.set_remote(&sealed_with_salt(
+        "another Mac's passphrase",
+        other,
+        SYNC_ID,
+        9,
+    ));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::Passphrase));
+    assert!(!has_note::<RekeyNotChangedNote>(&fx, cx));
+    assert!(!has_note::<RekeyChangedNote>(&fx, cx));
+    assert_eq!(salt(&fx, cx), Some(mine));
+    assert!(unclear(&fx, cx));
 }
 
 /// C-c: a PATCH answered 2xx with a body too big to read went through: with the confirming GET

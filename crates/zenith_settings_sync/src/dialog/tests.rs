@@ -18,7 +18,7 @@ use crate::{
     status::{ClockTime, Failure, NeedsYou, Status},
     test_support::{
         Answer, G, GIST_ID, P, STATE, SYNC_ID, USER, World, bases, configure, one_at_a_time,
-        remote, sealed_with, session, start, tooltip,
+        remote, sealed_with, sealed_with_salt, session, start, tooltip,
     },
 };
 

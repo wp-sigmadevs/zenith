@@ -1187,7 +1187,14 @@ impl SettingsSync {
         if let (Some(mine), Some(seen)) = (self.rekey_salt, seen) {
             if mine == seen {
                 self.rekey_salt = None;
-                crate::dialog::rekey_note(crate::dialog::RekeyNote::Changed, cx);
+                if opened {
+                    crate::dialog::rekey_note(crate::dialog::RekeyNote::Changed, cx);
+                } else {
+                    // Still the old key here: the earlier "unclear" notice is answered now, the
+                    // flag stays for the form's hint.
+                    crate::dialog::dismiss_unclear_note(cx);
+                    crate::dialog::rekey_note(crate::dialog::RekeyNote::ChangedHere, cx);
+                }
             } else if opened {
                 self.rekey_salt = None;
                 crate::dialog::rekey_note(crate::dialog::RekeyNote::NotLanded, cx);
