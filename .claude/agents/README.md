@@ -87,9 +87,9 @@ result lines, not whole logs.
 |---|---|---|---|---|---|---|
 | `lead-engineer` | Architect: buckets (LS/extension/fork), crate map, upstream-hook budget, upstream overlap, verifies *verify* APIs | opus | xhigh | 60 | yes | 02, 15, 16 (A2/A3 decisions) |
 | `orchestrator` | Routes a multi-specialism item across engineers; gates | opus | high | 80 | yes (delegates via `Agent`) | README build order (routing only) |
-| `code-reviewer` | Bugs + Zenith/Zed rules on a diff, 0–100 confidence rubric | opus | high | 50 | yes | — |
+| `code-reviewer` | Bugs + Zenith/Zed rules on a diff, 0–100 confidence rubric | opus | high | 70 | yes | — |
 | `debugger` | Root cause of a red gate, proved with a probe | opus | xhigh | 60 | yes | — |
-| `security-engineer` | Localhost servers, process spawning, secrets, downloads | opus | xhigh | 50 | yes | security sections of 06 08 11 12 22 |
+| `security-engineer` | Localhost servers, process spawning, secrets, downloads | opus | xhigh | 70 | yes | security sections of 06 08 11 12 22 |
 | `performance-engineer` | Main-thread budget, Zenith vs stock Zed numbers | sonnet | medium | 60 | yes | 18 A6 |
 | `accessibility-engineer` | Keyboard, focus, AccessKit roles/labels in GPUI | sonnet | medium | 60 | yes | a11y risks in 14 and every panel |
 | `rust-core-engineer` | umbrella `zenith`, feature crates' non-UI logic | sonnet | high | 120 | no | 15, 17 A4, logic of 05 07 08 09 10 11 12 30 31 |
@@ -187,8 +187,8 @@ don't delegate a handful of tool calls.
 
 **2026-12-20 — token-cost pass**
 - Removed `skills:` preloads (security, docs-editor). `maxTurns` raised for
-  accessibility and performance (60) and docs-editor (80) after reviewers hit
-  turn limits with no report. Descriptions shortened. Every report section now
+  accessibility and performance (60), code-reviewer and security-engineer
+  (70; a security review stopped at 50 with no report) and docs-editor (80). Descriptions shortened. Every report section now
   has a 60-line cap.
 - Reviewers: read the code not the brief, blast radius, per-finding
   false-positive filter. Confidence floors unchanged: code-reviewer reports

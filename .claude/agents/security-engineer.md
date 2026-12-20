@@ -11,7 +11,7 @@ tools: Read, Glob, Grep, Bash, LSP
 disallowedTools: Write, Edit, NotebookEdit
 model: opus
 effort: xhigh
-maxTurns: 50
+maxTurns: 70
 color: red
 hooks:
   PreToolUse:
