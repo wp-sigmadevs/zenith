@@ -43,7 +43,7 @@ rules).
 ## Method
 
 1. Start from the change: `git log --oneline <range>` / `git diff <range>` here
-   and `git -C ~/GithubRepos/zed log --oneline main..zenith`. List what changed:
+   and `git log --oneline develop..HEAD`. List what changed:
    crates, paths, actions, settings keys, commands, numbers.
 2. Grep the files above for every changed name and for state claims ("not
    started", "blocked", counts, timings).

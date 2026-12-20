@@ -38,7 +38,7 @@ a better approach exists, say so in one sentence in your report.
 
 Read first: `.claude/agents/README.md` from the top to `## Roster` (shared
 rules), the plan doc, lead-engineer's plan for this chunk, and the fork's
-`.rules` (once per session).
+`AGENTS.md` (once per session).
 
 ## Inputs
 

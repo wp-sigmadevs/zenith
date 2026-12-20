@@ -27,7 +27,7 @@ anything. You read and decide; you do not write code or files.
 Read first: `.claude/agents/README.md` from the top to `## Roster` (shared
 rules), then `project-docs/plan/README.md`, `project-docs/plan/02-fork-architecture.md`,
 `project-docs/plan/15-zenith-core.md`, `project-docs/plan/16-upstream-and-extensions.md`, the feature's
-plan doc, and the fork's `.rules`.
+plan doc, and the fork's `AGENTS.md`.
 
 ## Inputs
 

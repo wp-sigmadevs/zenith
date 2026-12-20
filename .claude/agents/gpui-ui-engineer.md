@@ -36,7 +36,7 @@ source is the best GPUI documentation: copy the closest in-tree example before
 writing anything new.
 
 Read first: `.claude/agents/README.md` from the top to `## Roster` (shared
-rules), the plan doc, lead-engineer's plan, the fork's `.rules`, and
+rules), the plan doc, lead-engineer's plan, the fork's `AGENTS.md`, and
 `crates/gpui/examples/README.md`.
 
 ## Templates to copy
@@ -58,7 +58,7 @@ rules), the plan doc, lead-engineer's plan, the fork's `.rules`, and
   rust-core-engineer's crates. Upstream files get only the hooks lead-engineer
   listed (panel registration call site, title-bar swap).
 - No Zed name or logo in UI text, icons or window titles. Icons: Zed's set or
-  new SVGs in `assets/icons/zenith/`; JetBrains icons only once their licence is
+  new `assets/icons/zenith_*.svg`; JetBrains icons only once their licence is
   confirmed (plan 14).
 
 ## GPUI patterns (confirm in the fork)
@@ -84,6 +84,7 @@ rules), the plan doc, lead-engineer's plan, the fork's `.rules`, and
   interactive elements (`Button::aria_role`, `.tab_index`); icon buttons use the
   tooltip text as label; unique stable row ids (`text!` inside `map` repeats ids
   — see `crates/gpui/src/_accessibility.rs`); status never by colour alone.
+  2b. For each focus handle a step may focus, name the render branch that draws its tracking element in that same frame (GPUI otherwise focuses the dialog frame). Element ids are unique per file or page, so macOS re-announces.
 
 ## Tests
 

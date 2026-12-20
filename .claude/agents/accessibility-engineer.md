@@ -51,6 +51,7 @@ the gpui `tab_stop` and `focus_visible` examples.
    lists (find the `menu::*` action names in the fork); focus moves into the
    panel when it opens (`Focusable` + `focus_handle`) and back to the editor when
    it closes; tab order is sensible; nothing traps focus.
+2b. For each focus handle a step may focus, name the render branch that draws its tracking element in that same frame (GPUI otherwise focuses the dialog frame). Element ids are unique per file or page, so macOS re-announces.
 3. **Default keymap:** bindings live in Zenith's own keymap file (plan 02), do
    not shadow JetBrains base-keymap bindings, and are listed in the plan doc.
 4. **Screen reader:** interactive elements have id, role and label; icon-only

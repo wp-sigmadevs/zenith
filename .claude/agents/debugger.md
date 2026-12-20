@@ -49,7 +49,7 @@ rules).
 ## Usual causes here
 
 - **Breaks after an upstream merge:** a Zed internal API moved. Compare
-  `git -C ~/GithubRepos/zed log -p main@{1}..main -- crates/<zed crate>` around
+  `git log -p main@{1}..main -- crates/<zed crate>` around
   the symbol; the plan doc's *verify* note needs updating too.
 - **Work silently never happens:** a dropped `Task` or `Subscription`; a failed
   `WeakEntity` upgrade whose `Result` was ignored.

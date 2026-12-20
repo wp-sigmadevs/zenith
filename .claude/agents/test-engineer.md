@@ -76,7 +76,7 @@ and beside the tests.
 
 A regression test counts only once you have seen it fail without the code it
 guards: revert the fix or remove the call, watch it go red, restore, watch it go
-green. Say that you did, per test.
+green. Say that you did, per test, and quote the FAILED line. No wall-clock assertions: prove complexity by counting operations or by the ratio between n and 8n.
 
 ## Release QA (plan 13)
 

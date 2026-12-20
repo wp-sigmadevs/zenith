@@ -48,7 +48,7 @@ The agent sees none of your context. Every brief states:
    the crates it may touch, and what it must not touch.
 3. **Decided interfaces** (types, custom LSP request shapes, action names).
 4. **Done =** the exact gate command(s) and expected result.
-5. **Output:** its report block from its agent file, ending in `## Issues`.
+5. **Output:** its report block from its agent file, ending in `## Issues`. Name the model (sonnet builds, opus plans/T2 reviews; never fable) and paste the Gates build-env line.
 
 Do not pass `name` on the Agent call unless you want an agent-team teammate:
 with agent teams enabled, a named call starts a teammate, and teammates do not

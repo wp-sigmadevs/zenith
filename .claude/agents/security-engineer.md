@@ -51,7 +51,7 @@ local user or process**, or **an agent** acting beyond its turn.
 
 ## Method
 
-1. State the scope (`git -C ~/GithubRepos/zed diff main...HEAD`, a crate, a
+1. State the scope (`git diff develop...HEAD`, a crate, a
    repo).
 2. Read the existing defense first; enforcement is often central
    (a shared fn in `util` or the feature crate; `zenith_core` is not built).

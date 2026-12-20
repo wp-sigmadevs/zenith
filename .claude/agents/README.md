@@ -10,13 +10,9 @@ section below first, so the agent files carry only their own role.
 Agents start with none of the caller's conversation. These rules bind all of
 them.
 
-**Repos.** Plan repo `~/GithubRepos/zenith` (sessions start here). Fork
-`~/GithubRepos/zed`: `main` mirrors upstream and is never committed to,
-`zenith` is the integration branch, `feat/<name>` per feature; reach it with
-absolute paths and `git -C ~/GithubRepos/zed …`. Two code clones exist: `~/GithubRepos/zed` (on `develop`) and `~/GithubRepos/zenith` (this repo, which holds the code too; the UI-00 work runs on feature branches here, e.g. `ui/00-design-tokens`). Each needs its own `CARGO_TARGET_DIR`. Standalone language servers
+**Repos.** One repo `wp-sigmadevs/zenith`, code at the root. Work branches come off `develop`; `main` is releases only. The session's checkout is `$CLAUDE_PROJECT_DIR`. Each clone uses its own `CARGO_TARGET_DIR`. Standalone language servers
 (`wp-hooks-ls`, `laravel-ls`, `zenith-snippets-ls`) live in their own MIT
-repos; the caller gives the path. If the fork or repo is missing (plan 01 is
-blocked until disk, Xcode and cmake are sorted), say so and stop rather than
+repos; the caller gives the path. If the fork or repo is missing, say so and stop rather than
 guess.
 
 **Zenith conventions.** Crates `zenith_*`, umbrella `zenith` with one Cargo
@@ -46,6 +42,8 @@ are blocked: give the user the exact edit. `sudo`, `brew install`,
 `xcode-select`, a whole-target `cargo clean` and anything that deletes user
 data are the user's to run: give the command and why.
 
+**Before building:** `git log --oneline -20` and grep for the brief's items. If they are already in HEAD, stop and report BLOCKED: stale brief.
+
 **Stop and ask** (say what you were doing, what blocks you, the options and
 your recommendation) before: a new external dependency, a schema change to an
 existing store, an upstream patch beyond the planned hooks, deleting files, a
@@ -54,11 +52,13 @@ not exist. Ordinary obstacles (a compile error, a failing test, a timeout) are
 not stop conditions: diagnose them and keep going.
 
 **Gates.** Evidence counts only if it ran after your last change.
+Every cargo run: `CARGO_INCREMENTAL=0` prefix; add `DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer` only if that path exists and metal is missing, else `unset DEVELOPER_DIR`. Run `df -g ~` first; under 30 GiB, stop, report which gates passed, and never delete `target/`. Run gates unpiped and quote the rc (`; echo rc=$?`).
+Sabotage: break the guarded line, run the named test, and quote an assertion `FAILED`/`panicked` line (a compile error is not red). Change a value the code still produces, not one already stripped. Restore by copy, then `touch` and `cmp` against the saved copy, then rerun green. Never edit, skip or weaken an existing test.
 
 | Where | Command |
 |---|---|
 | fork crate | `cargo check -p <crate>` · `cargo test -p <crate>` (`cargo nextest run -p <crate>` on "too many open files") · `./script/clippy -p <crate>` |
-| upstream touches | `git -C ~/GithubRepos/zed diff --numstat main...HEAD -- . ':!crates/zenith*'` |
+| upstream touches | `git diff --numstat develop...HEAD -- . ':!crates/zenith*'` |
 | LS repo | `cargo test` · `cargo clippy --all-targets -- -D warnings` |
 | Zed extension | `cargo build --target wasm32-wasip2 --release` |
 | scripts / zed-kit | `bash -n <f>` · `shellcheck <f>` · `project-docs/zed-kit/bin/test-zed-php-fmt.sh` · `project-docs/zed-kit/install.sh --dry-run` |
@@ -80,6 +80,8 @@ BROKEN|RISK|NOT DONE|UNKNOWN — one line each — fix, or "Fix: not done"
 
 Write `## Issues` then `None.` when there are none. Cite `file:line`; quote
 result lines, not whole logs.
+Budget: with about 10 turns left, stop investigating and send PARTIAL with what you have confirmed. Some findings beat none.
+Describe attack inputs by shape ("a pipe to a shell", "a U+202E bidi override"), or in fenced code with the token split. Tests may hold them literally.
 
 ## Roster
 
@@ -150,8 +152,7 @@ don't delegate a handful of tool calls.
 
 1. **Hooks** are in `.claude/hooks/` (`read-only-bash.mjs`, `guard-push.mjs`,
    `writer-gate.sh`). A missing script is reported as a non-blocking hook error
-   and does nothing else. (`CLAUDE.md` still mentions `.claude/hooks-pending/`;
-   docs-editor should drop that line.)
+   and does nothing else.
 2. **Trust the folder.** Hooks in a project agent's frontmatter run only after
    you accept the workspace trust dialog; `claude -p` sessions don't count as
    trusted.
@@ -162,7 +163,7 @@ don't delegate a handful of tool calls.
    into the fork and add both to `~/GithubRepos/zed/.git/info/exclude`. The docs
    don't say whether symlinked agent directories are discovered: *verify*.
    `writer-gate.sh` checks both the project dir and the fork (`$ZENITH_FORK`,
-   default `~/GithubRepos/zed`).
+   default `$CLAUDE_PROJECT_DIR`).
 4. **Agent teams** (experimental, `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`):
    the docs say teammates built from these files get `tools`, `disallowedTools`,
    `model` and `effort`, not `skills`, and don't list `hooks` (*verify*). A
