@@ -38,13 +38,16 @@ pub(crate) enum Trigger {
     Now,
     /// The run before it wrote local files.
     AfterWrites,
+    /// An extension was installed or uninstalled here, or the store finished loading; never goes
+    /// through the echo check.
+    Extensions,
 }
 
 impl Trigger {
     fn rank(self) -> u8 {
         match self {
             Self::Change => 0,
-            Self::Rescan | Self::Startup | Self::AfterWrites => 1,
+            Self::Rescan | Self::Startup | Self::AfterWrites | Self::Extensions => 1,
             Self::Now => 2,
         }
     }

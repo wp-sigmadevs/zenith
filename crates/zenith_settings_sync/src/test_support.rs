@@ -2,7 +2,8 @@
 //! client and a wall clock that all write to one event log, so a test can pin the order of
 //! reads and requests.
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -12,6 +13,7 @@ use std::{
 };
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeDelta, Utc};
+use extension_host::ExtensionOperation;
 use fs::{FakeFs, Fs, PathEventKind};
 use futures::AsyncReadExt as _;
 use gpui::{
@@ -26,6 +28,7 @@ use workspace::{AppState, MultiWorkspace, Workspace};
 use crate::{
     Envelope, Header, KEY_LEN, Payload, SyncSettings, SyncState,
     backup::{FsError, PrivateFs},
+    extensions::host::{ExtensionHost, HostIds, HostStatus, sort_ids},
     github::GIST_FILE,
     keychain::{GITHUB_ENTRY, Keychain, key_entry},
     open, parse_envelope, parse_payload,
@@ -1012,4 +1015,97 @@ pub fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
     ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// An extension store for the runtime's rows (56.7b): the index (id -> dev), the operations in
+/// flight, and the calls to `install`. Its `install` does not check the id shape, so a row
+/// tests the runtime's own filter; `StoreHost::install` does check it (`host/tests.rs`).
+#[derive(Default)]
+pub struct FakeHost(RefCell<HostState>);
+
+#[derive(Default)]
+struct HostState {
+    installed: BTreeMap<String, bool>,
+    operations: BTreeMap<String, ExtensionOperation>,
+    reloading: bool,
+    refuse_url: BTreeSet<String>,
+    install_calls: Vec<String>,
+}
+
+impl FakeHost {
+    /// This id is in the index (`dev`: a dev extension).
+    pub fn set_installed(&self, id: &str, dev: bool) {
+        self.0.borrow_mut().installed.insert(id.to_owned(), dev);
+    }
+
+    /// An operation on this id is in flight.
+    pub fn set_operation(&self, id: &str, operation: ExtensionOperation) {
+        self.0
+            .borrow_mut()
+            .operations
+            .insert(id.to_owned(), operation);
+    }
+
+    /// While set, `local` answers `None`, like a store still loading its index.
+    pub fn set_reloading(&self, reloading: bool) {
+        self.0.borrow_mut().reloading = reloading;
+    }
+
+    /// `install` of this id starts nothing (its download address cannot be built).
+    pub fn refuse_url(&self, id: &str) {
+        self.0.borrow_mut().refuse_url.insert(id.to_owned());
+    }
+
+    /// The ids `install` was called with, in order.
+    pub fn calls(&self) -> Vec<String> {
+        self.0.borrow().install_calls.clone()
+    }
+
+    /// The install of this id ends: with `ok` it is in the index, else it is not.
+    pub fn finish(&self, id: &str, ok: bool) {
+        let mut state = self.0.borrow_mut();
+        state.operations.remove(id);
+        if ok {
+            state.installed.insert(id.to_owned(), false);
+        }
+    }
+}
+
+impl ExtensionHost for FakeHost {
+    fn local(&self, _cx: &App) -> Option<HostIds> {
+        let state = self.0.borrow();
+        if state.reloading {
+            return None;
+        }
+        Some(sort_ids(
+            state.installed.iter().map(|(id, dev)| (id.as_str(), *dev)),
+            state
+                .operations
+                .iter()
+                .map(|(id, operation)| (id.as_str(), *operation)),
+        ))
+    }
+
+    fn status(&self, id: &str, _cx: &App) -> HostStatus {
+        let state = self.0.borrow();
+        if state.operations.contains_key(id) {
+            HostStatus::Busy
+        } else if state.installed.contains_key(id) {
+            HostStatus::Installed
+        } else {
+            HostStatus::NotInstalled
+        }
+    }
+
+    fn install(&self, id: &str, _cx: &mut App) -> bool {
+        let mut state = self.0.borrow_mut();
+        state.install_calls.push(id.to_owned());
+        if state.refuse_url.contains(id) {
+            return false;
+        }
+        state
+            .operations
+            .insert(id.to_owned(), ExtensionOperation::Install);
+        true
+    }
 }

@@ -255,3 +255,29 @@ fn an_id_uninstalled_and_installed_again_stays_on_the_list() {
     assert!(!plan.changed);
     assert_eq!(plan.base, ids(&["php"]));
 }
+
+#[test]
+fn a_full_plan_names_the_ids_it_removed() {
+    let mut local = here(&[]);
+    local.uninstalled = set(&["x", "z"]);
+    let plan = plan_extensions(Some(&local), &ids(&["x"]), &ids(&["x"]), &[]);
+    assert!(plan.applied);
+    assert_eq!(plan.removed, ids(&["x"]));
+    assert_eq!(plan.remote, Vec::<String>::new());
+}
+
+#[test]
+fn a_skip_or_no_store_is_not_applied() {
+    let names = many(201);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut local = here(&refs);
+    local.uninstalled = set(&["x"]);
+    let skipped = plan_extensions(Some(&local), &ids(&["x"]), &ids(&["x"]), &[]);
+    assert_eq!(skipped.skip, Some(ExtSkip::TooManyHere));
+    assert!(!skipped.applied);
+    assert_eq!(skipped.removed, Vec::<String>::new());
+
+    let none = plan_extensions(None, &ids(&["x"]), &ids(&["x"]), &[]);
+    assert!(!none.applied);
+    assert_eq!(none.removed, Vec::<String>::new());
+}

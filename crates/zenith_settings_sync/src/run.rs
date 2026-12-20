@@ -214,6 +214,11 @@ pub(crate) struct RunDone {
     pub report: RunReport,
     /// What the settings files held when the run ended (for the echo check).
     pub seen: Seen,
+    /// The extensions list was planned in full (`ExtPlan::applied`): the ignore answers the run
+    /// sent are saved, and the uninstalls it took off the list are used up.
+    pub ext_applied: bool,
+    /// The ids of the uninstalls this run took off the list.
+    pub ext_removed: Vec<String>,
 }
 
 impl RunDone {
@@ -844,6 +849,8 @@ pub(crate) async fn run(
             state: saved,
             report,
             seen: seen_files,
+            ext_applied: ext_plan.applied,
+            ext_removed: ext_plan.removed,
         });
     }
     Err(RunError::KeptChanging)

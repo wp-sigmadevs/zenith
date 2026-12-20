@@ -669,3 +669,18 @@ async fn a_queued_change_runs_as_the_rescan_that_joined_it(cx: &mut TestAppConte
     advance(cx, 600_000);
     assert_eq!(since_ready(&world), [G, G, P, G, G, P]);
 }
+
+#[test]
+fn extensions_outranks_a_change_and_loses_to_now() {
+    let mut slot = Some(Trigger::Change);
+    Trigger::Extensions.raise(&mut slot);
+    assert_eq!(slot, Some(Trigger::Extensions));
+    Trigger::Now.raise(&mut slot);
+    assert_eq!(slot, Some(Trigger::Now));
+    Trigger::Extensions.raise(&mut slot);
+    assert_eq!(slot, Some(Trigger::Now));
+    assert_eq!(
+        Trigger::Change.higher(Trigger::Extensions),
+        Trigger::Extensions
+    );
+}

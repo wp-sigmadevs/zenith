@@ -29,6 +29,7 @@ use std::collections::BTreeSet;
 
 use crate::files::{MAX_EXTENSIONS, check_extension_id};
 
+pub(crate) mod host;
 #[cfg(test)]
 mod tests;
 
@@ -71,6 +72,11 @@ pub(crate) struct ExtPlan {
     /// Ids to offer, sorted.
     pub offers: Vec<String>,
     pub skip: Option<ExtSkip>,
+    /// The full path ran (a store, within the caps): B', I' and the removed ids may be settled.
+    /// False for every skipped or no-store verdict, which changes nothing.
+    pub applied: bool,
+    /// (D - L) and B: the uninstalled ids this run took off the list, so the caller forgets them.
+    pub removed: Vec<String>,
 }
 
 impl ExtPlan {
@@ -88,6 +94,8 @@ impl ExtPlan {
             ignored: ignored.to_vec(),
             offers: Vec::new(),
             skip,
+            applied: false,
+            removed: Vec::new(),
         }
     }
 }
@@ -174,5 +182,10 @@ pub(crate) fn plan_extensions(
         ignored: ignored_next,
         offers,
         skip: None,
+        applied: true,
+        removed: uninstalled
+            .intersection(&before)
+            .map(|id| (*id).to_string())
+            .collect(),
     }
 }

@@ -16,6 +16,8 @@ doctest = false
 base64.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 editor.workspace = true
+extension.workspace = true
+extension_host.workspace = true
 fs.workspace = true
 futures.workspace = true
 gpui.workspace = true

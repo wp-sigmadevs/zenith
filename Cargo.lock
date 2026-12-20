@@ -24351,6 +24351,8 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "editor",
+ "extension",
+ "extension_host",
  "fs",
  "futures 0.3.34",
  "gpui",

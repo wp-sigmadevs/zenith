@@ -23,6 +23,10 @@
 //! Without `Deps::watch` nothing starts on its own. `zenith::init` calls [`crate::init`] (56.5e-1,
 //! decision D13). `SyncSettings` must be registered before [`init_with`].
 //!
+//! Extensions (56.7b, `runtime/extensions.rs`): the extension store sits behind `ExtensionHost`. A run
+//! starts with a snapshot of its ids; an uninstall seen here is remembered until a run took it off
+//! the list, and an install or uninstall asks for a run (`Trigger::Extensions`).
+//!
 //! Cancel (56.5e-2): every run gets a fresh flag; disabling sync and signing out set it while a run
 //! may be in flight, and the run's blocking pass checks it before its first write. A new load and a
 //! rejected token also pass through `stop_triggers`, but only when no run is in flight, so for
@@ -30,6 +34,7 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -51,6 +56,7 @@ use crate::{
     backup::{FsError, PrivateFs},
     check_new_passphrase,
     engine::Rollback,
+    extensions::host::{self, ExtensionHost},
     gist::Found,
     github::{GithubClient, GithubError, TokenFingerprint, Transport},
     keychain::{
@@ -70,11 +76,13 @@ use crate::{
 };
 
 mod answers;
+mod extensions;
 mod rekey;
 #[cfg(test)]
 mod tests;
 
 pub use answers::PendingConflict;
+use extensions::ExtMemory;
 
 /// The local wall-clock time, behind a trait so tests can fix it.
 pub trait WallClock: Send + Sync + 'static {
@@ -205,10 +213,19 @@ pub struct SettingsSync {
     sign_out_failed: bool,
     notice: Option<&'static str>,
     _settings_watch: Subscription,
+    /// The extension store, if the app has one (56.7b).
+    ext_host: Option<Rc<dyn ExtensionHost>>,
+    /// Uninstalls seen here and the user's answers about extensions; see `extensions.rs`.
+    ext: ExtMemory,
+    _ext_watch: Vec<Subscription>,
 }
 
 impl SettingsSync {
     fn new(deps: Deps, cx: &mut Context<Self>) -> Self {
+        let (ext_host, _ext_watch) = match host::connect(cx) {
+            Some((store, watch)) => (Some(store), watch),
+            None => (None, Vec::new()),
+        };
         let transport = Arc::new(Transport::new(
             deps.http.clone(),
             cx.background_executor().clone(),
@@ -240,6 +257,9 @@ impl SettingsSync {
             _settings_watch: cx.observe_global::<SettingsStore>(|this, cx| {
                 this.settings_changed(cx);
             }),
+            ext_host,
+            ext: ExtMemory::default(),
+            _ext_watch,
         };
         if this.enabled {
             this.start_load(cx);
@@ -320,7 +340,11 @@ impl SettingsSync {
         // says a file changed.
         let start = echo.is_none().then(|| {
             self.set_status(Status::Syncing, cx);
-            (self.session.state.clone(), self.session.key.clone())
+            (
+                self.session.state.clone(),
+                self.session.key.clone(),
+                self.extension_snapshot(cx),
+            )
         });
         let deps = self.deps.clone();
         let settings = *SyncSettings::get_global(cx);
@@ -347,7 +371,11 @@ impl SettingsSync {
                     }
                     let Ok(start) = this.update(cx, |this, cx| {
                         this.set_status(Status::Syncing, cx);
-                        (this.session.state.clone(), this.session.key.clone())
+                        (
+                            this.session.state.clone(),
+                            this.session.key.clone(),
+                            this.extension_snapshot(cx),
+                        )
                     }) else {
                         return;
                     };
@@ -355,9 +383,14 @@ impl SettingsSync {
                 }
                 (None, None) => return,
             };
-            let (Some(state), Some(key)) = start else {
+            let (Some(state), Some(key), extensions) = start else {
                 return;
             };
+            // The ignore answers this run carries; settled when it saved them.
+            let sent_ignore = extensions
+                .as_ref()
+                .map(|local| local.ignore.clone())
+                .unwrap_or_default();
             let result = run(
                 &deps,
                 &client,
@@ -368,7 +401,7 @@ impl SettingsSync {
                 answers.clone(),
                 opened.clone(),
                 seen_salt.clone(),
-                None,
+                extensions,
                 cx,
             )
             .await;
@@ -379,7 +412,7 @@ impl SettingsSync {
                 // unclear is settled, whatever else the run ended with.
                 let seen = seen_salt.lock().ok().and_then(|slot| *slot);
                 this.rekey_gist_seen(seen, opened.load(Ordering::SeqCst), cx);
-                this.run_finished(result, &answers, fingerprint, trigger, cx);
+                this.run_finished(result, &answers, &sent_ignore, fingerprint, trigger, cx);
             })
             .ok();
         }));
@@ -389,6 +422,7 @@ impl SettingsSync {
         &mut self,
         result: Result<RunDone, RunError>,
         sent: &RunAnswers,
+        sent_ignore: &[String],
         fingerprint: TokenFingerprint,
         trigger: Trigger,
         cx: &mut Context<Self>,
@@ -397,6 +431,9 @@ impl SettingsSync {
         let status = match result {
             Ok(done) => {
                 self.answers.settle(sent, &done.report.plans);
+                if done.ext_applied {
+                    self.ext.settle(sent_ignore, &done.ext_removed);
+                }
                 let status = done.status(self.deps.clock.now());
                 // A pull wrote local files: one rerun settles them (the merge is pushed, and the
                 // writes' echoes are known). A rerun is not followed by another, and without a
@@ -426,6 +463,7 @@ impl SettingsSync {
                 error.status(self.deps.clock.as_ref())
             }
         };
+        self.follow_up_when_ready(cx);
         self.finish(status, cx);
         self.start_queued(cx);
     }
@@ -530,12 +568,17 @@ impl SettingsSync {
             }
         }
         if matched {
-            let quiet = settings.debounce;
-            self.debounce = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(quiet).await;
-                this.update(cx, |this, cx| this.debounce_fired(cx)).ok();
-            }));
+            self.start_debounce(cx);
         }
+    }
+
+    /// (Re)starts the quiet time after which the trigger in `pending` runs.
+    fn start_debounce(&mut self, cx: &mut Context<Self>) {
+        let quiet = SyncSettings::get_global(cx).debounce;
+        self.debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(quiet).await;
+            this.update(cx, |this, cx| this.debounce_fired(cx)).ok();
+        }));
     }
 
     fn debounce_fired(&mut self, cx: &mut Context<Self>) {
@@ -592,6 +635,7 @@ impl SettingsSync {
         crate::dialog::dismiss_rekey_notes(cx);
         self.clear_setup(cx);
         self.stop_triggers();
+        self.ext = ExtMemory::default();
         self.notice = None;
         self.sign_out_failed = false;
         self.busy = Some(Op::SignOut);
@@ -734,6 +778,7 @@ impl SettingsSync {
             self.clear_setup(cx);
             self.session = Session::default();
             self.stop_triggers();
+            self.ext = ExtMemory::default();
             if !self.sign_out_failed {
                 self.set_status(Status::Off, cx);
             }
@@ -1145,6 +1190,7 @@ impl SettingsSync {
         crate::dialog::dismiss_rekey_notes(cx);
         self.clear_setup(cx);
         self.stop_triggers();
+        self.ext = ExtMemory::default();
         self.busy = Some(Op::Unlink);
         let deps = self.deps.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
