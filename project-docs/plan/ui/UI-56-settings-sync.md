@@ -1007,7 +1007,7 @@ Risks (f): the first join of an existing gist has an empty base, so every file t
 | user unticks `toml`, Install | `install_latest_extension("blade")` only |
 | `Don't ask for these` | ids in `extensions_ignored`; next run no prompt |
 | local has `x` that remote lacks | pushed list includes `x`; nothing uninstalled anywhere |
-| remote id `../evil` | dropped before prompt |
+| remote id `../evil` | refuses the whole payload (`Failed(RemoteInvalid)`) |
 
 ## 8. Upstream hooks
 
