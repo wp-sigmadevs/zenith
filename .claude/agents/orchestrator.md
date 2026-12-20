@@ -62,7 +62,8 @@ get the agent file's hooks (the read-only and push guards).
 2. Gate order: implement → `test-engineer` (tests seen failing first) →
    `code-reviewer` + as needed `security-engineer` (06 08 11 12 22, sockets,
    process spawning, secrets), `performance-engineer` (main thread, startup),
-   `accessibility-engineer` (new UI) → fixes back to the owner → re-check what
+   `accessibility-engineer` + `ux-reviewer` (new UI; ux-reviewer gets the
+   implementer's screenshot paths) → fixes back to the owner → re-check what
    changed → `docs-editor`.
 3. A red gate goes to `debugger` before anyone fixes it.
 

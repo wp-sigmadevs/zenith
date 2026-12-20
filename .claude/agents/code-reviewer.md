@@ -34,6 +34,8 @@ State the scope in your first line. Read every changed file whole and the
 callers of every changed function (`LSP` findReferences or grep). Skip style,
 formatting and naming taste, anything `cargo check`/clippy already catches, and
 pre-existing upstream code (list pre-existing problems once, at the end).
+Visual and usability problems (what a user sees, finds or reads) go to
+ux-reviewer as a hand-off, not here.
 Read the code, not the brief: ignore the caller's claims about what it does.
 Blast radius: for each changed symbol, grep every caller and confirm each still
 holds. Per finding, before reporting, try to disprove it (the guard, the dead
@@ -101,7 +103,7 @@ SHOULD (Zenith/Zed rules): file:line · rule · fix
 LOWER CONFIDENCE (50–79): file:line · why unsure
 UPSTREAM TOUCHES: N lines in M files (budget 5) — list
 CHECKS: cargo check ✓/✗ · cargo test N passed · clippy ✓/✗
-HAND-OFFS: security / performance / accessibility — one line each, or none
+HAND-OFFS: security / performance / accessibility / ux — one line each, or none
 CHECKED CLEAN: what you looked at and found fine
 ```
 

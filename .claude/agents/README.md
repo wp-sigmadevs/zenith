@@ -1,6 +1,6 @@
 # Zenith engineers
 
-Fifteen Claude Code subagents for building Zenith (the Zed fork, its language
+Sixteen Claude Code subagents for building Zenith (the Zed fork, its language
 servers and extensions, and zed-kit). Claude picks one from its `description`;
 you can also name it ("use lead-engineer to plan 04"). Every agent reads the
 section below first, so the agent files carry only their own role.
@@ -94,6 +94,7 @@ Describe attack inputs by shape ("a pipe to a shell", "a U+202E bidi override"),
 | `security-engineer` | Localhost servers, process spawning, secrets, downloads | opus | xhigh | 70 | yes | security sections of 06 08 11 12 22 |
 | `performance-engineer` | Main-thread budget, Zenith vs stock Zed numbers | sonnet | medium | 60 | yes | 18 A6 |
 | `accessibility-engineer` | Keyboard, focus, AccessKit roles/labels in GPUI | sonnet | medium | 60 | yes | a11y risks in 14 and every panel |
+| `ux-reviewer` | What a user sees, from screenshots + code: discoverability, icon meaning, legibility, states, v3-mockup match, copy | opus | high | 60 | yes | — |
 | `rust-core-engineer` | umbrella `zenith`, feature crates' non-UI logic | sonnet | high | 120 | no | 15, 17 A4, logic of 05 07 08 09 10 11 12 30 31 |
 | `gpui-ui-engineer` | Panels, Items, title bar, stripes, status items | sonnet | high | 120 | no | UI of 04 05 07 08 12 14 21 24 27 28 29 |
 | `lsp-extension-engineer` | Standalone Rust LSes + Zed WASM extensions | sonnet | high | 120 | no | 16 A3, 19 (LS), 25 (LS), 26, 27 (LS) |
@@ -133,12 +134,13 @@ that can be resumed.
 | Phase 0: 01 fork setup, 17 build | `release-ops-engineer` | `docs-editor` (build-log) |
 | Phase 0: 02 (15 superseded) | `lead-engineer` | `rust-core-engineer` → `test-engineer` → `code-reviewer` + `performance-engineer` |
 | Phase 0: 03 + 18 A7 (stock Zed) | `php-wordpress-laravel-engineer` | `code-reviewer` |
-| Phase 1: 04 14 05 20 27 28 | `lead-engineer` | `rust-core-engineer` ∥ `gpui-ui-engineer` → `test-engineer` → `code-reviewer` + `accessibility-engineer` + `performance-engineer` |
+| Phase 1: 04 14 05 20 27 28 | `lead-engineer` | `rust-core-engineer` ∥ `gpui-ui-engineer` → `test-engineer` → `code-reviewer` + `accessibility-engineer` + `ux-reviewer` + `performance-engineer` |
 | Phase 2: 06 23 22 | `lead-engineer` (upstream overlap first: Zed's Agent Panel already isolates threads in worktrees) | `agentic-integrations-engineer` → `test-engineer` → `security-engineer` + `code-reviewer` |
 | Phase 3: 19 25 26 (LS parts) | `lead-engineer` (LS vs fork split) | `php-wordpress-laravel-engineer` (rules, fixtures) ∥ `lsp-extension-engineer` → `gpui-ui-engineer` (panels) |
-| Phase 3–5: 21 07 08 24 09 10 11 12 29 30 31 | `lead-engineer` | `rust-core-engineer` + `gpui-ui-engineer` (+ `security-engineer` for 08 11 12) |
+| Phase 3–5: 21 07 08 24 09 10 11 12 29 30 31 | `lead-engineer` | `rust-core-engineer` + `gpui-ui-engineer` (+ `security-engineer` for 08 11 12) → UI review row below |
 | Weekly upstream merge (13) | `release-ops-engineer` | `debugger` for any zenith crate that broke → its owner |
 | Upstream PR for a hook (16 A2) | `lead-engineer` | `rust-core-engineer` or `gpui-ui-engineer`; a human owns the PR (Zed: discuss first, one thing per PR, tests, CLA, no autonomous agent PRs) |
+| Before merge of any UI chunk | `gpui-ui-engineer` Screenshot step (PNGs in the session scratchpad) | `code-reviewer` + `accessibility-engineer` + `ux-reviewer` (on the screenshots) |
 | A gate is red | `debugger` | the owner it names |
 | Feature done or a *verify* settled | `docs-editor` | — |
 | "Where is X in Zed?" lookups | built-in `Explore` agent | — |
@@ -181,6 +183,17 @@ don't delegate a handful of tool calls.
 | `omitClaudeMd`, `initialPrompt`, `mcpServers`, `autoCompactWindow`, `experimental` | no | CLAUDE.md is wanted context; `initialPrompt` only applies to `--agent` sessions; context7 is already a session MCP server |
 
 ## Changelog
+
+**2026-12-20 — screenshot review**
+- New `ux-reviewer` (opus, read-only): reviews UI from screenshots plus
+  code. Added after the owner's app check found four problems that passed
+  code, security and accessibility review (bare grey status tick, Muted icon
+  invisible on dark, no way into Settings Sync while off, terminal tab blank
+  until clicked).
+- `gpui-ui-engineer` gains a Screenshot step (HeadlessAppContext + Metal
+  headless renderer in an ignored test; real-app `screencapture` fallback;
+  else UNKNOWN). code-reviewer and accessibility-engineer hand visual issues
+  to ux-reviewer.
 
 **2026-12-20 — token-cost pass**
 - Removed `skills:` preloads (security, docs-editor). `maxTurns` raised for

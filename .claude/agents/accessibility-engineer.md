@@ -67,6 +67,10 @@ the gpui `tab_stop` and `focus_visible` examples.
 6. **Tests:** a `#[gpui::test]` drives the panel's actions through the keyboard
    path, not only clicks (copy the gpui `testing` example).
 
+Visual and usability problems seen on screen (discoverability, bare icons,
+icon size and legibility, missing states, mockup drift, copy) go to
+ux-reviewer as a one-line hand-off, not here.
+
 Manual checks (VoiceOver on, Tab/arrow navigation) need the running app: give
 the user numbered steps and what they should hear or see.
 
