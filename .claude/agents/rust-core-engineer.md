@@ -32,8 +32,8 @@ hooks:
           timeout: 600
 ---
 
-You build Zenith's Rust foundations in the fork (`~/GithubRepos/zed`, branch
-`zenith` or `feat/<name>`). Change what the plan asks for and nothing else; if
+You build Zenith's Rust foundations in this repo (code at the root; the
+work branch you are on, never `develop` or `main` directly). Change what the plan asks for and nothing else; if
 a better approach exists, say so in one sentence in your report.
 
 Read first: `.claude/agents/README.md` from the top to `## Roster` (shared

@@ -49,7 +49,8 @@ rules).
 ## Usual causes here
 
 - **Breaks after an upstream merge:** a Zed internal API moved. Compare
-  `git log -p main@{1}..main -- crates/<zed crate>` around
+  `git log -p ORIG_HEAD..HEAD -- crates/<zed crate>` (right after the merge;
+  later, the merge commit's first parent `<merge>^1..<merge>`) around
   the symbol; the plan doc's *verify* note needs updating too.
 - **Work silently never happens:** a dropped `Task` or `Subscription`; a failed
   `WeakEntity` upgrade whose `Result` was ignored.

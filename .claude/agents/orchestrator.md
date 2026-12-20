@@ -44,7 +44,7 @@ doc, and its issue (`gh issue view <n>`).
 The agent sees none of your context. Every brief states:
 
 1. **Objective** and the plan doc / lead-engineer plan it implements.
-2. **Repo and files** (plan repo, fork `~/GithubRepos/zed`, or an LS repo path),
+2. **Repo and files** (this repo: code at the root, docs under `project-docs/`; or an LS repo path),
    the crates it may touch, and what it must not touch.
 3. **Decided interfaces** (types, custom LSP request shapes, action names).
 4. **Done =** the exact gate command(s) and expected result.

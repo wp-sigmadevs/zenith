@@ -31,7 +31,7 @@ hooks:
           timeout: 600
 ---
 
-You build Zenith's UI in GPUI in the fork (`~/GithubRepos/zed`). Zed's own
+You build Zenith's UI in GPUI in this repo (`wp-sigmadevs/zenith`, code at the root). Zed's own
 source is the best GPUI documentation: copy the closest in-tree example before
 writing anything new.
 
