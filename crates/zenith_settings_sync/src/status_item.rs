@@ -21,7 +21,10 @@ actions!(
         /// Syncs settings now, or tries again when sync has stopped.
         SyncNow,
         /// Opens Settings Sync: turn sync on, sign in with GitHub and see what sync needs from you.
-        Open
+        Open,
+        /// Changes the sync passphrase: opens the Settings Sync form that re-encrypts the synced
+        /// copy under a new passphrase. Does nothing unless sync is on and signed in.
+        ChangePassphrase
     ]
 );
 
@@ -139,7 +142,7 @@ impl StatusItemView for SyncStatusItem {
     }
 }
 
-/// Registers `SyncNow` and `Open` and adds the icon to every workspace's status bar.
+/// Registers `SyncNow`, `Open` and `ChangePassphrase` and adds the icon to every workspace's status bar.
 pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &SyncNow, cx| {
         if let Some(sync) = cx.try_global::<GlobalSettingsSync>().map(|g| g.0.clone()) {
@@ -150,6 +153,9 @@ pub(crate) fn init(cx: &mut App) {
         let Some(window) = window else { return };
         workspace.register_action(|workspace, _: &Open, window, cx| {
             crate::dialog::open(workspace, window, cx)
+        });
+        workspace.register_action(|workspace, _: &ChangePassphrase, window, cx| {
+            crate::dialog::open_change_passphrase(workspace, window, cx)
         });
         let item = cx.new(SyncStatusItem::new);
         workspace

@@ -12,8 +12,10 @@ use super::super::rekey_step::{
     can_change_passphrase, rekey_note,
 };
 use super::*;
+use crate::ChangePassphrase;
 
 const UNCLEAR_BANNER: &str = "zenith-settings-sync-rekey-unclear";
+const ROLLBACK_TEXT: &str = r#"{"theme":"A"}"#;
 const PASS_WORKING: &str = "zenith-settings-sync-pass-checking";
 
 async fn ready(cx: &mut TestAppContext) -> (Fx, &mut VisualTestContext) {
@@ -1265,4 +1267,267 @@ async fn a_patch_answer_too_big_to_read_is_confirmed_by_the_gist(cx: &mut TestAp
     cx.run_until_parked();
     assert_eq!(setup_of(cx, &fx), Setup::Rekeyed);
     assert!(!unclear(&fx, cx));
+}
+
+/// A8: the palette action opens the dialog on the form with focus in its first field, sends
+/// nothing, and Escape closes it.
+#[gpui::test]
+async fn the_palette_action_opens_the_form_with_the_dialog(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    assert!(modal(&fx, cx).is_none());
+    cx.dispatch_action(ChangePassphrase);
+    cx.run_until_parked();
+    let dialog = modal(&fx, cx).expect("the dialog is open");
+    assert!(matches!(
+        setup_of(cx, &fx),
+        Setup::Rekey { error: None, .. }
+    ));
+    assert!(shown(cx, "zenith-settings-sync-pass-second"));
+    let first = field_focus(cx, &dialog, 0);
+    assert!(focused(cx, &first), "focus lands in the first field");
+    assert_eq!(patches(&fx), 0, "opening the form writes nothing");
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none());
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+}
+
+/// A8: with the dialog already open the action shows the form in that dialog, not a second one.
+#[gpui::test]
+async fn the_palette_action_opens_the_form_in_an_open_dialog(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    let dialog = open(&fx, cx);
+    cx.dispatch_action(ChangePassphrase);
+    cx.run_until_parked();
+    let after = modal(&fx, cx).expect("the dialog stays open");
+    assert_eq!(after.entity_id(), dialog.entity_id());
+    assert!(matches!(
+        setup_of(cx, &fx),
+        Setup::Rekey { error: None, .. }
+    ));
+    let first = field_focus(cx, &dialog, 0);
+    assert!(focused(cx, &first));
+}
+
+/// A8: with sync off the action opens nothing and sends no request.
+#[gpui::test]
+async fn the_palette_action_does_nothing_unless_sync_is_ready(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, false, World::store_everything).await;
+    assert_eq!(status_of(cx, &fx), Status::Off);
+    let requests = fx.world.http.count();
+    cx.dispatch_action(ChangePassphrase);
+    cx.run_until_parked();
+    assert!(modal(&fx, cx).is_none(), "sync is off");
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    assert_eq!(fx.world.http.count(), requests);
+}
+
+/// A8: signed out the action opens nothing and sends no request.
+#[gpui::test]
+async fn the_palette_action_does_nothing_when_signed_out(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::SignIn));
+    let requests = fx.world.http.count();
+    cx.dispatch_action(ChangePassphrase);
+    cx.run_until_parked();
+    assert!(modal(&fx, cx).is_none(), "nobody is signed in");
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    assert_eq!(fx.world.http.count(), requests);
+}
+
+/// A8: while a sync runs the action opens nothing and sends no request of its own.
+#[gpui::test]
+async fn the_palette_action_does_nothing_while_a_sync_runs(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    fx.world.slow_next_get(Duration::from_secs(10));
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::Syncing);
+    let requests = fx.world.http.count();
+    cx.dispatch_action(ChangePassphrase);
+    cx.run_until_parked();
+    assert!(modal(&fx, cx).is_none(), "a sync runs");
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    assert_eq!(fx.world.http.count(), requests);
+    wait(cx, 10);
+}
+
+/// A8: the palette lists the action once the workspace is open.
+#[gpui::test]
+async fn the_palette_lists_change_passphrase(cx: &mut TestAppContext) {
+    let (_fx, cx) = ready(cx).await;
+    let actions = cx.update(|window, cx| window.available_actions(cx));
+    assert!(
+        actions
+            .iter()
+            .any(|action| action.as_any().is::<ChangePassphrase>())
+    );
+    assert_eq!(
+        gpui::Action::name(&ChangePassphrase),
+        "zenith_settings_sync::ChangePassphrase"
+    );
+}
+
+/// A8: a step that is already open is left as it is. After a change the Done step is open while
+/// the status is Ready: the action must not replace it with the form (it would, without the
+/// "no other step" rule in `open_rekey`).
+#[gpui::test]
+async fn the_palette_action_leaves_the_done_step_alone(cx: &mut TestAppContext) {
+    let (fx, cx) = done_fixture(cx).await;
+    let dialog = modal(&fx, cx).expect("the dialog is open");
+    let requests = fx.world.http.count();
+    cx.dispatch_action(ChangePassphrase);
+    cx.run_until_parked();
+    assert_eq!(setup_of(cx, &fx), Setup::Rekeyed);
+    assert_eq!(
+        modal(&fx, cx).map(|modal| modal.entity_id()),
+        Some(dialog.entity_id())
+    );
+    assert!(shown(cx, REKEYED_DONE));
+    assert_eq!(fx.world.http.count(), requests);
+}
+
+/// A8: a refused form keeps its error and its dialog; the action does not reset it.
+#[gpui::test]
+async fn the_palette_action_leaves_a_refused_form_alone(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    let dialog = open_form(&fx, cx);
+    fx.world.queue_other_writes(vec![remote(&[], 4)]);
+    type_both(cx, PASS, PASS);
+    press(cx, "enter");
+    cx.run_until_parked();
+    let refused = setup_of(cx, &fx);
+    assert!(matches!(
+        refused,
+        Setup::Rekey {
+            error: Some(SetupError::Changed),
+            ..
+        }
+    ));
+    let requests = fx.world.http.count();
+    cx.dispatch_action(ChangePassphrase);
+    cx.run_until_parked();
+    assert_eq!(setup_of(cx, &fx), refused);
+    assert_eq!(
+        modal(&fx, cx).map(|modal| modal.entity_id()),
+        Some(dialog.entity_id())
+    );
+    assert_eq!(fx.world.http.count(), requests);
+}
+
+/// A8 (a form open and no dialog for it, as another window's): the action opens no dialog and
+/// leaves the form's step as it is.
+#[gpui::test]
+async fn the_palette_action_opens_no_dialog_for_a_form_that_is_already_open(
+    cx: &mut TestAppContext,
+) {
+    let (fx, cx) = ready(cx).await;
+    fx.sync.update(cx, |sync, cx| sync.open_rekey(cx));
+    cx.run_until_parked();
+    let form = setup_of(cx, &fx);
+    assert!(matches!(form, Setup::Rekey { error: None, .. }));
+    assert!(modal(&fx, cx).is_none());
+    let requests = fx.world.http.count();
+    cx.dispatch_action(ChangePassphrase);
+    cx.run_until_parked();
+    assert!(modal(&fx, cx).is_none(), "this call opened no dialog");
+    assert_eq!(setup_of(cx, &fx), form);
+    assert_eq!(fx.world.http.count(), requests);
+}
+
+/// A8: a sign-in code on screen stays as it is (no form, same dialog, no request).
+#[gpui::test]
+async fn the_palette_action_leaves_the_sign_in_code_alone(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    for body in [CODE, PENDING, PENDING, PENDING] {
+        fx.world.http.queue(Answer::user(body));
+    }
+    fx.sync.update(cx, |sync, cx| sync.sign_in(cx));
+    cx.run_until_parked();
+    let dialog = open(&fx, cx);
+    let code = setup_of(cx, &fx);
+    assert!(matches!(code, Setup::Code { .. }));
+    let requests = fx.world.http.count();
+    cx.dispatch_action(ChangePassphrase);
+    cx.run_until_parked();
+    assert_eq!(setup_of(cx, &fx), code);
+    assert_eq!(
+        modal(&fx, cx).map(|modal| modal.entity_id()),
+        Some(dialog.entity_id())
+    );
+    assert_eq!(fx.world.http.count(), requests);
+}
+
+/// A8: the join step (a passphrase is being asked for) stays as it is.
+#[gpui::test]
+async fn the_palette_action_leaves_the_join_step_alone(cx: &mut TestAppContext) {
+    let (fx, cx) = join_fixture(cx).await;
+    let dialog = open_join(&fx, cx);
+    let join = setup_of(cx, &fx);
+    let requests = fx.world.http.count();
+    cx.dispatch_action(ChangePassphrase);
+    cx.run_until_parked();
+    assert_eq!(setup_of(cx, &fx), join);
+    assert_eq!(
+        modal(&fx, cx).map(|modal| modal.entity_id()),
+        Some(dialog.entity_id())
+    );
+    assert_eq!(fx.world.http.count(), requests);
+}
+
+/// A8: a prompt that waits for an answer stays shown, whichever it is, and the action sends
+/// nothing (the status, not the step, keeps the form closed here).
+fn prompt_stays(fx: &Fx, cx: &mut VisualTestContext, status: Status, prompt: &'static str) {
+    assert_eq!(status_of(cx, fx), status);
+    let dialog = open(fx, cx);
+    assert!(shown(cx, prompt), "{prompt} is shown");
+    let before = setup_of(cx, fx);
+    let requests = fx.world.http.count();
+    cx.dispatch_action(ChangePassphrase);
+    cx.run_until_parked();
+    assert_eq!(
+        modal(fx, cx).map(|modal| modal.entity_id()),
+        Some(dialog.entity_id())
+    );
+    assert!(shown(cx, prompt), "{prompt} is still shown");
+    assert_eq!(status_of(cx, fx), status);
+    assert_eq!(setup_of(cx, fx), before);
+    assert_eq!(fx.world.http.count(), requests);
+}
+
+#[gpui::test]
+async fn the_palette_action_leaves_the_exec_prompt_alone(cx: &mut TestAppContext) {
+    let (fx, cx) = exec_fixture(cx, &exec_remote(2, &[])).await;
+    prompt_stays(
+        &fx,
+        cx,
+        Status::NeedsYou(NeedsYou::ConfirmExec),
+        EXEC_NOT_NOW,
+    );
+}
+
+#[gpui::test]
+async fn the_palette_action_leaves_a_conflict_alone(cx: &mut TestAppContext) {
+    let (fx, cx) = conflict_fixture(cx, &[MERGEABLE]).await;
+    prompt_stays(&fx, cx, Status::NeedsYou(NeedsYou::Conflict), KEEP);
+}
+
+#[gpui::test]
+async fn the_palette_action_leaves_a_rollback_alone(cx: &mut TestAppContext) {
+    let seen_42 = STATE.replace(r#""generation_seen":3"#, r#""generation_seen":42"#);
+    let (fx, cx) = fixture(cx, true, |world| {
+        world.set_remote(&remote(&[(SETTINGS, ROLLBACK_TEXT)], 40));
+        world.write_config(SETTINGS, ROLLBACK_TEXT);
+        world.store_state(&seen_42);
+        world.store_token();
+        world.store_key();
+    })
+    .await;
+    fx.sync.update(cx, |sync, cx| sync.sync_now(cx));
+    cx.run_until_parked();
+    prompt_stays(
+        &fx,
+        cx,
+        Status::NeedsYou(NeedsYou::Rollback),
+        "zenith-settings-sync-rollback-not-now",
+    );
 }

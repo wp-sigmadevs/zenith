@@ -73,6 +73,31 @@ pub(crate) fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     });
 }
 
+/// The `ChangePassphrase` action (the palette): opens the Change passphrase form, with the dialog
+/// around it. The session decides whether the form may open (signed in, sync on, ready or
+/// synced, nothing else running); when it may not nothing happens, no dialog opens and nothing
+/// is sent. The step is opened first so a dialog made now already starts on the form; a dialog
+/// that is open follows the session and moves focus to it. Only a step this call opened counts:
+/// a form that is already open (maybe in another window, maybe changing the passphrase right
+/// now) is left to its own dialog and this call opens none.
+pub(crate) fn open_change_passphrase(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(sync) = cx.try_global::<GlobalSettingsSync>().map(|g| g.0.clone()) else {
+        return;
+    };
+    let shown = sync.update(cx, |sync, cx| {
+        let was_none = matches!(sync.setup(), Setup::None);
+        sync.open_rekey(cx);
+        was_none && matches!(sync.setup(), Setup::Rekey { .. })
+    });
+    if shown {
+        open(workspace, window, cx);
+    }
+}
+
 /// Which buttons a status gets.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Buttons {
