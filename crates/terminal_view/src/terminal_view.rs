@@ -1507,6 +1507,7 @@ impl TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        zenith_restore::start_when_visible(window, cx);
         // TODO: this should be moved out of render
         self.scroll_handle.update(self.terminal.read(cx));
 
