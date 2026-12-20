@@ -20,14 +20,14 @@ const READERS = [
     /^(rustc|rustup|cargo) (--version|-V|show)(\s|$)/,
     /^(bash|sh) -n(\s|$)/,
     /^(shellcheck|php -l|node --check)(\s|$)/,
-    /^(\.\/)?zed-kit\/bin\/test-zed-php-fmt\.sh$/,
+    /^(\.\/)?(project-docs\/)?zed-kit\/bin\/test-zed-php-fmt\.sh$/,
     /^gh (run|issue|pr|release) (list|view|diff)(\s|$)/,
     /^(curl -s|curl -sS|curl -fsS|curl -s -o \/dev\/null)(\s|$)/,
     /^lsof(\s|$)/,
 ];
 
 // Only these env prefixes; `RUSTC_WRAPPER=x cargo …` would run any binary.
-const stripEnv = (part) => part.replace(/^((RUST_LOG|RUST_BACKTRACE|CARGO_TERM_COLOR)=\S*\s+)+/, "");
+const stripEnv = (part) => part.replace(/^(env -u DEVELOPER_DIR\s+)?((RUST_LOG|RUST_BACKTRACE|CARGO_TERM_COLOR)=\S*\s+|CARGO_INCREMENTAL=0\s+|DEVELOPER_DIR=\/Applications\/Xcode[-.0-9]*\.app\/Contents\/Developer\s+)*/, "");
 
 // Output redirects write files; `2>&1` and `>/dev/null` do not.
 const writes = /(^|[^0-9&])>{1,2}(?!\s*(\/dev\/null|&1))/.test(command.replace(/2>&1|&>\/dev\/null|>\s*\/dev\/null/g, ""));
@@ -36,9 +36,9 @@ const refused = parts.filter((part) => !READERS.some((reader) => reader.test(par
 
 // Readers that can still act: find's -delete/-exec, awk's system(), a curl
 // that sends a body or another method.
-const acts = /\bfind\b[^|;&]*\s-(delete|exec|execdir|ok|fprint)\b|\bsystem\s*\(|\bcurl\b[^|;&]*\s(-d|--data\S*|-X|--request|-T|--upload-file|-F|--form)\b/.test(command);
+const acts = /\bcargo\b[^|;&]*\s--config\b|\brg\b[^|;&]*\s--pre\b|\bgit\b[^|;&]*\s(--output|--open-files-in-pager|-O)|\bfind\b[^|;&]*\s-(delete|exec|execdir|ok|fprint)\b|\bsystem\s*\(|\bcurl\b[^|;&]*\s(-d|--data\S*|-X|--request|-T|--upload-file|-F|--form)\b/.test(command);
 
-if (writes || acts || refused.length > 0 || /[`]|\$\(/.test(command)) {
+if (writes || acts || refused.length > 0 || /[`]|\$\(|<\(|>\(/.test(command) || /&/.test(command.replace(/'[^']*'|"[^"]*"/g, "").replace(/&&|2>&1|&>\/dev\/null/g, ""))) {
     process.stderr.write(
         `Refused: this Zenith agent is read-only. Allowed: git status/diff/log/show (optionally git -C <dir>), readers (cat, grep, rg, sed -n, head…), and checks (cargo check/test/nextest/clippy/bench, script/clippy, bash -n, shellcheck, gh run/issue/pr view). ${refused.length ? `Not allowed: ${refused.join(" · ")}` : "No redirects or substitutions."}\n`,
     );

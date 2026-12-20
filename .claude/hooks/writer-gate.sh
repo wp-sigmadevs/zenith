@@ -6,6 +6,7 @@
 # shortcut: it checks the whole dirty tree, so another session's broken files
 # also block; the agent reports those under Issues instead of fixing them.
 set -u
+export CARGO_INCREMENTAL=0; [ -z "${DEVELOPER_DIR:-}" ] && d=$(ls -d /Applications/Xcode*.app/Contents/Developer 2>/dev/null | tail -1) && export DEVELOPER_DIR=$d
 
 input=$(cat)
 # Two blocks per agent run, then the report goes through so a stuck agent can
@@ -44,6 +45,7 @@ check_repo() {
         crates=$(printf '%s\n' "$changed" | sed -nE 's#^crates/(zenith[a-z0-9_]*)/.*#\1#p' | sort -u)
         for c in $crates; do args+=" -p $c"; done
         if [ -n "$args" ]; then
+            [ "$(df -g ~ | awk 'NR==2{print $4}')" -lt 30 ] && { fail+=$'\n## disk under 30 GiB: cargo gates skipped'; return 0; }
             # shellcheck disable=SC2086
             (cd "$root" && cargo check --quiet $args) >"$log" 2>&1 || fail+=$'\n## cargo check'"$args"$' failed\n'"$(grep -E '^(error|warning: unused)' -A4 "$log" | head -40)"
             # shellcheck disable=SC2086
