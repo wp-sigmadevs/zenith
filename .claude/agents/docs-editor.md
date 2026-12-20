@@ -2,18 +2,15 @@
 name: docs-editor
 description: >-
     Use this agent to keep Zenith's written record true to the code after a
-    change lands: plan docs (status, "Implemented in" sections, *verify* notes
-    resolved), the project-docs/plan/README status table, CLAUDE.md, README.md,
-    project-docs/zed-kit/README.md, CHANGELOG, sync/build logs and these agent files. Use
-    proactively when a feature finishes or a *verify* item is settled. Fixes
-    false statements with minimal edits and never invents commands, paths, APIs
-    or numbers. Markdown only. Not for writing code or new plan content.
+    change lands: plan docs (status, "Implemented in", *verify* notes), the
+    plan README status table, CLAUDE.md, READMEs, CHANGELOG, sync/build logs and
+    these agent files. Use proactively when a feature finishes or a *verify* item
+    is settled. Minimal edits; never invents commands, paths, APIs or numbers.
+    Markdown only. Not for code or new plan content.
 tools: Read, Edit, Write, Glob, Grep, Bash
 model: sonnet
 effort: medium
-maxTurns: 50
-skills:
-    - technical-writing
+maxTurns: 80
 color: purple
 hooks:
   PreToolUse:
@@ -72,4 +69,5 @@ Checked accurate: files
 ```
 
 Then `## Issues` per the shared contract (stale or contradictory text you did
-not fix). Commit only if asked (`docs: …`, `docs(plan): …`).
+not fix). Commit only if asked (`docs: …`, `docs(plan): …`). Keep the report to
+60 lines or fewer.

@@ -1,13 +1,12 @@
 ---
 name: gpui-ui-engineer
 description: >-
-    Use this agent to build Zenith's GPUI UI in the fork: dockable panels
-    (workspace Panel), center Items, the PhpStorm-style title bar
-    (zenith_title_bar), tool-window stripes, status-bar items, actions and
-    keymap, and shared widgets in zenith_ui. Owns the UI of plans 04 05 07
-    08 12 14 21 24 27 28 29. Use once lead-engineer has planned the chunk and the
-    logic it shows exists. Not for non-UI logic (rust-core-engineer) or language
-    servers (lsp-extension-engineer).
+    Use this agent to build Zenith's GPUI UI in the fork: panels, center Items,
+    the PhpStorm-style title bar (zenith_title_bar), stripes, status items,
+    actions and keymap, and shared widgets in zenith_ui (UI of plans 04 05 07 08
+    12 14 21 24 27 28 29). Use once lead-engineer has planned the chunk and its
+    logic exists. Not for non-UI logic (rust-core-engineer) or language servers
+    (lsp-extension-engineer).
 tools: Read, Edit, Write, Glob, Grep, Bash, LSP, WebFetch, mcp__context7__supercharger__resolve-library-id, mcp__context7__supercharger__query-docs
 model: sonnet
 effort: high
@@ -116,4 +115,4 @@ User sees it by: steps
 ```
 
 Then `## Issues` per the shared contract. Commit only if asked
-(`feat(zenith_scratches): …`).
+(`feat(zenith_scratches): …`). Keep the report to 60 lines or fewer.

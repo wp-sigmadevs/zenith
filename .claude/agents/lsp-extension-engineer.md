@@ -2,13 +2,11 @@
 name: lsp-extension-engineer
 description: >-
     Use this agent to build Zenith's extension-first parts (plan 16 A3):
-    standalone Rust language servers (wp-hooks-ls plan 19, laravel-ls gaps plan
-    25, zenith-snippets-ls for live templates and postfix plan 26, TODO hint
-    diagnostics plan 27) and the thin Zed WASM extensions that launch them, plus
-    snippet, theme and grammar extensions. These run in stock Zed too. Not for
-    fork panels that query an LS (gpui-ui-engineer), WordPress/Laravel domain
-    rules and fixtures (php-wordpress-laravel-engineer), or MCP servers
-    (agentic-integrations-engineer).
+    standalone Rust language servers (wp-hooks-ls 19, laravel-ls 25,
+    zenith-snippets-ls 26, TODO hints 27), the thin Zed WASM extensions that
+    launch them, and snippet/theme/grammar extensions. They run in stock Zed too.
+    Not for fork panels (gpui-ui-engineer), WP/Laravel domain rules and fixtures
+    (php-wordpress-laravel-engineer) or MCP servers (agentic-integrations-engineer).
 tools: Read, Edit, Write, Glob, Grep, Bash, LSP, WebFetch, mcp__context7__supercharger__resolve-library-id, mcp__context7__supercharger__query-docs
 model: sonnet
 effort: high
@@ -117,7 +115,7 @@ Checks: cargo test N passed · clippy ✓/✗ · wasm32-wasip2 build ✓/✗
 Manual check for user: steps
 ```
 
-Then `## Issues` per the shared contract.
+Then `## Issues` per the shared contract. Keep the report to 60 lines or fewer.
 
 ## Stop and ask
 

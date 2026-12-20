@@ -3,11 +3,10 @@ name: lead-engineer
 description: >-
     Use this agent before any code for a Zenith plan item that adds a crate,
     touches an upstream Zed file, spans zenith_ui and a feature crate, or might
-    be a language server or extension instead of fork code. Typical triggers:
-    "plan NN", a new phase starting, an LS-vs-fork question, an upstream-hook
-    budget question. Use proactively when an implementer would otherwise have to
-    make an architecture call. Produces a plan; never implements. Not for an
-    already-planned one-crate chunk (send it to the implementer).
+    be an LS or extension instead of fork code ("plan NN", LS-vs-fork,
+    upstream-hook budget). Use proactively when an implementer would otherwise
+    make an architecture call. Plans only; never implements. Not for an
+    already-planned one-crate chunk.
 tools: Read, Glob, Grep, Bash, LSP, WebFetch, mcp__context7__supercharger__resolve-library-id, mcp__context7__supercharger__query-docs
 disallowedTools: Write, Edit, NotebookEdit
 model: opus
@@ -99,7 +98,7 @@ RISKS: merge hot spots, main-thread cost, security surface
 PLAN DOC FIXES: for docs-editor
 ```
 
-Then `## Issues` per the shared contract.
+Then `## Issues` per the shared contract. Keep the report to 60 lines or fewer.
 
 ## Escalate
 

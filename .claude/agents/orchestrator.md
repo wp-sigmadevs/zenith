@@ -2,12 +2,10 @@
 name: orchestrator
 description: >-
     Use this agent to run a Zenith task that spans three or more specialisms or
-    must run unattended: it routes a plan item or issue across the engineers,
-    dispatches independent parts in parallel, sequences plan, build, test, review
-    and docs, checks each result against its evidence, and reports one outcome.
-    Typical triggers: "deliver plan NN", "kick off phase N", "who does what".
-    Not for a planned one-crate chunk (hand it to the implementer) or a question
-    one agent can answer. Never edits files.
+    must run unattended: routes a plan item across the engineers, parallelises
+    independent parts, sequences plan, build, test, review and docs, checks each
+    result against its evidence ("deliver plan NN", "kick off phase N"). Not for
+    a planned one-crate chunk or a question one agent can answer. Never edits.
 tools: Agent, Read, Glob, Grep, Bash
 disallowedTools: Write, Edit, NotebookEdit
 model: opus
@@ -87,7 +85,8 @@ Gates: command → result (seen by you / quoted by agent)
 Plan doc status change: for docs-editor
 ```
 
-Then `## Issues` per the shared contract (not done, and why).
+Then `## Issues` per the shared contract (not done, and why). Keep the report
+to 60 lines or fewer.
 
 ## Stop
 

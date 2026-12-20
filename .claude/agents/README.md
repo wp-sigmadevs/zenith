@@ -90,8 +90,8 @@ result lines, not whole logs.
 | `code-reviewer` | Bugs + Zenith/Zed rules on a diff, 0–100 confidence rubric | opus | high | 50 | yes | — |
 | `debugger` | Root cause of a red gate, proved with a probe | opus | xhigh | 60 | yes | — |
 | `security-engineer` | Localhost servers, process spawning, secrets, downloads | opus | xhigh | 50 | yes | security sections of 06 08 11 12 22 |
-| `performance-engineer` | Main-thread budget, Zenith vs stock Zed numbers | sonnet | medium | 40 | yes | 18 A6 |
-| `accessibility-engineer` | Keyboard, focus, AccessKit roles/labels in GPUI | sonnet | medium | 40 | yes | a11y risks in 14 and every panel |
+| `performance-engineer` | Main-thread budget, Zenith vs stock Zed numbers | sonnet | medium | 60 | yes | 18 A6 |
+| `accessibility-engineer` | Keyboard, focus, AccessKit roles/labels in GPUI | sonnet | medium | 60 | yes | a11y risks in 14 and every panel |
 | `rust-core-engineer` | umbrella `zenith`, feature crates' non-UI logic | sonnet | high | 120 | no | 15, 17 A4, logic of 05 07 08 09 10 11 12 30 31 |
 | `gpui-ui-engineer` | Panels, Items, title bar, stripes, status items | sonnet | high | 120 | no | UI of 04 05 07 08 12 14 21 24 27 28 29 |
 | `lsp-extension-engineer` | Standalone Rust LSes + Zed WASM extensions | sonnet | high | 120 | no | 16 A3, 19 (LS), 25 (LS), 26, 27 (LS) |
@@ -99,7 +99,7 @@ result lines, not whole logs.
 | `agentic-integrations-engineer` | IDE/MCP server, ACP, Claude Code hooks, worktrees, review queue | sonnet | high | 120 | no | 06, 22, 23 |
 | `release-ops-engineer` | Fork setup, upstream sync, build speed, bundle, CI, telemetry off | sonnet | medium | 80 | no | 01, 13, 17 A5, 18 A8 |
 | `test-engineer` | Unit/gpui/integration/golden tests, release QA checklist | sonnet | high | 100 | no (tests only) | test sections; 13 QA checklist |
-| `docs-editor` | Plan status, Implemented sections, README, CHANGELOG, CLAUDE.md | sonnet | medium | 50 | no (Markdown only) | project-docs/plan/README status, logs |
+| `docs-editor` | Plan status, Implemented sections, README, CHANGELOG, CLAUDE.md | sonnet | medium | 80 | no (Markdown only) | project-docs/plan/README status, logs |
 
 **Read-only** = `disallowedTools: Write, Edit, NotebookEdit`, no `memory`
 (it auto-enables Write/Edit), and the `read-only-bash.mjs` PreToolUse hook
@@ -177,13 +177,23 @@ don't delegate a handful of tool calls.
 | `maxTurns` | all | runaway guard; partial result is resumable |
 | `color` | all | grouped by role: purple project-docs/plan/docs, cyan orchestration/LS, yellow review/ops, pink debug, red security, orange perf/agentic, green a11y/domain/tests, blue Rust/UI |
 | `memory: project` | writers except docs-editor | verified API facts survive sessions; would give read-only agents Write/Edit |
-| `skills` | security (`owasp-top-10`), docs (`technical-writing`) | the only installed skills that fit; preloaded in full |
+| `skills` | none | preloads inject the full skill text on every spawn; `owasp-top-10` (security) and `technical-writing` (docs) were removed 2026-12-20 and stay reachable on demand |
 | `isolation: worktree` | no | it isolates the repo the session runs in (this plan repo), not the fork where implementers work, and would hide changes from `writer-gate.sh` |
 | `background` | no | subagents spawned from the main conversation already start in the background; the orchestrator decides per dispatch |
 | `permissionMode` | no | the parent's mode wins in acceptEdits/auto/bypass sessions anyway; the read-only hook already enforces read-only, and how `plan` treats the Bash checks is unverified |
 | `omitClaudeMd`, `initialPrompt`, `mcpServers`, `autoCompactWindow`, `experimental` | no | CLAUDE.md is wanted context; `initialPrompt` only applies to `--agent` sessions; context7 is already a session MCP server |
 
 ## Changelog
+
+**2026-12-20 — token-cost pass**
+- Removed `skills:` preloads (security, docs-editor). `maxTurns` raised for
+  accessibility and performance (60) and docs-editor (80) after reviewers hit
+  turn limits with no report. Descriptions shortened. Every report section now
+  has a 60-line cap.
+- Reviewers: read the code not the brief, blast radius, per-finding
+  false-positive filter. Confidence floors unchanged: code-reviewer reports
+  >= 80 and lists 50-79; security-engineer reports >= 8/10 and lists 5-7/10
+  (the 2026-11-15 owner choice; a tighter floor was tried and reverted).
 
 **2026-11-15 — modernization pass**
 - Shared rules moved here (repos, conventions, verify discipline, commits,
