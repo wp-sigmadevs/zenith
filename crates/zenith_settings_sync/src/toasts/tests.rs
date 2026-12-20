@@ -191,6 +191,8 @@ fn report(plans: Vec<(&str, FileAction)>, applied: Applied) -> RunReport {
         carried: Default::default(),
         applied,
         pushed: false,
+        extension_offers: Vec::new(),
+        extension_skip: None,
     }
 }
 

@@ -150,3 +150,26 @@ fn full_link_needs_an_owner_id() {
     let state = SyncState::from_bytes(with_id.as_bytes()).expect("a full link with an owner id");
     assert_eq!(state.user_id, Some(583231));
 }
+
+#[test]
+fn the_extension_base_holds_400_ids_and_the_ignore_list_200() {
+    let ids = |count: usize| -> Vec<String> { (0..count).map(|n| format!("e{n:03}")).collect() };
+    let with = |base: usize, ignored: usize| SyncState {
+        extensions_base: ids(base),
+        extensions_ignored: ids(ignored),
+        ..SyncState::default()
+    };
+    for (base, ignored, ok) in [
+        (400, 200, true),
+        (401, 0, false),
+        (0, 201, false),
+        (200, 200, true),
+    ] {
+        let bytes = with(base, ignored).to_bytes().unwrap();
+        assert_eq!(
+            SyncState::from_bytes(&bytes).is_ok(),
+            ok,
+            "base {base}, ignored {ignored}"
+        );
+    }
+}

@@ -828,6 +828,15 @@ impl World {
 /// An envelope the way another machine seals it: `KEY`, salt `[1; 16]`, 600 000 iterations,
 /// payload written at 10:00 by machine `00000000`, extensions `["php"]`.
 pub fn remote(files: &[(&str, &str)], generation: u64) -> Envelope {
+    remote_with_extensions(files, &["php"], generation)
+}
+
+/// `remote` with this extensions list.
+pub fn remote_with_extensions(
+    files: &[(&str, &str)],
+    extensions: &[&str],
+    generation: u64,
+) -> Envelope {
     let files = files
         .iter()
         .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
@@ -836,16 +845,21 @@ pub fn remote(files: &[(&str, &str)], generation: u64) -> Envelope {
         "2026-12-15T10:00:00Z",
         "00000000",
         files,
-        vec!["php".to_owned()],
+        extensions.iter().map(|id| (*id).to_owned()).collect(),
     )
     .expect("payload");
+    remote_raw(&payload.to_bytes().expect("bytes"), generation)
+}
+
+/// These payload bytes, valid or not, sealed the way `remote` does.
+pub fn remote_raw(plaintext: &[u8], generation: u64) -> Envelope {
     let header = Header {
         iterations: crate::MIN_ITERATIONS,
         salt: [1u8; crate::SALT_LEN],
         sync_id: SYNC_ID.to_owned(),
         generation,
     };
-    seal(&KEY, &header, &payload.to_bytes().expect("bytes")).expect("seal")
+    seal(&KEY, &header, plaintext).expect("seal")
 }
 
 /// An empty payload sealed the way another machine does it for a new gist: the key

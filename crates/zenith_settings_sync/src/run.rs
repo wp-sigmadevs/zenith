@@ -11,6 +11,10 @@
 //! off) never reach the planner. Their remote entry and their base are carried over unchanged;
 //! otherwise the PATCH would delete them from the gist (56.5c-1 contract 1).
 //!
+//! The extensions list is planned by `extensions::plan_extensions`. Its new base and ignore list
+//! are saved like a push base: only once the PATCH landed (or none was needed), so a run that
+//! lost a race starts again from this Mac's own ids.
+//!
 //! State is saved only when the local pass succeeded and the PATCH landed (or none was needed).
 //! A failure after the pulled files were written leaves them without a saved base: the next run
 //! settles them as `BaseOnly`.
@@ -38,6 +42,7 @@ use crate::{
         RunOutcome, Sides, keep_blocked, keeps_older_copy, plan_run, resolve_conflict,
     },
     envelope::{Envelope, SyncError, open, seal},
+    extensions::{ExtPlan, ExtSkip, LocalExtensions, plan_extensions},
     files::{FileKind, check_path},
     gist::CheckedGist,
     github::{GithubClient, GithubError},
@@ -51,6 +56,8 @@ use crate::{
     validators::validate_pulled,
 };
 
+#[cfg(test)]
+mod extension_tests;
 #[cfg(test)]
 mod tests;
 
@@ -194,6 +201,11 @@ pub struct RunReport {
     pub applied: Applied,
     /// A PATCH landed.
     pub pushed: bool,
+    /// Ids on the synced list that this Mac may be offered (56.7b shows them). Never blocks the
+    /// status.
+    pub extension_offers: Vec<String>,
+    /// Why the list was left alone, if it was.
+    pub extension_skip: Option<ExtSkip>,
 }
 
 /// A run that finished: the state to keep in memory (it is on disk too) and what happened.
@@ -296,6 +308,9 @@ pub(crate) struct LocalInputs<'a> {
     /// Set when sync is switched off or the user signs out: checked once, before the first write.
     pub cancel: &'a AtomicBool,
     pub answers: &'a RunAnswers,
+    /// What this Mac knows of its extensions; `None` when there is no extension store. The
+    /// extensions kind being off is checked here, not by the caller.
+    pub extensions: Option<&'a LocalExtensions>,
 }
 
 pub(crate) struct LocalPass {
@@ -310,6 +325,9 @@ pub(crate) struct LocalPass {
     pub new_seen: u64,
     /// What each local file held when the pass ended, written files included.
     pub seen: Seen,
+    /// The extensions verdict. Its `base` and `ignored` are not in `work`: they are saved after the
+    /// PATCH landed.
+    pub ext_plan: ExtPlan,
 }
 
 /// Why a path is kept out of the plan, if it is.
@@ -507,12 +525,19 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
         }
     }
 
+    let ext_plan = plan_extensions(
+        inputs.extensions.filter(|_| inputs.settings.extensions),
+        payload.extensions(),
+        &state.extensions_base,
+        &state.extensions_ignored,
+    );
+
     // The next payload: the remote's files, with each push set and each remote delete removed.
     let mut next_files: BTreeMap<String, String> = payload
         .paths()
         .filter_map(|path| Some((path.to_string(), payload.text(path)?.to_string())))
         .collect();
-    let mut dirty = reseal;
+    let mut dirty = reseal || ext_plan.changed;
     for plan in &plans {
         match &plan.action {
             FileAction::Push { text } if next_files.get(&plan.path) != Some(text) => {
@@ -528,7 +553,7 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
             &written_at(inputs.now),
             inputs.machine,
             next_files,
-            payload.extensions().to_vec(),
+            ext_plan.remote.clone(),
         )
         .map_err(RunError::Build)?;
         let bytes = body.to_bytes().map_err(RunError::Build)?;
@@ -600,12 +625,15 @@ pub(crate) fn local_pass(inputs: &LocalInputs<'_>) -> Result<LocalPass, RunError
             carried,
             applied,
             pushed: false,
+            extension_offers: ext_plan.offers.clone(),
+            extension_skip: ext_plan.skip,
         },
         work,
         push_bases,
         next,
         new_seen,
         seen,
+        ext_plan,
     })
 }
 
@@ -695,6 +723,7 @@ struct PassJob {
     remote: Envelope,
     cancel: Arc<AtomicBool>,
     answers: RunAnswers,
+    extensions: Option<LocalExtensions>,
     /// Set once the gist's envelope opened with the key (whatever the pass did after).
     opened: Arc<AtomicBool>,
 }
@@ -716,6 +745,7 @@ impl PassJob {
             remote: &self.remote,
             cancel: &self.cancel,
             answers: &self.answers,
+            extensions: self.extensions.as_ref(),
         });
         // Only a failed decrypt leaves the question of the key open.
         if !matches!(result, Err(RunError::Open(_))) {
@@ -739,6 +769,7 @@ pub(crate) async fn run(
     answers: RunAnswers,
     opened: Arc<AtomicBool>,
     seen_salt: Arc<Mutex<Option<[u8; SALT_LEN]>>>,
+    extensions: Option<LocalExtensions>,
     cx: &mut AsyncApp,
 ) -> Result<RunDone, RunError> {
     let (Some(gist_id), Some(sync_id)) = (state.gist_id.clone(), state.sync_id.clone()) else {
@@ -766,6 +797,7 @@ pub(crate) async fn run(
             remote: gist.envelope().clone(),
             cancel: cancel.clone(),
             answers: answers.clone(),
+            extensions: extensions.clone(),
             opened: opened.clone(),
         };
         let LocalPass {
@@ -775,6 +807,7 @@ pub(crate) async fn run(
             next,
             new_seen,
             seen: seen_files,
+            ext_plan,
         } = cx.background_spawn(async move { job.run() }).await?;
         let mut seen = new_seen;
         let mut bases = BTreeMap::new();
@@ -795,6 +828,8 @@ pub(crate) async fn run(
         for (path, base) in bases {
             set_base(&mut saved, &path, base);
         }
+        saved.extensions_base = ext_plan.base;
+        saved.extensions_ignored = ext_plan.ignored;
         saved.generation_seen = seen;
         let fs = deps.state_fs.clone();
         let dir = deps.state_dir.clone();

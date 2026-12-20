@@ -16,6 +16,7 @@ pub mod device_flow;
 mod dialog;
 mod engine;
 mod envelope;
+mod extensions;
 mod files;
 pub mod gist;
 pub mod github;

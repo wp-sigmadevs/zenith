@@ -368,6 +368,7 @@ impl SettingsSync {
                 answers.clone(),
                 opened.clone(),
                 seen_salt.clone(),
+                None,
                 cx,
             )
             .await;
