@@ -99,3 +99,9 @@ Gates: fmt, nextest `-p zenith_settings_sync -p zenith_ui -p zenith_search` (ZBa
 2. Off view without "Opens github.com", OFF_HINT kept as a fine line?
 3. Code, gist-choice, failed, Done steps stay 440: follow-up chunk to 420?
 4. "Press to open Settings Sync" → "Click…" too (`status_item.rs:144`, `zenith_title_bar/src/sync_button.rs:20`, `status_item/tests.rs:27`)?
+
+## Owner calls (2026-12-21)
+- Q1 test changes 1-11: approved.
+- Q2 Off view without "Opens github.com", OFF_HINT kept as a fine line: yes.
+- Q3 code, choice, failed and Done steps stay 440 now; a 420 follow-up chunk later: yes.
+- Q4 "Press to open Settings Sync" → "Click to open Settings Sync" (`status_item.rs:144`, `zenith_title_bar/src/sync_button.rs:20`, `status_item/tests.rs:27` and any title-bar test pinning it): yes, in C1; those test literal changes are approved.
