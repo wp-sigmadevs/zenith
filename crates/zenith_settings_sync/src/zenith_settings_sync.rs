@@ -61,7 +61,7 @@ pub use setup::{Setup, SetupError, SignInFailure};
 pub use shrink::Shrink;
 pub use state::*;
 pub use status::*;
-pub use status_item::{ChangePassphrase, Open, SyncNow, SyncStatusItem};
+pub use status_item::{ChangePassphrase, Open, SyncNow, SyncStatusItem, title_look};
 pub use strip::*;
 pub use sync_settings::*;
 pub use validators::*;

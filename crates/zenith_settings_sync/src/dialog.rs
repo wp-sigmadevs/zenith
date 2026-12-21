@@ -527,7 +527,9 @@ impl SettingsSyncModal {
         let look = look(status)?;
         let (role, _) = status_row(status)?;
         let colors = cx.theme().colors();
-        let icon = Icon::new(look.icon).size(IconSize::Small).color(look.color);
+        let icon = Icon::from_path(look.icon.clone())
+            .size(IconSize::Small)
+            .color(look.color);
         let icon = if look.spin {
             icon.with_rotate_animation(2).into_any_element()
         } else {

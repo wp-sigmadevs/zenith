@@ -93,6 +93,8 @@ pub fn init(cx: &mut App) {
     terminal_view::zenith_agent_tab::init(cx);
     #[cfg(feature = "settings_sync")]
     zenith_settings_sync::init(cx);
+    #[cfg(feature = "settings_sync")]
+    zenith_title_bar::set_sync_source(zenith_settings_sync::title_look, cx);
 }
 
 /// Makes every menu rebuild apply the brand pass. `init` and its test both call this.
@@ -324,5 +326,24 @@ mod rebuilt_bar {
                 }
             }
         }
+    }
+}
+
+/// The title-bar sync button finds its action by name: the name `zenith_title_bar` holds must be
+/// the one `zenith_settings_sync` registers.
+#[cfg(all(test, feature = "settings_sync"))]
+mod sync_wiring {
+    use gpui::Action as _;
+
+    #[test]
+    fn the_title_bar_names_the_real_open_action() {
+        assert_eq!(
+            zenith_settings_sync::Open.name(),
+            zenith_title_bar::SYNC_OPEN_ACTION
+        );
+        assert_eq!(
+            zenith_title_bar::SYNC_OPEN_ACTION,
+            "zenith_settings_sync::Open"
+        );
     }
 }
