@@ -43,13 +43,12 @@ mod exec_step;
 mod rekey_step;
 mod rollback;
 mod rollback_step;
+mod section;
 mod steps;
 mod sync_kinds;
 #[cfg(test)]
 mod tests;
 
-const BODY: &str = "Keep your Zenith settings in an encrypted secret gist on your GitHub account. \
-    Secret gists are unlisted, not private; the encryption is what keeps them unreadable.";
 const SIGN_IN_HINT: &str = "Opens github.com. Zenith only touches the one gist it creates.";
 const OFF_HINT: &str = "Turn on to sync your settings. If this Mac was signed in before, sync starts \
     with that account.";
@@ -677,7 +676,17 @@ impl Render for SettingsSyncModal {
                 },
             );
 
-        if let Some(row) = self.status_row_element(&status, cx) {
+        // The account line and the kind checkboxes need it, and so does the banner: a run holds
+        // the GitHub client (`login` is `None` then), the link does not change.
+        let account = login.or_else(|| self.sync.read(cx).signed_in_login().map(str::to_owned));
+        if section::is_signed_out(&status, account.as_deref()) {
+            // The banner is the status stop; the status row would repeat the Sign in button.
+            dialog = dialog.child(section::signed_out(
+                self,
+                self.rekey_unclear_shown(&status, cx),
+                cx,
+            ));
+        } else if let Some(row) = self.status_row_element(&status, cx) {
             dialog = dialog.child(row);
         }
         // The last passphrase change may be in effect although this Mac has no key for it: right
@@ -689,30 +698,9 @@ impl Render for SettingsSyncModal {
                     .child(ZBanner::new(Tone::Warn, UNCLEAR)),
             );
         }
+        // The hint says what `Turn on` does; the sign-in state has the third row for it.
         if status == Status::Off || wanted.sign_in {
-            let hint = if wanted.turn_on {
-                OFF_HINT
-            } else {
-                SIGN_IN_HINT
-            };
-            dialog = dialog.child(
-                h_flex()
-                    .items_start()
-                    .gap(px(12.))
-                    .child(
-                        Icon::new(IconName::Github)
-                            .size(IconSize::Medium)
-                            .color(Color::Muted),
-                    )
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .flex_1()
-                            .gap(px(6.))
-                            .child(paragraph("zenith-settings-sync-body", BODY, text))
-                            .child(paragraph("zenith-settings-sync-hint", hint, muted)),
-                    ),
-            );
+            dialog = dialog.child(section::hero(wanted.turn_on, window, cx));
         }
         // Tab order: the close button (0), the status row (1), the kind checkboxes and the gist
         // link when they show (they sit above the buttons), then the buttons left to right.
@@ -724,7 +712,6 @@ impl Render for SettingsSyncModal {
         // A run holds the GitHub client, so `login` is `None` while one goes; the link does not
         // change, so the account line, the kind checkboxes (which stay usable) and the gist link
         // stay and nothing moves.
-        let account = login.or_else(|| self.sync.read(cx).signed_in_login().map(str::to_owned));
         if let Some(account) = &account {
             dialog = dialog.child(paragraph(
                 "zenith-settings-sync-account",
@@ -846,6 +833,7 @@ impl Render for SettingsSyncModal {
                     .child(
                         ZButton::primary("zenith-settings-sync-sign-in", "Sign in with GitHub")
                             .medium()
+                            .icon(IconName::Github)
                             .aria_description(SIGN_IN_HINT)
                             .tab_index(next())
                             .track_focus(&self.sign_in_focus)
@@ -862,6 +850,7 @@ impl Render for SettingsSyncModal {
                     .child(
                         ZButton::primary("zenith-settings-sync-turn-on", "Turn on settings sync")
                             .medium()
+                            .icon(IconName::Github)
                             .aria_description(OFF_HINT)
                             .tab_index(next())
                             .track_focus(&self.turn_on_focus)
