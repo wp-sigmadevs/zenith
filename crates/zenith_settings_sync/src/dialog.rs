@@ -485,6 +485,10 @@ impl SettingsSyncModal {
                 self.landing(&status).clone().focus(window, cx);
             }
         }
+        // No account, no Details: the next sign-in starts with it closed.
+        if self.account(cx).is_none() {
+            self.never_open = false;
+        }
         if self.last == (status, signed_in) {
             return;
         }

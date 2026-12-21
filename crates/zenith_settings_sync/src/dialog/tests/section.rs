@@ -293,3 +293,18 @@ async fn other_account_keeps_the_status_row_not_the_banner(cx: &mut TestAppConte
     assert!(shown(cx, "zenith-settings-sync-body"));
     assert_eq!(a11y_with(cx, "Status", SIGNED_OUT), 0);
 }
+
+/// A sign-out closes Details, so a later sign-in in the same dialog starts with it closed.
+#[gpui::test]
+async fn a_sign_out_closes_details(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, World::store_everything).await;
+    let dialog = open(&fx, cx);
+    click(cx, DETAILS_ID);
+    assert_eq!(a11y_all(cx, "Button", "Details")[0]["expanded"], true);
+    fx.sync.update(cx, |sync, cx| sync.sign_out(cx));
+    cx.run_until_parked();
+    assert!(
+        !dialog.read_with(cx, |dialog, _| dialog.never_open),
+        "Details is closed after a sign-out"
+    );
+}
