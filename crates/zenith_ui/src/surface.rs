@@ -503,6 +503,8 @@ impl RenderOnce for ZBanner {
             .child(
                 v_flex()
                     .flex_1()
+                    // Without it the column is as wide as its longest line and the text never wraps.
+                    .min_w_0()
                     .gap(px(2.))
                     .when_some(self.title, |d, t| {
                         d.child(

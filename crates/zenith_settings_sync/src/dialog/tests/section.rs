@@ -331,3 +331,23 @@ async fn row_icons_are_centred_on_their_text(cx: &mut TestAppContext) {
         );
     }
 }
+
+/// The long sign-out notice wraps inside the dialog instead of running past its edge.
+#[gpui::test]
+async fn the_sign_out_notice_wraps_inside_the_dialog(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, World::store_everything).await;
+    open(&fx, cx);
+    fx.sync.update(cx, |sync, cx| sync.sign_out(cx));
+    cx.run_until_parked();
+    let notice = cx
+        .debug_bounds("zenith-settings-sync-notice")
+        .expect("the notice");
+    let banner = cx
+        .debug_bounds("zenith-settings-sync-signed-out")
+        .expect("the banner");
+    // One line of text fits in the banner's 36 px; the notice is three times longer, so it wraps.
+    assert!(
+        notice.size.height > banner.size.height + gpui::px(10.),
+        "the notice wraps: {notice:?} vs one line {banner:?}"
+    );
+}
