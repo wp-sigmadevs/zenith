@@ -398,3 +398,10 @@ fn f2_c_a_custom_key_next_to_the_template_keys_is_not_held() {
     let action = plan_against_base("settings.json", &local, &text_of(&remote));
     assert!(is_push(&action, &local), "{action:?}");
 }
+
+/// The stock settings file names the command as the palette shows it ("zenith:", not "zed:").
+#[test]
+fn the_template_names_the_zenith_command() {
+    assert!(TEMPLATE.contains("`zenith: open default settings`"));
+    assert!(!TEMPLATE.contains("`zed:"), "{TEMPLATE}");
+}
