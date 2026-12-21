@@ -322,7 +322,7 @@ async fn consent_modal_renders_light_and_dark(cx: &mut TestAppContext) {
         );
         cx.update(|window, _| assert!(deny.is_focused(window), "{name}: Deny first"));
         for (want, label) in [
-            (&once, "Allow until Zenith closes"),
+            (&once, "Allow until quit"),
             (&always, "Always"),
             (&deny, "Deny"),
         ] {
@@ -862,18 +862,14 @@ async fn button_labels_are_exact_and_in_screen_order(cx: &mut TestAppContext) {
     let labels: Vec<&str> = shown
         .iter()
         .map(|(_, id)| match *id {
-            "zenith-ide-allow-once" => "Allow until Zenith closes",
+            "zenith-ide-allow-once" => "Allow until quit",
             "zenith-ide-allow-always" => "Always allow for this project",
             _ => "Deny",
         })
         .collect();
     assert_eq!(
         labels,
-        [
-            "Allow until Zenith closes",
-            "Always allow for this project",
-            "Deny"
-        ]
+        ["Allow until quit", "Always allow for this project", "Deny"]
     );
 }
 
