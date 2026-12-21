@@ -96,7 +96,7 @@ impl SettingsSyncModal {
                     .aria_label(NEVER_SYNCED)
                     .text_size(tokens::FS_BASE)
                     .text_color(muted)
-                    .when(!open, |text| text.line_clamp(2))
+                    .when(!open, |text| text.line_clamp(2).text_ellipsis())
                     .child(NEVER_SYNCED),
             )
             .child(

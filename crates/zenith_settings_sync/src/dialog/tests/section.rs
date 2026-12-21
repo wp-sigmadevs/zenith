@@ -308,3 +308,26 @@ async fn a_sign_out_closes_details(cx: &mut TestAppContext) {
         "Details is closed after a sign-out"
     );
 }
+
+/// Each row's icon sits centred on the first line of its text, not at the top of the line box.
+#[gpui::test]
+async fn row_icons_are_centred_on_their_text(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, false, |_| {}).await;
+    open(&fx, cx);
+    for (i, id) in ROW_IDS.into_iter().enumerate() {
+        let text = cx.debug_bounds(id).expect(id);
+        let icon_id = [
+            "zenith-settings-sync-row-icon-0",
+            "zenith-settings-sync-row-icon-1",
+            "zenith-settings-sync-row-icon-2",
+        ][i];
+        let icon = cx.debug_bounds(icon_id).expect(icon_id);
+        let gap = (icon.center().y - text.center().y).abs();
+        assert!(
+            gap <= gpui::px(0.5),
+            "{id}: icon centre {:?} vs text centre {:?}",
+            icon.center(),
+            text.center()
+        );
+    }
+}

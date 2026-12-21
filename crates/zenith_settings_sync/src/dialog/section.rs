@@ -96,7 +96,10 @@ pub(super) fn hero(off: bool, window: &Window, cx: &App) -> impl IntoElement {
                         .child(paragraph("zenith-settings-sync-subtitle", SUBTITLE, muted)),
                 ),
         )
-        .child(
+        .child({
+            let mut style = window.text_style();
+            style.font_size = tokens::FS_BASE.into();
+            let row_line = style.line_height_in_pixels(window.rem_size());
             v_flex()
                 .gap(px(8.))
                 .children(ROWS.into_iter().enumerate().map(|(i, (icon, words))| {
@@ -105,7 +108,13 @@ pub(super) fn hero(off: bool, window: &Window, cx: &App) -> impl IntoElement {
                         .gap(px(10.))
                         .child(
                             div()
-                                .pt(px(1.))
+                                .debug_selector(move || {
+                                    format!("zenith-settings-sync-row-icon-{i}")
+                                })
+                                // As tall as one line of the row text, so the icon sits on its first line.
+                                .h(row_line)
+                                .flex()
+                                .items_center()
                                 .child(Icon::new(icon).size(IconSize::Small).color(Color::Default)),
                         )
                         .child(
@@ -114,8 +123,8 @@ pub(super) fn hero(off: bool, window: &Window, cx: &App) -> impl IntoElement {
                                 .flex_1()
                                 .child(paragraph(ROW_IDS[i], words, text)),
                         )
-                })),
-        )
+                }))
+        })
         .when(off, |body| {
             body.child(paragraph("zenith-settings-sync-hint", OFF_HINT, muted))
         })
