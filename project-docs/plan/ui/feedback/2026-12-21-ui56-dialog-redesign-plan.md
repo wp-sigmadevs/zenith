@@ -65,3 +65,10 @@ Mockup: board 50 is a Settings-page section implying a Zenith account service (U
 Doc fixes (UI-56-settings-sync.md): §1 :45-46 new layouts; :48 "before Sync now, Sync now far right"; :993 A9 resolved (Sign out left, owner 2026-12-20).
 
 Risks: banner wrapper (Role::Status) around ZBanner's Role::Alert may make VoiceOver read the text twice (C4) — if so ZBanner needs a role option (zenith_ui change, run every ZBanner crate's tests). `mr_auto` unverified. Primary-button icon has no test hook (screenshot).
+
+## Owner calls (2026-12-21)
+
+- Frame title stays "Settings Sync"; heading + tile at the top of the body: yes.
+- Sign-in state drops the visible SIGN_IN_HINT paragraph (kept as the button's aria description): yes.
+- GitHub icon on both Sign in and Turn on: yes.
+- Details description "Shows everything that is never synced": planner's copy, not separately asked; review may adjust.
