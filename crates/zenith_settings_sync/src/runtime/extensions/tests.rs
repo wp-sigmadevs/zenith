@@ -662,3 +662,34 @@ async fn no_follow_up_when_the_run_saw_the_store(cx: &mut TestAppContext) {
     advance(cx, 6_000);
     assert_eq!(after_ready(&world), [G]);
 }
+
+#[gpui::test]
+async fn no_follow_up_while_the_extensions_kind_is_off(cx: &mut TestAppContext) {
+    let world = World::watched(cx).await;
+    world.set_remote(&remote_with_extensions(&[], &[], 3));
+    world.slow_next_get(Duration::from_secs(10));
+    let host = host_with(&[]);
+    host.set_reloading(true);
+    world.store_state(&state_with(&["php"], &[]));
+    world.store_token();
+    world.store_key();
+    let sync = start(cx, &world, true);
+    use_host(cx, &sync, &host);
+    // Parks the load, so the startup run starts with the kind off and waits on its GET.
+    configure_with(cx, |sync| sync.extensions = Some(false));
+    host.set_reloading(false);
+    advance(cx, 11_000);
+    advance(cx, 6_000);
+    assert_eq!(after_ready(&world), [G]);
+}
+
+#[gpui::test]
+async fn no_follow_up_when_the_kind_goes_off_during_the_run(cx: &mut TestAppContext) {
+    let (world, host, _sync) = slow_start(cx, true).await;
+    // The run took its snapshot with the kind on and the store loading; the kind goes off now.
+    configure_with(cx, |sync| sync.extensions = Some(false));
+    host.set_reloading(false);
+    advance(cx, 11_000);
+    advance(cx, 6_000);
+    assert_eq!(after_ready(&world), [G]);
+}

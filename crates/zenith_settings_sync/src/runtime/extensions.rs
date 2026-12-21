@@ -112,6 +112,9 @@ impl SettingsSync {
     /// the store answers now. Also called when a run ends, since a reload that changed nothing
     /// sends no event.
     pub(super) fn follow_up_when_ready(&mut self, cx: &mut Context<Self>) {
+        if !self.extensions_syncing(cx) {
+            return;
+        }
         let ready = self
             .ext_host
             .as_ref()
