@@ -75,3 +75,9 @@ Open (planner): Lucide cloud-sync icon unverified; pre-existing gear button has 
 - Ready = "Sync on", RateLimited = "Sync paused": yes.
 - Text hides below 900 px window width: yes.
 - Icon: Lucide's cloud-sync shape if Lucide has one (ISC, one licence-list line), else draw our own.
+
+## Owner decisions after the UX review (2026-12-21)
+
+- Title-bar button keeps one shape: `person.svg` for Off, Ready and Synced (Color::Default for Off; tooltip/label unchanged); state glyphs only for Syncing, NeedsYou, RateLimited and Failed. Test 3's Synced row changes to the person icon.
+- Status item stays on the RIGHT (departure from board 50, which puts it left; the left side holds panel toggles and "Agents: ready").
+- Below 900 px only "Synced HH:MM", "Sync on" and "Syncing…" hide; "Sync: sign in", "Sync: needs you", "Sync paused" and "Sync failed" stay at every width (One Light warning/error glyphs are 2.5:1 / 2.7:1 alone).
