@@ -640,6 +640,7 @@ The title-bar Run, Debug and Rerun buttons, the Zenith menu items and `RunScratc
 - **`applied` rule in `sync`:** always `Some(key)` while anything runs (unrelated settings saves must not restart a working run and drop sessions, approvals, diffs, or change a port-0 port); cleared when nothing runs (so fixing a broken `~/.claude/ide` and saving any setting recovers). "Always set" alone regressed recovery (R3 MUST); `a_lock_file_that_failed_alone_is_tried_again_after_the_fix` pins it.
 - **HTTP token** (`HttpToken` Global + `users` counter + `TokenUse` claim per `HttpPart`): one token per app run, file `paths::data_dir()/ide_server/mcp_token` (0700 dir, 0600 file, owner == getuid, symlinks refused, removed only if content matches). Dropped when the last HTTP listener stops; kept only for a reused listener, so a port change gives a new token. With several windows the old token can still be reused on a port change (doc says "once no listener holds the old one").
 - **Status text:** "IDE: N agent(s) connected"; "IDE: MCP off, <why>" (HttpError, Warning tone; "off" so a screen-reader user hears it failed); Error + HTTP running describes "MCP over HTTP is listening on port N". Priority Pending > Error > HttpError > Connected > Listening. gpui has no live-region API: whether VoiceOver announces status changes is UNVERIFIED (owner check).
+- **Status text, superseded 2026-12-21:** labels now read "Agents: ready / approve {name} / MCP off / N connected / server error" with no port or reason; the port and the reason move to the tooltip (`status_tooltip`), and `status_hint` gives assistive technology tooltip + description. Why: the owner read the bare port as a meaningless number in the real app.
 - **a11y tree is not built in tests** (`is_a11y_active` false), so `aria_description` wiring is pinned by a source-text test (same as `zenith_title_bar`).
 - **Reviewer pitfalls seen:** editor diagnostics about `conns`/`ws_port`/`Conns::open`/`VisualContext as _` were stale or test-only; cargo was clean. Hook flagged `nc -l PORT` in a reviewer's manual steps as "reverse shell": it only occupies a port for a manual test.
 - **Pulled config is judged on the migrated text (2026-12-15).** The app migrates settings and keymaps in memory before it parses them (`settings_store.rs` ~:831-844, `zed.rs` ~:2251), so every check on pulled config must run on that view. Strip-then-diff on the raw text hides a value that a migration moves onto a secret path (`m_2025_06_27`: `context_servers.*.command` env; `m_2026_04_01`: profile wrap, `profiles.<p>.terminal.env` becomes `profiles.<p>.settings.terminal.env`). The migrator errors on the one-line `context_servers.*.command{path,args,env}` shape ("key must be a string"), so such a file counts as invalid. Built in `zenith_settings_sync` (`validators::effective_text`, `engine.rs`); see UI-56 §4.4.
@@ -648,3 +649,29 @@ The title-bar Run, Debug and Rerun buttons, the Zenith menu items and `RunScratc
 - **GitHub account identity is the numeric user id, not the login (2026-12-15).** A rename keeps the id; a freed login can be claimed by another account. Settings sync stores `user_id` in `state.json` (UI-56 D18) and compares ids before reading the sync key. Real logins are 1-39 characters of letters, digits and `-`; managed company accounts (`name_shortcode`, with `_`) cannot create gists.
 - **Keychain has no compare-and-delete (2026-12-15).** `delete_github_token_if` reads, compares a SHA-256 fingerprint, then deletes; atomic only inside one process (one task slot). A second process saving a token in between loses it. The 56.6 sign-in must save through the same task slot.
 - **Sabotage runner pitfall (2026-12-15).** Restoring a backup with `shutil.copy2` keeps the old mtime, so cargo reuses the sabotaged build and shows false failures. Restore with `shutil.copy` and `touch` the file.
+
+## 2026-12-20 engineering notes (56.7b extension runtime, terminal restore, screenshots, disk)
+
+**Extension store events, verified in `crates/extension_host/src/extension_host.rs`:**
+- `Event::ExtensionsUpdated` is emitted at :1588, as soon as the new index is assigned. That is BEFORE `reload_complete_senders.clear()` at :1694, which runs after the wasm loads.
+- `extension::Event::ExtensionsInstalledChanged`, on the `ExtensionEvents` global, is emitted at :1743-1746, AFTER the clear. It is the real "store ready" signal.
+- A reload that changes nothing clears the senders and returns early at :1322-1326, with no event and no notify. Code that waits for readiness must also re-check after its own work ends (56.7b `follow_up_when_ready`).
+- `install_latest_extension` (:974) returns `()`, is a silent no-op for an id that is already busy (:873), and puts the id unchecked into the URL (:983) and into `installed_dir.join(id)` (:867). Callers must validate the id shape first.
+- An upstream path does not check ids: dev-container manifests (`recent_projects/src/remote_servers.rs:2296`). Report it to Zed privately; do not patch it in the fork (owner, 2026-12-20).
+
+**Terminal restore (`4d23b4e48b`):**
+- A "shown" signal for a view is its own `render`. Pane draws only its active item, and a dock draws a panel only when it has a `visible_entry`.
+- Do the start in `cx.defer_in`, never inside the draw.
+- A global map keyed by EntityId, with `remove` as the take, gives exactly one start across focus and render.
+- Caveat: a zoomed editor pane does not stop the bottom dock rendering under its overlay.
+
+**Screenshots in tests:**
+- The `VisualTestContext` and `#[gpui::test]` windows have no renderer (`platform/test/window.rs:726`).
+- `HeadlessAppContext` with `gpui_platform::current_headless_renderer` needs `MacPlatform` on the main thread, which libtest does not provide.
+- A `harness = false` test captured strip backgrounds but no glyphs.
+- Upstream's working path is the `zed-visual-test-runner` binary (`crates/zed/src/visual_test_runner.rs`, feature `visual-tests`).
+- Until a Zenith runner exists, use real-app `screencapture`.
+
+**Disk:** cargo 1.100 uses `target/debug/build/<pkg>/<hash>/` and nothing else, so `cargo sweep` frees nothing. See the build-env notes for the prune that freed 62.5 GiB.
+
+**Already failing:** `zenith_ide_server` `consent_tests::consent_modal_renders_light_and_dark` fails at :319 ("One Light: order"). The three consent buttons are not in one row; the suspected cause is the dialog footer `flex_wrap` (UI-56 e4b/e4c). It was not caught because those chunks' gates did not run this crate. Lesson: a change to shared `zenith_ui` widgets must run the tests of every crate that uses them.
