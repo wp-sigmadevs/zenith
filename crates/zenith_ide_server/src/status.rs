@@ -5,6 +5,7 @@ use gpui::{Entity, Hsla, Role, SharedString, Subscription};
 use theme::ActiveTheme as _;
 use ui::prelude::*;
 use workspace::{HideStatusItem, StatusItemView, item::ItemHandle};
+use zenith_ui::ZTooltip;
 
 /// What the server is doing, as far as the status bar cares.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,17 +31,57 @@ pub enum Tone {
     Error,
 }
 
-/// The text and tone of the status item; `None` hides it.
+/// The text and tone of the status item; `None` hides it. Plain words, no ports or ids: those go
+/// in `status_tooltip`.
 pub fn status_text(kind: &StatusKind) -> Option<(SharedString, Tone)> {
     Some(match kind {
         StatusKind::Off => return None,
-        StatusKind::Listening { port } => (format!("IDE :{port} listening").into(), Tone::Muted),
-        StatusKind::Pending(name) => (format!("IDE: approve {name}").into(), Tone::Warning),
-        StatusKind::HttpError(why) => (format!("IDE: MCP off, {why}").into(), Tone::Warning),
-        StatusKind::Connected(1) => ("IDE: 1 agent connected".into(), Tone::Muted),
-        StatusKind::Connected(n) => (format!("IDE: {n} agents connected").into(), Tone::Muted),
-        StatusKind::Error(_) => ("IDE server error".into(), Tone::Error),
+        StatusKind::Listening { .. } => ("Agents: ready".into(), Tone::Muted),
+        StatusKind::Pending(name) => (format!("Agents: approve {name}").into(), Tone::Warning),
+        StatusKind::HttpError(_) => ("Agents: MCP off".into(), Tone::Warning),
+        StatusKind::Connected(1) => ("Agents: 1 connected".into(), Tone::Muted),
+        StatusKind::Connected(n) => (format!("Agents: {n} connected").into(), Tone::Muted),
+        StatusKind::Error(_) => ("Agents: server error".into(), Tone::Error),
     })
+}
+
+/// The details behind the short text: the port, the reason, what to do next.
+pub fn status_tooltip(kind: &StatusKind) -> Option<SharedString> {
+    Some(match kind {
+        StatusKind::Off => return None,
+        StatusKind::Listening { port } => format!(
+            "IDE server on 127.0.0.1:{port}. Run `claude` in the terminal and type /ide to connect."
+        )
+        .into(),
+        StatusKind::Pending(name) => {
+            format!("{name} wants to connect to the IDE server. Click to review the request.")
+                .into()
+        }
+        StatusKind::HttpError(why) => format!(
+            "MCP over HTTP could not start: {why}. Agents that connect another way still work."
+        )
+        .into(),
+        StatusKind::Connected(1) => "1 agent is connected to the IDE server.".into(),
+        StatusKind::Connected(n) => format!("{n} agents are connected to the IDE server.").into(),
+        StatusKind::Error(why) => {
+            format!("The IDE server failed: {why}. Agents cannot connect.").into()
+        }
+    })
+}
+
+/// What a screen reader reads after the label: the tooltip's details, then `status_description`.
+pub(crate) fn status_hint(
+    kind: &StatusKind,
+    connected: usize,
+    http_port: Option<u16>,
+) -> Option<SharedString> {
+    match (
+        status_tooltip(kind),
+        status_description(kind, connected, http_port),
+    ) {
+        (Some(tip), Some(more)) => Some(format!("{tip} {more}").into()),
+        (tip, more) => tip.or(more),
+    }
 }
 
 /// What a screen reader adds after the text. A warning that the HTTP listener is off would hide
@@ -117,9 +158,12 @@ impl Render for IdeStatus {
                     .role(if waiting { Role::Button } else { Role::Status })
                     .aria_label(text.clone())
                     .when_some(
-                        status_description(&self.kind, self.connected, self.http_port),
+                        status_hint(&self.kind, self.connected, self.http_port),
                         |this, hint| this.aria_description(hint),
                     )
+                    .when_some(status_tooltip(&self.kind), |this, tip| {
+                        this.tooltip(ZTooltip::text(tip))
+                    })
                     // Only while a client waits: a click asks the question (the same action as
                     // the palette's "approve connection").
                     .when(waiting, |this| {

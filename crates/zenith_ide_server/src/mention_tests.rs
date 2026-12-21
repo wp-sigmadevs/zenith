@@ -488,7 +488,7 @@ async fn mention_pending_client_gets_the_approve_hint(cx: &mut gpui::TestAppCont
     assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_PENDING));
     assert_eq!(
         MENTION_PENDING,
-        "Approve Claude Code first: run 'zenith ide server: approve connection' from the command palette, or click 'IDE: approve' in the status bar."
+        "Approve Claude Code first: run 'zenith ide server: approve connection' from the command palette, or click 'Agents: approve' in the status bar."
     );
 }
 

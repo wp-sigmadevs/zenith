@@ -188,7 +188,7 @@ Preconditions for 06.6 (`getDiagnostics`, `openFile`):
 
 | Test | Input | Expected |
 |---|---|---|
-| `status_text_cases` | Off / listening no clients / pending / connected Claude Code / error | `None` / `("IDE :52814 listening", Muted)` / `("IDE: approve Claude Code", Warning)` / `("IDE: Claude Code", Muted)` / `("IDE server error", Error)` |
+| `status_text_cases` | Off / listening no clients / pending / connected Claude Code / error | `None` / `("Agents: ready", Muted)` / `("Agents: approve Claude Code", Warning)` / `("Agents: 1 connected", Muted)` / `("Agents: server error", Error)` |
 | `status_item_renders_light_and_dark` | each state × both themes, `VisualTestContext` | no panic; Warning label colour == `cx.theme().status().warning`, Error == `.error` in each theme |
 | `log_is_capped_at_200` | 205 entries | len 200, newest first |
 | `log_never_holds_token_or_text` | call with selection text `SECRET` and token `t0k` | no entry string contains `SECRET` or `t0k` |
@@ -212,7 +212,7 @@ Preconditions for 06.6 (`getDiagnostics`, `openFile`):
 - `Route::Hello` carries the sanitised `clientInfo.name`: drop control and bidi/invisible chars (U+061C, U+200B-U+200F, U+202A-U+202E, U+2060-U+2069, U+FEFF), cap 64 chars, trim, empty ⇒ "unknown client".
 - Consent is `Pending` from WebSocket accept. `initialize`, `ping` and `tools/list` answer at once. `tools/call` is held in the connection task (cap `MAX_HELD` = 16; the 17th gets JSON-RPC error -32000 "Too many calls waiting for approval"). Denied ⇒ -32001 "Denied by the user". A canceled decision ⇒ Denied (not remembered).
 - The pump keeps `session: HashMap<key, Consent>`, a `pending` FIFO, `on_hello` and `decide(id, consent)`.
-- `StatusKind::Pending(name)` ⇒ "IDE: approve {name}" (Warning). The call log records the client name.
+- `StatusKind::Pending(name)` ⇒ "Agents: approve {name}" (Warning). The call log records the client name.
 
 Tests changed on purpose (owner approved; no assertion loosened): `fake_pump` and `ws_relays_calls_and_notes` gain a `Hello` arm answering `AllowedOnce`; `ws_tells_the_pump_when_a_ready_client_leaves` expectation changes (a client that only sends `initialize` now produces `Gone`: 0 ⇒ 1; the second client must initialize and be allowed before `initialized` makes it ready); the `reply()` helper also accepts `Route::Hello`; `status_tests` `StatusKind::Pending` ⇒ `Pending("Claude Code".into())`; `Call::Tool` gains `client` at its call sites.
 
@@ -228,7 +228,7 @@ Tests changed on purpose (owner approved; no assertion loosened): `fake_pump` an
 | `canceled_decision_denies` | decision channel dropped | client Denied, not remembered |
 | `second_initialize_keeps_first_name` | two `initialize` with different names | first name kept |
 | `gone_after_hello` | client leaves after `Hello` | pump receives `Gone` |
-| `status_pending_row` | `Pending("Claude Code")` | `("IDE: approve Claude Code", Warning)` |
+| `status_pending_row` | `Pending("Claude Code")` | `("Agents: approve Claude Code", Warning)` |
 | `once_remembered_for_the_session` | Allow until Zenith closes, same key reconnects | not asked again until restart |
 | `deny_remembered_until_restart` | Deny, same key reconnects | Denied without a prompt; asked again after server off/on |
 | `same_key_resolved_together` | two clients, same key, one decision | both resolved |
@@ -243,7 +243,7 @@ Tests changed on purpose (owner approved; no assertion loosened): `fake_pump` an
 
 | Do this | It should |
 |---|---|
-| Set `"zenith": {"ide_server": {"enabled": true}}`, open a project, connect Claude Code with `/ide` | A centred dialog "<name> wants to connect" over a dimmed window; the project name; check rows for what the client can do and a cross row for what it cannot; focus on Deny; status bar "IDE: approve <name>". Record the real `clientInfo.name` in fork-findings |
+| Set `"zenith": {"ide_server": {"enabled": true}}`, open a project, connect Claude Code with `/ide` | A centred dialog "<name> wants to connect" over a dimmed window; the project name; check rows for what the client can do and a cross row for what it cannot; focus on Deny; status bar "Agents: approve <name>". Record the real `clientInfo.name` in fork-findings |
 | Tab three times | Allow until Zenith closes, Always allow, back to Deny |
 | Shift+Tab | Moves backwards |
 | Click outside the dialog, or open the palette | The dialog stays; the client is still Pending |
@@ -254,7 +254,7 @@ Tests changed on purpose (owner approved; no assertion loosened): `fake_pump` an
 | Always allow, then restart | No prompt |
 | Palette "zenith ide server: forget connection approvals" | The connected client is dropped and asked again |
 | Two clients at once | One dialog at a time; the next is shown with a re-announcement, Deny focused |
-| Click the "IDE: approve" status item, or palette "approve connection" | The dialog opens |
+| Click the "Agents: approve" status item, or palette "approve connection" | The dialog opens |
 | VoiceOver | Announced as an alert dialog with its title and a message saying Allow until Zenith closes lasts until the server is turned off or Zenith restarts |
 | One Light and Zenith Dark | Readable; icons and text distinct |
 | A 64-character client name | The title wraps or truncates; no overflow |
@@ -320,7 +320,7 @@ Brief: `project-docs/plan/ui/feedback/2026-12-07-plan06-06.9-brief.md`.
 |---|---|
 | AI off (global `disable_ai` only; a per-project setting is not honoured). Checked first | "AI features are turned off." |
 | Server off | "The IDE server is off (zenith.ide_server.enabled)." |
-| A client is connected but not approved | "Approve Claude Code first: run 'zenith ide server: approve connection' from the command palette, or click 'IDE: approve' in the status bar." |
+| A client is connected but not approved | "Approve Claude Code first: run 'zenith ide server: approve connection' from the command palette, or click 'Agents: approve' in the status bar." |
 | No client | "Claude Code is not connected to this window. Run claude in a Zenith terminal, then type /ide." |
 | No editor | "Open a file in the editor first." |
 | Sent, selection | "Sent selection to Claude Code." |

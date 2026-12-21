@@ -46,7 +46,7 @@ use workspace::{Toast, Workspace, notifications::NotificationId};
 
 /// What `SendToClaudeCode` tells the user when it sends nothing, or when it sends with a caveat.
 pub(crate) const MENTION_OFF: &str = "The IDE server is off (zenith.ide_server.enabled).";
-pub(crate) const MENTION_PENDING: &str = "Approve Claude Code first: run 'zenith ide server: approve connection' from the command palette, or click 'IDE: approve' in the status bar.";
+pub(crate) const MENTION_PENDING: &str = "Approve Claude Code first: run 'zenith ide server: approve connection' from the command palette, or click 'Agents: approve' in the status bar.";
 pub(crate) const MENTION_NO_CLIENT: &str =
     "Claude Code is not connected to this window. Run claude in a Zenith terminal, then type /ide.";
 pub(crate) const MENTION_NO_EDITOR: &str = "Open a file in the editor first.";
@@ -198,7 +198,7 @@ fn release_token(cx: &mut App) {
 type HttpSetup = (TcpListener, u16, Arc<str>, TokenUse);
 
 /// Takes over `reuse` (the listener of the run being replaced) or binds `port` (0: any free
-/// one), and gets the token. Errors are the short text the status bar shows after "IDE: MCP".
+/// one), and gets the token. Errors are the reason the tooltip gives for "Agents: MCP off".
 fn http_listener(
     port: u16,
     reuse: Option<TcpListener>,

@@ -254,7 +254,7 @@ async fn http_port_in_use(cx: &mut TestAppContext) {
     );
     assert_eq!(
         status_text(&shown).map(|(text, _)| text.to_string()),
-        Some(format!("IDE: MCP off, port {port} in use"))
+        Some("Agents: MCP off".to_string())
     );
     assert!(
         env.server

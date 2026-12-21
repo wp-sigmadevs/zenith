@@ -264,7 +264,7 @@ A test that hangs is a failure (fork rule).
      `stop`: `remove_lockfile` first, then drop `http`, `ws`; state `Off`; clients `connected = false`. Also remove the lock file in `cx.on_app_quit` (pattern `lsp_store.rs:5003`); `start` sweeps stale Zenith locks (S5).
      `pub fn regenerate_token(&mut self, cx)` ⇒ `stop` + `start` (new token, lockfile rewritten).
      Per-window ownership: `cx.observe_new(|workspace: &mut Workspace, window, cx| { if window.is_none() || !workspace.project().read(cx).is_local() { return } let server = cx.new(|cx| IdeServer::new(workspace, cx)); /* store in IdeServers */ })`. Workspace has no generic slot: keep `IdeServers(HashMap<EntityId /*workspace*/, Entity<IdeServer>>)` as a `Global`, inserted here and removed on workspace release (`cx.on_release` of the workspace entity). Local check: `project.read(cx).is_local()` (`project/src/project.rs:3155`).
-  2. `status.rs`: `IdeStatus` item added with `status_bar.add_left_item` (copy `zenith_agent_review/src/status.rs:26-34`), text by `pub fn status_text(state: &ServerState, clients: &[ClientInfo]) -> Option<(String, Color)>`: Off ⇒ `None` (hidden; Decision 1); Listening, no connected ⇒ `("IDE :{port} listening", Muted)`; any client `consent == Pending` ⇒ `("IDE: approve {name}", Warning)`; connected ⇒ `("IDE: {names joined by ", "}", Muted)`; Error ⇒ `("IDE server error", Error)`. Click ⇒ `OpenSettings`.
+  2. `status.rs`: `IdeStatus` item added with `status_bar.add_left_item` (copy `zenith_agent_review/src/status.rs:26-34`), text by `pub fn status_text(state: &ServerState, clients: &[ClientInfo]) -> Option<(String, Color)>`: Off ⇒ `None` (hidden; Decision 1); Listening, no connected ⇒ `("Agents: ready", Muted)` (port in the tooltip); any client `consent == Pending` ⇒ `("Agents: approve {name}", Warning)`; connected ⇒ `("Agents: {n} connected", Muted)`; Error ⇒ `("Agents: server error", Error)`. Click ⇒ `OpenSettings`.
   3. Actions: `actions!(zenith_ide_server, [OpenSettings, RegenerateToken, CopyMcpCommand])` (OpenSettings view in 54.7).
 - Tests:
   - `status_text_cases`: the five literal strings above for constructed states.
@@ -366,7 +366,7 @@ Running app, `"zenith": { "ide_server": { "enabled": true } }`, next to board 62
 - [ ] `claude` in a Zenith terminal, `/ide`: consent modal "Claude Code wants to connect", focus ring starts on `Deny` (a stray Enter denies), Tab → `Allow until Zenith closes` → `Always allow…` → `Deny`, Esc denies.
 - [ ] After Allow: table row "Claude Code · Connected · <project> · <last tool> · <calls>"; status bar "IDE: Claude Code".
 - [ ] Ask Claude Code to edit a file: "Proposed: <file>" tab with diff, Accept writes and ⌘Z undoes; Reject leaves the file.
-- [ ] Set the port to one in use: red banner "Port N is already in use", status bar "IDE server error" in red.
+- [ ] Set the port to one in use: red banner "Port N is already in use", status bar "Agents: server error" in red.
 - [ ] Turn off: status item disappears; server-off texts shown; port field disabled.
 - [ ] No agents: empty text and the copy command includes `--header "Authorization: Bearer …"`.
 - [ ] Call log lists each call newest first with ms or "awaiting you".

@@ -7,7 +7,10 @@ use crate::{
         CallLogEntry, CallOutcome, CallsTap, IdeServer, LOG_CAP, LockDirOverride, ServerTap,
         bounded,
     },
-    status::{IdeStatus, StatusKind, Tone, status_description, status_text, tone_color},
+    status::{
+        IdeStatus, StatusKind, Tone, status_description, status_hint, status_text, status_tooltip,
+        tone_color,
+    },
     ws::Call,
 };
 use futures::channel::oneshot;
@@ -24,28 +27,96 @@ fn status_text_cases() {
     assert_eq!(status_text(&StatusKind::Off), None);
     assert_eq!(
         status_text(&StatusKind::Listening { port: 52814 }),
-        Some(("IDE :52814 listening".into(), Tone::Muted))
+        Some(("Agents: ready".into(), Tone::Muted))
     );
     assert_eq!(
         status_text(&StatusKind::Pending("Claude Code".into())),
-        Some(("IDE: approve Claude Code".into(), Tone::Warning))
+        Some(("Agents: approve Claude Code".into(), Tone::Warning))
     );
     assert_eq!(
         status_text(&StatusKind::Connected(1)),
-        Some(("IDE: 1 agent connected".into(), Tone::Muted))
+        Some(("Agents: 1 connected".into(), Tone::Muted))
     );
     assert_eq!(
         status_text(&StatusKind::Connected(3)),
-        Some(("IDE: 3 agents connected".into(), Tone::Muted))
+        Some(("Agents: 3 connected".into(), Tone::Muted))
     );
     assert_eq!(
         status_text(&StatusKind::HttpError("port 52814 in use".into())),
-        Some(("IDE: MCP off, port 52814 in use".into(), Tone::Warning))
+        Some(("Agents: MCP off".into(), Tone::Warning))
     );
     assert_eq!(
         status_text(&StatusKind::Error("port in use".into())),
-        Some(("IDE server error".into(), Tone::Error))
+        Some(("Agents: server error".into(), Tone::Error))
     );
+}
+
+#[test]
+fn status_tooltip_cases() {
+    assert_eq!(status_tooltip(&StatusKind::Off), None);
+    assert_eq!(
+        status_tooltip(&StatusKind::Listening { port: 52814 }),
+        Some(
+            "IDE server on 127.0.0.1:52814. Run `claude` in the terminal and type /ide to connect."
+                .into()
+        )
+    );
+    assert_eq!(
+        status_tooltip(&StatusKind::Pending("Claude Code".into())),
+        Some("Claude Code wants to connect to the IDE server. Click to review the request.".into())
+    );
+    assert_eq!(
+        status_tooltip(&StatusKind::HttpError("port 52814 in use".into())),
+        Some(
+            "MCP over HTTP could not start: port 52814 in use. Agents that connect another way still work."
+                .into()
+        )
+    );
+    assert_eq!(
+        status_tooltip(&StatusKind::Connected(1)),
+        Some("1 agent is connected to the IDE server.".into())
+    );
+    assert_eq!(
+        status_tooltip(&StatusKind::Connected(3)),
+        Some("3 agents are connected to the IDE server.".into())
+    );
+    assert_eq!(
+        status_tooltip(&StatusKind::Error("could not start".into())),
+        Some("The IDE server failed: could not start. Agents cannot connect.".into())
+    );
+}
+
+/// The visible label never carries a port, and no label says "Zed".
+#[test]
+fn labels_carry_no_ports_or_ids() {
+    for kind in [
+        StatusKind::Listening { port: 52814 },
+        StatusKind::HttpError("port 52814 in use".into()),
+        StatusKind::Connected(2),
+        StatusKind::Error("port 52814 in use".into()),
+    ] {
+        let (text, _) = status_text(&kind).unwrap();
+        assert!(text.starts_with("Agents: "), "{text}");
+        assert!(!text.contains("52814"), "{text}");
+        assert!(!text.contains("Zed"), "{text}");
+    }
+}
+
+#[test]
+fn status_hint_joins_tooltip_and_description() {
+    let error = StatusKind::Error("could not start".into());
+    assert_eq!(
+        status_hint(&error, 2, Some(52814)),
+        Some(
+            "The IDE server failed: could not start. Agents cannot connect. MCP over HTTP is listening on port 52814, 2 connected"
+                .into()
+        )
+    );
+    assert_eq!(
+        status_hint(&StatusKind::Connected(2), 2, None),
+        Some("2 agents are connected to the IDE server.".into())
+    );
+    assert_eq!(status_hint(&StatusKind::Off, 0, None), None);
 }
 
 #[test]
@@ -332,7 +403,7 @@ async fn status_pending_row(cx: &mut TestAppContext) {
     assert_eq!(kind(&server, cx), StatusKind::Pending("Claude Code".into()));
     assert_eq!(
         status_text(&kind(&server, cx)),
-        Some(("IDE: approve Claude Code".into(), Tone::Warning))
+        Some(("Agents: approve Claude Code".into(), Tone::Warning))
     );
     assert_eq!(rx.try_recv(), Ok(None), "no answer before the user decides");
     decide_front(&server, Consent::AllowedOnce, cx);
@@ -491,6 +562,9 @@ fn pending_status_item_is_keyboard_operable(cx: &mut TestAppContext) {
 #[test]
 fn the_item_gives_the_description_to_assistive_technology() {
     let source = include_str!("status.rs");
-    assert!(source.contains("status_description(&self.kind, self.connected, self.http_port)"));
+    assert!(source.contains("status_hint(&self.kind, self.connected, self.http_port)"));
+    assert!(source.contains("status_description(kind, connected, http_port)"));
+    // The details (port, reason) live in the tooltip, not in the visible label.
+    assert!(source.contains("this.tooltip(ZTooltip::text(tip))"));
     assert!(source.contains("this.aria_description(hint)"));
 }
