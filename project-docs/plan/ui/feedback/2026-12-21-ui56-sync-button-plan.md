@@ -68,3 +68,10 @@ Title-bar button aria-label "Sign in to Settings Sync" or the status label; aria
 T1 by path; no regex/loop/timeout/exemption; fn-pointer global set once on the main thread. Upstream touches: 0. One chunk, gpui-ui-engineer (Sonnet). Gates: `cargo test -p zenith_settings_sync status`, `-p zenith_title_bar`, `-p zenith_ui`, `-p zenith`; `cargo check -p zenith`; clippy on all four. Review: code-reviewer, accessibility-engineer, ux-reviewer.
 
 Open (planner): Lucide cloud-sync icon unverified; pre-existing gear button has no aria_label (out of scope).
+
+## Owner decisions (2026-12-21)
+
+- Test 1 (`look_follows_status`): yes, change the Synced/Ready expected icon path only.
+- Ready = "Sync on", RateLimited = "Sync paused": yes.
+- Text hides below 900 px window width: yes.
+- Icon: Lucide's cloud-sync shape if Lucide has one (ISC, one licence-list line), else draw our own.
