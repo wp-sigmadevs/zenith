@@ -23,6 +23,8 @@ use crate::{Status, SyncSettings, github::gist_page};
 const GROUP_LABEL: &str = "What to sync";
 const SYNCING_NOTE: &str = "Changes apply from the next sync";
 const OPEN_GIST_LABEL: &str = "Open gist on GitHub";
+/// What the link shows; the label above is what a screen reader says.
+const OPEN_GIST_TEXT: &str = "Open gist";
 const OPEN_GIST_HINT: &str = "Opens the gist in your browser";
 pub(super) const OPEN_GIST_ID: &str = "zenith-settings-sync-open-gist";
 
@@ -165,7 +167,7 @@ impl SettingsSyncModal {
         }
     }
 
-    /// `Open gist on GitHub`: a link for a screen reader, a Tab stop, Enter and Space open it.
+    /// `Open gist`: a link for a screen reader, a Tab stop, Enter and Space open it.
     pub(super) fn gist_link(&self, tab: isize, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors();
         // The accent text must read on the dialog's own surface, as it does in a `ZButton` link.
@@ -183,18 +185,28 @@ impl SettingsSyncModal {
                     .tab_index(tab)
                     .focus_ring(tokens::R_CTL, cx)
                     .cursor_pointer()
-                    .px(px(10.))
-                    .py(px(6.))
+                    .px(px(4.))
+                    .py(px(2.))
                     // Enter also dispatches the base keymap's menu::Confirm; handled here, as
                     // `ZButton` does. Space comes through `on_click` (a focused div clicks on it).
                     .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| this.open_gist(cx)))
                     .on_click(cx.listener(|this, _, _, cx| this.open_gist(cx)))
                     .child(
-                        div()
-                            .text_size(tokens::FS_BASE)
-                            .text_color(accent)
-                            .underline()
-                            .child(OPEN_GIST_LABEL),
+                        h_flex()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(tokens::FS_BASE)
+                                    .text_color(accent)
+                                    .underline()
+                                    .child(OPEN_GIST_TEXT),
+                            )
+                            // Decorative: the label says where the link goes.
+                            .child(
+                                Icon::new(IconName::ArrowUpRight)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Custom(accent)),
+                            ),
                     ),
             )
             .into_any_element()

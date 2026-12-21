@@ -456,9 +456,10 @@ async fn tab_cycles_the_section(cx: &mut TestAppContext) {
             dialog.sign_in_focus.clone(),
         ]
     });
+    let details = dialog.read_with(cx, |dialog, _| dialog.details_focus.clone());
     assert!(focused(cx, &handles[0]));
-    // The four kind checkboxes (no handle of their own) come first (56.6e-5c). The gist link does
-    // not: this Mac is signed in to another account, so it is not linked here.
+    // The four kind checkboxes (no handle of their own) come first (56.6e-5c), then Details. The
+    // gist link does not: this Mac is signed in to another account, so it is not linked here.
     for _ in 0..4 {
         cx.simulate_keystrokes("tab");
         assert!(
@@ -466,6 +467,8 @@ async fn tab_cycles_the_section(cx: &mut TestAppContext) {
             "a kind checkbox comes next"
         );
     }
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &details), "then Details");
     // Forward from the status row through the buttons, past the close button, and round.
     for (at, what) in [
         (1, "Sign out"),

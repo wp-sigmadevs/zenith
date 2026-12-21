@@ -41,7 +41,7 @@ pub(super) fn is_signed_out(status: &Status, account: Option<&str>) -> bool {
 
 /// The GitHub mark in a tile. The tile sits on the field background; the mark is an outline, so
 /// "full colour" is the default text colour.
-fn github_tile(window: &Window, cx: &App) -> impl IntoElement {
+pub(super) fn github_tile(window: &Window, cx: &App) -> impl IntoElement {
     // The mark is exactly `MARK` px whatever the window's rem size is.
     let mark = rems(MARK / f32::from(window.rem_size()));
     h_flex()

@@ -149,8 +149,8 @@ async fn a_change_from_outside_updates_the_checkboxes_and_keeps_focus(cx: &mut T
     let dialog = open(&fx, cx);
     let status = handle(cx, &dialog, |d| d.status_focus.clone());
     cx.update(|window, cx| status.focus(window, cx));
-    // Status row, Settings, Keymap.
-    cx.simulate_keystrokes("tab tab");
+    // Status row, link, Settings, Keymap.
+    cx.simulate_keystrokes("tab tab tab");
     let on_keymap = cx.update(|window, cx| window.focused(cx)).expect("a focus");
     assert_ne!(on_keymap, status);
 
@@ -277,23 +277,29 @@ async fn the_link_goes_when_sync_is_switched_off(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn tab_goes_status_checkboxes_link_buttons(cx: &mut TestAppContext) {
+async fn tab_goes_status_link_checkboxes_details_buttons(cx: &mut TestAppContext) {
     let (fx, cx, fake) = signed_in(cx).await;
     let dialog = open(&fx, cx);
-    let [status, link, sign_out, sync_now] = [
+    let [status, link, details, sign_out, change, sync_now] = [
         |d: &SettingsSyncModal| d.status_focus.clone(),
         |d: &SettingsSyncModal| d.open_github_focus.clone(),
+        |d: &SettingsSyncModal| d.details_focus.clone(),
         |d: &SettingsSyncModal| d.sign_out_focus.clone(),
+        |d: &SettingsSyncModal| d.change_passphrase_focus.clone(),
         |d: &SettingsSyncModal| d.sync_now_focus.clone(),
     ]
     .map(|pick| handle(cx, &dialog, pick));
     cx.update(|window, cx| status.focus(window, cx));
 
+    // The link is in the card, under the status row, so it comes first.
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &link), "the link comes first");
+
     // Four checkboxes in the order drawn: Enter on each writes its own key.
     for key in KEYS {
         cx.simulate_keystrokes("tab");
         assert!(
-            !focused(cx, &link) && !focused(cx, &sign_out),
+            !focused(cx, &link) && !focused(cx, &details) && !focused(cx, &sign_out),
             "{key} first"
         );
         reset(&fake).await;
@@ -304,16 +310,19 @@ async fn tab_goes_status_checkboxes_link_buttons(cx: &mut TestAppContext) {
             "the next stop is {key}"
         );
     }
-    cx.simulate_keystrokes("tab");
-    assert!(focused(cx, &link), "then the link");
-    cx.simulate_keystrokes("tab");
-    assert!(focused(cx, &sign_out), "then Sign out");
-    cx.simulate_keystrokes("tab");
-    assert!(focused(cx, &sync_now), "then Sync now");
+    for (handle, what) in [
+        (&details, "Details"),
+        (&sign_out, "Sign out"),
+        (&change, "Change passphrase"),
+        (&sync_now, "Sync now"),
+    ] {
+        cx.simulate_keystrokes("tab");
+        assert!(focused(cx, handle), "then {what}");
+    }
 
-    // Backwards: Sign out, the link, then the last checkbox (Themes).
-    cx.simulate_keystrokes("shift-tab shift-tab");
-    assert!(focused(cx, &link));
+    // Backwards: Change passphrase, Sign out, Details, then the last checkbox (Themes).
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+    assert!(focused(cx, &details));
     cx.simulate_keystrokes("shift-tab");
     reset(&fake).await;
     enter(cx);
@@ -460,7 +469,8 @@ async fn space_on_a_checkbox_toggles_it_once(cx: &mut TestAppContext) {
     let dialog = open(&fx, cx);
     let status = handle(cx, &dialog, |d| d.status_focus.clone());
     cx.update(|window, cx| status.focus(window, cx));
-    cx.simulate_keystrokes("tab");
+    // Status row, link, Settings.
+    cx.simulate_keystrokes("tab tab");
     let writes = count_setting_changes(cx);
     cx.simulate_keystrokes("space");
     key_up(cx, "space");
@@ -475,7 +485,8 @@ async fn a_keyboard_toggle_during_a_run_keeps_focus_on_the_checkbox(cx: &mut Tes
     let dialog = open(&fx, cx);
     let status = handle(cx, &dialog, |d| d.status_focus.clone());
     cx.update(|window, cx| status.focus(window, cx));
-    cx.simulate_keystrokes("tab tab");
+    // Status row, link, Settings, Keymap.
+    cx.simulate_keystrokes("tab tab tab");
     let on_keymap = focus_of(cx).expect("a focus");
     assert_ne!(on_keymap, status);
 

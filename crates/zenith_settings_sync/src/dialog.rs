@@ -36,6 +36,7 @@ use rollback::RollbackModel;
 use steps::{CodeShown, PassFields, StepKind, step_kind};
 use sync_kinds::Kind;
 
+mod card;
 mod conflicts;
 mod exec;
 mod exec_full;
@@ -228,6 +229,9 @@ pub(crate) struct SettingsSyncModal {
     rollback: Option<RollbackModel>,
     /// Focus inside the kind checkboxes' group (not a Tab stop): the dialog moves it when they go.
     kinds_focus: FocusHandle,
+    /// The "Never synced" line shows all of its text (the Details toggle).
+    never_open: bool,
+    pub(crate) details_focus: FocusHandle,
     pub(crate) status_focus: FocusHandle,
     pub(crate) submit_focus: FocusHandle,
     pub(crate) cancel_focus: FocusHandle,
@@ -297,6 +301,8 @@ impl SettingsSyncModal {
             exec_stale: false,
             rollback: None,
             kinds_focus: cx.focus_handle(),
+            never_open: false,
+            details_focus: cx.focus_handle(),
             keep_local_focus: cx.focus_handle(),
             use_remote_focus: cx.focus_handle(),
             merge_focus: cx.focus_handle(),
@@ -473,7 +479,9 @@ impl SettingsSyncModal {
             let kinds_gone = !self.kinds_shown(cx) && self.kinds_focus.contains_focused(window, cx);
             let link_gone =
                 self.gist_link_target(cx).is_none() && self.open_github_focus.is_focused(window);
-            if kinds_gone || link_gone {
+            // The Details toggle goes with the account line it belongs to (a sign-out).
+            let details_gone = self.account(cx).is_none() && self.details_focus.is_focused(window);
+            if kinds_gone || link_gone || details_gone {
                 self.landing(&status).clone().focus(window, cx);
             }
         }
@@ -522,7 +530,16 @@ impl SettingsSyncModal {
         self.sync.read(cx).rekey_unclear() && needs_attention(status)
     }
 
-    fn status_row_element(&self, status: &Status, cx: &App) -> Option<impl IntoElement> {
+    /// The login of the account this Mac is signed in to. A run holds the GitHub client (`login`
+    /// is `None` then), the link does not change.
+    fn account(&self, cx: &App) -> Option<String> {
+        let sync = self.sync.read(cx);
+        sync.login()
+            .or_else(|| sync.signed_in_login())
+            .map(str::to_owned)
+    }
+
+    fn status_row_element(&self, status: &Status, cx: &App) -> Option<impl IntoElement + use<>> {
         let look = look(status)?;
         let (role, _) = status_row(status)?;
         let colors = cx.theme().colors();
@@ -547,10 +564,9 @@ impl SettingsSyncModal {
                             row.aria_description(UNCLEAR)
                         })
                         .gap(px(8.))
-                        .px(px(10.))
-                        .py(px(8.))
+                        .px(px(4.))
+                        .py(px(2.))
                         .rounded(tokens::R_CARD)
-                        .bg(colors.element_background)
                         .focus_ring_inset(cx)
                         .child(icon)
                         .child(
@@ -666,7 +682,7 @@ impl Render for SettingsSyncModal {
         let (notice, exec_stale) = (self.notice, self.exec_stale);
         let wanted = buttons(&status, login.is_some());
         let colors = cx.theme().colors();
-        let (text, muted) = (colors.text, colors.text_muted);
+        let muted = colors.text_muted;
         let this = cx.entity().downgrade();
 
         let mut dialog =
@@ -678,7 +694,15 @@ impl Render for SettingsSyncModal {
 
         // The account line and the kind checkboxes need it, and so does the banner: a run holds
         // the GitHub client (`login` is `None` then), the link does not change.
-        let account = login.or_else(|| self.sync.read(cx).signed_in_login().map(str::to_owned));
+        let account = login.or_else(|| self.account(cx));
+        let hero = status == Status::Off || wanted.sign_in;
+        // Tab order: the close button (0), the status row (1), the gist link (2) when it shows,
+        // the kind checkboxes, the Details toggle, then the buttons left to right.
+        let mut index = 1;
+        let mut next = move || {
+            index += 1;
+            index
+        };
         if section::is_signed_out(&status, account.as_deref()) {
             // The banner is the status stop; the status row would repeat the Sign in button.
             dialog = dialog.child(section::signed_out(
@@ -686,8 +710,11 @@ impl Render for SettingsSyncModal {
                 self.rekey_unclear_shown(&status, cx),
                 cx,
             ));
-        } else if let Some(row) = self.status_row_element(&status, cx) {
-            dialog = dialog.child(row);
+        } else {
+            let link_tab = self.gist_link_target(cx).is_some().then(&mut next);
+            // The hero has the tile when it shows.
+            let card = self.account_card(&status, account.as_deref(), !hero, link_tab, window, cx);
+            dialog = dialog.children(card);
         }
         // The last passphrase change may be in effect although this Mac has no key for it: right
         // under the status, where the user reads what went wrong.
@@ -699,25 +726,8 @@ impl Render for SettingsSyncModal {
             );
         }
         // The hint says what `Turn on` does; the sign-in state has the third row for it.
-        if status == Status::Off || wanted.sign_in {
+        if hero {
             dialog = dialog.child(section::hero(wanted.turn_on, window, cx));
-        }
-        // Tab order: the close button (0), the status row (1), the kind checkboxes and the gist
-        // link when they show (they sit above the buttons), then the buttons left to right.
-        let mut index = 1;
-        let mut next = move || {
-            index += 1;
-            index
-        };
-        // A run holds the GitHub client, so `login` is `None` while one goes; the link does not
-        // change, so the account line, the kind checkboxes (which stay usable) and the gist link
-        // stay and nothing moves.
-        if let Some(account) = &account {
-            dialog = dialog.child(paragraph(
-                "zenith-settings-sync-account",
-                format!("Signed in to GitHub as @{account}"),
-                text,
-            ));
         }
         if self.kinds_shown(cx) {
             let first = next();
@@ -725,13 +735,10 @@ impl Render for SettingsSyncModal {
                 next();
             }
             dialog = dialog.child(self.kind_checkboxes(first, cx));
-            if self.gist_link_target(cx).is_some() {
-                dialog = dialog.child(self.gist_link(next(), cx));
-            }
         }
         // The dialog is centred, so a line that came and went with a run would move everything.
         if account.is_some() {
-            dialog = dialog.child(paragraph("zenith-settings-sync-never", NEVER_SYNCED, muted));
+            dialog = dialog.child(self.never_synced(next(), muted, cx));
         } else if let Some(notice) = notice {
             dialog = dialog.child(
                 div()
@@ -769,6 +776,8 @@ impl Render for SettingsSyncModal {
             dialog = dialog.footer(
                 div()
                     .debug_selector(|| "zenith-settings-sync-sign-out".into())
+                    // The one button on the left; the rest sit on the right, the main one last.
+                    .mr_auto()
                     .child(button),
             );
         }
@@ -787,6 +796,9 @@ impl Render for SettingsSyncModal {
                             })),
                     ),
             );
+        }
+        if let Some(button) = self.change_passphrase_button(&status, next(), cx) {
+            dialog = dialog.footer(button);
         }
         if wanted.try_again {
             dialog = dialog.footer(
@@ -822,9 +834,6 @@ impl Render for SettingsSyncModal {
                     .debug_selector(|| "zenith-settings-sync-sync-now".into())
                     .child(button),
             );
-        }
-        if let Some(button) = self.change_passphrase_button(&status, next(), cx) {
-            dialog = dialog.footer(button);
         }
         if wanted.sign_in {
             dialog = dialog.footer(

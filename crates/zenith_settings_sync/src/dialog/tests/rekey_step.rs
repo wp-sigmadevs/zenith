@@ -452,23 +452,26 @@ async fn a_refused_rekey_keeps_the_step_and_says_why(cx: &mut TestAppContext) {
     assert_eq!(typed(cx, &dialog), (String::new(), String::new()));
 }
 
-/// C8: the section's Tab order: status row, the checkboxes and the link, Sign out, Sync now, then
-/// Change passphrase, then the close button and round.
+/// C8: the section's Tab order: status row, the gist link, the checkboxes, Details, Sign out,
+/// Change passphrase, Sync now, then the close button and round.
 #[gpui::test]
 async fn section_tab_order_with_change_passphrase(cx: &mut TestAppContext) {
     let (fx, cx) = ready(cx).await;
     let dialog = open(&fx, cx);
-    let [status, link, sign_out, sync_now, change] = dialog.read_with(cx, |dialog, _| {
+    let [status, link, details, sign_out, sync_now, change] = dialog.read_with(cx, |dialog, _| {
         [
             dialog.status_focus.clone(),
             dialog.open_github_focus.clone(),
+            dialog.details_focus.clone(),
             dialog.sign_out_focus.clone(),
             dialog.sync_now_focus.clone(),
             dialog.change_passphrase_focus.clone(),
         ]
     });
-    let all = [&status, &link, &sign_out, &sync_now, &change];
+    let all = [&status, &link, &details, &sign_out, &sync_now, &change];
     cx.update(|window, cx| status.focus(window, cx));
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &link), "the gist link comes next");
     for _ in 0..4 {
         cx.simulate_keystrokes("tab");
         assert!(
@@ -477,10 +480,10 @@ async fn section_tab_order_with_change_passphrase(cx: &mut TestAppContext) {
         );
     }
     for (handle, what) in [
-        (&link, "the gist link"),
+        (&details, "Details"),
         (&sign_out, "Sign out"),
-        (&sync_now, "Sync now"),
         (&change, "Change passphrase"),
+        (&sync_now, "Sync now"),
     ] {
         cx.simulate_keystrokes("tab");
         assert!(focused(cx, handle), "{what} comes next");
@@ -493,7 +496,7 @@ async fn section_tab_order_with_change_passphrase(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("tab");
     assert!(focused(cx, &status), "and round to the status row");
     cx.simulate_keystrokes("shift-tab shift-tab");
-    assert!(focused(cx, &change), "backwards wraps to the last button");
+    assert!(focused(cx, &sync_now), "backwards wraps to the last button");
 }
 
 /// Enter on the focused button opens the form, and focus lands in its first field.
@@ -721,12 +724,12 @@ async fn the_unclear_note_is_under_the_status_row_and_the_row_says_it(cx: &mut T
         .debug_bounds("zenith-settings-sync-status-row")
         .expect("the status row");
     let banner = cx.debug_bounds(UNCLEAR_BANNER).expect("the note");
-    let account = cx
-        .debug_bounds("zenith-settings-sync-account")
-        .expect("the account line");
+    let card = cx
+        .debug_bounds("zenith-settings-sync-card")
+        .expect("the account card");
     assert!(
-        banner.origin.y >= row.bottom() && banner.bottom() <= account.origin.y,
-        "the note sits between the status row and the account line: {row:?} {banner:?} {account:?}"
+        banner.origin.y >= row.bottom() && banner.origin.y >= card.bottom(),
+        "the note sits under the status row and the card: {row:?} {card:?} {banner:?}"
     );
     let rows: Vec<_> = a11y_nodes(cx)
         .into_iter()
