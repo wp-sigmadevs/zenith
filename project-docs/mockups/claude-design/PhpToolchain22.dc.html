@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>22 · PHP toolchain</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&amp;display=swap">
+<style>
+body{margin:0;background:#131416}
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap");
+:root{--bg-canvas:#131416;      
+  --bg-ring:#1e1f22;        
+  --bg-window:#2b2d30;      
+  --bg-editor:#282c34;      
+  --bg-field:#31343a;       
+  --bg-hint:#363c44;        
+  --border:#393b40;
+  
+  --sel:#2a4371;            
+  --tab-active:#233558;
+  --accent:#538af9;         
+  --accent-text:#8fb6ff;
+  --accent-hover:#a9c4ff;
+  --primary:#2f6be0;        
+  --primary-hover:#2a62d4;  
+  --on-primary:#ffffff;     
+  --agent:#ff8b55;          
+  --agent-bg:rgba(255,122,61,.14);
+  --hover:rgba(255,255,255,.08);
+  --hl-line:rgba(255,255,255,.06);   
+  --match-bg:rgba(83,138,249,.30);   
+  --track-off:#4a4d54;               
+  --badge-bg:#4a5b8c;                
+  --icon-dim:#7d8bb0;                
+  --line-on-primary:rgba(255,255,255,.4); --line-on-primary-dim:rgba(255,255,255,.3);  
+  --kbd-on-primary-bg:rgba(0,0,0,.22);    --kbd-on-primary-line:rgba(255,255,255,.25); 
+  --row-tint:rgba(255,255,255,.04);       
+  --focus-halo:rgba(83,138,249,.35);      
+  
+  --text:#dfe1e5;
+  --text-2:#b4b7be;
+  --text-3:#9a9da4;         
+  --text-dis:#6b6e75;       
+  --linenum:#495162;
+  --indent-guide:#3b4048;
+  
+  --ok:#7cbf92;
+  --err:#f44747;            
+  --warn:#ff8c00;
+  --err-text:#ff7b72;       
+  --warn-text:#ffb257;      
+  --warn-bg:#44321d;
+  --err-bg:rgba(244,71,71,.14);
+  --ok-bg:rgba(109,176,131,.14);
+  --info-bg:rgba(83,138,249,.14);
+  
+  --err-soft:#ff8a8a;  --err-soft-2:#ff8f8f;   
+  --ok-soft:#8fd0a4;   --warn-soft:#ffb25e; --warn-soft-2:#ffb866;    
+  --ok-bg-2:rgba(109,176,131,.16); --err-bg-2:rgba(244,71,71,.16); --err-bg-3:rgba(244,71,71,.12);  
+  
+  --av-1:#8a4a7c; --av-2:#4a7c6a; --av-3:#7c6a4a;   
+  --syn-kw-2:#c678dd;                               
+  --brand-a:#e8326a; --brand-b:#2a7de1;             
+  
+  --r-window:12px; --r-modal:12px; --r-island:10px; --r-popover:10px; --r-card:8px;
+  --r-rail:7px; --r-search:7px; --r-ctl:6px; --r-badge:5px; --r-key:4px; --r-pill:999px;
+  --r-hair:2px;  
+  
+  --h-titlebar:42px; --w-rail:40px; --rail-btn:30px; --gap-island:5px;
+  --h-tab:36px; --h-crumb:28px; --h-status:26px; --h-row:24px; --h-panel-head:36px;
+  --w-panel:300px; --h-btn:24px;  --h-btn-lg:32px;  --h-pill:20px;
+  --h-input:26px; --w-modal:640px;   
+  
+  --font:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+  --fs-caps:11px; --fs-pill:11px; --fs-small:12px; --fs-base:13px; --fs-head:14px; --fs-title:16px; --fs-display:20px;
+  --track-caps:.06em;  
+  --fs-code:13.5px; --lh-code:24px;
+  
+  --dur-spin:.75s; --dur-pop:120ms; --dur-dialog-in:150ms; --dur-dialog-out:100ms; --dur-toast:200ms; --delay-tooltip:500ms;
+  --ease-out:cubic-bezier(.23,1,.32,1);
+  
+  --scrim:rgba(19,20,22,.62);                  
+  --shadow-pop:0 12px 36px rgba(0,0,0,.5);
+  --shadow-float:0 18px 48px rgba(0,0,0,.6);   
+  --shadow-dialog:0 24px 64px rgba(0,0,0,.6);  
+  --shadow-dialog-lg:0 24px 70px rgba(0,0,0,.6);  
+  --shadow-menu:0 12px 32px rgba(0,0,0,.5);    
+  --shadow-window:0 30px 80px rgba(0,0,0,.55); 
+  
+  --ring-island:0 0 0 1px var(--bg-ring); --ring-border:0 0 0 1px var(--border); --ring-gap:0 0 0 2px var(--bg-window);
+  
+  --syn-text:#abb2bf; --syn-kw:#c88da2; --syn-str:#98c379; --syn-num:#d19a66; --syn-fn:#61afef;
+  --syn-var:#e8767f; --syn-cls:#649fc4; --syn-ns:#63b7c0; --syn-key:#e5c07b; --syn-meth:#4fb3be; --syn-com:#939aa6;
+  --syn-brace:#d8b860; --syn-paren:#6cb463; --syn-const:#d4886a;  
+  --alt-kw:#cf8e6d; --alt-str:#6aab73; --alt-fn:#56a8f5; --alt-var:#c77dbb; --alt-com:#7a7e85;  
+  
+  --diff-add-bg:rgba(109,176,131,.17); --diff-add-word:rgba(109,176,131,.38);
+  --diff-del-bg:rgba(244,71,71,.15);   --diff-del-word:rgba(244,71,71,.36);
+  --diff-mod-bg:rgba(83,138,249,.17);  --diff-mod-word:rgba(83,138,249,.38);
+  --conflict-bg:rgba(255,140,0,.17);   --conflict-word:rgba(255,140,0,.34);
+  
+  --stop-bg:rgba(83,138,249,.30);      
+  --stop-line:rgba(83,138,249,.75);    
+  --client-bg:rgba(83,138,249,.18);    
+  --logo-deep:#1b1446; --logo-mid:#2a1d6b; --logo-spark:#fff4d6;   
+  --term-bg:#1e1f22;                   
+  --lang-php:#7e57c2; --lang-js:#d8b860; --lang-sh:#7cbf92; --lang-http:#4fb3be; --lang-ts:#50a8ff;  
+  --tl-red:#ff5f57; --tl-yellow:#febc2e; --tl-green:#28c840;                                          
+  --flame-core:#2e4f94; --flame-plugin:#8a4a22; --flame-vendor:#4a4d55; --flame-internal:#2f6a46;}
+@media (prefers-contrast:more){.zb22{--border:#5a5d63;--text-2:#d2d5db;--text-3:#c4c7cd;--text-dis:#9498a0;--linenum:#9aa2b2}
+.zb22 :focus-visible{outline-width:3px}}
+.zb22 .num{font-variant-numeric:tabular-nums}
+.zb22 *{box-sizing:border-box}
+.zb22{margin:0;background:var(--bg-canvas);color:var(--text);font:400 var(--fs-base)/1.4 var(--font)}
+.zb22 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.zb22 .mono{font-family:var(--mono)}
+@media (prefers-reduced-motion:reduce){.zb22 *{animation:none!important;transition:none!important}}
+.zb22{background:var(--bg-canvas)}
+.zb22 .board{width:1640px;padding:26px 36px 44px;background:var(--bg-canvas);position:relative}
+.zb22 .bh{display:flex;align-items:baseline;gap:14px;margin:0 0 14px}
+.zb22 .bh h1{margin:0;font:600 var(--fs-display)/1.3 var(--font);color:var(--text)}
+.zb22 .bh .no{font:600 var(--fs-small) var(--mono);color:var(--accent-text)}
+.zb22 .bh p{margin:0;color:var(--text-3);font-size:var(--fs-base)}
+.zb22 .sec{margin:26px 0 12px;font:600 var(--fs-caps)/1 var(--font);letter-spacing:.09em;text-transform:uppercase;color:var(--text-3)}
+.zb22 .sec b{color:var(--accent-text);font-weight:600}
+.zb22 svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;display:block}
+.zb22 svg.i.s{width:14px;height:14px}
+.zb22 svg.i.l{width:20px;height:20px}
+.zb22 .spin{animation:sp var(--dur-spin) linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.zb22 .win{width:1568px;height:930px;border-radius:var(--r-window);background:var(--bg-window);box-shadow:var(--shadow-window);overflow:hidden;display:flex;flex-direction:column;position:relative;color:var(--text);font-size:var(--fs-base)}
+.zb22 .tb{height:var(--h-titlebar);flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;padding:0 8px 0 14px;gap:10px}
+.zb22 .tb .l,.zb22 .tb .r{display:flex;align-items:center;gap:6px;min-width:0}
+.zb22 .tb .r{justify-content:flex-end;gap:2px}
+.zb22 .tl{display:flex;gap:8px;margin-right:12px}
+.zb22 .tl i{width:11px;height:11px;border-radius:50%;display:block}
+.zb22 .tl i:nth-child(1){background:var(--tl-red)}
+.zb22 .tl i:nth-child(2){background:var(--tl-yellow)}
+.zb22 .tl i:nth-child(3){background:var(--tl-green)}
+.zb22 .logo{width:22px;height:22px;border-radius:var(--r-badge);background:linear-gradient(180deg,var(--bg-ring),var(--agent));display:flex;align-items:center;justify-content:center;color:var(--text);margin-right:2px}
+.zb22 .tbtn{height:28px;border:0;background:transparent;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:8px;padding:0 6px;color:var(--text-2);font:inherit;font-size:var(--fs-base)}
+.zb22 .tbtn.sq{width:28px;justify-content:center;padding:0}
+.zb22 .badge{width:20px;height:20px;border-radius:var(--r-badge);background:var(--sel);color:var(--text);font-size:var(--fs-pill);font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.zb22 .srch{width:340px;height:28px;border-radius:var(--r-search);background:var(--bg-field);display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;color:var(--text-3);font-size:var(--fs-base)}
+.zb22 .srch span{flex:1}
+.zb22 .kbd{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:var(--r-key);border:1px solid var(--border);background:var(--bg-window);color:var(--text-3);font-size:var(--fs-pill);font-family:var(--font)}
+.zb22 .chip{height:26px;border-radius:var(--r-pill);background:var(--agent-bg);color:var(--agent);display:inline-flex;align-items:center;gap:6px;padding:0 8px;font-size:var(--fs-small);font-weight:500;margin-left:8px}
+.zb22 .body{flex:1;min-height:0;display:flex;gap:var(--gap-island);position:relative}
+.zb22 .rail{width:var(--w-rail);flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding:4px 0 6px}
+.zb22 .rb{width:var(--rail-btn);height:var(--rail-btn);border-radius:var(--r-rail);display:flex;align-items:center;justify-content:center;color:var(--text-2);position:relative}
+.zb22 .rb.on{background:var(--sel);color:var(--text)}
+.zb22 .rb.sp{flex:1;background:none}
+.zb22 .isl{background:var(--bg-window);border-radius:var(--r-island);box-shadow:var(--ring-island);overflow:hidden;display:flex;flex-direction:column;min-height:0}
+.zb22 .panel{width:280px;flex:none}
+.zb22 .ph{height:var(--h-panel-head);flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 8px 0 12px;font-size:var(--fs-head);font-weight:600}
+.zb22 .ph .a{display:flex;gap:2px}
+.zb22 .ib{width:24px;height:24px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;justify-content:center;color:var(--text-2)}
+.zb22 .tree{padding:2px 0;flex:1;min-height:0;overflow:hidden}
+.zb22 .tr{height:var(--h-row);display:flex;align-items:center;gap:4px;margin:0 6px;white-space:nowrap;font-size:var(--fs-base);color:var(--text);padding-right:10px}
+.zb22 .tr.sel{background:var(--sel);border-radius:var(--r-ctl)}
+.zb22 .tr .sub{color:var(--text-3);font-size:var(--fs-small);margin-left:4px}
+.zb22 .tr .tail{margin-left:auto;font-size:var(--fs-pill);color:var(--text-3)}
+.zb22 .tr .ch{width:12px;flex:none;color:var(--text-3);display:flex}
+.zb22 .ed{flex:1;min-width:0;background:var(--bg-editor)}
+.zb22 .tabs{height:var(--h-tab);flex:none;display:flex;align-items:stretch;box-shadow:inset 0 -1px 0 var(--indent-guide)}
+.zb22 .tab{display:flex;align-items:center;gap:6px;padding:0 8px 0 12px;font-size:var(--fs-base);color:var(--text-2)}
+.zb22 .tab.on{background:var(--tab-active);box-shadow:inset 0 -2px 0 var(--accent);color:var(--text)}
+.zb22 .crumb{height:var(--h-crumb);flex:none;display:flex;align-items:center;gap:4px;padding:0 14px;font-size:var(--fs-small);color:var(--text-3)}
+.zb22 .crumb b{font-weight:500;color:var(--text-2)}
+.zb22 .code{flex:1;min-height:0;overflow:hidden;font:400 var(--fs-code)/var(--lh-code) var(--mono);padding-top:6px;position:relative;color:var(--syn-text)}
+.zb22 .ln{display:flex;height:var(--lh-code);white-space:pre}
+.zb22 .ln .n{width:50px;flex:none;text-align:right;padding-right:12px;color:var(--linenum);font-size:var(--fs-base)}
+.zb22 .ln .g{width:24px;flex:none;display:flex;align-items:center;justify-content:center}
+.zb22 .ln .t{flex:1;min-width:0;padding-left:4px}
+.zb22 .ln.cur{background:var(--row-tint)}
+.zb22 .k{color:var(--syn-kw);font-style:italic}
+.zb22 .c{color:var(--syn-cls)}
+.zb22 .ns{color:var(--syn-ns)}
+.zb22 .f{color:var(--syn-cls)}
+.zb22 .v{color:var(--syn-var)}
+.zb22 .s{color:var(--syn-str)}
+.zb22 .m{color:var(--syn-num)}
+.zb22 .cm{color:var(--syn-com);font-style:italic}
+.zb22 .br{color:var(--syn-brace)}
+.zb22 .pa{color:var(--syn-paren)}
+.zb22 .th{color:var(--syn-const)}
+.zb22 .fn{color:var(--syn-fn)}
+.zb22 .sb{height:var(--h-status);flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-size:var(--fs-small);color:var(--text-2)}
+.zb22 .sb .g{display:flex;align-items:center;gap:16px}
+.zb22 .si{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 6px;border-radius:var(--r-ctl)}
+.zb22 .btn{height:var(--h-btn);padding:0 10px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:6px;font:500 var(--fs-small) var(--font);white-space:nowrap;background:var(--bg-window);border:1px solid var(--border);color:var(--text)}
+.zb22 .btn.p{background:var(--primary);border-color:var(--primary);color:var(--text)}
+.zb22 .btn.g{background:transparent;border-color:transparent;color:var(--accent-text)}
+.zb22 .btn.off{opacity:.5}
+.zb22 .btn.focus,.zb22 .focus{box-shadow:0 0 0 2px var(--accent)}
+.zb22 .btn.d{color:var(--err)}
+.zb22 .pill{height:var(--h-pill);padding:0 8px;border-radius:var(--r-pill);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:500;white-space:nowrap;border:1px solid var(--border);color:var(--text-2)}
+.zb22 .pill.ok{background:var(--ok-bg);color:var(--ok);border-color:transparent}
+.zb22 .pill.err{background:var(--err-bg);color:var(--err);border-color:transparent}
+.zb22 .pill.warn{background:var(--warn-bg);color:var(--warn);border-color:transparent}
+.zb22 .pill.acc{background:var(--tab-active);color:var(--accent-text);border-color:transparent}
+.zb22 .pill.ag{background:var(--agent-bg);color:var(--agent);border-color:transparent}
+.zb22 .fld{height:28px;border-radius:var(--r-ctl);background:var(--bg-field);border:1px solid var(--border);display:flex;align-items:center;gap:8px;padding:0 10px;font-size:var(--fs-base);color:var(--text);min-width:0}
+.zb22 .fld.mono{font-family:var(--mono);font-size:var(--fs-base)}
+.zb22 .fld.err{border-color:var(--err)}
+.zb22 .fld.warn{border-color:var(--warn)}
+.zb22 .fld .ph2{color:var(--text-3)}
+.zb22 .lab{font-size:var(--fs-small);color:var(--text-2);margin:0 0 4px;font-weight:500}
+.zb22 .hint{font-size:var(--fs-small);color:var(--text-3);margin-top:4px;display:flex;gap:6px;align-items:flex-start}
+.zb22 .hint.err{color:var(--err)}
+.zb22 .hint.warn{color:var(--warn)}
+.zb22 .hint.ok{color:var(--ok)}
+.zb22 .scrim{position:absolute;inset:0;background:var(--scrim)}
+.zb22 .modal{position:absolute;background:var(--bg-window);border-radius:var(--r-modal);box-shadow:var(--ring-border),var(--shadow-pop);display:flex;flex-direction:column;overflow:hidden}
+.zb22 .mh{height:44px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 10px 0 16px;font-size:var(--fs-head);font-weight:600;border-bottom:1px solid var(--bg-ring)}
+.zb22 .mf{flex:none;display:flex;align-items:center;gap:8px;padding:10px 16px;border-top:1px solid var(--bg-ring);background:var(--bg-window)}
+.zb22 .mf .btn{height:var(--h-btn-lg)}
+.zb22 .mf .sp{flex:1}
+.zb22 .pop{background:var(--bg-window);border-radius:var(--r-popover);box-shadow:var(--ring-border),var(--shadow-pop);overflow:hidden}
+.zb22 .card{background:var(--bg-window);border-radius:var(--r-card);box-shadow:var(--ring-border);padding:14px;position:relative}
+.zb22 .lbl{font-size:var(--fs-small);font-weight:600;color:var(--text-2);margin:0 0 8px;display:flex;align-items:center;gap:8px}
+.zb22 .lbl em{font-style:normal;color:var(--text-3);font-weight:400}
+.zb22 .stage{background:var(--bg-ring);border-radius:var(--r-card);padding:16px;position:relative}
+.zb22 .grid{display:grid;gap:18px}
+.zb22 .seg{display:inline-flex;border:1px solid var(--border);border-radius:var(--r-ctl);overflow:hidden;background:var(--bg-field)}
+.zb22 .seg span{height:var(--h-btn);padding:0 12px;display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-small);font-weight:500;color:var(--text-2)}
+.zb22 .seg span.on{background:var(--sel);color:var(--text)}
+.zb22 .cb{width:16px;height:16px;border-radius:var(--r-key);border:1.5px solid var(--text-3);flex:none;display:inline-flex;align-items:center;justify-content:center;color:var(--text)}
+.zb22 .cb.on{background:var(--primary);border-color:var(--primary)}
+.zb22 .sel{background:var(--sel)}
+.zb22 .mt{display:flex;align-items:center;gap:8px}
+.zb22 .notes{margin:14px 0 0;padding:12px 14px;border-radius:var(--r-card);background:var(--bg-window);box-shadow:var(--ring-border);font-size:var(--fs-small);color:var(--text-2);line-height:1.55}
+.zb22 .notes b{color:var(--text)}
+.zb22 .isl{position:relative}
+.zb22 .ban{width:440px;background:var(--bg-window);border-radius:var(--r-popover);box-shadow:var(--ring-border),var(--shadow-pop);padding:14px 14px 12px;display:flex;gap:12px}
+.zb22 .ban .ic{width:32px;height:32px;border-radius:var(--r-ctl);background:var(--tab-active);color:var(--accent-text);display:flex;align-items:center;justify-content:center;flex:none}
+.zb22 .ban h2{margin:0 0 4px;font-size:var(--fs-base);font-weight:600}
+.zb22 .ban p{margin:0;font-size:var(--fs-small);color:var(--text-2);line-height:1.5}
+.zb22 .ban .act{display:flex;gap:8px;margin-top:12px;align-items:center}
+.zb22 .ban .x{margin-left:auto;align-self:flex-start;color:var(--text-3);width:24px;height:24px;flex:none;justify-content:center}
+.zb22 .tp{width:478px}
+.zb22 .tph{display:flex;align-items:center;gap:8px;padding:10px 12px 8px 14px}
+.zb22 .tph b{font-size:var(--fs-base)}
+.zb22 .tprow{display:flex;gap:10px;padding:8px 14px;align-items:flex-start;min-height:46px}
+.zb22 .tprow .ti{width:28px;height:28px;border-radius:var(--r-ctl);background:var(--bg-field);display:flex;align-items:center;justify-content:center;font:700 var(--fs-pill) var(--mono);color:var(--text-2);flex:none;margin-top:1px}
+.zb22 .tprow .mid{flex:1;min-width:0}
+.zb22 .tprow .l1{display:flex;align-items:center;gap:8px;height:20px}
+.zb22 .tprow .nm{font-weight:600;font-size:var(--fs-base)}
+.zb22 .tprow .ver{font:400 var(--fs-small) var(--mono);color:var(--text-2)}
+.zb22 .tprow .pa{font:400 var(--fs-small) var(--mono);color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;display:block}
+.zb22 .tprow .rt{margin-left:auto}
+.zb22 .tprow.dim .nm{color:var(--text-2)}
+.zb22 .hr{height:1px;background:var(--bg-ring);margin:4px 0}
+.zb22 .tpf{display:flex;gap:6px;padding:8px 12px;border-top:1px solid var(--bg-ring);align-items:center;flex-wrap:wrap}
+.zb22 .prog{height:4px;border-radius:var(--r-hair);background:var(--bg-field);margin:0 14px 6px;overflow:hidden}
+.zb22 .prog i{display:block;height:100%;background:var(--accent)}
+.zb22 .err-box{margin:4px 14px 8px;padding:10px 12px;border-radius:var(--r-card);background:var(--err-bg);box-shadow:inset 0 0 0 1px var(--err)}
+.zb22 .err-box .t{display:flex;gap:8px;align-items:center;font-weight:600;color:var(--err);font-size:var(--fs-head);margin-bottom:6px}
+.zb22 .log{font:400 var(--fs-small)/1.55 var(--mono);color:var(--text-2);white-space:pre-wrap;background:var(--bg-ring);border-radius:var(--r-ctl);padding:8px 10px}
+.zb22 .stbar{height:var(--h-status);background:var(--bg-window);border-radius:var(--r-ctl);display:flex;align-items:center;gap:22px;padding:0 10px;font-size:var(--fs-small);color:var(--text-2)}
+.zb22 .stbar .si.f{box-shadow:0 0 0 2px var(--accent)}
+.zb22 .stl{font-size:var(--fs-pill);color:var(--text-3);margin:6px 0 0 2px}
+.zb22 .col{display:flex;flex-direction:column;gap:6px}
+</style>
+</helmet>
+<div class="zb22" style="width: 1640px; height: 2719px; position: relative; overflow: hidden">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><symbol id="chev-r" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"></path></symbol><symbol id="chev-d" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></symbol><symbol id="chev-u" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"></path></symbol><symbol id="folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></symbol><symbol id="file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6"></path></symbol><symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.8-3.8"></path></symbol><symbol id="x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"></path></symbol><symbol id="dots" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1"></circle><circle cx="12" cy="12" r="1"></circle><circle cx="12" cy="19" r="1"></circle></symbol><symbol id="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"></path></symbol><symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"></path></symbol><symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"></path></symbol><symbol id="alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4M12 17h.01"></path></symbol><symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></symbol><symbol id="xcirc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="m15 9-6 6M9 9l6 6"></path></symbol><symbol id="chkcirc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></symbol><symbol id="ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="m4.9 4.9 14.2 14.2"></path></symbol><symbol id="copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></symbol><symbol id="dl" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5M12 15V3"></path></symbol><symbol id="refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M3 21v-5h5"></path></symbol><symbol id="lib" viewBox="0 0 24 24"><path d="m16 6 4 14M12 6v14M8 8v12M4 4v16"></path></symbol><symbol id="pkg" viewBox="0 0 24 24"><path d="m7.5 4.27 9 5.15"></path><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5M12 22V12"></path></symbol><symbol id="term" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"></path></symbol><symbol id="lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></symbol><symbol id="play" viewBox="0 0 24 24"><path d="M6 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L7.5 3.64A1 1 0 0 0 6 4.5z"></path></symbol><symbol id="branch" viewBox="0 0 24 24"><path d="M6 3v12"></path><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></symbol><symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path></symbol><symbol id="bug" viewBox="0 0 24 24"><path d="m8 2 1.88 1.88M14.12 3.88 16 2M9 7.13v-1a3 3 0 1 1 6 0v1"></path><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6M12 20v-9M6 13H2M22 13h-4"></path></symbol><symbol id="bot" viewBox="0 0 24 24"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></symbol><symbol id="wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94z"></path></symbol><symbol id="edit" viewBox="0 0 24 24"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"></path></symbol><symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></symbol><symbol id="arr-r" viewBox="0 0 24 24"><path d="M5 12h14m-7-7 7 7-7 7"></path></symbol><symbol id="arr-u" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7M12 19V5"></path></symbol><symbol id="arr-d" viewBox="0 0 24 24"><path d="M12 5v14m7-7-7 7-7-7"></path></symbol><symbol id="code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"></path></symbol><symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></symbol><symbol id="loader" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"></path></symbol><symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01"></path></symbol><symbol id="eye" viewBox="0 0 24 24"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></symbol><symbol id="bolt" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z"></path></symbol><symbol id="list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"></path></symbol><symbol id="grip" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1"></circle><circle cx="15" cy="6" r="1"></circle><circle cx="9" cy="12" r="1"></circle><circle cx="15" cy="12" r="1"></circle><circle cx="9" cy="18" r="1"></circle><circle cx="15" cy="18" r="1"></circle></symbol><symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20"></path></symbol><symbol id="shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path></symbol><symbol id="tag" viewBox="0 0 24 24"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"></path><circle cx="7.5" cy="7.5" r=".5"></circle></symbol><symbol id="sort" viewBox="0 0 24 24"><path d="m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16"></path></symbol><symbol id="undo" viewBox="0 0 24 24"><path d="M3 7v6h6"></path><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"></path></symbol><symbol id="swap" viewBox="0 0 24 24"><path d="m16 3 4 4-4 4M20 7H4M8 21l-4-4 4-4M4 17h16"></path></symbol></defs></svg><main class="board" style="min-height:2700px"><div class="bh"><span class="no">22 · plan 35</span><h1>PHP toolchain</h1><p>Install banner, status-bar PHP item and tools popover</p></div><div class="sec"><b class="num">1</b> · Default: first WordPress project, offer banner and status item</div><div class="win" style="height:930px"><header class="tb"><div class="l"><div class="tl"><i></i><i></i><i></i></div><div class="logo"><svg class="i s" aria-hidden="true"><use href="#arr-u"></use></svg></div><span class="tbtn"><span class="badge">LG</span><b style="font-weight:600;color:var(--text)">lumen-gallery</b><svg class="i s" aria-hidden="true"><use href="#chev-d"></use></svg></span><span class="tbtn"><svg class="i s" aria-hidden="true"><use href="#branch"></use></svg><span>feat/column-override</span><svg class="i s" aria-hidden="true"><use href="#chev-d"></use></svg></span></div><div><div class="srch"><svg class="i s" aria-hidden="true"><use href="#search"></use></svg><span>Search everywhere</span><span class="kbd" style="flex:none">⇧⇧</span></div></div><div class="r"><span class="tbtn"><span style="color:var(--text-2)">PHPUnit: all</span><svg class="i s" aria-hidden="true"><use href="#chev-d"></use></svg></span><span class="tbtn sq" style="color:var(--ok)"><svg class="i s" aria-hidden="true"><use href="#play"></use></svg></span><span class="tbtn sq" style="color:var(--ok)"><svg class="i s" aria-hidden="true"><use href="#bug"></use></svg></span><span class="chip"><svg class="i s" aria-hidden="true"><use href="#bot"></use></svg><span>idle</span></span><span class="tbtn sq"><svg class="i " aria-hidden="true"><use href="#gear"></use></svg></span></div></header><div class="body"><nav class="rail"><div class="rb on"><svg class="i " aria-hidden="true"><use href="#folder"></use></svg></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#branch"></use></svg></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#clock"></use></svg></div><div class="rb sp"></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#list"></use></svg></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#wrench"></use></svg></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#term"></use></svg></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#alert"></use></svg></div></nav><section class="isl panel" style="width:280px"><div class="ph"><span>Project</span><div class="a"><span class="ib"><svg class="i " aria-hidden="true"><use href="#dots"></use></svg></span><span class="ib"><svg class="i " aria-hidden="true"><use href="#x"></use></svg></span></div></div><div class="tree" role="tree"><div class="tr" role="treeitem" style="padding-left:8px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-d"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#folder"></use></svg><span style="">lumen-gallery</span><span class="sub">~/Sites/flux/wp-content/plugins</span></div><div class="tr" role="treeitem" style="padding-left:22px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-d"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#folder"></use></svg><span style="">includes</span></div><div class="tr" role="treeitem" style="padding-left:36px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-d"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#folder"></use></svg><span style="">Core</span></div><div class="tr sel" role="treeitem" style="padding-left:50px;"><span class="ch"></span><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span style="">Assets.php</span></div><div class="tr" role="treeitem" style="padding-left:50px;"><span class="ch"></span><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span style="">Plugin.php</span></div><div class="tr" role="treeitem" style="padding-left:50px;"><span class="ch"></span><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span style="">Rest.php</span></div><div class="tr" role="treeitem" style="padding-left:36px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#folder"></use></svg><span style="">Admin</span></div><div class="tr" role="treeitem" style="padding-left:22px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#folder"></use></svg><span style="">src</span></div><div class="tr" role="treeitem" style="padding-left:22px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#folder"></use></svg><span style="">tests</span></div><div class="tr" role="treeitem" style="padding-left:22px;"><span class="ch"></span><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span style="">composer.json</span></div><div class="tr" role="treeitem" style="padding-left:22px;"><span class="ch"></span><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span style="">lumen-gallery.php</span></div><div class="tr" role="treeitem" style="padding-left:22px;"><span class="ch"></span><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span style="">phpcs.xml.dist</span></div><div class="tr" role="treeitem" style="padding-left:22px;"><span class="ch"></span><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span style="">phpstan.neon.dist</span></div><div class="tr" role="treeitem" style="padding-left:8px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#lib"></use></svg><span style="">External Libraries</span></div></div></section><div style="flex:1;min-width:0;display:flex;flex-direction:column"><section class="isl ed" style="flex:1"><div class="tabs" role="tablist"><div class="tab on"><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span>Assets.php</span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#x"></use></svg></div><div class="tab"><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span>Plugin.php</span><span style="width:14px"></span></div></div><nav class="crumb"><span>lumen-gallery</span><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg><span>includes</span><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg><span>Core</span><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg><span>Assets.php</span><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg><b>enqueue()</b></nav><div class="code"><div class="ln"><div class="n">1</div><div class="g"></div><div class="t">&lt;?php</div></div><div class="ln"><div class="n">2</div><div class="g"></div><div class="t"><span class="k">namespace</span> <span class="ns">LumenGallery\Core</span>;</div></div><div class="ln"><div class="n">3</div><div class="g"></div><div class="t"></div></div><div class="ln"><div class="n">4</div><div class="g"></div><div class="t"><span class="k">final class</span> <span class="c">Assets</span> <span class="br">{</span></div></div><div class="ln"><div class="n">5</div><div class="g"></div><div class="t">    <span class="k">public function</span> <span class="f">register</span><span class="pa">()</span>: <span class="k">void</span> <span class="br">{</span></div></div><div class="ln"><div class="n">6</div><div class="g"></div><div class="t">        <span class="fn">add_action</span><span class="pa">(</span><span class="s">'wp_enqueue_scripts'</span>, [<span class="th">$this</span>, <span class="s">'enqueue'</span>]<span class="pa">)</span>;</div></div><div class="ln"><div class="n">7</div><div class="g"></div><div class="t">        <span class="fn">add_action</span><span class="pa">(</span><span class="s">'admin_enqueue_scripts'</span>, [<span class="th">$this</span>, <span class="s">'enqueue_admin'</span>]<span class="pa">)</span>;</div></div><div class="ln"><div class="n">8</div><div class="g"></div><div class="t">    <span class="br">}</span></div></div><div class="ln"><div class="n">9</div><div class="g"></div><div class="t"></div></div><div class="ln cur"><div class="n">10</div><div class="g"></div><div class="t">    <span class="k">public function</span> <span class="f">enqueue</span><span class="pa">()</span>: <span class="k">void</span> <span class="br">{</span></div></div><div class="ln"><div class="n">11</div><div class="g"></div><div class="t">        <span class="fn">wp_enqueue_style</span><span class="pa">(</span><span class="s">'lumen-gallery'</span>, <span class="m">LUMEN_URL</span> . <span class="s">'build/gallery.css'</span>, [], <span class="m">LUMEN_VERSION</span><span class="pa">)</span>;</div></div><div class="ln"><div class="n">12</div><div class="g"></div><div class="t">        <span class="fn">wp_enqueue_script</span><span class="pa">(</span><span class="s">'lumen-gallery'</span>, <span class="m">LUMEN_URL</span> . <span class="s">'build/gallery.js'</span>, [<span class="s">'wp-element'</span>], <span class="m">LUMEN_VERSION</span>, <span class="k">true</span><span class="pa">)</span>;</div></div><div class="ln"><div class="n">13</div><div class="g"></div><div class="t">    <span class="br">}</span></div></div><div class="ln"><div class="n">14</div><div class="g"></div><div class="t"><span class="br">}</span></div></div></div></section></div><nav class="rail"><div class="rb"><svg class="i " aria-hidden="true"><use href="#bot"></use></svg></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#list"></use></svg></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#globe"></use></svg></div></nav></div><footer class="sb"><div class="g"><span class="si"><svg class="i s" aria-hidden="true"><use href="#alert"></use></svg>0 errors · 2 warnings</span></div><div class="g"><span class="si"><span style="color:var(--warn)"><svg class="i s" aria-hidden="true"><use href="#alert"></use></svg></span>PHP 8.3 · 2 tools missing</span><span class="si">LF</span><span class="si">UTF-8</span><span class="si">4 spaces</span><span class="si num">13:9</span></div></footer><div style="position:absolute;right:62px;bottom:40px"><div class="ban" role="alertdialog" aria-label="Set up WordPress tools"><div class="ic"><svg class="i l" aria-hidden="true"><use href="#wrench"></use></svg></div><div style="flex:1"><h2>Set up WordPress PHP tools?</h2><p>Zenith can install PHPCS with the WordPress standards and PHPStan into its own folder (≈ 15 MB). Your global Composer, PATH and shell profile stay untouched.</p><div class="act"><span class="btn p focus">Install</span><span class="btn ">Not now</span><span class="btn g">Never</span></div></div><span class="x ib"><svg class="i " aria-hidden="true"><use href="#x"></use></svg></span></div></div><div style="position:absolute;right:62px;bottom:178px;font-size:var(--fs-pill);color:var(--text-3);width:440px;text-align:right">Tab order: Install, Not now, Never, close. Focus ring shown on Install.</div></div><div class="sec"><b class="num">2</b> · Status-bar item: every state (icon + text, never colour alone)</div><div class="grid" style="grid-template-columns:repeat(3,1fr)"><div class="col"><div class="stbar"><span style="flex:1"></span><span class="si"><span style="color:var(--ok)"><svg class="i s" aria-hidden="true"><use href="#chkcirc"></use></svg></span>PHP 8.3 · 5 of 5 tools</span><span class="kbd">⌥⌘P</span></div><div class="stl">All resolved</div></div><div class="col"><div class="stbar"><span style="flex:1"></span><span class="si"><span style="color:var(--warn)"><svg class="i s" aria-hidden="true"><use href="#alert"></use></svg></span>PHP 8.3 · 2 tools missing</span><span class="kbd">⌥⌘P</span></div><div class="stl">Tools missing (click opens the popover)</div></div><div class="col"><div class="stbar"><span style="flex:1"></span><span class="si"><span style="color:var(--accent-text)"><svg class="i s spin" aria-hidden="true"><use href="#loader"></use></svg></span>Installing PHP tools… 3/5</span><span class="kbd">⌥⌘P</span></div><div class="stl">Installing, click opens the log</div></div><div class="col"><div class="stbar"><span style="flex:1"></span><span class="si"><span style="color:var(--err)"><svg class="i s" aria-hidden="true"><use href="#xcirc"></use></svg></span>PHP tools: install failed</span><span class="kbd">⌥⌘P</span></div><div class="stl">Install failed, click shows the Composer error</div></div><div class="col"><div class="stbar"><span style="flex:1"></span><span class="si"><span style="color:var(--warn)"><svg class="i s" aria-hidden="true"><use href="#ban"></use></svg></span>No PHP found</span><span class="kbd">⌥⌘P</span></div><div class="stl">No PHP binary</div></div><div class="col"><div class="stbar"><span style="flex:1"></span><span class="si"><span style="color:var(--text-2)"><svg class="i s" aria-hidden="true"><use href="#lock"></use></svg></span>PHP 8.3 · tools off (untrusted)</span><span class="kbd">⌥⌘P</span></div><div class="stl">Untrusted project: nothing offered or run</div></div></div><div class="grid" style="grid-template-columns:repeat(3,1fr);margin-top:14px"><div class="col"><div class="stbar"><span style="flex:1"></span><span class="si f"><span style="color:var(--warn)"><svg class="i s" aria-hidden="true"><use href="#alert"></use></svg></span>PHP 8.3 · 2 tools missing</span></div><div class="stl">Keyboard focus ring (Tab to the item, Enter opens)</div></div></div><div class="sec"><b class="num">3</b> · Popover: one row per tool (opens above the status item)</div><div class="grid" style="grid-template-columns:repeat(3,1fr)"><div class="stage"><div class="lbl">A · WordPress, all resolved <em>project, managed, system mix</em></div><div class="pop tp" style="width:478px"><div class="tph"><svg class="i " aria-hidden="true"><use href="#wrench"></use></svg><b>PHP tools</b><span class="pill acc">WordPress</span><span style="flex:1"></span><span class="ib"><svg class="i " aria-hidden="true"><use href="#x"></use></svg></span></div><div class="tprow"><div class="ti">PHP</div><div class="mid"><div class="l1"><span class="nm">PHP 8.3.12</span><span class="pill">Herd</span></div><span class="pa">~/Library/Application Support/Herd/bin/php</span></div></div><div class="tprow" style="padding-top:2px"><div class="ti">CMP</div><div class="mid"><div class="l1"><span class="nm">Composer</span><span class="ver">2.8.4 · Zenith managed (SHA-256 verified)</span></div></div></div><div class="hr"></div><div class="tprow"><div class="ti">CS</div><div class="mid"><div class="l1"><span class="nm">PHPCS</span><span class="ver">3.13.2 · WPCS 3.1.0</span><span class="pill acc"><svg class="i s" aria-hidden="true"><use href="#folder"></use></svg> Project</span><span class="rt"></span></div><span class="pa" title="~/Sites/flux/wp-content/plugins/lumen-gallery/vendor/bin/phpcs">~/Sites/flux/wp-content/plugins/lumen-gallery/vendor/bin/phpcs</span></div></div><div class="tprow"><div class="ti">CBF</div><div class="mid"><div class="l1"><span class="nm">PHPCBF</span><span class="ver num">3.13.2</span><span class="pill acc"><svg class="i s" aria-hidden="true"><use href="#folder"></use></svg> Project</span><span class="rt"></span></div><span class="pa" title="~/Sites/flux/wp-content/plugins/lumen-gallery/vendor/bin/phpcbf">~/Sites/flux/wp-content/plugins/lumen-gallery/vendor/bin/phpcbf</span></div></div><div class="tprow"><div class="ti">STN</div><div class="mid"><div class="l1"><span class="nm">PHPStan</span><span class="ver">2.1.8 · wordpress ext</span><span class="pill ok"><svg class="i s" aria-hidden="true"><use href="#pkg"></use></svg> Zenith managed</span><span class="rt"></span></div><span class="pa" title="~/.local/share/zenith/tools/php/wordpress/vendor/bin/phpstan">~/.local/share/zenith/tools/php/wordpress/vendor/bin/phpstan</span></div></div><div class="tprow dim"><div class="ti">PNT</div><div class="mid"><div class="l1"><span class="nm">Pint</span><span class="ver"></span><span class="pill"><svg class="i s" aria-hidden="true"><use href="#minus"></use></svg> Not in profile</span><span class="rt"></span></div><span class="pa" title="Laravel profile only">Laravel profile only</span></div></div><div class="tprow"><div class="ti">FIX</div><div class="mid"><div class="l1"><span class="nm">PHP CS Fixer</span><span class="ver num">3.64.0</span><span class="pill"><svg class="i s" aria-hidden="true"><use href="#term"></use></svg> System PATH</span><span class="rt"></span></div><span class="pa" title="/opt/homebrew/bin/php-cs-fixer">/opt/homebrew/bin/php-cs-fixer</span></div></div><div class="tpf"><span class="btn "><svg class="i s" aria-hidden="true"><use href="#copy"></use></svg>Copy report</span><span class="btn "><svg class="i s" aria-hidden="true"><use href="#refresh"></use></svg>Update</span><span class="btn "><svg class="i s" aria-hidden="true"><use href="#dl"></use></svg>Reinstall</span><span style="flex:1"></span><span class="btn g"><svg class="i s" aria-hidden="true"><use href="#term"></use></svg>Show log</span><span class="ib" title="More: Remove tools…"><svg class="i " aria-hidden="true"><use href="#dots"></use></svg></span></div></div></div><div class="stage"><div class="lbl">B · Laravel, one tool missing <em>Install row action</em></div><div class="pop tp" style="width:478px"><div class="tph"><svg class="i " aria-hidden="true"><use href="#wrench"></use></svg><b>PHP tools</b><span class="pill acc">Laravel</span><span style="flex:1"></span><span class="ib"><svg class="i " aria-hidden="true"><use href="#x"></use></svg></span></div><div class="tprow"><div class="ti">PHP</div><div class="mid"><div class="l1"><span class="nm">PHP 8.4.1</span><span class="pill">Homebrew</span></div><span class="pa">/opt/homebrew/bin/php</span></div></div><div class="tprow" style="padding-top:2px"><div class="ti">CMP</div><div class="mid"><div class="l1"><span class="nm">Composer</span><span class="ver">2.8.4 · your install, /usr/local/bin/composer</span></div></div></div><div class="hr"></div><div class="tprow dim"><div class="ti">CS</div><div class="mid"><div class="l1"><span class="nm">PHPCS</span><span class="ver"></span><span class="pill"><svg class="i s" aria-hidden="true"><use href="#minus"></use></svg> Not in profile</span><span class="rt"></span></div><span class="pa" title="WordPress profile only">WordPress profile only</span></div></div><div class="tprow dim"><div class="ti">CBF</div><div class="mid"><div class="l1"><span class="nm">PHPCBF</span><span class="ver"></span><span class="pill"><svg class="i s" aria-hidden="true"><use href="#minus"></use></svg> Not in profile</span><span class="rt"></span></div><span class="pa" title="WordPress profile only">WordPress profile only</span></div></div><div class="tprow"><div class="ti">STN</div><div class="mid"><div class="l1"><span class="nm">PHPStan</span><span class="ver">2.1.8 · larastan 3.0</span><span class="pill warn"><svg class="i s" aria-hidden="true"><use href="#alert"></use></svg> Not found</span><span class="rt"><span class="btn p">Install</span></span></div><span class="pa" title="Not in vendor/bin, Zenith folder or PATH">Not in vendor/bin, Zenith folder or PATH</span></div></div><div class="tprow"><div class="ti">PNT</div><div class="mid"><div class="l1"><span class="nm">Pint</span><span class="ver num">1.18.3</span><span class="pill acc"><svg class="i s" aria-hidden="true"><use href="#folder"></use></svg> Project</span><span class="rt"></span></div><span class="pa" title="~/Sites/shop/vendor/bin/pint">~/Sites/shop/vendor/bin/pint</span></div></div><div class="tprow dim"><div class="ti">FIX</div><div class="mid"><div class="l1"><span class="nm">PHP CS Fixer</span><span class="ver"></span><span class="pill"><svg class="i s" aria-hidden="true"><use href="#minus"></use></svg> Not in profile</span><span class="rt"></span></div><span class="pa" title="Plain PHP profile only">Plain PHP profile only</span></div></div><div class="tpf"><span class="btn "><svg class="i s" aria-hidden="true"><use href="#copy"></use></svg>Copy report</span><span class="btn off"><svg class="i s" aria-hidden="true"><use href="#refresh"></use></svg>Update</span><span style="flex:1"></span><span class="btn p"><svg class="i s" aria-hidden="true"><use href="#dl"></use></svg>Install missing (1)</span></div></div></div><div class="stage"><div class="lbl">C · Installing <em>3/5, per-package state</em></div><div class="pop tp" style="width:478px"><div class="tph"><svg class="i " aria-hidden="true"><use href="#wrench"></use></svg><b>PHP tools</b><span class="pill acc">WordPress</span><span style="flex:1"></span><span class="ib"><svg class="i " aria-hidden="true"><use href="#x"></use></svg></span></div><div style="padding:0 14px 4px;font-size:var(--fs-small);color:var(--text-2);display:flex;justify-content:space-between"><span>Installing 3 of 5 packages</span><span class="mono">60%</span></div><div class="prog"><i style="width:60%"></i></div><div class="tprow"><div class="ti">PHP</div><div class="mid"><div class="l1"><span class="nm">PHP 8.3.12</span><span class="pill">Herd</span></div><span class="pa">~/Library/Application Support/Herd/bin/php</span></div></div><div class="tprow" style="padding-top:2px"><div class="ti">CMP</div><div class="mid"><div class="l1"><span class="nm">Composer</span><span class="ver">2.8.4 · Zenith managed (SHA-256 verified)</span></div></div></div><div class="hr"></div><div class="tprow"><div class="ti">CS</div><div class="mid"><div class="l1"><span class="nm">PHPCS + WPCS</span><span class="ver num">3.13.2</span><span class="pill ok"><svg class="i s" aria-hidden="true"><use href="#pkg"></use></svg> Zenith managed</span><span class="rt"><span class="pill ok"><svg class="i s" aria-hidden="true"><use href="#check"></use></svg> Done</span></span></div><span class="pa" title="Installed">Installed</span></div></div><div class="tprow"><div class="ti">CBF</div><div class="mid"><div class="l1"><span class="nm">PHPCBF</span><span class="ver num">3.13.2</span><span class="pill ok"><svg class="i s" aria-hidden="true"><use href="#pkg"></use></svg> Zenith managed</span><span class="rt"><span class="pill ok"><svg class="i s" aria-hidden="true"><use href="#check"></use></svg> Done</span></span></div><span class="pa" title="Installed">Installed</span></div></div><div class="tprow"><div class="ti">CMP</div><div class="mid"><div class="l1"><span class="nm">PHPCompatibilityWP</span><span class="ver num">2.1.5</span><span class="pill ok"><svg class="i s" aria-hidden="true"><use href="#pkg"></use></svg> Zenith managed</span><span class="rt"><span class="pill ok"><svg class="i s" aria-hidden="true"><use href="#check"></use></svg> Done</span></span></div><span class="pa" title="Installed">Installed</span></div></div><div class="tprow"><div class="ti">STN</div><div class="mid"><div class="l1"><span class="nm">PHPStan</span><span class="ver num">2.1.8</span><span class="pill acc"><svg class="i s spin" aria-hidden="true"><use href="#loader"></use></svg> Installing</span></div><span class="pa" title="Downloading phpstan/phpstan 2.1.8 …">Downloading phpstan/phpstan 2.1.8 …</span></div></div><div class="tprow"><div class="ti">SWP</div><div class="mid"><div class="l1"><span class="nm">phpstan-wordpress</span><span class="ver num">1.3.5</span><span class="pill"><svg class="i s" aria-hidden="true"><use href="#clock"></use></svg> Queued</span><span class="rt"></span></div><span class="pa" title="Queued">Queued</span></div></div><div class="tpf"><span style="color:var(--text-3);font-size:var(--fs-small)">Safe to keep working. Nothing outside the Zenith folder changes.</span><span style="flex:1"></span><span class="btn g"><svg class="i s" aria-hidden="true"><use href="#term"></use></svg>Show log</span><span class="btn ">Cancel</span></div></div></div></div><div class="sec"><b class="num">4</b> · Failure, no PHP, copy report, banner variants</div><div class="grid" style="grid-template-columns:repeat(3,1fr)"><div class="stage"><div class="lbl">D · Install failed <em>Composer error and Retry</em></div><div class="pop tp" style="width:478px"><div class="tph"><svg class="i " aria-hidden="true"><use href="#wrench"></use></svg><b>PHP tools</b><span class="pill acc">WordPress</span><span style="flex:1"></span><span class="ib"><svg class="i " aria-hidden="true"><use href="#x"></use></svg></span></div><div class="err-box"><div class="t"><svg class="i " aria-hidden="true"><use href="#xcirc"></use></svg> Install failed: Composer exited with code 2</div><div class="log">Your requirements could not be resolved to an
+installable set of packages.
+
+  Problem 1
+    - wp-coding-standards/wpcs 3.1.0 requires
+      squizlabs/php_codesniffer ^3.9.0 -&gt; found 3.13.2
+      but it conflicts with your root composer.json
+      (config.platform.php 7.2).</div></div><div class="tprow"><div class="ti">CS</div><div class="mid"><div class="l1"><span class="nm">PHPCS + WPCS</span><span class="ver"></span><span class="pill warn"><svg class="i s" aria-hidden="true"><use href="#alert"></use></svg> Not found</span><span class="rt"></span></div><span class="pa" title="Not installed">Not installed</span></div></div><div class="tprow"><div class="ti">STN</div><div class="mid"><div class="l1"><span class="nm">PHPStan</span><span class="ver"></span><span class="pill warn"><svg class="i s" aria-hidden="true"><use href="#alert"></use></svg> Not found</span><span class="rt"></span></div><span class="pa" title="Not installed">Not installed</span></div></div><div class="tpf"><span class="btn "><svg class="i s" aria-hidden="true"><use href="#copy"></use></svg>Copy report</span><span class="btn "><svg class="i s" aria-hidden="true"><use href="#term"></use></svg>Show log</span><span style="flex:1"></span><span class="btn p"><svg class="i s" aria-hidden="true"><use href="#refresh"></use></svg>Retry</span></div></div></div><div class="stage"><div class="lbl">E · No PHP found <em>guide, no silent install</em></div><div class="pop tp" style="width:478px"><div class="tph"><svg class="i " aria-hidden="true"><use href="#wrench"></use></svg><b>PHP tools</b><span class="pill acc">Plain PHP</span><span style="flex:1"></span><span class="ib"><svg class="i " aria-hidden="true"><use href="#x"></use></svg></span></div><div style="padding:6px 14px 10px"><div class="tprow" style="padding:0"><div class="ti" style="color:var(--warn)"><svg class="i " aria-hidden="true"><use href="#ban"></use></svg></div><div class="mid"><div class="l1"><span class="nm">PHP</span><span class="pill warn"><svg class="i s" aria-hidden="true"><use href="#alert"></use></svg> Not found</span></div><span class="pa" style="white-space:normal;font-family:var(--font);font-size:var(--fs-small);color:var(--text-2)">Looked in Herd, Valet, Homebrew, PATH, .php-version and composer.json require.php (^8.2).</span></div></div></div><div class="hr"></div><div class="tprow dim"><div class="ti">CS</div><div class="mid"><div class="l1"><span class="nm">PHPCS</span><span class="ver"></span><span class="pill warn"><svg class="i s" aria-hidden="true"><use href="#alert"></use></svg> Not found</span><span class="rt"></span></div><span class="pa" title="Needs PHP first">Needs PHP first</span></div></div><div class="tprow dim"><div class="ti">STN</div><div class="mid"><div class="l1"><span class="nm">PHPStan</span><span class="ver"></span><span class="pill warn"><svg class="i s" aria-hidden="true"><use href="#alert"></use></svg> Not found</span><span class="rt"></span></div><span class="pa" title="Needs PHP first">Needs PHP first</span></div></div><div class="tprow dim"><div class="ti">FIX</div><div class="mid"><div class="l1"><span class="nm">PHP CS Fixer</span><span class="ver"></span><span class="pill warn"><svg class="i s" aria-hidden="true"><use href="#alert"></use></svg> Not found</span><span class="rt"></span></div><span class="pa" title="Needs PHP first">Needs PHP first</span></div></div><div class="tpf"><span class="btn "><svg class="i s" aria-hidden="true"><use href="#copy"></use></svg>Copy report</span><span class="btn ">Choose binary…</span><span style="flex:1"></span><span class="btn p"><svg class="i s" aria-hidden="true"><use href="#globe"></use></svg>Get Herd</span></div></div></div><div class="stage"><div class="lbl">F · Copy report <em>text put on the clipboard</em></div><div class="pop" style="width:478px"><div class="tph"><svg class="i " aria-hidden="true"><use href="#copy"></use></svg><b>Report copied</b><span class="pill ok"><svg class="i s" aria-hidden="true"><use href="#check"></use></svg> Copied to clipboard</span></div><div style="padding:0 14px 12px"><div class="log">Zenith PHP tools report
+project:    lumen-gallery (WordPress plugin)
+php:        8.3.12 (Herd) ~/Library/Application Support/Herd/bin/php
+composer:   2.8.4 (zenith) SHA-256 ok
+phpcs:      3.13.2 project vendor/bin/phpcs
+phpcbf:     3.13.2 project vendor/bin/phpcbf
+phpstan:    2.1.8 zenith ~/.local/share/zenith/tools/php/wordpress
+pint:       not in profile
+php-cs-fixer: 3.64.0 system /opt/homebrew/bin
+last install: ok, 2026-11-30 09:14 (install.log)</div></div></div></div></div><div class="grid" style="grid-template-columns:repeat(3,1fr);margin-top:18px"><div class="stage"><div class="lbl">G · Untrusted project</div><div class="ban"><div class="ic" style="background:var(--bg-field);color:var(--text-2)"><svg class="i l" aria-hidden="true"><use href="#lock"></use></svg></div><div style="flex:1"><h2>Tools are off in this untrusted project</h2><p>Zenith offers nothing to download or run until you trust the folder. The offer appears after you choose Trust.</p><div class="act"><span class="btn p"><svg class="i s" aria-hidden="true"><use href="#shield"></use></svg>Trust folder…</span><span class="btn ">Stay restricted</span></div></div><span class="x ib"><svg class="i " aria-hidden="true"><use href="#x"></use></svg></span></div></div><div class="stage"><div class="lbl">H · No PHP found banner</div><div class="ban"><div class="ic" style="background:var(--warn-bg);color:var(--warn)"><svg class="i l" aria-hidden="true"><use href="#ban"></use></svg></div><div style="flex:1"><h2>No PHP found on this Mac</h2><p>PHP tools need a PHP binary. Zenith never installs PHP silently. Pick one of these, then reopen the project.</p><div class="act"><span class="btn p"><svg class="i s" aria-hidden="true"><use href="#globe"></use></svg>Get Herd</span><span class="btn "><svg class="i s" aria-hidden="true"><use href="#globe"></use></svg>Homebrew guide</span><span class="btn g">Choose php binary…</span></div></div><span class="x ib"><svg class="i " aria-hidden="true"><use href="#x"></use></svg></span></div></div><div class="stage"><div class="lbl">I · After choosing Never</div><div class="ban"><div class="ic" style="background:var(--bg-field);color:var(--text-2)"><svg class="i l" aria-hidden="true"><use href="#ban"></use></svg></div><div style="flex:1"><h2>WordPress tools: Never ask</h2><p>Saved as <span class="mono" style="font-size:var(--fs-small)">profiles.wordpress: "never"</span>. You can still install from the status bar item.</p><div class="act"><span class="btn ">Undo</span><span class="btn g">Open settings</span></div></div><span class="x ib"><svg class="i " aria-hidden="true"><use href="#x"></use></svg></span></div></div></div><div class="notes"><b>Assumptions.</b> Banner shows three buttons (Install / Not now / Never) as the plan UX says; the built MessageNotification has two, so Never may become a text action or a setting. Status item opens the popover on click and is bound to the command “Zenith: PHP tools: status” (⌥⌘P is a placeholder shortcut). Rows per tool are fixed at five; a tool outside the current profile reads “Not in profile”. Update and Reinstall are footer buttons; Remove (“PHP tools: remove”) sits in the footer ⋮ menu, not expanded.</div></main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1640,"height":2719}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

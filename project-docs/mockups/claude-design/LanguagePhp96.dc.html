@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>96 · Settings: one language (PHP)</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&amp;display=swap">
+<style>
+body{margin:0;background:#131416}
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap");
+:root{--bg-canvas:#131416;      
+  --bg-ring:#1e1f22;        
+  --bg-window:#2b2d30;      
+  --bg-editor:#282c34;      
+  --bg-field:#31343a;       
+  --bg-hint:#363c44;        
+  --border:#393b40;
+  
+  --sel:#2a4371;            
+  --tab-active:#233558;
+  --accent:#538af9;         
+  --accent-text:#8fb6ff;
+  --accent-hover:#a9c4ff;
+  --primary:#2f6be0;        
+  --primary-hover:#2a62d4;  
+  --on-primary:#ffffff;     
+  --agent:#ff8b55;          
+  --agent-bg:rgba(255,122,61,.14);
+  --hover:rgba(255,255,255,.08);
+  --hl-line:rgba(255,255,255,.06);   
+  --match-bg:rgba(83,138,249,.30);   
+  --track-off:#4a4d54;               
+  --badge-bg:#4a5b8c;                
+  --icon-dim:#7d8bb0;                
+  --line-on-primary:rgba(255,255,255,.4); --line-on-primary-dim:rgba(255,255,255,.3);  
+  --kbd-on-primary-bg:rgba(0,0,0,.22);    --kbd-on-primary-line:rgba(255,255,255,.25); 
+  --row-tint:rgba(255,255,255,.04);       
+  --focus-halo:rgba(83,138,249,.35);      
+  
+  --text:#dfe1e5;
+  --text-2:#b4b7be;
+  --text-3:#9a9da4;         
+  --text-dis:#6b6e75;       
+  --linenum:#495162;
+  --indent-guide:#3b4048;
+  
+  --ok:#7cbf92;
+  --err:#f44747;            
+  --warn:#ff8c00;
+  --err-text:#ff7b72;       
+  --warn-text:#ffb257;      
+  --warn-bg:#44321d;
+  --err-bg:rgba(244,71,71,.14);
+  --ok-bg:rgba(109,176,131,.14);
+  --info-bg:rgba(83,138,249,.14);
+  
+  --err-soft:#ff8a8a;  --err-soft-2:#ff8f8f;   
+  --ok-soft:#8fd0a4;   --warn-soft:#ffb25e; --warn-soft-2:#ffb866;    
+  --ok-bg-2:rgba(109,176,131,.16); --err-bg-2:rgba(244,71,71,.16); --err-bg-3:rgba(244,71,71,.12);  
+  
+  --av-1:#8a4a7c; --av-2:#4a7c6a; --av-3:#7c6a4a;   
+  --syn-kw-2:#c678dd;                               
+  --brand-a:#e8326a; --brand-b:#2a7de1;             
+  
+  --r-window:12px; --r-modal:12px; --r-island:10px; --r-popover:10px; --r-card:8px;
+  --r-rail:7px; --r-search:7px; --r-ctl:6px; --r-badge:5px; --r-key:4px; --r-pill:999px;
+  --r-hair:2px;  
+  
+  --h-titlebar:42px; --w-rail:40px; --rail-btn:30px; --gap-island:5px;
+  --h-tab:36px; --h-crumb:28px; --h-status:26px; --h-row:24px; --h-panel-head:36px;
+  --w-panel:300px; --h-btn:24px;  --h-btn-lg:32px;  --h-pill:20px;
+  --h-input:26px; --w-modal:640px;   
+  
+  --font:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+  --fs-caps:11px; --fs-pill:11px; --fs-small:12px; --fs-base:13px; --fs-head:14px; --fs-title:16px; --fs-display:20px;
+  --track-caps:.06em;  
+  --fs-code:13.5px; --lh-code:24px;
+  
+  --dur-spin:.75s; --dur-pop:120ms; --dur-dialog-in:150ms; --dur-dialog-out:100ms; --dur-toast:200ms; --delay-tooltip:500ms;
+  --ease-out:cubic-bezier(.23,1,.32,1);
+  
+  --scrim:rgba(19,20,22,.62);                  
+  --shadow-pop:0 12px 36px rgba(0,0,0,.5);
+  --shadow-float:0 18px 48px rgba(0,0,0,.6);   
+  --shadow-dialog:0 24px 64px rgba(0,0,0,.6);  
+  --shadow-dialog-lg:0 24px 70px rgba(0,0,0,.6);  
+  --shadow-menu:0 12px 32px rgba(0,0,0,.5);    
+  --shadow-window:0 30px 80px rgba(0,0,0,.55); 
+  
+  --ring-island:0 0 0 1px var(--bg-ring); --ring-border:0 0 0 1px var(--border); --ring-gap:0 0 0 2px var(--bg-window);
+  
+  --syn-text:#abb2bf; --syn-kw:#c88da2; --syn-str:#98c379; --syn-num:#d19a66; --syn-fn:#61afef;
+  --syn-var:#e8767f; --syn-cls:#649fc4; --syn-ns:#63b7c0; --syn-key:#e5c07b; --syn-meth:#4fb3be; --syn-com:#939aa6;
+  --syn-brace:#d8b860; --syn-paren:#6cb463; --syn-const:#d4886a;  
+  --alt-kw:#cf8e6d; --alt-str:#6aab73; --alt-fn:#56a8f5; --alt-var:#c77dbb; --alt-com:#7a7e85;  
+  
+  --diff-add-bg:rgba(109,176,131,.17); --diff-add-word:rgba(109,176,131,.38);
+  --diff-del-bg:rgba(244,71,71,.15);   --diff-del-word:rgba(244,71,71,.36);
+  --diff-mod-bg:rgba(83,138,249,.17);  --diff-mod-word:rgba(83,138,249,.38);
+  --conflict-bg:rgba(255,140,0,.17);   --conflict-word:rgba(255,140,0,.34);
+  
+  --stop-bg:rgba(83,138,249,.30);      
+  --stop-line:rgba(83,138,249,.75);    
+  --client-bg:rgba(83,138,249,.18);    
+  --logo-deep:#1b1446; --logo-mid:#2a1d6b; --logo-spark:#fff4d6;   
+  --term-bg:#1e1f22;                   
+  --lang-php:#7e57c2; --lang-js:#d8b860; --lang-sh:#7cbf92; --lang-http:#4fb3be; --lang-ts:#50a8ff;  
+  --tl-red:#ff5f57; --tl-yellow:#febc2e; --tl-green:#28c840;                                          
+  --flame-core:#2e4f94; --flame-plugin:#8a4a22; --flame-vendor:#4a4d55; --flame-internal:#2f6a46;}
+@media (prefers-contrast:more){.zb96{--border:#5a5d63;--text-2:#d2d5db;--text-3:#c4c7cd;--text-dis:#9498a0;--linenum:#9aa2b2}
+.zb96 :focus-visible{outline-width:3px}}
+.zb96 .num{font-variant-numeric:tabular-nums}
+.zb96 *{box-sizing:border-box}
+.zb96{margin:0;background:var(--bg-canvas);color:var(--text);font:400 var(--fs-base)/1.4 var(--font)}
+.zb96 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.zb96 .mono{font-family:var(--mono)}
+@media (prefers-reduced-motion:reduce){.zb96 *{animation:none!important;transition:none!important}}
+.zb96 .board{width:1640px;background:var(--bg-canvas);position:relative;padding:28px 36px 40px;overflow:hidden}
+.zb96 h1{margin:0;font-size:var(--fs-display);font-weight:600}
+.zb96 .sub{color:var(--text-2);font-size:var(--fs-base)}
+.zb96 .hd{display:flex;align-items:baseline;gap:14px;margin-bottom:20px}
+.zb96 .card{background:var(--bg-window);border-radius:var(--r-island);box-shadow:var(--ring-island);padding:16px 18px}
+.zb96 .cap{font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2);margin:0 0 12px}
+.zb96 .lbl{font-size:var(--fs-small);color:var(--text-2)}
+.zb96 .row{display:flex;align-items:center;gap:10px}
+.zb96 .col{display:flex;flex-direction:column;gap:8px}
+.zb96 svg{flex:none;display:block}
+.zb96 .ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.zb96 .mx{display:grid;grid-template-columns:150px repeat(6,1fr);gap:0}
+.zb96 .mx>div{padding:8px 8px;border-top:1px solid var(--border);display:flex;align-items:center;min-height:46px}
+.zb96 .mx>.h{border-top:0;font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2);min-height:26px}
+.zb96 .mx>.rl{font-size:var(--fs-small);color:var(--text-2);font-weight:500}
+.zb96 .mx .top{align-items:flex-start}
+.zb96 .btn{height:var(--h-btn);padding:0 10px;border-radius:var(--r-ctl);border:1px solid transparent;font:500 var(--fs-small) var(--font);display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--text);background:none}
+.zb96 .btn .ic{width:14px;height:14px}
+.zb96 .btn.pri{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.zb96 .btn.sec{background:var(--bg-window);border-color:var(--border)}
+.zb96 .btn.gho{background:transparent}
+.zb96 .btn.dan{background:transparent;border-color:var(--err)}
+.zb96 .btn.dan .ic{color:var(--err)}
+.zb96 .btn.pri.hov{filter:brightness(1.15)}
+.zb96 .btn.pri.act{filter:brightness(.85)}
+.zb96 .btn.sec.hov{border-color:var(--text-3);background:var(--hover)}
+.zb96 .btn.sec.act{background:var(--bg-ring);border-color:var(--text-3)}
+.zb96 .btn.gho.hov{background:var(--hover)}
+.zb96 .btn.gho.act{background:rgba(255,255,255,.14)}
+.zb96 .btn.dan.hov{background:var(--err-bg)}
+.zb96 .btn.dan.act{background:rgba(244,71,71,.26)}
+.zb96 .foc{outline:2px solid var(--accent);outline-offset:1px}
+.zb96 .dis{opacity:.4;cursor:not-allowed}
+.zb96 .btn.err{box-shadow:0 0 0 1px var(--err)}
+.zb96 .inp{height:var(--h-input);width:100%;max-width:200px;background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-ctl);padding:0 8px;display:flex;align-items:center;gap:6px;font-size:var(--fs-base);color:var(--text)}
+.zb96 .inp.hov{border-color:var(--text-3)}
+.zb96 .inp.foc{border-color:var(--accent);outline:none;box-shadow:0 0 0 2px var(--accent)}
+.zb96 .inp.act{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent);outline:none}
+.zb96 .inp.err{border-color:var(--err)}
+.zb96 .inp .ph{color:var(--text-3)}
+.zb96 .inp .sp{flex:1}
+.zb96 .caret{display:inline-block;width:1px;height:14px;background:var(--text);margin-left:1px;vertical-align:middle}
+.zb96 .msg{font-size:var(--fs-small);color:var(--err-text);display:flex;gap:4px;align-items:center;margin-top:4px}
+.zb96 .kc{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 6px;border-radius:var(--r-key);border:1px solid var(--border);background:var(--bg-window);color:var(--text-2);font:500 var(--fs-pill) var(--font)}
+.zb96 .kc.lg{height:22px;min-width:22px;font-size:var(--fs-small);border-bottom-width:2px}
+.zb96 .chk{display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-base)}
+.zb96 .box{width:16px;height:16px;border-radius:var(--r-key);border:1px solid var(--text-3);background:var(--bg-field);display:flex;align-items:center;justify-content:center;color:var(--on-primary)}
+.zb96 .box.on{background:var(--primary);border-color:var(--primary)}
+.zb96 .box .ic{width:12px;height:12px;stroke-width:2.2}
+.zb96 .rad{border-radius:50%}
+.zb96 .rad.on{background:var(--bg-field);border-color:var(--primary)}
+.zb96 .rad.on:after{content:"";width:8px;height:8px;border-radius:50%;background:var(--primary)}
+.zb96 .chk.hov .box{border-color:var(--text)}
+.zb96 .chk.act .box{background:var(--bg-ring)}
+.zb96 .chk.act .box.on{filter:brightness(.85)}
+.zb96 .chk.err .box{border-color:var(--err);box-shadow:0 0 0 1px var(--err)}
+.zb96 .chk.foc{outline:none}
+.zb96 .chk.foc .box{outline:2px solid var(--accent);outline-offset:1px}
+.zb96 .tg{width:30px;height:18px;border-radius:var(--r-island);background:var(--bg-hint);border:1px solid var(--text-3);position:relative;display:inline-block}
+.zb96 .tg:after{content:"";position:absolute;left:2px;top:2px;width:12px;height:12px;border-radius:50%;background:var(--text-2)}
+.zb96 .tg.on{background:var(--primary);border-color:var(--primary)}
+.zb96 .tg.on:after{left:14px;background:var(--on-primary)}
+.zb96 .chk.hov .tg{border-color:var(--text)}
+.zb96 .chk.act .tg:after{width:15px}
+.zb96 .chk.act .tg.on:after{left:11px}
+.zb96 .chk.err .tg{border-color:var(--err);box-shadow:0 0 0 1px var(--err)}
+.zb96 .chk.foc .tg{outline:2px solid var(--accent);outline-offset:1px}
+.zb96 .dd{height:var(--h-input);min-width:150px;background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-ctl);padding:0 8px;display:flex;align-items:center;gap:6px;font-size:var(--fs-base)}
+.zb96 .dd .sp{flex:1}
+.zb96 .dd.hov{border-color:var(--text-3)}
+.zb96 .dd.act{border-color:var(--accent)}
+.zb96 .dd.err{border-color:var(--err)}
+.zb96 .menu{background:var(--bg-window);border:1px solid var(--border);border-radius:var(--r-popover);box-shadow:var(--shadow-pop);padding:4px;display:flex;flex-direction:column;gap:1px}
+.zb96 .mi{height:var(--h-row);border-radius:var(--r-ctl);padding:0 8px;display:flex;align-items:center;gap:8px;font-size:var(--fs-base)}
+.zb96 .mi .sp{flex:1}
+.zb96 .mi.sel{background:var(--sel)}
+.zb96 .mi.hov{background:var(--hover)}
+.zb96 .mi.dis2{color:var(--text-3)}
+.zb96 .sep{height:1px;background:var(--border);margin:4px 4px}
+.zb96 .seg{display:inline-flex;padding:2px;gap:2px;border-radius:var(--r-card);background:var(--bg-ring);box-shadow:var(--ring-border)}
+.zb96 .seg>span{height:22px;padding:0 10px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-small);font-weight:500;color:var(--text-2)}
+.zb96 .seg>span.on{background:var(--bg-window);color:var(--text);box-shadow:var(--ring-border)}
+.zb96 .seg>span.hov{background:var(--hover);color:var(--text)}
+.zb96 .seg>span.foc{outline:2px solid var(--accent);outline-offset:0}
+.zb96 .seg>span.act{background:var(--bg-field);color:var(--text)}
+.zb96 .seg.err{box-shadow:0 0 0 1px var(--err)}
+.zb96 .seg .ic{width:12px;height:12px}
+.zb96 .tab{height:36px;padding:0 14px;display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-base);color:var(--text-2);border-bottom:2px solid transparent}
+.zb96 .tab.on{color:var(--text);background:var(--tab-active);border-bottom-color:var(--accent)}
+.zb96 .tab.hov{background:var(--hover);color:var(--text)}
+.zb96 .tab.foc{outline:2px solid var(--accent);outline-offset:-2px}
+.zb96 .tab.act{background:var(--bg-ring);color:var(--text)}
+.zb96 .tab.err{color:var(--err-text)}
+.zb96 .tab .ic{width:13px;height:13px}
+.zb96 .pill{height:var(--h-pill);padding:0 8px;border-radius:var(--r-pill);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:500;background:var(--bg-hint);color:var(--text);border:1px solid transparent}
+.zb96 .pill .ic{width:11px;height:11px}
+.zb96 .pill.hov{background:#40474f}
+.zb96 .pill.on{background:var(--sel);border-color:var(--accent)}
+.zb96 .pill.act{background:var(--bg-ring)}
+.zb96 .pill.err{background:var(--err-bg);border-color:var(--err)}
+.zb96 .bdg{height:18px;padding:0 6px;border-radius:var(--r-badge);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:600;background:var(--bg-hint);color:var(--text)}
+.zb96 .bdg .ic{width:11px;height:11px}
+.zb96 .bdg.ok{background:var(--ok-bg);color:var(--ok)}
+.zb96 .bdg.er{background:var(--err-bg);color:var(--err-text)}
+.zb96 .bdg.wn{background:var(--warn-bg);color:#ffb14d}
+.zb96 .bdg.in{background:var(--info-bg);color:var(--accent-text)}
+.zb96 .bdg.ag{background:var(--agent-bg);color:var(--agent)}
+.zb96 .cnt{min-width:16px;height:16px;padding:0 4px;border-radius:var(--r-card);background:var(--err);color:var(--bg-ring);font-size:var(--fs-pill);font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.zb96 .cnt.acc{background:var(--primary);color:var(--on-primary)}
+.zb96 .tip{background:var(--bg-ring);border:1px solid var(--border);border-radius:var(--r-ctl);padding:6px 8px;font-size:var(--fs-small);display:inline-flex;align-items:center;gap:8px;box-shadow:var(--shadow-pop)}
+.zb96 .pb{height:4px;width:100%;border-radius:var(--r-hair);background:var(--bg-hint);overflow:hidden}
+.zb96 .pb>i{display:block;height:100%;background:var(--primary);border-radius:var(--r-hair)}
+.zb96 .pb.ok>i{background:var(--ok)}
+.zb96 .pb.er>i{background:var(--err)}
+.zb96 .pb.ind>i{width:35%;margin-left:30%}
+.zb96 .spin{border-radius:50%;border:2px solid var(--bg-hint);border-top-color:var(--accent);animation:sp var(--dur-spin) linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.zb96 .sl{position:relative;height:16px;width:150px}
+.zb96 .sl .tr{position:absolute;left:0;right:0;top:6px;height:4px;border-radius:var(--r-hair);background:var(--bg-hint)}
+.zb96 .sl .fl{position:absolute;left:0;top:6px;height:4px;border-radius:var(--r-hair);background:var(--primary)}
+.zb96 .sl .th{position:absolute;top:1px;width:14px;height:14px;border-radius:50%;background:var(--text);box-shadow:var(--ring-island)}
+.zb96 .sl.hov .th{box-shadow:0 0 0 4px rgba(255,255,255,.14)}
+.zb96 .sl.sfoc .th{outline:2px solid var(--accent);outline-offset:2px}
+.zb96 .sl.act .th{box-shadow:0 0 0 5px rgba(83,138,249,.3);background:var(--on-primary)}
+.zb96 .sl.err .fl{background:var(--err)}
+.zb96 .sk{border-radius:var(--r-key);background:linear-gradient(90deg,var(--bg-hint) 0,#40474f 50%,var(--bg-hint) 100%);background-size:200% 100%;animation:shim 1.4s linear infinite}
+@keyframes shim{to{background-position:-200% 0}}
+.zb96 .win{width:1568px;height:930px;border-radius:var(--r-window);background:var(--bg-window);box-shadow:var(--shadow-window);display:flex;flex-direction:column;position:relative;overflow:hidden;font-size:var(--fs-base)}
+.zb96 .tbar{height:var(--h-titlebar);flex:none;display:flex;align-items:center;padding:0 8px 0 14px;gap:6px}
+.zb96 .tbar .l{flex:1;display:flex;align-items:center;gap:6px;min-width:0}
+.zb96 .tbar .r{flex:1;display:flex;align-items:center;justify-content:flex-end;gap:2px}
+.zb96 .lights{display:flex;gap:8px;margin-right:10px}
+.zb96 .lights i{width:11px;height:11px;border-radius:50%;display:block}
+.zb96 .tb-btn{height:28px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:6px;padding:0 6px;font-size:var(--fs-base);color:var(--text-2)}
+.zb96 .tb-btn.sq{width:28px;justify-content:center;padding:0}
+.zb96 .srch{width:340px;height:28px;border-radius:var(--r-search);background:var(--bg-field);display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;font-size:var(--fs-base);color:var(--text-2)}
+.zb96 .srch .sp{flex:1}
+.zb96 .agent{height:26px;border-radius:var(--r-pill);background:var(--agent-bg);color:var(--agent);display:inline-flex;align-items:center;gap:6px;padding:0 8px;font-size:var(--fs-small);font-weight:500}
+.zb96 .wb{flex:1;display:flex;min-height:0;padding:0 5px 0 0;gap:5px;position:relative}
+.zb96 .rail{width:var(--w-rail);flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding-top:4px}
+.zb96 .rb{width:var(--rail-btn);height:var(--rail-btn);border-radius:var(--r-rail);display:flex;align-items:center;justify-content:center;color:var(--text-2);position:relative}
+.zb96 .rb.on{background:var(--sel);color:var(--text)}
+.zb96 .isl{border-radius:var(--r-island);box-shadow:var(--ring-island);background:var(--bg-window);display:flex;flex-direction:column;min-width:0;overflow:hidden}
+.zb96 .isl.ed{background:var(--bg-editor);flex:1}
+.zb96 .ph36{height:var(--h-panel-head);flex:none;display:flex;align-items:center;padding:0 8px 0 12px;gap:6px;font-size:var(--fs-head);font-weight:600}
+.zb96 .ph36 .sp{flex:1}
+.zb96 .ib{width:24px;height:24px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;justify-content:center;color:var(--text-2)}
+.zb96 .trow{height:var(--h-row);display:flex;align-items:center;gap:6px;padding-right:8px;font-size:var(--fs-base);color:var(--text)}
+.zb96 .trow.sel{background:var(--sel)}
+.zb96 .tabs{height:var(--h-tab);flex:none;display:flex;background:var(--bg-window)}
+.zb96 .crumb{height:var(--h-crumb);flex:none;display:flex;align-items:center;gap:6px;padding:0 12px;font-size:var(--fs-small);color:var(--text-2)}
+.zb96 .code{flex:1;overflow:hidden;font:400 var(--fs-code)/var(--lh-code) var(--mono);padding:4px 0}
+.zb96 .code div{height:24px;white-space:pre;display:flex}
+.zb96 .code b{width:44px;flex:none;text-align:right;padding-right:16px;color:var(--linenum);font-weight:400}
+.zb96 .k{color:var(--agent)}
+.zb96 .s{color:var(--ok)}
+.zb96 .f{color:var(--accent-text)}
+.zb96 .c{color:var(--text-3)}
+.zb96 .sbar{height:var(--h-status);flex:none;display:flex;align-items:center;gap:14px;padding:0 12px;font-size:var(--fs-small);color:var(--text-2)}
+.zb96 .sbar .sp{flex:1}
+.zb96 .scrim{position:absolute;inset:0;background:var(--scrim)}
+.zb96 .modal{background:var(--bg-window);border-radius:var(--r-modal);border:1px solid var(--border);box-shadow:var(--shadow-float);overflow:hidden;display:flex;flex-direction:column}
+.zb96 .mh{height:44px;flex:none;display:flex;align-items:center;padding:0 12px 0 18px;font-size:var(--fs-head);font-weight:600;gap:8px}
+.zb96 .mh .sp{flex:1}
+.zb96 .mb{padding:6px 18px 16px;display:flex;flex-direction:column;gap:12px}
+.zb96 .mf{display:flex;align-items:center;gap:8px;padding:12px 18px;border-top:1px solid var(--border);background:var(--bg-ring)}
+.zb96 .mf .btn{height:var(--h-btn-lg)}
+.zb96 .mf .sp{flex:1}
+.zb96 .fld{display:flex;flex-direction:column;gap:4px}
+.zb96 .fld label{font-size:var(--fs-small);color:var(--text-2)}
+.zb96 .fld .inp{max-width:none}
+.zb96 .bn{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:var(--r-card);border:1px solid;font-size:var(--fs-base);min-height:36px}
+.zb96 .bn .sp{flex:1}
+.zb96 .bn.in{background:var(--info-bg);border-color:var(--accent)}
+.zb96 .bn.wn{background:var(--warn-bg);border-color:var(--warn)}
+.zb96 .bn.er{background:var(--err-bg);border-color:var(--err)}
+.zb96 .bn.ok{background:var(--ok-bg);border-color:var(--ok)}
+.zb96 .bn .ic{width:16px;height:16px}
+.zb96 .bn.in .ic.lead{color:var(--accent-text)}
+.zb96 .bn.wn .ic.lead{color:var(--warn)}
+.zb96 .bn.er .ic.lead{color:var(--err)}
+.zb96 .bn.ok .ic.lead{color:var(--ok)}
+.zb96 .toast{width:360px;background:var(--bg-window);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:10px 10px 10px 12px;display:flex;gap:10px;font-size:var(--fs-base);position:relative}
+.zb96 .toast:before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:var(--r-hair);background:var(--c)}
+.zb96 .toast .ic.lead{color:var(--c);margin-top:1px}
+.zb96 .toast .col{flex:1;gap:6px}
+.zb96 .toast b{font-weight:600}
+.zb96 .toast .d{color:var(--text-2);font-size:var(--fs-small)}
+.zb96 .empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;height:100%;padding:16px}
+.zb96 .empty .eic{width:40px;height:40px;border-radius:var(--r-island);background:var(--bg-field);display:flex;align-items:center;justify-content:center;color:var(--text-2)}
+.zb96 .empty .eic .ic{width:22px;height:22px}
+.zb96 .empty .t{font-weight:600;font-size:var(--fs-base)}
+.zb96 .empty .d{font-size:var(--fs-small);color:var(--text-2);max-width:240px}
+.zb96 .mk{position:absolute;width:20px;height:20px;border-radius:50%;background:var(--primary);color:var(--on-primary);font:700 var(--fs-pill) var(--font);display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 2px var(--bg-canvas);z-index:5}
+.zb96 .mt{width:100%;border-collapse:collapse;font-size:var(--fs-base)}
+.zb96 .mt td{padding:0 8px;height:30px;border-top:1px solid var(--border)}
+.zb96 .mt td:first-child{white-space:nowrap;width:150px}
+.zb96 .mt td:last-child{color:var(--text-2);width:80px}
+.zb96 .mt .kc{margin-right:4px}
+.zb96 .tip{align-self:flex-start}
+.zb96 .sbar span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.zb96 .empty{justify-content:flex-start;padding-top:34px}
+.zb96 .code span{white-space:pre}
+.zb96 .mt2 td:first-child{width:130px}
+.zb96 .mt2 td:last-child{width:auto}
+.zb96 .tb-btn,.zb96 .srch span,.zb96 .agent{white-space:nowrap}
+.zb96 .board{--warn:#e2b13c;--warn-bg:#3d3420;--warn-text:#e2b13c;height:auto;padding-bottom:44px}
+.zb96 h2{margin:30px 0 14px;font-size:var(--fs-head);font-weight:600;display:flex;gap:10px;align-items:baseline}
+.zb96 h2 small{font-weight:400;font-size:var(--fs-small);color:var(--text-2)}
+.zb96 .g{display:flex;flex-wrap:wrap;gap:28px 32px;align-items:flex-start}
+.zb96 .st>.t{font-size:var(--fs-small);color:var(--text-2);margin-bottom:8px}
+.zb96 .st>.t b{color:var(--text);font-weight:600}
+.zb96 .dlg{background:var(--bg-window);border-radius:var(--r-modal);border:1px solid var(--border);box-shadow:var(--shadow-pop);overflow:hidden;font-size:var(--fs-base)}
+.zb96 .dh{height:44px;display:flex;align-items:center;padding:0 10px 0 18px;font-size:var(--fs-head);font-weight:600}
+.zb96 .dh .ib{margin-left:auto}
+.zb96 .db{padding:6px 18px 18px;display:flex;flex-direction:column;gap:14px}
+.zb96 .db p{margin:0;color:var(--text-2);line-height:1.45}
+.zb96 .df{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid var(--border);background:var(--bg-ring)}
+.zb96 .df .l{margin-right:auto;font-size:var(--fs-small);color:var(--text-2)}
+.zb96 .b{height:32px;padding:0 12px;border-radius:var(--r-ctl);border:1px solid transparent;font:500 var(--fs-base) var(--font);display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--text);background:none}
+.zb96 .b.p{background:var(--primary);color:var(--on-primary)}
+.zb96 .b.s{border-color:var(--border);background:var(--bg-window)}
+.zb96 .b.d{border-color:var(--err)}
+.zb96 .b.sm{height:24px;padding:0 10px;font-size:var(--fs-small)}
+.zb96 .b[disabled]{opacity:.45}
+.zb96 .tile{width:44px;height:44px;border-radius:var(--r-island);background:var(--bg-field);display:flex;align-items:center;justify-content:center;flex:none}
+.zb96 .tile .ic{width:24px;height:24px}
+.zb96 .fc{background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-card)}
+.zb96 .fc .r{display:flex;gap:10px;align-items:center;padding:8px 12px;font-size:var(--fs-small);color:var(--text-2)}
+.zb96 .fc .r+.r{border-top:1px solid var(--border)}
+.zb96 .wp{height:20px;padding:0 10px;border-radius:var(--r-pill);display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-small);font-weight:500;background:var(--warn-bg);color:var(--warn-text)}
+.zb96 .dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--c,var(--ok))}
+.zb96 .lk{color:var(--accent-text);font-size:var(--fs-small);background:none;border:0;padding:0;font-family:inherit}
+.zb96 .dots{display:inline-flex;gap:3px;align-items:center}
+.zb96 .dots i{width:7px;height:7px;border-radius:50%;background:var(--text)}
+.zb96 .sm{font-size:var(--fs-small)}
+.zb96 .mu{color:var(--text-2)}
+.zb96 .hs{display:flex;align-items:center;gap:8px}
+.zb96 .grow{flex:1;min-width:0}
+.zb96 .er{color:var(--err-text)}
+.zb96 .pop{background:var(--bg-window);border:1px solid var(--border);border-radius:var(--r-popover);box-shadow:var(--shadow-pop);overflow:hidden;font-size:var(--fs-base)}
+.zb96 .pi{height:40px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--border)}
+.zb96 .pr{height:28px;display:flex;align-items:center;gap:8px;padding:0 12px;white-space:nowrap}
+.zb96 .pr.on{background:var(--sel)}
+.zb96 .pr.h{background:var(--hover)}
+.zb96 .pr .e{margin-left:auto;color:var(--text-2);font-size:var(--fs-small)}
+.zb96 .pr mark{background:var(--match-bg);color:inherit}
+.zb96 .gh{padding:8px 12px 4px;font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2)}
+.zb96 .pf{display:flex;gap:14px;align-items:center;padding:8px 12px;border-top:1px solid var(--border);font-size:var(--fs-small);color:var(--text-2)}
+.zb96 .cd{font:400 12.5px/20px var(--mono);white-space:pre;color:var(--syn-text)}
+.zb96 .cd .k{color:var(--syn-kw)}
+.zb96 .cd .f{color:var(--syn-fn)}
+.zb96 .cd .v{color:var(--syn-var)}
+.zb96 .cd .s{color:var(--syn-str)}
+.zb96 .cd .m{color:var(--syn-com)}
+.zb96 .mbar{height:28px;display:flex;align-items:center;gap:18px;padding:0 14px;background:var(--bg-ring);border-radius:var(--r-ctl);font-size:var(--fs-base)}
+.zb96 .mbar b{font-weight:700}
+.zb96 .nm{width:292px;background:#2f3136;border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow-menu);padding:5px;font-size:var(--fs-base)}
+.zb96 .nm div{min-height:22px;display:flex;align-items:center;padding:0 8px;border-radius:var(--r-badge);gap:8px;white-space:nowrap}
+.zb96 .nm div>i{margin-left:auto;font-style:normal;color:var(--text-2);padding-left:10px}
+.zb96 .nm .on{background:var(--primary);color:var(--on-primary)}
+.zb96 .nm .on>i{color:inherit}
+.zb96 .nm hr{border:0;border-top:1px solid var(--border);margin:5px 8px}
+.zb96 .nm .x{color:var(--text-dis)}
+.zb96 .tt{display:flex;height:36px;background:var(--bg-window);border-bottom:1px solid var(--bg-ring)}
+.zb96 .tt>span{display:flex;align-items:center;gap:8px;padding:0 12px;color:var(--text-2);border-bottom:2px solid transparent;white-space:nowrap}
+.zb96 .tt>.on{background:var(--tab-active);color:var(--text);border-color:var(--accent)}
+.zb96 .tag{height:18px;padding:0 7px;border-radius:var(--r-badge);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:600}
+.zb96 .tag .ic{width:11px;height:11px}
+.zb96 .tag.run{background:var(--primary);color:var(--on-primary)}
+.zb96 .tag.wait{background:var(--agent-bg);color:var(--agent)}
+.zb96 .fw{margin:0 0 34px}
+.zb96 .fw>.t{font-size:var(--fs-base);margin:0 0 10px;color:var(--text-2)}
+.zb96 .fw>.t b{color:var(--text)}
+.zb96 .win .body{flex:1;display:flex;gap:6px;padding:0 0 0;min-height:0}
+.zb96 .win .mid{flex:1;display:flex;flex-direction:column;gap:6px;min-width:0;min-height:0}
+.zb96 .win .top{flex:1;display:flex;gap:6px;min-height:0}
+.zb96 .ov{position:absolute;z-index:3}
+.zb96 .ctr{position:absolute;inset:0;z-index:4;display:flex;align-items:center;justify-content:center;background:var(--scrim)}
+.zb96 .tree{padding:4px 6px;font-size:var(--fs-base)}
+.zb96 .tree div{height:24px;display:flex;align-items:center;gap:6px;border-radius:var(--r-ctl);padding-right:8px;white-space:nowrap}
+.zb96 .tree .on{background:var(--sel)}
+.zb96 .tree .e{margin-left:auto;color:var(--text-2);font-size:var(--fs-small)}
+.zb96 .src{display:flex;font:400 13px/22px var(--mono);flex:1;min-height:0;overflow:hidden;position:relative}
+.zb96 .src .g{width:56px;text-align:right;padding-right:16px;color:var(--text-3);white-space:pre;flex:none}
+.zb96 .src .c{white-space:pre;color:var(--syn-text);flex:1}
+.zb96 .src .k{color:var(--syn-kw)}
+.zb96 .src .f{color:var(--syn-fn)}
+.zb96 .src .v{color:var(--syn-var)}
+.zb96 .src .s{color:var(--syn-str)}
+.zb96 .src .m{color:var(--syn-com)}
+.zb96 .src .y{color:var(--syn-cls)}
+.zb96 .src .cur{background:rgba(255,255,255,.045);display:inline-block;width:100%}
+.zb96 .mac{height:28px;display:flex;align-items:center;gap:4px;padding:0 10px;background:#24262a;font-size:var(--fs-base);border-radius:var(--r-ctl);margin-bottom:8px}
+.zb96 .mac span{padding:2px 8px;border-radius:var(--r-key)}
+.zb96 .mac .on{background:var(--primary);color:var(--on-primary)}
+.zb96 .sw2{width:32px;height:18px;border-radius:9px;background:var(--bg-hint);border:1px solid var(--text-3);position:relative;flex:none;display:inline-block}
+.zb96 .sw2:after{content:"";position:absolute;width:12px;height:12px;border-radius:50%;left:2px;top:2px;background:var(--text)}
+.zb96 .sw2.on{background:var(--primary);border-color:var(--primary)}
+.zb96 .sw2.on:after{left:16px;background:var(--on-primary)}
+.zb96 .set{display:flex;min-height:760px}
+.zb96 .nav{width:250px;flex:none;padding:10px;border-right:1px solid var(--border);background:var(--bg-ring)}
+.zb96 .nav .n{height:28px;display:flex;align-items:center;gap:6px;padding:0 10px;border-radius:var(--r-ctl)}
+.zb96 .nav .n.on{background:var(--sel)}
+.zb96 .nav .s2{height:24px;display:flex;align-items:center;padding:0 10px 0 32px;font-size:var(--fs-small);color:var(--text-2)}
+.zb96 .cont{flex:1;padding:16px 40px 28px;min-width:0}
+.zb96 .cont h3{font-size:var(--fs-head);margin:26px 0 4px;padding-bottom:8px;border-bottom:1px solid var(--border);font-weight:600}
+.zb96 .row2{display:flex;gap:24px;align-items:center;padding:11px 0;border-bottom:1px solid rgba(255,255,255,.05)}
+.zb96 .row2 .x{flex:1;min-width:0}
+.zb96 .row2 .d{font-size:var(--fs-small);color:var(--text-2);line-height:1.45;margin-top:2px;max-width:780px}
+.zb96 .drop{min-width:170px;height:26px;padding:0 8px;background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-ctl);display:inline-flex;align-items:center;justify-content:space-between;gap:10px}
+</style>
+</helmet>
+<div class="zb96" style="width: 1640px; height: 6196px; position: relative; overflow: hidden">
+<div class="board"><div class="hd"><h1>96 · Settings: one language (PHP)</h1><span class="sub">Opened from Languages &amp; Tools › PHP. Every language has the same rows.</span></div>
+<div class="win" style="height:auto"><div class="tbar"><span style="display:flex;gap:8px;margin-right:8px"><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-red)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-yellow)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-green)"></i></span><b style="margin:0 auto">Zenith — Settings</b><span style="width:64px"></span></div><div class="set"><div class="nav"><div class="inp" style="max-width:none;margin-bottom:10px"><svg class="ic" style="width:13px;height:13px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"></circle><path d="m10.5 10.5 3.5 3.5"></path></svg><span class="ph">Search settings…</span></div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>General</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Appearance</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Keymap</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Editor</div><div class="n on"><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg>Languages &amp; Tools</div><div class="s2">Indentation</div><div class="s2">Wrapping</div><div class="s2">Indent Guides</div><div class="s2">Formatting</div><div class="s2">Autoclose</div><div class="s2">Whitespace</div><div class="s2">Completions</div><div class="s2">Inlay Hints</div><div class="s2">Tasks</div><div class="s2">Miscellaneous</div><div class="s2">LSP</div><div class="s2">LSP Completions</div><div class="s2">Debuggers</div><div class="s2">Prettier</div><div class="s2">Edit Predictions</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Interface</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Tools</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Frameworks</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Search &amp; Files</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Window &amp; Layout</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Panels</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Debugger</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Terminal</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Version Control</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Collaboration</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>AI</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Network</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Developer</div></div><div class="cont"><div class="hs"><span class="seg"><span class="on">User</span><span>larkspur-shop</span></span><span style="margin-left:auto"><button class="b s sm">Edit in settings.json</button></span></div><div style="font-size:var(--fs-title);font-weight:600;margin-top:16px">Languages &amp; Tools › PHP</div><h3>Indentation</h3><div class="row2"><div class="x"><div>Tab Size</div><div class="d">How many columns a tab should occupy.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Hard Tabs</div><div class="d">Whether to indent lines using tab characters, as opposed to multiple spaces.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Auto Indent</div><div class="d">Controls automatic indentation behavior when typing.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Auto Indent On Paste</div><div class="d">Whether indentation of pasted content should be adjusted based on the context.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>Wrapping</h3><div class="row2"><div class="x"><div>Soft Wrap</div><div class="d">How to soft-wrap long lines of text.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Soft Wrap Indent</div><div class="d">How to indent soft-wrapped lines.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Show Wrap Guides</div><div class="d">Show wrap guides in the editor.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Preferred Line Length</div><div class="d">The column at which to soft-wrap lines, for buffers where soft-wrap is enabled.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Wrap Guides</div><div class="d">Character counts at which to show wrap guides in the editor.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Allow Rewrap</div><div class="d">Controls where the `editor::rewrap` action is allowed for this language.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>Indent Guides</h3><div class="row2"><div class="x"><div>Enabled</div><div class="d">Display indent guides in the editor.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Line Width</div><div class="d">The width of the indent guides in pixels, between 1 and 10.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Active Line Width</div><div class="d">The width of the active indent guide in pixels, between 1 and 10.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Coloring</div><div class="d">Determines how indent guides are colored.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Background Coloring</div><div class="d">Determines how indent guide backgrounds are colored.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>Formatting</h3><div class="row2"><div class="x"><div>Format On Save</div><div class="d">On: format the whole buffer.\nOff: do not format.\nModifications: format only lines with unstaged changes; skips formatting when a git diff or LSP range formatting is unavailable.\nModifications If Available: same, but falls back to formatting the whole buffer.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Remove Trailing Whitespace On Save</div><div class="d">Whether or not to remove any trailing whitespace from lines of a buffer before saving it.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Ensure Final Newline On Save</div><div class="d">Whether or not to ensure there's a single newline at the end of a buffer when saving it.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Line Ending</div><div class="d">How line endings should be handled for new files and during format and save operations.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Formatter</div><div class="d">How to perform a buffer format.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Use On Type Format</div><div class="d">Whether to use additional LSP queries to format (and amend) the code after every "trigger" symbol input, defined by LSP server capabilities</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Code Actions On Format</div><div class="d">Additional code actions to run when formatting.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>Autoclose</h3><div class="row2"><div class="x"><div>Use Autoclose</div><div class="d">Whether to automatically type closing characters for you. For example, when you type '(', Zenith will automatically add a closing ')' at the correct position.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Use Auto Surround</div><div class="d">Whether to automatically surround text with characters for you. For example, when you select text and type '(', Zenith will automatically surround text with ().</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Always Treat Brackets As Autoclosed</div><div class="d">Controls whether the closing characters are always skipped over and auto-removed no matter how they were inserted.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>JSX Tag Auto Close</div><div class="d">Whether to automatically close JSX tags.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>Whitespace</h3><div class="row2"><div class="x"><div>Show Whitespaces</div><div class="d">Whether to show tabs and spaces in the editor.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Space Whitespace Indicator</div><div class="d">Visible character used to render space characters when show_whitespaces is enabled (default: "•")</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Tab Whitespace Indicator</div><div class="d">Visible character used to render tab characters when show_whitespaces is enabled (default: "→")</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>Completions</h3><div class="row2"><div class="x"><div>Show Completions On Input</div><div class="d">Whether to pop the completions menu while typing in an editor without explicitly requesting it.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Show Completion Documentation</div><div class="d">Whether to display inline and alongside documentation for items in the completions menu.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Words</div><div class="d">Controls how words are completed.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Words Min Length</div><div class="d">How many characters has to be in the completions query to automatically show the words-based completions.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Completion Menu Scrollbar</div><div class="d">When to show the scrollbar in the completion menu.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Completion Detail Alignment</div><div class="d">Whether to align detail text in code completions context menus left or right.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Completion Menu Item Kind</div><div class="d">How to display the LSP item kind (function, method, variable, etc.) of each entry in the completions menu.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>Inlay Hints</h3><div class="row2"><div class="x"><div>Enabled</div><div class="d">Global switch to toggle hints on and off.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Show Value Hints</div><div class="d">Global switch to toggle inline values on and off when debugging.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Show Type Hints</div><div class="d">Whether type hints should be shown.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Show Parameter Hints</div><div class="d">Whether parameter hints should be shown.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Show Other Hints</div><div class="d">Whether other hints should be shown.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Show Background</div><div class="d">Show a background for inlay hints.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Edit Debounce Ms</div><div class="d">Whether or not to debounce inlay hints updates after buffer edits (set to 0 to disable debouncing).</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Scroll Debounce Ms</div><div class="d">Whether or not to debounce inlay hints updates after buffer scrolls (set to 0 to disable debouncing).</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Toggle On Modifiers Press</div><div class="d">Toggles inlay hints (hides or shows) when the user presses the modifiers specified.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>Tasks</h3><div class="row2"><div class="x"><div>Enabled</div><div class="d">Whether tasks are enabled for this language.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Variables</div><div class="d">Extra task variables to set for a particular language.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Prefer LSP</div><div class="d">Use LSP tasks over Zenith language extension tasks.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>Miscellaneous</h3><div class="row2"><div class="x"><div>Language Detection</div><div class="d">Whether to enable automatic language detection in unsaved buffers.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Word Diff Enabled</div><div class="d">Whether to enable word diff highlighting in the editor. When enabled, changed words within modified lines are highlighted to show exactly what changed.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Debuggers</div><div class="d">Preferred debuggers for this language.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Middle Click Paste</div><div class="d">Enable middle-click paste on Linux.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Extend Comment On Newline</div><div class="d">Whether to start a new line with a comment when a previous line is a comment as well.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Colorize Brackets</div><div class="d">Whether to colorize brackets in the editor.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Vim/Emacs Modeline Support</div><div class="d">Number of lines to search for modelines (set to 0 to disable).</div></div><span class="drop"><span>−</span><span>5</span><span>+</span></span></div><div class="row2"><div class="x"><div>Image Viewer</div><div class="d">The unit for image file sizes.</div></div><span class="drop">Binary<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Open Markdown Files in Preview</div><div class="d">Whether to automatically open Markdown files in the preview.</div></div><span class="sw2 "></span></div><div class="row2"><div class="x"><div>Limit Markdown Preview Width</div><div class="d">Whether to constrain the markdown preview content to a maximum width, centering it when the pane is wider, for optimal readability.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Max Width</div><div class="d">Maximum content width in pixels. Content will be centered when the pane is wider than this value.</div></div><span class="drop"><span>−</span><span>800</span><span>+</span></span></div><div class="row2"><div class="x"><div>Drop Size Target</div><div class="d">Relative size of the drop target in the editor that will open dropped file as a split pane.</div></div><span class="drop"><span>−</span><span>0.2</span><span>+</span></span></div><div class="row2"><div class="x"><div>Code Lens</div><div class="d">Whether and how to display code lenses from language servers.</div></div><span class="drop">On<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>LSP Document Colors</div><div class="d">How to render LSP color previews in the editor.</div></div><span class="drop">Inlay<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>LSP</h3><div class="row2"><div class="x"><div>Enable Language Server</div><div class="d">Whether to use language servers to provide code intelligence.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Language Servers</div><div class="d">The list of language servers to use (or disable) for this language.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Linked Edits</div><div class="d">Whether to perform linked edits of associated ranges, if the LS supports it. For example, when editing opening &lt;html&gt; tag, the contents of the closing &lt;/html&gt; tag will be edited as well.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Go To Definition Fallback</div><div class="d">Whether to follow-up empty Go to definition responses from the language server.</div></div><span class="drop">Find all references<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Go To Definition Scroll Strategy</div><div class="d">How to scroll the target into view when navigating to a definition or reference.</div></div><span class="drop">Center<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>LSP Results Location</div><div class="d">Where to show LSP results that can contain multiple locations (Go to Definition, Go to Implementation, Find All References).</div></div><span class="drop">Multi buffer<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>LSP Folding Ranges</div><div class="d">When enabled, use folding ranges from the language server instead of indent-based folding.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>LSP Document Symbols</div><div class="d">When enabled, use the language server's document symbols for outlines and breadcrumbs instead of tree-sitter.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>LSP Completions</h3><div class="row2"><div class="x"><div>Enabled</div><div class="d">Whether to fetch LSP completions or not.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Fetch Timeout (milliseconds)</div><div class="d">When fetching LSP completions, determines how long to wait for a response of a particular server (set to 0 to wait indefinitely).</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Insert Mode</div><div class="d">Controls how LSP completions are inserted.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>Debuggers</h3><div class="row2"><div class="x"><div>Debuggers</div><div class="d">Preferred debuggers for this language.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>Prettier</h3><div class="row2"><div class="x"><div>Allowed</div><div class="d">Enables or disables formatting with Prettier for a given language.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Parser</div><div class="d">Forces Prettier integration to use a specific parser name when formatting files with the language.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Plugins</div><div class="d">Forces Prettier integration to use specific plugins when formatting files with the language.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Options</div><div class="d">Default Prettier options, in the format as in package.json section for Prettier.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>Edit Predictions</h3><div class="row2"><div class="x"><div>Data Collection</div><div class="d">Controls whether Zenith may collect training data when using Zenith's Edit Predictions. Data is only collected for files in projects detected as open source. The default value uses the preference previously set via the status-bar toggle, or false if no preference has been stored.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Show Edit Predictions</div><div class="d">Controls whether edit predictions are shown immediately or manually.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Disable in Language Scopes</div><div class="d">Disable edit predictions in these language scopes, such as "comment" and "string". Use "..." to add scopes without repeating the inherited list.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div></div></div></div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1640,"height":6196}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

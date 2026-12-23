@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>64 · Settings Sync</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&amp;display=swap">
+<style>
+body{margin:0;background:#131416}
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap");
+:root{--bg-canvas:#131416;      
+  --bg-ring:#1e1f22;        
+  --bg-window:#2b2d30;      
+  --bg-editor:#282c34;      
+  --bg-field:#31343a;       
+  --bg-hint:#363c44;        
+  --border:#393b40;
+  
+  --sel:#2a4371;            
+  --tab-active:#233558;
+  --accent:#538af9;         
+  --accent-text:#8fb6ff;
+  --accent-hover:#a9c4ff;
+  --primary:#2f6be0;        
+  --primary-hover:#2a62d4;  
+  --on-primary:#ffffff;     
+  --agent:#ff8b55;          
+  --agent-bg:rgba(255,122,61,.14);
+  --hover:rgba(255,255,255,.08);
+  --hl-line:rgba(255,255,255,.06);   
+  --match-bg:rgba(83,138,249,.30);   
+  --track-off:#4a4d54;               
+  --badge-bg:#4a5b8c;                
+  --icon-dim:#7d8bb0;                
+  --line-on-primary:rgba(255,255,255,.4); --line-on-primary-dim:rgba(255,255,255,.3);  
+  --kbd-on-primary-bg:rgba(0,0,0,.22);    --kbd-on-primary-line:rgba(255,255,255,.25); 
+  --row-tint:rgba(255,255,255,.04);       
+  --focus-halo:rgba(83,138,249,.35);      
+  
+  --text:#dfe1e5;
+  --text-2:#b4b7be;
+  --text-3:#9a9da4;         
+  --text-dis:#6b6e75;       
+  --linenum:#495162;
+  --indent-guide:#3b4048;
+  
+  --ok:#7cbf92;
+  --err:#f44747;            
+  --warn:#ff8c00;
+  --err-text:#ff7b72;       
+  --warn-text:#ffb257;      
+  --warn-bg:#44321d;
+  --err-bg:rgba(244,71,71,.14);
+  --ok-bg:rgba(109,176,131,.14);
+  --info-bg:rgba(83,138,249,.14);
+  
+  --err-soft:#ff8a8a;  --err-soft-2:#ff8f8f;   
+  --ok-soft:#8fd0a4;   --warn-soft:#ffb25e; --warn-soft-2:#ffb866;    
+  --ok-bg-2:rgba(109,176,131,.16); --err-bg-2:rgba(244,71,71,.16); --err-bg-3:rgba(244,71,71,.12);  
+  
+  --av-1:#8a4a7c; --av-2:#4a7c6a; --av-3:#7c6a4a;   
+  --syn-kw-2:#c678dd;                               
+  --brand-a:#e8326a; --brand-b:#2a7de1;             
+  
+  --r-window:12px; --r-modal:12px; --r-island:10px; --r-popover:10px; --r-card:8px;
+  --r-rail:7px; --r-search:7px; --r-ctl:6px; --r-badge:5px; --r-key:4px; --r-pill:999px;
+  --r-hair:2px;  
+  
+  --h-titlebar:42px; --w-rail:40px; --rail-btn:30px; --gap-island:5px;
+  --h-tab:36px; --h-crumb:28px; --h-status:26px; --h-row:24px; --h-panel-head:36px;
+  --w-panel:300px; --h-btn:24px;  --h-btn-lg:32px;  --h-pill:20px;
+  --h-input:26px; --w-modal:640px;   
+  
+  --font:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+  --fs-caps:11px; --fs-pill:11px; --fs-small:12px; --fs-base:13px; --fs-head:14px; --fs-title:16px; --fs-display:20px;
+  --track-caps:.06em;  
+  --fs-code:13.5px; --lh-code:24px;
+  
+  --dur-spin:.75s; --dur-pop:120ms; --dur-dialog-in:150ms; --dur-dialog-out:100ms; --dur-toast:200ms; --delay-tooltip:500ms;
+  --ease-out:cubic-bezier(.23,1,.32,1);
+  
+  --scrim:rgba(19,20,22,.62);                  
+  --shadow-pop:0 12px 36px rgba(0,0,0,.5);
+  --shadow-float:0 18px 48px rgba(0,0,0,.6);   
+  --shadow-dialog:0 24px 64px rgba(0,0,0,.6);  
+  --shadow-dialog-lg:0 24px 70px rgba(0,0,0,.6);  
+  --shadow-menu:0 12px 32px rgba(0,0,0,.5);    
+  --shadow-window:0 30px 80px rgba(0,0,0,.55); 
+  
+  --ring-island:0 0 0 1px var(--bg-ring); --ring-border:0 0 0 1px var(--border); --ring-gap:0 0 0 2px var(--bg-window);
+  
+  --syn-text:#abb2bf; --syn-kw:#c88da2; --syn-str:#98c379; --syn-num:#d19a66; --syn-fn:#61afef;
+  --syn-var:#e8767f; --syn-cls:#649fc4; --syn-ns:#63b7c0; --syn-key:#e5c07b; --syn-meth:#4fb3be; --syn-com:#939aa6;
+  --syn-brace:#d8b860; --syn-paren:#6cb463; --syn-const:#d4886a;  
+  --alt-kw:#cf8e6d; --alt-str:#6aab73; --alt-fn:#56a8f5; --alt-var:#c77dbb; --alt-com:#7a7e85;  
+  
+  --diff-add-bg:rgba(109,176,131,.17); --diff-add-word:rgba(109,176,131,.38);
+  --diff-del-bg:rgba(244,71,71,.15);   --diff-del-word:rgba(244,71,71,.36);
+  --diff-mod-bg:rgba(83,138,249,.17);  --diff-mod-word:rgba(83,138,249,.38);
+  --conflict-bg:rgba(255,140,0,.17);   --conflict-word:rgba(255,140,0,.34);
+  
+  --stop-bg:rgba(83,138,249,.30);      
+  --stop-line:rgba(83,138,249,.75);    
+  --client-bg:rgba(83,138,249,.18);    
+  --logo-deep:#1b1446; --logo-mid:#2a1d6b; --logo-spark:#fff4d6;   
+  --term-bg:#1e1f22;                   
+  --lang-php:#7e57c2; --lang-js:#d8b860; --lang-sh:#7cbf92; --lang-http:#4fb3be; --lang-ts:#50a8ff;  
+  --tl-red:#ff5f57; --tl-yellow:#febc2e; --tl-green:#28c840;                                          
+  --flame-core:#2e4f94; --flame-plugin:#8a4a22; --flame-vendor:#4a4d55; --flame-internal:#2f6a46;}
+@media (prefers-contrast:more){.zb64{--border:#5a5d63;--text-2:#d2d5db;--text-3:#c4c7cd;--text-dis:#9498a0;--linenum:#9aa2b2}
+.zb64 :focus-visible{outline-width:3px}}
+.zb64 .num{font-variant-numeric:tabular-nums}
+.zb64 *{box-sizing:border-box}
+.zb64{margin:0;background:var(--bg-canvas);color:var(--text);font:400 var(--fs-base)/1.4 var(--font)}
+.zb64 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.zb64 .mono{font-family:var(--mono)}
+@media (prefers-reduced-motion:reduce){.zb64 *{animation:none!important;transition:none!important}}
+.zb64 .board{width:1640px;background:var(--bg-canvas);position:relative;padding:28px 36px 40px;overflow:hidden}
+.zb64 h1{margin:0;font-size:var(--fs-display);font-weight:600}
+.zb64 .sub{color:var(--text-2);font-size:var(--fs-base)}
+.zb64 .hd{display:flex;align-items:baseline;gap:14px;margin-bottom:20px}
+.zb64 .card{background:var(--bg-window);border-radius:var(--r-island);box-shadow:var(--ring-island);padding:16px 18px}
+.zb64 .cap{font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2);margin:0 0 12px}
+.zb64 .lbl{font-size:var(--fs-small);color:var(--text-2)}
+.zb64 .row{display:flex;align-items:center;gap:10px}
+.zb64 .col{display:flex;flex-direction:column;gap:8px}
+.zb64 svg{flex:none;display:block}
+.zb64 .ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.zb64 .mx{display:grid;grid-template-columns:150px repeat(6,1fr);gap:0}
+.zb64 .mx>div{padding:8px 8px;border-top:1px solid var(--border);display:flex;align-items:center;min-height:46px}
+.zb64 .mx>.h{border-top:0;font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2);min-height:26px}
+.zb64 .mx>.rl{font-size:var(--fs-small);color:var(--text-2);font-weight:500}
+.zb64 .mx .top{align-items:flex-start}
+.zb64 .btn{height:var(--h-btn);padding:0 10px;border-radius:var(--r-ctl);border:1px solid transparent;font:500 var(--fs-small) var(--font);display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--text);background:none}
+.zb64 .btn .ic{width:14px;height:14px}
+.zb64 .btn.pri{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.zb64 .btn.sec{background:var(--bg-window);border-color:var(--border)}
+.zb64 .btn.gho{background:transparent}
+.zb64 .btn.dan{background:transparent;border-color:var(--err)}
+.zb64 .btn.dan .ic{color:var(--err)}
+.zb64 .btn.pri.hov{filter:brightness(1.15)}
+.zb64 .btn.pri.act{filter:brightness(.85)}
+.zb64 .btn.sec.hov{border-color:var(--text-3);background:var(--hover)}
+.zb64 .btn.sec.act{background:var(--bg-ring);border-color:var(--text-3)}
+.zb64 .btn.gho.hov{background:var(--hover)}
+.zb64 .btn.gho.act{background:rgba(255,255,255,.14)}
+.zb64 .btn.dan.hov{background:var(--err-bg)}
+.zb64 .btn.dan.act{background:rgba(244,71,71,.26)}
+.zb64 .foc{outline:2px solid var(--accent);outline-offset:1px}
+.zb64 .dis{opacity:.4;cursor:not-allowed}
+.zb64 .btn.err{box-shadow:0 0 0 1px var(--err)}
+.zb64 .inp{height:var(--h-input);width:100%;max-width:200px;background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-ctl);padding:0 8px;display:flex;align-items:center;gap:6px;font-size:var(--fs-base);color:var(--text)}
+.zb64 .inp.hov{border-color:var(--text-3)}
+.zb64 .inp.foc{border-color:var(--accent);outline:none;box-shadow:0 0 0 2px var(--accent)}
+.zb64 .inp.act{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent);outline:none}
+.zb64 .inp.err{border-color:var(--err)}
+.zb64 .inp .ph{color:var(--text-3)}
+.zb64 .inp .sp{flex:1}
+.zb64 .caret{display:inline-block;width:1px;height:14px;background:var(--text);margin-left:1px;vertical-align:middle}
+.zb64 .msg{font-size:var(--fs-small);color:var(--err-text);display:flex;gap:4px;align-items:center;margin-top:4px}
+.zb64 .kc{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 6px;border-radius:var(--r-key);border:1px solid var(--border);background:var(--bg-window);color:var(--text-2);font:500 var(--fs-pill) var(--font)}
+.zb64 .kc.lg{height:22px;min-width:22px;font-size:var(--fs-small);border-bottom-width:2px}
+.zb64 .chk{display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-base)}
+.zb64 .box{width:16px;height:16px;border-radius:var(--r-key);border:1px solid var(--text-3);background:var(--bg-field);display:flex;align-items:center;justify-content:center;color:var(--on-primary)}
+.zb64 .box.on{background:var(--primary);border-color:var(--primary)}
+.zb64 .box .ic{width:12px;height:12px;stroke-width:2.2}
+.zb64 .rad{border-radius:50%}
+.zb64 .rad.on{background:var(--bg-field);border-color:var(--primary)}
+.zb64 .rad.on:after{content:"";width:8px;height:8px;border-radius:50%;background:var(--primary)}
+.zb64 .chk.hov .box{border-color:var(--text)}
+.zb64 .chk.act .box{background:var(--bg-ring)}
+.zb64 .chk.act .box.on{filter:brightness(.85)}
+.zb64 .chk.err .box{border-color:var(--err);box-shadow:0 0 0 1px var(--err)}
+.zb64 .chk.foc{outline:none}
+.zb64 .chk.foc .box{outline:2px solid var(--accent);outline-offset:1px}
+.zb64 .tg{width:30px;height:18px;border-radius:var(--r-island);background:var(--bg-hint);border:1px solid var(--text-3);position:relative;display:inline-block}
+.zb64 .tg:after{content:"";position:absolute;left:2px;top:2px;width:12px;height:12px;border-radius:50%;background:var(--text-2)}
+.zb64 .tg.on{background:var(--primary);border-color:var(--primary)}
+.zb64 .tg.on:after{left:14px;background:var(--on-primary)}
+.zb64 .chk.hov .tg{border-color:var(--text)}
+.zb64 .chk.act .tg:after{width:15px}
+.zb64 .chk.act .tg.on:after{left:11px}
+.zb64 .chk.err .tg{border-color:var(--err);box-shadow:0 0 0 1px var(--err)}
+.zb64 .chk.foc .tg{outline:2px solid var(--accent);outline-offset:1px}
+.zb64 .dd{height:var(--h-input);min-width:150px;background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-ctl);padding:0 8px;display:flex;align-items:center;gap:6px;font-size:var(--fs-base)}
+.zb64 .dd .sp{flex:1}
+.zb64 .dd.hov{border-color:var(--text-3)}
+.zb64 .dd.act{border-color:var(--accent)}
+.zb64 .dd.err{border-color:var(--err)}
+.zb64 .menu{background:var(--bg-window);border:1px solid var(--border);border-radius:var(--r-popover);box-shadow:var(--shadow-pop);padding:4px;display:flex;flex-direction:column;gap:1px}
+.zb64 .mi{height:var(--h-row);border-radius:var(--r-ctl);padding:0 8px;display:flex;align-items:center;gap:8px;font-size:var(--fs-base)}
+.zb64 .mi .sp{flex:1}
+.zb64 .mi.sel{background:var(--sel)}
+.zb64 .mi.hov{background:var(--hover)}
+.zb64 .mi.dis2{color:var(--text-3)}
+.zb64 .sep{height:1px;background:var(--border);margin:4px 4px}
+.zb64 .seg{display:inline-flex;padding:2px;gap:2px;border-radius:var(--r-card);background:var(--bg-ring);box-shadow:var(--ring-border)}
+.zb64 .seg>span{height:22px;padding:0 10px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-small);font-weight:500;color:var(--text-2)}
+.zb64 .seg>span.on{background:var(--bg-window);color:var(--text);box-shadow:var(--ring-border)}
+.zb64 .seg>span.hov{background:var(--hover);color:var(--text)}
+.zb64 .seg>span.foc{outline:2px solid var(--accent);outline-offset:0}
+.zb64 .seg>span.act{background:var(--bg-field);color:var(--text)}
+.zb64 .seg.err{box-shadow:0 0 0 1px var(--err)}
+.zb64 .seg .ic{width:12px;height:12px}
+.zb64 .tab{height:36px;padding:0 14px;display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-base);color:var(--text-2);border-bottom:2px solid transparent}
+.zb64 .tab.on{color:var(--text);background:var(--tab-active);border-bottom-color:var(--accent)}
+.zb64 .tab.hov{background:var(--hover);color:var(--text)}
+.zb64 .tab.foc{outline:2px solid var(--accent);outline-offset:-2px}
+.zb64 .tab.act{background:var(--bg-ring);color:var(--text)}
+.zb64 .tab.err{color:var(--err-text)}
+.zb64 .tab .ic{width:13px;height:13px}
+.zb64 .pill{height:var(--h-pill);padding:0 8px;border-radius:var(--r-pill);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:500;background:var(--bg-hint);color:var(--text);border:1px solid transparent}
+.zb64 .pill .ic{width:11px;height:11px}
+.zb64 .pill.hov{background:#40474f}
+.zb64 .pill.on{background:var(--sel);border-color:var(--accent)}
+.zb64 .pill.act{background:var(--bg-ring)}
+.zb64 .pill.err{background:var(--err-bg);border-color:var(--err)}
+.zb64 .bdg{height:18px;padding:0 6px;border-radius:var(--r-badge);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:600;background:var(--bg-hint);color:var(--text)}
+.zb64 .bdg .ic{width:11px;height:11px}
+.zb64 .bdg.ok{background:var(--ok-bg);color:var(--ok)}
+.zb64 .bdg.er{background:var(--err-bg);color:var(--err-text)}
+.zb64 .bdg.wn{background:var(--warn-bg);color:#ffb14d}
+.zb64 .bdg.in{background:var(--info-bg);color:var(--accent-text)}
+.zb64 .bdg.ag{background:var(--agent-bg);color:var(--agent)}
+.zb64 .cnt{min-width:16px;height:16px;padding:0 4px;border-radius:var(--r-card);background:var(--err);color:var(--bg-ring);font-size:var(--fs-pill);font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.zb64 .cnt.acc{background:var(--primary);color:var(--on-primary)}
+.zb64 .tip{background:var(--bg-ring);border:1px solid var(--border);border-radius:var(--r-ctl);padding:6px 8px;font-size:var(--fs-small);display:inline-flex;align-items:center;gap:8px;box-shadow:var(--shadow-pop)}
+.zb64 .pb{height:4px;width:100%;border-radius:var(--r-hair);background:var(--bg-hint);overflow:hidden}
+.zb64 .pb>i{display:block;height:100%;background:var(--primary);border-radius:var(--r-hair)}
+.zb64 .pb.ok>i{background:var(--ok)}
+.zb64 .pb.er>i{background:var(--err)}
+.zb64 .pb.ind>i{width:35%;margin-left:30%}
+.zb64 .spin{border-radius:50%;border:2px solid var(--bg-hint);border-top-color:var(--accent);animation:sp var(--dur-spin) linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.zb64 .sl{position:relative;height:16px;width:150px}
+.zb64 .sl .tr{position:absolute;left:0;right:0;top:6px;height:4px;border-radius:var(--r-hair);background:var(--bg-hint)}
+.zb64 .sl .fl{position:absolute;left:0;top:6px;height:4px;border-radius:var(--r-hair);background:var(--primary)}
+.zb64 .sl .th{position:absolute;top:1px;width:14px;height:14px;border-radius:50%;background:var(--text);box-shadow:var(--ring-island)}
+.zb64 .sl.hov .th{box-shadow:0 0 0 4px rgba(255,255,255,.14)}
+.zb64 .sl.sfoc .th{outline:2px solid var(--accent);outline-offset:2px}
+.zb64 .sl.act .th{box-shadow:0 0 0 5px rgba(83,138,249,.3);background:var(--on-primary)}
+.zb64 .sl.err .fl{background:var(--err)}
+.zb64 .sk{border-radius:var(--r-key);background:linear-gradient(90deg,var(--bg-hint) 0,#40474f 50%,var(--bg-hint) 100%);background-size:200% 100%;animation:shim 1.4s linear infinite}
+@keyframes shim{to{background-position:-200% 0}}
+.zb64 .win{width:1568px;height:930px;border-radius:var(--r-window);background:var(--bg-window);box-shadow:var(--shadow-window);display:flex;flex-direction:column;position:relative;overflow:hidden;font-size:var(--fs-base)}
+.zb64 .tbar{height:var(--h-titlebar);flex:none;display:flex;align-items:center;padding:0 8px 0 14px;gap:6px}
+.zb64 .tbar .l{flex:1;display:flex;align-items:center;gap:6px;min-width:0}
+.zb64 .tbar .r{flex:1;display:flex;align-items:center;justify-content:flex-end;gap:2px}
+.zb64 .lights{display:flex;gap:8px;margin-right:10px}
+.zb64 .lights i{width:11px;height:11px;border-radius:50%;display:block}
+.zb64 .tb-btn{height:28px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:6px;padding:0 6px;font-size:var(--fs-base);color:var(--text-2)}
+.zb64 .tb-btn.sq{width:28px;justify-content:center;padding:0}
+.zb64 .srch{width:340px;height:28px;border-radius:var(--r-search);background:var(--bg-field);display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;font-size:var(--fs-base);color:var(--text-2)}
+.zb64 .srch .sp{flex:1}
+.zb64 .agent{height:26px;border-radius:var(--r-pill);background:var(--agent-bg);color:var(--agent);display:inline-flex;align-items:center;gap:6px;padding:0 8px;font-size:var(--fs-small);font-weight:500}
+.zb64 .wb{flex:1;display:flex;min-height:0;padding:0 5px 0 0;gap:5px;position:relative}
+.zb64 .rail{width:var(--w-rail);flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding-top:4px}
+.zb64 .rb{width:var(--rail-btn);height:var(--rail-btn);border-radius:var(--r-rail);display:flex;align-items:center;justify-content:center;color:var(--text-2);position:relative}
+.zb64 .rb.on{background:var(--sel);color:var(--text)}
+.zb64 .isl{border-radius:var(--r-island);box-shadow:var(--ring-island);background:var(--bg-window);display:flex;flex-direction:column;min-width:0;overflow:hidden}
+.zb64 .isl.ed{background:var(--bg-editor);flex:1}
+.zb64 .ph36{height:var(--h-panel-head);flex:none;display:flex;align-items:center;padding:0 8px 0 12px;gap:6px;font-size:var(--fs-head);font-weight:600}
+.zb64 .ph36 .sp{flex:1}
+.zb64 .ib{width:24px;height:24px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;justify-content:center;color:var(--text-2)}
+.zb64 .trow{height:var(--h-row);display:flex;align-items:center;gap:6px;padding-right:8px;font-size:var(--fs-base);color:var(--text)}
+.zb64 .trow.sel{background:var(--sel)}
+.zb64 .tabs{height:var(--h-tab);flex:none;display:flex;background:var(--bg-window)}
+.zb64 .crumb{height:var(--h-crumb);flex:none;display:flex;align-items:center;gap:6px;padding:0 12px;font-size:var(--fs-small);color:var(--text-2)}
+.zb64 .code{flex:1;overflow:hidden;font:400 var(--fs-code)/var(--lh-code) var(--mono);padding:4px 0}
+.zb64 .code div{height:24px;white-space:pre;display:flex}
+.zb64 .code b{width:44px;flex:none;text-align:right;padding-right:16px;color:var(--linenum);font-weight:400}
+.zb64 .k{color:var(--agent)}
+.zb64 .s{color:var(--ok)}
+.zb64 .f{color:var(--accent-text)}
+.zb64 .c{color:var(--text-3)}
+.zb64 .sbar{height:var(--h-status);flex:none;display:flex;align-items:center;gap:14px;padding:0 12px;font-size:var(--fs-small);color:var(--text-2)}
+.zb64 .sbar .sp{flex:1}
+.zb64 .scrim{position:absolute;inset:0;background:var(--scrim)}
+.zb64 .modal{background:var(--bg-window);border-radius:var(--r-modal);border:1px solid var(--border);box-shadow:var(--shadow-float);overflow:hidden;display:flex;flex-direction:column}
+.zb64 .mh{height:44px;flex:none;display:flex;align-items:center;padding:0 12px 0 18px;font-size:var(--fs-head);font-weight:600;gap:8px}
+.zb64 .mh .sp{flex:1}
+.zb64 .mb{padding:6px 18px 16px;display:flex;flex-direction:column;gap:12px}
+.zb64 .mf{display:flex;align-items:center;gap:8px;padding:12px 18px;border-top:1px solid var(--border);background:var(--bg-ring)}
+.zb64 .mf .btn{height:var(--h-btn-lg)}
+.zb64 .mf .sp{flex:1}
+.zb64 .fld{display:flex;flex-direction:column;gap:4px}
+.zb64 .fld label{font-size:var(--fs-small);color:var(--text-2)}
+.zb64 .fld .inp{max-width:none}
+.zb64 .bn{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:var(--r-card);border:1px solid;font-size:var(--fs-base);min-height:36px}
+.zb64 .bn .sp{flex:1}
+.zb64 .bn.in{background:var(--info-bg);border-color:var(--accent)}
+.zb64 .bn.wn{background:var(--warn-bg);border-color:var(--warn)}
+.zb64 .bn.er{background:var(--err-bg);border-color:var(--err)}
+.zb64 .bn.ok{background:var(--ok-bg);border-color:var(--ok)}
+.zb64 .bn .ic{width:16px;height:16px}
+.zb64 .bn.in .ic.lead{color:var(--accent-text)}
+.zb64 .bn.wn .ic.lead{color:var(--warn)}
+.zb64 .bn.er .ic.lead{color:var(--err)}
+.zb64 .bn.ok .ic.lead{color:var(--ok)}
+.zb64 .toast{width:360px;background:var(--bg-window);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:10px 10px 10px 12px;display:flex;gap:10px;font-size:var(--fs-base);position:relative}
+.zb64 .toast:before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:var(--r-hair);background:var(--c)}
+.zb64 .toast .ic.lead{color:var(--c);margin-top:1px}
+.zb64 .toast .col{flex:1;gap:6px}
+.zb64 .toast b{font-weight:600}
+.zb64 .toast .d{color:var(--text-2);font-size:var(--fs-small)}
+.zb64 .empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;height:100%;padding:16px}
+.zb64 .empty .eic{width:40px;height:40px;border-radius:var(--r-island);background:var(--bg-field);display:flex;align-items:center;justify-content:center;color:var(--text-2)}
+.zb64 .empty .eic .ic{width:22px;height:22px}
+.zb64 .empty .t{font-weight:600;font-size:var(--fs-base)}
+.zb64 .empty .d{font-size:var(--fs-small);color:var(--text-2);max-width:240px}
+.zb64 .mk{position:absolute;width:20px;height:20px;border-radius:50%;background:var(--primary);color:var(--on-primary);font:700 var(--fs-pill) var(--font);display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 2px var(--bg-canvas);z-index:5}
+.zb64 .mt{width:100%;border-collapse:collapse;font-size:var(--fs-base)}
+.zb64 .mt td{padding:0 8px;height:30px;border-top:1px solid var(--border)}
+.zb64 .mt td:first-child{white-space:nowrap;width:150px}
+.zb64 .mt td:last-child{color:var(--text-2);width:80px}
+.zb64 .mt .kc{margin-right:4px}
+.zb64 .tip{align-self:flex-start}
+.zb64 .sbar span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.zb64 .empty{justify-content:flex-start;padding-top:34px}
+.zb64 .code span{white-space:pre}
+.zb64 .mt2 td:first-child{width:130px}
+.zb64 .mt2 td:last-child{width:auto}
+.zb64 .tb-btn,.zb64 .srch span,.zb64 .agent{white-space:nowrap}
+.zb64 .board{--warn:#e2b13c;--warn-bg:#3d3420;--warn-text:#e2b13c;height:auto;padding-bottom:44px}
+.zb64 h2{margin:30px 0 14px;font-size:var(--fs-head);font-weight:600;display:flex;gap:10px;align-items:baseline}
+.zb64 h2 small{font-weight:400;font-size:var(--fs-small);color:var(--text-2)}
+.zb64 .g{display:flex;flex-wrap:wrap;gap:28px 32px;align-items:flex-start}
+.zb64 .st>.t{font-size:var(--fs-small);color:var(--text-2);margin-bottom:8px}
+.zb64 .st>.t b{color:var(--text);font-weight:600}
+.zb64 .dlg{background:var(--bg-window);border-radius:var(--r-modal);border:1px solid var(--border);box-shadow:var(--shadow-pop);overflow:hidden;font-size:var(--fs-base)}
+.zb64 .dh{height:44px;display:flex;align-items:center;padding:0 10px 0 18px;font-size:var(--fs-head);font-weight:600}
+.zb64 .dh .ib{margin-left:auto}
+.zb64 .db{padding:6px 18px 18px;display:flex;flex-direction:column;gap:14px}
+.zb64 .db p{margin:0;color:var(--text-2);line-height:1.45}
+.zb64 .df{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid var(--border);background:var(--bg-ring)}
+.zb64 .df .l{margin-right:auto;font-size:var(--fs-small);color:var(--text-2)}
+.zb64 .b{height:32px;padding:0 12px;border-radius:var(--r-ctl);border:1px solid transparent;font:500 var(--fs-base) var(--font);display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--text);background:none}
+.zb64 .b.p{background:var(--primary);color:var(--on-primary)}
+.zb64 .b.s{border-color:var(--border);background:var(--bg-window)}
+.zb64 .b.d{border-color:var(--err)}
+.zb64 .b.sm{height:24px;padding:0 10px;font-size:var(--fs-small)}
+.zb64 .b[disabled]{opacity:.45}
+.zb64 .tile{width:44px;height:44px;border-radius:var(--r-island);background:var(--bg-field);display:flex;align-items:center;justify-content:center;flex:none}
+.zb64 .tile .ic{width:24px;height:24px}
+.zb64 .fc{background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-card)}
+.zb64 .fc .r{display:flex;gap:10px;align-items:center;padding:8px 12px;font-size:var(--fs-small);color:var(--text-2)}
+.zb64 .fc .r+.r{border-top:1px solid var(--border)}
+.zb64 .wp{height:20px;padding:0 10px;border-radius:var(--r-pill);display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-small);font-weight:500;background:var(--warn-bg);color:var(--warn-text)}
+.zb64 .dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--c,var(--ok))}
+.zb64 .lk{color:var(--accent-text);font-size:var(--fs-small);background:none;border:0;padding:0;font-family:inherit}
+.zb64 .dots{display:inline-flex;gap:3px;align-items:center}
+.zb64 .dots i{width:7px;height:7px;border-radius:50%;background:var(--text)}
+.zb64 .sm{font-size:var(--fs-small)}
+.zb64 .mu{color:var(--text-2)}
+.zb64 .hs{display:flex;align-items:center;gap:8px}
+.zb64 .grow{flex:1;min-width:0}
+.zb64 .er{color:var(--err-text)}
+.zb64 .pop{background:var(--bg-window);border:1px solid var(--border);border-radius:var(--r-popover);box-shadow:var(--shadow-pop);overflow:hidden;font-size:var(--fs-base)}
+.zb64 .pi{height:40px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--border)}
+.zb64 .pr{height:28px;display:flex;align-items:center;gap:8px;padding:0 12px;white-space:nowrap}
+.zb64 .pr.on{background:var(--sel)}
+.zb64 .pr.h{background:var(--hover)}
+.zb64 .pr .e{margin-left:auto;color:var(--text-2);font-size:var(--fs-small)}
+.zb64 .pr mark{background:var(--match-bg);color:inherit}
+.zb64 .gh{padding:8px 12px 4px;font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2)}
+.zb64 .pf{display:flex;gap:14px;align-items:center;padding:8px 12px;border-top:1px solid var(--border);font-size:var(--fs-small);color:var(--text-2)}
+.zb64 .cd{font:400 12.5px/20px var(--mono);white-space:pre;color:var(--syn-text)}
+.zb64 .cd .k{color:var(--syn-kw)}
+.zb64 .cd .f{color:var(--syn-fn)}
+.zb64 .cd .v{color:var(--syn-var)}
+.zb64 .cd .s{color:var(--syn-str)}
+.zb64 .cd .m{color:var(--syn-com)}
+.zb64 .mbar{height:28px;display:flex;align-items:center;gap:18px;padding:0 14px;background:var(--bg-ring);border-radius:var(--r-ctl);font-size:var(--fs-base)}
+.zb64 .mbar b{font-weight:700}
+.zb64 .nm{width:292px;background:#2f3136;border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow-menu);padding:5px;font-size:var(--fs-base)}
+.zb64 .nm div{min-height:22px;display:flex;align-items:center;padding:0 8px;border-radius:var(--r-badge);gap:8px;white-space:nowrap}
+.zb64 .nm div>i{margin-left:auto;font-style:normal;color:var(--text-2);padding-left:10px}
+.zb64 .nm .on{background:var(--primary);color:var(--on-primary)}
+.zb64 .nm .on>i{color:inherit}
+.zb64 .nm hr{border:0;border-top:1px solid var(--border);margin:5px 8px}
+.zb64 .nm .x{color:var(--text-dis)}
+.zb64 .tt{display:flex;height:36px;background:var(--bg-window);border-bottom:1px solid var(--bg-ring)}
+.zb64 .tt>span{display:flex;align-items:center;gap:8px;padding:0 12px;color:var(--text-2);border-bottom:2px solid transparent;white-space:nowrap}
+.zb64 .tt>.on{background:var(--tab-active);color:var(--text);border-color:var(--accent)}
+.zb64 .tag{height:18px;padding:0 7px;border-radius:var(--r-badge);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:600}
+.zb64 .tag .ic{width:11px;height:11px}
+.zb64 .tag.run{background:var(--primary);color:var(--on-primary)}
+.zb64 .tag.wait{background:var(--agent-bg);color:var(--agent)}
+</style>
+</helmet>
+<div class="zb64" style="width: 1640px; height: 1989px; position: relative; overflow: hidden">
+<div class="board"><div class="hd"><h1>64 · Settings Sync</h1><span class="sub">UI-56, option C as built. 420 px dialog, one frame for every view.</span></div>
+<h2>Account views<small>signed out on the left, signed in on the right</small></h2><div class="g"><div class="st"><div class="t"><b>Off</b> · zenith.settings_sync off</div><div class="dlg" role="dialog" aria-label="Settings Sync" style="width:420px;"><div class="dh">Settings Sync<button class="ib" style="border:0;background:none" aria-label="Close"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></button></div><div class="db"><div style="display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center"><span class="tile"><svg width="24" height="24" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .7a7.5 7.5 0 0 0-2.4 14.6c.4.1.5-.2.5-.4v-1.3c-2 .5-2.5-1-2.5-1-.4-.8-.9-1-.9-1-.7-.5 0-.5 0-.5.8.1 1.2.8 1.2.8.7 1.2 1.8.9 2.3.7 0-.5.3-.9.5-1.1-1.7-.2-3.4-.8-3.4-3.700 0-.8.3-1.500.8-2-.1-.2-.4-1 0-2 0 0 .6-.2 2.100.8a7 7 0 0 1 3.800 0c1.400-1 2-.8 2-.8.5 1 .2 1.800.1 2 .5.5.8 1.200.8 2 0 2.900-1.700 3.500-3.400 3.700.3.200.5.700.5 1.400v2c0 .2.100.5.5.4A7.500 7.500 0 0 0 8 .7Z"></path></svg></span><div><div style="font-size:var(--fs-title);font-weight:600">Sync your settings with GitHub</div><div class="mu" style="margin-top:2px">Same editor on every Mac.</div></div></div><div class="fc"><div class="r"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"></rect><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"></path></svg>Encrypted with your passphrase first</div><div class="r"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z"></path><circle cx="8" cy="8" r="2"></circle></svg>Kept in a secret gist: unlisted, not private</div><div class="r"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg>Zenith only touches the gist it creates</div></div><p class="sm" style="text-align:center">Turn on to sync your settings. If this Mac was signed in before, sync starts with that account.</p></div><div class="df"><button class="b p"><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .7a7.5 7.5 0 0 0-2.4 14.6c.4.1.5-.2.5-.4v-1.3c-2 .5-2.5-1-2.5-1-.4-.8-.9-1-.9-1-.7-.5 0-.5 0-.5.8.1 1.2.8 1.2.8.7 1.2 1.8.9 2.3.7 0-.5.3-.9.5-1.1-1.7-.2-3.4-.8-3.4-3.700 0-.8.3-1.500.8-2-.1-.2-.4-1 0-2 0 0 .6-.2 2.100.8a7 7 0 0 1 3.800 0c1.400-1 2-.8 2-.8.5 1 .2 1.800.1 2 .5.5.8 1.200.8 2 0 2.900-1.700 3.500-3.400 3.700.3.200.5.700.5 1.400v2c0 .2.100.5.5.4A7.500 7.500 0 0 0 8 .7Z"></path></svg>Turn on</button></div></div></div><div class="st"><div class="t"><b>Signed out</b> · focus lands on the pill, then the button</div><div class="dlg" role="dialog" aria-label="Settings Sync" style="width:420px;"><div class="dh">Settings Sync<button class="ib" style="border:0;background:none" aria-label="Close"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></button></div><div class="db"><div style="display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center"><span class="tile"><svg width="24" height="24" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .7a7.5 7.5 0 0 0-2.4 14.6c.4.1.5-.2.5-.4v-1.3c-2 .5-2.5-1-2.5-1-.4-.8-.9-1-.9-1-.7-.5 0-.5 0-.5.8.1 1.2.8 1.2.8.7 1.2 1.8.9 2.3.7 0-.5.3-.9.5-1.1-1.7-.2-3.4-.8-3.4-3.700 0-.8.3-1.500.8-2-.1-.2-.4-1 0-2 0 0 .6-.2 2.100.8a7 7 0 0 1 3.800 0c1.400-1 2-.8 2-.8.5 1 .2 1.800.1 2 .5.5.8 1.200.8 2 0 2.900-1.700 3.500-3.400 3.700.3.200.5.700.5 1.400v2c0 .2.100.5.5.4A7.500 7.500 0 0 0 8 .7Z"></path></svg></span><div><div style="font-size:var(--fs-title);font-weight:600">Sync your settings with GitHub</div><div class="mu" style="margin-top:2px">Same editor on every Mac.</div></div><span class="wp"><span class="dot" style="--c:var(--warn)"></span>Sync paused · sign in to resume</span></div><div class="fc"><div class="r"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"></rect><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"></path></svg>Encrypted with your passphrase first</div><div class="r"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z"></path><circle cx="8" cy="8" r="2"></circle></svg>Kept in a secret gist: unlisted, not private</div><div class="r"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg>Zenith only touches the gist it creates</div></div></div><div class="df"><span class="l">Opens github.com</span><button class="b p foc"><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .7a7.5 7.5 0 0 0-2.4 14.6c.4.1.5-.2.5-.4v-1.3c-2 .5-2.5-1-2.5-1-.4-.8-.9-1-.9-1-.7-.5 0-.5 0-.5.8.1 1.2.8 1.2.8.7 1.2 1.8.9 2.3.7 0-.5.3-.9.5-1.1-1.7-.2-3.4-.8-3.4-3.700 0-.8.3-1.500.8-2-.1-.2-.4-1 0-2 0 0 .6-.2 2.100.8a7 7 0 0 1 3.800 0c1.400-1 2-.8 2-.8.5 1 .2 1.800.1 2 .5.5.8 1.200.8 2 0 2.900-1.700 3.500-3.400 3.700.3.200.5.700.5 1.400v2c0 .2.100.5.5.4A7.500 7.500 0 0 0 8 .7Z"></path></svg>Sign in with GitHub</button></div></div></div><div class="st"><div class="t"><b>Synced</b></div><div class="dlg" role="dialog" aria-label="Settings Sync" style="width:420px;"><div class="dh">Settings Sync<button class="ib" style="border:0;background:none" aria-label="Close"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></button></div><div class="db"><div class="hs" style="gap:12px"><span class="tile" style="width:40px;height:40px"><svg width="22" height="22" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .7a7.5 7.5 0 0 0-2.4 14.6c.4.1.5-.2.5-.4v-1.3c-2 .5-2.5-1-2.5-1-.4-.8-.9-1-.9-1-.7-.5 0-.5 0-.5.8.1 1.2.8 1.2.8.7 1.2 1.8.9 2.3.7 0-.5.3-.9.5-1.1-1.7-.2-3.4-.8-3.4-3.700 0-.8.3-1.500.8-2-.1-.2-.4-1 0-2 0 0 .6-.2 2.100.8a7 7 0 0 1 3.800 0c1.400-1 2-.8 2-.8.5 1 .2 1.800.1 2 .5.5.8 1.200.8 2 0 2.900-1.700 3.500-3.400 3.700.3.200.5.700.5 1.400v2c0 .2.100.5.5.4A7.500 7.500 0 0 0 8 .7Z"></path></svg></span><div><div style="font-size:var(--fs-head);font-weight:600">@dev-example</div><div class="hs sm" style="gap:6px;margin-top:2px;align-items:baseline"><span style="flex:none;align-self:center;display:flex"><span class="dot" style="--c:var(--ok)"></span></span><span>Synced at 17:30 <span class="mu">·</span> <button class="lk" style="white-space:nowrap">Open gist</button></span></div></div></div><div class="fc" style="padding:10px 12px"><div class="sm mu" style="margin-bottom:8px">What to sync</div><div style="display:flex;flex-wrap:wrap;gap:8px 18px"><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Settings</span><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Keymap</span><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Snippets</span><span class="chk"><span class="box "></span>Themes</span></div></div><div class="sm mu">Never synced: API keys, tokens, server env and binary paths. <button class="lk">Details</button></div></div><div class="df"><button class="b " style="margin-right:auto">Sign out</button><button class="b s">Change passphrase…</button><button class="b p">Sync now</button></div></div></div></div><h2>Signed in: other states<small>status text always carries the meaning; colour only supports it</small></h2><div class="g"><div class="st"><div class="t"><b>Syncing</b> · actions off, hint: “A sync is running; available when it ends”</div><div class="dlg" role="dialog" aria-label="Settings Sync" style="width:420px;"><div class="dh">Settings Sync<button class="ib" style="border:0;background:none" aria-label="Close"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></button></div><div class="db"><div class="hs" style="gap:12px"><span class="tile" style="width:40px;height:40px"><svg width="22" height="22" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .7a7.5 7.5 0 0 0-2.4 14.6c.4.1.5-.2.5-.4v-1.3c-2 .5-2.5-1-2.5-1-.4-.8-.9-1-.9-1-.7-.5 0-.5 0-.5.8.1 1.2.8 1.2.8.7 1.2 1.8.9 2.3.7 0-.5.3-.9.5-1.1-1.7-.2-3.4-.8-3.4-3.700 0-.8.3-1.500.8-2-.1-.2-.4-1 0-2 0 0 .6-.2 2.100.8a7 7 0 0 1 3.800 0c1.400-1 2-.8 2-.8.5 1 .2 1.800.1 2 .5.5.8 1.200.8 2 0 2.900-1.700 3.500-3.400 3.700.3.200.5.700.5 1.400v2c0 .2.100.5.5.4A7.500 7.500 0 0 0 8 .7Z"></path></svg></span><div><div style="font-size:var(--fs-head);font-weight:600">@dev-example</div><div class="hs sm" style="gap:6px;margin-top:2px;align-items:baseline"><span style="flex:none;align-self:center;display:flex"><span class="spin" style="width:12px;height:12px;display:inline-block;flex:none"></span></span><span>Syncing settings… <span class="mu">·</span> <button class="lk" style="white-space:nowrap">Open gist</button></span></div></div></div><div class="fc" style="padding:10px 12px"><div class="sm mu" style="margin-bottom:8px">What to sync</div><div style="display:flex;flex-wrap:wrap;gap:8px 18px"><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Settings</span><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Keymap</span><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Snippets</span><span class="chk"><span class="box "></span>Themes</span></div></div><div class="sm mu">Never synced: API keys, tokens, server env and binary paths. <button class="lk">Details</button></div></div><div class="df"><button class="b " style="margin-right:auto">Sign out</button><button class="b s" disabled="">Change passphrase…</button><button class="b p" disabled="">Sync now</button></div></div></div><div class="st"><div class="t"><b>Failed</b></div><div class="dlg" role="dialog" aria-label="Settings Sync" style="width:420px;"><div class="dh">Settings Sync<button class="ib" style="border:0;background:none" aria-label="Close"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></button></div><div class="db"><div class="hs" style="gap:12px"><span class="tile" style="width:40px;height:40px"><svg width="22" height="22" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .7a7.5 7.5 0 0 0-2.4 14.6c.4.1.5-.2.5-.4v-1.3c-2 .5-2.5-1-2.5-1-.4-.8-.9-1-.9-1-.7-.5 0-.5 0-.5.8.1 1.2.8 1.2.8.7 1.2 1.8.9 2.3.7 0-.5.3-.9.5-1.1-1.7-.2-3.4-.8-3.4-3.700 0-.8.3-1.500.8-2-.1-.2-.4-1 0-2 0 0 .6-.2 2.100.8a7 7 0 0 1 3.800 0c1.400-1 2-.8 2-.8.5 1 .2 1.800.1 2 .5.5.8 1.200.8 2 0 2.900-1.700 3.500-3.400 3.700.3.200.5.700.5 1.400v2c0 .2.100.5.5.4A7.500 7.500 0 0 0 8 .7Z"></path></svg></span><div><div style="font-size:var(--fs-head);font-weight:600">@dev-example</div><div class="hs sm" style="gap:6px;margin-top:2px;align-items:baseline"><span style="flex:none;align-self:center;display:flex"><svg class="ic" style="width:14px;height:14px;color:var(--err)" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 5v3.5M8 11v.1"></path></svg></span><span>Settings sync failed: could not reach GitHub <span class="mu">·</span> <button class="lk" style="white-space:nowrap">Open gist</button></span></div></div></div><div class="fc" style="padding:10px 12px"><div class="sm mu" style="margin-bottom:8px">What to sync</div><div style="display:flex;flex-wrap:wrap;gap:8px 18px"><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Settings</span><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Keymap</span><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Snippets</span><span class="chk"><span class="box "></span>Themes</span></div></div><div class="sm mu">Never synced: API keys, tokens, server env and binary paths. <button class="lk">Details</button></div></div><div class="df"><button class="b " style="margin-right:auto">Sign out</button><button class="b p">Try again</button></div></div></div><div class="st"><div class="t"><b>Rate limit</b></div><div class="dlg" role="dialog" aria-label="Settings Sync" style="width:420px;"><div class="dh">Settings Sync<button class="ib" style="border:0;background:none" aria-label="Close"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></button></div><div class="db"><div class="hs" style="gap:12px"><span class="tile" style="width:40px;height:40px"><svg width="22" height="22" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .7a7.5 7.5 0 0 0-2.4 14.6c.4.1.5-.2.5-.4v-1.3c-2 .5-2.5-1-2.5-1-.4-.8-.9-1-.9-1-.7-.5 0-.5 0-.5.8.1 1.2.8 1.2.8.7 1.2 1.8.9 2.3.7 0-.5.3-.9.5-1.1-1.7-.2-3.4-.8-3.4-3.700 0-.8.3-1.500.8-2-.1-.2-.4-1 0-2 0 0 .6-.2 2.100.8a7 7 0 0 1 3.800 0c1.400-1 2-.8 2-.8.5 1 .2 1.800.1 2 .5.5.8 1.200.8 2 0 2.900-1.700 3.500-3.400 3.700.3.200.5.700.5 1.400v2c0 .2.100.5.5.4A7.500 7.500 0 0 0 8 .7Z"></path></svg></span><div><div style="font-size:var(--fs-head);font-weight:600">@dev-example</div><div class="hs sm" style="gap:6px;margin-top:2px;align-items:baseline"><span style="flex:none;align-self:center;display:flex"><svg class="ic" style="width:14px;height:14px;color:var(--warn)" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 4.5V8l2.5 1.5"></path></svg></span><span>Settings sync paused: GitHub rate limit, try again after 12:04 <span class="mu">·</span> <button class="lk" style="white-space:nowrap">Open gist</button></span></div></div></div><div class="fc" style="padding:10px 12px"><div class="sm mu" style="margin-bottom:8px">What to sync</div><div style="display:flex;flex-wrap:wrap;gap:8px 18px"><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Settings</span><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Keymap</span><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Snippets</span><span class="chk"><span class="box "></span>Themes</span></div></div><div class="sm mu">Never synced: API keys, tokens, server env and binary paths. <button class="lk">Details</button></div></div><div class="df"><button class="b " style="margin-right:auto">Sign out</button><button class="b s">Change passphrase…</button><button class="b p">Sync now</button></div></div></div><div class="st"><div class="t"><b>Details open</b></div><div class="dlg" role="dialog" aria-label="Settings Sync" style="width:420px;"><div class="dh">Settings Sync<button class="ib" style="border:0;background:none" aria-label="Close"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></button></div><div class="db"><div class="hs" style="gap:12px"><span class="tile" style="width:40px;height:40px"><svg width="22" height="22" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .7a7.5 7.5 0 0 0-2.4 14.6c.4.1.5-.2.5-.4v-1.3c-2 .5-2.5-1-2.5-1-.4-.8-.9-1-.9-1-.7-.5 0-.5 0-.5.8.1 1.2.8 1.2.8.7 1.2 1.8.9 2.3.7 0-.5.3-.9.5-1.1-1.7-.2-3.4-.8-3.4-3.700 0-.8.3-1.500.8-2-.1-.2-.4-1 0-2 0 0 .6-.2 2.100.8a7 7 0 0 1 3.800 0c1.400-1 2-.8 2-.8.5 1 .2 1.800.1 2 .5.5.8 1.200.8 2 0 2.900-1.700 3.500-3.400 3.700.3.200.5.700.5 1.400v2c0 .2.100.5.5.4A7.500 7.500 0 0 0 8 .7Z"></path></svg></span><div><div style="font-size:var(--fs-head);font-weight:600">@dev-example</div><div class="hs sm" style="gap:6px;margin-top:2px;align-items:baseline"><span style="flex:none;align-self:center;display:flex"><span class="dot" style="--c:var(--ok)"></span></span><span>Synced at 17:30 <span class="mu">·</span> <button class="lk" style="white-space:nowrap">Open gist</button></span></div></div></div><div class="fc" style="padding:10px 12px"><div class="sm mu" style="margin-bottom:8px">What to sync</div><div style="display:flex;flex-wrap:wrap;gap:8px 18px"><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Settings</span><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Keymap</span><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Snippets</span><span class="chk"><span class="box "></span>Themes</span></div></div><div class="sm mu">Not synced: API keys, tokens and passwords Zenith recognises; MCP and agent server env and headers; language server, debugger, Node and PHP binary paths; open windows, recent projects and the trusted-folder list. <button class="lk">Hide</button></div></div><div class="df"><button class="b " style="margin-right:auto">Sign out</button><button class="b s">Change passphrase…</button><button class="b p">Sync now</button></div></div></div><div class="st"><div class="t"><b>Needs you</b></div><div class="dlg" role="dialog" aria-label="Settings Sync" style="width:420px;"><div class="dh">Settings Sync<button class="ib" style="border:0;background:none" aria-label="Close"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></button></div><div class="db"><div class="hs" style="gap:12px"><span class="tile" style="width:40px;height:40px"><svg width="22" height="22" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .7a7.5 7.5 0 0 0-2.4 14.6c.4.1.5-.2.5-.4v-1.3c-2 .5-2.5-1-2.5-1-.4-.8-.9-1-.9-1-.7-.5 0-.5 0-.5.8.1 1.2.8 1.2.8.7 1.2 1.8.9 2.3.7 0-.5.3-.9.5-1.1-1.7-.2-3.4-.8-3.4-3.700 0-.8.3-1.500.8-2-.1-.2-.4-1 0-2 0 0 .6-.2 2.100.8a7 7 0 0 1 3.800 0c1.400-1 2-.8 2-.8.5 1 .2 1.800.1 2 .5.5.8 1.200.8 2 0 2.900-1.700 3.500-3.400 3.700.3.200.5.700.5 1.400v2c0 .2.100.5.5.4A7.500 7.500 0 0 0 8 .7Z"></path></svg></span><div><div style="font-size:var(--fs-head);font-weight:600">@dev-example</div><div class="hs sm" style="gap:6px;margin-top:2px;align-items:baseline"><span style="flex:none;align-self:center;display:flex"><svg class="ic" style="width:14px;height:14px;color:var(--warn)" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 14.5 13.5h-13ZM8 6.5v3.2M8 11.6v.1"></path></svg></span><span>Settings sync needs you: enter your sync passphrase <span class="mu">·</span> <button class="lk" style="white-space:nowrap">Open gist</button></span></div></div></div><div class="fc" style="padding:10px 12px"><div class="sm mu" style="margin-bottom:8px">What to sync</div><div style="display:flex;flex-wrap:wrap;gap:8px 18px"><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Settings</span><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Keymap</span><span class="chk"><span class="box on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg></span>Snippets</span><span class="chk"><span class="box "></span>Themes</span></div></div><div class="sm mu">Never synced: API keys, tokens, server env and binary paths. <button class="lk">Details</button></div></div><div class="df"><button class="b " style="margin-right:auto">Sign out</button><button class="b p">Set up again</button></div></div></div><div class="st"><div class="t"><b>Different account</b></div><div class="dlg" role="dialog" aria-label="Settings Sync" style="width:420px;"><div class="dh">Settings Sync<button class="ib" style="border:0;background:none" aria-label="Close"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></button></div><div class="db"><div style="display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center"><span class="tile"><svg width="24" height="24" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .7a7.5 7.5 0 0 0-2.4 14.6c.4.1.5-.2.5-.4v-1.3c-2 .5-2.5-1-2.5-1-.4-.8-.9-1-.9-1-.7-.5 0-.5 0-.5.8.1 1.2.8 1.2.8.7 1.2 1.8.9 2.3.7 0-.5.3-.9.5-1.1-1.7-.2-3.4-.8-3.4-3.700 0-.8.3-1.500.8-2-.1-.2-.4-1 0-2 0 0 .6-.2 2.100.8a7 7 0 0 1 3.800 0c1.400-1 2-.8 2-.8.5 1 .2 1.800.1 2 .5.5.8 1.200.8 2 0 2.900-1.700 3.500-3.400 3.700.3.200.5.700.5 1.400v2c0 .2.100.5.5.4A7.500 7.500 0 0 0 8 .7Z"></path></svg></span><div><div style="font-size:var(--fs-title);font-weight:600">Sync your settings with GitHub</div><div class="mu" style="margin-top:2px">Same editor on every Mac.</div></div></div><div class="fc"><div class="r"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"></rect><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"></path></svg>Encrypted with your passphrase first</div><div class="r"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z"></path><circle cx="8" cy="8" r="2"></circle></svg>Kept in a secret gist: unlisted, not private</div><div class="r"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg>Zenith only touches the gist it creates</div></div><div class="sm hs er"><svg class="ic" style="width:14px;height:14px;color:var(--err)" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 5v3.5M8 11v.1"></path></svg>Settings sync needs you: this Mac syncs with a different GitHub account</div></div><div class="df"><button class="b s">Sign out</button><button class="b p">Sign in with GitHub</button></div></div></div></div><h2>Title-bar button<small>opens the dialog; the dot is never the only signal, the tooltip and spoken label say the state</small></h2><div class="g"><div class="st"><div class="t"><b>Synced</b></div><div class="hs" style="background:var(--bg-window);border-radius:var(--r-card);padding:7px 10px;box-shadow:var(--ring-island)"><span class="tb-btn sq" style="position:relative"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span></div><div class="tip" style="margin-top:8px">Synced at 17:30 · Click to open Settings Sync</div></div><div class="st"><div class="t"><b>Syncing</b></div><div class="hs" style="background:var(--bg-window);border-radius:var(--r-card);padding:7px 10px;box-shadow:var(--ring-island)"><span class="tb-btn sq" style="position:relative"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg><span style="position:absolute;right:1px;top:1px"><span class="spin" style="width:9px;height:9px;display:inline-block;flex:none"></span></span></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span></div><div class="tip" style="margin-top:8px">Syncing settings…</div></div><div class="st"><div class="t"><b>Needs you</b></div><div class="hs" style="background:var(--bg-window);border-radius:var(--r-card);padding:7px 10px;box-shadow:var(--ring-island)"><span class="tb-btn sq" style="position:relative"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg><span class="dot" style="--c:var(--warn);position:absolute;right:3px;top:3px;box-shadow:0 0 0 2px var(--bg-window)"></span></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span></div><div class="tip" style="margin-top:8px">Settings sync needs you: sign in with GitHub</div></div><div class="st"><div class="t"><b>Failed</b></div><div class="hs" style="background:var(--bg-window);border-radius:var(--r-card);padding:7px 10px;box-shadow:var(--ring-island)"><span class="tb-btn sq" style="position:relative"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg><span class="dot" style="--c:var(--err);position:absolute;right:3px;top:3px;box-shadow:0 0 0 2px var(--bg-window)"></span></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span></div><div class="tip" style="margin-top:8px">Settings sync failed: could not reach GitHub</div></div></div><h2>Status-bar item<small></small></h2><div class="g"><div class="st"><div class="t"><b>Every state</b></div><div class="sbar" style="background:var(--bg-window);border-radius:var(--r-card);gap:26px"><span><svg class="ic" style="width:13px;height:13px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg>Synced 17:30</span><span><span class="spin" style="width:12px;height:12px;display:inline-block;flex:none"></span>Syncing settings…</span><span><svg class="ic" style="width:13px;height:13px;color:var(--warn)" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 14.5 13.5h-13ZM8 6.5v3.2M8 11.6v.1"></path></svg>Sync needs you</span><span><svg class="ic" style="width:13px;height:13px;color:var(--err)" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 5v3.5M8 11v.1"></path></svg>Sync failed</span><span><svg class="ic" style="width:13px;height:13px;color:var(--warn)" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 4.5V8l2.5 1.5"></path></svg>Sync paused</span></div></div><div class="st"><div class="t"><b>Tooltip</b></div><div class="tip">Click to sync now</div></div></div><h2>Toasts<small>bottom right, 360 px</small></h2><div class="g"><div class="toast" style="--c:var(--text-3)"><svg class="ic" style="width:16px;height:16px;color:var(--text-3)" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 7.5V11M8 5v.1"></path></svg><div class="col"><b>Signed out</b><span class="d">Zenith removed the GitHub token and the sync key from this Mac's Keychain. To revoke the token on GitHub too, remove Zenith at github.com/settings/applications.</span></div><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div><div class="toast" style="--c:var(--ok)"><svg class="ic" style="width:16px;height:16px;color:var(--ok)" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"></path></svg><div class="col"><b>Sync passphrase changed</b><span class="d">Enter the new passphrase on each of your other Macs when they ask for it.</span></div><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div><div class="toast" style="--c:var(--err)"><svg class="ic" style="width:16px;height:16px;color:var(--err)" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 5v3.5M8 11v.1"></path></svg><div class="col"><b>Sync failed</b><span class="d">Could not reach GitHub.</span><div class="row"><button class="b s sm">Try again</button><button class="b sm">Open Settings Sync</button></div></div><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div><div class="toast" style="--c:var(--warn)"><svg class="ic" style="width:16px;height:16px;color:var(--warn)" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 14.5 13.5h-13ZM8 6.5v3.2M8 11.6v.1"></path></svg><div class="col"><b>File not synced</b><span class="d">settings.json was not synced: it holds a secret or machine-local value at http.token</span></div><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div><div class="toast" style="--c:var(--accent)"><svg class="ic" style="width:16px;height:16px;color:var(--accent)" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 7.5V11M8 5v.1"></path></svg><div class="col"><b>File removed</b><span class="d">Deleted snippets/php.json (removed on another machine). Backup: backups/2026-12-23/php.json</span></div><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div></div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1640,"height":1989}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

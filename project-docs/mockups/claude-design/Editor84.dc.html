@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>84 · Settings: Editor</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&amp;display=swap">
+<style>
+body{margin:0;background:#131416}
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap");
+:root{--bg-canvas:#131416;      
+  --bg-ring:#1e1f22;        
+  --bg-window:#2b2d30;      
+  --bg-editor:#282c34;      
+  --bg-field:#31343a;       
+  --bg-hint:#363c44;        
+  --border:#393b40;
+  
+  --sel:#2a4371;            
+  --tab-active:#233558;
+  --accent:#538af9;         
+  --accent-text:#8fb6ff;
+  --accent-hover:#a9c4ff;
+  --primary:#2f6be0;        
+  --primary-hover:#2a62d4;  
+  --on-primary:#ffffff;     
+  --agent:#ff8b55;          
+  --agent-bg:rgba(255,122,61,.14);
+  --hover:rgba(255,255,255,.08);
+  --hl-line:rgba(255,255,255,.06);   
+  --match-bg:rgba(83,138,249,.30);   
+  --track-off:#4a4d54;               
+  --badge-bg:#4a5b8c;                
+  --icon-dim:#7d8bb0;                
+  --line-on-primary:rgba(255,255,255,.4); --line-on-primary-dim:rgba(255,255,255,.3);  
+  --kbd-on-primary-bg:rgba(0,0,0,.22);    --kbd-on-primary-line:rgba(255,255,255,.25); 
+  --row-tint:rgba(255,255,255,.04);       
+  --focus-halo:rgba(83,138,249,.35);      
+  
+  --text:#dfe1e5;
+  --text-2:#b4b7be;
+  --text-3:#9a9da4;         
+  --text-dis:#6b6e75;       
+  --linenum:#495162;
+  --indent-guide:#3b4048;
+  
+  --ok:#7cbf92;
+  --err:#f44747;            
+  --warn:#ff8c00;
+  --err-text:#ff7b72;       
+  --warn-text:#ffb257;      
+  --warn-bg:#44321d;
+  --err-bg:rgba(244,71,71,.14);
+  --ok-bg:rgba(109,176,131,.14);
+  --info-bg:rgba(83,138,249,.14);
+  
+  --err-soft:#ff8a8a;  --err-soft-2:#ff8f8f;   
+  --ok-soft:#8fd0a4;   --warn-soft:#ffb25e; --warn-soft-2:#ffb866;    
+  --ok-bg-2:rgba(109,176,131,.16); --err-bg-2:rgba(244,71,71,.16); --err-bg-3:rgba(244,71,71,.12);  
+  
+  --av-1:#8a4a7c; --av-2:#4a7c6a; --av-3:#7c6a4a;   
+  --syn-kw-2:#c678dd;                               
+  --brand-a:#e8326a; --brand-b:#2a7de1;             
+  
+  --r-window:12px; --r-modal:12px; --r-island:10px; --r-popover:10px; --r-card:8px;
+  --r-rail:7px; --r-search:7px; --r-ctl:6px; --r-badge:5px; --r-key:4px; --r-pill:999px;
+  --r-hair:2px;  
+  
+  --h-titlebar:42px; --w-rail:40px; --rail-btn:30px; --gap-island:5px;
+  --h-tab:36px; --h-crumb:28px; --h-status:26px; --h-row:24px; --h-panel-head:36px;
+  --w-panel:300px; --h-btn:24px;  --h-btn-lg:32px;  --h-pill:20px;
+  --h-input:26px; --w-modal:640px;   
+  
+  --font:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+  --fs-caps:11px; --fs-pill:11px; --fs-small:12px; --fs-base:13px; --fs-head:14px; --fs-title:16px; --fs-display:20px;
+  --track-caps:.06em;  
+  --fs-code:13.5px; --lh-code:24px;
+  
+  --dur-spin:.75s; --dur-pop:120ms; --dur-dialog-in:150ms; --dur-dialog-out:100ms; --dur-toast:200ms; --delay-tooltip:500ms;
+  --ease-out:cubic-bezier(.23,1,.32,1);
+  
+  --scrim:rgba(19,20,22,.62);                  
+  --shadow-pop:0 12px 36px rgba(0,0,0,.5);
+  --shadow-float:0 18px 48px rgba(0,0,0,.6);   
+  --shadow-dialog:0 24px 64px rgba(0,0,0,.6);  
+  --shadow-dialog-lg:0 24px 70px rgba(0,0,0,.6);  
+  --shadow-menu:0 12px 32px rgba(0,0,0,.5);    
+  --shadow-window:0 30px 80px rgba(0,0,0,.55); 
+  
+  --ring-island:0 0 0 1px var(--bg-ring); --ring-border:0 0 0 1px var(--border); --ring-gap:0 0 0 2px var(--bg-window);
+  
+  --syn-text:#abb2bf; --syn-kw:#c88da2; --syn-str:#98c379; --syn-num:#d19a66; --syn-fn:#61afef;
+  --syn-var:#e8767f; --syn-cls:#649fc4; --syn-ns:#63b7c0; --syn-key:#e5c07b; --syn-meth:#4fb3be; --syn-com:#939aa6;
+  --syn-brace:#d8b860; --syn-paren:#6cb463; --syn-const:#d4886a;  
+  --alt-kw:#cf8e6d; --alt-str:#6aab73; --alt-fn:#56a8f5; --alt-var:#c77dbb; --alt-com:#7a7e85;  
+  
+  --diff-add-bg:rgba(109,176,131,.17); --diff-add-word:rgba(109,176,131,.38);
+  --diff-del-bg:rgba(244,71,71,.15);   --diff-del-word:rgba(244,71,71,.36);
+  --diff-mod-bg:rgba(83,138,249,.17);  --diff-mod-word:rgba(83,138,249,.38);
+  --conflict-bg:rgba(255,140,0,.17);   --conflict-word:rgba(255,140,0,.34);
+  
+  --stop-bg:rgba(83,138,249,.30);      
+  --stop-line:rgba(83,138,249,.75);    
+  --client-bg:rgba(83,138,249,.18);    
+  --logo-deep:#1b1446; --logo-mid:#2a1d6b; --logo-spark:#fff4d6;   
+  --term-bg:#1e1f22;                   
+  --lang-php:#7e57c2; --lang-js:#d8b860; --lang-sh:#7cbf92; --lang-http:#4fb3be; --lang-ts:#50a8ff;  
+  --tl-red:#ff5f57; --tl-yellow:#febc2e; --tl-green:#28c840;                                          
+  --flame-core:#2e4f94; --flame-plugin:#8a4a22; --flame-vendor:#4a4d55; --flame-internal:#2f6a46;}
+@media (prefers-contrast:more){.zb84{--border:#5a5d63;--text-2:#d2d5db;--text-3:#c4c7cd;--text-dis:#9498a0;--linenum:#9aa2b2}
+.zb84 :focus-visible{outline-width:3px}}
+.zb84 .num{font-variant-numeric:tabular-nums}
+.zb84 *{box-sizing:border-box}
+.zb84{margin:0;background:var(--bg-canvas);color:var(--text);font:400 var(--fs-base)/1.4 var(--font)}
+.zb84 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.zb84 .mono{font-family:var(--mono)}
+@media (prefers-reduced-motion:reduce){.zb84 *{animation:none!important;transition:none!important}}
+.zb84 .board{width:1640px;background:var(--bg-canvas);position:relative;padding:28px 36px 40px;overflow:hidden}
+.zb84 h1{margin:0;font-size:var(--fs-display);font-weight:600}
+.zb84 .sub{color:var(--text-2);font-size:var(--fs-base)}
+.zb84 .hd{display:flex;align-items:baseline;gap:14px;margin-bottom:20px}
+.zb84 .card{background:var(--bg-window);border-radius:var(--r-island);box-shadow:var(--ring-island);padding:16px 18px}
+.zb84 .cap{font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2);margin:0 0 12px}
+.zb84 .lbl{font-size:var(--fs-small);color:var(--text-2)}
+.zb84 .row{display:flex;align-items:center;gap:10px}
+.zb84 .col{display:flex;flex-direction:column;gap:8px}
+.zb84 svg{flex:none;display:block}
+.zb84 .ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.zb84 .mx{display:grid;grid-template-columns:150px repeat(6,1fr);gap:0}
+.zb84 .mx>div{padding:8px 8px;border-top:1px solid var(--border);display:flex;align-items:center;min-height:46px}
+.zb84 .mx>.h{border-top:0;font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2);min-height:26px}
+.zb84 .mx>.rl{font-size:var(--fs-small);color:var(--text-2);font-weight:500}
+.zb84 .mx .top{align-items:flex-start}
+.zb84 .btn{height:var(--h-btn);padding:0 10px;border-radius:var(--r-ctl);border:1px solid transparent;font:500 var(--fs-small) var(--font);display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--text);background:none}
+.zb84 .btn .ic{width:14px;height:14px}
+.zb84 .btn.pri{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.zb84 .btn.sec{background:var(--bg-window);border-color:var(--border)}
+.zb84 .btn.gho{background:transparent}
+.zb84 .btn.dan{background:transparent;border-color:var(--err)}
+.zb84 .btn.dan .ic{color:var(--err)}
+.zb84 .btn.pri.hov{filter:brightness(1.15)}
+.zb84 .btn.pri.act{filter:brightness(.85)}
+.zb84 .btn.sec.hov{border-color:var(--text-3);background:var(--hover)}
+.zb84 .btn.sec.act{background:var(--bg-ring);border-color:var(--text-3)}
+.zb84 .btn.gho.hov{background:var(--hover)}
+.zb84 .btn.gho.act{background:rgba(255,255,255,.14)}
+.zb84 .btn.dan.hov{background:var(--err-bg)}
+.zb84 .btn.dan.act{background:rgba(244,71,71,.26)}
+.zb84 .foc{outline:2px solid var(--accent);outline-offset:1px}
+.zb84 .dis{opacity:.4;cursor:not-allowed}
+.zb84 .btn.err{box-shadow:0 0 0 1px var(--err)}
+.zb84 .inp{height:var(--h-input);width:100%;max-width:200px;background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-ctl);padding:0 8px;display:flex;align-items:center;gap:6px;font-size:var(--fs-base);color:var(--text)}
+.zb84 .inp.hov{border-color:var(--text-3)}
+.zb84 .inp.foc{border-color:var(--accent);outline:none;box-shadow:0 0 0 2px var(--accent)}
+.zb84 .inp.act{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent);outline:none}
+.zb84 .inp.err{border-color:var(--err)}
+.zb84 .inp .ph{color:var(--text-3)}
+.zb84 .inp .sp{flex:1}
+.zb84 .caret{display:inline-block;width:1px;height:14px;background:var(--text);margin-left:1px;vertical-align:middle}
+.zb84 .msg{font-size:var(--fs-small);color:var(--err-text);display:flex;gap:4px;align-items:center;margin-top:4px}
+.zb84 .kc{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 6px;border-radius:var(--r-key);border:1px solid var(--border);background:var(--bg-window);color:var(--text-2);font:500 var(--fs-pill) var(--font)}
+.zb84 .kc.lg{height:22px;min-width:22px;font-size:var(--fs-small);border-bottom-width:2px}
+.zb84 .chk{display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-base)}
+.zb84 .box{width:16px;height:16px;border-radius:var(--r-key);border:1px solid var(--text-3);background:var(--bg-field);display:flex;align-items:center;justify-content:center;color:var(--on-primary)}
+.zb84 .box.on{background:var(--primary);border-color:var(--primary)}
+.zb84 .box .ic{width:12px;height:12px;stroke-width:2.2}
+.zb84 .rad{border-radius:50%}
+.zb84 .rad.on{background:var(--bg-field);border-color:var(--primary)}
+.zb84 .rad.on:after{content:"";width:8px;height:8px;border-radius:50%;background:var(--primary)}
+.zb84 .chk.hov .box{border-color:var(--text)}
+.zb84 .chk.act .box{background:var(--bg-ring)}
+.zb84 .chk.act .box.on{filter:brightness(.85)}
+.zb84 .chk.err .box{border-color:var(--err);box-shadow:0 0 0 1px var(--err)}
+.zb84 .chk.foc{outline:none}
+.zb84 .chk.foc .box{outline:2px solid var(--accent);outline-offset:1px}
+.zb84 .tg{width:30px;height:18px;border-radius:var(--r-island);background:var(--bg-hint);border:1px solid var(--text-3);position:relative;display:inline-block}
+.zb84 .tg:after{content:"";position:absolute;left:2px;top:2px;width:12px;height:12px;border-radius:50%;background:var(--text-2)}
+.zb84 .tg.on{background:var(--primary);border-color:var(--primary)}
+.zb84 .tg.on:after{left:14px;background:var(--on-primary)}
+.zb84 .chk.hov .tg{border-color:var(--text)}
+.zb84 .chk.act .tg:after{width:15px}
+.zb84 .chk.act .tg.on:after{left:11px}
+.zb84 .chk.err .tg{border-color:var(--err);box-shadow:0 0 0 1px var(--err)}
+.zb84 .chk.foc .tg{outline:2px solid var(--accent);outline-offset:1px}
+.zb84 .dd{height:var(--h-input);min-width:150px;background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-ctl);padding:0 8px;display:flex;align-items:center;gap:6px;font-size:var(--fs-base)}
+.zb84 .dd .sp{flex:1}
+.zb84 .dd.hov{border-color:var(--text-3)}
+.zb84 .dd.act{border-color:var(--accent)}
+.zb84 .dd.err{border-color:var(--err)}
+.zb84 .menu{background:var(--bg-window);border:1px solid var(--border);border-radius:var(--r-popover);box-shadow:var(--shadow-pop);padding:4px;display:flex;flex-direction:column;gap:1px}
+.zb84 .mi{height:var(--h-row);border-radius:var(--r-ctl);padding:0 8px;display:flex;align-items:center;gap:8px;font-size:var(--fs-base)}
+.zb84 .mi .sp{flex:1}
+.zb84 .mi.sel{background:var(--sel)}
+.zb84 .mi.hov{background:var(--hover)}
+.zb84 .mi.dis2{color:var(--text-3)}
+.zb84 .sep{height:1px;background:var(--border);margin:4px 4px}
+.zb84 .seg{display:inline-flex;padding:2px;gap:2px;border-radius:var(--r-card);background:var(--bg-ring);box-shadow:var(--ring-border)}
+.zb84 .seg>span{height:22px;padding:0 10px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-small);font-weight:500;color:var(--text-2)}
+.zb84 .seg>span.on{background:var(--bg-window);color:var(--text);box-shadow:var(--ring-border)}
+.zb84 .seg>span.hov{background:var(--hover);color:var(--text)}
+.zb84 .seg>span.foc{outline:2px solid var(--accent);outline-offset:0}
+.zb84 .seg>span.act{background:var(--bg-field);color:var(--text)}
+.zb84 .seg.err{box-shadow:0 0 0 1px var(--err)}
+.zb84 .seg .ic{width:12px;height:12px}
+.zb84 .tab{height:36px;padding:0 14px;display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-base);color:var(--text-2);border-bottom:2px solid transparent}
+.zb84 .tab.on{color:var(--text);background:var(--tab-active);border-bottom-color:var(--accent)}
+.zb84 .tab.hov{background:var(--hover);color:var(--text)}
+.zb84 .tab.foc{outline:2px solid var(--accent);outline-offset:-2px}
+.zb84 .tab.act{background:var(--bg-ring);color:var(--text)}
+.zb84 .tab.err{color:var(--err-text)}
+.zb84 .tab .ic{width:13px;height:13px}
+.zb84 .pill{height:var(--h-pill);padding:0 8px;border-radius:var(--r-pill);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:500;background:var(--bg-hint);color:var(--text);border:1px solid transparent}
+.zb84 .pill .ic{width:11px;height:11px}
+.zb84 .pill.hov{background:#40474f}
+.zb84 .pill.on{background:var(--sel);border-color:var(--accent)}
+.zb84 .pill.act{background:var(--bg-ring)}
+.zb84 .pill.err{background:var(--err-bg);border-color:var(--err)}
+.zb84 .bdg{height:18px;padding:0 6px;border-radius:var(--r-badge);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:600;background:var(--bg-hint);color:var(--text)}
+.zb84 .bdg .ic{width:11px;height:11px}
+.zb84 .bdg.ok{background:var(--ok-bg);color:var(--ok)}
+.zb84 .bdg.er{background:var(--err-bg);color:var(--err-text)}
+.zb84 .bdg.wn{background:var(--warn-bg);color:#ffb14d}
+.zb84 .bdg.in{background:var(--info-bg);color:var(--accent-text)}
+.zb84 .bdg.ag{background:var(--agent-bg);color:var(--agent)}
+.zb84 .cnt{min-width:16px;height:16px;padding:0 4px;border-radius:var(--r-card);background:var(--err);color:var(--bg-ring);font-size:var(--fs-pill);font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.zb84 .cnt.acc{background:var(--primary);color:var(--on-primary)}
+.zb84 .tip{background:var(--bg-ring);border:1px solid var(--border);border-radius:var(--r-ctl);padding:6px 8px;font-size:var(--fs-small);display:inline-flex;align-items:center;gap:8px;box-shadow:var(--shadow-pop)}
+.zb84 .pb{height:4px;width:100%;border-radius:var(--r-hair);background:var(--bg-hint);overflow:hidden}
+.zb84 .pb>i{display:block;height:100%;background:var(--primary);border-radius:var(--r-hair)}
+.zb84 .pb.ok>i{background:var(--ok)}
+.zb84 .pb.er>i{background:var(--err)}
+.zb84 .pb.ind>i{width:35%;margin-left:30%}
+.zb84 .spin{border-radius:50%;border:2px solid var(--bg-hint);border-top-color:var(--accent);animation:sp var(--dur-spin) linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.zb84 .sl{position:relative;height:16px;width:150px}
+.zb84 .sl .tr{position:absolute;left:0;right:0;top:6px;height:4px;border-radius:var(--r-hair);background:var(--bg-hint)}
+.zb84 .sl .fl{position:absolute;left:0;top:6px;height:4px;border-radius:var(--r-hair);background:var(--primary)}
+.zb84 .sl .th{position:absolute;top:1px;width:14px;height:14px;border-radius:50%;background:var(--text);box-shadow:var(--ring-island)}
+.zb84 .sl.hov .th{box-shadow:0 0 0 4px rgba(255,255,255,.14)}
+.zb84 .sl.sfoc .th{outline:2px solid var(--accent);outline-offset:2px}
+.zb84 .sl.act .th{box-shadow:0 0 0 5px rgba(83,138,249,.3);background:var(--on-primary)}
+.zb84 .sl.err .fl{background:var(--err)}
+.zb84 .sk{border-radius:var(--r-key);background:linear-gradient(90deg,var(--bg-hint) 0,#40474f 50%,var(--bg-hint) 100%);background-size:200% 100%;animation:shim 1.4s linear infinite}
+@keyframes shim{to{background-position:-200% 0}}
+.zb84 .win{width:1568px;height:930px;border-radius:var(--r-window);background:var(--bg-window);box-shadow:var(--shadow-window);display:flex;flex-direction:column;position:relative;overflow:hidden;font-size:var(--fs-base)}
+.zb84 .tbar{height:var(--h-titlebar);flex:none;display:flex;align-items:center;padding:0 8px 0 14px;gap:6px}
+.zb84 .tbar .l{flex:1;display:flex;align-items:center;gap:6px;min-width:0}
+.zb84 .tbar .r{flex:1;display:flex;align-items:center;justify-content:flex-end;gap:2px}
+.zb84 .lights{display:flex;gap:8px;margin-right:10px}
+.zb84 .lights i{width:11px;height:11px;border-radius:50%;display:block}
+.zb84 .tb-btn{height:28px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:6px;padding:0 6px;font-size:var(--fs-base);color:var(--text-2)}
+.zb84 .tb-btn.sq{width:28px;justify-content:center;padding:0}
+.zb84 .srch{width:340px;height:28px;border-radius:var(--r-search);background:var(--bg-field);display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;font-size:var(--fs-base);color:var(--text-2)}
+.zb84 .srch .sp{flex:1}
+.zb84 .agent{height:26px;border-radius:var(--r-pill);background:var(--agent-bg);color:var(--agent);display:inline-flex;align-items:center;gap:6px;padding:0 8px;font-size:var(--fs-small);font-weight:500}
+.zb84 .wb{flex:1;display:flex;min-height:0;padding:0 5px 0 0;gap:5px;position:relative}
+.zb84 .rail{width:var(--w-rail);flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding-top:4px}
+.zb84 .rb{width:var(--rail-btn);height:var(--rail-btn);border-radius:var(--r-rail);display:flex;align-items:center;justify-content:center;color:var(--text-2);position:relative}
+.zb84 .rb.on{background:var(--sel);color:var(--text)}
+.zb84 .isl{border-radius:var(--r-island);box-shadow:var(--ring-island);background:var(--bg-window);display:flex;flex-direction:column;min-width:0;overflow:hidden}
+.zb84 .isl.ed{background:var(--bg-editor);flex:1}
+.zb84 .ph36{height:var(--h-panel-head);flex:none;display:flex;align-items:center;padding:0 8px 0 12px;gap:6px;font-size:var(--fs-head);font-weight:600}
+.zb84 .ph36 .sp{flex:1}
+.zb84 .ib{width:24px;height:24px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;justify-content:center;color:var(--text-2)}
+.zb84 .trow{height:var(--h-row);display:flex;align-items:center;gap:6px;padding-right:8px;font-size:var(--fs-base);color:var(--text)}
+.zb84 .trow.sel{background:var(--sel)}
+.zb84 .tabs{height:var(--h-tab);flex:none;display:flex;background:var(--bg-window)}
+.zb84 .crumb{height:var(--h-crumb);flex:none;display:flex;align-items:center;gap:6px;padding:0 12px;font-size:var(--fs-small);color:var(--text-2)}
+.zb84 .code{flex:1;overflow:hidden;font:400 var(--fs-code)/var(--lh-code) var(--mono);padding:4px 0}
+.zb84 .code div{height:24px;white-space:pre;display:flex}
+.zb84 .code b{width:44px;flex:none;text-align:right;padding-right:16px;color:var(--linenum);font-weight:400}
+.zb84 .k{color:var(--agent)}
+.zb84 .s{color:var(--ok)}
+.zb84 .f{color:var(--accent-text)}
+.zb84 .c{color:var(--text-3)}
+.zb84 .sbar{height:var(--h-status);flex:none;display:flex;align-items:center;gap:14px;padding:0 12px;font-size:var(--fs-small);color:var(--text-2)}
+.zb84 .sbar .sp{flex:1}
+.zb84 .scrim{position:absolute;inset:0;background:var(--scrim)}
+.zb84 .modal{background:var(--bg-window);border-radius:var(--r-modal);border:1px solid var(--border);box-shadow:var(--shadow-float);overflow:hidden;display:flex;flex-direction:column}
+.zb84 .mh{height:44px;flex:none;display:flex;align-items:center;padding:0 12px 0 18px;font-size:var(--fs-head);font-weight:600;gap:8px}
+.zb84 .mh .sp{flex:1}
+.zb84 .mb{padding:6px 18px 16px;display:flex;flex-direction:column;gap:12px}
+.zb84 .mf{display:flex;align-items:center;gap:8px;padding:12px 18px;border-top:1px solid var(--border);background:var(--bg-ring)}
+.zb84 .mf .btn{height:var(--h-btn-lg)}
+.zb84 .mf .sp{flex:1}
+.zb84 .fld{display:flex;flex-direction:column;gap:4px}
+.zb84 .fld label{font-size:var(--fs-small);color:var(--text-2)}
+.zb84 .fld .inp{max-width:none}
+.zb84 .bn{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:var(--r-card);border:1px solid;font-size:var(--fs-base);min-height:36px}
+.zb84 .bn .sp{flex:1}
+.zb84 .bn.in{background:var(--info-bg);border-color:var(--accent)}
+.zb84 .bn.wn{background:var(--warn-bg);border-color:var(--warn)}
+.zb84 .bn.er{background:var(--err-bg);border-color:var(--err)}
+.zb84 .bn.ok{background:var(--ok-bg);border-color:var(--ok)}
+.zb84 .bn .ic{width:16px;height:16px}
+.zb84 .bn.in .ic.lead{color:var(--accent-text)}
+.zb84 .bn.wn .ic.lead{color:var(--warn)}
+.zb84 .bn.er .ic.lead{color:var(--err)}
+.zb84 .bn.ok .ic.lead{color:var(--ok)}
+.zb84 .toast{width:360px;background:var(--bg-window);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:10px 10px 10px 12px;display:flex;gap:10px;font-size:var(--fs-base);position:relative}
+.zb84 .toast:before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:var(--r-hair);background:var(--c)}
+.zb84 .toast .ic.lead{color:var(--c);margin-top:1px}
+.zb84 .toast .col{flex:1;gap:6px}
+.zb84 .toast b{font-weight:600}
+.zb84 .toast .d{color:var(--text-2);font-size:var(--fs-small)}
+.zb84 .empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;height:100%;padding:16px}
+.zb84 .empty .eic{width:40px;height:40px;border-radius:var(--r-island);background:var(--bg-field);display:flex;align-items:center;justify-content:center;color:var(--text-2)}
+.zb84 .empty .eic .ic{width:22px;height:22px}
+.zb84 .empty .t{font-weight:600;font-size:var(--fs-base)}
+.zb84 .empty .d{font-size:var(--fs-small);color:var(--text-2);max-width:240px}
+.zb84 .mk{position:absolute;width:20px;height:20px;border-radius:50%;background:var(--primary);color:var(--on-primary);font:700 var(--fs-pill) var(--font);display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 2px var(--bg-canvas);z-index:5}
+.zb84 .mt{width:100%;border-collapse:collapse;font-size:var(--fs-base)}
+.zb84 .mt td{padding:0 8px;height:30px;border-top:1px solid var(--border)}
+.zb84 .mt td:first-child{white-space:nowrap;width:150px}
+.zb84 .mt td:last-child{color:var(--text-2);width:80px}
+.zb84 .mt .kc{margin-right:4px}
+.zb84 .tip{align-self:flex-start}
+.zb84 .sbar span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.zb84 .empty{justify-content:flex-start;padding-top:34px}
+.zb84 .code span{white-space:pre}
+.zb84 .mt2 td:first-child{width:130px}
+.zb84 .mt2 td:last-child{width:auto}
+.zb84 .tb-btn,.zb84 .srch span,.zb84 .agent{white-space:nowrap}
+.zb84 .board{--warn:#e2b13c;--warn-bg:#3d3420;--warn-text:#e2b13c;height:auto;padding-bottom:44px}
+.zb84 h2{margin:30px 0 14px;font-size:var(--fs-head);font-weight:600;display:flex;gap:10px;align-items:baseline}
+.zb84 h2 small{font-weight:400;font-size:var(--fs-small);color:var(--text-2)}
+.zb84 .g{display:flex;flex-wrap:wrap;gap:28px 32px;align-items:flex-start}
+.zb84 .st>.t{font-size:var(--fs-small);color:var(--text-2);margin-bottom:8px}
+.zb84 .st>.t b{color:var(--text);font-weight:600}
+.zb84 .dlg{background:var(--bg-window);border-radius:var(--r-modal);border:1px solid var(--border);box-shadow:var(--shadow-pop);overflow:hidden;font-size:var(--fs-base)}
+.zb84 .dh{height:44px;display:flex;align-items:center;padding:0 10px 0 18px;font-size:var(--fs-head);font-weight:600}
+.zb84 .dh .ib{margin-left:auto}
+.zb84 .db{padding:6px 18px 18px;display:flex;flex-direction:column;gap:14px}
+.zb84 .db p{margin:0;color:var(--text-2);line-height:1.45}
+.zb84 .df{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid var(--border);background:var(--bg-ring)}
+.zb84 .df .l{margin-right:auto;font-size:var(--fs-small);color:var(--text-2)}
+.zb84 .b{height:32px;padding:0 12px;border-radius:var(--r-ctl);border:1px solid transparent;font:500 var(--fs-base) var(--font);display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--text);background:none}
+.zb84 .b.p{background:var(--primary);color:var(--on-primary)}
+.zb84 .b.s{border-color:var(--border);background:var(--bg-window)}
+.zb84 .b.d{border-color:var(--err)}
+.zb84 .b.sm{height:24px;padding:0 10px;font-size:var(--fs-small)}
+.zb84 .b[disabled]{opacity:.45}
+.zb84 .tile{width:44px;height:44px;border-radius:var(--r-island);background:var(--bg-field);display:flex;align-items:center;justify-content:center;flex:none}
+.zb84 .tile .ic{width:24px;height:24px}
+.zb84 .fc{background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-card)}
+.zb84 .fc .r{display:flex;gap:10px;align-items:center;padding:8px 12px;font-size:var(--fs-small);color:var(--text-2)}
+.zb84 .fc .r+.r{border-top:1px solid var(--border)}
+.zb84 .wp{height:20px;padding:0 10px;border-radius:var(--r-pill);display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-small);font-weight:500;background:var(--warn-bg);color:var(--warn-text)}
+.zb84 .dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--c,var(--ok))}
+.zb84 .lk{color:var(--accent-text);font-size:var(--fs-small);background:none;border:0;padding:0;font-family:inherit}
+.zb84 .dots{display:inline-flex;gap:3px;align-items:center}
+.zb84 .dots i{width:7px;height:7px;border-radius:50%;background:var(--text)}
+.zb84 .sm{font-size:var(--fs-small)}
+.zb84 .mu{color:var(--text-2)}
+.zb84 .hs{display:flex;align-items:center;gap:8px}
+.zb84 .grow{flex:1;min-width:0}
+.zb84 .er{color:var(--err-text)}
+.zb84 .pop{background:var(--bg-window);border:1px solid var(--border);border-radius:var(--r-popover);box-shadow:var(--shadow-pop);overflow:hidden;font-size:var(--fs-base)}
+.zb84 .pi{height:40px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--border)}
+.zb84 .pr{height:28px;display:flex;align-items:center;gap:8px;padding:0 12px;white-space:nowrap}
+.zb84 .pr.on{background:var(--sel)}
+.zb84 .pr.h{background:var(--hover)}
+.zb84 .pr .e{margin-left:auto;color:var(--text-2);font-size:var(--fs-small)}
+.zb84 .pr mark{background:var(--match-bg);color:inherit}
+.zb84 .gh{padding:8px 12px 4px;font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2)}
+.zb84 .pf{display:flex;gap:14px;align-items:center;padding:8px 12px;border-top:1px solid var(--border);font-size:var(--fs-small);color:var(--text-2)}
+.zb84 .cd{font:400 12.5px/20px var(--mono);white-space:pre;color:var(--syn-text)}
+.zb84 .cd .k{color:var(--syn-kw)}
+.zb84 .cd .f{color:var(--syn-fn)}
+.zb84 .cd .v{color:var(--syn-var)}
+.zb84 .cd .s{color:var(--syn-str)}
+.zb84 .cd .m{color:var(--syn-com)}
+.zb84 .mbar{height:28px;display:flex;align-items:center;gap:18px;padding:0 14px;background:var(--bg-ring);border-radius:var(--r-ctl);font-size:var(--fs-base)}
+.zb84 .mbar b{font-weight:700}
+.zb84 .nm{width:292px;background:#2f3136;border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow-menu);padding:5px;font-size:var(--fs-base)}
+.zb84 .nm div{min-height:22px;display:flex;align-items:center;padding:0 8px;border-radius:var(--r-badge);gap:8px;white-space:nowrap}
+.zb84 .nm div>i{margin-left:auto;font-style:normal;color:var(--text-2);padding-left:10px}
+.zb84 .nm .on{background:var(--primary);color:var(--on-primary)}
+.zb84 .nm .on>i{color:inherit}
+.zb84 .nm hr{border:0;border-top:1px solid var(--border);margin:5px 8px}
+.zb84 .nm .x{color:var(--text-dis)}
+.zb84 .tt{display:flex;height:36px;background:var(--bg-window);border-bottom:1px solid var(--bg-ring)}
+.zb84 .tt>span{display:flex;align-items:center;gap:8px;padding:0 12px;color:var(--text-2);border-bottom:2px solid transparent;white-space:nowrap}
+.zb84 .tt>.on{background:var(--tab-active);color:var(--text);border-color:var(--accent)}
+.zb84 .tag{height:18px;padding:0 7px;border-radius:var(--r-badge);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:600}
+.zb84 .tag .ic{width:11px;height:11px}
+.zb84 .tag.run{background:var(--primary);color:var(--on-primary)}
+.zb84 .tag.wait{background:var(--agent-bg);color:var(--agent)}
+.zb84 .fw{margin:0 0 34px}
+.zb84 .fw>.t{font-size:var(--fs-base);margin:0 0 10px;color:var(--text-2)}
+.zb84 .fw>.t b{color:var(--text)}
+.zb84 .win .body{flex:1;display:flex;gap:6px;padding:0 0 0;min-height:0}
+.zb84 .win .mid{flex:1;display:flex;flex-direction:column;gap:6px;min-width:0;min-height:0}
+.zb84 .win .top{flex:1;display:flex;gap:6px;min-height:0}
+.zb84 .ov{position:absolute;z-index:3}
+.zb84 .ctr{position:absolute;inset:0;z-index:4;display:flex;align-items:center;justify-content:center;background:var(--scrim)}
+.zb84 .tree{padding:4px 6px;font-size:var(--fs-base)}
+.zb84 .tree div{height:24px;display:flex;align-items:center;gap:6px;border-radius:var(--r-ctl);padding-right:8px;white-space:nowrap}
+.zb84 .tree .on{background:var(--sel)}
+.zb84 .tree .e{margin-left:auto;color:var(--text-2);font-size:var(--fs-small)}
+.zb84 .src{display:flex;font:400 13px/22px var(--mono);flex:1;min-height:0;overflow:hidden;position:relative}
+.zb84 .src .g{width:56px;text-align:right;padding-right:16px;color:var(--text-3);white-space:pre;flex:none}
+.zb84 .src .c{white-space:pre;color:var(--syn-text);flex:1}
+.zb84 .src .k{color:var(--syn-kw)}
+.zb84 .src .f{color:var(--syn-fn)}
+.zb84 .src .v{color:var(--syn-var)}
+.zb84 .src .s{color:var(--syn-str)}
+.zb84 .src .m{color:var(--syn-com)}
+.zb84 .src .y{color:var(--syn-cls)}
+.zb84 .src .cur{background:rgba(255,255,255,.045);display:inline-block;width:100%}
+.zb84 .mac{height:28px;display:flex;align-items:center;gap:4px;padding:0 10px;background:#24262a;font-size:var(--fs-base);border-radius:var(--r-ctl);margin-bottom:8px}
+.zb84 .mac span{padding:2px 8px;border-radius:var(--r-key)}
+.zb84 .mac .on{background:var(--primary);color:var(--on-primary)}
+.zb84 .sw2{width:32px;height:18px;border-radius:9px;background:var(--bg-hint);border:1px solid var(--text-3);position:relative;flex:none;display:inline-block}
+.zb84 .sw2:after{content:"";position:absolute;width:12px;height:12px;border-radius:50%;left:2px;top:2px;background:var(--text)}
+.zb84 .sw2.on{background:var(--primary);border-color:var(--primary)}
+.zb84 .sw2.on:after{left:16px;background:var(--on-primary)}
+.zb84 .set{display:flex;min-height:760px}
+.zb84 .nav{width:250px;flex:none;padding:10px;border-right:1px solid var(--border);background:var(--bg-ring)}
+.zb84 .nav .n{height:28px;display:flex;align-items:center;gap:6px;padding:0 10px;border-radius:var(--r-ctl)}
+.zb84 .nav .n.on{background:var(--sel)}
+.zb84 .nav .s2{height:24px;display:flex;align-items:center;padding:0 10px 0 32px;font-size:var(--fs-small);color:var(--text-2)}
+.zb84 .cont{flex:1;padding:16px 40px 28px;min-width:0}
+.zb84 .cont h3{font-size:var(--fs-head);margin:26px 0 4px;padding-bottom:8px;border-bottom:1px solid var(--border);font-weight:600}
+.zb84 .row2{display:flex;gap:24px;align-items:center;padding:11px 0;border-bottom:1px solid rgba(255,255,255,.05)}
+.zb84 .row2 .x{flex:1;min-width:0}
+.zb84 .row2 .d{font-size:var(--fs-small);color:var(--text-2);line-height:1.45;margin-top:2px;max-width:780px}
+.zb84 .drop{min-width:170px;height:26px;padding:0 8px;background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-ctl);display:inline-flex;align-items:center;justify-content:space-between;gap:10px}
+</style>
+</helmet>
+<div class="zb84" style="width: 1640px; height: 5267px; position: relative; overflow: hidden">
+<div class="board"><div class="hd"><h1>84 · Settings: Editor</h1><span class="sub">70 settings from the app’s page data. Window drawn tall to show every row.</span></div>
+<div class="win" style="height:auto"><div class="tbar"><span style="display:flex;gap:8px;margin-right:8px"><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-red)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-yellow)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-green)"></i></span><b style="margin:0 auto">Zenith — Settings</b><span style="width:64px"></span></div><div class="set"><div class="nav"><div class="inp" style="max-width:none;margin-bottom:10px"><svg class="ic" style="width:13px;height:13px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"></circle><path d="m10.5 10.5 3.5 3.5"></path></svg><span class="ph">Search settings…</span></div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>General</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Appearance</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Keymap</div><div class="n on"><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg>Editor</div><div class="s2">Auto Save</div><div class="s2">Which-key Menu</div><div class="s2">Multibuffer</div><div class="s2">Scrolling</div><div class="s2">Signature Help</div><div class="s2">Hover Popover</div><div class="s2">Drag And Drop Selection</div><div class="s2">Gutter</div><div class="s2">Scrollbar</div><div class="s2">Minimap</div><div class="s2">Toolbar</div><div class="s2">Vim</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Languages &amp; Tools</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Interface</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Tools</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Frameworks</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Search &amp; Files</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Window &amp; Layout</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Panels</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Debugger</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Terminal</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Version Control</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Collaboration</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>AI</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Network</div><div class="n "><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"></path></svg>Developer</div></div><div class="cont"><div class="hs"><span class="seg"><span class="on">User</span><span>larkspur-shop</span></span><span style="margin-left:auto"><button class="b s sm">Edit in settings.json</button></span></div><div style="font-size:var(--fs-title);font-weight:600;margin-top:16px">Editor</div><h3>Auto Save</h3><div class="row2"><div class="x"><div>Auto Save Mode</div><div class="d">When to auto save buffer changes.</div></div><span class="drop">Off<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Delay (milliseconds)</div><div class="d">Save after inactivity period (in milliseconds).</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>Which-key Menu</h3><div class="row2"><div class="x"><div>Show Which-key Menu</div><div class="d">Display the which-key menu with matching bindings while a multi-stroke binding is pending. The pending keystrokes indicator remains visible, but its binding preview popover is disabled.</div></div><span class="sw2 "></span></div><div class="row2"><div class="x"><div>Menu Delay</div><div class="d">Delay in milliseconds before the which-key menu appears.</div></div><span class="drop"><span>−</span><span>1000</span><span>+</span></span></div><h3>Multibuffer</h3><div class="row2"><div class="x"><div>Double Click In Multibuffer</div><div class="d">What to do when multibuffer is double-clicked in some of its excerpts.</div></div><span class="drop">Select<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Expand Excerpt Lines</div><div class="d">How many lines to expand the multibuffer excerpts by default.</div></div><span class="drop"><span>−</span><span>5</span><span>+</span></span></div><div class="row2"><div class="x"><div>Excerpt Context Lines</div><div class="d">How many lines of context to provide in multibuffer excerpts by default.</div></div><span class="drop"><span>−</span><span>2</span><span>+</span></span></div><div class="row2"><div class="x"><div>Expand Outlines With Depth</div><div class="d">Default depth to expand outline items in the current file.</div></div><span class="drop"><span>−</span><span>100</span><span>+</span></span></div><div class="row2"><div class="x"><div>Diff View Style</div><div class="d">How to display diffs in the editor.</div></div><span class="drop">Split<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Minimum Split Diff Width</div><div class="d">The minimum width (in columns) at which the split diff view is used. When the editor is narrower, the diff view automatically switches to unified mode. Set to 0 to disable.</div></div><span class="drop"><span>−</span><span>100</span><span>+</span></span></div><h3>Scrolling</h3><div class="row2"><div class="x"><div>Scroll Beyond Last Line</div><div class="d">Whether the editor will scroll beyond the last line.</div></div><span class="drop">One page<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Vertical Scroll Margin</div><div class="d">The number of lines to keep above/below the cursor when auto-scrolling.</div></div><span class="drop"><span>−</span><span>3</span><span>+</span></span></div><div class="row2"><div class="x"><div>Horizontal Scroll Margin</div><div class="d">The number of characters to keep on either side when scrolling with the mouse.</div></div><span class="drop"><span>−</span><span>5</span><span>+</span></span></div><div class="row2"><div class="x"><div>Scroll Sensitivity</div><div class="d">Scroll sensitivity multiplier for both horizontal and vertical scrolling.</div></div><span class="drop"><span>−</span><span>1.0</span><span>+</span></span></div><div class="row2"><div class="x"><div>Mouse Wheel Zoom</div><div class="d">Whether to zoom the editor font size with the mouse wheel while holding the primary modifier key.</div></div><span class="sw2 "></span></div><div class="row2"><div class="x"><div>Fast Scroll Sensitivity</div><div class="d">Fast scroll sensitivity multiplier for both horizontal and vertical scrolling.</div></div><span class="drop"><span>−</span><span>4.0</span><span>+</span></span></div><div class="row2"><div class="x"><div>Autoscroll On Clicks</div><div class="d">Whether to scroll when clicking near the edge of the visible text area.</div></div><span class="sw2 "></span></div><div class="row2"><div class="x"><div>Sticky Scroll</div><div class="d">Whether to stick scopes to the top of the editor</div></div><span class="sw2 on"></span></div><h3>Signature Help</h3><div class="row2"><div class="x"><div>Auto Signature Help</div><div class="d">Automatically show a signature help pop-up.</div></div><span class="sw2 "></span></div><div class="row2"><div class="x"><div>Show Signature Help After Edits</div><div class="d">Show the signature help pop-up after completions or bracket pairs are inserted.</div></div><span class="sw2 "></span></div><div class="row2"><div class="x"><div>Snippet Sort Order</div><div class="d">Determines how snippets are sorted relative to other completion items.</div></div><span class="drop">Inline<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><h3>Hover Popover</h3><div class="row2"><div class="x"><div>Enabled</div><div class="d">Show the informational hover box when moving the mouse over symbols in the editor.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Delay</div><div class="d">Time to wait in milliseconds before showing the informational hover box.</div></div><span class="drop"><span>−</span><span>300</span><span>+</span></span></div><div class="row2"><div class="x"><div>Sticky</div><div class="d">Whether the hover popover sticks when the mouse moves toward it, allowing interaction with its contents.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Hiding Delay</div><div class="d">Time to wait in milliseconds before hiding the hover popover after the mouse moves away.</div></div><span class="drop"><span>−</span><span>300</span><span>+</span></span></div><h3>Drag And Drop Selection</h3><div class="row2"><div class="x"><div>Enabled</div><div class="d">Enable drag and drop selection.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Delay</div><div class="d">Delay in milliseconds before drag and drop selection starts.</div></div><span class="drop"><span>−</span><span>300</span><span>+</span></span></div><h3>Gutter</h3><div class="row2"><div class="x"><div>Show Line Numbers</div><div class="d">Show line numbers in the gutter.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Relative Line Numbers</div><div class="d">Controls line number display in the editor's gutter. "disabled" shows absolute line numbers, "enabled" shows relative line numbers for each absolute line, and "wrapped" shows relative line numbers for every line, absolute or wrapped.</div></div><span class="drop">Disabled<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Show Runnables</div><div class="d">Show runnable buttons in the gutter.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Show Breakpoints</div><div class="d">Show breakpoints in the gutter.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Show Bookmarks</div><div class="d">Show bookmarks in the gutter.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Show Folds</div><div class="d">Show code folding controls in the gutter.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Min Line Number Digits</div><div class="d">Minimum number of characters to reserve space for in the gutter.</div></div><span class="drop"><span>−</span><span>4</span><span>+</span></span></div><div class="row2"><div class="x"><div>Git Gutter Width</div><div class="d">Width of the git diff indicators in the gutter. Default scales with the buffer font size.</div></div><span class="drop">Default<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Custom Width</div><div class="d">Width in pixels of the git diff indicators.</div></div><span class="drop">Default<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Inline Code Actions</div><div class="d">Show code action button at start of buffer line.</div></div><span class="sw2 on"></span></div><h3>Scrollbar</h3><div class="row2"><div class="x"><div>Show</div><div class="d">When to show the scrollbar in the editor.</div></div><button class="b s sm">Edit in settings.json</button></div><div class="row2"><div class="x"><div>Cursors</div><div class="d">Show cursor positions in the scrollbar.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Git Diff</div><div class="d">Show Git diff indicators in the scrollbar.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Search Results</div><div class="d">Show buffer search result indicators in the scrollbar.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Selected Text</div><div class="d">Show selected text occurrences in the scrollbar.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Selected Symbol</div><div class="d">Show selected symbol occurrences in the scrollbar.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Diagnostics</div><div class="d">Which diagnostic indicators to show in the scrollbar.</div></div><span class="drop">All<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Horizontal Scrollbar</div><div class="d">When false, forcefully disables the horizontal scrollbar.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Vertical Scrollbar</div><div class="d">When false, forcefully disables the vertical scrollbar.</div></div><span class="sw2 on"></span></div><h3>Minimap</h3><div class="row2"><div class="x"><div>Show</div><div class="d">When to show the minimap in the editor.</div></div><span class="drop">Always<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Display In</div><div class="d">Where to show the minimap in the editor.</div></div><span class="drop">Active editor<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Thumb</div><div class="d">When to show the minimap thumb.</div></div><span class="drop">Always<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Thumb Border</div><div class="d">Border style for the minimap's scrollbar thumb.</div></div><span class="drop">Left open<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Current Line Highlight</div><div class="d">How to highlight the current line in the minimap.</div></div><span class="drop">Not set<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Max Width Columns</div><div class="d">Maximum number of columns to display in the minimap.</div></div><span class="drop"><span>−</span><span>60</span><span>+</span></span></div><h3>Toolbar</h3><div class="row2"><div class="x"><div>Breadcrumbs</div><div class="d">Show breadcrumbs.</div></div><span class="sw2 "></span></div><div class="row2"><div class="x"><div>Quick Actions</div><div class="d">Show quick action buttons (e.g., search, selection, editor controls, etc.).</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Selections Menu</div><div class="d">Show the selections menu in the editor toolbar.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Agent Review</div><div class="d">Show agent review buttons in the editor toolbar.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Code Actions</div><div class="d">Show code action buttons in the editor toolbar.</div></div><span class="sw2 "></span></div><h3>Vim</h3><div class="row2"><div class="x"><div>Default Mode</div><div class="d">The default mode when Vim starts.</div></div><span class="drop">Normal<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Toggle Relative Line Numbers</div><div class="d">Toggle relative line numbers in Vim mode.</div></div><span class="sw2 "></span></div><div class="row2"><div class="x"><div>Use System Clipboard</div><div class="d">Controls when to use system clipboard in Vim mode.</div></div><span class="drop">Always<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Use Smartcase Find</div><div class="d">Enable smartcase searching in Vim mode.</div></div><span class="sw2 "></span></div><div class="row2"><div class="x"><div>Global Substitution Default</div><div class="d">When enabled, the :substitute command replaces all matches in a line by default. The 'g' flag then toggles this behavior.</div></div><span class="sw2 "></span></div><div class="row2"><div class="x"><div>Highlight on Yank Duration</div><div class="d">Duration in milliseconds to highlight yanked text in Vim mode.</div></div><span class="drop"><span>−</span><span>200</span><span>+</span></span></div><div class="row2"><div class="x"><div>Regex Search</div><div class="d">Use regex search by default in Vim search.</div></div><span class="sw2 on"></span></div><div class="row2"><div class="x"><div>Show Edit Predictions in Normal Mode</div><div class="d">Whether edit predictions are shown in normal mode. By default, edit predictions are only shown in insert and replace modes.</div></div><span class="sw2 "></span></div><div class="row2"><div class="x"><div>Cursor Shape - Normal Mode</div><div class="d">Cursor shape for normal mode.</div></div><span class="drop">Block<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Cursor Shape - Insert Mode</div><div class="d">Cursor shape for insert mode. Inherit uses the editor's cursor shape.</div></div><span class="drop">Inherit<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Cursor Shape - Replace Mode</div><div class="d">Cursor shape for replace mode.</div></div><span class="drop">Underline<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Cursor Shape - Visual Mode</div><div class="d">Cursor shape for visual mode.</div></div><span class="drop">Block<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="row2"><div class="x"><div>Custom Digraphs</div><div class="d">Custom digraph mappings for Vim mode.</div></div><button class="b s sm">Edit in settings.json</button></div></div></div></div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1640,"height":5267}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>16 · Zenith Settings</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&amp;display=swap">
+<style>
+body{margin:0;background:#131416}
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap");
+:root{--bg-canvas:#131416;      
+  --bg-ring:#1e1f22;        
+  --bg-window:#2b2d30;      
+  --bg-editor:#282c34;      
+  --bg-field:#31343a;       
+  --bg-hint:#363c44;        
+  --border:#393b40;
+  
+  --sel:#2a4371;            
+  --tab-active:#233558;
+  --accent:#538af9;         
+  --accent-text:#8fb6ff;
+  --accent-hover:#a9c4ff;
+  --primary:#2f6be0;        
+  --primary-hover:#2a62d4;  
+  --on-primary:#ffffff;     
+  --agent:#ff8b55;          
+  --agent-bg:rgba(255,122,61,.14);
+  --hover:rgba(255,255,255,.08);
+  --hl-line:rgba(255,255,255,.06);   
+  --match-bg:rgba(83,138,249,.30);   
+  --track-off:#4a4d54;               
+  --badge-bg:#4a5b8c;                
+  --icon-dim:#7d8bb0;                
+  --line-on-primary:rgba(255,255,255,.4); --line-on-primary-dim:rgba(255,255,255,.3);  
+  --kbd-on-primary-bg:rgba(0,0,0,.22);    --kbd-on-primary-line:rgba(255,255,255,.25); 
+  --row-tint:rgba(255,255,255,.04);       
+  --focus-halo:rgba(83,138,249,.35);      
+  
+  --text:#dfe1e5;
+  --text-2:#b4b7be;
+  --text-3:#9a9da4;         
+  --text-dis:#6b6e75;       
+  --linenum:#495162;
+  --indent-guide:#3b4048;
+  
+  --ok:#7cbf92;
+  --err:#f44747;            
+  --warn:#ff8c00;
+  --err-text:#ff7b72;       
+  --warn-text:#ffb257;      
+  --warn-bg:#44321d;
+  --err-bg:rgba(244,71,71,.14);
+  --ok-bg:rgba(109,176,131,.14);
+  --info-bg:rgba(83,138,249,.14);
+  
+  --err-soft:#ff8a8a;  --err-soft-2:#ff8f8f;   
+  --ok-soft:#8fd0a4;   --warn-soft:#ffb25e; --warn-soft-2:#ffb866;    
+  --ok-bg-2:rgba(109,176,131,.16); --err-bg-2:rgba(244,71,71,.16); --err-bg-3:rgba(244,71,71,.12);  
+  
+  --av-1:#8a4a7c; --av-2:#4a7c6a; --av-3:#7c6a4a;   
+  --syn-kw-2:#c678dd;                               
+  --brand-a:#e8326a; --brand-b:#2a7de1;             
+  
+  --r-window:12px; --r-modal:12px; --r-island:10px; --r-popover:10px; --r-card:8px;
+  --r-rail:7px; --r-search:7px; --r-ctl:6px; --r-badge:5px; --r-key:4px; --r-pill:999px;
+  --r-hair:2px;  
+  
+  --h-titlebar:42px; --w-rail:40px; --rail-btn:30px; --gap-island:5px;
+  --h-tab:36px; --h-crumb:28px; --h-status:26px; --h-row:24px; --h-panel-head:36px;
+  --w-panel:300px; --h-btn:24px;  --h-btn-lg:32px;  --h-pill:20px;
+  --h-input:26px; --w-modal:640px;   
+  
+  --font:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+  --fs-caps:11px; --fs-pill:11px; --fs-small:12px; --fs-base:13px; --fs-head:14px; --fs-title:16px; --fs-display:20px;
+  --track-caps:.06em;  
+  --fs-code:13.5px; --lh-code:24px;
+  
+  --dur-spin:.75s; --dur-pop:120ms; --dur-dialog-in:150ms; --dur-dialog-out:100ms; --dur-toast:200ms; --delay-tooltip:500ms;
+  --ease-out:cubic-bezier(.23,1,.32,1);
+  
+  --scrim:rgba(19,20,22,.62);                  
+  --shadow-pop:0 12px 36px rgba(0,0,0,.5);
+  --shadow-float:0 18px 48px rgba(0,0,0,.6);   
+  --shadow-dialog:0 24px 64px rgba(0,0,0,.6);  
+  --shadow-dialog-lg:0 24px 70px rgba(0,0,0,.6);  
+  --shadow-menu:0 12px 32px rgba(0,0,0,.5);    
+  --shadow-window:0 30px 80px rgba(0,0,0,.55); 
+  
+  --ring-island:0 0 0 1px var(--bg-ring); --ring-border:0 0 0 1px var(--border); --ring-gap:0 0 0 2px var(--bg-window);
+  
+  --syn-text:#abb2bf; --syn-kw:#c88da2; --syn-str:#98c379; --syn-num:#d19a66; --syn-fn:#61afef;
+  --syn-var:#e8767f; --syn-cls:#649fc4; --syn-ns:#63b7c0; --syn-key:#e5c07b; --syn-meth:#4fb3be; --syn-com:#939aa6;
+  --syn-brace:#d8b860; --syn-paren:#6cb463; --syn-const:#d4886a;  
+  --alt-kw:#cf8e6d; --alt-str:#6aab73; --alt-fn:#56a8f5; --alt-var:#c77dbb; --alt-com:#7a7e85;  
+  
+  --diff-add-bg:rgba(109,176,131,.17); --diff-add-word:rgba(109,176,131,.38);
+  --diff-del-bg:rgba(244,71,71,.15);   --diff-del-word:rgba(244,71,71,.36);
+  --diff-mod-bg:rgba(83,138,249,.17);  --diff-mod-word:rgba(83,138,249,.38);
+  --conflict-bg:rgba(255,140,0,.17);   --conflict-word:rgba(255,140,0,.34);
+  
+  --stop-bg:rgba(83,138,249,.30);      
+  --stop-line:rgba(83,138,249,.75);    
+  --client-bg:rgba(83,138,249,.18);    
+  --logo-deep:#1b1446; --logo-mid:#2a1d6b; --logo-spark:#fff4d6;   
+  --term-bg:#1e1f22;                   
+  --lang-php:#7e57c2; --lang-js:#d8b860; --lang-sh:#7cbf92; --lang-http:#4fb3be; --lang-ts:#50a8ff;  
+  --tl-red:#ff5f57; --tl-yellow:#febc2e; --tl-green:#28c840;                                          
+  --flame-core:#2e4f94; --flame-plugin:#8a4a22; --flame-vendor:#4a4d55; --flame-internal:#2f6a46;}
+@media (prefers-contrast:more){.zb16{--border:#5a5d63;--text-2:#d2d5db;--text-3:#c4c7cd;--text-dis:#9498a0;--linenum:#9aa2b2}
+.zb16 :focus-visible{outline-width:3px}}
+.zb16 .num{font-variant-numeric:tabular-nums}
+.zb16 *{box-sizing:border-box}
+.zb16{margin:0;background:var(--bg-canvas);color:var(--text);font:400 var(--fs-base)/1.4 var(--font)}
+.zb16 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.zb16 .mono{font-family:var(--mono)}
+@media (prefers-reduced-motion:reduce){.zb16 *{animation:none!important;transition:none!important}}
+.zb16{width:1640px;padding:0}
+.zb16 .board{width:1640px;padding:20px 36px 40px;position:relative}
+.zb16 .bh{display:flex;align-items:baseline;gap:14px;margin:0 0 14px}
+.zb16 .bh h1{font:600 var(--fs-display)/1.2 var(--font);margin:0}
+.zb16 .bh p{margin:0;color:var(--text-2);font-size:var(--fs-base)}
+.zb16 .lbl{font:600 var(--fs-pill)/1 var(--font);letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2);margin:26px 0 10px;display:flex;gap:10px;align-items:center}
+.zb16 .lbl i{font-style:normal;font-weight:400;text-transform:none;letter-spacing:0;color:var(--text-3);font-size:var(--fs-small)}
+.zb16 .win{width:1568px;height:930px;border-radius:var(--r-window);background:var(--bg-window);box-shadow:var(--shadow-window);overflow:hidden;display:flex;flex-direction:column;position:relative;font-size:var(--fs-base)}
+.zb16 .win.crop{height:var(--h,560px)}
+.zb16 button{font:inherit;color:inherit;cursor:default}
+.zb16 .tb{height:var(--h-titlebar);flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;padding:0 8px 0 14px;gap:10px}
+.zb16 .tl{display:flex;align-items:center;gap:6px}
+.zb16 .tl .dots{display:flex;gap:8px;margin-right:8px}
+.zb16 .dots span{width:11px;height:11px;border-radius:50%;display:block}
+.zb16 .tbb{height:28px;border:0;background:transparent;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:8px;padding:0 6px;color:var(--text-2)}
+.zb16 .tbb b{font-weight:600;color:var(--text)}
+.zb16 .pbadge{width:20px;height:20px;border-radius:var(--r-badge);background:var(--badge-bg);color:var(--on-primary);font-size:var(--fs-pill);font-weight:700;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+.zb16 .sbox{width:340px;height:28px;border:0;border-radius:var(--r-search);background:var(--bg-field);display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;color:var(--text-2)}
+.zb16 .sbox>span:not(.key){flex:1;text-align:left;font-size:var(--fs-base)}
+.zb16 .key{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 6px;border-radius:var(--r-key);border:1px solid var(--border);background:var(--bg-window);color:var(--text-2);font:500 var(--fs-pill) var(--font)}
+.zb16 .tr{display:flex;align-items:center;justify-content:flex-end;gap:2px}
+.zb16 .ib{width:28px;height:28px;border:0;border-radius:var(--r-ctl);background:transparent;display:inline-flex;align-items:center;justify-content:center;padding:0;color:var(--text-2)}
+.zb16 .chip{height:26px;border:0;border-radius:var(--r-pill);background:var(--agent-bg);color:var(--agent);display:inline-flex;align-items:center;gap:6px;padding:0 10px;font-size:var(--fs-small);font-weight:500}
+.zb16 .restr{height:26px;border:1px solid var(--warn);border-radius:var(--r-badge);background:var(--warn-bg);color:var(--warn-soft-2);display:inline-flex;align-items:center;gap:6px;padding:0 8px;font-size:var(--fs-small);font-weight:600}
+.zb16 .body{flex:1;display:flex;min-height:0;padding:0 5px 0 0}
+.zb16 .rail{width:var(--w-rail);flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding-top:2px}
+.zb16 .rb{width:var(--rail-btn);height:var(--rail-btn);border:0;border-radius:var(--r-rail);background:transparent;color:var(--text-2);display:flex;align-items:center;justify-content:center;padding:0}
+.zb16 .rb.on{background:var(--sel);color:var(--text)}
+.zb16 .isl{background:var(--bg-window);border-radius:var(--r-island);box-shadow:var(--ring-island);overflow:hidden;display:flex;flex-direction:column;min-width:0}
+.zb16 .isl.ed{background:var(--bg-editor)}
+.zb16 .col{display:flex;gap:var(--gap-island);flex:1;min-width:0;min-height:0}
+.zb16 .ph{height:var(--h-panel-head);flex:none;display:flex;align-items:center;gap:4px;padding:0 6px 0 12px;font-size:var(--fs-head);font-weight:600;color:var(--text)}
+.zb16 .ph .sp{flex:1}
+.zb16 .row{height:var(--h-row);display:flex;align-items:center;gap:6px;padding:0 10px;color:var(--text);font-size:var(--fs-base);white-space:nowrap}
+.zb16 .row.sel{background:var(--sel)}
+.zb16 .row .m{color:var(--text-3);font-size:var(--fs-small)}
+.zb16 .tabs{height:var(--h-tab);flex:none;display:flex;align-items:stretch;background:var(--bg-window)}
+.zb16 .tab{display:flex;align-items:center;gap:8px;padding:0 14px;color:var(--text-2);font-size:var(--fs-base);position:relative}
+.zb16 .tab.on{background:var(--tab-active);color:var(--text);font-weight:600}
+.zb16 .tab.on::after{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--accent)}
+.zb16 .crumb{height:var(--h-crumb);flex:none;display:flex;align-items:center;gap:6px;padding:0 12px;color:var(--text-3);font-size:var(--fs-small);background:var(--bg-editor)}
+.zb16 .status{height:var(--h-status);flex:none;display:flex;align-items:center;gap:14px;padding:0 12px;font-size:var(--fs-small);color:var(--text-2)}
+.zb16 .status .sp{flex:1}
+.zb16 .code{font:400 var(--fs-code)/var(--lh-code) var(--mono);padding:6px 0;color:var(--text)}
+.zb16 .code div{white-space:pre}
+.zb16 .code .n{display:inline-block;width:48px;text-align:right;padding-right:18px;color:var(--linenum);font-variant-numeric:tabular-nums}
+.zb16 .k{color:var(--alt-kw)}
+.zb16 .s{color:var(--alt-str)}
+.zb16 .f{color:var(--alt-fn)}
+.zb16 .c{color:var(--alt-com);font-style:italic}
+.zb16 .v{color:var(--alt-var)}
+.zb16 .btn{height:var(--h-btn);padding:0 12px;border-radius:var(--r-ctl);border:1px solid var(--border);background:var(--bg-field);color:var(--text);font-size:var(--fs-base);font-weight:500;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.zb16 .btn.pri{background:var(--primary);border-color:var(--primary);color:var(--on-primary);font-weight:600}
+.zb16 .btn.pri:hover{background:var(--primary-hover)}
+.zb16 .btn.lg{height:var(--h-btn-lg);padding:0 16px;font-size:var(--fs-base)}
+.zb16 .btn.dis{opacity:.5}
+.zb16 .btn.foc,.zb16 .foc{outline:2px solid var(--accent);outline-offset:1px}
+.zb16 .btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.zb16 .badge{height:var(--h-pill);padding:0 8px;border-radius:var(--r-badge);font-size:var(--fs-pill);font-weight:600;display:inline-flex;align-items:center;gap:4px;background:var(--bg-hint);color:var(--text-2);white-space:nowrap}
+.zb16 .badge.ok{background:var(--ok-bg);color:var(--ok)}
+.zb16 .badge.err{background:var(--err-bg);color:var(--err-soft)}
+.zb16 .badge.warn{background:var(--warn-bg);color:var(--warn-soft-2)}
+.zb16 .badge.acc{background:var(--tab-active);color:var(--accent-hover)}
+.zb16 .fld{height:28px;border-radius:var(--r-ctl);background:var(--bg-field);border:1px solid var(--border);display:flex;align-items:center;gap:8px;padding:0 10px;color:var(--text);font-size:var(--fs-base)}
+.zb16 .fld.foc{border-color:var(--accent)}
+.zb16 .fld .ph2{color:var(--text-2)}
+.zb16 .dim{position:absolute;inset:0;background:var(--scrim)}
+.zb16 .modal{position:absolute;background:var(--bg-window);border-radius:var(--r-modal);box-shadow:var(--shadow-pop),var(--ring-border);display:flex;flex-direction:column}
+.zb16 .pop{position:absolute;background:var(--bg-window);border-radius:var(--r-popover);box-shadow:var(--shadow-pop),var(--ring-border)}
+.zb16 .tgl{width:34px;height:20px;border-radius:var(--r-pill);background:var(--track-off);position:relative;flex:none;display:inline-block}
+.zb16 .tgl::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--on-primary)}
+.zb16 .tgl.on{background:var(--primary)}
+.zb16 .tgl.on::after{left:16px}
+.zb16 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;width:1568px}
+.zb16 .card{background:var(--bg-window);border-radius:var(--r-island);box-shadow:var(--ring-border);overflow:hidden;position:relative}
+.zb16 .card .ch{height:32px;display:flex;align-items:center;gap:8px;padding:0 12px;font-size:var(--fs-small);font-weight:600;color:var(--text-2);border-bottom:1px solid var(--bg-ring);background:var(--bg-ring)}
+.zb16 .card .ch .state{margin-left:auto}
+.zb16 .note{color:var(--text-3);font-size:var(--fs-small)}
+.zb16 .sn{width:250px;flex:none;border-right:1px solid var(--bg-ring);padding:10px 8px;display:flex;flex-direction:column;gap:1px;overflow:hidden}
+.zb16 .sn .g{font:600 var(--fs-pill) var(--font);letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2);padding:10px 10px 4px}
+.zb16 .sn .i{height:var(--h-row);display:flex;align-items:center;gap:8px;padding:0 10px;border-radius:var(--r-ctl);color:var(--text);font-size:var(--fs-base)}
+.zb16 .sn .i.l2{padding-left:30px}
+.zb16 .sn .i.on{background:var(--sel);font-weight:600}
+.zb16 .sn .i .ct{margin-left:auto}
+.zb16 .sc{flex:1;min-width:0;display:flex;flex-direction:column;font-variant-numeric:tabular-nums}
+.zb16 .top{display:flex;align-items:center;gap:12px;padding:12px 24px;border-bottom:1px solid var(--bg-ring)}
+.zb16 .seg{display:inline-flex;padding:2px;border-radius:var(--r-ctl);background:var(--bg-ring);gap:2px}
+.zb16 .seg button{height:24px;padding:0 12px;border:0;border-radius:var(--r-badge);background:transparent;color:var(--text-2);font-size:var(--fs-base);font-weight:500;display:flex;align-items:center;gap:6px}
+.zb16 .seg button.on{background:var(--bg-hint);color:var(--text);font-weight:600;box-shadow:var(--ring-border)}
+.zb16 .gh{padding:20px 24px 6px;font:600 var(--fs-head) var(--font);display:flex;align-items:center;gap:8px}
+.zb16 .gh small{font:400 var(--fs-small) var(--font);color:var(--text-2)}
+.zb16 .st{display:flex;align-items:center;gap:16px;padding:10px 24px 10px 22px;border-left:2px solid transparent;min-height:56px}
+.zb16 .st.mod{border-left-color:var(--accent)}
+.zb16 .st .d{flex:1;min-width:0}
+.zb16 .st .d b{font-weight:600;font-size:var(--fs-base);display:flex;gap:8px;align-items:center}
+.zb16 .st .d span.ds{display:block;color:var(--text-2);font-size:var(--fs-small);margin-top:2px}
+.zb16 .st .d code{font:400 var(--fs-pill) var(--mono);color:var(--text-3)}
+.zb16 .st .ctl{display:flex;align-items:center;gap:8px;flex:none}
+.zb16 .st.hl{background:rgba(83,138,249,.10)}
+.zb16 .st.err .fld{border-color:var(--err)}
+.zb16 mark{background:rgba(255,140,0,.35);color:var(--text);border-radius:var(--r-hair);padding:0 1px}
+.zb16 .rs{width:24px;height:24px;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--text-2);display:flex;align-items:center;justify-content:center;padding:0}
+.zb16 .dd{height:28px;min-width:170px;border-radius:var(--r-ctl);background:var(--bg-field);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 10px;font-size:var(--fs-base)}
+.zb16 .num{width:96px;height:28px;border-radius:var(--r-ctl);background:var(--bg-field);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 4px 0 10px;font-size:var(--fs-base)}
+.zb16 .chips{display:flex;gap:6px;flex-wrap:wrap;max-width:330px;justify-content:flex-end}
+.zb16 .chip2{height:24px;display:inline-flex;align-items:center;gap:6px;padding:0 4px 0 8px;border-radius:var(--r-badge);background:var(--bg-hint);font:400 var(--fs-small) var(--mono)}
+</style>
+</helmet>
+<div class="zb16" style="width: 1640px; height: 1493px; position: relative; overflow: hidden">
+<main class="board"><div class="bh"><h1>16 · Zenith Settings</h1><p>Settings UI: nav, search, User/Project scope, generated controls (plan 29, plan 44)</p></div><div class="lbl">Zenith Settings <i>center item opened with ⌘⌥, ; Editor › Tabs selected; pinned-tabs and ligatures rows are the plan 44 settings</i></div><div class="win"><header class="tb"><div class="tl"><div class="dots" aria-hidden="true"><span style="background:var(--tl-red)"></span><span style="background:var(--tl-yellow)"></span><span style="background:var(--tl-green)"></span></div><svg width="22" height="22" viewBox="0 0 22 22" role="img" aria-label="Zenith" style="flex:none"><defs><linearGradient id="zg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--logo-deep)"></stop><stop offset=".6" stop-color="var(--logo-mid)"></stop><stop offset="1" stop-color="var(--agent)"></stop></linearGradient></defs><rect width="22" height="22" rx="5" fill="url(#zg)"></rect><circle cx="11" cy="6.2" r="1.9" fill="var(--logo-spark)"></circle><path d="M4.2 17.2 11 10.2l6.8 7" stroke="var(--on-primary)" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"></path><path d="M2.6 18.6 7 14.4l4.2 4.2" stroke="var(--on-primary)" stroke-opacity=".45" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"></path></svg><button class="tbb" aria-label="Project larkspur-shop"><span class="pbadge">AS</span><b>larkspur-shop</b><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button><button class="tbb" aria-label="Branch main"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M6 3v12"></path><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg><span>main</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button></div>
+<div><button class="sbox" aria-label="Search everywhere"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.8-3.8"></path></svg><span>Search everywhere</span><span class="key">⇧⇧</span></button></div>
+<div class="tr"><button class="tbb"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M7 4.5v15l12-7.5z"></path></svg><span>Run configuration</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></button><button class="ib" aria-label="Run"><svg width="15" height="15" viewBox="0 0 24 24" fill="var(--ok)" stroke="var(--ok)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M7 4.5v15l12-7.5z"></path></svg></button><button class="ib" aria-label="Debug"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--ok)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M9 7v-1a3 3 0 0 1 6 0v1M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6zM12 20v-9M6 13H2M22 13h-4"></path></svg></button><span style="width:8px"></span><button class="chip" aria-label="Agents"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--agent)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><circle cx="12" cy="8" r="4"></circle><path d="M4 20c1-4 4-6 8-6s7 2 8 6"></path></svg>Agents</button></div></header><div class="body"><nav class="rail" aria-label="Tool windows"><button class="rb" aria-label="folder"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2.5h9A1.5 1.5 0 0 1 21 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"></path></svg></button><button class="rb" aria-label="branch"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M6 3v12"></path><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg></button><button class="rb" aria-label="term"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><rect x="3" y="4.5" width="18" height="15" rx="2"></rect><path d="m7 9.5 3 2.5-3 2.5M13 15h4"></path></svg></button><button class="rb" aria-label="warn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M12 4 2.5 20h19z"></path><path d="M12 10v4.5M12 17.2v.1"></path></svg></button><button class="rb on" aria-label="gear"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><circle cx="12" cy="12" r="3"></circle><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"></path></svg></button></nav><div class="col"><section class="isl ed" style="flex:1"><div class="tabs"><div class="tab"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M6 3h8l4 4v14H6z"></path><path d="M14 3v4h4"></path></svg>OrderController.php</div><div class="tab on"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><circle cx="12" cy="12" r="3"></circle><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"></path></svg>Zenith Settings<span style="margin-left:6px;color:var(--text-2)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M6 6l12 12M18 6 6 18"></path></svg></span></div></div><div style="display:flex;flex:1;min-height:0;background:var(--bg-window)"><nav class="sn" aria-label="Settings sections"><div class="g">Appearance</div><div class="i l2" tabindex="0">Theme</div><div class="i l2" tabindex="0">Fonts and ligatures</div><div class="g">Editor</div><div class="i l2 on" tabindex="0">Tabs</div><div class="i l2" tabindex="0">Cursor and scrolling</div><div class="i l2" tabindex="0">Formatting</div><div class="g">Languages</div><div class="i l2" tabindex="0">PHP</div><div class="i l2" tabindex="0">Blade</div><div class="i l2" tabindex="0">TypeScript</div><div class="g">Tools</div><div class="i l2" tabindex="0">Local History</div><div class="i l2" tabindex="0">Scratches</div><div class="i l2" tabindex="0">Tests</div><div class="i l2" tabindex="0">HTTP Client</div><div class="i l2" tabindex="0">Database</div><div class="i l2" tabindex="0">Deployment</div><div class="i l2" tabindex="0">Inspections</div><div class="g">Frameworks</div><div class="i l2" tabindex="0">WordPress</div><div class="i l2" tabindex="0">Laravel</div><div class="i l2" tabindex="0">Next.js</div><div class="g">Agents</div><div class="i l2" tabindex="0">Claude Agent</div><div class="i l2" tabindex="0">Codex</div><div class="g">Privacy and Trust</div><div class="i l2" tabindex="0">Trusted folders</div></nav><div class="sc"><div class="top"><div class="fld foc" style="width:420px;height:30px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-2)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.8-3.8"></path></svg><span class="ph2">Search settings</span><span class="key" style="margin-left:auto">⌘F</span></div><div class="seg" role="tablist" aria-label="Scope"><button class="on" role="tab"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><circle cx="12" cy="8" r="4"></circle><path d="M4 20c1-4 4-6 8-6s7 2 8 6"></path></svg>User</button><button class="" role="tab"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2.5h9A1.5 1.5 0 0 1 21 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"></path></svg>Project</button></div><span class="note">Writes to ~/.config/zenith/settings.json</span><span style="margin-left:auto"><a style="color:var(--accent-text);font-size:var(--fs-base);text-decoration:underline">Open settings.json</a></span></div><div style="overflow:hidden;flex:1"><div class="gh">Tabs<small>Editor › Tabs</small></div><div class="st"><div class="d"><b>Show pinned tabs in a separate row</b><span class="ds">Pinned tabs sit in their own row above the other tabs.</span><code>tab_bar.show_pinned_tabs_in_separate_row</code></div><div class="ctl"><span class="tgl on" role="switch" aria-checked="1" aria-label="Show pinned tabs in a separate row"></span><span class="note" style="width:70px">Default: on</span><span style="width:24px"></span></div></div><div class="st mod"><div class="d"><b>Show tab close button<span class="badge acc">Modified</span></b><span class="ds">Where the close button appears on each tab.</span><code>tabs.show_close_button</code></div><div class="ctl"><div class="dd">On hover<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--text-2)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></div><button class="rs" aria-label="Reset Show tab close button to default" title="Reset to default"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M4 12a8 8 0 1 0 3-6.2"></path><path d="M4 4v4.5h4.5"></path></svg></button></div></div><div class="st"><div class="d"><b>Preview tabs</b><span class="ds">Open files from the project tree as a replaceable preview tab.</span><code>preview_tabs.enabled</code></div><div class="ctl"><span class="tgl on" role="switch" aria-checked="1" aria-label="Preview tabs"></span><span style="width:70px"></span><span style="width:24px"></span></div></div><div class="gh">Fonts and ligatures<small>Appearance › Fonts and ligatures</small></div><div class="st"><div class="d"><b>Editor font family</b><span class="ds">Used in editors and the terminal.</span><code>buffer_font_family</code></div><div class="ctl"><div class="dd">JetBrains Mono<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--text-2)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></div><span style="width:24px"></span></div></div><div class="st"><div class="d"><b>Editor font size</b><span class="ds">In pixels, 6 to 72.</span><code>buffer_font_size</code></div><div class="ctl"><div class="num"><span class="num">14</span><span style="display:flex;flex-direction:column;color:var(--text-2)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 15 6-6 6 6"></path></svg><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></span></div><span style="width:24px"></span></div></div><div class="st"><div class="d"><b>Enable font ligatures</b><span class="ds">Draw sequences like =&gt;, !== and -&gt; as one glyph. Needs a font with ligatures.</span><code>buffer_font_features.calt</code></div><div class="ctl"><span class="tgl on" role="switch" aria-checked="1" aria-label="Enable font ligatures"></span><span class="note" style="width:70px">Default: on</span><span style="width:24px"></span></div></div><div class="gh">Local History<small>Tools › Local History</small></div><div class="st"><div class="d"><b>Keep history for</b><span class="ds">Days before old revisions are pruned.</span><code>zenith.local_history.retention_days</code></div><div class="ctl"><div class="num"><span class="num">30</span><span style="display:flex;flex-direction:column;color:var(--text-2)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 15 6-6 6 6"></path></svg><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></span></div><span class="note">days</span><span style="width:24px"></span></div></div><div class="st mod"><div class="d"><b>Ignored folders<span class="badge acc">Modified</span></b><span class="ds">Never recorded.</span><code>zenith.local_history.exclude</code></div><div class="ctl"><div class="chips"><span class="chip2">vendor<span style="width:18px;height:18px;display:flex;align-items:center;justify-content:center"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M6 6l12 12M18 6 6 18"></path></svg></span></span><span class="chip2">node_modules<span style="width:18px;height:18px;display:flex;align-items:center;justify-content:center"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M6 6l12 12M18 6 6 18"></path></svg></span></span><span class="chip2">wp-includes<span style="width:18px;height:18px;display:flex;align-items:center;justify-content:center"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M6 6l12 12M18 6 6 18"></path></svg></span></span><button class="btn" style="height:var(--h-btn);padding:0 8px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M12 5v14M5 12h14"></path></svg>Add</button></div><button class="rs" aria-label="Reset Ignored folders to default" title="Reset to default"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M4 12a8 8 0 1 0 3-6.2"></path><path d="M4 4v4.5h4.5"></path></svg></button></div></div></div></div></div></section></div></div><footer class="status"><span>larkspur-shop</span><span class="sp"></span><span>PHP 8.3 · UTF-8 · LF · 4 spaces</span></footer></div><div class="lbl">States <i>search with highlight, Project scope with overrides, validation error and no results</i></div><div class="grid3"><div class="card"><div class="ch">Search results<span class="state badge acc">query "ligat", 1 match</span></div><div style="height:px;overflow:hidden"><div class="top"><div class="fld foc" style="width:100%;height:30px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-2)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.8-3.8"></path></svg><span><mark>ligat</mark></span><span class="note">1 result</span><span class="key" style="margin-left:auto">⌘F</span></div><div class="seg" style="display:none" role="tablist" aria-label="Scope"><button class="on" role="tab"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><circle cx="12" cy="8" r="4"></circle><path d="M4 20c1-4 4-6 8-6s7 2 8 6"></path></svg>User</button><button class="" role="tab"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2.5h9A1.5 1.5 0 0 1 21 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"></path></svg>Project</button></div><span class="note" style="display:none">Writes to ~/.config/zenith/settings.json</span><span style="display:none"><a style="color:var(--accent-text);font-size:var(--fs-base);text-decoration:underline">Open settings.json</a></span></div><div class="gh" style="padding-top:14px">Appearance › Fonts and ligatures</div><div class="st hl"><div class="d"><b>Enable font <mark>ligat</mark>ures</b><span class="ds">Draw sequences like =&gt;, !== and -&gt; as one glyph.</span><code>buffer_font_features.calt</code></div><div class="ctl"><span class="tgl on" role="switch" aria-checked="1" aria-label="Enable font ligatures"></span><span style="width:70px"></span><span style="width:24px"></span></div></div><div class="note" style="padding:12px 24px">Sections with no match are hidden. Esc clears the search.</div></div></div><div class="card"><div class="ch">Project scope<span class="state badge ">overrides vs inherited</span></div><div style="height:px;overflow:hidden"><div class="top"><div class="fld" style="width:100%;height:30px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-2)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.8-3.8"></path></svg><span class="ph2">Search settings</span><span class="key" style="margin-left:auto">⌘F</span></div><div class="seg" role="tablist" aria-label="Scope"><button class="" role="tab"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><circle cx="12" cy="8" r="4"></circle><path d="M4 20c1-4 4-6 8-6s7 2 8 6"></path></svg>User</button><button class="on" role="tab"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2.5h9A1.5 1.5 0 0 1 21 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"></path></svg>Project</button></div><span class="note" style="display:none">Writes to larkspur-shop/.zenith/settings.json</span><span style="display:none"><a style="color:var(--accent-text);font-size:var(--fs-base);text-decoration:underline">Open settings.json</a></span></div><div class="gh">Tabs</div><div class="st mod"><div class="d"><b>Show tab close button<span class="badge acc">Modified</span><span class="badge warn">Project</span></b><span class="ds"></span><code>tabs.show_close_button</code><span class="ds" style="color:var(--text-2)">User value: On hover</span></div><div class="ctl"><div class="dd">Always<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--text-2)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></div><button class="rs" aria-label="Reset Show tab close button to default" title="Reset to default"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M4 12a8 8 0 1 0 3-6.2"></path><path d="M4 4v4.5h4.5"></path></svg></button></div></div><div class="st"><div class="d"><b>Preview tabs<span class="badge">Using user value</span></b><span class="ds"></span><code>preview_tabs.enabled</code></div><div class="ctl"><span class="tgl on" role="switch" aria-checked="1" aria-label="Preview tabs"></span><span style="width:70px"></span><span style="width:24px"></span></div></div><div class="st mod"><div class="d"><b>Format on save<span class="badge acc">Modified</span><span class="badge warn">Project</span></b><span class="ds"></span><code>format_on_save</code></div><div class="ctl"><div class="dd">On<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--text-2)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="m6 9 6 6 6-6"></path></svg></div><button class="rs" aria-label="Reset Format on save to default" title="Reset to default"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M4 12a8 8 0 1 0 3-6.2"></path><path d="M4 4v4.5h4.5"></path></svg></button></div></div><div class="note" style="padding:10px 24px;display:flex;gap:6px;align-items:center"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><rect x="5" y="10.5" width="14" height="10" rx="2"></rect><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"></path></svg>Restricted Mode: project values are ignored until the project is trusted.</div></div></div><div class="card"><div class="ch">Validation and empty search<span class="state badge err">error, no results</span></div><div style="height:px;overflow:hidden"><div class="gh">Fonts and ligatures</div><div class="st mod err"><div class="d"><b>Editor font size<span class="badge acc">Modified</span></b><span class="ds">In pixels, 6 to 72.</span><code>buffer_font_size</code><span class="ds" role="alert" style="color:var(--err-soft);display:flex;gap:4px;align-items:center;margin-top:4px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--err-soft)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M12 4 2.5 20h19z"></path><path d="M12 10v4.5M12 17.2v.1"></path></svg>Must be between 6 and 72. Not saved.</span></div><div class="ctl"><div class="num" style="border-color:var(--err)"><span class="num">120</span><span></span></div><button class="rs" aria-label="Reset Editor font size to default" title="Reset to default"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M4 12a8 8 0 1 0 3-6.2"></path><path d="M4 4v4.5h4.5"></path></svg></button></div></div><div style="margin:18px 24px 0;border-top:1px solid var(--bg-ring);padding-top:18px;display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--text-2)"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.8-3.8"></path></svg><div style="font-weight:600;color:var(--text)">No settings match "ligtures"</div><div class="note">Try a shorter word, or search by key such as buffer_font.</div></div></div></div></div></main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1640,"height":1493}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>
