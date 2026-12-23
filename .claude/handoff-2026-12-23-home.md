@@ -39,7 +39,7 @@ Stuck on: none.
 - The chrono fix lives in the fork crate `zenith_ui`, not in upstream `ui/Cargo.toml`.
 
 ## Home-session tasks, in order
-1. **DMG.** Run `51320300342` builds `3e187f02b5`, which has all the code. Status at handoff: `queued` (rerun after "The job was not acquired by Runner of type hosted even after multiple attempts"). Check with `gh run view 51320300342 -R wp-sigmadevs/zenith`. If it was cancelled again, run `gh run rerun 51320300342 -R wp-sigmadevs/zenith`. Artifact: `Zenith-aarch64-dmg`.
+1. **DMG.** Run `51320300342` builds `3e187f02b5`, which has all the code. Status at handoff: cancelled TWICE, "The job was not acquired by Runner of type hosted even after multiple attempts" (GitHub macOS capacity; nothing built). Check with `gh run view 51320300342 -R wp-sigmadevs/zenith`. If it was cancelled again, run `gh run rerun 51320300342 -R wp-sigmadevs/zenith`. Artifact: `Zenith-aarch64-dmg`.
 2. **Owner installs it and takes screenshots.** The dialog closes when focus leaves Zenith, so the owner takes them. Shots needed:
    - the passphrase field with dots: centred? size OK? caret right after the last dot?
    - the title bar with no line under it
