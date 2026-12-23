@@ -17,6 +17,8 @@ doctest = false
 test-support = []
 
 [dependencies]
+# Zenith: upstream `ui` uses `chrono::Local` (needs `clock`); the workspace turns it off, so `-p zenith_ui` alone did not build.
+chrono = { workspace = true, features = ["clock"] }
 gpui.workspace = true
 menu.workspace = true
 theme.workspace = true

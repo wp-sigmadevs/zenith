@@ -24511,6 +24511,7 @@ name = "zenith_ui"
 version = "0.1.0"
 dependencies = [
  "assets",
+ "chrono",
  "gpui",
  "menu",
  "settings",
