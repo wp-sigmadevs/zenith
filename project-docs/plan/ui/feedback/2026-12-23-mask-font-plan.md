@@ -51,3 +51,11 @@ Reviews: code-reviewer; performance (one extra font at startup, two entity reads
 - Q2 large dot ● (U+25CF): yes.
 - Q3 fontTools as a one-off dev tool + `ttf-parser` dev-dep in zenith_ui: yes.
 - Build after D1.
+
+## As built (2026-12-23, all pushed)
+| Chunk | Commit | Note |
+|---|---|---|
+| M1 | `bc8ee1dff3` | `assets/fonts/zenith-mask/ZenithMask-Regular.ttf` + `OFL.txt`; `script/zenith-mask-font` (fontTools; `python -I script/zenith-mask-font [in] [out]`, deterministic) from Inter-Regular; Latin, Latin-1, U+25CF; `*` is the ● glyph centred on x-height/2; Inter line metrics kept. Tests: `crates/zenith_ui/src/mask_font_tests.rs`, `cargo test -p zenith_ui -p zenith_settings_sync mask_font` |
+| M2 | `5a3a7e9039`, `baa45bc3f7` | `5a3a7e9039`: editor_tests.rs `zenith_override` takes `Option<&'static str>` (editor tests did not compile since `7bc22511ac`). `baa45bc3f7`: one line in `EditorElement::request_layout` plus the appended block; `cargo test -p editor zenith_mask` |
+| M3 | docs commit after `fd8b8de23a` | plan 02 rows, fork-findings |
+| M4 | pending | DMG run 51320300342, owner screenshot, ux-reviewer |

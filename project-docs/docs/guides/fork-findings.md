@@ -675,3 +675,8 @@ The title-bar Run, Debug and Rerun buttons, the Zenith menu items and `RunScratc
 **Disk:** cargo 1.100 uses `target/debug/build/<pkg>/<hash>/` and nothing else, so `cargo sweep` frees nothing. See the build-env notes for the prune that freed 62.5 GiB.
 
 **Already failing:** `zenith_ide_server` `consent_tests::consent_modal_renders_light_and_dark` fails at :319 ("One Light: order"). The three consent buttons are not in one row; the suspected cause is the dialog footer `flex_wrap` (UI-56 e4b/e4c). It was not caught because those chunks' gates did not run this crate. Lesson: a change to shared `zenith_ui` widgets must run the tests of every crate that uses them.
+
+## Masked fields and `-p zenith_ui` (2026-12-23)
+
+- Masked text is one byte per char: `crates/editor/src/display_map/block_map.rs` `BULLETS` is `*` (`:33`). Centred dots therefore come from a font swap ("Zenith Mask", `script/zenith-mask-font`), not from a different char. The mask font must keep `m` and `0` (`em_width` is read from them and unwrapped).
+- Bare `cargo test -p zenith_ui` fails to build the upstream `ui` crate: the workspace `chrono` has default features off, so `chrono::Local` is missing. Add a sibling `-p`, e.g. `cargo test -p zenith_ui -p zenith_settings_sync mask_font`.
