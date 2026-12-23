@@ -15,8 +15,8 @@ What it does:
   * subset to U+0020-007E, U+00A0-00FF and U+25CF (keeps `.notdef`, `m`, `0`:
     the app measures em width with those and errors on a missing glyph);
     drops hinting and the GSUB/GPOS tables so no feature can swap the dot;
-  * U+002A now maps to the U+25CF glyph, moved down so its vertical centre
-    sits at x-height / 2;
+  * U+002A now maps to the U+25CF glyph, scaled to DOT_WIDTH, centred in
+    DOT_ADVANCE, and moved so its vertical centre sits at x-height / 2;
   * renames the family to "Zenith Mask" (OFL licence and copyright entries
     are kept; Inter has no Reserved Font Name);
   * fixed head.created/modified, so reruns give identical bytes.
@@ -41,6 +41,9 @@ FAMILY = "Zenith Mask"
 POSTSCRIPT = "ZenithMask-Regular"
 DOT = 0x25CF
 ASTERISK = 0x2A
+# In em. Inter's own circle is 0.75 em wide, too heavy for a masked field.
+DOT_WIDTH = 0.45
+DOT_ADVANCE = 0.64
 # 2000-01-01 00:00:00 UTC in seconds since 1904-01-01 (the TrueType epoch).
 FIXED_TIME = 3029529600
 
@@ -70,17 +73,22 @@ def main() -> None:
     glyf = font["glyf"]
     glyph_set = font.getGlyphSet()
 
-    # Centre the dot on x-height / 2.
+    # Scale the dot, then centre it in its advance and on x-height / 2.
     pen = BoundsPen(glyph_set)
     glyph_set[dot_name].draw(pen)
-    _, y_min, _, y_max = pen.bounds
-    target = font["OS/2"].sxHeight / 2
-    dy = round(target - (y_min + y_max) / 2)
+    x_min, y_min, x_max, y_max = pen.bounds
+    em = font["head"].unitsPerEm
+    scale = DOT_WIDTH * em / (x_max - x_min)
+    advance = round(DOT_ADVANCE * em)
     glyph = glyf[dot_name]
     coords, _, _ = glyph.getCoordinates(glyf)
-    coords.translate((0, dy))
+    coords.translate((-(x_min + x_max) / 2, -(y_min + y_max) / 2))
+    coords.scale((scale, scale))
+    coords.translate((advance / 2, font["OS/2"].sxHeight / 2))
+    coords.toInt()
     glyph.coordinates = coords
     glyph.recalcBounds(glyf)
+    font["hmtx"][dot_name] = (advance, glyph.xMin)
 
     for table in font["cmap"].tables:
         if table.isUnicode():

@@ -40,6 +40,27 @@ fn mask_font_dot_is_centred_on_half_the_x_height() {
 }
 
 #[test]
+fn mask_font_dot_is_small_and_centred_in_its_advance() {
+    // Inter's own black circle is 0.75 em wide, which looks heavy in a 14 px field.
+    let face = face();
+    let glyph = face.glyph_index('*').expect("glyph for '*'");
+    let bbox = face.glyph_bounding_box(glyph).expect("dot has an outline");
+    let em = f32::from(face.units_per_em());
+    let width = f32::from(bbox.x_max - bbox.x_min) / em;
+    let height = f32::from(bbox.y_max - bbox.y_min) / em;
+    assert!((0.40..=0.50).contains(&width), "dot is {width} em wide");
+    assert!(
+        (width - height).abs() < 0.01,
+        "dot is not round: {width} x {height}"
+    );
+    let advance = f32::from(face.glyph_hor_advance(glyph).expect("dot has an advance"));
+    let left = f32::from(bbox.x_min);
+    let right = advance - f32::from(bbox.x_max);
+    assert!(left > 0.0 && right > 0.0, "dots touch: {left} / {right}");
+    assert!((left - right).abs() <= 2.0, "uneven gap: {left} / {right}");
+}
+
+#[test]
 fn mask_font_keeps_the_glyphs_the_editor_measures_with() {
     // The editor calls `em_width(..).unwrap()` and the text system errors on
     // a missing glyph, so `m` and `0` must stay.
