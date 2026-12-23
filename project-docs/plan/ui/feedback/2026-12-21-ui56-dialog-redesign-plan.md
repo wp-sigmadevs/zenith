@@ -1,5 +1,7 @@
 # UI-56 item 4 — Settings Sync dialog redesign (plan, 2026-12-21)
 
+> Visuals superseded by `2026-12-21-ui56-option-c-plan.md` (built in `43950b0b87`, `3c722478cf`). Its ids, tab order and behaviour still hold unless the option C plan lists them.
+
 Planner: lead-engineer (Opus), read-only, anchors at `b4d9d96059`. Spec: owner 2026-12-20 (handoff "Deep handoff" block). Owner calls on the planner's choices: end of file.
 
 ## Shape

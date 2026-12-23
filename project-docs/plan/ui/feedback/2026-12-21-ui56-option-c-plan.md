@@ -90,7 +90,10 @@ Gates: fmt, nextest `-p zenith_settings_sync -p zenith_ui -p zenith_search` (ZBa
 - Notification list is process-wide: tests dismiss the toast.
 - Status text stays "Settings synced 17:30" (shared tooltip/aria), not the mockup's "Synced 17:30".
 
-## Doc fixes after build
+## Built
+C1 `43950b0b87`, C2 `3c722478cf`. Deferred: 420 px for the code, choice, failed and Done steps (follow-up chunk).
+
+## Doc fixes after build (done 2026-12-23)
 - UI-56-settings-sync.md :55, :792 "Press to sync now" → "Click to sync now"; §1 layouts → option C.
 - Mark the 4a/4b plan's visuals superseded.
 
