@@ -10423,7 +10423,7 @@ impl Render for Workspace {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
-                            .border_t_1()
+                            .when(!cx.has_global::<IslandsActive>(), |this| this.border_t_1())
                             .border_b_1()
                             .border_color(colors.border)
                             .when(self.rails.is_some(), |this| this.px(dock::rail_width(cx)))
