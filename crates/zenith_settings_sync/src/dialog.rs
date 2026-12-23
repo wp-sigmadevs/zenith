@@ -51,7 +51,8 @@ mod sync_kinds;
 #[cfg(test)]
 mod tests;
 
-const SIGN_IN_HINT: &str = "Opens github.com. Zenith only touches the one gist it creates.";
+const SIGN_IN_HINT: &str = "Sync is on; this Mac is not signed in yet. Opens github.com. Zenith \
+    only touches the one gist it creates.";
 const OFF_HINT: &str = "Turn on to sync your settings. If this Mac was signed in before, sync starts \
     with that account.";
 const SYNCING_HINT: &str = "A sync is running; available when it ends";
@@ -60,8 +61,7 @@ const NEVER_SYNCED: &str = "Not synced: API keys, tokens and passwords Zenith re
     windows, recent projects and the trusted-folder list.";
 /// What the signed-in view draws for the never-synced line, clamped to two lines; the `Details`
 /// toggle opens `NEVER_SYNCED`, the screen reader always has it.
-const NEVER_SHORT: &str =
-    "Never synced: API keys, tokens, server env, binary paths, window layout.";
+const NEVER_SHORT: &str = "Never synced: API keys, tokens, server env and binary paths.";
 const TURN_ON: &str = "Turn on";
 const SET_UP_AGAIN_HINT: &str = "Forgets this Mac's link; you will enter your passphrase again";
 
@@ -235,6 +235,9 @@ pub(crate) struct SettingsSyncModal {
     /// The sign-out notice this dialog took from the session: it shows as a toast, and the
     /// status stop of the signed-out view describes it for a screen reader.
     notice: Option<&'static str>,
+    /// The signed-out view shows no pill (this Mac never synced): the `Sign in with GitHub` button
+    /// is the status stop. Kept as `follow` last saw the session, for `landing`.
+    no_pill: bool,
     /// The step the dialog last drew; a change moves focus onto the new one.
     step: StepKind,
     /// The code step's fixed text (minutes, "Copied"); cleared when the step ends.
@@ -329,6 +332,7 @@ impl SettingsSyncModal {
                 || step != StepKind::Plain,
             last: (status, signed_in),
             notice,
+            no_pill: false,
             step,
             code: None,
             choice: 0,
@@ -367,6 +371,7 @@ impl SettingsSyncModal {
             _settings: settings,
             _focus: focus,
         };
+        this.no_pill = this.signed_out_without_pill(&status, cx);
         this.ensure_listed_radios(cx);
         this.reset_fields(window, cx);
         this.finish_when_waiting(&status, cx);
@@ -445,9 +450,29 @@ impl SettingsSyncModal {
             }
         } else if *status == Status::Off {
             &self.turn_on_focus
+        } else if self.no_pill {
+            // No pill to rest on: the button that answers the status.
+            &self.sign_in_focus
         } else {
             &self.status_focus
         }
+    }
+
+    /// The signed-out pill ("Sync paused") says something only when this Mac synced before: a
+    /// sign-out this dialog holds the notice of, a rejected token (`SignInAgain`), an unclear
+    /// passphrase change, or a session that knows an earlier link (`had_account`: a sign-out in
+    /// this run, or the state file of an earlier one). A first-time user who just turned sync on
+    /// is not "paused".
+    fn pill_wanted(&self, status: &Status, cx: &App) -> bool {
+        *status == Status::NeedsYou(NeedsYou::SignInAgain)
+            || self.notice.is_some()
+            || self.rekey_unclear_shown(status, cx)
+            || self.sync.read(cx).had_account()
+    }
+
+    /// The signed-out view is up and has no pill.
+    fn signed_out_without_pill(&self, status: &Status, cx: &App) -> bool {
+        section::is_signed_out(status, self.account(cx).as_deref()) && !self.pill_wanted(status, cx)
     }
 
     /// The session changed. Takes the sign-out notice; starts `finish_setup` when the status
@@ -473,6 +498,7 @@ impl SettingsSyncModal {
             // the code.
             self.notice = None;
         }
+        self.no_pill = self.signed_out_without_pill(&status, cx);
         self.finish_when_waiting(&status, cx);
         // A new status is a new run's answer: the queue follows it (fresh ids), see `refresh_queue`.
         if self.last.0 != status && matches!(self.sync.read(cx).setup(), Setup::None) {
@@ -566,7 +592,9 @@ impl SettingsSyncModal {
         ]
         .into_iter()
         .any(|(handle, shown)| !shown && handle.is_focused(window));
-        if gone || self.focus_handle.is_focused(window) {
+        // No pill: the status row that held focus (Syncing, a moment ago) is gone too.
+        let row_gone = self.no_pill && self.status_focus.is_focused(window);
+        if gone || row_gone || self.focus_handle.is_focused(window) {
             self.landing(&status).clone().focus(window, cx);
         }
     }
@@ -743,7 +771,7 @@ impl Render for SettingsSyncModal {
             Setup::Code {
                 user_code,
                 expires_at,
-            } => return self.code_step(user_code, expires_at, cx),
+            } => return self.code_step(user_code, expires_at, window, cx),
             Setup::SignInFailed(failure) => return self.failed_step(failure, cx),
             Setup::Choose { login, gists } => {
                 self.ensure_radios(gists.len(), cx);
@@ -792,18 +820,14 @@ impl Render for SettingsSyncModal {
         if signed_out {
             // The pill is the status stop; the status row would repeat the Sign in button. It
             // describes the unclear passphrase change, else the sign-out the toast told about.
-            let pill = if self.rekey_unclear_shown(&status, cx) {
-                Some(UNCLEAR)
-            } else {
-                notice
-            };
-            dialog = dialog.child(section::hero(
-                self,
-                status == Status::Off,
-                Some(pill),
-                window,
-                cx,
-            ));
+            let pill = self.pill_wanted(&status, cx).then(|| {
+                if self.rekey_unclear_shown(&status, cx) {
+                    Some(UNCLEAR)
+                } else {
+                    notice
+                }
+            });
+            dialog = dialog.child(section::hero(self, status == Status::Off, pill, window, cx));
         } else {
             let link_tab = self.gist_link_target(cx).is_some().then(&mut next);
             // The hero has the tile when it shows.
@@ -928,9 +952,8 @@ impl Render for SettingsSyncModal {
             dialog = dialog.footer(
                 div()
                     .debug_selector(|| "zenith-settings-sync-sign-in-note".into())
-                    // On the left; the button is on the right. Not an a11y node: the button's
-                    // description says it.
-                    .mr_auto()
+                    // Just left of the button (the footer packs to the end). Not an a11y node:
+                    // the button's description says it.
                     .self_center()
                     .text_size(tokens::FS_SMALL)
                     .text_color(tokens::readable_on(c.text_muted, c.border))

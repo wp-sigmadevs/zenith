@@ -223,6 +223,19 @@ impl SettingsSync {
         self.signed_in_login().is_some()
     }
 
+    /// This Mac synced with an account before, whether or not it is signed in now: a sign-out
+    /// finished in this run and nothing has connected since, or the state file names a gist this
+    /// Mac was linked to (the state stays after a sign-out and an app restart; a first-time user
+    /// has neither). The signed-out dialog shows "sync paused" only then.
+    pub fn had_account(&self) -> bool {
+        self.signed_out
+            || self
+                .session
+                .state
+                .as_ref()
+                .is_some_and(|state| state.gist_id.is_some() || state.sync_id.is_some())
+    }
+
     /// The gist this Mac is linked to; `github::gist_page` makes the `Open gist` link from it.
     pub fn gist_id(&self) -> Option<&str> {
         let state = self.session.state.as_ref().filter(|_| self.answerable())?;

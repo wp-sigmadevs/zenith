@@ -6,7 +6,7 @@
 //! sign-in state with another account) the hero has the tile and the card has none.
 //!
 //! "Never synced" shows two lines of its text; the `Details` toggle shows all of it.
-use gpui::{AnyElement, FontWeight, Hsla, Role, Window};
+use gpui::{AnyElement, FontWeight, Hsla, Pixels, Role, Window};
 use ui::prelude::*;
 use zenith_ui::{FocusRingExt as _, tokens};
 
@@ -16,7 +16,9 @@ use crate::Status;
 pub(super) const ACCOUNT_ID: &str = "zenith-settings-sync-account";
 pub(super) const NEVER_ID: &str = "zenith-settings-sync-never";
 pub(super) const DETAILS_ID: &str = "zenith-settings-sync-never-details";
+pub(super) const DETAILS_TEXT_ID: &str = "zenith-settings-sync-never-details-text";
 const DETAILS_LABEL: &str = "Details";
+const DETAILS_PAD: Pixels = px(4.);
 const DETAILS_HINT: &str = "Shows everything that is never synced";
 
 impl SettingsSyncModal {
@@ -131,8 +133,12 @@ impl SettingsSyncModal {
                         .tab_index(tab)
                         .focus_ring(tokens::R_CTL, cx)
                         .cursor_pointer()
-                        .px(px(4.))
+                        .px(DETAILS_PAD)
                         .py(px(2.))
+                        // After `focus_ring`, which sets its own margin: the ring's 2 px border and
+                        // this padding hang out to the left, so the words start on the paragraph's
+                        // left edge.
+                        .ml(-(DETAILS_PAD + tokens::focus_ring_width(cx)))
                         // As the link: Enter also dispatches the base keymap's menu::Confirm, and
                         // Space comes through `on_click`.
                         .on_action(
@@ -144,8 +150,12 @@ impl SettingsSyncModal {
                                 .gap(px(2.))
                                 .child(
                                     div()
+                                        .debug_selector(|| DETAILS_TEXT_ID.into())
                                         .text_size(tokens::FS_SMALL)
                                         .text_color(accent)
+                                        // Always underlined, as `Open gist` is: a link must not
+                                        // differ from the text around it by colour alone.
+                                        .underline()
                                         .child(DETAILS_LABEL),
                                 )
                                 // Decorative: the button says whether it is open.

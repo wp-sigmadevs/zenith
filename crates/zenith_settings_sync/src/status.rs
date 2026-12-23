@@ -85,7 +85,7 @@ impl Status {
             Self::Off => return None,
             Self::Syncing => "Syncing settings…".to_string(),
             Self::Ready => "Settings sync is on".to_string(),
-            Self::Synced(time) => format!("Settings synced {time}"),
+            Self::Synced(time) => format!("Synced at {time}"),
             Self::NeedsYou(need) => format!(
                 "Settings sync needs you: {}",
                 match need {

@@ -20,7 +20,7 @@ const OLD: &str = r#"{"theme":"A"}"#;
 const NEW: &str = r#"{"theme":"B"}"#;
 const EDIT: &str = r#"{"theme":"C"}"#;
 const X: &str = r#"{"php":{}}"#;
-const SYNCED: &str = "Settings synced 12:29";
+const SYNCED: &str = "Synced at 12:29";
 const SYNCING: &str = "Syncing settings…";
 const PASSPHRASE: &str = "Settings sync needs you: enter your sync passphrase";
 const FOLDER: &str = "Settings sync failed: the settings folder is unavailable";
@@ -368,7 +368,7 @@ async fn rate_limit_holds_every_trigger(cx: &mut TestAppContext) {
     edit(cx, &world, "settings.json", EDIT);
     advance(cx, 5_000);
     assert_eq!(world.events()[5..], [G, G, P]);
-    assert_eq!(text(cx, &sync), "Settings synced 12:40");
+    assert_eq!(text(cx, &sync), "Synced at 12:40");
 }
 
 #[gpui::test]

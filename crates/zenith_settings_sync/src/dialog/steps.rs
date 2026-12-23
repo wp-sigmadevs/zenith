@@ -30,14 +30,14 @@ use gpui::{
     AnyElement, ClipboardItem, Context, DismissEvent, Entity, FocusHandle, Focusable, FontWeight,
     Role, Subscription, Window,
 };
-use ui::{ToggleState, prelude::*};
+use ui::{CommonAnimationExt as _, ToggleState, prelude::*};
 use zenith_ui::{
     AlertDialog, DialogFrame, InlineMessage, TextField, Tone, ZButton, ZCheckbox, ZRadio, tokens,
 };
 use zeroize::Zeroizing;
 
 use super::{
-    SettingsSyncModal,
+    SettingsSyncModal, paragraph_sized,
     rekey_step::{
         CAVEAT, REKEY_BODY, REKEY_OK_HINT, REKEY_PRIMARY, REKEY_TITLE, REKEY_WAIT_HINT,
         REKEY_WORKING, UNCLEAR, rekey_cancel_hint,
@@ -115,7 +115,24 @@ pub(super) fn spoken_code(code: &str) -> String {
         .join(" ")
 }
 
-/// What a screen reader says after `Open github.com`: the code, the time, what the button does.
+/// The code step's title, the line under the code box and the primary button.
+pub(super) const CODE_TITLE: &str = "Sign in to GitHub";
+pub(super) const CODE_WAITING: &str = "Waiting for you to approve on GitHub\u{2026}";
+pub(super) const OPEN_GITHUB: &str = "Copy code and open GitHub";
+
+/// The box the user code sits in: the field fill and a hairline border, so it stands out from the
+/// dialog's own surface.
+pub(super) fn code_box(cx: &App) -> gpui::Div {
+    h_flex()
+        .justify_center()
+        .py(px(12.))
+        .rounded(tokens::R_CARD)
+        .bg(tokens::bg_field(cx))
+        .border_1()
+        .border_color(cx.theme().colors().border_variant)
+}
+
+/// What a screen reader says after `Copy code and open GitHub`: the code, the time, what the button does.
 pub(super) fn open_hint(code: &str, minutes: u64) -> String {
     format!(
         "Your code is {}. {} Opens github.com and copies the code.",
@@ -795,12 +812,15 @@ impl SettingsSyncModal {
         }
     }
 
-    /// The code step: the user code, `Copy`, `Open github.com` (opens the page and copies the
-    /// code) and `Cancel`.
+    /// The code step, in the dialog frame like the passphrase steps: a GitHub tile with the title,
+    /// what to do, the user code in a box, a waiting line, and `Cancel`, `Copy` and `Copy code and
+    /// open GitHub` (opens the page and copies the code). The close button and Esc end the sign-in
+    /// as `Cancel` does.
     pub(super) fn code_step(
         &mut self,
         user_code: String,
         expires_at: Instant,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let shown = match self.code {
@@ -818,36 +838,89 @@ impl SettingsSyncModal {
             }
         };
         let colors = cx.theme().colors();
+        let muted = tokens::readable_on(colors.text_muted, colors.background);
+        let body = code_message(shown.minutes);
         let code = div()
             .debug_selector(|| "zenith-settings-sync-code".into())
             .child(
-                h_flex()
-                    .justify_center()
-                    .py(px(12.))
-                    .rounded(tokens::R_CARD)
-                    .bg(colors.element_background)
-                    .child(
-                        div()
-                            .id("zenith-settings-sync-code")
-                            .role(Role::Label)
-                            .aria_label(format!("Your code is {}", spoken_code(&user_code)))
-                            .font_buffer(cx)
-                            .text_size(tokens::FS_DISPLAY)
-                            .text_color(colors.text)
-                            .child(user_code.clone()),
-                    ),
+                code_box(cx).child(
+                    div()
+                        .id("zenith-settings-sync-code")
+                        .role(Role::Label)
+                        .aria_label(format!("Your code is {}", spoken_code(&user_code)))
+                        .font_buffer(cx)
+                        .text_size(tokens::FS_DISPLAY)
+                        .text_color(colors.text)
+                        .child(user_code.clone()),
+                ),
             );
+        // Not a live region: the dialog's description already says what to do, and a status node
+        // would be read out on top of it. A screen reader reaches this line like any paragraph.
+        let waiting = h_flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-code-spinner".into())
+                    .child(
+                        Icon::new(IconName::ArrowCircle)
+                            .size(IconSize::Small)
+                            .color(Color::Muted)
+                            .with_rotate_animation(2),
+                    ),
+            )
+            .child(paragraph_sized(
+                "zenith-settings-sync-code-waiting",
+                CODE_WAITING,
+                tokens::FS_SMALL,
+                muted,
+            ));
+        let heading = div()
+            .debug_selector(|| "zenith-settings-sync-code-title".into())
+            .id("zenith-settings-sync-code-title")
+            .role(Role::Heading)
+            .aria_level(2)
+            .aria_label(CODE_TITLE)
+            .text_size(tokens::FS_HEAD)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(colors.text)
+            .child(CODE_TITLE);
+        let header = h_flex()
+            .items_center()
+            .gap(px(12.))
+            .child(section::tile(
+                IconName::Github,
+                44.,
+                24.,
+                "zenith-settings-sync-code",
+                window,
+                cx,
+            ))
+            .child(v_flex().min_w_0().flex_1().child(heading));
+        // Plain text, not a node of its own: the dialog's description says it.
+        let intro = div()
+            .debug_selector(|| "zenith-settings-sync-code-body".into())
+            .text_size(tokens::FS_BASE)
+            .text_color(muted)
+            .child(body.clone());
         let open_hint = open_hint(&user_code, shown.minutes);
         let (copy_code, open_code) = (user_code.clone(), user_code);
-        let dialog = AlertDialog::new(
+        let this = cx.entity().downgrade();
+        let dialog = DialogFrame::new(
             "zenith-settings-sync-code-step",
-            Tone::Info,
-            "Sign in to GitHub",
+            "Settings Sync",
             &self.focus_handle,
         )
-        .icon(IconName::Github)
-        .message(code_message(shown.minutes))
-        .child(v_flex().pt(px(8.)).child(code))
+        .narrow()
+        // One read, no live region: what to do, then that Zenith is waiting.
+        .aria_description(format!("{body} {CODE_WAITING}"))
+        .on_close(move |_, cx| {
+            this.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+        })
+        .child(header)
+        .child(intro)
+        .child(code)
+        .child(waiting)
         .footer(
             div()
                 .debug_selector(|| "zenith-settings-sync-cancel".into())
@@ -882,7 +955,7 @@ impl SettingsSyncModal {
             div()
                 .debug_selector(|| "zenith-settings-sync-open-github".into())
                 .child(
-                    ZButton::primary("zenith-settings-sync-open-github", "Open github.com")
+                    ZButton::primary("zenith-settings-sync-open-github", OPEN_GITHUB)
                         .medium()
                         .aria_description(open_hint)
                         .tab_index(3)

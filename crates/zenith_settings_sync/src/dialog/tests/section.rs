@@ -78,7 +78,8 @@ async fn off_shows_the_header_and_three_rows(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn signed_out_shows_the_pill_not_the_row(cx: &mut TestAppContext) {
-    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    // A Mac that synced before (state file, no token).
+    let (fx, cx) = fixture(cx, true, |world| world.store_state(STATE)).await;
     let dialog = open(&fx, cx);
     assert!(shown(cx, "zenith-settings-sync-signed-out"));
     assert!(!shown(cx, "zenith-settings-sync-status-row"));
@@ -478,7 +479,8 @@ fn signed_out_toast_parts_are_the_title_and_the_rest() {
 /// Signed out: a 20 px pill and no alert; the footer note sits left of the button.
 #[gpui::test]
 async fn the_signed_out_view_has_a_pill_and_no_alert(cx: &mut TestAppContext) {
-    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    // A Mac that synced before (state file, no token).
+    let (fx, cx) = fixture(cx, true, |world| world.store_state(STATE)).await;
     app_text_size(cx);
     open(&fx, cx);
     let pill = cx
@@ -529,7 +531,7 @@ async fn the_signed_in_tile_is_40_and_the_mark_22(cx: &mut TestAppContext) {
 fn the_dialog_texts_are_the_approved_text() {
     assert_eq!(
         NEVER_SHORT,
-        "Never synced: API keys, tokens, server env, binary paths, window layout."
+        "Never synced: API keys, tokens, server env and binary paths."
     );
     assert_eq!(TURN_ON, "Turn on");
     assert_eq!(SIGN_IN_NOTE, "Opens github.com");
@@ -634,4 +636,275 @@ async fn the_join_step_is_420(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1000.), px(800.)));
     open_join(&fx, cx);
     assert_eq!(frame_width(cx), px(420.), "join");
+}
+
+// ---- D1: the code step in the frame, the pill for a returning user, alignment, copy ----
+
+use crate::dialog::{
+    card::DETAILS_TEXT_ID,
+    steps::{CODE_TITLE, CODE_WAITING, OPEN_GITHUB, code_box},
+};
+
+const CODE_BODY: &str = "Enter this code at github.com/login/device within 15 minutes.";
+const SPOKEN_CODE: &str = "Your code is W D J B dash M J H T";
+
+/// The new words, one by one.
+#[test]
+fn the_d1_texts_are_the_approved_text() {
+    assert_eq!(CODE_TITLE, "Sign in to GitHub");
+    assert_eq!(CODE_WAITING, "Waiting for you to approve on GitHub\u{2026}");
+    assert_eq!(OPEN_GITHUB, "Copy code and open GitHub");
+    assert_eq!(SIGN_IN_NOTE, "Opens github.com");
+}
+
+/// The code step sits in the dialog frame, like the passphrase steps: one Dialog called "Settings
+/// Sync" (not an alert), the title as a heading, a Close button, a 44 px GitHub tile, 420 wide
+/// (the window's width minus 32 when it is narrower than 452), described by what to do.
+#[gpui::test]
+async fn the_code_step_has_the_frame(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    app_text_size(cx);
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    queue(&fx, &[CODE, PENDING]);
+    begin_sign_in(&fx, cx);
+    assert_eq!(a11y_with(cx, "Dialog", "Settings Sync"), 1, "the frame");
+    assert_eq!(a11y_with(cx, "AlertDialog", "Sign in to GitHub"), 0);
+    assert_eq!(a11y_with(cx, "Heading", "Sign in to GitHub"), 1);
+    assert_eq!(a11y_with(cx, "Button", "Close"), 1);
+    assert_eq!(a11y_with(cx, "Label", SPOKEN_CODE), 1, "the code, spoken");
+    assert_eq!(a11y_with(cx, "Button", "Copy code and open GitHub"), 1);
+    assert_eq!(a11y_with(cx, "Button", "Cancel"), 1);
+    assert_eq!(a11y_with(cx, "Button", "Copy"), 1);
+    let frame = a11y_all(cx, "Dialog", "Settings Sync");
+    // One read: what to do, then that Zenith is waiting (the visible line is a plain paragraph).
+    assert_eq!(
+        frame[0]["description"].as_str(),
+        Some(format!("{CODE_BODY} {CODE_WAITING}").as_str())
+    );
+    assert!(
+        frame[0]["description"]
+            .as_str()
+            .is_some_and(|text| text.ends_with(CODE_WAITING))
+    );
+    let tile = cx
+        .debug_bounds("zenith-settings-sync-code-tile")
+        .expect("the tile");
+    assert_eq!(tile.size, size(px(44.), px(44.)));
+    assert_eq!(frame_width(cx), px(420.), "code step");
+    cx.simulate_resize(size(px(400.), px(800.)));
+    cx.run_until_parked();
+    assert_eq!(frame_width(cx), px(368.), "a 400 px window");
+}
+
+/// The frame's Close button ends the sign-in as Esc and Cancel do: no more polling, no step left.
+#[gpui::test]
+async fn closing_the_code_step_cancels_the_sign_in(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    app_text_size(cx);
+    // Only the code is queued: a poll that still ran would be a request, and is counted.
+    queue(&fx, &[CODE]);
+    begin_sign_in(&fx, cx);
+    assert!(matches!(setup_of(cx, &fx), Setup::Code { .. }));
+    let requests = fx.world.http.count();
+    let frame = cx.debug_bounds("zenith-dialog-frame").expect("the frame");
+    // The header is 44 px high; the button is 12 px from the right edge.
+    cx.simulate_click(
+        gpui::point(frame.right() - px(24.), frame.top() + px(22.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(modal(&fx, cx).is_none(), "the close button closes it");
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    wait(cx, 900);
+    assert_eq!(fx.world.http.count(), requests, "polling stopped");
+}
+
+/// The code box has the field fill and a hairline border: it was the dialog's own colour and
+/// could not be seen. The code step draws it with `code_box`.
+#[gpui::test]
+async fn the_code_box_has_the_field_background(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    cx.update(|_, cx| {
+        let colors = cx.theme().colors();
+        let field = tokens::bg_field(cx);
+        assert_ne!(
+            field, colors.background,
+            "the field fill is not the dialog's"
+        );
+        let mut boxed = code_box(cx);
+        let style = boxed.style();
+        assert_eq!(style.background, Some(field.into()));
+        assert_eq!(style.border_color, Some(colors.border_variant));
+        assert_eq!(style.border_widths.left, Some(px(1.).into()));
+        assert_eq!(
+            style.corner_radii.top_left,
+            Some(gpui::AbsoluteLength::from(tokens::R_CARD))
+        );
+    });
+    queue(&fx, &[CODE, PENDING]);
+    begin_sign_in(&fx, cx);
+    // The box is drawn around the code, wider than the code itself.
+    let boxed = cx.debug_bounds("zenith-settings-sync-code").expect("box");
+    assert!(boxed.size.height > px(30.), "{boxed:?}");
+}
+
+/// Under the code box a line says the dialog is waiting: a spinner and the words, a paragraph for
+/// a screen reader (not a status node, which would be read on top of the dialog's description).
+#[gpui::test]
+async fn the_code_step_shows_a_waiting_line(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    app_text_size(cx);
+    queue(&fx, &[CODE, PENDING]);
+    begin_sign_in(&fx, cx);
+    let boxed = cx.debug_bounds("zenith-settings-sync-code").expect("box");
+    let line = cx
+        .debug_bounds("zenith-settings-sync-code-waiting")
+        .expect("the waiting line");
+    let spinner = cx
+        .debug_bounds("zenith-settings-sync-code-spinner")
+        .expect("the spinner");
+    assert!(line.top() >= boxed.bottom(), "{line:?} under {boxed:?}");
+    assert!(
+        spinner.right() <= line.origin.x,
+        "{spinner:?} before {line:?}"
+    );
+    assert_eq!(a11y_with(cx, "Label", CODE_WAITING), 1);
+    assert_eq!(
+        a11y_with(cx, "Status", CODE_WAITING),
+        0,
+        "not a live region"
+    );
+}
+
+/// A first-time user who just turned sync on is not "paused": no pill, no status row, and the
+/// Sign in button is where focus rests (and the one Tab stop besides Close).
+#[gpui::test]
+async fn a_first_time_user_sees_no_pill(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    let dialog = open(&fx, cx);
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::SignIn));
+    assert!(!shown(cx, "zenith-settings-sync-signed-out"), "no pill");
+    assert!(!shown(cx, "zenith-settings-sync-status-row"));
+    assert_eq!(a11y_with(cx, "Status", SIGNED_OUT_SPOKEN), 0);
+    assert!(shown(cx, "zenith-settings-sync-sign-in"));
+    // The hero and its rows still show.
+    assert!(shown(cx, "zenith-settings-sync-body"));
+    let sign_in = dialog.read_with(cx, |dialog, _| dialog.sign_in_focus.clone());
+    assert!(focused(cx, &sign_in), "focus rests on Sign in");
+    cx.simulate_keystrokes("tab");
+    assert_close_focused(cx, "Tab from Sign in goes round to Close");
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &sign_in), "and on to Sign in");
+}
+
+/// With no pill, the Sign in button's description says the state in words.
+#[gpui::test]
+async fn the_sign_in_button_says_that_sync_is_on_but_not_signed_in(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    open(&fx, cx);
+    let button = a11y_all(cx, "Button", "Sign in with GitHub");
+    assert_eq!(button.len(), 1);
+    assert_eq!(
+        button[0]["description"].as_str(),
+        Some(
+            "Sync is on; this Mac is not signed in yet. Opens github.com. Zenith only touches the \
+             one gist it creates."
+        )
+    );
+}
+
+/// After a sign-out the pill is there, in this dialog and in one opened later in the same run.
+#[gpui::test]
+async fn signed_out_after_a_sign_out_shows_the_pill(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, World::store_everything).await;
+    open(&fx, cx);
+    assert!(!shown(cx, "zenith-settings-sync-signed-out"), "signed in");
+    fx.sync.update(cx, |sync, cx| sync.sign_out(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "zenith-settings-sync-signed-out"), "the pill");
+    assert_eq!(a11y_with(cx, "Status", SIGNED_OUT_SPOKEN), 1);
+    // Closed and opened again: the notice went with the first dialog, the pill stays.
+    cx.simulate_keystrokes("escape");
+    assert!(modal(&fx, cx).is_none());
+    let dialog = open(&fx, cx);
+    assert!(shown(cx, "zenith-settings-sync-signed-out"), "reopened");
+    let handle = dialog.read_with(cx, |dialog, _| dialog.status_focus.clone());
+    assert!(focused(cx, &handle), "the pill is the status stop");
+}
+
+/// A token GitHub rejected means this Mac was syncing: the pill shows although there is no state
+/// file and no sign-out notice (only the token was stored).
+#[gpui::test]
+async fn a_rejected_token_shows_the_pill(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| {
+        world.store_token();
+        world.http.queue(Answer::status(401));
+    })
+    .await;
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::SignInAgain));
+    open(&fx, cx);
+    assert!(shown(cx, "zenith-settings-sync-signed-out"), "the pill");
+    assert_eq!(a11y_with(cx, "Status", SIGNED_OUT_SPOKEN), 1);
+}
+
+/// The card of three rows is flush with the frame's content edges (the frame's border and its 18 px
+/// padding), like the signed-in cards: the hero adds no inset of its own.
+#[gpui::test]
+async fn the_rows_card_is_flush_with_the_frame_content(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_state(STATE)).await;
+    app_text_size(cx);
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    open(&fx, cx);
+    let frame = cx.debug_bounds("zenith-dialog-frame").expect("the frame");
+    let body = cx.debug_bounds("zenith-settings-sync-body").expect("body");
+    let rows = cx.debug_bounds("zenith-settings-sync-rows").expect("rows");
+    assert_eq!(
+        body.origin.x,
+        frame.origin.x + px(19.),
+        "{frame:?} {body:?}"
+    );
+    assert_eq!(rows.origin.x, body.origin.x, "{body:?} {rows:?}");
+    assert_eq!(rows.right(), body.right(), "{body:?} {rows:?}");
+    assert_eq!(rows.size.width, frame.size.width - px(38.));
+}
+
+/// The footer note sits just left of `Sign in with GitHub` (the footer packs to the end), not at the
+/// far left.
+#[gpui::test]
+async fn the_sign_in_note_sits_beside_the_button(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_state(STATE)).await;
+    app_text_size(cx);
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    open(&fx, cx);
+    let note = cx
+        .debug_bounds("zenith-settings-sync-sign-in-note")
+        .expect("the footer note");
+    let button = cx
+        .debug_bounds("zenith-settings-sync-sign-in")
+        .expect("the button");
+    let gap = button.origin.x - note.right();
+    assert!(
+        gap >= px(0.) && gap <= px(12.),
+        "the note is within 12 px of the button: {note:?} {button:?}"
+    );
+}
+
+/// The visible words of `Details` start where the line above starts: the button's padding (for the
+/// focus ring) is pulled out, not added to the text's inset.
+#[gpui::test]
+async fn details_text_lines_up_with_the_never_synced_line(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, World::store_everything).await;
+    app_text_size(cx);
+    open(&fx, cx);
+    let line = cx.debug_bounds(NEVER_ID).expect("the line");
+    let text = cx.debug_bounds(DETAILS_TEXT_ID).expect("the Details text");
+    let button = cx.debug_bounds(DETAILS_ID).expect("the Details button");
+    assert!(
+        (text.origin.x - line.origin.x).abs() <= px(1.),
+        "{text:?} against {line:?}"
+    );
+    assert!(
+        button.origin.x < line.origin.x,
+        "the ring padding hangs out: {button:?}"
+    );
 }

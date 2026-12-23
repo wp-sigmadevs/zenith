@@ -29,7 +29,7 @@ const NEW: &str = r#"{"theme":"B"}"#;
 const EDIT: &str = r#"{"theme":"C"}"#;
 const X: &str = r#"{"php":{}}"#;
 const RUN: &str = "/settings_sync/backups/20261215T122900Z";
-const SYNCED: &str = "Settings synced 12:29";
+const SYNCED: &str = "Synced at 12:29";
 const READY: &str = "Settings sync is on";
 const FILES: [(&str, &str); 2] = [("settings.json", OLD), ("snippets/php.json", X)];
 

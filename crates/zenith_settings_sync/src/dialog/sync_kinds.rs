@@ -208,6 +208,8 @@ impl SettingsSyncModal {
                                 div()
                                     .text_size(tokens::FS_SMALL)
                                     .text_color(accent)
+                                    // Always underlined, as `Details` is: a link must not differ
+                                    // from the text around it by colour alone.
                                     .underline()
                                     .child(OPEN_GIST_TEXT),
                             )

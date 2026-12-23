@@ -212,6 +212,9 @@ pub struct SettingsSync {
     /// The last sign-out stopped at a Keychain failure: `retry` repeats it.
     sign_out_failed: bool,
     notice: Option<&'static str>,
+    /// A sign-out finished and no session has been connected since: this Mac synced before, even
+    /// though the state of that run is gone (`had_account`).
+    signed_out: bool,
     _settings_watch: Subscription,
     /// The extension store, if the app has one (56.7b).
     ext_host: Option<Rc<dyn ExtensionHost>>,
@@ -254,6 +257,7 @@ impl SettingsSync {
             cancel: Arc::default(),
             sign_out_failed: false,
             notice: None,
+            signed_out: false,
             _settings_watch: cx.observe_global::<SettingsStore>(|this, cx| {
                 this.settings_changed(cx);
             }),
@@ -646,6 +650,7 @@ impl SettingsSync {
                 this.busy = None;
                 let status = match end {
                     SignOutEnd::Done => {
+                        this.signed_out = true;
                         this.notice = Some(SIGNED_OUT_TEXT);
                         Some(Status::NeedsYou(NeedsYou::SignIn))
                     }
@@ -813,6 +818,9 @@ impl SettingsSync {
     fn load_finished(&mut self, session: Session, status: Status, cx: &mut Context<Self>) {
         self.busy = None;
         self.session = session;
+        if self.session.client.is_some() {
+            self.signed_out = false;
+        }
         self.set_status(status, cx);
         // Only an end that is Ready starts anything; a trigger that came during any other end is
         // dropped.

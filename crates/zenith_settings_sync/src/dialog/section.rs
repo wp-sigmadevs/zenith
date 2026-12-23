@@ -111,7 +111,6 @@ pub(super) fn hero(
         .debug_selector(|| "zenith-settings-sync-body".into())
         .id("zenith-settings-sync-body")
         .items_center()
-        .px(px(4.))
         .child(
             v_flex()
                 .debug_selector(|| "zenith-settings-sync-header".into())

@@ -14,7 +14,7 @@ fn status_tooltips_are_exact() {
         (Status::Ready, Some("Settings sync is on")),
         (
             Status::Synced(ClockTime::new(12, 4)),
-            Some("Settings synced 12:04"),
+            Some("Synced at 12:04"),
         ),
         (
             Status::NeedsYou(NeedsYou::SignIn),

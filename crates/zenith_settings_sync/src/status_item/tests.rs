@@ -20,7 +20,7 @@ use crate::{
 
 const SELECTOR: &str = "zenith-settings-sync-status";
 const TEXT_SELECTOR: &str = "zenith-settings-sync-text";
-const SYNCED: &str = "Settings synced 12:29";
+const SYNCED: &str = "Synced at 12:29";
 const READY: &str = "Settings sync is on";
 const UNREADABLE: &str = "Settings sync failed: could not read the sync state file";
 
@@ -79,7 +79,7 @@ fn look_follows_status() {
                 "icons/zenith_cloud_sync.svg",
                 Color::Muted,
                 false,
-                "Settings synced 12:04",
+                "Synced at 12:04",
                 SYNC,
             ),
         ),
@@ -399,7 +399,7 @@ fn title_look_off_invites_sign_in() {
             path: "icons/person.svg".into(),
             color: Color::Default,
             spin: false,
-            label: "Settings synced 12:04".into(),
+            label: "Synced at 12:04".into(),
         }
     );
     assert_eq!(

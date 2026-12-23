@@ -180,7 +180,7 @@ fn status_row_role_and_label() {
     for (status, role, label) in [
         (Status::Ready, Role::Status, "Settings sync is on"),
         (Status::Syncing, Role::Status, "Syncing settings…"),
-        (Status::Synced(at), Role::Status, "Settings synced 12:04"),
+        (Status::Synced(at), Role::Status, "Synced at 12:04"),
         (
             Status::NeedsYou(NeedsYou::Conflict),
             Role::Status,
@@ -349,7 +349,8 @@ async fn the_signed_in_dialog_names_the_account(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn opening_on_needs_you_focuses_the_status_row(cx: &mut TestAppContext) {
-    let (fx, cx) = fixture(cx, true, |_| {}).await;
+    // A Mac that synced before (state file, no token): the signed-out pill is the status row.
+    let (fx, cx) = fixture(cx, true, |world| world.store_state(STATE)).await;
     let dialog = open(&fx, cx);
     let handle = dialog.read_with(cx, |dialog, _| dialog.status_focus.clone());
     assert!(focused(cx, &handle));
@@ -387,9 +388,45 @@ async fn focus_follows_the_status_after_sync_now(cx: &mut TestAppContext) {
     assert!(focused(cx, &row));
 }
 
+/// A first-time user (no state file) who presses Turn on is signed out with no pill: focus rests on
+/// the Sign in button, the one control that answers the status.
+#[gpui::test]
+async fn a_first_time_turn_on_lands_on_sign_in(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, false, |_| {}).await;
+    let fake = cx.update(|_, cx| <dyn Fs>::global(cx)).as_fake();
+    fake.create_dir(paths::settings_file().parent().expect("a folder"))
+        .await
+        .expect("settings folder");
+    fake.insert_file(paths::settings_file(), b"{}".to_vec())
+        .await;
+    let dialog = open(&fx, cx);
+    let (button, sign_in) = dialog.read_with(cx, |dialog, _| {
+        (dialog.turn_on_focus.clone(), dialog.sign_in_focus.clone())
+    });
+    assert!(focused(cx, &button));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    // The app's settings watcher applies the written file; the test does it by hand.
+    let text = fake
+        .load(paths::settings_file())
+        .await
+        .expect("the settings file");
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            _ = store.set_user_settings(&text, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::SignIn));
+    assert!(!shown(cx, "zenith-settings-sync-signed-out"), "no pill");
+    assert!(shown(cx, "zenith-settings-sync-sign-in"));
+    assert!(focused(cx, &sign_in), "focus lands on Sign in");
+}
+
 #[gpui::test]
 async fn focus_follows_the_status_after_turn_on(cx: &mut TestAppContext) {
-    let (fx, cx) = fixture(cx, false, |_| {}).await;
+    // A Mac that synced before (state file, no token): after Turn on the pill is the status row.
+    let (fx, cx) = fixture(cx, false, |world| world.store_state(STATE)).await;
     let fake = cx.update(|_, cx| <dyn Fs>::global(cx)).as_fake();
     fake.create_dir(paths::settings_file().parent().expect("a folder"))
         .await
@@ -692,10 +729,13 @@ async fn code_step_takes_focus_and_keys(cx: &mut TestAppContext) {
             dialog.open_github_focus.clone(),
         ]
     });
-    // The button that answers the step has focus; Tab runs Cancel, Copy, Open github.com, round.
+    // The button that answers the step has focus; Tab runs Close, Cancel, Copy, Copy code and open
+    // GitHub, round.
     assert!(focused(cx, &open_github));
     cx.simulate_keystrokes("tab");
-    assert!(focused(cx, &cancel), "round to Cancel");
+    assert_close_focused(cx, "round to the frame's Close button");
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &cancel), "then Cancel");
     cx.simulate_keystrokes("tab");
     assert!(focused(cx, &copy));
     cx.simulate_keystrokes("tab");

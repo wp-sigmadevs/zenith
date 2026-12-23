@@ -15,7 +15,7 @@ use crate::{
 
 const OLD: &str = r#"{"theme":"A"}"#;
 const NEW: &str = r#"{"theme":"B"}"#;
-const SYNCED: &str = "Settings synced 12:29";
+const SYNCED: &str = "Synced at 12:29";
 
 #[test]
 fn toast_step_rules() {
