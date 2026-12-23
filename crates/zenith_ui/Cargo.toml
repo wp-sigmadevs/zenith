@@ -28,3 +28,4 @@ assets.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 theme_settings.workspace = true
+ttf-parser = "0.25"

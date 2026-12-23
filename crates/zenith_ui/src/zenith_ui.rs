@@ -18,6 +18,8 @@ pub mod tool_window;
 pub mod tooltip;
 
 #[cfg(test)]
+mod mask_font_tests;
+#[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod theme_tests;

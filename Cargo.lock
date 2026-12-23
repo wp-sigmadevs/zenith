@@ -24516,6 +24516,7 @@ dependencies = [
  "settings",
  "theme",
  "theme_settings",
+ "ttf-parser",
  "ui",
  "ui_input",
 ]
