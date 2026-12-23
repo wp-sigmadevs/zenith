@@ -53315,7 +53315,7 @@ fn zenith_block_comment_config(doc: bool, prefix: &str, tab_size: u32) -> Langua
     }
 }
 
-fn zenith_override(language: Language, query: Option<&str>) -> Arc<Language> {
+fn zenith_override(language: Language, query: Option<&'static str>) -> Arc<Language> {
     Arc::new(match query {
         Some(query) => language.with_override_query(query).unwrap(),
         None => language,
