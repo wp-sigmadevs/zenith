@@ -8742,6 +8742,7 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        zenith_mask_style(&mut self.style, &self.editor, cx);
         let rem_size = self.rem_size(cx);
         window.with_rem_size(rem_size, |window| {
             self.editor.update(cx, |editor, cx| {
@@ -11743,6 +11744,107 @@ fn compute_auto_height_layout(
     };
 
     Some(size(width, final_height))
+}
+
+// Zenith: masked fields (passwords, tokens) draw their `*` display text in the bundled
+// "Zenith Mask" font (OFL, `assets/fonts/zenith-mask`), where `*` is a centred dot. The
+// display text and its column maths are unchanged; only the glyph differs.
+const ZENITH_MASK_FONT: &str = "Zenith Mask";
+
+fn zenith_mask_style(style: &mut EditorStyle, editor: &Entity<Editor>, cx: &App) {
+    if editor.read(cx).display_map.read(cx).masked {
+        style.text.font_family = SharedString::new_static(ZENITH_MASK_FONT);
+    }
+}
+
+#[cfg(test)]
+mod zenith_mask_tests {
+    use super::*;
+    use crate::{
+        DisplayPoint, DisplayRow, MultiBuffer, SelectAll, actions::MoveToEnd,
+        editor_tests::init_test,
+    };
+    use gpui::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn masked_editor_text_uses_the_mask_font(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let editor_origin = point(Pixels::ZERO, Pixels::ZERO);
+        let editor_size = size(px(200.0), px(30.0));
+        let window = cx.open_window(editor_size, |window, cx| Editor::single_line(window, cx));
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+        let editor = window.root(cx).expect("editor window has a root view");
+        let style = editor.update(cx, |editor, cx| editor.style(cx).clone());
+        let original_family = style.text.font_family.clone();
+        assert_ne!(original_family.as_ref(), ZENITH_MASK_FONT);
+
+        // The style function alone.
+        let mut unmasked = style.clone();
+        cx.update(|_, cx| zenith_mask_style(&mut unmasked, &editor, cx));
+        assert_eq!(unmasked.text.font_family, original_family);
+
+        // The hook in `request_layout`: the style the editor records on draw.
+        cx.draw(editor_origin, editor_size, |_, _| {
+            EditorElement::new(&editor, style.clone())
+        });
+        let drawn_family =
+            editor.update(cx, |editor, cx| editor.style(cx).text.font_family.clone());
+        assert_eq!(drawn_family, original_family);
+
+        editor.update(cx, |editor, cx| editor.set_masked(true, cx));
+        let mut masked = style.clone();
+        cx.update(|_, cx| zenith_mask_style(&mut masked, &editor, cx));
+        assert_eq!(masked.text.font_family.as_ref(), ZENITH_MASK_FONT);
+
+        cx.draw(editor_origin, editor_size, |_, _| {
+            EditorElement::new(&editor, style.clone())
+        });
+        let drawn_family =
+            editor.update(cx, |editor, cx| editor.style(cx).text.font_family.clone());
+        assert_eq!(drawn_family.as_ref(), ZENITH_MASK_FONT);
+
+        editor.update(cx, |editor, cx| editor.set_masked(false, cx));
+        cx.draw(editor_origin, editor_size, |_, _| {
+            EditorElement::new(&editor, style.clone())
+        });
+        let drawn_family =
+            editor.update(cx, |editor, cx| editor.style(cx).text.font_family.clone());
+        assert_eq!(drawn_family, original_family);
+    }
+
+    #[gpui::test]
+    fn masked_editor_keeps_one_display_column_per_char(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let window = cx.open_window(size(px(200.0), px(30.0)), |window, cx| {
+            let buffer = MultiBuffer::build_simple("", cx);
+            Editor::new(EditorMode::SingleLine, buffer, None, window, cx)
+        });
+        let cx = &mut VisualTestContext::from_window(*window, cx);
+        let editor = window.root(cx).expect("editor window has a root view");
+
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_masked(true, cx);
+            editor.set_text("correct horse", window, cx);
+            assert_eq!(editor.display_text(cx), "*".repeat(13));
+
+            editor.move_to_end(&MoveToEnd, window, cx);
+            let ranges = editor
+                .selections
+                .display_ranges(&editor.display_snapshot(cx));
+            assert_eq!(ranges.len(), 1);
+            assert_eq!(ranges[0].end, DisplayPoint::new(DisplayRow(0), 13));
+            assert!(ranges[0].is_empty());
+
+            editor.select_all(&SelectAll, window, cx);
+            let ranges = editor
+                .selections
+                .display_ranges(&editor.display_snapshot(cx));
+            assert_eq!(
+                ranges,
+                vec![DisplayPoint::new(DisplayRow(0), 0)..DisplayPoint::new(DisplayRow(0), 13)]
+            );
+        });
+    }
 }
 
 #[cfg(test)]
