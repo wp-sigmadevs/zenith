@@ -58,4 +58,4 @@ Reviews: code-reviewer; performance (one extra font at startup, two entity reads
 | M1 | `bc8ee1dff3` | `assets/fonts/zenith-mask/ZenithMask-Regular.ttf` + `OFL.txt`; `script/zenith-mask-font` (fontTools; `python -I script/zenith-mask-font [in] [out]`, deterministic) from Inter-Regular; Latin, Latin-1, U+25CF; `*` is the ● glyph centred on x-height/2; Inter line metrics kept. Tests: `crates/zenith_ui/src/mask_font_tests.rs`, `cargo test -p zenith_ui -p zenith_settings_sync mask_font` |
 | M2 | `5a3a7e9039`, `baa45bc3f7` | `5a3a7e9039`: editor_tests.rs `zenith_override` takes `Option<&'static str>` (editor tests did not compile since `7bc22511ac`). `baa45bc3f7`: one line in `EditorElement::request_layout` plus the appended block; `cargo test -p editor zenith_mask` |
 | M3 | docs commit after `fd8b8de23a` | plan 02 rows, fork-findings |
-| M4 | pending | DMG run 51320300342, owner screenshot, ux-reviewer |
+| M4 | `29e9f5841b` | owner found the dots too big; now 0.45 em in a 0.64 em advance (Q2's large glyph is superseded). Seen in the app 2026-12-24. ux-reviewer not run |

@@ -679,4 +679,24 @@ The title-bar Run, Debug and Rerun buttons, the Zenith menu items and `RunScratc
 ## Masked fields and `-p zenith_ui` (2026-12-23)
 
 - Masked text is one byte per char: `crates/editor/src/display_map/block_map.rs` `BULLETS` is `*` (`:33`). Centred dots therefore come from a font swap ("Zenith Mask", `script/zenith-mask-font`), not from a different char. The mask font must keep `m` and `0` (`em_width` is read from them and unwrapped).
-- Bare `cargo test -p zenith_ui` fails to build the upstream `ui` crate: the workspace `chrono` has default features off, so `chrono::Local` is missing. Add a sibling `-p`, e.g. `cargo test -p zenith_ui -p zenith_settings_sync mask_font`.
+- Bare `cargo test -p zenith_ui` builds since `54ca53bfd2` (`zenith_ui` turns on chrono's `clock`). Before that it failed in the upstream `ui` crate.
+- Dot size (`29e9f5841b`): Inter's own U+25CF is 0.75 em wide and looked too big in the app. `script/zenith-mask-font` now has `DOT_WIDTH = 0.45` and `DOT_ADVANCE = 0.64` (em). Change those, rebuild, and run `cargo test -p zenith_ui mask_font`. The script needs fontTools and gives identical bytes on a rerun. Owner saw the new size in the app on 2026-12-24.
+
+## Local DMG build, Keychain prompt, mockup canvas (2026-12-24, home)
+
+**DMG on this Mac:** warm build 8 min (release compile 4 min 26 s), DMG 124,932,477 bytes. The tree must be clean. Same settings as CI:
+
+```sh
+unset DEVELOPER_DIR   # office Mac: check xcode-select -p first
+export CARGO_INCREMENTAL=0 TERM=xterm ZENITH_CARGO_PROFILE=release ZENITH_SKIP_REMOTE_SERVER=1 ZENITH_SKIP_DMG_LICENSE=1
+export ZENITH_VERSION="0.0.0-dev.g$(git rev-parse --short=7 HEAD)" ZED_UPDATE_EXPLANATION="Use Zenith > Check for Updates…"
+export ZENITH_PHPANTOM_BIN=/path/to/phpantom_lsp   # copy it out of an installed Zenith.app/Contents/MacOS first
+caffeinate -i ./script/bundle-mac aarch64-apple-darwin
+./script/verify-zenith-dmg target/aarch64-apple-darwin/release/Zenith-aarch64.dmg "$ZENITH_VERSION"
+```
+
+- **An Xcode update can remove the Metal Toolchain.** Xcode 27.3 had it "uninstalled" although two older copies were on disk; the build died after 7 min in `gpui_apple`. Check first: `xcodebuild -showComponent MetalToolchain`. Fix: `xcodebuild -downloadComponent MetalToolchain` (839 MB).
+- The day's `cargo check` and `cargo test` runs did not show it, probably because their shader build was cached.
+- **Sync passphrase asked again after installing a build.** The app is ad-hoc signed, so its designated requirement is a `cdhash` that changes with every build (`codesign -d -r- /Applications/Zenith.app`). Likely cause, NOT proved: macOS then treats the new build as another app for the Keychain item. To settle it: quit and reopen the SAME build. No prompt = signing; prompt = a bug in `zenith_settings_sync`.
+- **Mockup canvas:** the Claude Design runtime drops text that is only a non-breaking space or a newline, so `to-canvas.py` must not rely on them. After converting, compare source and result as pixels; the text alone does not show a shift.
+- **Mockup shortcuts:** take them from the shipped keymaps (`assets/keymaps/macos/jetbrains.json`, `assets/keymaps/zenith.json`), not from PhpStorm habit: about a dozen first guesses were wrong.
