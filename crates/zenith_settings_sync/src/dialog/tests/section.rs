@@ -400,6 +400,68 @@ async fn the_code_step_clears_the_held_sign_out_notice(cx: &mut TestAppContext) 
     );
 }
 
+/// Switching sync off ends what the sign-out said: its toast goes.
+#[gpui::test]
+async fn the_sign_out_toast_goes_when_sync_is_switched_off(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, World::store_everything).await;
+    open(&fx, cx);
+    fx.sync.update(cx, |sync, cx| sync.sign_out(cx));
+    cx.run_until_parked();
+    assert!(has_note::<SignedOutNote>(&fx, cx), "the toast is up");
+    configure(cx, Some(false), None);
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::Off);
+    assert!(
+        !has_note::<SignedOutNote>(&fx, cx),
+        "switching sync off dismisses it"
+    );
+}
+
+/// A reload (`retry`) starts from the stored state again: the toast of the last sign-out goes.
+#[gpui::test]
+async fn the_sign_out_toast_goes_when_the_session_reloads(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, World::store_everything).await;
+    open(&fx, cx);
+    fx.sync.update(cx, |sync, cx| sync.sign_out(cx));
+    cx.run_until_parked();
+    assert!(has_note::<SignedOutNote>(&fx, cx), "the toast is up");
+    fx.sync.update(cx, |sync, cx| sync.retry(cx));
+    cx.run_until_parked();
+    assert!(!has_note::<SignedOutNote>(&fx, cx), "a reload dismisses it");
+}
+
+/// A sign-in that fails before the code leaves no sign-out text behind: when the signed-out pill
+/// comes back (the failure is retried away) it describes nothing. The failure is the device-code
+/// request itself failing (`Answer::Down`).
+#[gpui::test]
+async fn a_sign_in_that_fails_before_the_code_clears_the_held_notice(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, World::store_everything).await;
+    open(&fx, cx);
+    fx.sync.update(cx, |sync, cx| sync.sign_out(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        status_description(cx, SIGNED_OUT_SPOKEN).as_deref(),
+        Some(SIGNED_OUT_TEXT),
+        "the notice is held after the sign-out"
+    );
+    fx.world.http.queue(Answer::Down);
+    fx.sync.update(cx, |sync, cx| sync.sign_in(cx));
+    cx.run_until_parked();
+    assert!(
+        matches!(status_of(cx, &fx), Status::Failed(_)),
+        "the code request failed: {:?}",
+        status_of(cx, &fx)
+    );
+    fx.sync.update(cx, |sync, cx| sync.retry(cx));
+    cx.run_until_parked();
+    assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::SignIn));
+    assert_eq!(
+        status_description(cx, SIGNED_OUT_SPOKEN),
+        None,
+        "the failed sign-in left no notice to describe"
+    );
+}
+
 /// The toast's title is the first sentence of the sign-out text, its message the rest.
 #[test]
 fn signed_out_toast_parts_are_the_title_and_the_rest() {

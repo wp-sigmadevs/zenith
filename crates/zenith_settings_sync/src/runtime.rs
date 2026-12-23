@@ -747,6 +747,11 @@ impl SettingsSync {
         matches!(self.busy, Some(Op::Setup | Op::Rekey))
     }
 
+    /// A sign-in is running (its code step, or the wait before it).
+    pub(crate) fn signing_in(&self) -> bool {
+        matches!(self.busy, Some(Op::SignIn))
+    }
+
     #[cfg(test)]
     pub(crate) fn is_busy(&self) -> bool {
         self.busy.is_some()
@@ -791,6 +796,7 @@ impl SettingsSync {
         // A step opened on the old session (Create, Choose, Join) must not outlive the reload.
         self.clear_setup(cx);
         self.notice = None;
+        crate::dialog::dismiss_signed_out_note(cx);
         self.busy = Some(Op::Load);
         self.set_status(Status::Syncing, cx);
         let deps = self.deps.clone();
@@ -844,6 +850,8 @@ impl SettingsSync {
             cx.notify();
         }
         crate::dialog::dismiss_signed_out_note(cx);
+        // The open dialog holds the notice it took: it drops it when it sees the sign-in run.
+        cx.notify();
         let deps = self.deps.clone();
         let transport = self.transport.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -1267,6 +1275,11 @@ impl SettingsSync {
         // opened with whichever key the Keychain holds, and being off proves nothing.
         if matches!(status, Status::Synced(_)) {
             self.clear_rekey_unclear(cx);
+        }
+        if status == Status::Off {
+            // Off ends what a sign-out told: its toast goes. (The held text stays: a sign-out that
+            // ends while sync is off still hands it to the dialog.)
+            crate::dialog::dismiss_signed_out_note(cx);
         }
         self.status = status;
         cx.emit(StatusChanged(status));

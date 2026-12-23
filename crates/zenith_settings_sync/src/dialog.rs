@@ -468,6 +468,11 @@ impl SettingsSyncModal {
             show_signed_out_note(cx);
         }
         self.notice = notice.or(self.notice);
+        if self.sync.read(cx).signing_in() {
+            // A sign-in started: the sign-out it follows is old news, whether or not it reaches
+            // the code.
+            self.notice = None;
+        }
         self.finish_when_waiting(&status, cx);
         // A new status is a new run's answer: the queue follows it (fresh ids), see `refresh_queue`.
         if self.last.0 != status && matches!(self.sync.read(cx).setup(), Setup::None) {
