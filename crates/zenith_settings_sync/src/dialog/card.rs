@@ -10,7 +10,7 @@ use gpui::{AnyElement, FontWeight, Hsla, Role, Window};
 use ui::prelude::*;
 use zenith_ui::{FocusRingExt as _, tokens};
 
-use super::{NEVER_SYNCED, SettingsSyncModal, section};
+use super::{NEVER_SHORT, NEVER_SYNCED, SettingsSyncModal, section};
 use crate::Status;
 
 pub(super) const ACCOUNT_ID: &str = "zenith-settings-sync-account";
@@ -33,6 +33,7 @@ impl SettingsSyncModal {
     ) -> Option<AnyElement> {
         let status_line = self.status_row_element(status, cx)?;
         let text = cx.theme().colors().text;
+        let muted = cx.theme().colors().text_muted;
         let account = account.map(|login| {
             div()
                 .debug_selector(|| ACCOUNT_ID.into())
@@ -40,7 +41,7 @@ impl SettingsSyncModal {
                 .role(Role::Label)
                 .aria_label(format!("Signed in to GitHub as @{login}"))
                 .px(px(4.))
-                .text_size(tokens::FS_BASE)
+                .text_size(tokens::FS_HEAD)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(text)
                 .child(format!("@{login}"))
@@ -49,9 +50,16 @@ impl SettingsSyncModal {
         Some(
             h_flex()
                 .debug_selector(|| "zenith-settings-sync-card".into())
-                .items_start()
-                .gap(px(14.))
-                .when(tile, |card| card.child(section::github_tile(window, cx)))
+                .items_center()
+                .gap(px(12.))
+                .when(tile, |card| {
+                    card.child(section::github_tile(
+                        section::ACCOUNT_TILE,
+                        section::ACCOUNT_MARK,
+                        window,
+                        cx,
+                    ))
+                })
                 .child(
                     v_flex()
                         .min_w_0()
@@ -62,8 +70,17 @@ impl SettingsSyncModal {
                             h_flex()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_x(px(8.))
+                                .gap(px(6.))
                                 .child(status_line)
+                                .when(link.is_some(), |line| {
+                                    // Decorative: the status and the link say what they are.
+                                    line.child(
+                                        div()
+                                            .text_size(tokens::FS_SMALL)
+                                            .text_color(muted)
+                                            .child("\u{b7}"),
+                                    )
+                                })
                                 .children(link),
                         ),
                 )
@@ -81,6 +98,7 @@ impl SettingsSyncModal {
     ) -> AnyElement {
         let colors = cx.theme().colors();
         let accent = tokens::readable_on(colors.text_accent, colors.background);
+        let muted = tokens::readable_on(muted, colors.background);
         let open = self.never_open;
         let toggle = |this: &mut Self, cx: &mut Context<Self>| {
             this.never_open = !this.never_open;
@@ -94,10 +112,10 @@ impl SettingsSyncModal {
                     .id(NEVER_ID)
                     .role(Role::Label)
                     .aria_label(NEVER_SYNCED)
-                    .text_size(tokens::FS_BASE)
+                    .text_size(tokens::FS_SMALL)
                     .text_color(muted)
                     .when(!open, |text| text.line_clamp(2).text_ellipsis())
-                    .child(NEVER_SYNCED),
+                    .child(if open { NEVER_SYNCED } else { NEVER_SHORT }),
             )
             .child(
                 h_flex().child(
@@ -126,7 +144,7 @@ impl SettingsSyncModal {
                                 .gap(px(2.))
                                 .child(
                                     div()
-                                        .text_size(tokens::FS_BASE)
+                                        .text_size(tokens::FS_SMALL)
                                         .text_color(accent)
                                         .child(DETAILS_LABEL),
                                 )

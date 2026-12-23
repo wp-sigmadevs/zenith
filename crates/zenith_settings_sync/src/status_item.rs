@@ -140,8 +140,8 @@ pub fn title_look(cx: &App) -> Option<StatusIcon> {
 /// `None` while sync is off: nothing is drawn.
 pub(crate) fn look(status: &Status) -> Option<Look> {
     let label = status.tooltip()?;
-    const SYNC: &str = "Press to sync now";
-    const OPEN: &str = "Press to open Settings Sync";
+    const SYNC: &str = "Click to sync now";
+    const OPEN: &str = "Click to open Settings Sync";
     let (icon, color, spin, hint) = match status {
         Status::Off => return None,
         Status::Syncing => (

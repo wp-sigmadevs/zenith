@@ -13,7 +13,7 @@
 //! `steps`).
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    Role, SharedString, Subscription, Window,
+    Rems, Role, SharedString, Subscription, Window,
 };
 use settings::{SettingsStore, update_settings_file};
 use ui::{CommonAnimationExt as _, prelude::*};
@@ -24,10 +24,11 @@ use workspace::{
         simple_message_notification::MessageNotification,
     },
 };
-use zenith_ui::{DialogFrame, FocusRingExt as _, Tone, ZBanner, ZButton, tokens};
+use zenith_ui::{DialogFrame, FocusRingExt as _, StatusDot, Tone, ZBanner, ZButton, tokens};
 
 use crate::{
-    Failure, GlobalSettingsSync, NeedsYou, SettingsSync, Setup, Status, status_item::look,
+    Failure, GlobalSettingsSync, NeedsYou, SettingsSync, Setup, Status, keychain::SIGNED_OUT_TEXT,
+    status_item::look,
 };
 use conflicts::ConflictQueue;
 use exec_step::ExecView;
@@ -57,6 +58,11 @@ const SYNCING_HINT: &str = "A sync is running; available when it ends";
 const NEVER_SYNCED: &str = "Not synced: API keys, tokens and passwords Zenith recognises; MCP and \
     agent server env and headers; language server, debugger, Node and PHP binary paths; open \
     windows, recent projects and the trusted-folder list.";
+/// What the signed-in view draws for the never-synced line, clamped to two lines; the `Details`
+/// toggle opens `NEVER_SYNCED`, the screen reader always has it.
+const NEVER_SHORT: &str =
+    "Never synced: API keys, tokens, server env, binary paths, window layout.";
+const TURN_ON: &str = "Turn on";
 const SET_UP_AGAIN_HINT: &str = "Forgets this Mac's link; you will enter your passphrase again";
 
 /// Shows the dialog in this workspace unless it is already open.
@@ -171,6 +177,39 @@ pub(crate) fn dismiss_setup_continues(cx: &mut App) {
     dismiss_app_notification(&NotificationId::unique::<SetupContinues>(), cx);
 }
 
+/// The id of the toast that says what a sign-out removed (it replaces the notice the dialog drew).
+pub(crate) struct SignedOutNote;
+
+/// The toast's title and message: `SIGNED_OUT_TEXT` split after its first sentence.
+fn signed_out_toast_parts() -> (&'static str, &'static str) {
+    SIGNED_OUT_TEXT
+        .split_once(". ")
+        .unwrap_or((SIGNED_OUT_TEXT, ""))
+}
+
+/// Shows the sign-out toast. The status stop of the signed-out view carries the same text for a
+/// screen reader: toasts are not spoken when they arrive.
+fn show_signed_out_note(cx: &mut App) {
+    let (title, message) = signed_out_toast_parts();
+    show_app_notification(NotificationId::unique::<SignedOutNote>(), cx, move |cx| {
+        cx.new(|cx| {
+            MessageNotification::zenith(
+                title,
+                Some(message.into()),
+                IconName::Info,
+                Color::Muted,
+                cx,
+            )
+            .show_suppress_button(false)
+        })
+    });
+}
+
+/// A sign-in starts: the toast of the last sign-out has done its job.
+pub(crate) fn dismiss_signed_out_note(cx: &mut App) {
+    dismiss_app_notification(&NotificationId::unique::<SignedOutNote>(), cx);
+}
+
 const SETUP_CONTINUES: &str = "Setting up sync continues in the background";
 pub(crate) use rekey_step::{RekeyNote, dismiss_rekey_notes, dismiss_unclear_note, rekey_note};
 
@@ -193,7 +232,8 @@ pub(crate) struct SettingsSyncModal {
     focus_first: bool,
     /// The status and whether an account is signed in, as the buttons last followed them.
     last: (Status, bool),
-    /// The sign-out notice this dialog took from the session; it is shown here and nowhere else.
+    /// The sign-out notice this dialog took from the session: it shows as a toast, and the
+    /// status stop of the signed-out view describes it for a screen reader.
     notice: Option<&'static str>,
     /// The step the dialog last drew; a change moves focus onto the new one.
     step: StepKind,
@@ -278,6 +318,9 @@ impl SettingsSyncModal {
                 step_kind(sync.setup()),
             )
         });
+        if notice.is_some() {
+            show_signed_out_note(cx);
+        }
         let mut this = Self {
             sync,
             focus_handle,
@@ -421,6 +464,9 @@ impl SettingsSyncModal {
                 step_kind(sync.setup()),
             )
         });
+        if notice.is_some() {
+            show_signed_out_note(cx);
+        }
         self.notice = notice.or(self.notice);
         self.finish_when_waiting(&status, cx);
         // A new status is a new run's answer: the queue follows it (fresh ids), see `refresh_queue`.
@@ -454,6 +500,9 @@ impl SettingsSyncModal {
             if step != StepKind::Code {
                 self.code = None;
                 self.clear_copied_code(cx);
+            } else {
+                // A sign-in is under way: the sign-out it follows is old news.
+                self.notice = None;
             }
             self.landing(&status).clone().focus(window, cx);
             return;
@@ -547,13 +596,21 @@ impl SettingsSyncModal {
         let look = look(status)?;
         let (role, _) = status_row(status)?;
         let colors = cx.theme().colors();
-        let icon = Icon::from_path(look.icon.clone())
-            .size(IconSize::Small)
-            .color(look.color);
-        let icon = if look.spin {
-            icon.with_rotate_animation(2).into_any_element()
+        let icon = if matches!(status, Status::Ready | Status::Synced(_)) {
+            // A dot and the words: the state is never colour alone.
+            div()
+                .debug_selector(|| "zenith-settings-sync-status-dot".into())
+                .child(StatusDot::new("zenith-settings-sync-status-dot", Tone::Ok))
+                .into_any_element()
         } else {
-            icon.into_any_element()
+            let icon = Icon::from_path(look.icon.clone())
+                .size(IconSize::Small)
+                .color(look.color);
+            if look.spin {
+                icon.with_rotate_animation(2).into_any_element()
+            } else {
+                icon.into_any_element()
+            }
         };
         Some(
             div()
@@ -567,7 +624,8 @@ impl SettingsSyncModal {
                         .when(self.rekey_unclear_shown(status, cx), |row| {
                             row.aria_description(UNCLEAR)
                         })
-                        .gap(px(8.))
+                        .items_center()
+                        .gap(px(6.))
                         .px(px(4.))
                         .py(px(2.))
                         .rounded(tokens::R_CARD)
@@ -577,7 +635,7 @@ impl SettingsSyncModal {
                             div()
                                 .min_w_0()
                                 .flex_1()
-                                .text_size(tokens::FS_BASE)
+                                .text_size(tokens::FS_SMALL)
                                 .text_color(colors.text)
                                 .child(look.label),
                         ),
@@ -640,6 +698,24 @@ fn paragraph(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> im
         .child(text)
 }
 
+/// `paragraph` at another size (the welcome's rows and hint are 12 px).
+fn paragraph_sized(
+    id: &'static str,
+    text: impl Into<SharedString>,
+    size: Rems,
+    color: Hsla,
+) -> impl IntoElement {
+    let text = text.into();
+    div()
+        .debug_selector(|| id.into())
+        .id(id)
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .text_size(size)
+        .text_color(color)
+        .child(text)
+}
+
 /// The root every view of the dialog sits in: Esc dismisses (which cancels the open step).
 fn wrap(dialog: impl IntoElement, cx: &mut Context<SettingsSyncModal>) -> AnyElement {
     div()
@@ -690,13 +766,13 @@ impl Render for SettingsSyncModal {
         let this = cx.entity().downgrade();
 
         let mut dialog =
-            DialogFrame::new("zenith-settings-sync", "Settings Sync", &self.focus_handle).on_close(
-                move |_, cx| {
+            DialogFrame::new("zenith-settings-sync", "Settings Sync", &self.focus_handle)
+                .narrow()
+                .on_close(move |_, cx| {
                     this.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
-                },
-            );
+                });
 
-        // The account line and the kind checkboxes need it, and so does the banner: a run holds
+        // The account line and the kind checkboxes need it, and so does the pill: a run holds
         // the GitHub client (`login` is `None` then), the link does not change.
         let account = login.or_else(|| self.account(cx));
         let hero = status == Status::Off || wanted.sign_in;
@@ -707,11 +783,20 @@ impl Render for SettingsSyncModal {
             index += 1;
             index
         };
-        if section::is_signed_out(&status, account.as_deref()) {
-            // The banner is the status stop; the status row would repeat the Sign in button.
-            dialog = dialog.child(section::signed_out(
+        let signed_out = section::is_signed_out(&status, account.as_deref());
+        if signed_out {
+            // The pill is the status stop; the status row would repeat the Sign in button. It
+            // describes the unclear passphrase change, else the sign-out the toast told about.
+            let pill = if self.rekey_unclear_shown(&status, cx) {
+                Some(UNCLEAR)
+            } else {
+                notice
+            };
+            dialog = dialog.child(section::hero(
                 self,
-                self.rekey_unclear_shown(&status, cx),
+                status == Status::Off,
+                Some(pill),
+                window,
                 cx,
             ));
         } else {
@@ -730,8 +815,8 @@ impl Render for SettingsSyncModal {
             );
         }
         // The hint says what `Turn on` does; the sign-in state has the third row for it.
-        if hero {
-            dialog = dialog.child(section::hero(wanted.turn_on, window, cx));
+        if hero && !signed_out {
+            dialog = dialog.child(section::hero(self, wanted.turn_on, None, window, cx));
         }
         if self.kinds_shown(cx) {
             let first = next();
@@ -743,12 +828,6 @@ impl Render for SettingsSyncModal {
         // The dialog is centred, so a line that came and went with a run would move everything.
         if account.is_some() {
             dialog = dialog.child(self.never_synced(next(), muted, cx));
-        } else if let Some(notice) = notice {
-            dialog = dialog.child(
-                div()
-                    .debug_selector(|| "zenith-settings-sync-notice".into())
-                    .child(ZBanner::new(Tone::Info, notice)),
-            );
         }
         if exec_stale {
             dialog = dialog.child(
@@ -762,7 +841,7 @@ impl Render for SettingsSyncModal {
             // A setup that is writing ends first (`setup_finishing`); sign-out would cut it off.
             let finishing = self.sync.read(cx).setup_finishing();
             let mut button =
-                ZButton::secondary("zenith-settings-sync-sign-out", "Sign out")
+                ZButton::ghost("zenith-settings-sync-sign-out", "Sign out")
                     .medium()
                     .disabled(finishing)
                     .tab_index(next())
@@ -839,6 +918,20 @@ impl Render for SettingsSyncModal {
                     .child(button),
             );
         }
+        if signed_out {
+            let c = cx.theme().colors();
+            dialog = dialog.footer(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-sign-in-note".into())
+                    // On the left; the button is on the right. Not an a11y node: the button's
+                    // description says it.
+                    .mr_auto()
+                    .self_center()
+                    .text_size(tokens::FS_SMALL)
+                    .text_color(tokens::readable_on(c.text_muted, c.border))
+                    .child(section::SIGN_IN_NOTE),
+            );
+        }
         if wanted.sign_in {
             dialog = dialog.footer(
                 div()
@@ -861,7 +954,7 @@ impl Render for SettingsSyncModal {
                 div()
                     .debug_selector(|| "zenith-settings-sync-turn-on".into())
                     .child(
-                        ZButton::primary("zenith-settings-sync-turn-on", "Turn on settings sync")
+                        ZButton::primary("zenith-settings-sync-turn-on", TURN_ON)
                             .medium()
                             .icon(IconName::Github)
                             .aria_description(OFF_HINT)

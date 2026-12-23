@@ -17,7 +17,7 @@ pub type SyncSource = fn(&App) -> Option<StatusIcon>;
 /// The action a click sends: it opens the Settings Sync dialog.
 pub const SYNC_OPEN_ACTION: &str = "zenith_settings_sync::Open";
 
-const OPEN_HINT: &str = "Press to open Settings Sync";
+const OPEN_HINT: &str = "Click to open Settings Sync";
 
 struct SyncSourceGlobal(SyncSource);
 

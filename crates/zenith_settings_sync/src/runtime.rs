@@ -843,6 +843,7 @@ impl SettingsSync {
         if self.notice.take().is_some() {
             cx.notify();
         }
+        crate::dialog::dismiss_signed_out_note(cx);
         let deps = self.deps.clone();
         let transport = self.transport.clone();
         self.task = Some(cx.spawn(async move |this, cx| {

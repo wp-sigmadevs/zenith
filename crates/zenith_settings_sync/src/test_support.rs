@@ -820,6 +820,7 @@ impl World {
         // App notifications live in a process-wide list: another test's must not show here.
         cx.update(crate::dialog::dismiss_setup_continues);
         cx.update(crate::dialog::dismiss_rekey_notes);
+        cx.update(crate::dialog::dismiss_signed_out_note);
         let project = project::Project::test(app_state.fs.clone(), [], cx).await;
         let (multi, vcx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));

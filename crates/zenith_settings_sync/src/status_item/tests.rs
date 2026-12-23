@@ -24,7 +24,7 @@ const SYNCED: &str = "Settings synced 12:29";
 const READY: &str = "Settings sync is on";
 const UNREADABLE: &str = "Settings sync failed: could not read the sync state file";
 
-const OPEN_HINT: &str = "Press to open Settings Sync";
+const OPEN_HINT: &str = "Click to open Settings Sync";
 
 fn want(icon: IconName, color: Color, spin: bool, label: &str, hint: &'static str) -> Option<Look> {
     want_path(&icon.path(), color, spin, label, hint)
@@ -49,7 +49,7 @@ fn want_path(
 
 #[test]
 fn look_follows_status() {
-    const SYNC: &str = "Press to sync now";
+    const SYNC: &str = "Click to sync now";
     let at = |hour, minute| ClockTime::new(hour, minute);
     let cases = [
         (Status::Off, None),

@@ -120,24 +120,34 @@ impl SettingsSyncModal {
         });
         // The group's name is its `aria_label`; the caption is plain text, not a node of its own,
         // so a screen reader does not say it twice. Focus inside the group is `kinds_focus`
-        // (not a Tab stop), so the dialog can tell when the checkboxes go away under it.
+        // (not a Tab stop), so the dialog can tell when the checkboxes go away under it. The
+        // group sits in a card, as the welcome's rows do.
+        let colors = cx.theme().colors();
+        let field = tokens::bg_field(cx);
+        let caption = tokens::readable_on(colors.text_muted, field);
         v_flex()
             .id("zenith-settings-sync-kinds")
             .track_focus(&self.kinds_focus)
             .role(Role::Group)
             .aria_label(GROUP_LABEL)
             .when(syncing, |group| group.aria_description(SYNCING_NOTE))
-            .gap(px(6.))
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(10.))
+            .bg(field)
+            .border_1()
+            .border_color(colors.border_variant)
+            .rounded(tokens::R_CARD)
             .child(
                 Label::new(GROUP_LABEL)
-                    .size(LabelSize::Custom(tokens::FS_BASE))
-                    .color(Color::Muted),
+                    .size(LabelSize::Custom(tokens::FS_SMALL))
+                    .color(Color::Custom(caption)),
             )
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap_x(px(16.))
-                    .gap_y(px(6.))
+                    .gap_x(px(18.))
+                    .gap_y(px(8.))
                     .children(boxes),
             )
             .into_any_element()
@@ -196,7 +206,7 @@ impl SettingsSyncModal {
                             .gap(px(2.))
                             .child(
                                 div()
-                                    .text_size(tokens::FS_BASE)
+                                    .text_size(tokens::FS_SMALL)
                                     .text_color(accent)
                                     .underline()
                                     .child(OPEN_GIST_TEXT),

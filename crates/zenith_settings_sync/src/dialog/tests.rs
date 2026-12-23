@@ -121,6 +121,33 @@ fn status_of(cx: &mut VisualTestContext, fx: &Fx) -> Status {
 
 const ICON: &str = "zenith-settings-sync-status";
 
+/// Whether the workspace shows the app toast with this id (the list is process-wide: a test that
+/// reads it starts from `workspace_window`, which empties it).
+fn has_note<Id: 'static>(fx: &Fx, cx: &mut VisualTestContext) -> bool {
+    let id = workspace::notifications::NotificationId::unique::<Id>();
+    fx.workspace
+        .read_with(cx, |workspace, _| workspace.has_notification(&id))
+}
+
+/// The description of the one `Status` node with this name, `None` when it has none.
+fn status_description(cx: &mut VisualTestContext, label: &str) -> Option<String> {
+    cx.simulate_accessibility_activation();
+    let json = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.debug_a11y_tree_json().expect("a tree")
+    });
+    let tree: serde_json::Value = serde_json::from_str(&json).expect("json");
+    let found: Vec<_> = tree["nodes"]
+        .as_object()
+        .expect("nodes")
+        .values()
+        .map(|node| node["aria"].clone())
+        .filter(|aria| aria["role"] == "Status" && aria["label"] == label)
+        .collect();
+    assert_eq!(found.len(), 1, "one Status called {label}");
+    found[0]["description"].as_str().map(str::to_owned)
+}
+
 #[test]
 fn status_row_role_and_label() {
     let at = ClockTime::new(12, 4);
@@ -260,7 +287,7 @@ async fn sign_in_is_offered_only_when_not_ready(cx: &mut TestAppContext) {
     assert_eq!(status_of(cx, &fx), Status::NeedsYou(NeedsYou::SignIn));
     assert!(shown(cx, "zenith-settings-sync-sign-in"));
     assert!(!shown(cx, "zenith-settings-sync-sign-out"));
-    assert!(shown(cx, "zenith-settings-sync-notice"));
+    assert!(has_note::<SignedOutNote>(&fx, cx));
 }
 
 #[gpui::test]
@@ -268,12 +295,17 @@ async fn the_sign_out_notice_shows_once(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, true, World::store_everything).await;
     open(&fx, cx);
     click(cx, "zenith-settings-sync-sign-out");
-    assert!(shown(cx, "zenith-settings-sync-notice"));
+    assert!(has_note::<SignedOutNote>(&fx, cx));
 
     cx.simulate_keystrokes("escape");
     assert!(modal(&fx, cx).is_none());
     open(&fx, cx);
-    assert!(!shown(cx, "zenith-settings-sync-notice"));
+    // The reopened dialog has no notice to describe: the toast is the only place it was said.
+    assert_eq!(
+        status_description(cx, crate::dialog::section::SIGNED_OUT_SPOKEN),
+        None,
+        "the reopened dialog describes nothing"
+    );
     assert!(shown(cx, "zenith-settings-sync-sign-in"));
 }
 

@@ -18,6 +18,12 @@ pub fn dialog_width(viewport_width: Pixels, rem_size: Pixels) -> Pixels {
     (viewport_width - px(32.)).max(px(0.)).min(max_w)
 }
 
+/// `min(W_DIALOG_SM, viewport - 32)` in px: the narrow dialog (`DialogFrame::narrow`).
+pub fn narrow_width(viewport_width: Pixels, rem_size: Pixels) -> Pixels {
+    let max_w = tokens::W_DIALOG_SM.to_pixels(rem_size);
+    (viewport_width - px(32.)).max(px(0.)).min(max_w)
+}
+
 /// `min(W_ALERT, viewport - 32)` in px: the confirm dialog's width (board 53 `.modal`).
 pub fn alert_width(viewport_width: Pixels, rem_size: Pixels) -> Pixels {
     let max_w = tokens::W_ALERT.to_pixels(rem_size);
@@ -41,6 +47,8 @@ pub struct DialogFrame {
     body: Vec<AnyElement>,
     footer: Vec<AnyElement>,
     on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    width: DialogWidth,
+    description: Option<SharedString>,
 }
 
 impl DialogFrame {
@@ -56,7 +64,21 @@ impl DialogFrame {
             body: Vec::new(),
             footer: Vec::new(),
             on_close: None,
+            width: DialogWidth::Wide,
+            description: None,
         }
+    }
+
+    /// `W_DIALOG_SM` (420) instead of `W_DIALOG` (560); still capped at the viewport minus 32.
+    pub fn narrow(mut self) -> Self {
+        self.width = DialogWidth::Narrow;
+        self
+    }
+
+    /// What a screen reader says after the dialog's name (the text the dialog shows).
+    pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
     }
 
     /// Add a right-aligned footer item (typically `ZButton::...().large()`).
@@ -81,11 +103,18 @@ impl ParentElement for DialogFrame {
 impl RenderOnce for DialogFrame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = cx.theme().colors();
-        let width = dialog_width(window.viewport_size().width, window.rem_size());
+        let (viewport, rem) = (window.viewport_size().width, window.rem_size());
+        let width = match self.width {
+            DialogWidth::Narrow => narrow_width(viewport, rem),
+            _ => dialog_width(viewport, rem),
+        };
+        // The body scrolls in a short window; the header and the footer stay.
+        let max_height = (window.viewport_size().height - px(32.)).max(px(0.));
         let focus_next = self.focus.clone();
         let focus_prev = self.focus.clone();
 
         let header = h_flex()
+            .flex_none()
             .h(px(44.))
             .pl(px(18.))
             .pr(px(12.))
@@ -109,6 +138,9 @@ impl RenderOnce for DialogFrame {
             });
 
         let body = v_flex()
+            .id((self.id.clone(), "body"))
+            .min_h_0()
+            .overflow_y_scroll()
             .pt(px(6.))
             .px(px(18.))
             .pb(px(16.))
@@ -117,6 +149,7 @@ impl RenderOnce for DialogFrame {
 
         let has_footer = !self.footer.is_empty();
         let footer = h_flex()
+            .flex_none()
             .py(px(12.))
             .px(px(18.))
             .gap(px(8.))
@@ -130,12 +163,15 @@ impl RenderOnce for DialogFrame {
 
         let frame = v_flex()
             .id(self.id.clone())
+            .debug_selector(|| "zenith-dialog-frame".into())
             .key_context(DIALOG_CONTEXT)
             .track_focus(&self.focus)
             .tab_group()
             .role(Role::Dialog)
             .aria_label(self.title)
+            .when_some(self.description, |d, text| d.aria_description(text))
             .w(width)
+            .max_h(max_height)
             .bg(c.background)
             .rounded(tokens::R_MODAL)
             .border_1()
@@ -216,6 +252,7 @@ pub struct AlertDialog {
 
 #[derive(Clone, Copy, PartialEq)]
 enum DialogWidth {
+    Narrow,
     Alert,
     Wide,
     ExtraWide,
@@ -292,6 +329,7 @@ impl RenderOnce for AlertDialog {
         let colors = alert_colors(self.tone, cx.theme());
         let (viewport, rem) = (window.viewport_size().width, window.rem_size());
         let width = match self.width {
+            DialogWidth::Narrow => narrow_width(viewport, rem),
             DialogWidth::Alert => alert_width(viewport, rem),
             DialogWidth::Wide => dialog_width(viewport, rem),
             DialogWidth::ExtraWide => extra_wide_width(viewport, rem),
@@ -1021,6 +1059,54 @@ mod tests {
         assert_eq!(alert_width(px(472.), px(16.)), px(440.));
         assert_eq!(alert_width(px(400.), px(16.)), px(368.));
         assert_eq!(alert_width(px(20.), px(16.)), px(0.));
+    }
+
+    #[test]
+    fn narrow_width_is_420_and_clamps() {
+        assert_eq!(narrow_width(px(1200.), px(16.)), px(420.));
+        assert_eq!(narrow_width(px(452.), px(16.)), px(420.));
+        assert_eq!(narrow_width(px(400.), px(16.)), px(368.));
+        assert_eq!(narrow_width(px(20.), px(16.)), px(0.));
+    }
+
+    struct TallProbe {
+        focus: FocusHandle,
+        lines: usize,
+    }
+
+    impl Render for TallProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let lines = (1..=self.lines).map(|i| div().child(format!("Line {i}")));
+            DialogFrame::new("tall", "Tall", &self.focus)
+                .narrow()
+                .children(lines)
+                .footer(
+                    div()
+                        .debug_selector(|| "tall-footer-button".into())
+                        .child(ZButton::primary("tall-ok", "OK").large()),
+                )
+        }
+    }
+
+    /// A body taller than the window scrolls; the header and the footer stay on screen.
+    #[gpui::test]
+    fn dialog_frame_body_scrolls_in_a_short_window(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, cx| TallProbe {
+            focus: cx.focus_handle(),
+            lines: 40,
+        });
+        cx.simulate_resize(gpui::size(px(1000.), px(300.)));
+        cx.run_until_parked();
+        let frame = cx.debug_bounds("zenith-dialog-frame").expect("the frame");
+        assert_eq!(frame.size.width, px(420.));
+        assert!(frame.size.height <= px(268.), "{:?}", frame.size);
+        let button = cx.debug_bounds("tall-footer-button").expect("the footer");
+        assert!(button.bottom() <= px(300.), "footer on screen: {button:?}");
+        assert!(
+            frame.contains(&button.bottom_right()),
+            "{frame:?} {button:?}"
+        );
     }
 
     #[gpui::test]
