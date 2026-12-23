@@ -88,10 +88,11 @@ Gates: fmt, nextest `-p zenith_settings_sync -p zenith_ui -p zenith_search` (ZBa
 - Body scroll may hide a focused field in a short window.
 - Width still jumps 420↔440 on code, choice, failed and Done steps.
 - Notification list is process-wide: tests dismiss the toast.
-- Status text stays "Settings synced 17:30" (shared tooltip/aria), not the mockup's "Synced 17:30".
+- Status text: was "Settings synced 17:30" (shared tooltip/aria). Resolved in D1 as "Synced at 17:30"; the status-bar item text stays "Synced 17:30".
 
 ## Built
 C1 `43950b0b87`, C2 `3c722478cf`. Deferred: 420 px for the code, choice, failed and Done steps (follow-up chunk).
+D1 polish (code step frame, pill rule, copy): e7a7e5fcb5
 
 ## Doc fixes after build (done 2026-12-23)
 - UI-56-settings-sync.md :55, :792 "Press to sync now" → "Click to sync now"; §1 layouts → option C.
