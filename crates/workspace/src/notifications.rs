@@ -2825,7 +2825,10 @@ mod zenith_toast_tests {
         // A title that ends a sentence needs no extra full stop.
         assert_eq!(
             zenith_announcement("Set up PHP tools?", "Installs PHPStan.", Color::Accent),
-            (gpui::Role::Status, "Set up PHP tools? Installs PHPStan.".to_string())
+            (
+                gpui::Role::Status,
+                "Set up PHP tools? Installs PHPStan.".to_string()
+            )
         );
         assert_eq!(
             zenith_announcement("Done", "ok", Color::Success).0,
