@@ -51,12 +51,14 @@ Stuck on: none.
 4. **Push `54ca53bfd2`** on the owner's word. Fix the fork-findings line that says a bare `-p zenith_ui` fails, and the stale 2026-12-18 banner in HANDOFF §2.
 5. **Beta.4.** Run the full suite unpiped and check rc, then open a PR into `develop` (`gh pr create -R wp-sigmadevs/zenith`) on the owner's word. The PR body holds the commit list, the gate results with rc, and the Issues list. The owner merges.
 
-After beta.4:
-- gist-choice, failed and Done steps move to the 420 px frame
-- `text_for_range` (input.rs:2793-2813) hands real masked text to the macOS IME, Dictation and Look Up. This is a security item: Opus plan first.
-- macOS Reduce Motion is not honoured (`zed.rs:2116`)
-- `workspace.rs:10199` rustfmt, in its own chore commit
-- dev_container/ssh exec-confirm items from the earlier handoff
+After beta.4, in this order (owner agreed 2026-12-23):
+1. `text_for_range` (input.rs:2793-2813) hands real masked text to the macOS IME, Dictation and Look Up. Security, T2: Opus plan, build, Opus review.
+2. dev_container/ssh exec-confirm items from the earlier handoff. Security, T2.
+3. gist-choice, failed and Done steps move to the 420 px frame (still AlertDialog 440). UI chunk, then screenshots and ux-reviewer.
+4. macOS Reduce Motion is not honoured; only the Zenith setting counts (`zed.rs:2116`). Small a11y fix.
+5. `workspace.rs:10199` rustfmt, in its own chore commit.
+6. Re-check the plan 02 line numbers at the next upstream sync.
+7. Then read `project-docs/plan/README.md` and pick the next plan item with the owner.
 
 Next: check the DMG run. Done when `gh run view 51320300342 -R wp-sigmadevs/zenith --json conclusion -q .conclusion` prints `success`.
 
