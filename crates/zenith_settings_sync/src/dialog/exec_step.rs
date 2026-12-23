@@ -271,6 +271,19 @@ fn changes_text(count: usize) -> String {
     }
 }
 
+/// The dialog's first sentence, for one change or many.
+fn intro_text(count: usize) -> String {
+    let verbs = if count == 1 {
+        "runs commands or redirects traffic"
+    } else {
+        "run commands or redirect traffic"
+    };
+    format!(
+        "The synced copy has {} that {verbs}. Nothing is applied until you choose Apply.",
+        changes_text(count)
+    )
+}
+
 /// What stops `Apply`, in words (`None` when nothing does).
 fn apply_reason(view: &ExecView) -> Option<String> {
     let model = &view.model;
@@ -729,11 +742,7 @@ impl SettingsSyncModal {
         )
         .icon(IconName::Warning)
         .extra_wide()
-        .message(format!(
-            "The synced copy changes {} that run commands or redirect traffic. Nothing is \
-             applied until you choose Apply.",
-            changes_text(total)
-        ));
+        .message(intro_text(total));
 
         let mut body = v_flex().pt(px(8.)).gap(px(8.));
         if stale {
@@ -1107,4 +1116,23 @@ fn cut_note(ix: usize, text: Option<String>, color: gpui::Hsla) -> AnyElement {
         .text_color(color)
         .child(text)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod intro_tests {
+    use super::intro_text;
+
+    #[test]
+    fn intro_agrees_with_the_count() {
+        assert_eq!(
+            intro_text(1),
+            "The synced copy has 1 change that runs commands or redirects traffic. \
+             Nothing is applied until you choose Apply."
+        );
+        assert_eq!(
+            intro_text(3),
+            "The synced copy has 3 changes that run commands or redirect traffic. \
+             Nothing is applied until you choose Apply."
+        );
+    }
 }
