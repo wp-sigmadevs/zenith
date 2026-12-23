@@ -109,6 +109,31 @@ fn focused(cx: &mut VisualTestContext, handle: &FocusHandle) -> bool {
     cx.update(|window, _| handle.is_focused(window))
 }
 
+/// The role and label of the accessibility node that holds focus (the close button has no focus
+/// handle of ours, so this is how a test sees focus on it).
+fn focused_node(cx: &mut VisualTestContext) -> Option<(String, String)> {
+    cx.simulate_accessibility_activation();
+    let json = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.debug_a11y_tree_json().expect("a tree")
+    });
+    let tree: serde_json::Value = serde_json::from_str(&json).expect("json");
+    let node = &tree["nodes"][tree["gpui_focus"].as_str()?]["aria"];
+    Some((
+        node["role"].as_str()?.to_owned(),
+        node["label"].as_str()?.to_owned(),
+    ))
+}
+
+/// Focus is on the frame's Close button.
+fn assert_close_focused(cx: &mut VisualTestContext, when: &str) {
+    assert_eq!(
+        focused_node(cx),
+        Some(("Button".to_owned(), "Close".to_owned())),
+        "{when}"
+    );
+}
+
 fn open(fx: &Fx, cx: &mut VisualTestContext) -> Entity<SettingsSyncModal> {
     cx.dispatch_action(Open);
     cx.run_until_parked();
@@ -1420,7 +1445,23 @@ async fn tab_order_in_the_passphrase_dialog(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("tab");
     assert!(focused(cx, &submit));
     cx.simulate_keystrokes("tab");
+    for handle in [&first, &second, &submit, &cancel] {
+        assert!(
+            !focused(cx, handle),
+            "the close button comes after the primary"
+        );
+    }
+    assert_close_focused(cx, "after the primary");
+    cx.simulate_keystrokes("tab");
     assert!(focused(cx, &first), "and round to the first field");
+    cx.simulate_keystrokes("shift-tab");
+    for handle in [&first, &second, &submit, &cancel] {
+        assert!(
+            !focused(cx, handle),
+            "backwards from the first is the close button"
+        );
+    }
+    assert_close_focused(cx, "backwards from the first field");
     cx.simulate_keystrokes("shift-tab");
     assert!(focused(cx, &submit), "backwards wraps to the primary");
     cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
@@ -1448,6 +1489,82 @@ fn cancel_says_what_it_does_while_the_check_runs() {
         cancel_hint(true),
         "Closes this dialog; if sync is already being saved, setting up sync finishes in the background"
     );
+}
+
+/// The Join step: the field, Show, Cancel, the primary, the close button, and round.
+#[gpui::test]
+async fn tab_order_in_the_join_step(cx: &mut TestAppContext) {
+    let (fx, cx) = join_fixture(cx).await;
+    let dialog = open_join(&fx, cx);
+    cx.simulate_input(PASS);
+    assert_eq!(entry_of(cx, &dialog), Entry::Ok);
+    let [first, submit, cancel] = dialog.read_with(cx, |dialog, _| {
+        [
+            dialog.pass.as_ref().expect("the field").focus[0].clone(),
+            dialog.submit_focus.clone(),
+            dialog.cancel_focus.clone(),
+        ]
+    });
+    assert!(focused(cx, &first), "focus starts in the field");
+    cx.simulate_keystrokes("tab");
+    for handle in [&first, &submit, &cancel] {
+        assert!(!focused(cx, handle), "Show comes second");
+    }
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &cancel), "then Cancel");
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &submit), "then the primary");
+    cx.simulate_keystrokes("tab");
+    for handle in [&first, &submit, &cancel] {
+        assert!(!focused(cx, handle), "then the close button");
+    }
+    assert_close_focused(cx, "after the primary");
+    cx.simulate_keystrokes("tab");
+    assert!(focused(cx, &first), "and round to the field");
+    cx.simulate_keystrokes("shift-tab");
+    assert_close_focused(cx, "backwards from the field");
+    cx.simulate_keystrokes("shift-tab");
+    assert!(focused(cx, &submit), "then the primary");
+}
+
+/// A click on the frame's close button closes a step that waits on a passphrase check, like Esc: the
+/// dialog is gone and the check was dropped (nothing is written). The button has no selector of its
+/// own: it is in the header's right end, at the frame's top.
+#[gpui::test]
+async fn closing_a_join_step_that_waits_aborts_it(cx: &mut TestAppContext) {
+    let (fx, cx) = join_fixture(cx).await;
+    open_join(&fx, cx);
+    fx.world.slow_next_get(Duration::from_secs(10));
+    cx.simulate_input("wrong horse!!!");
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert_eq!(gist_gets(&fx), 1, "the check is under way");
+    assert!(fx.sync.read_with(cx, |sync, _| sync.setup_running()));
+
+    let frame = cx.debug_bounds("zenith-dialog-frame").expect("the frame");
+    // The header is 44 px high; the button is 12 px from the right edge.
+    cx.simulate_click(
+        gpui::point(frame.right() - px(24.), frame.top() + px(22.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(
+        modal(&fx, cx).is_none(),
+        "the close button closes the dialog"
+    );
+    assert!(!continues_toast(&fx, cx), "nothing goes on: it was dropped");
+    assert_eq!(setup_of(cx, &fx), Setup::None);
+    assert!(!fx.sync.read_with(cx, |sync, _| sync.is_busy()), "dropped");
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    let writes: Vec<_> = fx
+        .world
+        .events()
+        .into_iter()
+        .filter(|event| event.starts_with("write") || event.starts_with("delete"))
+        .collect();
+    assert_eq!(writes, Vec::<String>::new(), "no Keychain write");
+    assert!(fx.world.saved_state().is_none(), "no state file");
 }
 
 /// Esc while a passphrase is checked closes the dialog (56.6e-1; it used to be ignored). The
@@ -1682,11 +1799,16 @@ async fn a_second_dialog_closes_a_running_passphrase_check(cx: &mut TestAppConte
 }
 
 /// Copy, cut and the kill ring read the real text of a masked field: they are blocked on the
-/// passphrase fields. Paste works.
-#[gpui::test]
-async fn copy_cut_and_kill_are_blocked_in_a_passphrase_field(cx: &mut TestAppContext) {
-    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
-    let dialog = open_create(&fx, cx);
+/// passphrase fields. Paste works. The field in focus is `which` (0 or 1) of `dialog`'s two.
+fn assert_copy_cut_blocked(
+    cx: &mut VisualTestContext,
+    dialog: &Entity<SettingsSyncModal>,
+    which: usize,
+) {
+    let text = |cx: &mut VisualTestContext| {
+        let (first, second) = typed(cx, dialog);
+        [first, second][which].clone()
+    };
     cx.simulate_input(PASS);
     cx.write_to_clipboard(ClipboardItem::new_string("before".to_owned()));
 
@@ -1695,9 +1817,9 @@ async fn copy_cut_and_kill_are_blocked_in_a_passphrase_field(cx: &mut TestAppCon
     assert_eq!(clipboard_text(cx).as_deref(), Some("before"), "copy");
     cx.simulate_keystrokes("cmd-x");
     assert_eq!(clipboard_text(cx).as_deref(), Some("before"), "cut");
-    assert_eq!(typed(cx, &dialog).0, PASS, "cut took nothing out");
+    assert_eq!(text(cx), PASS, "cut took nothing out");
     cx.simulate_keystrokes("ctrl-a ctrl-k");
-    assert_eq!(typed(cx, &dialog).0, PASS, "the kill took nothing out");
+    assert_eq!(text(cx), PASS, "the kill took nothing out");
     // The two with no default key, by action.
     cx.simulate_keystrokes("cmd-a");
     cx.dispatch_action(editor::actions::CopyAndTrim);
@@ -1708,10 +1830,10 @@ async fn copy_cut_and_kill_are_blocked_in_a_passphrase_field(cx: &mut TestAppCon
     );
     cx.simulate_keystrokes("ctrl-a");
     cx.dispatch_action(editor::actions::CutToEndOfLine::default());
-    assert_eq!(typed(cx, &dialog).0, PASS, "cut to the end of the line");
+    assert_eq!(text(cx), PASS, "cut to the end of the line");
     assert_eq!(clipboard_text(cx).as_deref(), Some("before"));
     cx.simulate_keystrokes("ctrl-e ctrl-y");
-    assert_eq!(typed(cx, &dialog).0, PASS, "nothing is on the kill ring");
+    assert_eq!(text(cx), PASS, "nothing is on the kill ring");
     assert_eq!(clipboard_text(cx).as_deref(), Some("before"));
     // Copy as JSON carries the real text too.
     cx.simulate_keystrokes("cmd-a");
@@ -1727,7 +1849,39 @@ async fn copy_cut_and_kill_are_blocked_in_a_passphrase_field(cx: &mut TestAppCon
     // Paste still works.
     cx.write_to_clipboard(ClipboardItem::new_string("xyz".to_owned()));
     cx.simulate_keystrokes("cmd-v");
-    assert_eq!(typed(cx, &dialog).0, format!("{PASS}xyz"));
+    assert_eq!(text(cx), format!("{PASS}xyz"));
+}
+
+/// Copy, cut and the kill ring read the real text of a masked field: they are blocked on the
+/// passphrase fields. Paste works.
+#[gpui::test]
+async fn copy_cut_and_kill_are_blocked_in_a_passphrase_field(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
+    let dialog = open_create(&fx, cx);
+    assert_copy_cut_blocked(cx, &dialog, 0);
+}
+
+/// The confirmation field of Create is blocked too.
+#[gpui::test]
+async fn copy_cut_and_kill_are_blocked_in_the_confirmation_field(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
+    let dialog = open_create(&fx, cx);
+    cx.simulate_keystrokes("tab");
+    assert!(focused(
+        cx,
+        &dialog.read_with(cx, |dialog, _| dialog.pass.as_ref().expect("fields").focus
+            [1]
+        .clone())
+    ));
+    assert_copy_cut_blocked(cx, &dialog, 1);
+}
+
+/// The Join field is blocked too.
+#[gpui::test]
+async fn copy_cut_and_kill_are_blocked_in_the_join_field(cx: &mut TestAppContext) {
+    let (fx, cx) = join_fixture(cx).await;
+    let dialog = open_join(&fx, cx);
+    assert_copy_cut_blocked(cx, &dialog, 0);
 }
 
 /// The fields' descriptions carry the error on the field it belongs to.

@@ -745,7 +745,7 @@ impl Render for SettingsSyncModal {
                 return self.choose_step(&login, &gists, cx);
             }
             Setup::Create { .. } | Setup::Join { .. } | Setup::Rekey { .. } => {
-                return self.passphrase_step(&setup, cx);
+                return self.passphrase_step(&setup, window, cx);
             }
             Setup::Rekeyed => return self.rekeyed_step(cx),
             Setup::None => {}

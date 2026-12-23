@@ -216,10 +216,17 @@ async fn rekey_caveat_shown(cx: &mut TestAppContext) {
         "Your synced settings are encrypted again with the new passphrase. Each of your other \
          Macs asks for it at its next sync. It needs at least 12 characters.\n\n{CAVEAT_LITERAL}"
     );
+    let frame = nodes(cx, "Dialog", "Settings Sync");
+    assert_eq!(frame.len(), 1, "one dialog called Settings Sync");
     assert_eq!(
-        dialog_description(cx, "Change your sync passphrase"),
+        frame[0]["description"].as_str().map(str::to_owned),
         Some(expected),
-        "title, body and caveat are one message"
+        "body and caveat are one message"
+    );
+    assert_eq!(
+        nodes(cx, "Heading", "Change your sync passphrase").len(),
+        1,
+        "the step's title is a heading"
     );
     assert!(
         !shown(cx, "zenith-settings-sync-rekey-caveat"),
@@ -383,9 +390,35 @@ async fn tab_order_in_the_rekey_step(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("tab");
     assert!(focused(cx, &submit), "then the primary");
     cx.simulate_keystrokes("tab");
+    for handle in [&first, &second, &submit, &cancel] {
+        assert!(
+            !focused(cx, handle),
+            "the close button comes after the primary"
+        );
+    }
+    assert_close_focused(cx, "after the primary");
+    cx.simulate_keystrokes("tab");
     assert!(focused(cx, &first), "and round to the first field");
     cx.simulate_keystrokes("shift-tab");
+    for handle in [&first, &second, &submit, &cancel] {
+        assert!(
+            !focused(cx, handle),
+            "backwards from the first is the close button"
+        );
+    }
+    assert_close_focused(cx, "backwards from the first field");
+    cx.simulate_keystrokes("shift-tab");
     assert!(focused(cx, &submit), "backwards wraps to the primary");
+}
+
+/// Copy, cut and the kill ring are blocked on both fields of the Rekey form, like on Create's.
+#[gpui::test]
+async fn copy_cut_and_kill_are_blocked_in_the_rekey_fields(cx: &mut TestAppContext) {
+    let (fx, cx) = ready(cx).await;
+    let dialog = open_form(&fx, cx);
+    assert_copy_cut_blocked(cx, &dialog, 0);
+    cx.simulate_keystrokes("tab");
+    assert_copy_cut_blocked(cx, &dialog, 1);
 }
 
 /// C6: the done step lands on Done; Enter closes the dialog and sends nothing; Esc does too.
@@ -956,7 +989,7 @@ async fn the_footer_wraps_at_twice_the_text_size(cx: &mut TestAppContext) {
 }
 
 /// A2: at twice the text size in a short window the form's buttons stay inside the window (the
-/// caveat scrolls inside the message).
+/// body scrolls inside the frame).
 #[gpui::test]
 async fn the_form_buttons_stay_inside_at_twice_the_text_size(cx: &mut TestAppContext) {
     let (fx, cx) = ready(cx).await;

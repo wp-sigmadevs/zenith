@@ -27,20 +27,22 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use editor::actions;
 use gpui::{
-    AnyElement, ClipboardItem, Context, DismissEvent, Entity, FocusHandle, Focusable, Role,
-    Subscription, Window,
+    AnyElement, ClipboardItem, Context, DismissEvent, Entity, FocusHandle, Focusable, FontWeight,
+    Role, Subscription, Window,
 };
 use ui::{ToggleState, prelude::*};
-use zenith_ui::{AlertDialog, InlineMessage, TextField, Tone, ZButton, ZCheckbox, ZRadio, tokens};
+use zenith_ui::{
+    AlertDialog, DialogFrame, InlineMessage, TextField, Tone, ZButton, ZCheckbox, ZRadio, tokens,
+};
 use zeroize::Zeroizing;
 
 use super::{
-    SettingsSyncModal, paragraph,
+    SettingsSyncModal,
     rekey_step::{
         CAVEAT, REKEY_BODY, REKEY_OK_HINT, REKEY_PRIMARY, REKEY_TITLE, REKEY_WAIT_HINT,
         REKEY_WORKING, UNCLEAR, rekey_cancel_hint,
     },
-    wrap,
+    section, wrap,
 };
 use crate::{
     Setup, SetupError, SignInFailure, check_new_passphrase, device_flow::VERIFICATION_URI,
@@ -161,8 +163,8 @@ pub(super) const CREATE_BODY: &str = "Your settings are encrypted with it before
     cannot be recovered. It needs at least 12 characters.";
 pub(super) const MIN_HINT: &str = "At least 12 characters";
 const CHECKING: &str = "Checking the passphrase…";
-const JOIN_BODY: &str = "Your synced settings are encrypted. Enter the passphrase you chose when \
-    you set up sync; it stays on this Mac in the Keychain.";
+pub(super) const JOIN_BODY: &str = "Your synced settings are encrypted. Enter the passphrase you chose \
+    when you set up sync. We keep it in this Mac's Keychain.";
 const SHOWN_NOTE: &str = "Passphrases are now visible";
 const HIDDEN_NOTE: &str = "Passphrases are now hidden";
 /// While the passphrase is checked: before the first write Cancel stops it, after it setup ends by
@@ -526,10 +528,16 @@ impl SettingsSyncModal {
         }
     }
 
-    /// The Create and Join steps: "Signed in to GitHub as @login", the field or fields, `Show`,
-    /// the error (an alert), `Cancel` and the primary button. The primary is disabled until the
-    /// entry is valid and while the session works on the last one.
-    pub(super) fn passphrase_step(&mut self, setup: &Setup, cx: &mut Context<Self>) -> AnyElement {
+    /// The Create, Join and Rekey steps, in the dialog frame: a lock tile with the step's title and
+    /// "@login", the body, the field or fields, `Show`, the error (an alert), `Cancel` and the
+    /// primary button. The primary is disabled until the entry is valid and while the session
+    /// works on the last one.
+    pub(super) fn passphrase_step(
+        &mut self,
+        setup: &Setup,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (login, create) = match setup {
             Setup::Create { login, .. } | Setup::Rekey { login, .. } => (login, true),
             Setup::Join { login, .. } => (login, false),
@@ -563,11 +571,6 @@ impl SettingsSyncModal {
         let unclear = !create && self.sync.read(cx).rekey_unclear();
         let show = self.show;
         let colors = cx.theme().colors();
-        let account = paragraph(
-            "zenith-settings-sync-pass-account",
-            format!("Signed in to GitHub as @{login}"),
-            colors.text,
-        );
         let boxed = |id: &'static str, field: &Entity<TextField>| {
             div().debug_selector(|| id.into()).child(field.clone())
         };
@@ -639,36 +642,78 @@ impl SettingsSyncModal {
                 "Unlock and sync",
             )
         };
-        let dialog = AlertDialog::new(
+        let this = cx.entity().downgrade();
+        let account = div()
+            .debug_selector(|| "zenith-settings-sync-pass-account".into())
+            .id("zenith-settings-sync-pass-account")
+            .role(Role::Label)
+            .aria_label(format!("Signed in to GitHub as @{login}"))
+            .text_size(tokens::FS_SMALL)
+            .text_color(tokens::readable_on(colors.text_muted, colors.background))
+            .child(format!("@{login}"));
+        let heading = div()
+            .debug_selector(|| "zenith-settings-sync-pass-title".into())
+            .id("zenith-settings-sync-pass-title")
+            .role(Role::Heading)
+            .aria_level(2)
+            .aria_label(title)
+            .text_size(tokens::FS_HEAD)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(colors.text)
+            .child(title);
+        let header = h_flex()
+            .items_center()
+            .gap(px(12.))
+            .child(section::tile(
+                IconName::Lock,
+                44.,
+                24.,
+                "zenith-settings-sync-pass",
+                window,
+                cx,
+            ))
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .gap(px(2.))
+                    .child(heading)
+                    .child(account),
+            );
+        // Plain text, not a node of its own: the dialog's description says it.
+        let intro = div()
+            .debug_selector(|| "zenith-settings-sync-pass-body".into())
+            .text_size(tokens::FS_BASE)
+            .text_color(tokens::readable_on(colors.text_muted, colors.background))
+            .child(body.clone());
+        let dialog = DialogFrame::new(
             "zenith-settings-sync-pass-step",
-            Tone::Info,
-            title,
+            "Settings Sync",
             &self.focus_handle,
         )
-        .icon(IconName::Lock)
-        .message(body)
-        .child(
-            v_flex()
-                .pt(px(8.))
-                .gap(px(8.))
-                .child(account)
-                .child(fields)
-                .child(toggle)
-                .when_some(line, |d, (tone, text, id)| {
-                    d.child(
-                        div()
-                            .debug_selector(|| id.into())
-                            .child(InlineMessage::new(tone, text)),
-                    )
-                })
-                .when(unclear, |d| {
-                    d.child(
-                        div()
-                            .debug_selector(|| "zenith-settings-sync-rekey-unclear".into())
-                            .child(InlineMessage::new(Tone::Warn, UNCLEAR)),
-                    )
-                }),
-        )
+        .narrow()
+        .aria_description(body)
+        .on_close(move |_, cx| {
+            this.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+        })
+        .child(header)
+        .child(intro)
+        .child(fields)
+        .child(toggle)
+        .when_some(line, |d, (tone, text, id)| {
+            d.child(
+                div()
+                    .debug_selector(|| id.into())
+                    .child(InlineMessage::new(tone, text)),
+            )
+        })
+        .when(unclear, |d| {
+            d.child(
+                div()
+                    .debug_selector(|| "zenith-settings-sync-rekey-unclear".into())
+                    .child(InlineMessage::new(Tone::Warn, UNCLEAR)),
+            )
+        })
         .footer(
             div()
                 .debug_selector(|| "zenith-settings-sync-cancel".into())

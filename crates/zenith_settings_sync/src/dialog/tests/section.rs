@@ -3,8 +3,9 @@
 use gpui::size;
 
 use super::*;
-use crate::dialog::section::{
-    ROW_IDS, ROWS, SIGN_IN_NOTE, SIGNED_OUT, SIGNED_OUT_SPOKEN, SUBTITLE, TITLE,
+use crate::dialog::{
+    section::{ROW_IDS, ROWS, SIGN_IN_NOTE, SIGNED_OUT, SIGNED_OUT_SPOKEN, SUBTITLE, TITLE},
+    steps::JOIN_BODY,
 };
 
 /// The accessibility tree of the last frame.
@@ -470,6 +471,11 @@ fn the_dialog_texts_are_the_approved_text() {
     );
     assert_eq!(TURN_ON, "Turn on");
     assert_eq!(SIGN_IN_NOTE, "Opens github.com");
+    assert_eq!(
+        JOIN_BODY,
+        "Your synced settings are encrypted. Enter the passphrase you chose when you set up \
+         sync. We keep it in this Mac's Keychain."
+    );
 }
 
 /// The real app's text size (16 px rem), so a width in rems is the width it has on screen; the
@@ -487,7 +493,7 @@ fn frame_width(cx: &mut VisualTestContext) -> gpui::Pixels {
 }
 
 /// The dialog is 420 px wide signed in and signed out, and the window's width minus 32 when the
-/// window is narrower than 452 px. (The passphrase steps come with the frame in the next chunk.)
+/// window is narrower than 452 px. (The passphrase steps have their own test below.)
 #[gpui::test]
 async fn the_dialog_is_420_in_every_view(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, true, World::store_everything).await;
@@ -512,4 +518,58 @@ async fn the_off_dialog_is_420(cx: &mut TestAppContext) {
     open(&fx, cx);
     assert!(shown(cx, "zenith-settings-sync-hint"));
     assert_eq!(frame_width(cx), px(420.), "off");
+}
+
+/// The Create, Join and Rekey steps sit in the dialog frame: a Dialog called "Settings Sync", the
+/// step's title as a heading, a Close button, "@login" under the title and a 44 px lock tile.
+#[gpui::test]
+async fn the_passphrase_step_has_the_frame(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
+    app_text_size(cx);
+    open_create(&fx, cx);
+    assert_eq!(a11y_with(cx, "Dialog", "Settings Sync"), 1, "the frame");
+    assert_eq!(a11y_with(cx, "AlertDialog", "Choose a sync passphrase"), 0);
+    assert_eq!(a11y_with(cx, "Heading", "Choose a sync passphrase"), 1);
+    assert_eq!(a11y_with(cx, "Button", "Close"), 1);
+    assert_eq!(
+        a11y_with(cx, "Label", "Signed in to GitHub as @octo-cat"),
+        1,
+        "the account line says it whole"
+    );
+    let tile = cx
+        .debug_bounds("zenith-settings-sync-pass-tile")
+        .expect("the tile");
+    let mark = cx
+        .debug_bounds("zenith-settings-sync-pass-mark")
+        .expect("the mark");
+    assert_eq!(tile.size, size(px(44.), px(44.)));
+    assert_eq!(mark.size, size(px(24.), px(24.)));
+    // The frame's description is the step's body, word for word.
+    let frame = a11y_all(cx, "Dialog", "Settings Sync");
+    assert_eq!(
+        frame[0]["description"].as_str(),
+        Some(crate::dialog::steps::CREATE_BODY)
+    );
+}
+
+/// The passphrase steps are 420 wide (the window's width minus 32 when it is narrower than 452).
+#[gpui::test]
+async fn the_passphrase_steps_are_420(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, true, |world| world.store_token()).await;
+    app_text_size(cx);
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    open_create(&fx, cx);
+    assert_eq!(frame_width(cx), px(420.), "create");
+    cx.simulate_resize(size(px(400.), px(800.)));
+    cx.run_until_parked();
+    assert_eq!(frame_width(cx), px(368.), "a 400 px window");
+}
+
+#[gpui::test]
+async fn the_join_step_is_420(cx: &mut TestAppContext) {
+    let (fx, cx) = join_fixture(cx).await;
+    app_text_size(cx);
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    open_join(&fx, cx);
+    assert_eq!(frame_width(cx), px(420.), "join");
 }
