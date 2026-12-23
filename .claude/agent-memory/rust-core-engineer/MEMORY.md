@@ -33,3 +33,6 @@
 - [exec model 56.6e-4a](exec-model-56-6e4a-facts.md) — ExecModel/visible design, dead_code expect trick, cut rule, sabotage recipe
 - [rollback e5a facts](rollback-e5a-facts.md) — Rollback(…, Option<String>) date, gist_page/is_gist_id rule, model API, hook trap on 'pass it'
 - [rekey e6a2 facts](rekey-e6a2-facts.md) — runtime/rekey.rs design, KeyNotSaved choice, reset-session rule, unpinned bits
+- [a8 palette action facts](a8-change-passphrase-action-facts.md) — ChangePassphrase action design, S1/C1-C3 already shipped, disk drop during sabotage
+- [ext plan 56.7a](ext-plan-56-7a-facts.md) — plan_extensions design, run() extra param, redundant terms dropped, drive/PassJob test harness, disk stop
+- [ext host 56.7b](ext-host-56-7b-facts.md) — uncompiled seam/design, real run events G,G,P, pending naming, rustfmt-only check

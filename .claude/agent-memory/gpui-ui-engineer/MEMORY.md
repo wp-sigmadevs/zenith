@@ -56,3 +56,5 @@
 - [Sync kinds facts](gpui-sync-kinds-facts.md) — login() None during run -> linked(), store applied at once, a11y-tree test recipe, null keys (zenith_settings_sync 56.6e-5c)
 - [Keep local button facts](gpui-keep-local-button-facts.md) — footer wrap fix, press core, layered stale sabotage, 4th existing test hit (zenith_settings_sync e5d-2)
 - [Rekey step facts](gpui-rekey-step-facts.md) — disabled ZButton label suffix, StepKind reuse, closed-step notices, flag-before-status trap (zenith_settings_sync 56.6e-6b)
+- [Sync D1 facts](gpui-sync-d1-facts.md) — focus_ring overrides earlier margin, had_account pill signal, store_state fixture, screenshot blocker (zenith_settings_sync D1)
+- [Mask font facts](gpui-mask-font-facts.md) — fontTools determinism, zenith_ui test needs -p sibling (chrono), assets pickup (M1)
