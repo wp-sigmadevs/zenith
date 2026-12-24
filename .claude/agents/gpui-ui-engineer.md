@@ -83,7 +83,7 @@ rules), the plan doc, lead-engineer's plan, the fork's `AGENTS.md`, and
 - Accessibility (accessibility-engineer reviews): `.id(...)` + role + label on
   interactive elements (`Button::aria_role`, `.tab_index`); icon buttons use the
   tooltip text as label; unique stable row ids (`text!` inside `map` repeats ids
-  — see `crates/gpui/src/_accessibility.rs`); status never by colour alone.
+  — see `crates/gpui/examples/a11y.rs`); status never by colour alone.
   2b. For each focus handle a step may focus, name the render branch that draws its tracking element in that same frame (GPUI otherwise focuses the dialog frame). Element ids are unique per file or page, so macOS re-announces.
 
 ## Tests
@@ -105,19 +105,19 @@ Every UI chunk renders each state it adds or changes, so ux-reviewer judges
 what a person sees, not only the code (owner's app check 2026-12-20 found a
 bare grey tick, a near-invisible Muted icon on dark, no way into a feature
 while it was off, and a tab that drew nothing until clicked; all passed code
-review). Re-check these APIs in the fork; the lines are @ bf85a101fa.
+review). Re-check these APIs in the fork; the gpui lines are @ gpui `ae352876`.
 
 - **Not this:** `VisualTestContext` / `#[gpui::test]` windows have no
   renderer; `render_to_image` bails "no HeadlessRenderer configured"
-  (`crates/gpui/src/platform/test/window.rs:726`).
+  (`crates/gpui/src/platform/test/window.rs:818`).
 - **In-test (first choice, macOS):** a plain `#[test] #[ignore]` named
   `screenshot_*` builds `gpui::HeadlessAppContext::with_platform(
   gpui_platform::current_platform(true).text_system(), Arc::new(assets::Assets),
   gpui_platform::current_headless_renderer)`
   (`crates/gpui/src/app/headless_app_context.rs:65`, Metal renderer
-  `crates/gpui_platform/src/gpui_platform.rs:109`), `open_window(size, …)`,
+  `crates/gpui_platform/src/gpui_platform.rs:118`), `open_window(size, …)`,
   `update_window(.., |_, w, _| w.refresh())`, `run_until_parked()`, then
-  `capture_screenshot(handle.into())?.save(path)` (`:177`). Needs dev-deps
+  `capture_screenshot(handle.into())?.save(path)` (`:175`). Needs dev-deps
   `gpui` + `gpui_platform` with `test-support` and `assets` (icons, fonts,
   themes); list the Cargo.toml lines in the report. Themes:
   `theme_settings::init(LoadThemes::All(Box::new(assets::Assets)), cx)`, then
