@@ -77,9 +77,16 @@ Full notes of the merge agent (conflicts, every test edited, every gate): `proje
 - Users who bound `assistant::InlineAssist` themselves will probably see a keymap error. Line for the beta.5 notes (no file yet): "The Inline Assistant is gone. If your keymap binds `assistant::InlineAssist`, change it to `agent::AddSelectionToThread`."
 - ⇧⌘I is also upstream's Format key on macOS; our binding wins, as it did before the merge.
 
+**Home, 2026-12-24 night: gates done, continue at step 3**
+- `cargo check --locked -p zenith -p zed` rc 0; one gpui; `async-process` is the zed-industries fork.
+- Full suite: 5467 run, 1 failed (`zenith_deploy` connection order, fixed in `db69bf0f18`, then 368 of 368 pass); second group 3644 run, 1 failed (`a_huge_stash_log_without_newlines_does_not_hang_the_prompt`, load only: passes alone 5 of 5).
+- `./script/clippy` on zenith, zed, picker, agent and the changed `zenith_*` crates rc 0. `./script/generate-licenses` rc 0, but gpui is not named in the list (`private = { ignore = true }` skips unpublished crates): add a credit before the next release.
+- Local commits, not pushed: `459f243c2f` picker, `60708d62ab`, `c3321e462f`, `ec2fdd58e1`, `bf6db28120`, `db69bf0f18`. Reviewers: look hard at `459f243c2f` (4 lines in an upstream file) and `db69bf0f18` (up to 5 s wait on close).
+- Docs done: DOCS router, agent files, fork-findings font entry, HANDOFF font test line. Step 5 has the rest.
+
 **Left to do, in order**
-1. "Fix first" above, then the open points.
-2. Gates, one cargo run at a time, unpiped, exit code noted. Office only: also `export DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer`.
+1. ✅ "Fix first" above, then the open points.
+2. ✅ Gates, one cargo run at a time, unpiped, exit code noted. Office only: also `export DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer`.
    ```sh
    cargo check --locked -p zenith -p zed
    cargo tree --locked -i async-process      # must show the zed-industries git fork
