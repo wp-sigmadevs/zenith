@@ -183,7 +183,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "Tools > HTTP Client > Run Request",
         "ctrl-enter",
     ), // OtherContext: runs editor::Newline
-    ("JetBrains", "Git > Commit…", "cmd-enter"), // OtherContext: runs editor::NewlineBelow
+    ("JetBrains", "Git > Commit…", "cmd-enter"),       // OtherContext: runs editor::NewlineBelow
     ("JetBrains", "Git > Amend Commit", "cmd-shift-enter"), // OtherContext: runs editor::NewlineAbove
     ("JetBrains", "Git > Current File > Rollback…", "backspace"), // OtherContext: runs editor::Backspace
     ("JetBrains", "Git > Generate Commit Message", "alt-tab"), // OtherContext: runs editor::ShowEditPrediction
