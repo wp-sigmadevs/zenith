@@ -43,6 +43,7 @@ use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, TaskExt as _, WeakEntity,
 };
 use language::{Buffer, LineEnding, Rope};
+use util::ResultExt as _;
 
 use crate::{
     OPERATION_TIMEOUT, ServerStore,
@@ -54,6 +55,8 @@ use crate::{
     upload_timeout,
 };
 
+/// How long to wait for a server to say goodbye to a session whose last answer failed.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const DENIED: &str = "Uploading to this server is off for this session.";
 const MAPPING_CHANGED: &str = "The mapping changed; save again.";
 const RECONFIRM: &str = "Auto-upload needs confirming again: turn it on in Deployment settings.";
@@ -512,9 +515,17 @@ async fn cycle(
             new_stat: Some(verified_baseline(stat, len)),
         },
         // The re-stat failed (421, an I/O error): the session may be out of step, so it is
-        // closed rather than reused for a queued save.
-        Ok((transport, Err(_))) => {
-            disconnect(cx, transport);
+        // closed rather than reused for a queued save. Closed before returning, so the queued
+        // save's new session never overlaps it on a server that allows one; a server that does
+        // not answer costs a few seconds, then the socket is dropped.
+        Ok((mut transport, Err(_))) => {
+            cx.update(|cx| {
+                spawn_operation_with_timeout(cx, CLOSE_TIMEOUT, async move {
+                    transport.disconnect().await
+                })
+            })
+            .await
+            .log_err();
             Cycle {
                 transport: None,
                 outcome: UploadOutcome::Uploaded,
