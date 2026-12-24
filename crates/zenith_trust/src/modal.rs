@@ -267,6 +267,7 @@ fn bullet(
     };
     h_flex()
         .id(("zenith-trust-bullet", ix))
+        .debug_selector(|| format!("zenith-trust-bullet-{title}"))
         .role(Role::ListItem)
         .aria_label(name)
         .items_start()
@@ -572,6 +573,21 @@ mod tests {
         let m = modal(&workspace, cx).expect("modal open");
         let paths = m.read_with(cx, |m, cx| m.zenith_paths(cx));
         assert_eq!(paths, [path!("/dl/shop")]);
+    }
+
+    #[gpui::test]
+    async fn test_every_restriction_is_listed(cx: &mut TestAppContext) {
+        let (_, workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        open_modal(&workspace, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for selector in [
+            "zenith-trust-bullet-Tasks and debug sessions do not start",
+            "zenith-trust-bullet-Project language servers stay off",
+            "zenith-trust-bullet-Project settings, Zed Agent skills and project MCP servers are ignored",
+            "zenith-trust-bullet-Dev containers do not start",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+        }
     }
 
     #[gpui::test]

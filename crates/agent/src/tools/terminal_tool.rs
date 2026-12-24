@@ -142,8 +142,8 @@ pub struct SandboxedTerminalToolInput {
     /// directory grants write access to its whole subtree. Prefer this over
     /// `allow_fs_write_all` whenever you can enumerate the paths. Requesting
     /// paths triggers a user approval prompt. Git metadata paths and project
-    /// `.zed` and `.agents/skills` folders cannot be requested and will never
-    /// be made writable while sandboxed.
+    /// `.zenith`, `.zed` and `.agents/skills` folders cannot be requested and
+    /// will never be made writable while sandboxed.
     #[cfg_attr(
         target_os = "linux",
         doc = "\nOn Linux, every path here must be a directory that already exists. \
@@ -163,8 +163,8 @@ pub struct SandboxedTerminalToolInput {
     /// enumerated up front.
     ///
     /// This is a broad escape hatch — prefer `fs_write_paths` whenever the
-    /// set of paths is known. Protected Git metadata and project `.zed` and
-    /// `.agents/skills` folders remain read-only.
+    /// set of paths is known. Protected Git metadata and project `.zenith`,
+    /// `.zed` and `.agents/skills` folders remain read-only.
     /// Requesting it triggers a user approval prompt.
     #[serde(default, alias = "allow_fs_write")]
     pub allow_fs_write_all: Option<bool>,
@@ -175,8 +175,8 @@ pub struct SandboxedTerminalToolInput {
     /// First try the narrower options (`allow_hosts`, `fs_write_paths`, or
     /// `allow_fs_write_all`); use this only when the command
     /// needs behavior the sandbox can't grant on a per-permission basis,
-    /// including commands that must write Git metadata or project `.zed` or
-    /// `.agents/skills` folders. Prefer file editing tools for those folders.
+    /// including commands that must write Git metadata or project `.zenith`,
+    /// `.zed` or `.agents/skills` folders. Prefer file editing tools for those folders.
     /// Requesting it triggers a user approval prompt.
     #[serde(default)]
     pub unsandboxed: Option<bool>,
