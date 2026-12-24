@@ -90,6 +90,7 @@ Reviews: rate limit T1 two rounds, menus T1 one round, release check T2 two Opus
 
 Plans are in `project-docs/plan/ui/feedback/`. All are approved. Their line numbers are from before the merge: re-check each one.
 
+0. First the sandbox work (see In Flight), then the **small beta.5 fixes**: hide the "Welcome to Zed AI" card (`crates/ai_onboarding`), lighten the README icon on dark themes, credit gpui in the licence list, make the bulb row respect a project's `disable_ai`, and one Opus security pass on `dev_container`, the remote command socket and dependency advisories.
 1. **What's New** (`2026-12-24-whats-new-plan.md`): Rust half of W1 (`notes.rs`), then W2 page, W3 notice, W4 menu and About links. `notes.rs` must accept exactly what `script/zenith-whats-new-check` accepts: one `Released: YYYY-MM-DD` outside code fences above `## Release body`; headings with no leading space.
 2. **Shared look** S1 → S3 → S4 (`2026-12-24-shared-look-plan.md`), one at a time.
 3. **One test app for the owner**, then ux-reviewer (Opus) on screenshots. It also shows everything marked "no" in section 2; check Close Tab on a pinned tab, and that one ⌘W closes only one tab.
@@ -124,7 +125,7 @@ Plans are in `project-docs/plan/ui/feedback/`. All are approved. Their line numb
 - Agent sandbox work goes first after the merge (owner).
 - The two old faults found in the app check were fixed on this branch, not later (owner).
 - Fix the deploy order in the product, not in the test: an overlap could be refused by a server that allows one connection.
-- **Proposed, not answered:** do these before beta.5 and ahead of What's New: hide the "Welcome to Zed AI" card, lighten the README icon, credit gpui, bulb row and `disable_ai`, one Opus security pass on `dev_container`, the remote command socket and dependency advisories. Ask the owner.
+- The small beta.5 fixes go after the sandbox work and ahead of What's New (owner). List: section 4, item 0.
 
 ### 9. Measurements
 
