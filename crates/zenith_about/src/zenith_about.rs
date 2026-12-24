@@ -39,6 +39,11 @@ pub(crate) fn release_version(version: &str) -> Option<semver::Version> {
         .filter(|v| !v.pre.as_str().starts_with("dev"))
 }
 
+/// Whether betas are offered to `version` while `zenith.updates.beta` is unset.
+pub fn offers_betas_by_default(version: &str) -> bool {
+    check::effective_beta(None, release_version(version).as_ref())
+}
+
 /// `"Alpha"` or `"Beta"` for a pre-release of that kind, `None` for a stable release, a dev
 /// build or any other string.
 pub fn release_tag_label(version: &str) -> Option<&'static str> {

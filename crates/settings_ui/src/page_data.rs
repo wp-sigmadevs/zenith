@@ -497,6 +497,7 @@ fn general_page(cx: &App) -> SettingsPage {
         ]
     }
 
+    #[expect(dead_code)] // Zenith lists `zenith_pages::updates_section` instead.
     fn auto_update_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Auto Update"),
@@ -546,7 +547,7 @@ fn general_page(cx: &App) -> SettingsPage {
             workspace_restoration_section(),
             scoped_settings_section(),
             privacy_section(),
-            auto_update_section(),
+            crate::zenith_pages::updates_section(),
             extensions_section(),
         )
         .into(),

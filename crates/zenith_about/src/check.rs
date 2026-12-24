@@ -50,7 +50,7 @@ pub struct UpdateSettings {
 
 /// Unset means "offer betas" only while running a pre-release, so a beta build keeps seeing
 /// newer betas; an explicit value always wins.
-fn effective_beta(setting: Option<bool>, current: Option<&semver::Version>) -> bool {
+pub(crate) fn effective_beta(setting: Option<bool>, current: Option<&semver::Version>) -> bool {
     setting.unwrap_or_else(|| current.is_some_and(|version| !version.pre.is_empty()))
 }
 

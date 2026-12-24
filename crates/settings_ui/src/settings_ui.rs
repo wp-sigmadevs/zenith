@@ -446,6 +446,8 @@ struct SettingsFieldMetadata {
     display_clear_button: bool,
     confirm_on_focus_out: bool,
     treat_missing_text_as_empty: bool,
+    /// Zenith: what a switch with no default shows; declaring it also skips "NO DEFAULT".
+    unset_shows: Option<bool>,
 }
 
 pub fn init(cx: &mut App) {
@@ -1198,6 +1200,7 @@ impl SettingsPageItem {
              cx: &mut Context<SettingsWindow>| {
                 let renderer = cx.default_global::<SettingFieldRenderer>().clone();
                 let (_, found) = setting_item.field.file_set_in(file.clone(), cx);
+                let declared = setting_item.metadata.as_ref().and_then(|m| m.unset_shows);
 
                 let renderers = renderer.renderers.borrow();
 
@@ -1205,7 +1208,7 @@ impl SettingsPageItem {
                     renderers.get(&AnySettingField::type_id(setting_item.field.as_ref()));
                 let field_renderer_or_warning =
                     field_renderer.ok_or("NO RENDERER").and_then(|renderer| {
-                        if cfg!(debug_assertions) && !found {
+                        if cfg!(debug_assertions) && !found && declared.is_none() {
                             Err("NO DEFAULT")
                         } else {
                             Ok(renderer)
@@ -5063,7 +5066,7 @@ fn render_text_field<T: From<String> + Into<String> + AsRef<str> + Clone>(
 fn render_toggle_button<B: Into<bool> + From<bool> + Copy>(
     field: SettingField<B>,
     file: SettingsUiFile,
-    _metadata: Option<&SettingsFieldMetadata>,
+    metadata: Option<&SettingsFieldMetadata>,
     title: &'static str,
     description: &'static str,
     _window: &mut Window,
@@ -5072,7 +5075,10 @@ fn render_toggle_button<B: Into<bool> + From<bool> + Copy>(
     let value = get_current_value(&SettingsStore::global(cx), &file, &field, cx);
     let (value, disabled) = value
         .map(|current_value| (*current_value.value, current_value.disabled))
-        .unwrap_or((false.into(), false));
+        .unwrap_or((
+            metadata.and_then(|m| m.unset_shows).unwrap_or(false).into(),
+            false,
+        ));
 
     let toggle_state = if value.into() {
         ToggleState::Selected

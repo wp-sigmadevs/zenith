@@ -2,8 +2,8 @@
 //! lists in a single line, so upstream's file stays untouched apart from that line.
 
 use crate::{
-    SettingField, SettingItem, SettingsPageItem, SettingsUiFile, SettingsWindow, USER,
-    render_settings_item_link,
+    SettingField, SettingItem, SettingsFieldMetadata, SettingsPageItem, SettingsUiFile,
+    SettingsWindow, USER, render_settings_item_link,
 };
 use gpui::{AnyElement, App, Context, Div, FontWeight, Stateful, transparent_black};
 use ui::{Tooltip, prelude::*};
@@ -183,6 +183,76 @@ pub(crate) fn rails_section() -> [SettingsPageItem; 2] {
                 },
             }),
             metadata: None,
+            files: USER,
+        }),
+    ]
+}
+
+/// General: Zenith's own updater (`zenith.updates`), in place of upstream's `auto_update` row.
+pub(crate) fn updates_section() -> [SettingsPageItem; 3] {
+    updates_section_for(zenith_about::ZENITH_VERSION)
+}
+
+/// `beta` has no default: unset means "betas while running a pre-release", so the switch takes
+/// that answer for the running `version`. A click writes an explicit value; reset unsets it.
+fn updates_section_for(version: &str) -> [SettingsPageItem; 3] {
+    [
+        SettingsPageItem::SectionHeader("Software Update"),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Automatic Updates",
+            description: "Check for new versions in the background. Nothing installs until you click.",
+            field: Box::new(SettingField {
+                organization_override: None,
+                json_path: Some("zenith.updates.check_automatically"),
+                pick: |settings_content| {
+                    settings_content
+                        .zenith
+                        .as_ref()?
+                        .updates
+                        .as_ref()?
+                        .check_automatically
+                        .as_ref()
+                },
+                write: |settings_content, value, _| {
+                    settings_content
+                        .zenith
+                        .get_or_insert_default()
+                        .updates
+                        .get_or_insert_default()
+                        .check_automatically = value;
+                },
+            }),
+            metadata: None,
+            files: USER,
+        }),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Beta Updates",
+            description: "Offer beta versions as well as stable ones. When you have not chosen, betas are offered only if this build is a pre-release.",
+            field: Box::new(SettingField {
+                organization_override: None,
+                json_path: Some("zenith.updates.beta"),
+                pick: |settings_content| {
+                    settings_content
+                        .zenith
+                        .as_ref()?
+                        .updates
+                        .as_ref()?
+                        .beta
+                        .as_ref()
+                },
+                write: |settings_content, value, _| {
+                    settings_content
+                        .zenith
+                        .get_or_insert_default()
+                        .updates
+                        .get_or_insert_default()
+                        .beta = value;
+                },
+            }),
+            metadata: Some(Box::new(SettingsFieldMetadata {
+                unset_shows: Some(zenith_about::offers_betas_by_default(version)),
+                ..Default::default()
+            })),
             files: USER,
         }),
     ]
@@ -483,6 +553,355 @@ mod tests {
         });
         cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
         assert_eq!(clicks.get(), 1);
+    }
+
+    /// One row of the "Software Update" section, drawn with the real switch and row chrome.
+    struct UpdateRowView {
+        window: Entity<SettingsWindow>,
+        item: SettingItem,
+    }
+
+    impl Render for UpdateRowView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let item = &self.item;
+            self.window.update(cx, |settings_window, cx| {
+                let field = item.field.as_any().downcast_ref::<SettingField<bool>>();
+                let control = crate::render_toggle_button(
+                    *field.expect("a bool field"),
+                    SettingsUiFile::User,
+                    item.metadata.as_deref(),
+                    item.title,
+                    item.description,
+                    window,
+                    cx,
+                );
+                let control = div()
+                    .debug_selector(|| "zenith-test-control".into())
+                    .child(control)
+                    .into_any_element();
+                render_settings_item(
+                    settings_window,
+                    item,
+                    SettingsUiFile::User,
+                    control,
+                    false,
+                    cx,
+                )
+            })
+        }
+    }
+
+    const AUTOMATIC: usize = 1;
+    const BETA: usize = 2;
+
+    fn update_item(version: &str, row: usize) -> SettingItem {
+        match updates_section_for(version).into_iter().nth(row) {
+            Some(SettingsPageItem::SettingItem(item)) => item,
+            _ => panic!("row {row} is a setting"),
+        }
+    }
+
+    fn update_row<'a>(
+        cx: &'a mut TestAppContext,
+        version: &str,
+        row: usize,
+    ) -> &'a mut VisualTestContext {
+        cx.update(|cx| {
+            init(cx);
+            <dyn fs::Fs>::set_global(fs::FakeFs::new(cx.background_executor().clone()), cx);
+        });
+        let item = update_item(version, row);
+        let (_, cx) = cx.add_window_view(|window, cx| UpdateRowView {
+            window: cx.new(|cx| SettingsWindow::test(window, cx)),
+            item,
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        cx
+    }
+
+    fn a11y_tree(cx: &mut VisualTestContext) -> serde_json::Value {
+        let json = cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json()
+        });
+        serde_json::from_str(&json.expect("an accessibility tree")).expect("valid JSON")
+    }
+
+    fn has_label(node: &serde_json::Value, label: &str) -> bool {
+        match node {
+            serde_json::Value::Object(map) => {
+                map.get("label").and_then(|value| value.as_str()) == Some(label)
+                    || map.values().any(|value| has_label(value, label))
+            }
+            serde_json::Value::Array(values) => values.iter().any(|value| has_label(value, label)),
+            _ => false,
+        }
+    }
+
+    /// What the switch named `title` shows, read from the accessibility tree.
+    fn switch_is_on(cx: &mut VisualTestContext, title: &str) -> bool {
+        let tree = a11y_tree(cx);
+        fn find<'a>(node: &'a serde_json::Value, title: &str) -> Option<&'a str> {
+            match node {
+                serde_json::Value::Object(map) => {
+                    if map.get("label").and_then(|label| label.as_str()) == Some(title)
+                        && let Some(toggled) = map.get("toggled").and_then(|t| t.as_str())
+                    {
+                        return Some(toggled);
+                    }
+                    map.values().find_map(|value| find(value, title))
+                }
+                serde_json::Value::Array(values) => {
+                    values.iter().find_map(|value| find(value, title))
+                }
+                _ => None,
+            }
+        }
+        match find(&tree, title) {
+            Some("True") => true,
+            Some("False") => false,
+            other => panic!("no switch state for {title:?}: {other:?} in {tree:#}"),
+        }
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// `zenith.updates.{check_automatically, beta}` as the user's own file has them.
+    fn user_updates(cx: &mut VisualTestContext) -> (Option<bool>, Option<bool>) {
+        cx.update(|_, cx| {
+            let updates = cx
+                .global::<SettingsStore>()
+                .get_content_for_file(settings::SettingsFile::User)
+                .and_then(|content| content.zenith.as_ref()?.updates.clone())
+                .unwrap_or_default();
+            (updates.check_automatically, updates.beta)
+        })
+    }
+
+    /// Section, titles, descriptions and keys; the shipped defaults; what each row writes.
+    #[gpui::test]
+    fn test_update_rows_defaults_and_keys(cx: &mut TestAppContext) {
+        let [header, automatic, beta] = updates_section();
+        assert!(matches!(
+            header,
+            SettingsPageItem::SectionHeader("Software Update")
+        ));
+        let rows = [
+            (
+                automatic,
+                "Automatic Updates",
+                "Check for new versions in the background. Nothing installs until you click.",
+                "zenith.updates.check_automatically",
+                Some(true),
+            ),
+            (
+                beta,
+                "Beta Updates",
+                "Offer beta versions as well as stable ones. When you have not chosen, betas are offered only if this build is a pre-release.",
+                "zenith.updates.beta",
+                None,
+            ),
+        ];
+        for (row, title, description, key, default) in rows {
+            let SettingsPageItem::SettingItem(item) = row else {
+                panic!("{title} is a setting");
+            };
+            assert_eq!((item.title, item.description), (title, description));
+            assert_eq!(item.files, USER, "a user-file-only row");
+            let field = item.field.as_any().downcast_ref::<SettingField<bool>>();
+            let field = field.expect("a bool field");
+            assert_eq!(field.json_path, Some(key));
+            cx.update(|cx| {
+                let store = SettingsStore::new(cx, &settings::default_settings());
+                assert_eq!(
+                    (field.pick)(store.raw_default_settings()).copied(),
+                    default,
+                    "{title}"
+                );
+                for value in [true, false] {
+                    let mut content = settings::SettingsContent::default();
+                    (field.write)(&mut content, Some(value), cx);
+                    let written = serde_json::to_value(&content).expect("serializes");
+                    let pointer = format!("/{}", key.replace('.', "/"));
+                    assert_eq!(
+                        written.pointer(&pointer),
+                        Some(&serde_json::Value::from(value)),
+                        "{title}"
+                    );
+                }
+            });
+        }
+    }
+
+    /// The General page lists these rows and no longer offers upstream's dead `auto_update`.
+    #[gpui::test]
+    fn test_general_page_has_software_update_not_auto_update(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            init(cx);
+            let keys: Vec<&str> = crate::page_data::settings_data(cx)
+                .iter()
+                .filter(|page| page.title == "General")
+                .flat_map(|page| page.items.iter())
+                .filter_map(|item| match item {
+                    SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                keys.contains(&"zenith.updates.check_automatically"),
+                "{keys:?}"
+            );
+            assert!(keys.contains(&"zenith.updates.beta"), "{keys:?}");
+            assert!(!keys.contains(&"auto_update"), "{keys:?}");
+        });
+    }
+
+    /// Unset `beta` shows what the updater does for this build and is not "Modified"; a click
+    /// writes the opposite explicitly; reset goes back to unset.
+    fn check_beta_row(cx: &mut TestAppContext, version: &str, unset_shows: bool) {
+        let cx = update_row(cx, version, BETA);
+        assert_eq!(switch_is_on(cx, "Beta Updates"), unset_shows, "{version}");
+        assert!(!has(cx, "zenith-settings-badge-Modified"), "{version}");
+
+        click(cx, "zenith-test-control");
+        assert_eq!(user_updates(cx), (None, Some(!unset_shows)), "{version}");
+        assert_eq!(switch_is_on(cx, "Beta Updates"), !unset_shows, "{version}");
+        assert!(has(cx, "zenith-settings-badge-Modified"), "{version}");
+
+        click(cx, "zenith-settings-reset");
+        assert_eq!(user_updates(cx), (None, None), "{version}");
+        assert_eq!(switch_is_on(cx, "Beta Updates"), unset_shows, "{version}");
+        assert!(!has(cx, "zenith-settings-badge-Modified"), "{version}");
+    }
+
+    #[gpui::test]
+    fn test_beta_unset_on_a_pre_release_shows_on(cx: &mut TestAppContext) {
+        check_beta_row(cx, "0.1.0-beta.3", true);
+    }
+
+    #[gpui::test]
+    fn test_beta_unset_on_a_stable_release_shows_off(cx: &mut TestAppContext) {
+        check_beta_row(cx, "0.1.0", false);
+    }
+
+    /// The updater treats a development build as no release, so no betas by default.
+    #[gpui::test]
+    fn test_beta_unset_on_a_dev_build_shows_off(cx: &mut TestAppContext) {
+        check_beta_row(cx, "0.0.0-dev.g7f63d1b", false);
+    }
+
+    #[gpui::test]
+    fn test_automatic_updates_row_toggles_and_resets(cx: &mut TestAppContext) {
+        let cx = update_row(cx, "0.1.0", AUTOMATIC);
+        assert!(switch_is_on(cx, "Automatic Updates"));
+        assert!(!has(cx, "zenith-settings-badge-Modified"));
+
+        click(cx, "zenith-test-control");
+        assert_eq!(user_updates(cx), (Some(false), None));
+        assert!(!switch_is_on(cx, "Automatic Updates"));
+        assert!(has(cx, "zenith-settings-badge-Modified"));
+
+        click(cx, "zenith-settings-reset");
+        assert_eq!(user_updates(cx), (None, None));
+        assert!(switch_is_on(cx, "Automatic Updates"));
+        assert!(!has(cx, "zenith-settings-badge-Modified"));
+    }
+
+    /// A row drawn the way the page draws it, through the debug "NO DEFAULT" gate.
+    struct PageItemView {
+        window: Entity<SettingsWindow>,
+        item: SettingsPageItem,
+    }
+
+    impl Render for PageItemView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let item = &self.item;
+            self.window.update(cx, |settings_window, cx| {
+                item.render(settings_window, 0, false, false, window, cx)
+            })
+        }
+    }
+
+    fn page_row(cx: &mut TestAppContext, item: SettingsPageItem) -> &mut VisualTestContext {
+        cx.update(|cx| {
+            init(cx);
+            crate::init_renderers(cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| PageItemView {
+            window: cx.new(|cx| SettingsWindow::test(window, cx)),
+            item,
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        cx
+    }
+
+    fn section_row(version: &str, row: usize) -> SettingsPageItem {
+        SettingsPageItem::SettingItem(update_item(version, row))
+    }
+
+    /// A bool row with no default in any settings file.
+    fn no_default_row(metadata: Option<Box<SettingsFieldMetadata>>) -> SettingsPageItem {
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "No Default",
+            description: "A switch without a default.",
+            field: Box::new(SettingField::<bool> {
+                organization_override: None,
+                json_path: None,
+                pick: |_| None,
+                write: |_, _, _| {},
+            }),
+            metadata,
+            files: USER,
+        })
+    }
+
+    /// The debug gate lets a row that declares its unset state draw its switch.
+    #[gpui::test]
+    fn test_page_draws_a_switch_for_declared_unset_rows(cx: &mut TestAppContext) {
+        for (version, row, title, on) in [
+            ("0.1.0-beta.3", BETA, "Beta Updates", true),
+            ("0.1.0", BETA, "Beta Updates", false),
+            ("0.1.0", AUTOMATIC, "Automatic Updates", true),
+        ] {
+            let cx = page_row(cx, section_row(version, row));
+            assert!(
+                !has_label(&a11y_tree(cx), "NO DEFAULT"),
+                "{version} {title}"
+            );
+            assert_eq!(switch_is_on(cx, title), on, "{version} {title}");
+        }
+    }
+
+    #[gpui::test]
+    fn test_page_keeps_no_default_warning_for_undeclared_rows(cx: &mut TestAppContext) {
+        for metadata in [None, Some(Box::new(SettingsFieldMetadata::default()))] {
+            let cx = page_row(cx, no_default_row(metadata));
+            assert_eq!(
+                has_label(&a11y_tree(cx), "NO DEFAULT"),
+                cfg!(debug_assertions)
+            );
+        }
+    }
+
+    /// The shipped section asks about the running build, not about a fixed version.
+    #[test]
+    fn test_updates_section_uses_the_running_version() {
+        let [_, _, SettingsPageItem::SettingItem(beta)] = updates_section() else {
+            panic!("the third row is a setting");
+        };
+        assert_eq!(
+            beta.metadata.and_then(|data| data.unset_shows),
+            Some(zenith_about::offers_betas_by_default(
+                zenith_about::ZENITH_VERSION
+            ))
+        );
     }
 
     /// The app, its CLI and its palette commands are all called "Zenith" on screen.
