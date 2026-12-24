@@ -481,6 +481,10 @@ fn zenith_esc_hint(cx: &App) -> Option<impl IntoElement + use<>> {
             .rounded_sm()
             .border_1()
             .border_color(cx.theme().colors().border_variant)
-            .child(Label::new("esc").size(LabelSize::XSmall).color(Color::Muted))
+            .child(
+                Label::new("esc")
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
     })
 }
