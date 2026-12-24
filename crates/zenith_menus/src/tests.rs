@@ -1,7 +1,4 @@
-use gpui::{
-    Action, App, BorrowAppContext as _, Menu, MenuItem, OwnedMenu, OwnedMenuItem, TestAppContext,
-    VisualTestContext,
-};
+use gpui::{Action, App, BorrowAppContext as _, Menu, MenuItem, TestAppContext, VisualTestContext};
 use project::Project;
 use settings::{Settings as _, SettingsContent, SettingsStore};
 use util::path_list::PathList;
@@ -985,7 +982,7 @@ fn fake_upstream(_: &mut App) -> Vec<Menu> {
     vec![menu("Zed", vec![item("About Zed", "zed::About")])]
 }
 
-fn navbar_checked(menus: &[OwnedMenu]) -> bool {
+fn navbar_checked(menus: &[Menu]) -> bool {
     let tools = menus
         .iter()
         .find(|menu| menu.name == "Tools")
@@ -994,16 +991,14 @@ fn navbar_checked(menus: &[OwnedMenu]) -> bool {
         .items
         .iter()
         .find_map(|item| match item {
-            OwnedMenuItem::Submenu(menu) if menu.name == "IDE Features" => Some(menu),
+            MenuItem::Submenu(menu) if menu.name == "IDE Features" => Some(menu),
             _ => None,
         })
         .expect("IDE Features");
     ide.items
         .iter()
         .find_map(|item| match item {
-            OwnedMenuItem::Action { name, checked, .. } if name == "Navigation Bar" => {
-                Some(*checked)
-            }
+            MenuItem::Action { name, checked, .. } if name == "Navigation Bar" => Some(*checked),
             _ => None,
         })
         .expect("Navigation Bar item")
@@ -3240,7 +3235,7 @@ async fn unit_actions_toggle_like_the_menu(cx: &mut TestAppContext) {
     }
 }
 
-fn minimap_checked(menus: &[OwnedMenu]) -> Option<bool> {
+fn minimap_checked(menus: &[Menu]) -> Option<bool> {
     view_checked(menus, "Minimap")
 }
 
@@ -3278,16 +3273,16 @@ fn view_menu_minimap_follows_the_setting(cx: &mut TestAppContext) {
 }
 
 /// The check mark of the View item `label`, in a submenu or flattened off macOS ("Parent: label").
-fn view_checked(menus: &[OwnedMenu], label: &str) -> Option<bool> {
-    fn walk(items: &[OwnedMenuItem], label: &str) -> Option<bool> {
+fn view_checked(menus: &[Menu], label: &str) -> Option<bool> {
+    fn walk(items: &[MenuItem], label: &str) -> Option<bool> {
         let flattened = format!(": {label}");
         items.iter().find_map(|item| match item {
-            OwnedMenuItem::Action { name, checked, .. }
+            MenuItem::Action { name, checked, .. }
                 if name == label || name.ends_with(&flattened) =>
             {
                 Some(*checked)
             }
-            OwnedMenuItem::Submenu(menu) => walk(&menu.items, label),
+            MenuItem::Submenu(menu) => walk(&menu.items, label),
             _ => None,
         })
     }
@@ -3514,11 +3509,11 @@ fn gate_greys_search_and_navbar_rows_only_when_their_feature_is_off() {
 }
 
 /// The `disabled` flag of the menu-bar row `label` (any menu, submenus included).
-fn row_disabled(menus: &[OwnedMenu], label: &str) -> Option<bool> {
-    fn walk(items: &[OwnedMenuItem], label: &str) -> Option<bool> {
+fn row_disabled(menus: &[Menu], label: &str) -> Option<bool> {
+    fn walk(items: &[MenuItem], label: &str) -> Option<bool> {
         items.iter().find_map(|item| match item {
-            OwnedMenuItem::Action { name, disabled, .. } if name == label => Some(*disabled),
-            OwnedMenuItem::Submenu(menu) => walk(&menu.items, label),
+            MenuItem::Action { name, disabled, .. } if name == label => Some(*disabled),
+            MenuItem::Submenu(menu) => walk(&menu.items, label),
             _ => None,
         })
     }
@@ -3705,7 +3700,7 @@ fn open_recent_rows(cx: &mut App) -> Vec<String> {
         .items
         .iter()
         .find_map(|item| match item {
-            OwnedMenuItem::Submenu(menu) if menu.name == "Open Recent" => Some(menu),
+            MenuItem::Submenu(menu) if menu.name == "Open Recent" => Some(menu),
             _ => None,
         })
         .expect("Open Recent submenu");
@@ -3713,7 +3708,7 @@ fn open_recent_rows(cx: &mut App) -> Vec<String> {
         .items
         .iter()
         .filter_map(|item| match item {
-            OwnedMenuItem::Action { name, action, .. }
+            MenuItem::Action { name, action, .. }
                 if action.name() == "zenith_menus::OpenRecentProject" =>
             {
                 Some(name.to_string())

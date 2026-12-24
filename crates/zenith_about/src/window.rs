@@ -137,7 +137,7 @@ impl AboutWindow {
             }),
             updater,
             app_icon: Arc::new(Image::from_bytes(
-                ImageFormat::Png,
+                ImageFormat::PNG,
                 include_bytes!("../../zed/resources/app-icon@2x.png").to_vec(),
             )),
             sha,

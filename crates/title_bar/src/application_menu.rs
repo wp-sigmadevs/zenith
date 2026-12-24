@@ -379,23 +379,23 @@ impl Render for ApplicationMenu {
 /// checked, action or submenus, so toggling a Tools check mark rebuilds the menu. Compares in
 /// place; nothing is cloned when the menus match.
 fn zenith_menus_changed(entries: &[MenuEntry], cx: &gpui::App) -> bool {
-    fn menu_changed(a: &OwnedMenu, b: &OwnedMenu) -> bool {
+    fn menu_changed(a: &Menu, b: &Menu) -> bool {
         a.name != b.name
             || a.disabled != b.disabled
             || a.items.len() != b.items.len()
             || a.items.iter().zip(&b.items).any(|(a, b)| match (a, b) {
-                (OwnedMenuItem::Separator, OwnedMenuItem::Separator) => false,
-                (OwnedMenuItem::Submenu(a), OwnedMenuItem::Submenu(b)) => menu_changed(a, b),
-                (OwnedMenuItem::SystemMenu(a), OwnedMenuItem::SystemMenu(b)) => a.name != b.name,
+                (MenuItem::Separator, MenuItem::Separator) => false,
+                (MenuItem::Submenu(a), MenuItem::Submenu(b)) => menu_changed(a, b),
+                (MenuItem::SystemMenu(a), MenuItem::SystemMenu(b)) => a.name != b.name,
                 (
-                    OwnedMenuItem::Action {
+                    MenuItem::Action {
                         name: a_name,
                         action: a_action,
                         checked: a_checked,
                         disabled: a_disabled,
                         ..
                     },
-                    OwnedMenuItem::Action {
+                    MenuItem::Action {
                         name: b_name,
                         action: b_action,
                         checked: b_checked,
@@ -621,7 +621,7 @@ mod tests {
 
 #[cfg(test)]
 mod zenith_menu_tests {
-    use gpui::{Menu, MenuItem, OwnedMenuItem, TestAppContext, UpdateGlobal};
+    use gpui::{Menu, MenuItem, TestAppContext, UpdateGlobal};
     use settings::{Settings, SettingsStore};
 
     use crate::application_menu::{ApplicationMenu, OpenApplicationMenu};
@@ -649,7 +649,7 @@ mod zenith_menu_tests {
             app_menu.read_with(cx, |menu, _| {
                 matches!(
                     menu.entries[0].menu.items[0],
-                    OwnedMenuItem::Action { checked: true, .. }
+                    MenuItem::Action { checked: true, .. }
                 )
             })
         };

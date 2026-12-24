@@ -1848,7 +1848,7 @@ mod tests {
         let request = cx.update(|cx| {
             OpenRequest::parse(
                 RawOpenRequest {
-                    urls: vec!["zed://git/commit/HEAD~1?repo=path/to/repo".into()],
+                    urls: vec!["zenith://git/commit/HEAD~1?repo=path/to/repo".into()],
                     ..Default::default()
                 },
                 cx,
@@ -1866,7 +1866,7 @@ mod tests {
         let request = cx.update(|cx| {
             OpenRequest::parse(
                 RawOpenRequest {
-                    urls: vec!["zed://git/commit/topic%231?repo=path/to/repo".into()],
+                    urls: vec!["zenith://git/commit/topic%231?repo=path/to/repo".into()],
                     ..Default::default()
                 },
                 cx,
@@ -1902,7 +1902,7 @@ mod tests {
                 OpenRequest::parse(
                     RawOpenRequest {
                         urls: vec![
-                            "zed://git/commit/--output=/tmp/victim.txt?repo=path/to/repo".into()
+                            "zenith://git/commit/--output=/tmp/victim.txt?repo=path/to/repo".into()
                         ],
                         ..Default::default()
                     },
@@ -1919,7 +1919,8 @@ mod tests {
                 OpenRequest::parse(
                     RawOpenRequest {
                         urls: vec![
-                            "zed://git/commit/%2D-output=/tmp/victim.txt?repo=path/to/repo".into()
+                            "zenith://git/commit/%2D-output=/tmp/victim.txt?repo=path/to/repo"
+                                .into()
                         ],
                         ..Default::default()
                     },

@@ -24502,6 +24502,7 @@ dependencies = [
  "assets",
  "chrono",
  "gpui",
+ "gpui_platform",
  "menu",
  "settings",
  "theme",
