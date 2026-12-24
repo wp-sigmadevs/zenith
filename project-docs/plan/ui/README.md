@@ -45,7 +45,8 @@ Each plan ends with §10 Open questions (about 300 in total). Answer the ones fo
 - Not buildable as drawn: "Kept, Undo" after Keep in agent review (upstream ActionLog cannot undo a keep, UI-51); extension trust/verified/checksum (no registry support, UI-49); Accounts half of UI-52 (no plan 33 service).
 - Doc fix done 2026-12-05: `gpui-ui-engineer.md` and plan 15 now say the kit lives in `zenith_ui`; `zenith_core` superseded: not built.
 - Mockup gap audit 2026-12-24 (102 boards against the code, build chunks, owner decisions): [feedback/2026-12-24-mockup-gap-audit.md](feedback/2026-12-24-mockup-gap-audit.md).
-- Beta.5 build plans 2026-12-24: [updater rate limit](feedback/2026-12-24-updater-rate-limit-plan.md), [shared look S1, S3, S4](feedback/2026-12-24-shared-look-plan.md).
+- Beta.5 build plans 2026-12-24: [updater rate limit](feedback/2026-12-24-updater-rate-limit-plan.md), [shared look S1, S3, S4](feedback/2026-12-24-shared-look-plan.md), [Settings window restyle](feedback/2026-12-24-settings-restyle-plan.md) (approved).
+- Menus against the menu boards 2026-12-24: [feedback/2026-12-24-menu-board-diff.md](feedback/2026-12-24-menu-board-diff.md).
 - Owner app feedback 2026-12-02 (12 items, screenshots, batches, status): [feedback/2026-12-02.md](feedback/2026-12-02.md).
 
 ## Build status (code audit 2026-12-14, branch `ui/00-design-tokens` @ `2a0f30da16`)
