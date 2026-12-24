@@ -100,8 +100,8 @@ Full list with shas: archive §4. Open items:
 
 **Beta.5 list (owner, 2026-12-24):**
 
-- Settings > General > Software Update: Automatic Updates and Beta Updates switches, in place of the dead "Auto Update" row. In progress.
-- Updater, rate limit (T1): the message says when to try again, and a button opens the release page. See UI-13, "Beta.5 follow-ups".
+- Settings > General > Software Update: Automatic Updates and Beta Updates switches, in place of the dead "Auto Update" row. Built 2026-12-24, not seen in the app.
+- Updater, rate limit (T1): the message says when to try again, and a blocked request gets its own words. See UI-13, "Beta.5 follow-ups".
 - Updater, fallback (T2, Opus plan first): when the GitHub API refuses, find the version through the public release page. See UI-13.
 - Mockup chunks, in the order of `project-docs/plan/ui/feedback/2026-12-24-mockup-gap-audit.md` §4, starting with S1.
 

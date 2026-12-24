@@ -354,9 +354,11 @@ Report: first line DONE|PARTIAL|BLOCKED; files changed; each gate with exit code
 
 ## Beta.5 follow-ups (owner, 2026-12-24; not built)
 
+Build plan: [feedback/2026-12-24-updater-rate-limit-plan.md](feedback/2026-12-24-updater-rate-limit-plan.md).
+
 Why: the updater calls `api.github.com` without signing in, which GitHub limits to 60 requests an hour per IP address. Offices and VPNs share that number. A beta.3 user got "GitHub is limiting requests. Try again later." while updating to beta.4.
 
-1. **Say when, and offer a way out (T1).** Show the reset time in local time when GitHub sent one (`rate_limited_until`), and the current wording when it did not. Add a button that opens the release page.
+1. **Say when, and offer a way out (T1).** Show the reset time in local time when GitHub sent one (`rate_limited_until`), and the current wording when it did not. The button that opens the release page already exists on every failed check.
 2. **Fallback without the API (T2: untrusted input; Opus plan and security review first).** When the API answers with a rate limit, get the version from the public release pages. To settle in the plan:
    - which page to read. `releases/latest` redirects to the newest normal release; betas are published as normal releases since `0f730b22be`, so the Beta Updates setting must still be applied to the tag;
    - the DMG size, which today comes from the API (`dmg_size`) and caps the download;
