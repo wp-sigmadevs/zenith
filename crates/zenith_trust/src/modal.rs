@@ -13,6 +13,7 @@ const BULLET_TASKS: &str = "Tasks and debug sessions do not start";
 const BULLET_LSP: &str = "Project language servers stay off";
 const BULLET_SETTINGS: &str =
     "Project settings, Zed Agent skills and project MCP servers are ignored";
+const BULLET_DEV_CONTAINERS: &str = "Dev containers do not start";
 const BODY: &str = "Zenith can run code that comes with a project. Only trust it if you know where it came from. In Restricted Mode you can still read and edit files. Formatting can still run a project's own Prettier.";
 const KEYS_HINT: &str = "Press Enter to trust, Escape to stay in Restricted Mode.";
 /// Rows the folder list shows before it scrolls (96 px, 24 px rows, 4 px gaps).
@@ -241,6 +242,13 @@ fn bullets(legacy: bool, cx: &App) -> impl IntoElement {
             IconName::Lock,
             BULLET_SETTINGS,
             Some(settings_sub),
+            cx,
+        ))
+        .child(bullet(
+            3,
+            IconName::Box,
+            BULLET_DEV_CONTAINERS,
+            Some(".devcontainer"),
             cx,
         ))
 }
