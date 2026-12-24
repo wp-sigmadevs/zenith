@@ -1,49 +1,58 @@
-## Handoff — Zenith — 2026-12-24 night, home
+## Handoff — Zenith — 2026-12-24 late night, home
 
-The only brief. It replaces the office one (`git show e7f4a1aa3e:.claude/handoff-2026-12-24-evening.md`).
+The only brief. It replaces `handoff-bd6e13d8-…` (`git show ff8f4c5888:.claude/handoff-bd6e13d8-49d6-4c56-8a6d-4b866d3eb9d9.md`).
 
 ### Resume With
 
-> Read this file. We are on `sync/upstream-61d4003` at home. Gates, reviews and the app check are done. Continue at "Now" below. Do not merge into `ui/00-design-tokens` or push without my word.
+> Read this file. We are on `sync/upstream-61d4003` at home. The upstream merge is reviewed, fixed and checked on screen. Do step 5, the docs (list under "The Zed merge"), then report and wait. Do not merge into `ui/00-design-tokens` or push without my word.
 
 ### Start With
 
 `/sc-status`, then `git status -sb`, `git log --oneline -8` and `df -h ~` (never build under 30 GiB).
 
-### Now (2026-12-24, late night)
+### In Flight
 
-1. Two small fixes the owner approved for this branch, both older than the merge. Check `git log` for whether they are in:
-   - **First window is 640x400 on a fresh profile.** With no saved size, gpui's `default_bounds` copies the active window, which is the splash card (`crates/zenith_splash/src/zenith_splash.rs`).
-   - **Trust dialog:** a long parent folder path runs under the "Parent folder" badge (`scope_row`, `crates/zenith_trust/src/modal.rs`).
-   Then one Sonnet review of that diff.
-2. Step 5 docs (list under "Left to do").
-3. Report, the owner's "go", merge into `ui/00-design-tokens`, push on the owner's word, delete the sync branch.
-4. First job after the merge, before What's New: the agent sandbox hardening the owner approved. Details are in Claude's private memory on the home Mac (`sandbox-nested-settings-gap`), not here.
+1. Step 5 docs: not started.
+2. Then: report, the owner's "go", merge commit into `ui/00-design-tokens`, push on the owner's word, delete the sync branch, one manual CI run with `release-dmg-test` (cold, about 2 hours).
+3. First job after the merge, before What's New: the agent sandbox work the owner approved. Details are in Claude's private memory on the home Mac (`sandbox-nested-settings-gap`), not here, because this repo is public.
 
 ### Done: reviews (step 3)
 
-Four round 1 reviews (Opus code, Opus security, Sonnet code, Sonnet accessibility), then Opus rounds 2 and 3 on the fixes and one extra narrow round the owner allowed. No open MUST; conflict resolutions reported clean. Pushed up to `6f1215755d`.
+Four round 1 reviews (Opus code, Opus security, Sonnet code, Sonnet accessibility), then Opus rounds 2 and 3 on the fixes and one extra narrow round the owner allowed. No open MUST; conflict resolutions reported clean. Then one Sonnet pass, two rounds, on the last three commits below: no MUST.
 
 | Commit | Fix |
 |---|---|
 | `0224956512`, `4e1138b34c` | Zenith's own settings, their backups and the keymap stay out of edit predictions |
 | `d39ecf9ec6`, `f2c88f8da7` | Deploy holds the upload slot until the old session closed; a re-save of the same file waits too |
 | `cad4969c71`, `56eeea5741`, `6f1215755d` | Trust dialog fits a short window, scrolls by keyboard, fixed scrollbar |
+| `e414518d64` | First window on a fresh profile opens at the normal size, not the splash card's 640x400 |
+| `5d8990cf84`, `cb437b2d71` | Trust dialog: long parent folder wraps, scrolls after about 4 lines, buttons stay in view |
 | `ebd2a46db8`, `7df5792782`, `c4d5af4ca3` | Format, comments, one doc row |
 
 Gates after the fixes: `zenith_deploy` + `zenith_trust` 446 passed, then `zenith_trust` 75 of 75 at `6f1215755d`; `language`, `settings`, `settings_ui`, `edit_prediction` 451 passed; clippy on the touched crates and `cargo check --locked -p zenith -p zed` rc 0.
 
 ### Done: app check (step 4)
 
-Dev binary (`cargo build --locked -p zed`), throwaway `--user-data-dir`, at `6f1215755d`. Fine on screen: start with the default and the JetBrains keymap, rails, Bangla, terminal prompt icons, Search Everywhere heading, Recent Files, Find in Files, right-click, bulb and ⋮ menus, ⇧⌘I, trust dialog at 640x400, About, Software Update. ⌘E starts on the **first** file; only the Switcher (⌃Tab) picks the previous one. Not seen: dragging the trust scrollbar, the trust dialog at 360 px width.
+Dev binary (`cargo build --locked -p zed`), throwaway `--user-data-dir`, at `6f1215755d`. Fine on screen: start with the default and the JetBrains keymap, rails, Bangla, terminal prompt icons, Search Everywhere heading, Recent Files, Find in Files, right-click, bulb and ⋮ menus, ⇧⌘I, trust dialog at 640x400, About, Software Update. ⌘E starts on the **first** file; only the Switcher (⌃Tab) picks the previous one. Not seen: dragging the trust scrollbar, the trust dialog at 360 px width. Rebuilt at `5d8990cf84` with a fresh profile: first window 1536x1096, whole parent folder path readable. `cb437b2d71` itself was not opened in the app.
+
+### What Failed
+
+- The first test for the Deploy overlap passed on the broken code: the fake server closed instantly. It needed a fake that hangs (`disconnect_hang`).
+- The first scrollbar on the trust dialog sat on the scrolling element and moved away with the text. It now sits on a wrapper that does not scroll.
+- The first test for the window size called the helper only, so removing the real hook line left it green. It now opens a window through `Workspace::new_local`.
+- Expecting ⌘E to start on the second file: wrong. Only the Switcher (⌃Tab) does.
 
 ### Blockers
 
-- Merge: needs the two fixes, the docs, then the owner's "go". Push needs its own word.
+- Merge: needs the docs, then the owner's "go". Push needs its own word.
 
 ### Worktrees
 
 none (main checkout only).
+
+### Files Touched
+
+See the commit table; `git diff --stat 311cb9d88a..HEAD` has the rest.
 
 ### The Zed merge
 
@@ -59,22 +68,11 @@ Plan, decisions, reasons: `project-docs/plan/ui/feedback/2026-12-24-upstream-mer
 | `0ff7772fd1`, `581a0140a6` | Font test fix; menu-shortcut audit rows updated |
 | newest `test(terminal): …` | Two terminal tests adapted to the new gpui types |
 
-**Open points**
-- Three rails tests lost their check that the item paints the selected icon, because gpui's test helpers are gone. The reviewer should judge whether the unit test of the colour function is enough.
-- The right-click "AI Actions" submenu now has one row and disappears when nothing is selected. Look at it in the app.
-- Users who bound `assistant::InlineAssist` themselves will probably see a keymap error. Line for the beta.5 notes (no file yet): "The Inline Assistant is gone. If your keymap binds `assistant::InlineAssist`, change it to `agent::AddSelectionToThread`."
-- ⇧⌘I is also upstream's Format key on macOS; our binding wins, as it did before the merge.
-- `459f243c2f` puts 4 lines plus a comment in an upstream file, over the one-line hook rule. The reviewer judges it.
-- `db69bf0f18` waits up to 5 s for a server to close, so "Uploaded" can show late.
+**Still true for users**
+- Line for the beta.5 notes (no file yet): "The Inline Assistant is gone. If your keymap binds `assistant::InlineAssist`, change it to `agent::AddSelectionToThread`."
+- "Uploaded" can show up to 5 s late (Deploy waits for the server to close).
 
-**Left to do, in order** (steps 1 to 4 are done)
-3. Reviews: Opus code-reviewer and Opus security-engineer on the full diff, then the fix diff only, cap 3. `git show --remerge-diff <merge commit>` shows only our conflict resolutions. Points to press on: `util/src/command.rs` and `command/darwin.rs` (no `derive(Debug)` on `Command`: it would print environment secrets), the trust dialog text, the sandbox protecting both `.zenith` and `.zed`, `http_proxy`. One Sonnet review for the compile fixes and the Inline Assistant removal. Accessibility for the new trust bullet.
-4. On screen, in a dev build with a throwaway `--user-data-dir`, never the owner's signed-in install: starts with the macOS default and JetBrains keymaps; terminal prompt glyphs and Bangla text; menu bar, bulb menu, right-click and ⋮ menus; ⇧⌘I adds to the agent thread; trust dialog; Search Everywhere and Find in Files; rails; splash, About, Software Update. Quit any running Zenith first, or the new build hands over to it.
-5. Docs: plan 02 (gpui hooks gone, `sandboxing.rs` line in), plan 13, `sync-log.md`, fork-findings font entry, HANDOFF, UI-07b Q5, UI-51.
-6. Report to the owner, wait for "go", merge into `ui/00-design-tokens`, push on the owner's word, delete the sync branch.
-7. After that, one manual CI run with `release-dmg-test` (cold, about 2 hours).
-
-   Step 5 note: the DOCS router, the agent files, the fork-findings font entry and HANDOFF's font test line are already done. HANDOFF's "~2000 lines" of gpui changes is still wrong (about 160). Record the app check (above).
+**Step 5 docs, the next job:** plan 02 (gpui hooks gone, `sandboxing.rs` line in, one new hook line in `workspace.rs`: `zenith_first_window`), plan 13, `sync-log.md`, HANDOFF §2 (merge state, app check; its "~2000 lines" of gpui changes is really about 160), UI-07b Q5, UI-51. Already done: DOCS router, agent files, fork-findings, HANDOFF's font test line.
 
 ### 2. Finished today (on `ui/00-design-tokens`)
 
@@ -123,14 +121,10 @@ Plans are in `project-docs/plan/ui/feedback/`. All are approved. Their line numb
 
 ### 7. Decisions tonight
 
-- Three Settings texts about Zed's own services, and upstream's `docs/src/ai/sandboxing.md`, stay as they are (owner: "go with your picks").
-- Gmail, NoorJar, Plinth, Magic UI, `example-skills` and 20 design skills are off for this project on the home Mac (`.claude/settings.local.json`, git-ignored). The office Mac is unchanged.
+- Agent sandbox work goes first after the merge (owner).
+- The two old faults found in the app check were fixed on this branch, not later (owner).
 - Fix the deploy order in the product, not in the test: an overlap could be refused by a server that allows one connection.
-
-### 8. What Failed
-
-- First full suite run: stopped by our own disk guard at under 20 GiB, 123 of 5467 tests started. Its 12 "failures" were SIGINT.
-- Editing `.claude/settings.local.json` from Claude: Supercharger blocks it. The owner ran a script with `!`.
+- **Proposed, not answered:** do these before beta.5 and ahead of What's New: hide the "Welcome to Zed AI" card, lighten the README icon, credit gpui, bulb row and `disable_ai`, one Opus security pass on `dev_container`, the remote command socket and dependency advisories. Ask the owner.
 
 ### 9. Measurements
 
@@ -146,35 +140,47 @@ Plans are in `project-docs/plan/ui/feedback/`. All are approved. Their line numb
 | Disk | test builds took 49 GiB free down to 17 | clearing build folders beyond the 4 newest: 752 folders, 22.4 GiB |
 
 Suite 1 as a whole was not rerun after `db69bf0f18`; only `zenith_deploy` was.
+| After the review fixes, at `c4d5af4ca3` | 446 passed, 1 skipped | `zenith_deploy` + `zenith_trust` |
+| Settings and predictions | 451 passed, rc 0 | `language`, `settings`, `settings_ui`, `edit_prediction` |
+| Last code change, `cb437b2d71` | 456 of 456, 9.997 s; clippy rc 0; `cargo check` rc 0 | `workspace` + `zenith_trust` |
+| First window, fresh profile | 640x400 before, 1536x1096 after | window list of the dev binary |
+| Trust buttons at 360x400, long folder | 69 px outside the dialog before, inside after | `test_a_long_parent_folder_wraps_before_its_badge` |
+| Old build folders beyond the 4 newest | 957 folders, 17.2 GiB; later 922 folders, disk 29 to 54 GiB free | twice in one night |
+
+The full suites were not rerun after the review fixes; only the crates above were.
 
 ### 10. Rejected and dead ends
 
-- Taking the picker fix from upstream: their current `picker.rs` is the same as at `61d40031a8`, so there is none.
+- Taking the picker fix from upstream: their current `picker.rs` is the same as at `61d40031a8`.
 - Calling the deploy failure flaky: it failed 40 of 40 runs and at seed 0.
-- A project CLAUDE.md diet: it is 4,575 bytes, under its 8 KB budget. Session-start size comes from connected servers, skills and hooks.
+- A test that the rail icon is painted in the selected colour: needs gpui's `bench-support`, and `HeadlessAppContext` does not work with `Project::test`.
 
 ### 11. Open questions
 
-- Is Magic UI really off? Gmail, NoorJar and Plinth were confirmed blocked; Magic UI was not. `/mcp` settles it.
-- Why the detached disconnect now runs after the next connect: inferred to be the new gpui's task order, not traced. The fix does not depend on it.
-- Does upstream's font fix cover our Nerd Font on screen? Tests pass; the app check decides.
+- Does "Stay restricted" on a link from outside the project block tasks for the whole window? From code reading only (`trusted_worktrees.rs`, `run_gate.rs`). One test settles it.
+- On a small laptop the first window asks for the full display height. macOS should keep it under the menu bar: not checked.
+- Not seen in the app: dragging the trust scrollbar, the trust dialog at 360 px width, the scrolling folder path.
 - The release check on GitHub's own macOS and Linux runners: never run.
 
 ### 12. Reproduce
 
 ```sh
 unset DEVELOPER_DIR; export CARGO_INCREMENTAL=0     # home only; the office needs DEVELOPER_DIR
-cargo nextest run --locked --no-fail-fast -p zenith_search -p picker      # 217 passed
-cargo nextest run --locked --no-fail-fast -p zenith_deploy                # 368 passed
+cargo nextest run --locked --no-fail-fast -p workspace -p zenith_trust    # 456 passed
+cargo nextest run --locked --no-fail-fast -p zenith_deploy                # 370 passed, 1 skipped
 P=(); for d in crates/zenith*; do P+=(-p $(basename $d)); done
 cargo nextest run --locked --no-fail-fast $P -p zed -p editor -p workspace -p settings_ui
+cargo build --locked -p zed && target/debug/zed --user-data-dir <empty folder> <project>   # app check, never the owner's profile
 ```
 
-gpui source: `~/.cargo/git/checkouts/gpui-*/ae35287/`. The picker cause is `scroll_to_reveal_item` in `crates/gpui/src/elements/list.rs`: with unmeasured rows it sets `PendingScroll::Reveal { space_above: 0 }`.
+gpui source: `~/.cargo/git/checkouts/gpui-*/ae35287/`.
 
 ### 13. Issues
 
 - **NOT DONE:** step 5 docs, merge.
+- **RISK:** a parent folder path longer than about 4 lines scrolls only by mouse or trackpad (`scope_row`, `crates/zenith_trust/src/modal.rs`). Fix: the keyboard scrolling and scrollbar that `scrolling_body` has. After the merge.
+- **RISK:** a fresh profile whose very first window is SSH (`crates/recent_projects/src/remote_connections.rs`) or a call (`join_in_room_project`) can still open at 640x400: both skip `zenith_first_window`.
+- **RISK:** a profile that already saved the tiny size keeps it until the window is resized. Line for the beta.5 notes.
 - **BROKEN:** the "Welcome to Zed AI" card (`crates/ai_onboarding`) breaks the naming rule. After the merge.
 - **RISK:** README file icon nearly black on dark themes (icon pack). After the merge.
 - **RISK:** trust dialog buttons fall outside a window under about 320 px high with 4 or more folders.

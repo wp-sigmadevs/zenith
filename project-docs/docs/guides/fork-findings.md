@@ -704,3 +704,13 @@ caffeinate -i ./script/bundle-mac aarch64-apple-darwin
 ### 2026-12-24 (home): behaviour changes in the external gpui (`ae352876`)
 - **`ListState::scroll_to_reveal_item` puts the row at the very top when the rows above it are not measured**, which is always so right after `reset`. Search Everywhere lost its first group heading. `Picker::matches_updated` now stays at the top when the selected row is one of the first 8 (`459f243c2f`). Any other list that resets and then reveals has the same trap.
 - **Do not rely on a detached task running before the next await.** `zenith_deploy` detached a disconnect, then connected again; on the new gpui the connect ran first and two sessions overlapped. Await the close, with a timeout (`db69bf0f18`).
+
+### 2026-12-24 (home, night): engineering notes from the merge reviews
+- **The first window copies the active window's size.** With no saved bounds, gpui's `default_bounds` cascades from the active window, and at startup that is the 640x400 splash card. `zenith_first_window` in `workspace.rs` passes the display's default bounds until a project window exists (`e414518d64`). SSH and call windows do not go through it.
+- **A scrollbar must not sit on the element that scrolls**, or it moves away with the content. Put it on a wrapper that does not scroll (`6f1215755d`, `scrolling_body` in `zenith_trust`).
+- **A long path in a flex row needs three things:** `min_w_0` on the column, `max_w_full` on the text, and a height cap if a fixed footer follows. Without the cap a very long folder pushed the trust buttons 69 px out of the dialog at 360x400 (`cb437b2d71`).
+- **A fake that answers instantly hides ordering bugs.** The Deploy overlap test passed on the broken code until the fake server's disconnect could hang (`disconnect_hang`, `d39ecf9ec6`).
+- **Test the hook, not only the helper.** A test that called `zenith_first_window` directly could not notice the hook line being removed; opening through `Workspace::new_local` does.
+- **Adding a Zenith settings file or type means adding it to the edit prediction exclusions** in `assets/settings/default.json`. `test_default_settings_cover_zenith_settings_files` guards the known ones. A custom data folder is not covered.
+- **App check without touching the installed app:** `target/debug/zed --user-data-dir <empty folder> <project>`. The menu bar then says "zed", because it is a bare binary and not a bundle.
+- **Selection on opening:** Recent Files (⌘E) starts on the first file, the Switcher (⌃Tab) on the previous one.
