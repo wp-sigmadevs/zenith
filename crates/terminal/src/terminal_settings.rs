@@ -93,7 +93,7 @@ impl settings::Settings for TerminalSettings {
                 FontFallbacks::from_fonts(
                     fallbacks
                         .into_iter()
-                        .map(|family| family.0.to_string())
+                        .map(|family| family.into_gpui().to_string())
                         .collect(),
                 )
             }),
@@ -336,7 +336,11 @@ mod tests {
                 .get::<TerminalSettings>(None)
                 .font_features
                 .as_ref()
-                .map(|features| features.tag_value_list().to_vec()),
+                .map(|features| {
+                    let tags = features.tag_value_list().iter();
+                    tags.map(|(tag, value)| (tag.to_string(), *value))
+                        .collect::<Vec<_>>()
+                }),
             Some(expected.clone())
         );
         let buffer = store

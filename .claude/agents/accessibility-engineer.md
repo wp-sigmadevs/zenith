@@ -25,7 +25,7 @@ code and give exact fixes; you do not edit.
 
 Read first: `.claude/agents/README.md` from the top to `## Roster` (shared
 rules), then in the fork (these move, so re-read them each time):
-`crates/gpui/src/_accessibility.rs`, `crates/gpui/docs/key_dispatch.md`, and
+`crates/gpui/examples/a11y.rs`, `crates/gpui/docs/key_dispatch.md`, and
 the gpui `tab_stop` and `focus_visible` examples.
 
 ## GPUI accessibility facts (re-check in the fork)

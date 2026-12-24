@@ -237,7 +237,7 @@ mod menu_actions {
 /// The bar after a rebuild keeps the brand pass: nothing visible says "Zed".
 #[cfg(all(test, feature = "menus"))]
 mod rebuilt_bar {
-    use gpui::{App, Menu, MenuItem, NoAction, OwnedMenu, OwnedMenuItem, TestAppContext};
+    use gpui::{App, Menu, MenuItem, NoAction, TestAppContext};
     use settings::SettingsStore;
     use util::path_list::PathList;
 
@@ -251,18 +251,18 @@ mod rebuilt_bar {
         ]
     }
 
-    fn labels(menus: &[OwnedMenu], out: &mut Vec<String>) {
+    fn labels(menus: &[Menu], out: &mut Vec<String>) {
         for menu in menus {
             out.push(menu.name.to_string());
             items(&menu.items, out);
         }
     }
 
-    fn items(list: &[OwnedMenuItem], out: &mut Vec<String>) {
+    fn items(list: &[MenuItem], out: &mut Vec<String>) {
         for item in list {
             match item {
-                OwnedMenuItem::Action { name, .. } => out.push(name.to_string()),
-                OwnedMenuItem::Submenu(menu) => {
+                MenuItem::Action { name, .. } => out.push(name.to_string()),
+                MenuItem::Submenu(menu) => {
                     out.push(menu.name.to_string());
                     items(&menu.items, out);
                 }

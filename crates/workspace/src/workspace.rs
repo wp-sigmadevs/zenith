@@ -5437,6 +5437,55 @@ impl Workspace {
         })
     }
 
+    fn is_link_source_trusted(&self, worktree_id: WorktreeId, cx: &mut App) -> Option<bool> {
+        let trusted_worktrees = TrustedWorktrees::try_get_global(cx)?;
+        let project = self.project().read(cx);
+        project.worktree_for_id(worktree_id, cx)?;
+        let worktree_store = project.worktree_store();
+        Some(trusted_worktrees.update(cx, |trusted_worktrees, cx| {
+            trusted_worktrees.require_trust(&worktree_store, worktree_id, cx)
+        }))
+    }
+
+    /// Requests trust before following a link originating in workspace content.
+    pub fn request_link_source_trust(
+        &mut self,
+        worktree_id: WorktreeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        match self.is_link_source_trusted(worktree_id, cx) {
+            Some(true) => return Task::ready(true),
+            None => return Task::ready(false),
+            Some(false) => {}
+        }
+
+        self.worktree_trust_prompt_check = None;
+        match self.active_modal::<SecurityModal>(cx) {
+            Some(modal) => modal.update(cx, |modal, cx| modal.refresh_restricted_paths(cx)),
+            None => self.open_worktree_trust_security_modal(window, cx),
+        }
+        let Some(modal) = self.active_modal::<SecurityModal>(cx) else {
+            return Task::ready(false);
+        };
+        let (closed_sender, closed_receiver) = oneshot::channel();
+        let closed_subscription = cx.observe_release(&modal, move |_, _, _| {
+            closed_sender.send(()).ok();
+        });
+        let project = self.project().downgrade();
+        cx.spawn(async move |workspace, cx| {
+            let closed = closed_receiver.await.is_ok();
+            drop(closed_subscription);
+            closed
+                && workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.project().downgrade() == project
+                            && workspace.is_link_source_trusted(worktree_id, cx) == Some(true)
+                    })
+                    .unwrap_or(false)
+        })
+    }
+
     /// Opens a URL or file path, intelligently routing to the appropriate handler:
     ///
     /// - `http://` and `https://` URLs are opened in the system's default browser
@@ -9592,6 +9641,59 @@ impl Workspace {
         }
     }
 
+    pub fn is_directory_trusted(&self, directory: &Path, cx: &mut Context<Self>) -> bool {
+        let Some(trusted_worktrees) = TrustedWorktrees::try_get_global(cx) else {
+            return true;
+        };
+        let worktree_store = self.project().read(cx).worktree_store();
+        let worktree_id = worktree_store.read(cx).worktrees().find_map(|worktree| {
+            let worktree = worktree.read(cx);
+            (worktree.abs_path().as_ref() == directory).then(|| worktree.id())
+        });
+        worktree_id.is_some_and(|worktree_id| {
+            trusted_worktrees.update(cx, |trusted_worktrees, cx| {
+                trusted_worktrees.can_trust(&worktree_store, worktree_id, cx)
+            })
+        })
+    }
+
+    pub fn request_directory_trust(
+        &mut self,
+        directory: Arc<Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        if self.is_directory_trusted(&directory, cx) {
+            return Task::ready(true);
+        }
+
+        self.worktree_trust_prompt_check = None;
+        match self.active_modal::<SecurityModal>(cx) {
+            Some(security_modal) => security_modal.update(cx, |security_modal, cx| {
+                security_modal.refresh_restricted_paths(cx);
+            }),
+            None => self.open_worktree_trust_security_modal(window, cx),
+        }
+        let Some(security_modal) = self.active_modal::<SecurityModal>(cx) else {
+            log::warn!("Could not ask to trust {directory:?}, treating it as not trusted");
+            return Task::ready(false);
+        };
+
+        let (closed_tx, closed_rx) = oneshot::channel();
+        let closed_subscription = cx.observe_release(&security_modal, move |_, _, _| {
+            closed_tx.send(()).ok();
+        });
+        cx.spawn(async move |workspace, cx| {
+            closed_rx.await.ok();
+            drop(closed_subscription);
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace.is_directory_trusted(&directory, cx)
+                })
+                .unwrap_or(false)
+        })
+    }
+
     pub fn inherit_restricted_worktrees(
         &mut self,
         source_workspace: &Entity<Workspace>,
@@ -9909,7 +10011,7 @@ async fn open_workspace_window(
 )> {
     let initialized = Rc::new(Cell::new(None));
     let window = cx
-        .open_window(options, {
+        .open_window(zenith_first_window(options, cx), {
             let initialized = initialized.clone();
             move |window, cx| {
                 let workspace = cx.new(|cx| build_workspace(window, cx));
@@ -23605,5 +23707,75 @@ mod zenith_close_guard_tests {
     #[gpui::test]
     async fn zenith_close_guard_unregistered_is_upstream(cx: &mut TestAppContext) {
         assert_eq!(close(None, CloseIntent::Quit, cx).await, (true, false));
+    }
+}
+
+/// Bounds for the first project window when none were saved. gpui would copy the active window,
+/// which at startup is the small splash card. Later windows still cascade from the open one.
+fn zenith_first_window(mut options: WindowOptions, cx: &AsyncApp) -> WindowOptions {
+    if options.window_bounds.is_none() {
+        options.window_bounds = cx.update(|cx| {
+            let mut windows = cx.windows().into_iter();
+            if windows.any(|window| window.downcast::<MultiWorkspace>().is_some()) {
+                return None;
+            }
+            let display = options
+                .display_id
+                .and_then(|id| cx.find_display(id))
+                .or_else(|| cx.primary_display())?;
+            Some(WindowBounds::Windowed(display.default_bounds()))
+        });
+    }
+    options
+}
+
+#[cfg(test)]
+mod zenith_first_window_tests {
+    use super::*;
+    use gpui::{Empty, TestAppContext, WindowKind, size};
+
+    #[gpui::test]
+    async fn zenith_first_window_ignores_the_splash_size(cx: &mut TestAppContext) {
+        super::tests::init_test(cx);
+        let card = Bounds::new(gpui::point(px(100.), px(100.)), size(px(640.), px(400.)));
+        let splash = cx
+            .update(|cx| {
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(card)),
+                        kind: WindowKind::PopUp,
+                        ..Default::default()
+                    },
+                    |_, cx| cx.new(|_| Empty),
+                )
+            })
+            .await
+            .expect("splash");
+        splash
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("active");
+        cx.run_until_parked();
+
+        let opened = cx
+            .update(|cx| {
+                let app_state = AppState::test(cx);
+                Workspace::new_local(vec![], app_state, None, None, None, OpenMode::Activate, cx)
+            })
+            .await
+            .expect("project window");
+        let bounds = opened
+            .window
+            .update(cx, |_, window, _| window.bounds())
+            .expect("bounds");
+        assert_ne!(bounds.size, card.size);
+
+        let later = zenith_first_window(WindowOptions::default(), &cx.to_async());
+        assert_eq!(later.window_bounds, None, "later windows still cascade");
+        let saved = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(card)),
+            ..Default::default()
+        };
+        let kept = zenith_first_window(saved, &cx.to_async()).window_bounds;
+        assert_eq!(kept, Some(WindowBounds::Windowed(card)), "saved bounds win");
     }
 }

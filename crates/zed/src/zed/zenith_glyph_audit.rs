@@ -79,7 +79,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "shift-f5",
     ), // OtherContext: runs (nothing)
     ("macOS default", "Run > Run Scratch File", "ctrl-r"), // OtherContext: runs projects::OpenRecent
-    ("macOS default", "Run > Run HTTP Request", "ctrl-enter"), // OtherContext: runs assistant::InlineAssist
+    ("macOS default", "Run > Run HTTP Request", "ctrl-enter"), // OtherContext: runs editor::Newline
     (
         "macOS default",
         "Tools > AI > Revert Agent Turn",
@@ -91,7 +91,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "macOS default",
         "Tools > HTTP Client > Run Request",
         "ctrl-enter",
-    ), // OtherContext: runs assistant::InlineAssist
+    ), // OtherContext: runs editor::Newline
     ("macOS default", "Git > Commit…", "cmd-enter"), // OtherContext: runs editor::NewlineBelow
     ("macOS default", "Git > Amend Commit", "cmd-shift-enter"), // OtherContext: runs editor::NewlineAbove
     (
@@ -174,7 +174,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "shift-f9",
     ), // Shadowed: runs debugger::Start Real: workspace handler (debugger_ui.rs:125) opens the start modal
     ("JetBrains", "Run > Run Scratch File", "ctrl-r"), // OtherContext: runs projects::OpenRecent
-    ("JetBrains", "Run > Run HTTP Request", "ctrl-enter"), // OtherContext: runs assistant::InlineAssist
+    ("JetBrains", "Run > Run HTTP Request", "ctrl-enter"), // OtherContext: runs editor::Newline
     ("JetBrains", "Tools > AI > Revert Agent Turn", "alt-shift-r"), // OtherContext: runs (nothing)
     ("JetBrains", "Tools > Laravel > Show Routes", "left"), // OtherContext: runs editor::MoveLeft
     ("JetBrains", "Tools > Laravel > Show Views", "right"), // OtherContext: runs editor::MoveRight
@@ -182,8 +182,8 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "JetBrains",
         "Tools > HTTP Client > Run Request",
         "ctrl-enter",
-    ), // OtherContext: runs assistant::InlineAssist
-    ("JetBrains", "Git > Commit…", "cmd-enter"), // OtherContext: runs editor::NewlineBelow
+    ), // OtherContext: runs editor::Newline
+    ("JetBrains", "Git > Commit…", "cmd-enter"),       // OtherContext: runs editor::NewlineBelow
     ("JetBrains", "Git > Amend Commit", "cmd-shift-enter"), // OtherContext: runs editor::NewlineAbove
     ("JetBrains", "Git > Current File > Rollback…", "backspace"), // OtherContext: runs editor::Backspace
     ("JetBrains", "Git > Generate Commit Message", "alt-tab"), // OtherContext: runs editor::ShowEditPrediction
@@ -197,7 +197,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "Window > Editor Tabs > Select Previous Tab",
         "alt-cmd-left",
     ), // Shadowed: runs pane::GoBack
-    ("JetBrains", "Window > Editor Tabs > Split Right", "cmd-\\"), // Shadowed: runs assistant::InlineAssist
     (
         "JetBrains",
         "Window > Active Tool Window > Hide All Tool Windows",

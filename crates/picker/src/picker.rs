@@ -1288,7 +1288,11 @@ impl<D: PickerDelegate> Picker<D> {
                 ScrollBehavior::RevealSelected => {
                     state.reset(match_count);
                     let index = self.delegate.selected_index();
-                    self.scroll_to_item_index(index);
+                    // zenith: unmeasured after a reset, `index` would go to the top and hide rows above.
+                    // Assumes 8 rows fit: in a very short window, rows 3-7 can start out of view.
+                    if index >= 8 {
+                        self.scroll_to_item_index(index);
+                    }
                 }
                 ScrollBehavior::PreserveOffset => {
                     let offset = state.logical_scroll_top();

@@ -317,4 +317,4 @@ Gates: §5, unpiped, report exit codes.
 - B5 changes `run()` in `bar_items.rs`; UI-48 may conflict.
 
 ## 12. Owner answers (2026-12-03, "all go" on the recommendations)
-Q1 B7 live Open Recent list · Q2 yes · Q3 yes · Q4 accept "zed" in dev builds (no B8) · Q5 run B6 first, decide with the list.
+Q1 B7 live Open Recent list · Q2 yes · Q3 yes · Q4 accept "zed" in dev builds (no B8) · Q5 run B6 first, decide with the list. **Closed 2026-12-24:** no glyph hook. GPUI is an external crate we do not patch, so `crates/gpui_macos/` no longer exists here; wrong glyphs stay listed in `KNOWN` (`crates/zed/src/zed/zenith_glyph_audit.rs`) until gpui fixes them.

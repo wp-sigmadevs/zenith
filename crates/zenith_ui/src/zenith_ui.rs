@@ -17,6 +17,8 @@ pub mod tokens;
 pub mod tool_window;
 pub mod tooltip;
 
+#[cfg(all(test, target_os = "macos"))]
+mod font_fallback_tests;
 #[cfg(test)]
 mod mask_font_tests;
 #[cfg(test)]

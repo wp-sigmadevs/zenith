@@ -1495,6 +1495,15 @@ pub struct SearchDelegate {
     symbol_cap: Task<()>,
 }
 
+/// The text of the key binding that runs `action` in `window`, if there is one.
+fn text_for_action(action: &dyn Action, window: &Window, cx: &App) -> Option<String> {
+    let key_binding = window.highest_precedence_binding_for_action(action)?;
+    Some(ui::text_for_keybinding_keystrokes(
+        key_binding.keystrokes(),
+        cx,
+    ))
+}
+
 impl SearchDelegate {
     fn search_actions(
         &self,
@@ -1508,6 +1517,7 @@ impl SearchDelegate {
             .enumerate()
             .map(|(ix, command)| StringMatchCandidate::from_shared(ix, command.name.clone()))
             .collect::<Vec<_>>();
+        let candidates = Arc::new(candidates);
         let last_invoked = self
             .commands
             .iter()
@@ -1518,7 +1528,7 @@ impl SearchDelegate {
         let executor = cx.background_executor().clone();
         cx.background_spawn(async move {
             let mut matches = fuzzy_nucleo::match_strings_async(
-                &candidates,
+                candidates,
                 &normalized_query,
                 StringMatchOptions::default(),
                 executor,
@@ -1608,7 +1618,7 @@ impl SearchDelegate {
                 .map(|(ix, symbol)| StringMatchCandidate::new(ix, symbol.label.filter_text()))
                 .collect::<Vec<_>>();
             let mut matches = fuzzy_nucleo::match_strings_async(
-                &candidates,
+                Arc::new(candidates),
                 &filter_query,
                 StringMatchOptions {
                     max_results: MaxResults::limit::<100>(),
@@ -1664,7 +1674,7 @@ impl SearchDelegate {
         let executor = cx.background_executor().clone();
         cx.background_spawn(async move {
             fuzzy_nucleo::match_strings_async(
-                &candidates,
+                Arc::new(candidates),
                 &query,
                 StringMatchOptions::default(),
                 executor,
@@ -1744,7 +1754,7 @@ impl SearchDelegate {
         let executor = cx.background_executor().clone();
         cx.background_spawn(async move {
             let files = fuzzy_nucleo::match_strings_async(
-                &candidates,
+                Arc::new(candidates),
                 &query,
                 StringMatchOptions::default(),
                 executor.clone(),
@@ -1758,7 +1768,7 @@ impl SearchDelegate {
             })
             .collect();
             let tools = fuzzy_nucleo::match_strings_async(
-                &tool_candidates,
+                Arc::new(tool_candidates),
                 &query,
                 StringMatchOptions::default(),
                 executor,
@@ -1835,12 +1845,12 @@ impl SearchDelegate {
         let executor = cx.background_executor().clone();
         cx.background_spawn(async move {
             let matches = fuzzy_nucleo::match_path_sets(
-                candidate_sets.as_slice(),
+                candidate_sets,
                 &query,
                 &None,
                 PathMatchOptions {
                     max_results: MaxResults::limit::<100>(),
-                    cancel_flag: Some(&cancel_flag),
+                    cancel_flag: Some(cancel_flag),
                     ..Default::default()
                 },
                 executor,
@@ -2067,7 +2077,7 @@ impl SearchDelegate {
                     })
                     .ok();
             });
-        if let Some(keys) = ui::text_for_action(&FindInFiles, window, cx) {
+        if let Some(keys) = text_for_action(&FindInFiles, window, cx) {
             find = find.key_hint(keys);
         }
         se_view::empty_state(&self.latest_query, include, find)
@@ -2138,7 +2148,7 @@ impl SearchDelegate {
         window: &Window,
         cx: &App,
     ) -> Option<SharedString> {
-        let keys = ui::text_for_action(&*self.tool_windows.get(ix)?.toggle, window, cx)?;
+        let keys = text_for_action(&*self.tool_windows.get(ix)?.toggle, window, cx)?;
         Some(format!("Toggle shortcut {keys}").into())
     }
 
@@ -2878,7 +2888,7 @@ impl PickerDelegate for SearchDelegate {
         let (icon, name, positions, detail) = match search_match {
             SearchMatch::Action(string_match) => {
                 let command = self.commands.get(string_match.candidate_id)?;
-                let keys = ui::text_for_action(&*command.action, window, cx);
+                let keys = text_for_action(&*command.action, window, cx);
                 (
                     Some(
                         Icon::new(IconName::Command)

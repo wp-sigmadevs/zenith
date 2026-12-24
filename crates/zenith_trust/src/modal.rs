@@ -2,10 +2,10 @@
 //! `zenith_trust` (trust) or `zenith_stay` (stay restricted); nothing here trusts a folder itself.
 
 use gpui::{
-    AnyElement, Context, FocusHandle, Focusable, FontWeight, KeyContext, Role, ScrollHandle,
-    SharedString, Window, px,
+    AnyElement, Context, FocusHandle, Focusable, FontWeight, KeyContext, Pixels, Role,
+    ScrollHandle, SharedString, Window, point, px,
 };
-use ui::{ToggleState, prelude::*};
+use ui::{ScrollAxes, Scrollbars, ToggleState, WithScrollbar as _, prelude::*};
 use workspace::security_modal::SecurityModal;
 use zenith_ui::{Badge, FocusRingExt as _, InlineMessage, Tone, ZButton, ZCheckbox, tokens as T};
 
@@ -13,13 +13,14 @@ const BULLET_TASKS: &str = "Tasks and debug sessions do not start";
 const BULLET_LSP: &str = "Project language servers stay off";
 const BULLET_SETTINGS: &str =
     "Project settings, Zed Agent skills and project MCP servers are ignored";
+const BULLET_DEV_CONTAINERS: &str = "Dev containers do not start";
 const BODY: &str = "Zenith can run code that comes with a project. Only trust it if you know where it came from. In Restricted Mode you can still read and edit files. Formatting can still run a project's own Prettier.";
 const KEYS_HINT: &str = "Press Enter to trust, Escape to stay in Restricted Mode.";
 /// Rows the folder list shows before it scrolls (96 px, 24 px rows, 4 px gaps).
 const VISIBLE_PATH_ROWS: usize = 3;
 
-/// Focus and scroll state of the folder list, kept across renders (the modal type is upstream's
-/// and has no field for it).
+/// Focus and scroll state of a scrolling area (the folder list, the body), kept across renders
+/// (the modal type is upstream's and has no field for it).
 struct PathList {
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -46,6 +47,14 @@ pub(crate) fn render(
     let (list_focus, list_scroll) = {
         let list = list.read(cx);
         (list.focus.clone(), list.scroll.clone())
+    };
+    let body = window.use_keyed_state("zenith-trust-body", cx, |_, cx| PathList {
+        focus: cx.focus_handle().tab_index(0).tab_stop(true),
+        scroll: ScrollHandle::new(),
+    });
+    let (body_focus, body_scroll) = {
+        let body = body.read(cx);
+        (body.focus.clone(), body.scroll.clone())
     };
     let colors = cx.theme().colors();
     // Before the modal learns its home folder (a remote one resolves late) paths are not yet
@@ -93,28 +102,27 @@ pub(crate) fn render(
                     window.viewport_size().width,
                     window.rem_size(),
                 ))
+                .max_h((window.viewport_size().height - px(32.)).max(px(0.)))
                 .bg(colors.background)
                 .rounded(T::R_MODAL)
                 .border_1()
                 .border_color(colors.border_variant)
                 .shadow(T::shadow_popup())
                 .child(header(&title, &paths, &list_focus, &list_scroll, cx))
-                .child(
-                    div()
-                        .px(px(24.))
-                        .pt(px(10.))
-                        .pb(px(4.))
-                        .text_size(T::FS_BASE)
-                        .text_color(colors.text_muted)
-                        .child(BODY),
-                )
-                .child(bullets(m.zenith_has_legacy_settings(cx), cx))
+                .child(scrolling_body(
+                    m.zenith_has_legacy_settings(cx),
+                    body_focus,
+                    body_scroll,
+                    window,
+                    cx,
+                ))
                 .when_some(scope(m, home.as_deref(), cx), |d, (label, named)| {
                     d.child(scope_row(m, label, named, cx))
                 })
                 .when_some(scope_error, |d, error| {
                     d.child(
                         div()
+                            .flex_none()
                             .px(px(24.))
                             .pt(px(6.))
                             .child(InlineMessage::new(Tone::Error, error)),
@@ -138,6 +146,7 @@ fn header(
     let rows = paths.len();
     let (down, up) = (list_scroll.clone(), list_scroll.clone());
     h_flex()
+        .flex_none()
         .items_start()
         .gap(px(14.))
         .pt(px(22.))
@@ -220,6 +229,66 @@ fn header(
         )
 }
 
+/// The text and bullets: the only part that gives way in a short window. While it overflows it
+/// is a tab stop and Up/Down scroll one line.
+fn scrolling_body(
+    legacy: bool,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let overflows = scroll.max_offset().y > px(0.);
+    // Still tracked while focused, so a window made taller does not strand Enter and Escape.
+    let reachable = overflows || focus.is_focused(window);
+    let line = window.line_height();
+    let (measured, down, up) = (scroll.clone(), scroll.clone(), scroll.clone());
+    let body = v_flex()
+        // The overflow is only known after layout: draw once more when it changes.
+        .on_children_prepainted(move |_, window, cx| {
+            if (measured.max_offset().y > px(0.)) != overflows {
+                window.defer(cx, |window, _| window.refresh());
+            }
+        })
+        .id("zenith-trust-body")
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&scroll)
+        .when(reachable, |d| {
+            d.role(Role::Group)
+                .aria_label("About Restricted Mode")
+                .track_focus(&focus)
+                .focus_ring_inset(cx)
+                .on_action(move |_: &menu::SelectNext, window, _| scroll_by(&down, line, window))
+                .on_action(move |_: &menu::SelectPrevious, window, _| scroll_by(&up, -line, window))
+        })
+        .child(
+            div()
+                .flex_none()
+                .px(px(24.))
+                .pt(px(10.))
+                .pb(px(4.))
+                .text_size(T::FS_BASE)
+                .text_color(cx.theme().colors().text_muted)
+                .child(BODY),
+        )
+        .child(bullets(legacy, cx));
+    // The bar sits on a parent that does not scroll; on `body` it would move with the text.
+    v_flex().min_h_0().child(body).custom_scrollbars(
+        Scrollbars::always_visible(ScrollAxes::Vertical).tracked_scroll_handle(&scroll),
+        window,
+        cx,
+    )
+}
+
+/// Scrolls by `dy` (positive = down), within the limits.
+fn scroll_by(scroll: &ScrollHandle, dy: Pixels, window: &mut Window) {
+    let offset = scroll.offset();
+    let max = scroll.max_offset().y;
+    scroll.set_offset(point(offset.x, (offset.y - dy).clamp(-max, px(0.))));
+    window.refresh();
+}
+
 fn bullets(legacy: bool, cx: &App) -> impl IntoElement {
     let settings_sub: &'static str = if legacy {
         ".zenith/settings.json, .zed/settings.json"
@@ -228,6 +297,7 @@ fn bullets(legacy: bool, cx: &App) -> impl IntoElement {
     };
     v_flex()
         .id("zenith-trust-bullets")
+        .flex_none()
         .role(Role::List)
         .aria_label("What Restricted Mode turns off")
         .pt(px(8.))
@@ -241,6 +311,13 @@ fn bullets(legacy: bool, cx: &App) -> impl IntoElement {
             IconName::Lock,
             BULLET_SETTINGS,
             Some(settings_sub),
+            cx,
+        ))
+        .child(bullet(
+            3,
+            IconName::Box,
+            BULLET_DEV_CONTAINERS,
+            Some(".devcontainer/, .devcontainer.json"),
             cx,
         ))
 }
@@ -259,6 +336,7 @@ fn bullet(
     };
     h_flex()
         .id(("zenith-trust-bullet", ix))
+        .debug_selector(|| format!("zenith-trust-bullet-{title}"))
         .role(Role::ListItem)
         .aria_label(name)
         .items_start()
@@ -351,6 +429,7 @@ fn scope_row(
     };
     h_flex()
         .id("zenith-trust-scope")
+        .flex_none()
         .debug_selector(|| "zenith-trust-scope".into())
         .mt(px(12.))
         .mx(px(24.))
@@ -371,8 +450,11 @@ fn scope_row(
         .child(
             h_flex()
                 .id("zenith-trust-parents-label")
+                .debug_selector(|| "zenith-trust-parents-label".into())
                 .flex_1()
                 .min_w_0()
+                // A long folder moves to its own line and wraps there: it is never cut or covered.
+                .flex_wrap()
                 .gap(px(6.))
                 .cursor_pointer()
                 .on_click(cx.listener(move |m, _, window, cx| {
@@ -383,6 +465,12 @@ fn scope_row(
                     d.child(Label::new("Trust all projects in").size(LabelSize::Custom(T::FS_BASE)))
                         .child(
                             div()
+                                .id("zenith-trust-parents-path")
+                                .debug_selector(|| "zenith-trust-parents-path".into())
+                                .max_w_full()
+                                // About four lines, then it scrolls: the buttons stay in view.
+                                .max_h(px(72.))
+                                .overflow_y_scroll()
                                 .font_buffer(cx)
                                 .text_size(T::FS_SMALL)
                                 .child(label.clone()),
@@ -435,11 +523,13 @@ fn is_ancestor_or_same(folder: &str, path: &str) -> bool {
 
 fn footer(home: Option<String>, cx: &mut Context<SecurityModal>) -> impl IntoElement {
     h_flex()
+        .flex_none()
         .mt(px(8.))
         .pt(px(18.))
         .px(px(24.))
         .pb(px(20.))
         .gap(px(10.))
+        .debug_selector(|| "zenith-trust-footer".into())
         .child(div().flex_1())
         .child(
             ZButton::secondary("zenith-trust-stay", "Stay in Restricted Mode")
@@ -564,6 +654,21 @@ mod tests {
         let m = modal(&workspace, cx).expect("modal open");
         let paths = m.read_with(cx, |m, cx| m.zenith_paths(cx));
         assert_eq!(paths, [path!("/dl/shop")]);
+    }
+
+    #[gpui::test]
+    async fn test_every_restriction_is_listed(cx: &mut TestAppContext) {
+        let (_, workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        open_modal(&workspace, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for selector in [
+            "zenith-trust-bullet-Tasks and debug sessions do not start",
+            "zenith-trust-bullet-Project language servers stay off",
+            "zenith-trust-bullet-Project settings, Zed Agent skills and project MCP servers are ignored",
+            "zenith-trust-bullet-Dev containers do not start",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+        }
     }
 
     #[gpui::test]
@@ -909,6 +1014,86 @@ mod tests {
         assert_eq!(top(cx), before);
     }
 
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    async fn test_a_short_window_keeps_the_dialog_and_buttons_inside(cx: &mut TestAppContext) {
+        let (_, workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        cx.simulate_resize(gpui::size(px(1000.), px(400.)));
+        open_modal(&workspace, cx);
+        draw(cx);
+        for selector in ["zenith-trust-modal", "zenith-trust-footer"] {
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            assert!(
+                bounds.top() >= px(0.) && bounds.bottom() <= px(400.),
+                "{selector}: {bounds:?}"
+            );
+        }
+    }
+
+    /// The overflowing body is the first tab stop, scrolls with Up/Down, and Enter still trusts.
+    #[gpui::test]
+    async fn test_an_overflowing_body_scrolls_from_the_keyboard(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        cx.simulate_resize(gpui::size(px(1000.), px(400.)));
+        open_modal(&workspace, cx);
+        draw(cx);
+        let top = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.debug_bounds("zenith-trust-bullet-Tasks and debug sessions do not start")
+                .expect("bullet")
+                .top()
+        };
+        let before = top(cx);
+        cx.simulate_keystrokes("tab down");
+        assert!(top(cx) < before, "the body scrolled");
+        cx.simulate_keystrokes("up");
+        assert_eq!(top(cx), before);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!restricted(&project, cx), "Enter on the body still trusts");
+    }
+
+    /// The thumb is the only 6 px wide quad; it is painted only while the body overflows.
+    #[gpui::test]
+    async fn test_the_scrollbar_thumb_follows_the_scroll(cx: &mut TestAppContext) {
+        let (_, workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        cx.simulate_resize(gpui::size(px(1000.), px(400.)));
+        open_modal(&workspace, cx);
+        let thumb = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.update(|window, _| {
+                let width = px(6.).scale(window.scale_factor());
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .find(|quad| quad.bounds.size.width == width)
+                    .map(|quad| quad.bounds.origin.y)
+            })
+        };
+        let before = thumb(cx).expect("thumb");
+        cx.simulate_keystrokes("tab down");
+        assert!(thumb(cx).expect("thumb") > before, "the thumb moved down");
+        cx.simulate_resize(gpui::size(px(1000.), px(1000.)));
+        draw(cx);
+        assert!(thumb(cx).is_none(), "no thumb when everything fits");
+    }
+
+    #[gpui::test]
+    async fn test_an_overflowing_body_is_a_tab_stop_before_the_checkbox(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        cx.simulate_resize(gpui::size(px(1000.), px(400.)));
+        open_modal(&workspace, cx);
+        draw(cx);
+        cx.simulate_keystrokes("tab tab tab enter");
+        cx.run_until_parked();
+        assert!(modal(&workspace, cx).is_none());
+        assert!(restricted(&project, cx), "body, checkbox, Stay");
+    }
+
     #[gpui::test]
     async fn test_a_long_path_wraps_instead_of_truncating(cx: &mut TestAppContext) {
         let long = format!("/dl{}", "/a-very-long-folder-name".repeat(12));
@@ -920,6 +1105,26 @@ mod tests {
             row.size.height > px(24.),
             "wrapped to several lines: {row:?}"
         );
+    }
+
+    #[gpui::test]
+    async fn test_a_long_parent_folder_wraps_before_its_badge(cx: &mut TestAppContext) {
+        let long = format!("/dl{}/shop", "/a-very-long-folder-name".repeat(6));
+        let (_, workspace, cx) = open(&[long.as_str()], &[], cx).await;
+        open_modal(&workspace, cx);
+        draw(cx);
+        let label = cx
+            .debug_bounds("zenith-trust-parents-label")
+            .expect("label");
+        let path = cx.debug_bounds("zenith-trust-parents-path").expect("path");
+        assert!(path.right() <= label.right(), "{path:?} in {label:?}");
+        assert!(path.size.height > px(24.), "wrapped, not cut: {path:?}");
+
+        cx.simulate_resize(gpui::size(px(360.), px(400.)));
+        draw(cx);
+        let modal = cx.debug_bounds("zenith-trust-modal").expect("modal");
+        let footer = cx.debug_bounds("zenith-trust-footer").expect("footer");
+        assert!(footer.bottom() <= modal.bottom(), "{footer:?} in {modal:?}");
     }
 
     #[test]

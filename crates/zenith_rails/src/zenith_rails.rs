@@ -261,7 +261,6 @@ mod tests {
     async fn open_window(cx: &mut TestAppContext, with_rails: bool) -> gpui::VisualTestContext {
         let app_state = cx.update(|cx| {
             let app_state = AppState::test(cx);
-            cx.set_test_assets(assets::Assets);
             AppState::set_global(app_state.clone(), cx);
             theme_settings::init(theme::LoadThemes::All(Box::new(assets::Assets)), cx);
             workspace::init(app_state.clone(), cx);
@@ -383,9 +382,10 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 
-    /// What the open tool window's rail item paints: the wash quad behind it and the colour
-    /// of its icon sprite (the sprite inside the item's bounds).
-    fn painted_item(cx: &mut gpui::VisualTestContext) -> Option<(gpui::Hsla, gpui::Hsla)> {
+    /// The wash quad the open tool window's rail item paints. A test app has no asset source, so
+    /// no icon sprite is painted: the icon's colour is checked on its colour function, in
+    /// `test_rail_wash_differs_from_the_rail_in_light_and_dark`.
+    fn painted_wash(cx: &mut gpui::VisualTestContext) -> Option<gpui::Hsla> {
         let item = cx.debug_bounds("zenith-rail-selected-TestPanel")?;
         cx.update(|window, _| {
             let scale = window.scale_factor();
@@ -393,7 +393,7 @@ mod tests {
                 let origin = bounds.origin.map(|p| gpui::px(p.0 / scale));
                 item.contains(&origin)
             };
-            let wash = window
+            window
                 .painted_quads()
                 .into_iter()
                 .find(|quad| {
@@ -403,29 +403,22 @@ mod tests {
                         && inside(b)
                 })?
                 .background
-                .as_solid()?;
-            let icon = window
-                .painted_monochrome_sprites()
-                .into_iter()
-                .find(|sprite| inside(sprite.bounds))?
-                .color;
-            Some((wash, icon))
+                .as_solid()
         })
     }
 
-    /// The open tool window's rail item paints the theme's selection wash and its accent icon;
-    /// closed, nothing of the kind is drawn.
+    /// The open tool window's rail item paints the theme's selection wash; closed, nothing of
+    /// the kind is drawn.
     #[gpui::test]
-    async fn test_the_open_tool_windows_rail_item_paints_a_wash_and_icon(cx: &mut TestAppContext) {
+    async fn test_the_open_tool_windows_rail_item_paints_a_wash(cx: &mut TestAppContext) {
         let cx = &mut open_with_panel(cx, Some(true)).await;
-        // One Light: the accent icon is darkened there, so a missing call shows.
         cx.update(|window, cx| {
             let theme = theme::ThemeRegistry::global(cx).get("One Light").unwrap();
             theme::GlobalTheme::update_theme(cx, theme);
             window.refresh();
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        if painted_item(cx).is_none() {
+        if painted_wash(cx).is_none() {
             toggle_left_dock(cx);
         }
         let rail = cx.debug_bounds("zenith-left-rail").expect("left rail");
@@ -433,19 +426,11 @@ mod tests {
             .debug_bounds("zenith-rail-selected-TestPanel")
             .expect("open dock: item has a wash");
         assert!(rail.contains(&item.origin) && item.right() <= rail.right());
-        let (wash, icon) = painted_item(cx).expect("wash quad and icon sprite are painted");
-        cx.update(|_, cx| {
-            assert_eq!(wash, workspace::dock::zenith_rail_selected_bg(cx));
-            assert_eq!(icon, workspace::dock::zenith_rail_selected_icon(cx));
-            assert_ne!(
-                icon,
-                cx.theme().colors().text_accent,
-                "darkened in a light theme"
-            );
-        });
+        let wash = painted_wash(cx).expect("wash quad is painted");
+        cx.update(|_, cx| assert_eq!(wash, workspace::dock::zenith_rail_selected_bg(cx)));
         toggle_left_dock(cx);
         assert!(cx.debug_bounds("zenith-rail-selected-TestPanel").is_none());
-        assert!(painted_item(cx).is_none(), "closed dock: no wash");
+        assert!(painted_wash(cx).is_none(), "closed dock: no wash");
     }
 
     /// Hovering a closed item fills the whole item (icon and label, the open item's pill box) with
@@ -542,21 +527,9 @@ mod tests {
                 "{name}: label is tight"
             );
             assert_eq!(label.center(), closed_label.center(), "{name}: label moved");
-            // The icon sprite sits inside the wash, with padding to its top.
-            let (icon, hover) = cx.update(|window, cx| {
-                let scale = window.scale_factor();
-                let to_px = |b: gpui::Bounds<gpui::ScaledPixels>| gpui::Bounds {
-                    origin: b.origin.map(|p| gpui::px(p.0 / scale)),
-                    size: b.size.map(|p| gpui::px(p.0 / scale)),
-                };
-                let icon = window
-                    .painted_monochrome_sprites()
-                    .into_iter()
-                    .map(|sprite| to_px(sprite.bounds))
-                    .find(|b| item.contains(&b.origin))
-                    .expect("icon sprite");
-                (icon, workspace::dock::zenith_rail_hover_fill(cx))
-            });
+            // The icon button sits inside the wash, with padding to its top.
+            let icon = cx.debug_bounds("ICON-FileTree").expect("icon button");
+            let hover = cx.update(|_, cx| workspace::dock::zenith_rail_hover_fill(cx));
             assert!(within(&item, &icon), "{name}: icon outside the wash");
             assert!(icon.top() >= item.top() + px(2.), "{name}: icon is tight");
             // Pointer on the icon: no quad inside the wash paints the button's hover fill.
@@ -621,6 +594,10 @@ mod tests {
                 let ratio =
                     zenith_ui::tokens::contrast(icon, zenith_ui::tokens::composite(wash, rail));
                 assert!(ratio >= 3., "{name}: icon on wash is {ratio:.2}:1");
+                if name == "One Light" {
+                    let accent = cx.theme().colors().text_accent;
+                    assert_ne!(icon, accent, "darkened in a light theme");
+                }
             }
         });
     }
