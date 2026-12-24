@@ -4,7 +4,7 @@ The only brief. It replaces `handoff-bd6e13d8-…` (`git show ff8f4c5888:.claude
 
 ### Resume With
 
-> Read this file. We are on `sync/upstream-61d4003` at home. The upstream merge is reviewed, fixed and checked on screen. Step 5 docs and the full test run are done. Next is the merge, on my "go". Do not merge into `ui/00-design-tokens` or push without my word.
+> Read this file and the private memory `sandbox-nested-settings-gap`. We are on `ui/00-design-tokens` at home; the upstream merge is in and pushed. Continue at "In Flight". Do not push without my word.
 
 ### Start With
 
@@ -12,9 +12,10 @@ The only brief. It replaces `handoff-bd6e13d8-…` (`git show ff8f4c5888:.claude
 
 ### In Flight
 
-1. Step 5 docs: done. Full suites: done (section 9).
-2. Then: report, the owner's "go", merge commit into `ui/00-design-tokens`, push on the owner's word, delete the sync branch, one manual CI run with `release-dmg-test` (cold, about 2 hours).
-3. First job after the merge, before What's New: the agent sandbox work the owner approved. Details are in Claude's private memory on the home Mac (`sandbox-nested-settings-gap`), not here, because this repo is public.
+1. The merge is in `ui/00-design-tokens` (`b4d0c714e3`, pushed 2026-12-25); the sync branch is deleted here and on GitHub.
+2. The agent sandbox work is committed locally and in an Opus security review. **Do not push `ui/00-design-tokens` before the owner decides**: read Claude's private memory `sandbox-nested-settings-gap`.
+3. One manual CI run with `release-dmg-test` (cold, about 2 hours): ask the owner first.
+4. Beta.5 is on hold (owner, 2026-12-25).
 
 ### Done: reviews (step 3)
 
@@ -44,7 +45,7 @@ Dev binary (`cargo build --locked -p zed`), throwaway `--user-data-dir`, at `6f1
 
 ### Blockers
 
-- Merge: needs the owner's "go". Push needs its own word.
+- Push of the sandbox work: needs the owner's decision (In Flight, item 2).
 
 ### Worktrees
 
@@ -181,7 +182,6 @@ gpui source: `~/.cargo/git/checkouts/gpui-*/ae35287/`.
 
 ### 13. Issues
 
-- **NOT DONE:** merge.
 - **RISK:** a parent folder path longer than about 4 lines scrolls only by mouse or trackpad (`scope_row`, `crates/zenith_trust/src/modal.rs`). Fix: the keyboard scrolling and scrollbar that `scrolling_body` has. After the merge.
 - **RISK:** a fresh profile whose very first window is SSH (`crates/recent_projects/src/remote_connections.rs`) or a call (`join_in_room_project`) can still open at 640x400: both skip `zenith_first_window`.
 - **RISK:** a profile that already saved the tiny size keeps it until the window is resized. Line for the beta.5 notes.
