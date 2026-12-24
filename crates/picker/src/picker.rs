@@ -1288,7 +1288,11 @@ impl<D: PickerDelegate> Picker<D> {
                 ScrollBehavior::RevealSelected => {
                     state.reset(match_count);
                     let index = self.delegate.selected_index();
-                    self.scroll_to_item_index(index);
+                    // zenith: no row is measured after a reset, so gpui would put `index` at the
+                    // very top and hide the header or rows above it. The first rows show anyway.
+                    if index >= 8 {
+                        self.scroll_to_item_index(index);
+                    }
                 }
                 ScrollBehavior::PreserveOffset => {
                     let offset = state.logical_scroll_top();
