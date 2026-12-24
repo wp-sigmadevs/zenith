@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Tests for script/zenith-whats-new-check, using fixtures in a temp dir.
+# shellcheck disable=SC2016 # single quotes keep the backticks in the fixtures literal
+set -uo pipefail
+d=$(cd "$(dirname "$0")" && pwd)
+S=$d/zenith-whats-new-check
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+fails=0
+n=0
+ok() { n=$((n + 1)); }
+fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
+
+notes() { # notes <version> <date-line> <body>: printf escapes are expanded in date-line and body
+  printf '# Notes\n\n%b\n\n## Release body\n\n%b\n\n## Sources\n\n![source](x)\n' "$2" "$3" > "$T/zenith-v$1.md"
+}
+run() { # run <version> [dir]: sets rc, out, err
+  out=$("$S" "$1" "${2:-$T}" 2>"$T/err"); rc=$?; err=$(cat "$T/err")
+}
+pass() { # pass <label>
+  ok
+  [[ $rc -eq 0 && -z "$out" && -z "$err" ]] || fail "$1: expected silent rc 0, got rc $rc ($out$err)"
+}
+reject() { # reject <label> <stderr-substring>
+  ok
+  [[ $rc -eq 1 ]] || fail "$1: expected rc 1, got $rc"
+  [[ "$err" == *"$2"* ]] || fail "$1: stderr lacks '$2' (got: $err)"
+}
+row() { # row <label> <date-line> <body> [stderr-substring]: no substring means it must pass
+  notes 1.0.0 "$2" "$3"
+  run 1.0.0
+  if [[ -z "${4:-}" ]]; then pass "$1"; else
+    reject "$1" "$4"
+    ok; [[ "$err" == *"zenith-v1.0.0.md"* ]] || fail "$1: message does not name the file ($err)"
+  fi
+}
+date='Released: 2026-12-24'
+good='### New\n\n- a\n\n### Improved\n\n- b\n\n### Fixed\n\n- c'
+
+row "good file" "$date" "$good"
+row "only Fixed, with sub-heading and unknown section" "$date" '### Fixed\n\n#### Part\n\n- c\n\n### Known limits'
+row "no date" 'Draft.' "$good" "no 'Released: YYYY-MM-DD' line"
+row "date below the heading" 'Draft.' "Released: 2026-12-24\n\n$good" "no 'Released: YYYY-MM-DD' line"
+row "date inside a fence" '```\nReleased: 2026-12-24\n```' "$good" "no 'Released: YYYY-MM-DD' line"
+row "month 13" 'Released: 2026-13-40' "$good" "not a real date"
+row "month 00" 'Released: 2026-00-10' "$good" "not a real date"
+row "day 00" 'Released: 2026-12-00' "$good" "not a real date"
+row "31 April" 'Released: 2026-04-31' "$good" "not a real date"
+row "29 February 2026" 'Released: 2026-02-29' "$good" "not a real date"
+row "29 February 2100" 'Released: 2100-02-29' "$good" "not a real date"
+row "29 February 2028" 'Released: 2028-02-29' "$good"
+row "leading zeros 08 09" 'Released: 2026-08-09' "$good"
+row "short day" 'Released: 2026-12-9' "$good" "bad Released line"
+row "text after date" 'Released: 2026-12-24 (maybe)' "$good" "bad Released line"
+row "two date lines" "$date\nReleased: 2026-12-25" "$good" "bad Released line"
+row "no section" "$date" '### What is new\n\n- a' "none of ### New"
+row "empty New at end" "$date" '### New' "empty section: ### New"
+row "empty New before Fixed" "$date" '### New\n\n \t\n\n### Fixed\n\n- c' "empty section: ### New"
+row "empty Fixed before unknown section" "$date" '### Fixed\n\n### Known limits\n\n- x' "empty section: ### Fixed"
+row "repeated section" "$date" '### New\n\n- a\n\n### New\n\n- b' "repeated section: ### New"
+row "heading only inside a fence" "$date" '```md\n### New\n\n- a\n```' "none of ### New"
+row "fenced heading is not a repeat" "$date" '### New\n\n```md\n### New\n```'
+row "markdown image" "$date" '### New\n\n![a](b)' "has an image"
+row "html image" "$date" '### New\n\n<img src="b">' "has an image"
+row "upper-case html image" "$date" '### New\n\n<IMG src="b">' "has an image"
+row "CRLF" "$date\r" '### New\r\n\r\n- a\r'
+
+run 9.9.9; reject "missing file" "zenith-v9.9.9.md"
+notes 3.0.0-beta.1 "$date" "$good"
+run 3.0.0-BETA.1; reject "wrong letter case" "zenith-v3.0.0-BETA.1.md"
+notes 2.0.0 "$date" '### New\n\n```\nopen'
+run 2.0.0; reject "unclosed fence" "unclosed code fence"
+# the file a bad VERSION would reach exists, so only the version check can reject it
+mkdir "$T/sub" "$T/sub/zenith-v.."
+notes 1.0.0 "$date" "$good"
+cp "$T/zenith-v1.0.0.md" "$T/sub/x.md"
+for v in '../x' 'a/b' '' '1.0.0;id'; do run "$v" "$T/sub"; reject "version '$v'" "zenith-whats-new-check: bad version"; done
+
+real=$d/../project-docs/docs/release-notes
+for v in 0.2.0-beta.3 0.2.0-beta.4; do run "$v" "$real"; pass "real $v"; done
+out=$(cd "$d/.." && "$S" 0.2.0-beta.4 2>&1); rc=$?; err=; pass "default dir"
+
+[[ $fails -eq 0 ]] && echo "test-zenith-whats-new-check: OK ($n checks)"
+exit $((fails > 0))

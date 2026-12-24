@@ -3,9 +3,11 @@
 Draft of 2026-12-24 against HEAD `7e80705f97` (510 commits since `zenith-v0.2.0-beta.3`, upstream merges included). The owner holds the release until the pull request into `develop` is merged.
 The workflow puts the "Release body" section below on the release page, above the install, Gatekeeper and checksum text from `.github/release-notes-template.md`. Commit this file before tagging. Check it with `script/zenith-release-notes 0.2.0-beta.4 wp-sigmadevs/zenith`.
 
+Released: 2026-12-24
+
 ## Release body
 
-### What is new
+### New
 
 **Settings Sync (experimental)**
 
