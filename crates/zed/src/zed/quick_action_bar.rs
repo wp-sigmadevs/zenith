@@ -1,7 +1,6 @@
 mod preview;
 mod repl_menu;
 
-use agent_settings::AgentSettings;
 use editor::actions::{
     AddSelectionAbove, AddSelectionBelow, CodeActionSource, DuplicateLineDown, GoToDiagnostic,
     GoToHunk, GoToPreviousDiagnostic, GoToPreviousHunk, MoveLineDown, MoveLineUp, SelectAll,
@@ -30,13 +29,12 @@ use workspace::item::ItemBufferKind;
 use workspace::{
     ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, Workspace, item::ItemHandle,
 };
-use zed_actions::{agent::AddSelectionToThread, assistant::InlineAssist, outline::ToggleOutline};
+use zed_actions::{agent::AddSelectionToThread, outline::ToggleOutline};
 
 const MAX_CODE_ACTION_MENU_LINES: u32 = 16;
 
 pub struct QuickActionBar {
     _inlay_hints_enabled_subscription: Option<Subscription>,
-    _ai_settings_subscription: Subscription,
     active_item: Option<Box<dyn ItemHandle>>,
     // Zenith: `act_as`, so a composite tab (markdown split view) still yields its editor.
     editor: Option<Entity<Editor>>,
@@ -53,23 +51,8 @@ impl QuickActionBar {
         workspace: &Workspace,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut was_agent_enabled = AgentSettings::get_global(cx).enabled(cx);
-        let mut was_agent_button = AgentSettings::get_global(cx).button;
-
-        let ai_settings_subscription = cx.observe_global::<SettingsStore>(move |_, cx| {
-            let agent_settings = AgentSettings::get_global(cx);
-            let is_agent_enabled = agent_settings.enabled(cx);
-
-            if was_agent_enabled != is_agent_enabled || was_agent_button != agent_settings.button {
-                was_agent_enabled = is_agent_enabled;
-                was_agent_button = agent_settings.button;
-                cx.notify();
-            }
-        });
-
         let mut this = Self {
             _inlay_hints_enabled_subscription: None,
-            _ai_settings_subscription: ai_settings_subscription,
             active_item: None,
             editor: None,
             buffer_search_bar,
@@ -156,7 +139,7 @@ impl Render for QuickActionBar {
                 search::SEARCH_ICON,
                 !self.buffer_search_bar.read(cx).is_dismissed(),
                 Box::new(buffer_search::Deploy::find()),
-                focus_handle.clone(),
+                focus_handle,
                 "Buffer Search",
                 {
                     let buffer_search_bar = self.buffer_search_bar.clone();
@@ -168,18 +151,6 @@ impl Render for QuickActionBar {
                 },
             )
         });
-
-        let assistant_button = QuickActionBarButton::new(
-            "toggle inline assistant",
-            IconName::ZedAssistant,
-            false,
-            Box::new(InlineAssist::default()),
-            focus_handle,
-            "Inline Assist",
-            move |_, window, cx| {
-                window.dispatch_action(Box::new(InlineAssist::default()), cx);
-            },
-        );
 
         let code_actions_dropdown = (code_action_enabled && !rails).then(|| {
             let is_deployed = {
@@ -268,8 +239,6 @@ impl Render for QuickActionBar {
 
             let focus = editor.focus_handle(cx);
 
-            let disable_ai = DisableAiSettings::get_global(cx).disable_ai;
-
             PopoverMenu::new("editor-selections-dropdown")
                 .trigger_with_tooltip(
                     IconButton::new("toggle_editor_selections_icon", IconName::CursorIBeam)
@@ -282,6 +251,7 @@ impl Render for QuickActionBar {
                 .anchor(Anchor::TopRight)
                 .menu(move |window, cx| {
                     let focus = focus.clone();
+                    let disable_ai = DisableAiSettings::get_global(cx).disable_ai;
                     let menu = ContextMenu::build(window, cx, move |menu, _, _| {
                         menu.context(focus.clone())
                             .action("Select All", Box::new(SelectAll))
@@ -727,12 +697,6 @@ impl Render for QuickActionBar {
             .children(self.render_repl_menu(cx))
             .children(self.render_preview_button(cx))
             .children(search_button.filter(|_| !rails))
-            .when(
-                AgentSettings::get_global(cx).enabled(cx)
-                    && AgentSettings::get_global(cx).button
-                    && !rails,
-                |bar| bar.child(assistant_button),
-            )
             .children(code_actions_dropdown)
             .children(editor_selections_dropdown)
             .child(editor_settings_dropdown)
@@ -873,9 +837,6 @@ fn zenith_more_menu_head(
     });
     if editor.buffer_kind(cx) == ItemBufferKind::Singleton {
         menu = menu.action("Find in File", Box::new(buffer_search::Deploy::find()));
-    }
-    if AgentSettings::get_global(cx).enabled(cx) && AgentSettings::get_global(cx).button {
-        menu = menu.action("Inline Assist", Box::new(InlineAssist::default()));
     }
     if code_actions_enabled {
         menu = menu.action_disabled_when(

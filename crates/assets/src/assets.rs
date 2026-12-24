@@ -18,7 +18,6 @@ util::fs_embed! {
         "themes/**/*",
         "icon_themes/**/*",
         "sounds/**/*",
-        "prompts/**/*",
         "*.md",
     ],
     exclude = ["themes/src/*", "*.DS_Store"],

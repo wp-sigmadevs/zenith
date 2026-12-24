@@ -221,7 +221,8 @@ impl Render for SecurityModal {
                                     .gap_0p5()
                                     .child(ListBulletItem::new("Project settings from being applied"))
                                     .child(ListBulletItem::new("Language servers from running"))
-                                    .child(ListBulletItem::new("MCP Server integrations from installing")),
+                                    .child(ListBulletItem::new("MCP Server integrations from installing"))
+                                    .child(ListBulletItem::new("Dev containers from starting")),
                             ),
                     )
                     .map(|this| {
@@ -788,9 +789,9 @@ fn has_legacy_settings<'a>(
 
 fn settings_review_text(has_legacy_settings: bool) -> &'static str {
     if has_legacy_settings {
-        "Review .zenith/settings.json and .zed/settings.json for any extensions or commands configured by this project."
+        "Review .zenith/settings.json, .zed/settings.json and .devcontainer for any extensions or commands configured by this project."
     } else {
-        "Review .zenith/settings.json for any extensions or commands configured by this project."
+        "Review .zenith/settings.json and .devcontainer for any extensions or commands configured by this project."
     }
 }
 
