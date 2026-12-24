@@ -37,6 +37,8 @@ Xcode notes from the work machine:
 
 ## 2. State
 
+**Update 2026-12-24 (office, evening):** the brief is `.claude/handoff-2026-12-24-evening.md`. The Zed merge to `61d40031a8` is in progress on `sync/upstream-61d4003` and is not in `ui/00-design-tokens`; it goes in only after every check passes and the owner says so.
+
 **Update 2026-12-24 (office):** `zenith-v0.2.0-beta.4` is published (`7317626055` on `main`, PRs #33 and #34). One colleague updated from beta.3 inside the app; another got the GitHub rate-limit message. Next: the beta.5 list in §4.
 
 **Update 2026-12-24 (home):** everything through `5bc2a0636f` is pushed. A local DMG of that commit is built and installed on the home Mac. Next: full test suite, then the beta.4 PR into `develop` on the owner's word. The task list is in the one `.claude/handoff-*.md` brief.
@@ -122,7 +124,7 @@ Full list with shas: archive §4. Open items:
 
 ```
 cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
-> Read HANDOFF.md, CLAUDE.md and .claude/handoff-ee04072a-19df-4d7b-bb79-bad11f0f03cb.md (the current brief). Never build/bundle unless the owner says so in that message; ask about §4 step 0.
+> Read HANDOFF.md, CLAUDE.md and .claude/handoff-2026-12-24-evening.md (the current brief). Never build/bundle unless the owner says so in that message; ask about §4 step 0.
 ```
 
 ## 2026-12-12 status (home machine): Trust 9.2-9.3 built
