@@ -4,7 +4,7 @@ The only brief. It replaces `handoff-bd6e13d8-…` (`git show ff8f4c5888:.claude
 
 ### Resume With
 
-> Read this file. We are on `sync/upstream-61d4003` at home. The upstream merge is reviewed, fixed and checked on screen. Do step 5, the docs (list under "The Zed merge"), then report and wait. Do not merge into `ui/00-design-tokens` or push without my word.
+> Read this file. We are on `sync/upstream-61d4003` at home. The upstream merge is reviewed, fixed and checked on screen. Step 5 docs and the full test run are done. Next is the merge, on my "go". Do not merge into `ui/00-design-tokens` or push without my word.
 
 ### Start With
 
@@ -12,7 +12,7 @@ The only brief. It replaces `handoff-bd6e13d8-…` (`git show ff8f4c5888:.claude
 
 ### In Flight
 
-1. Step 5 docs: not started.
+1. Step 5 docs: done. Full suites: done (section 9).
 2. Then: report, the owner's "go", merge commit into `ui/00-design-tokens`, push on the owner's word, delete the sync branch, one manual CI run with `release-dmg-test` (cold, about 2 hours).
 3. First job after the merge, before What's New: the agent sandbox work the owner approved. Details are in Claude's private memory on the home Mac (`sandbox-nested-settings-gap`), not here, because this repo is public.
 
@@ -44,7 +44,7 @@ Dev binary (`cargo build --locked -p zed`), throwaway `--user-data-dir`, at `6f1
 
 ### Blockers
 
-- Merge: needs the docs, then the owner's "go". Push needs its own word.
+- Merge: needs the owner's "go". Push needs its own word.
 
 ### Worktrees
 
@@ -72,7 +72,7 @@ Plan, decisions, reasons: `project-docs/plan/ui/feedback/2026-12-24-upstream-mer
 - Line for the beta.5 notes (no file yet): "The Inline Assistant is gone. If your keymap binds `assistant::InlineAssist`, change it to `agent::AddSelectionToThread`."
 - "Uploaded" can show up to 5 s late (Deploy waits for the server to close).
 
-**Step 5 docs, the next job:** plan 02 (gpui hooks gone, `sandboxing.rs` line in, one new hook line in `workspace.rs`: `zenith_first_window`), plan 13, `sync-log.md`, HANDOFF §2 (merge state, app check; its "~2000 lines" of gpui changes is really about 160), UI-07b Q5, UI-51. Already done: DOCS router, agent files, fork-findings, HANDOFF's font test line.
+**Step 5 docs, done:** plan 02 (gpui hooks gone, `sandboxing.rs` line in, one new hook line in `workspace.rs`: `zenith_first_window`), plan 13, `sync-log.md`, HANDOFF §2 (merge state, app check; its "~2000 lines" of gpui changes is really about 160), UI-07b Q5, UI-51. Already done: DOCS router, agent files, fork-findings, HANDOFF's font test line.
 
 ### 2. Finished today (on `ui/00-design-tokens`)
 
@@ -148,7 +148,10 @@ Suite 1 as a whole was not rerun after `db69bf0f18`; only `zenith_deploy` was.
 | Trust buttons at 360x400, long folder | 69 px outside the dialog before, inside after | `test_a_long_parent_folder_wraps_before_its_badge` |
 | Old build folders beyond the 4 newest | 957 folders, 17.2 GiB; later 922 folders, disk 29 to 54 GiB free | twice in one night |
 
-The full suites were not rerun after the review fixes; only the crates above were.
+| Full suite 1 at `6515cd8b95` | 5477 run, 5476 passed, 1 failed, 3 skipped, 143.567 s | the failure was the naming check on a line in `assets/settings/default.json`; fixed, its 11 tests rerun green |
+| Full suite 2 with that fix | 4314 run, 4314 passed, 15 skipped, 83.498 s | 23 crates; not the same list as the earlier suite 2 |
+
+Suite 1 as a whole was not rerun after the settings line fix.
 
 ### 10. Rejected and dead ends
 
@@ -178,7 +181,7 @@ gpui source: `~/.cargo/git/checkouts/gpui-*/ae35287/`.
 
 ### 13. Issues
 
-- **NOT DONE:** step 5 docs, merge.
+- **NOT DONE:** merge.
 - **RISK:** a parent folder path longer than about 4 lines scrolls only by mouse or trackpad (`scope_row`, `crates/zenith_trust/src/modal.rs`). Fix: the keyboard scrolling and scrollbar that `scrolling_body` has. After the merge.
 - **RISK:** a fresh profile whose very first window is SSH (`crates/recent_projects/src/remote_connections.rs`) or a call (`join_in_room_project`) can still open at 640x400: both skip `zenith_first_window`.
 - **RISK:** a profile that already saved the tiny size keeps it until the window is resized. Line for the beta.5 notes.

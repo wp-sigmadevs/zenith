@@ -63,7 +63,7 @@ Keyboard (board): Tab order file list → Keep/Reject per hunk → Keep All → 
 | Branch under the session title | MISSING | `AcpThread::work_dirs()` (`acp_thread.rs:4467`) gives folders, not a branch | OUT (needs a repository lookup per row); see Q4 |
 | Center hunk diff with Keep/Reject per hunk | BUILT upstream | `agent_ui/src/agent_diff.rs:41 AgentDiffPane`, opened by `queue.rs:341 open_diff`; keys `cmd-alt-y` Keep, `cmd-alt-z` Reject (`assets/keymaps/default-macos.json:231-238`) match the board's ⌥⌘Y / ⌥⌘Z | Look from UI-00 theme only |
 | Hunk symbol names, "Kept / Undo" hunk header, info bar with checkpoint label, Next file ⌥⌘] | UPSTREAM-HEAVY | inside `agent_diff.rs` render (`:693`, `:1074`) | OUT |
-| Inline agent edit (prompt, streaming, result) | BUILT upstream, different look and keys | `agent_ui/src/inline_prompt_editor.rs:824 render_buttons` (Start, Stop = Esc, Restart, Accept = Enter); bound `ctrl-enter` `assistant::InlineAssist` (`default-macos.json:1013`) | Restyle beyond the theme is upstream-heavy. OUT; see Q5 |
+| Inline agent edit (prompt, streaming, result) | BUILT upstream, different look and keys | `agent_ui/src/inline_prompt_editor.rs:824 render_buttons` (Start, Stop = Esc, Restart, Accept = Enter); bound `ctrl-enter` `assistant::InlineAssist` (`default-macos.json:1013`) | Restyle beyond the theme is upstream-heavy. OUT; see Q5. **Gone since 2026-12-24:** upstream removed the Inline Assistant (merge of `61d40031a8`); its entries are now "Add to Agent Thread" |
 | Status bar "Claude Code: 4 files waiting for review" | BUILT | `status.rs:39 status_text` ("… waiting for review (4 files)") | Wording differs slightly; keep |
 | Panel key ⌘⇧0, Revert Turn ⇧⌥R | BUILT | `assets/keymaps/zenith.json:33,145-154` | Board says ⇧⌥R toggles; see Q6 |
 
@@ -238,7 +238,7 @@ With one thread waiting for review over two turns, one running, next to board 63
 - [ ] Empty: check icon, "Nothing to review", description.
 - [ ] Enter on any row opens the "Review: …" diff; ⌥⌘Y / ⌥⌘Z work per hunk there (upstream).
 - [ ] Keyboard walk: ⌘⇧0 focuses the panel; Up/Down move rows; ⌘Y keeps the selected file, ⌥⌘Z rejects it; Tab reaches Keep All then Reject All; Esc returns to the editor.
-- [ ] Inline edit (ctrl-enter in an editor) and the center diff look follow Zenith Dark only (Q5).
+- [ ] The center diff look follows Zenith Dark only (Q5). (Inline edit was dropped: upstream removed the Inline Assistant, 2026-12-24.)
 
 ## 8. Risks and pitfalls
 
