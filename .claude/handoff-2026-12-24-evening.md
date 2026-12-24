@@ -68,15 +68,13 @@ Full notes of the merge agent (conflicts, every test edited, every gate): `proje
 - **Not run:** clippy; tests of zenith, zenith_title_bar, title_bar, terminal, terminal_view, editor, agent_ui and everything else; the licence generator.
 
 **Fix first**
-1. **Regression in Search Everywhere.** `zenith_search tests::test_kind_cap_only_on_first_row_of_group` fails (`zenith_search.rs:3972`, `header 0 of ["Header", "File", ...]`): after typing "re" on the All tab, the first group header is not drawn. It passed before the merge (full suite this morning; `zenith_search` did not change until the merge). Cause not known. A guess, not checked: under the new gpui the list opens scrolled past the first header. Start at the `list` element near `zenith_search.rs:617`. Send the debugger agent first; do not touch the test. Then look at it in the app.
-2. Run the tests that have never run on the merged code, starting with `cargo nextest run --locked --no-fail-fast -p terminal -p terminal_view`, then `-p zenith -p zenith_title_bar -p title_bar` as its own command.
+1. ✅ **Search Everywhere header** (home, `459f243c2f`): after a reset no row is measured, and the new gpui then puts a revealed row at the very top. `picker.rs` now leaves the list at the top when the selected row is one of the first 8. Fails without the fix, passes with it. Still to be seen in the app, with Recent Files (row 2 preselected).
+2. ✅ Home, 2026-12-24: terminal + terminal_view 353 passed; zenith + zenith_title_bar + title_bar 150 passed (rc 0 both).
 
 **Open from these steps**
 - Three rails tests lost their check that the item paints the selected icon, because gpui's test helpers are gone. The reviewer should judge whether the unit test of the colour function is enough.
-- The new "Dev containers" bullet in the Restricted Mode dialog has no test.
-- `.zed` alone is still named in `agent/src/tools/terminal_tool.rs:145,166,178` and `docs/src/ai/sandboxing.md`.
 - The right-click "AI Actions" submenu now has one row and disappears when nothing is selected. Look at it in the app.
-- Users who bound `assistant::InlineAssist` themselves will probably see a keymap error: needs a line in the release notes.
+- Users who bound `assistant::InlineAssist` themselves will probably see a keymap error. Line for the beta.5 notes (no file yet): "The Inline Assistant is gone. If your keymap binds `assistant::InlineAssist`, change it to `agent::AddSelectionToThread`."
 - ⇧⌘I is also upstream's Format key on macOS; our binding wins, as it did before the merge.
 
 **Left to do, in order**
@@ -119,7 +117,7 @@ Plans are in `project-docs/plan/ui/feedback/`. All are approved. Their line numb
 - Settings restyle: 24 upstream lines approved, and a 1 px `#538af9` border on "on" switches in dark themes.
 - What's New: notice once per version plus a page; only New, Improved and Fixed in the app; old notes stay under New; the release check; Zed's own "updated" notice off with one upstream line; no repeat if the notice was not closed.
 - Mockups: keep Driftwood and code size 17; the rest is in the gap audit.
-- **Open question:** three Settings texts name Zed's own server and prediction service (`page_data.rs`: Server URL, Zeta, data collection). Recommendation given: leave them. No answer yet.
+- Three Settings texts that name Zed's own server and prediction service (`page_data.rs`: Server URL, Zeta, data collection) stay as they are. `docs/src/ai/sandboxing.md` stays upstream's text.
 
 ### 6. Working rules
 
