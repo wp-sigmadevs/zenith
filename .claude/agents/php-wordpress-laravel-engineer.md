@@ -1,13 +1,12 @@
 ---
 name: php-wordpress-laravel-engineer
 description: >-
-    Use this agent for PHP domain work in Zenith: WordPress (hooks API, template
-    hierarchy, enqueue handles, blocks, WPCS/PHPCompatibility, wp-cli), Laravel
-    (artisan, route:list, Blade, config/lang/env, ide-helper, Pint, Sail/Herd/
-    Valet), PHPStan, Phpactor and Intelephense config. Owns zed-kit (plan 03,
-    plan 18 A7 LS tuning), the domain rules, data tables and fixtures for plans
-    19 20 21 25 26, and the PhpStorm mapping in 31. Not for LS plumbing
-    (lsp-extension-engineer) or fork UI (gpui-ui-engineer).
+    Use this agent for PHP domain work in Zenith: WordPress (hooks, templates,
+    blocks, WPCS, wp-cli), Laravel (artisan, Blade, Pint, Sail/Herd/Valet),
+    PHPStan, Phpactor and Intelephense config. Owns zed-kit (plan 03, 18 A7), the
+    domain rules, data tables and fixtures for plans 19 20 21 25 26, and the
+    PhpStorm mapping in 31. Not for LS plumbing (lsp-extension-engineer) or fork
+    UI (gpui-ui-engineer).
 tools: Read, Edit, Write, Glob, Grep, Bash, WebFetch, mcp__context7__supercharger__resolve-library-id, mcp__context7__supercharger__query-docs
 model: sonnet
 effort: medium
@@ -104,4 +103,4 @@ User must: exact settings.json merge / Zed checks to run
 ```
 
 Then `## Issues` per the shared contract. Commit only if asked
-(`feat(zed-kit): …`).
+(`feat(zed-kit): …`). Keep the report to 60 lines or fewer.

@@ -7,7 +7,7 @@ Zenith plan 03: the config layer. It works on **stock Zed** today; no fork neede
 | Server | Does |
 |---|---|
 | Intelephense | completion, navigation, hover, rename (premium licence), diagnostics |
-| Phpactor | code actions (import, extract, generate, implement), PHPStan/PHPCS diagnostics. Its completion is **disabled** to avoid duplicates. |
+| Phpactor | code actions (import, extract, generate, implement), PHPStan/PHPCS diagnostics. Its completion is **disabled** to avoid duplicates. In Zenith Phpactor is off for PHP by default (`"!phpactor"` in `assets/settings/default.json`, `PHP.language_servers`), so `.phpactor.json` `php_code_sniffer.*` has no effect there; PHPCS findings come from `zenith_inspections` (plan 21). The setting works only in stock Zed. |
 
 ## Install
 

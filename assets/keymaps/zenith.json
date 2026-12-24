@@ -414,4 +414,28 @@
       "ctrl-shift-f5": "zenith_run::RerunLast",
     },
   },
+  {
+    // Zenith gives these PhpStorm keys to other actions (above), so the stock binding never runs.
+    // Unbinding it keeps the menu bar from showing a shortcut that does another action. Only
+    // keys Zenith itself overrides are listed: unbinding any other would break the base keymap.
+    "context": "Workspace",
+    "unbind": {
+      "cmd-shift-n": "workspace::NewWindow",
+      "cmd-o": "workspace::Open",
+      "alt-cmd-o": "projects::OpenRecent",
+      "cmd-shift-e": "project_panel::ToggleFocus",
+    },
+  },
+  {
+    "context": "Editor",
+    "unbind": {
+      "cmd-shift-i": "editor::Format",
+    },
+  },
+  {
+    "context": "Workspace && !Terminal",
+    "unbind": {
+      "cmd-shift-r": "task::Spawn",
+    },
+  },
 ]

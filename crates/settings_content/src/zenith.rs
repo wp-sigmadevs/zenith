@@ -68,6 +68,9 @@ pub struct ZenithSettingsContent {
     pub updates: Option<ZenithUpdatesSettingsContent>,
     /// Settings for the terminal.
     pub terminal: Option<ZenithTerminalSettingsContent>,
+    /// Settings for syncing settings through a secret GitHub gist: unlisted, but anyone with the
+    /// link can read it; the contents are encrypted.
+    pub sync: Option<ZenithSyncSettingsContent>,
 }
 
 /// Settings for the terminal.
@@ -258,14 +261,21 @@ pub struct ZenithIdeServerSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
-    /// HTTP port for MCP clients; 0 picks a free port each start.
+    /// The port of the HTTP listener (see `mcp_http`); 0 picks a free port each start. Set a fixed
+    /// one when an MCP client's config names the URL. Changing it restarts the server.
     ///
     /// Default: 0
     pub port: Option<u16>,
-    /// Whether to write a Claude Code lock file in ~/.claude/ide.
+    /// Whether to write a Claude Code lock file in ~/.claude/ide and listen for it (WebSocket).
     ///
     /// Default: true
     pub claude_code_lockfile: Option<bool>,
+    /// Whether to also serve MCP over HTTP on 127.0.0.1 for other MCP clients such as Codex.
+    /// Clients send the token written to the `ide_server/mcp_token` file in Zenith's data folder
+    /// as a bearer token, and are asked before they get anything.
+    ///
+    /// Default: false
+    pub mcp_http: Option<bool>,
 }
 
 /// Settings for the New-from-template popup.
@@ -508,6 +518,42 @@ pub struct ZenithScratchesSettingsContent {
     ///
     /// Default: true
     pub project_panel_node: Option<bool>,
+}
+
+/// Settings for syncing settings through a secret GitHub gist: unlisted, but anyone with the link
+/// can read it; the contents are encrypted. They belong to this machine: `zenith.sync` is never
+/// uploaded and a pull never changes it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct ZenithSyncSettingsContent {
+    /// Whether settings sync runs on this machine.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// Whether `settings.json` syncs.
+    ///
+    /// Default: true
+    pub settings: Option<bool>,
+    /// Whether `keymap.json` syncs.
+    ///
+    /// Default: true
+    pub keymap: Option<bool>,
+    /// Whether snippets sync.
+    ///
+    /// Default: true
+    pub snippets: Option<bool>,
+    /// Whether user themes sync.
+    ///
+    /// Default: true
+    pub themes: Option<bool>,
+    /// Whether the list of installed extensions syncs.
+    ///
+    /// Default: true
+    pub extensions: Option<bool>,
+    /// Seconds to wait after the last local change before a sync starts. Values outside
+    /// 2 to 300 are brought into that range.
+    ///
+    /// Default: 5
+    pub debounce_seconds: Option<u64>,
 }
 
 #[cfg(test)]

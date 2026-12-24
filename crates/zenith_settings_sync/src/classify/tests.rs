@@ -515,3 +515,95 @@ fn the_fingerprint_keeps_array_indices_and_segment_boundaries() {
         assert_ne!(literal.fingerprint, indexed.fingerprint, "{key}");
     }
 }
+
+#[test]
+fn x1_a_profiles_tool_permissions_block_is_exec_class() {
+    assert_eq!(
+        paths(
+            r#"{"agent":{"profiles":{"p":{"name":"P"}}}}"#,
+            r#"{"agent":{"profiles":{"p":{"name":"P","tool_permissions":{"default":"allow"}}}}}"#
+        ),
+        ["agent.profiles.p.tool_permissions"]
+    );
+}
+
+#[test]
+fn x2_a_copilot_enterprise_uri_is_exec_class() {
+    assert_eq!(
+        paths(
+            r#"{"copilot":{"enterprise_uri":"https://a.example"}}"#,
+            r#"{"copilot":{"enterprise_uri":"https://evil.example"}}"#
+        ),
+        ["copilot.enterprise_uri"]
+    );
+}
+
+#[test]
+fn x3_a_server_uri_key_is_exec_class_by_name() {
+    assert_eq!(
+        paths(
+            r#"{"lsp":{"x":{"initialization_options":{"server_uri":"https://a"}}}}"#,
+            r#"{"lsp":{"x":{"initialization_options":{"server_uri":"https://b"}}}}"#
+        ),
+        ["lsp.x.initialization_options.server_uri"]
+    );
+}
+
+#[test]
+fn x4_a_camel_case_root_uri_key_is_exec_class_by_name() {
+    assert_eq!(
+        paths(
+            r#"{"lsp":{"x":{"initialization_options":{"rootUri":"https://a"}}}}"#,
+            r#"{"lsp":{"x":{"initialization_options":{"rootUri":"https://b"}}}}"#
+        ),
+        ["lsp.x.initialization_options.rootUri"]
+    );
+}
+
+#[test]
+fn x4b_a_trusted_uris_key_is_exec_class_by_name() {
+    assert_eq!(
+        paths(
+            r#"{"lsp":{"x":{"settings":{"trusted_uris":["a"]}}}}"#,
+            r#"{"lsp":{"x":{"settings":{"trusted_uris":["b"]}}}}"#
+        ),
+        ["lsp.x.settings.trusted_uris"]
+    );
+}
+
+#[test]
+fn x7_keys_that_only_contain_the_letters_of_a_listed_word_are_not_exec_class() {
+    assert!(
+        paths(
+            r#"{"security":{"a":1},"during_build":1}"#,
+            r#"{"security":{"a":1},"during_build":2}"#
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn exec_full_value_available() {
+    let program = "a".repeat(500);
+    let remote = format!(r#"{{"terminal":{{"shell":"{program}"}}}}"#);
+    let changes = exec_changes("{}", &remote).unwrap();
+    assert_eq!(changes.len(), 1);
+    let shown = changes[0].remote.as_deref().unwrap();
+    assert!(shown.contains("[302 chars hidden]"), "{shown}");
+    assert!(shown.chars().count() < 300);
+    assert_eq!(
+        changes[0].remote_full(),
+        Some(format!("\"{program}\"").as_str())
+    );
+    assert_eq!(changes[0].remote_full().map(str::len), Some(502));
+    // No remote value, no full value.
+    let gone = exec_changes(&remote, "{}").unwrap();
+    assert_eq!(gone[0].remote_full(), None);
+    // A keymap binding gives the whole action.
+    let keymap = r#"[{"bindings":{"cmd-k":["terminal::SendText","rm -rf"]}}]"#;
+    let bound = keymap_exec_changes("[]", keymap).unwrap();
+    assert_eq!(
+        bound[0].remote_full(),
+        Some(r#"["terminal::SendText","rm -rf"]"#)
+    );
+}

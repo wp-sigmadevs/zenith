@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Build the "Zenith Mask" font used by masked (password) editors.
+
+One-off dev tool; the output is committed, nothing runs this at build time.
+
+Masked editors show one `*` per character. This font draws that `*` as a
+filled, vertically centred dot (Inter's U+25CF "black circle"), so masked
+fields look like the macOS ones while caret, selection and hit-testing keep
+using the same shaped line.
+
+Input:   assets/fonts/inter/Inter-Regular.ttf  (static Inter, OFL-1.1)
+Output:  assets/fonts/zenith-mask/ZenithMask-Regular.ttf
+
+What it does:
+  * subset to U+0020-007E, U+00A0-00FF and U+25CF (keeps `.notdef`, `m`, `0`:
+    the app measures em width with those and errors on a missing glyph);
+    drops hinting and the GSUB/GPOS tables so no feature can swap the dot;
+  * U+002A now maps to the U+25CF glyph, scaled to DOT_WIDTH, centred in
+    DOT_ADVANCE, and moved so its vertical centre sits at x-height / 2;
+  * renames the family to "Zenith Mask" (OFL licence and copyright entries
+    are kept; Inter has no Reserved Font Name);
+  * fixed head.created/modified, so reruns give identical bytes.
+
+Run (fontTools >= 4.60 needed; no network is used):
+    python3 -I script/zenith-mask-font [INPUT.ttf [OUTPUT.ttf]]
+Paths default to the ones above, relative to the repository root.
+"""
+
+import sys
+from pathlib import Path
+
+from fontTools import subset
+from fontTools.pens.boundsPen import BoundsPen
+from fontTools.ttLib import TTFont
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_IN = ROOT / "assets/fonts/inter/Inter-Regular.ttf"
+DEFAULT_OUT = ROOT / "assets/fonts/zenith-mask/ZenithMask-Regular.ttf"
+
+FAMILY = "Zenith Mask"
+POSTSCRIPT = "ZenithMask-Regular"
+DOT = 0x25CF
+ASTERISK = 0x2A
+# In em. Inter's own circle is 0.75 em wide, too heavy for a masked field.
+DOT_WIDTH = 0.45
+DOT_ADVANCE = 0.64
+# 2000-01-01 00:00:00 UTC in seconds since 1904-01-01 (the TrueType epoch).
+FIXED_TIME = 3029529600
+
+
+def main() -> None:
+    src = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_IN
+    dst = Path(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_OUT
+
+    font = TTFont(src, recalcTimestamp=False)
+    # `*` is added back below as the dot, so the asterisk is not kept.
+    unicodes = [u for u in range(0x20, 0x7F) if u != ASTERISK]
+    unicodes += list(range(0xA0, 0x100)) + [DOT]
+
+    options = subset.Options()
+    options.layout_features = []
+    options.hinting = False
+    options.notdef_outline = True
+    options.name_IDs = [0, 7, 13, 14]  # rewritten or re-added below
+    options.drop_tables += ["GSUB", "GPOS", "GDEF", "gasp"]
+    options.glyph_names = True
+    subsetter = subset.Subsetter(options)
+    subsetter.populate(unicodes=unicodes)
+    subsetter.subset(font)
+
+    cmap = font.getBestCmap()
+    dot_name = cmap[DOT]
+    glyf = font["glyf"]
+    glyph_set = font.getGlyphSet()
+
+    # Scale the dot, then centre it in its advance and on x-height / 2.
+    pen = BoundsPen(glyph_set)
+    glyph_set[dot_name].draw(pen)
+    x_min, y_min, x_max, y_max = pen.bounds
+    em = font["head"].unitsPerEm
+    scale = DOT_WIDTH * em / (x_max - x_min)
+    advance = round(DOT_ADVANCE * em)
+    glyph = glyf[dot_name]
+    coords, _, _ = glyph.getCoordinates(glyf)
+    coords.translate((-(x_min + x_max) / 2, -(y_min + y_max) / 2))
+    coords.scale((scale, scale))
+    coords.translate((advance / 2, font["OS/2"].sxHeight / 2))
+    coords.toInt()
+    glyph.coordinates = coords
+    glyph.recalcBounds(glyf)
+    font["hmtx"][dot_name] = (advance, glyph.xMin)
+
+    for table in font["cmap"].tables:
+        if table.isUnicode():
+            table.cmap[ASTERISK] = dot_name
+
+    for required in (ord("m"), ord("0")):
+        assert required in font.getBestCmap(), f"missing U+{required:04X}"
+
+    set_names(font)
+    font["head"].created = FIXED_TIME
+    font["head"].modified = FIXED_TIME
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    font.save(dst, reorderTables=True)
+    print(f"wrote {dst} ({dst.stat().st_size} bytes, {len(font.getGlyphOrder())} glyphs)")
+
+
+def set_names(font: TTFont) -> None:
+    name = font["name"]
+    old = {
+        n.nameID: n.toUnicode()
+        for n in name.names
+        if n.platformID == 3 and n.nameID in (0, 7, 13, 14)
+    }
+    name.names = []
+    values = {
+        0: old.get(0, ""),
+        1: FAMILY,
+        2: "Regular",
+        3: "1.000;ZenithMask-Regular",
+        4: FAMILY,
+        5: "Version 1.000; modified from Inter 4.001",
+        6: POSTSCRIPT,
+        7: old.get(7, ""),
+        10: (
+            "Zenith Mask: Inter Regular subset to Latin and Latin-1, with "
+            "U+002A drawn as a centred filled dot. Modified from Inter by "
+            "the Zenith project."
+        ),
+        13: old.get(13, ""),
+        14: old.get(14, ""),
+        16: FAMILY,
+        17: "Regular",
+    }
+    for name_id, value in values.items():
+        if value:
+            name.setName(value, name_id, 3, 1, 0x409)
+
+
+if __name__ == "__main__":
+    main()

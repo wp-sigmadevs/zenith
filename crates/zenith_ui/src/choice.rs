@@ -149,6 +149,8 @@ pub struct ZRadio {
     label: SharedString,
     disabled: bool,
     tab_index: isize,
+    tab_stop: bool,
+    focus: Option<FocusHandle>,
     on_select: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
@@ -160,8 +162,24 @@ impl ZRadio {
             label: label.into(),
             disabled: false,
             tab_index: 0,
+            tab_stop: true,
+            focus: None,
             on_select: None,
         }
+    }
+
+    /// Track `handle` on the radio, so the host can focus it (arrow keys inside a group). The
+    /// radio stamps its tab index and `tab_stop` onto the handle each render, as `ZButton` does.
+    pub fn track_focus(mut self, handle: &FocusHandle) -> Self {
+        self.focus = Some(handle.clone());
+        self
+    }
+
+    /// Whether Tab stops here (default yes). A group of radios is one Tab stop: only the selected
+    /// radio sets this; it takes effect on the handle given to `track_focus`.
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_stop = tab_stop;
+        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -216,15 +234,21 @@ impl RenderOnce for ZRadio {
                 Toggled::False
             })
             .when(!self.disabled, |d| {
-                d.tab_index(self.tab_index)
-                    .focus_ring(px(8.), cx)
-                    .cursor_pointer()
-                    .when_some(on_select.clone(), |d, f| {
-                        d.on_click(move |_, w, cx| f(w, cx))
-                    })
-                    .when_some(on_select, |d, f| {
-                        d.on_action(move |_: &menu::Confirm, w, cx| f(w, cx))
-                    })
+                // gpui applies the div's tab settings only to a handle it made itself.
+                match self.focus {
+                    Some(handle) => {
+                        d.track_focus(&handle.tab_index(self.tab_index).tab_stop(self.tab_stop))
+                    }
+                    None => d.tab_index(self.tab_index),
+                }
+                .focus_ring(px(8.), cx)
+                .cursor_pointer()
+                .when_some(on_select.clone(), |d, f| {
+                    d.on_click(move |_, w, cx| f(w, cx))
+                })
+                .when_some(on_select, |d, f| {
+                    d.on_action(move |_: &menu::Confirm, w, cx| f(w, cx))
+                })
             })
             .child(circle);
 

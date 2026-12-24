@@ -150,7 +150,8 @@ mod tests {
     use util::{path, rel_path::rel_path};
     use workspace::{AppState, MultiWorkspace};
 
-    const THREE: &str = "import a from \"a\";\nimport b from \"b\";\nimport c from \"c\";\n\nconst x = 1;\n";
+    const THREE: &str =
+        "import a from \"a\";\nimport b from \"b\";\nimport c from \"c\";\n\nconst x = 1;\n";
 
     /// Opens `a.ts` with `contents`; `before` runs on every new editor first
     /// (stand-in for restored folds / a restored cursor).
@@ -312,7 +313,12 @@ mod tests {
 
     #[test]
     fn test_import_table_covers_php_and_js_family() {
-        let kinds = |name: &str| IMPORT_KINDS.iter().find(|(n, _)| *n == name).map(|(_, k)| *k);
+        let kinds = |name: &str| {
+            IMPORT_KINDS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, k)| *k)
+        };
         assert_eq!(kinds("PHP"), Some("namespace_use_declaration"));
         for name in ["JavaScript", "TypeScript", "TSX"] {
             assert_eq!(kinds(name), Some("import_statement"));

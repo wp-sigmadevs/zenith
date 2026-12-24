@@ -245,6 +245,23 @@ impl Envelope {
     pub fn to_bytes(&self) -> Result<Vec<u8>, SyncError> {
         serde_json::to_vec(self).map_err(|err| SyncError::malformed(&err))
     }
+
+    /// The header of this envelope as `seal` takes it: the salt decoded, the rest copied. A run
+    /// seals its next envelope with the same salt and cost, so the key derived from the passphrase
+    /// still opens it.
+    pub(crate) fn header(&self) -> Result<Header, SyncError> {
+        let salt = B64
+            .decode(&self.kdf.salt)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or(SyncError::BadField("salt"))?;
+        Ok(Header {
+            iterations: self.kdf.iterations,
+            salt,
+            sync_id: self.sync_id.clone(),
+            generation: self.generation,
+        })
+    }
 }
 
 /// Encrypts `payload` under `key`, binding `header` as AAD. A fresh random nonce per call.

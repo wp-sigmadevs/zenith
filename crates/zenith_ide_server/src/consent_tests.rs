@@ -322,7 +322,7 @@ async fn consent_modal_renders_light_and_dark(cx: &mut TestAppContext) {
         );
         cx.update(|window, _| assert!(deny.is_focused(window), "{name}: Deny first"));
         for (want, label) in [
-            (&once, "Allow until Zenith closes"),
+            (&once, "Allow until quit"),
             (&always, "Always"),
             (&deny, "Deny"),
         ] {
@@ -862,18 +862,14 @@ async fn button_labels_are_exact_and_in_screen_order(cx: &mut TestAppContext) {
     let labels: Vec<&str> = shown
         .iter()
         .map(|(_, id)| match *id {
-            "zenith-ide-allow-once" => "Allow until Zenith closes",
+            "zenith-ide-allow-once" => "Allow until quit",
             "zenith-ide-allow-always" => "Always allow for this project",
             _ => "Deny",
         })
         .collect();
     assert_eq!(
         labels,
-        [
-            "Allow until Zenith closes",
-            "Always allow for this project",
-            "Deny"
-        ]
+        ["Allow until quit", "Always allow for this project", "Deny"]
     );
 }
 
@@ -936,4 +932,201 @@ async fn shift_tab_from_deny_goes_to_always(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-tab");
     cx.run_until_parked();
     cx.update(|window, _| assert!(always.is_focused(window), "Shift+Tab goes to Always allow"));
+}
+
+/// What an HTTP client got back.
+struct HttpAnswer {
+    status: u16,
+    session: Option<String>,
+    body: serde_json::Value,
+}
+
+/// Starts a POST to the HTTP listener; the answer is read while the app keeps running.
+fn http_post(
+    port: u16,
+    token: &str,
+    session: Option<&str>,
+    message: serde_json::Value,
+) -> oneshot::Receiver<Vec<u8>> {
+    use futures::{AsyncReadExt as _, AsyncWriteExt as _};
+    let body = message.to_string();
+    let session = session.map_or(String::new(), |id| format!("Mcp-Session-Id: {id}\r\n"));
+    let request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\n\
+         {session}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let (tx, rx) = oneshot::channel();
+    // Not tied to the test's executor: the real socket must keep going while it parks.
+    std::thread::spawn(move || {
+        smol::block_on(async move {
+            let mut stream = smol::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut out = Vec::new();
+            stream.read_to_end(&mut out).await.ok();
+            tx.send(out).ok();
+        })
+    });
+    rx
+}
+
+fn http_answer(cx: &mut VisualTestContext, rx: &mut oneshot::Receiver<Vec<u8>>) -> HttpAnswer {
+    let out = wait_for(cx, rx);
+    let split = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let head = String::from_utf8_lossy(&out[..split]).to_string();
+    let session = head
+        .lines()
+        .find_map(|line| line.strip_prefix("Mcp-Session-Id: "))
+        .map(str::to_owned);
+    HttpAnswer {
+        status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+        session,
+        body: serde_json::from_slice(&out[split..]).unwrap_or(serde_json::Value::Null),
+    }
+}
+
+/// Polls until `id` is shown, while the real socket and the app make progress.
+fn wait_for_shown(cx: &mut VisualTestContext, id: &'static str) {
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if cx.debug_bounds(id).is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("{id} never showed");
+}
+
+/// A window whose server also listens over HTTP; returns its port and token.
+async fn http_setup(cx: &mut TestAppContext) -> (Fx, &mut VisualTestContext, u16, String) {
+    use crate::server::TokenDirOverride;
+    let (f, cx) = setup(cx, &["/dir"]).await;
+    // Read when the token is made, which is when HTTP is switched on below.
+    let dir = f._root.path().join("ide_server");
+    cx.update(|_, cx| cx.set_global(TokenDirOverride(dir.clone())));
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content
+                    .zenith
+                    .get_or_insert_default()
+                    .ide_server
+                    .get_or_insert_default()
+                    .mcp_http = Some(true);
+            });
+        });
+    });
+    cx.run_until_parked();
+    let StatusKind::Listening { port } = server(cx).read_with(cx, |s, _| s.status_kind()) else {
+        panic!("not listening");
+    };
+    let token = std::fs::read_to_string(dir.join("mcp_token")).unwrap();
+    (f, cx, port, token)
+}
+
+fn initialize_message(id: u32) -> serde_json::Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"initialize",
+        "params":{"clientInfo":{"name":"codex"}}})
+}
+
+fn tool_message(id: u32) -> serde_json::Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+        "params":{"name":"getWorkspaceFolders","arguments":{}}})
+}
+
+#[gpui::test]
+async fn http_consent_end_to_end(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_f, cx, port, token) = http_setup(cx).await;
+    let server = server(cx);
+    let mut rx = http_post(port, &token, None, initialize_message(1));
+    let init = http_answer(cx, &mut rx);
+    assert_eq!(init.status, 200);
+    let sid = init.session.unwrap();
+    let mut rx = http_post(
+        port,
+        &token,
+        Some(&sid),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+    );
+    assert_eq!(http_answer(cx, &mut rx).status, 202);
+    // The call waits for the user; nothing runs or is logged meanwhile.
+    let mut call = http_post(port, &token, Some(&sid), tool_message(2));
+    wait_for_shown(cx, "zenith-ide-deny");
+    assert!(server.read_with(cx, |server, _| server.log().is_empty()));
+    assert_eq!(
+        server.read_with(cx, |server, _| server.status_kind()),
+        StatusKind::Pending("codex".into())
+    );
+    click(cx, "zenith-ide-allow-once");
+    let answer = http_answer(cx, &mut call);
+    assert_eq!((answer.status, &answer.body["id"]), (200, &json!(2)));
+    assert!(answer.body.get("error").is_none(), "{}", answer.body);
+    // An approved HTTP client counts as an agent that is connected.
+    assert_eq!(
+        server.read_with(cx, |server, _| server.status_kind()),
+        StatusKind::Connected(1)
+    );
+    assert_eq!(server.read_with(cx, |server, _| server.log().len()), 1);
+}
+
+#[gpui::test]
+async fn http_deny_end_to_end(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_f, cx, port, token) = http_setup(cx).await;
+    let server = server(cx);
+    let mut rx = http_post(port, &token, None, initialize_message(1));
+    let sid = http_answer(cx, &mut rx).session.unwrap();
+    let mut call = http_post(port, &token, Some(&sid), tool_message(2));
+    wait_for_shown(cx, "zenith-ide-deny");
+    click(cx, "zenith-ide-deny");
+    let answer = http_answer(cx, &mut call);
+    assert_eq!(
+        answer.body,
+        json!({"jsonrpc":"2.0","id":2,"error":{"code":-32001,"message":"Denied by the user"}})
+    );
+    assert!(server.read_with(cx, |server, _| server.log().is_empty()));
+}
+
+#[gpui::test]
+async fn http_forget_end_to_end(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_f, cx, port, token) = http_setup(cx).await;
+    let server = server(cx);
+    let mut rx = http_post(port, &token, None, initialize_message(1));
+    let sid = http_answer(cx, &mut rx).session.unwrap();
+    let mut rx = http_post(
+        port,
+        &token,
+        Some(&sid),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+    );
+    assert_eq!(http_answer(cx, &mut rx).status, 202);
+    let mut call = http_post(port, &token, Some(&sid), tool_message(2));
+    wait_for_shown(cx, "zenith-ide-deny");
+    click(cx, "zenith-ide-allow-once");
+    assert_eq!(http_answer(cx, &mut call).status, 200);
+    assert_eq!(
+        server.read_with(cx, |server, _| server.status_kind()),
+        StatusKind::Connected(1)
+    );
+    // Forget: the session is gone, so the next call finds none and the client starts over.
+    cx.dispatch_action(ForgetConnectionApprovals);
+    cx.run_until_parked();
+    let mut late = http_post(port, &token, Some(&sid), tool_message(3));
+    assert_eq!(http_answer(cx, &mut late).status, 404);
+    assert!(matches!(
+        server.read_with(cx, |server, _| server.status_kind()),
+        StatusKind::Listening { .. }
+    ));
+    let mut again = http_post(port, &token, None, initialize_message(4));
+    let second = http_answer(cx, &mut again).session.unwrap();
+    assert_ne!(second, sid);
+    let mut call = http_post(port, &token, Some(&second), tool_message(5));
+    // Asked again.
+    wait_for_shown(cx, "zenith-ide-deny");
+    click(cx, "zenith-ide-deny");
+    assert_eq!(http_answer(cx, &mut call).body["error"]["code"], -32001);
 }

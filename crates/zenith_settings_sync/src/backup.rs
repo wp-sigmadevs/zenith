@@ -2,8 +2,10 @@
 //!
 //! `data_dir()/settings_sync/backups/<utc-stamp>/<path>`; the last 20 runs are kept. Backups hold
 //! secrets, so directories are 0700 and files 0600. The file system is a trait so this stays
-//! pure; the runtime (56.5) implements it over `fs::Fs`.
+//! pure; the runtime implements it over `std::fs` in `private_fs.rs` (`DiskPrivateFs`).
 use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 
 use crate::files::{PathError, check_path};
 
@@ -34,6 +36,9 @@ pub trait PrivateFs {
     /// Names of the entries directly inside the directory.
     fn list_dir(&self, path: &Path) -> Result<Vec<String>, FsError>;
     fn remove_dir_all(&self, path: &Path) -> Result<(), FsError>;
+    /// At most `max + 1` bytes of a regular file; `Ok(None)` if missing. Never follows a symlink,
+    /// never blocks on a FIFO.
+    fn read_private(&self, path: &Path, max: usize) -> Result<Option<Vec<u8>>, FsError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -57,6 +62,34 @@ pub fn is_stamp(name: &str) -> bool {
             15 => *b == b'Z',
             _ => b.is_ascii_digit(),
         })
+}
+
+/// The moment a stamp names, or `None` for a name that is not a stamp or not a real date and time.
+fn parse_stamp(name: &str) -> Option<DateTime<Utc>> {
+    if !is_stamp(name) {
+        return None;
+    }
+    let part = |from: usize, to: usize| -> Option<u32> { name.get(from..to)?.parse().ok() };
+    let date = NaiveDate::from_ymd_opt(i32::try_from(part(0, 4)?).ok()?, part(4, 6)?, part(6, 8)?)?;
+    Some(
+        date.and_hms_opt(part(9, 11)?, part(11, 13)?, part(13, 15)?)?
+            .and_utc(),
+    )
+}
+
+/// The stamp for a new run: `now` cut to whole seconds, moved to one second after the newest
+/// existing stamp when that is not earlier, so a run never meets `StampInUse` and stamps keep
+/// sorting oldest first. `None` if the result is not a stamp (the year would pass 9999).
+pub fn next_stamp(now: DateTime<Utc>, existing: &[String]) -> Option<String> {
+    let now = DateTime::from_timestamp(now.timestamp(), 0)?;
+    let after_newest = existing
+        .iter()
+        .filter_map(|name| parse_stamp(name))
+        .max()
+        .and_then(|newest| newest.checked_add_signed(TimeDelta::seconds(1)));
+    let stamp = after_newest.map_or(now, |later| later.max(now));
+    let text = stamp.format("%Y%m%dT%H%M%SZ").to_string();
+    is_stamp(&text).then_some(text)
 }
 
 /// Copies `files` (relative path, old bytes) to `root/<stamp>/<path>`, then removes the oldest

@@ -543,7 +543,7 @@ Weak spots: only `zenith_splash` (1 test), `zenith_agent_review` (12 tests for 2
 ## 2026-12-07 engineering findings (plan 06.7, UI-56 56.4)
 - **Worktree bundles need their own `target/`:** `script/bundle-mac` uses a relative `target/`, so a worktree builds cold there (about 1 h 30 on this machine).
 - **Prod bundle from a worktree:** `ZENITH_SKIP_REMOTE_SERVER=1 script/bundle-mac` produced `target/aarch64-apple-darwin/release/dmg/Zenith.app` and `Zenith-aarch64.dmg` (98 MB, ad-hoc signed). Version string was 1.32.0 because `ZENITH_VERSION` was unset.
-- **Nextest limit:** two Argon2 envelope tests in `zenith_settings_sync` can hit nextest's 60 s limit under load; they pass with `cargo test`.
+- **Nextest limit:** two PBKDF2 envelope tests in `zenith_settings_sync` can hit nextest's 60 s limit under load; they pass with `cargo test`.
 - **Secrets scanner:** the Supercharger scanner flags test fixtures with credential-bearing URLs (the `github.rs` allowlist tests). Expect a block; do not work around it.
 - **56.4 gate lessons:** one shared `Arc<Transport>` per process (the `RateGate` lives in it; `Transport::new` is pub, the rule is only a comment); `CheckedGist` is consumed by value so an unchecked gist cannot be written; `RemoteChanged` means re-fetch and re-merge with bounded retries, never an unconditional write. Details: `plan/ui/feedback/2026-12-07-ui56-56.4-brief.md`.
 - **06.7a/b:** a diff view's show/close callbacks run inside `IdeServer.update`; calling it again synchronously double-leases and panics. Details: `plan/ui/feedback/2026-12-07-plan06-06.7-brief.md`.
@@ -632,3 +632,71 @@ The title-bar Run, Debug and Rerun buttons, the Zenith menu items and `RunScratc
 - **Claude Code IDE protocol facts still unverified** (owner probe pending): `at_mentioned` line base (code uses 0, `LINE_BASE` in `mention.rs`), whole-file form when nothing is selected (`EMPTY_SELECTION`), and how the CLI renders a filename with whitespace then `@`. The `/status` screenshot (Claude Code 2.1.346) did show "IDE: Connected to Zenith extension", so the handshake works.
 - **gpui tests with real sockets** need `allow_parking()` and real-time waits; use a generous cap (30 s) so a loaded runner cannot flake (`wait_until`, `01931ce730`).
 - **CI DMG can fail with "The job was not acquired by Runner of type hosted"** (macOS runner capacity, 15 min wait, no code fault); re-trigger with `gh -R wp-sigmadevs/zenith workflow run build-mac-dmg.yml --ref <branch>`. Run `49252265985` (head `c0a9184816`) took 1h18m30s green.
+
+## 2026-12-15 — IDE server MCP over HTTP (06.8a-3)
+
+- **Dropping a gpui/async-task `Task` does not close what the future owns at once.** The executor drops the future on a later turn (async-task `task.rs` ~314-333). A restart that drops the old run and binds the same fixed port in the same `sync` call gets `AddrInUse`. Fix in `server.rs`: `HttpPart` keeps a clone of the bound `smol::net::TcpListener` and the new run reuses it when `mcp_http` stays on with the same non-zero port. Test: `restart_on_the_same_fixed_port_keeps_http`.
+- **Shared connection numbering, separate caps.** `ws::Conns` shares one counter (`last`) across WS and HTTP so a restart cannot reuse a number (diffs/waits are keyed by it); `Conns::split()` gives each listener its own 64-slot cap so an HTTP flood or consent-held POSTs cannot lock out Claude Code's WebSocket. `IdeServer.conn_floor` carries the last number across runs.
+- **`applied` rule in `sync`:** always `Some(key)` while anything runs (unrelated settings saves must not restart a working run and drop sessions, approvals, diffs, or change a port-0 port); cleared when nothing runs (so fixing a broken `~/.claude/ide` and saving any setting recovers). "Always set" alone regressed recovery (R3 MUST); `a_lock_file_that_failed_alone_is_tried_again_after_the_fix` pins it.
+- **HTTP token** (`HttpToken` Global + `users` counter + `TokenUse` claim per `HttpPart`): one token per app run, file `paths::data_dir()/ide_server/mcp_token` (0700 dir, 0600 file, owner == getuid, symlinks refused, removed only if content matches). Dropped when the last HTTP listener stops; kept only for a reused listener, so a port change gives a new token. With several windows the old token can still be reused on a port change (doc says "once no listener holds the old one").
+- **Status text:** "IDE: N agent(s) connected"; "IDE: MCP off, <why>" (HttpError, Warning tone; "off" so a screen-reader user hears it failed); Error + HTTP running describes "MCP over HTTP is listening on port N". Priority Pending > Error > HttpError > Connected > Listening. gpui has no live-region API: whether VoiceOver announces status changes is UNVERIFIED (owner check).
+- **Status text, superseded 2026-12-21:** labels now read "Agents: ready / approve {name} / MCP off / N connected / server error" with no port or reason; the port and the reason move to the tooltip (`status_tooltip`), and `status_hint` gives assistive technology tooltip + description. Why: the owner read the bare port as a meaningless number in the real app.
+- **a11y tree is not built in tests** (`is_a11y_active` false), so `aria_description` wiring is pinned by a source-text test (same as `zenith_title_bar`).
+- **Reviewer pitfalls seen:** editor diagnostics about `conns`/`ws_port`/`Conns::open`/`VisualContext as _` were stale or test-only; cargo was clean. Hook flagged `nc -l PORT` in a reviewer's manual steps as "reverse shell": it only occupies a port for a manual test.
+- **Pulled config is judged on the migrated text (2026-12-15).** The app migrates settings and keymaps in memory before it parses them (`settings_store.rs` ~:831-844, `zed.rs` ~:2251), so every check on pulled config must run on that view. Strip-then-diff on the raw text hides a value that a migration moves onto a secret path (`m_2025_06_27`: `context_servers.*.command` env; `m_2026_04_01`: profile wrap, `profiles.<p>.terminal.env` becomes `profiles.<p>.settings.terminal.env`). The migrator errors on the one-line `context_servers.*.command{path,args,env}` shape ("key must be a string"), so such a file counts as invalid. Built in `zenith_settings_sync` (`validators::effective_text`, `engine.rs`); see UI-56 §4.4.
+- **`diagnostics.inline.enabled: true` in a user file undoes Zenith's PhpStorm-style default** (`assets/settings/default.json` ~:1834 sets `false`: squiggle + hover only). A user who copied it from stock Zed config gets inline text back.
+- **Per-crate builds lack chrono `clock` (2026-12-15).** The workspace `chrono` is `default-features = false, features = ["std","serde"]`; `chrono::Local`/`Utc::now()` compile in the full app only because other crates enable `clock` (feature unification). A crate that needs them (`zenith_settings_sync`) must say `chrono = { workspace = true, features = ["clock"] }`, else `cargo check/test/clippy -p <crate>` fail with E0433 while `cargo check -p zenith` passes.
+- **GitHub account identity is the numeric user id, not the login (2026-12-15).** A rename keeps the id; a freed login can be claimed by another account. Settings sync stores `user_id` in `state.json` (UI-56 D18) and compares ids before reading the sync key. Real logins are 1-39 characters of letters, digits and `-`; managed company accounts (`name_shortcode`, with `_`) cannot create gists.
+- **Keychain has no compare-and-delete (2026-12-15).** `delete_github_token_if` reads, compares a SHA-256 fingerprint, then deletes; atomic only inside one process (one task slot). A second process saving a token in between loses it. The 56.6 sign-in must save through the same task slot.
+- **Sabotage runner pitfall (2026-12-15).** Restoring a backup with `shutil.copy2` keeps the old mtime, so cargo reuses the sabotaged build and shows false failures. Restore with `shutil.copy` and `touch` the file.
+
+## 2026-12-20 engineering notes (56.7b extension runtime, terminal restore, screenshots, disk)
+
+**Extension store events, verified in `crates/extension_host/src/extension_host.rs`:**
+- `Event::ExtensionsUpdated` is emitted at :1588, as soon as the new index is assigned. That is BEFORE `reload_complete_senders.clear()` at :1694, which runs after the wasm loads.
+- `extension::Event::ExtensionsInstalledChanged`, on the `ExtensionEvents` global, is emitted at :1743-1746, AFTER the clear. It is the real "store ready" signal.
+- A reload that changes nothing clears the senders and returns early at :1322-1326, with no event and no notify. Code that waits for readiness must also re-check after its own work ends (56.7b `follow_up_when_ready`).
+- `install_latest_extension` (:974) returns `()`, is a silent no-op for an id that is already busy (:873), and puts the id unchecked into the URL (:983) and into `installed_dir.join(id)` (:867). Callers must validate the id shape first.
+- An upstream path does not check ids: dev-container manifests (`recent_projects/src/remote_servers.rs:2296`). Report it to Zed privately; do not patch it in the fork (owner, 2026-12-20).
+
+**Terminal restore (`4d23b4e48b`):**
+- A "shown" signal for a view is its own `render`. Pane draws only its active item, and a dock draws a panel only when it has a `visible_entry`.
+- Do the start in `cx.defer_in`, never inside the draw.
+- A global map keyed by EntityId, with `remove` as the take, gives exactly one start across focus and render.
+- Caveat: a zoomed editor pane does not stop the bottom dock rendering under its overlay.
+
+**Screenshots in tests:**
+- The `VisualTestContext` and `#[gpui::test]` windows have no renderer (`platform/test/window.rs:726`).
+- `HeadlessAppContext` with `gpui_platform::current_headless_renderer` needs `MacPlatform` on the main thread, which libtest does not provide.
+- A `harness = false` test captured strip backgrounds but no glyphs.
+- Upstream's working path is the `zed-visual-test-runner` binary (`crates/zed/src/visual_test_runner.rs`, feature `visual-tests`).
+- Until a Zenith runner exists, use real-app `screencapture`.
+
+**Disk:** cargo 1.100 uses `target/debug/build/<pkg>/<hash>/` and nothing else, so `cargo sweep` frees nothing. See the build-env notes for the prune that freed 62.5 GiB.
+
+**Already failing:** `zenith_ide_server` `consent_tests::consent_modal_renders_light_and_dark` fails at :319 ("One Light: order"). The three consent buttons are not in one row; the suspected cause is the dialog footer `flex_wrap` (UI-56 e4b/e4c). It was not caught because those chunks' gates did not run this crate. Lesson: a change to shared `zenith_ui` widgets must run the tests of every crate that uses them.
+
+## Masked fields and `-p zenith_ui` (2026-12-23)
+
+- Masked text is one byte per char: `crates/editor/src/display_map/block_map.rs` `BULLETS` is `*` (`:33`). Centred dots therefore come from a font swap ("Zenith Mask", `script/zenith-mask-font`), not from a different char. The mask font must keep `m` and `0` (`em_width` is read from them and unwrapped).
+- Bare `cargo test -p zenith_ui` builds since `54ca53bfd2` (`zenith_ui` turns on chrono's `clock`). Before that it failed in the upstream `ui` crate.
+- Dot size (`29e9f5841b`): Inter's own U+25CF is 0.75 em wide and looked too big in the app. `script/zenith-mask-font` now has `DOT_WIDTH = 0.45` and `DOT_ADVANCE = 0.64` (em). Change those, rebuild, and run `cargo test -p zenith_ui mask_font`. The script needs fontTools and gives identical bytes on a rerun. Owner saw the new size in the app on 2026-12-24.
+
+## Local DMG build, Keychain prompt, mockup canvas (2026-12-24, home)
+
+**DMG on this Mac:** warm build 8 min (release compile 4 min 26 s), DMG 124,932,477 bytes. The tree must be clean. Same settings as CI:
+
+```sh
+unset DEVELOPER_DIR   # office Mac: check xcode-select -p first
+export CARGO_INCREMENTAL=0 TERM=xterm ZENITH_CARGO_PROFILE=release ZENITH_SKIP_REMOTE_SERVER=1 ZENITH_SKIP_DMG_LICENSE=1
+export ZENITH_VERSION="0.0.0-dev.g$(git rev-parse --short=7 HEAD)" ZED_UPDATE_EXPLANATION="Use Zenith > Check for Updates…"
+export ZENITH_PHPANTOM_BIN=/path/to/phpantom_lsp   # copy it out of an installed Zenith.app/Contents/MacOS first
+caffeinate -i ./script/bundle-mac aarch64-apple-darwin
+./script/verify-zenith-dmg target/aarch64-apple-darwin/release/Zenith-aarch64.dmg "$ZENITH_VERSION"
+```
+
+- **An Xcode update can remove the Metal Toolchain.** Xcode 27.3 had it "uninstalled" although two older copies were on disk; the build died after 7 min in `gpui_apple`. Check first: `xcodebuild -showComponent MetalToolchain`. Fix: `xcodebuild -downloadComponent MetalToolchain` (839 MB).
+- The day's `cargo check` and `cargo test` runs did not show it, probably because their shader build was cached.
+- **Sync passphrase asked again after installing a build.** The app is ad-hoc signed, so its designated requirement is a `cdhash` that changes with every build (`codesign -d -r- /Applications/Zenith.app`). Likely cause, NOT proved: macOS then treats the new build as another app for the Keychain item. To settle it: quit and reopen the SAME build. No prompt = signing; prompt = a bug in `zenith_settings_sync`.
+- **Mockup canvas:** the Claude Design runtime drops text that is only a non-breaking space or a newline, so `to-canvas.py` must not rely on them. After converting, compare source and result as pixels; the text alone does not show a shift.
+- **Mockup shortcuts:** take them from the shipped keymaps (`assets/keymaps/macos/jetbrains.json`, `assets/keymaps/zenith.json`), not from PhpStorm habit: about a dozen first guesses were wrong.

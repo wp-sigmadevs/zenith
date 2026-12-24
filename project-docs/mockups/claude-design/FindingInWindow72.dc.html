@@ -1,0 +1,813 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>72 · Finding things</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&amp;display=swap">
+<style>
+body{margin:0;background:#131416}
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap");
+:root{--bg-canvas:#131416;      
+  --bg-ring:#1e1f22;        
+  --bg-window:#2b2d30;      
+  --bg-editor:#282c34;      
+  --bg-field:#31343a;       
+  --bg-hint:#363c44;        
+  --border:#393b40;
+  
+  --sel:#2a4371;            
+  --tab-active:#233558;
+  --accent:#538af9;         
+  --accent-text:#8fb6ff;
+  --accent-hover:#a9c4ff;
+  --primary:#2f6be0;        
+  --primary-hover:#2a62d4;  
+  --on-primary:#ffffff;     
+  --agent:#ff8b55;          
+  --agent-bg:rgba(255,122,61,.14);
+  --hover:rgba(255,255,255,.08);
+  --hl-line:rgba(255,255,255,.06);   
+  --match-bg:rgba(83,138,249,.30);   
+  --track-off:#4a4d54;               
+  --badge-bg:#4a5b8c;                
+  --icon-dim:#7d8bb0;                
+  --line-on-primary:rgba(255,255,255,.4); --line-on-primary-dim:rgba(255,255,255,.3);  
+  --kbd-on-primary-bg:rgba(0,0,0,.22);    --kbd-on-primary-line:rgba(255,255,255,.25); 
+  --row-tint:rgba(255,255,255,.04);       
+  --focus-halo:rgba(83,138,249,.35);      
+  
+  --text:#dfe1e5;
+  --text-2:#b4b7be;
+  --text-3:#9a9da4;         
+  --text-dis:#6b6e75;       
+  --linenum:#495162;
+  --indent-guide:#3b4048;
+  
+  --ok:#7cbf92;
+  --err:#f44747;            
+  --warn:#ff8c00;
+  --err-text:#ff7b72;       
+  --warn-text:#ffb257;      
+  --warn-bg:#44321d;
+  --err-bg:rgba(244,71,71,.14);
+  --ok-bg:rgba(109,176,131,.14);
+  --info-bg:rgba(83,138,249,.14);
+  
+  --err-soft:#ff8a8a;  --err-soft-2:#ff8f8f;   
+  --ok-soft:#8fd0a4;   --warn-soft:#ffb25e; --warn-soft-2:#ffb866;    
+  --ok-bg-2:rgba(109,176,131,.16); --err-bg-2:rgba(244,71,71,.16); --err-bg-3:rgba(244,71,71,.12);  
+  
+  --av-1:#8a4a7c; --av-2:#4a7c6a; --av-3:#7c6a4a;   
+  --syn-kw-2:#c678dd;                               
+  --brand-a:#e8326a; --brand-b:#2a7de1;             
+  
+  --r-window:12px; --r-modal:12px; --r-island:10px; --r-popover:10px; --r-card:8px;
+  --r-rail:7px; --r-search:7px; --r-ctl:6px; --r-badge:5px; --r-key:4px; --r-pill:999px;
+  --r-hair:2px;  
+  
+  --h-titlebar:42px; --w-rail:40px; --rail-btn:30px; --gap-island:5px;
+  --h-tab:36px; --h-crumb:28px; --h-status:26px; --h-row:24px; --h-panel-head:36px;
+  --w-panel:300px; --h-btn:24px;  --h-btn-lg:32px;  --h-pill:20px;
+  --h-input:26px; --w-modal:640px;   
+  
+  --font:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+  --fs-caps:11px; --fs-pill:11px; --fs-small:12px; --fs-base:13px; --fs-head:14px; --fs-title:16px; --fs-display:20px;
+  --track-caps:.06em;  
+  --fs-code:13.5px; --lh-code:24px;
+  
+  --dur-spin:.75s; --dur-pop:120ms; --dur-dialog-in:150ms; --dur-dialog-out:100ms; --dur-toast:200ms; --delay-tooltip:500ms;
+  --ease-out:cubic-bezier(.23,1,.32,1);
+  
+  --scrim:rgba(19,20,22,.62);                  
+  --shadow-pop:0 12px 36px rgba(0,0,0,.5);
+  --shadow-float:0 18px 48px rgba(0,0,0,.6);   
+  --shadow-dialog:0 24px 64px rgba(0,0,0,.6);  
+  --shadow-dialog-lg:0 24px 70px rgba(0,0,0,.6);  
+  --shadow-menu:0 12px 32px rgba(0,0,0,.5);    
+  --shadow-window:0 30px 80px rgba(0,0,0,.55); 
+  
+  --ring-island:0 0 0 1px var(--bg-ring); --ring-border:0 0 0 1px var(--border); --ring-gap:0 0 0 2px var(--bg-window);
+  
+  --syn-text:#abb2bf; --syn-kw:#c88da2; --syn-str:#98c379; --syn-num:#d19a66; --syn-fn:#61afef;
+  --syn-var:#e8767f; --syn-cls:#649fc4; --syn-ns:#63b7c0; --syn-key:#e5c07b; --syn-meth:#4fb3be; --syn-com:#939aa6;
+  --syn-brace:#d8b860; --syn-paren:#6cb463; --syn-const:#d4886a;  
+  --alt-kw:#cf8e6d; --alt-str:#6aab73; --alt-fn:#56a8f5; --alt-var:#c77dbb; --alt-com:#7a7e85;  
+  
+  --diff-add-bg:rgba(109,176,131,.17); --diff-add-word:rgba(109,176,131,.38);
+  --diff-del-bg:rgba(244,71,71,.15);   --diff-del-word:rgba(244,71,71,.36);
+  --diff-mod-bg:rgba(83,138,249,.17);  --diff-mod-word:rgba(83,138,249,.38);
+  --conflict-bg:rgba(255,140,0,.17);   --conflict-word:rgba(255,140,0,.34);
+  
+  --stop-bg:rgba(83,138,249,.30);      
+  --stop-line:rgba(83,138,249,.75);    
+  --client-bg:rgba(83,138,249,.18);    
+  --logo-deep:#1b1446; --logo-mid:#2a1d6b; --logo-spark:#fff4d6;   
+  --term-bg:#1e1f22;                   
+  --lang-php:#7e57c2; --lang-js:#d8b860; --lang-sh:#7cbf92; --lang-http:#4fb3be; --lang-ts:#50a8ff;  
+  --tl-red:#ff5f57; --tl-yellow:#febc2e; --tl-green:#28c840;                                          
+  --flame-core:#2e4f94; --flame-plugin:#8a4a22; --flame-vendor:#4a4d55; --flame-internal:#2f6a46;}
+@media (prefers-contrast:more){.zb72{--border:#5a5d63;--text-2:#d2d5db;--text-3:#c4c7cd;--text-dis:#9498a0;--linenum:#9aa2b2}
+.zb72 :focus-visible{outline-width:3px}}
+.zb72 .num{font-variant-numeric:tabular-nums}
+.zb72 *{box-sizing:border-box}
+.zb72{margin:0;background:var(--bg-canvas);color:var(--text);font:400 var(--fs-base)/1.4 var(--font)}
+.zb72 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.zb72 .mono{font-family:var(--mono)}
+@media (prefers-reduced-motion:reduce){.zb72 *{animation:none!important;transition:none!important}}
+.zb72 .board{width:1640px;background:var(--bg-canvas);position:relative;padding:28px 36px 40px;overflow:hidden}
+.zb72 h1{margin:0;font-size:var(--fs-display);font-weight:600}
+.zb72 .sub{color:var(--text-2);font-size:var(--fs-base)}
+.zb72 .hd{display:flex;align-items:baseline;gap:14px;margin-bottom:20px}
+.zb72 .card{background:var(--bg-window);border-radius:var(--r-island);box-shadow:var(--ring-island);padding:16px 18px}
+.zb72 .cap{font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2);margin:0 0 12px}
+.zb72 .lbl{font-size:var(--fs-small);color:var(--text-2)}
+.zb72 .row{display:flex;align-items:center;gap:10px}
+.zb72 .col{display:flex;flex-direction:column;gap:8px}
+.zb72 svg{flex:none;display:block}
+.zb72 .ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.zb72 .mx{display:grid;grid-template-columns:150px repeat(6,1fr);gap:0}
+.zb72 .mx>div{padding:8px 8px;border-top:1px solid var(--border);display:flex;align-items:center;min-height:46px}
+.zb72 .mx>.h{border-top:0;font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2);min-height:26px}
+.zb72 .mx>.rl{font-size:var(--fs-small);color:var(--text-2);font-weight:500}
+.zb72 .mx .top{align-items:flex-start}
+.zb72 .btn{height:var(--h-btn);padding:0 10px;border-radius:var(--r-ctl);border:1px solid transparent;font:500 var(--fs-small) var(--font);display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--text);background:none}
+.zb72 .btn .ic{width:14px;height:14px}
+.zb72 .btn.pri{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.zb72 .btn.sec{background:var(--bg-window);border-color:var(--border)}
+.zb72 .btn.gho{background:transparent}
+.zb72 .btn.dan{background:transparent;border-color:var(--err)}
+.zb72 .btn.dan .ic{color:var(--err)}
+.zb72 .btn.pri.hov{filter:brightness(1.15)}
+.zb72 .btn.pri.act{filter:brightness(.85)}
+.zb72 .btn.sec.hov{border-color:var(--text-3);background:var(--hover)}
+.zb72 .btn.sec.act{background:var(--bg-ring);border-color:var(--text-3)}
+.zb72 .btn.gho.hov{background:var(--hover)}
+.zb72 .btn.gho.act{background:rgba(255,255,255,.14)}
+.zb72 .btn.dan.hov{background:var(--err-bg)}
+.zb72 .btn.dan.act{background:rgba(244,71,71,.26)}
+.zb72 .foc{outline:2px solid var(--accent);outline-offset:1px}
+.zb72 .dis{opacity:.4;cursor:not-allowed}
+.zb72 .btn.err{box-shadow:0 0 0 1px var(--err)}
+.zb72 .inp{height:var(--h-input);width:100%;max-width:200px;background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-ctl);padding:0 8px;display:flex;align-items:center;gap:6px;font-size:var(--fs-base);color:var(--text)}
+.zb72 .inp.hov{border-color:var(--text-3)}
+.zb72 .inp.foc{border-color:var(--accent);outline:none;box-shadow:0 0 0 2px var(--accent)}
+.zb72 .inp.act{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent);outline:none}
+.zb72 .inp.err{border-color:var(--err)}
+.zb72 .inp .ph{color:var(--text-3)}
+.zb72 .inp .sp{flex:1}
+.zb72 .caret{display:inline-block;width:1px;height:14px;background:var(--text);margin-left:1px;vertical-align:middle}
+.zb72 .msg{font-size:var(--fs-small);color:var(--err-text);display:flex;gap:4px;align-items:center;margin-top:4px}
+.zb72 .kc{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 6px;border-radius:var(--r-key);border:1px solid var(--border);background:var(--bg-window);color:var(--text-2);font:500 var(--fs-pill) var(--font)}
+.zb72 .kc.lg{height:22px;min-width:22px;font-size:var(--fs-small);border-bottom-width:2px}
+.zb72 .chk{display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-base)}
+.zb72 .box{width:16px;height:16px;border-radius:var(--r-key);border:1px solid var(--text-3);background:var(--bg-field);display:flex;align-items:center;justify-content:center;color:var(--on-primary)}
+.zb72 .box.on{background:var(--primary);border-color:var(--primary)}
+.zb72 .box .ic{width:12px;height:12px;stroke-width:2.2}
+.zb72 .rad{border-radius:50%}
+.zb72 .rad.on{background:var(--bg-field);border-color:var(--primary)}
+.zb72 .rad.on:after{content:"";width:8px;height:8px;border-radius:50%;background:var(--primary)}
+.zb72 .chk.hov .box{border-color:var(--text)}
+.zb72 .chk.act .box{background:var(--bg-ring)}
+.zb72 .chk.act .box.on{filter:brightness(.85)}
+.zb72 .chk.err .box{border-color:var(--err);box-shadow:0 0 0 1px var(--err)}
+.zb72 .chk.foc{outline:none}
+.zb72 .chk.foc .box{outline:2px solid var(--accent);outline-offset:1px}
+.zb72 .tg{width:30px;height:18px;border-radius:var(--r-island);background:var(--bg-hint);border:1px solid var(--text-3);position:relative;display:inline-block}
+.zb72 .tg:after{content:"";position:absolute;left:2px;top:2px;width:12px;height:12px;border-radius:50%;background:var(--text-2)}
+.zb72 .tg.on{background:var(--primary);border-color:var(--primary)}
+.zb72 .tg.on:after{left:14px;background:var(--on-primary)}
+.zb72 .chk.hov .tg{border-color:var(--text)}
+.zb72 .chk.act .tg:after{width:15px}
+.zb72 .chk.act .tg.on:after{left:11px}
+.zb72 .chk.err .tg{border-color:var(--err);box-shadow:0 0 0 1px var(--err)}
+.zb72 .chk.foc .tg{outline:2px solid var(--accent);outline-offset:1px}
+.zb72 .dd{height:var(--h-input);min-width:150px;background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-ctl);padding:0 8px;display:flex;align-items:center;gap:6px;font-size:var(--fs-base)}
+.zb72 .dd .sp{flex:1}
+.zb72 .dd.hov{border-color:var(--text-3)}
+.zb72 .dd.act{border-color:var(--accent)}
+.zb72 .dd.err{border-color:var(--err)}
+.zb72 .menu{background:var(--bg-window);border:1px solid var(--border);border-radius:var(--r-popover);box-shadow:var(--shadow-pop);padding:4px;display:flex;flex-direction:column;gap:1px}
+.zb72 .mi{height:var(--h-row);border-radius:var(--r-ctl);padding:0 8px;display:flex;align-items:center;gap:8px;font-size:var(--fs-base)}
+.zb72 .mi .sp{flex:1}
+.zb72 .mi.sel{background:var(--sel)}
+.zb72 .mi.hov{background:var(--hover)}
+.zb72 .mi.dis2{color:var(--text-3)}
+.zb72 .sep{height:1px;background:var(--border);margin:4px 4px}
+.zb72 .seg{display:inline-flex;padding:2px;gap:2px;border-radius:var(--r-card);background:var(--bg-ring);box-shadow:var(--ring-border)}
+.zb72 .seg>span{height:22px;padding:0 10px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-small);font-weight:500;color:var(--text-2)}
+.zb72 .seg>span.on{background:var(--bg-window);color:var(--text);box-shadow:var(--ring-border)}
+.zb72 .seg>span.hov{background:var(--hover);color:var(--text)}
+.zb72 .seg>span.foc{outline:2px solid var(--accent);outline-offset:0}
+.zb72 .seg>span.act{background:var(--bg-field);color:var(--text)}
+.zb72 .seg.err{box-shadow:0 0 0 1px var(--err)}
+.zb72 .seg .ic{width:12px;height:12px}
+.zb72 .tab{height:36px;padding:0 14px;display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-base);color:var(--text-2);border-bottom:2px solid transparent}
+.zb72 .tab.on{color:var(--text);background:var(--tab-active);border-bottom-color:var(--accent)}
+.zb72 .tab.hov{background:var(--hover);color:var(--text)}
+.zb72 .tab.foc{outline:2px solid var(--accent);outline-offset:-2px}
+.zb72 .tab.act{background:var(--bg-ring);color:var(--text)}
+.zb72 .tab.err{color:var(--err-text)}
+.zb72 .tab .ic{width:13px;height:13px}
+.zb72 .pill{height:var(--h-pill);padding:0 8px;border-radius:var(--r-pill);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:500;background:var(--bg-hint);color:var(--text);border:1px solid transparent}
+.zb72 .pill .ic{width:11px;height:11px}
+.zb72 .pill.hov{background:#40474f}
+.zb72 .pill.on{background:var(--sel);border-color:var(--accent)}
+.zb72 .pill.act{background:var(--bg-ring)}
+.zb72 .pill.err{background:var(--err-bg);border-color:var(--err)}
+.zb72 .bdg{height:18px;padding:0 6px;border-radius:var(--r-badge);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:600;background:var(--bg-hint);color:var(--text)}
+.zb72 .bdg .ic{width:11px;height:11px}
+.zb72 .bdg.ok{background:var(--ok-bg);color:var(--ok)}
+.zb72 .bdg.er{background:var(--err-bg);color:var(--err-text)}
+.zb72 .bdg.wn{background:var(--warn-bg);color:#ffb14d}
+.zb72 .bdg.in{background:var(--info-bg);color:var(--accent-text)}
+.zb72 .bdg.ag{background:var(--agent-bg);color:var(--agent)}
+.zb72 .cnt{min-width:16px;height:16px;padding:0 4px;border-radius:var(--r-card);background:var(--err);color:var(--bg-ring);font-size:var(--fs-pill);font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.zb72 .cnt.acc{background:var(--primary);color:var(--on-primary)}
+.zb72 .tip{background:var(--bg-ring);border:1px solid var(--border);border-radius:var(--r-ctl);padding:6px 8px;font-size:var(--fs-small);display:inline-flex;align-items:center;gap:8px;box-shadow:var(--shadow-pop)}
+.zb72 .pb{height:4px;width:100%;border-radius:var(--r-hair);background:var(--bg-hint);overflow:hidden}
+.zb72 .pb>i{display:block;height:100%;background:var(--primary);border-radius:var(--r-hair)}
+.zb72 .pb.ok>i{background:var(--ok)}
+.zb72 .pb.er>i{background:var(--err)}
+.zb72 .pb.ind>i{width:35%;margin-left:30%}
+.zb72 .spin{border-radius:50%;border:2px solid var(--bg-hint);border-top-color:var(--accent);animation:sp var(--dur-spin) linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.zb72 .sl{position:relative;height:16px;width:150px}
+.zb72 .sl .tr{position:absolute;left:0;right:0;top:6px;height:4px;border-radius:var(--r-hair);background:var(--bg-hint)}
+.zb72 .sl .fl{position:absolute;left:0;top:6px;height:4px;border-radius:var(--r-hair);background:var(--primary)}
+.zb72 .sl .th{position:absolute;top:1px;width:14px;height:14px;border-radius:50%;background:var(--text);box-shadow:var(--ring-island)}
+.zb72 .sl.hov .th{box-shadow:0 0 0 4px rgba(255,255,255,.14)}
+.zb72 .sl.sfoc .th{outline:2px solid var(--accent);outline-offset:2px}
+.zb72 .sl.act .th{box-shadow:0 0 0 5px rgba(83,138,249,.3);background:var(--on-primary)}
+.zb72 .sl.err .fl{background:var(--err)}
+.zb72 .sk{border-radius:var(--r-key);background:linear-gradient(90deg,var(--bg-hint) 0,#40474f 50%,var(--bg-hint) 100%);background-size:200% 100%;animation:shim 1.4s linear infinite}
+@keyframes shim{to{background-position:-200% 0}}
+.zb72 .win{width:1568px;height:930px;border-radius:var(--r-window);background:var(--bg-window);box-shadow:var(--shadow-window);display:flex;flex-direction:column;position:relative;overflow:hidden;font-size:var(--fs-base)}
+.zb72 .tbar{height:var(--h-titlebar);flex:none;display:flex;align-items:center;padding:0 8px 0 14px;gap:6px}
+.zb72 .tbar .l{flex:1;display:flex;align-items:center;gap:6px;min-width:0}
+.zb72 .tbar .r{flex:1;display:flex;align-items:center;justify-content:flex-end;gap:2px}
+.zb72 .lights{display:flex;gap:8px;margin-right:10px}
+.zb72 .lights i{width:11px;height:11px;border-radius:50%;display:block}
+.zb72 .tb-btn{height:28px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:6px;padding:0 6px;font-size:var(--fs-base);color:var(--text-2)}
+.zb72 .tb-btn.sq{width:28px;justify-content:center;padding:0}
+.zb72 .srch{width:340px;height:28px;border-radius:var(--r-search);background:var(--bg-field);display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;font-size:var(--fs-base);color:var(--text-2)}
+.zb72 .srch .sp{flex:1}
+.zb72 .agent{height:26px;border-radius:var(--r-pill);background:var(--agent-bg);color:var(--agent);display:inline-flex;align-items:center;gap:6px;padding:0 8px;font-size:var(--fs-small);font-weight:500}
+.zb72 .wb{flex:1;display:flex;min-height:0;padding:0 5px 0 0;gap:5px;position:relative}
+.zb72 .rail{width:var(--w-rail);flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding-top:4px}
+.zb72 .rb{width:var(--rail-btn);height:var(--rail-btn);border-radius:var(--r-rail);display:flex;align-items:center;justify-content:center;color:var(--text-2);position:relative}
+.zb72 .rb.on{background:var(--sel);color:var(--text)}
+.zb72 .isl{border-radius:var(--r-island);box-shadow:var(--ring-island);background:var(--bg-window);display:flex;flex-direction:column;min-width:0;overflow:hidden}
+.zb72 .isl.ed{background:var(--bg-editor);flex:1}
+.zb72 .ph36{height:var(--h-panel-head);flex:none;display:flex;align-items:center;padding:0 8px 0 12px;gap:6px;font-size:var(--fs-head);font-weight:600}
+.zb72 .ph36 .sp{flex:1}
+.zb72 .ib{width:24px;height:24px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;justify-content:center;color:var(--text-2)}
+.zb72 .trow{height:var(--h-row);display:flex;align-items:center;gap:6px;padding-right:8px;font-size:var(--fs-base);color:var(--text)}
+.zb72 .trow.sel{background:var(--sel)}
+.zb72 .tabs{height:var(--h-tab);flex:none;display:flex;background:var(--bg-window)}
+.zb72 .crumb{height:var(--h-crumb);flex:none;display:flex;align-items:center;gap:6px;padding:0 12px;font-size:var(--fs-small);color:var(--text-2)}
+.zb72 .code{flex:1;overflow:hidden;font:400 var(--fs-code)/var(--lh-code) var(--mono);padding:4px 0}
+.zb72 .code div{height:24px;white-space:pre;display:flex}
+.zb72 .code b{width:44px;flex:none;text-align:right;padding-right:16px;color:var(--linenum);font-weight:400}
+.zb72 .k{color:var(--agent)}
+.zb72 .s{color:var(--ok)}
+.zb72 .f{color:var(--accent-text)}
+.zb72 .c{color:var(--text-3)}
+.zb72 .sbar{height:var(--h-status);flex:none;display:flex;align-items:center;gap:14px;padding:0 12px;font-size:var(--fs-small);color:var(--text-2)}
+.zb72 .sbar .sp{flex:1}
+.zb72 .scrim{position:absolute;inset:0;background:var(--scrim)}
+.zb72 .modal{background:var(--bg-window);border-radius:var(--r-modal);border:1px solid var(--border);box-shadow:var(--shadow-float);overflow:hidden;display:flex;flex-direction:column}
+.zb72 .mh{height:44px;flex:none;display:flex;align-items:center;padding:0 12px 0 18px;font-size:var(--fs-head);font-weight:600;gap:8px}
+.zb72 .mh .sp{flex:1}
+.zb72 .mb{padding:6px 18px 16px;display:flex;flex-direction:column;gap:12px}
+.zb72 .mf{display:flex;align-items:center;gap:8px;padding:12px 18px;border-top:1px solid var(--border);background:var(--bg-ring)}
+.zb72 .mf .btn{height:var(--h-btn-lg)}
+.zb72 .mf .sp{flex:1}
+.zb72 .fld{display:flex;flex-direction:column;gap:4px}
+.zb72 .fld label{font-size:var(--fs-small);color:var(--text-2)}
+.zb72 .fld .inp{max-width:none}
+.zb72 .bn{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:var(--r-card);border:1px solid;font-size:var(--fs-base);min-height:36px}
+.zb72 .bn .sp{flex:1}
+.zb72 .bn.in{background:var(--info-bg);border-color:var(--accent)}
+.zb72 .bn.wn{background:var(--warn-bg);border-color:var(--warn)}
+.zb72 .bn.er{background:var(--err-bg);border-color:var(--err)}
+.zb72 .bn.ok{background:var(--ok-bg);border-color:var(--ok)}
+.zb72 .bn .ic{width:16px;height:16px}
+.zb72 .bn.in .ic.lead{color:var(--accent-text)}
+.zb72 .bn.wn .ic.lead{color:var(--warn)}
+.zb72 .bn.er .ic.lead{color:var(--err)}
+.zb72 .bn.ok .ic.lead{color:var(--ok)}
+.zb72 .toast{width:360px;background:var(--bg-window);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:10px 10px 10px 12px;display:flex;gap:10px;font-size:var(--fs-base);position:relative}
+.zb72 .toast:before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:var(--r-hair);background:var(--c)}
+.zb72 .toast .ic.lead{color:var(--c);margin-top:1px}
+.zb72 .toast .col{flex:1;gap:6px}
+.zb72 .toast b{font-weight:600}
+.zb72 .toast .d{color:var(--text-2);font-size:var(--fs-small)}
+.zb72 .empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;height:100%;padding:16px}
+.zb72 .empty .eic{width:40px;height:40px;border-radius:var(--r-island);background:var(--bg-field);display:flex;align-items:center;justify-content:center;color:var(--text-2)}
+.zb72 .empty .eic .ic{width:22px;height:22px}
+.zb72 .empty .t{font-weight:600;font-size:var(--fs-base)}
+.zb72 .empty .d{font-size:var(--fs-small);color:var(--text-2);max-width:240px}
+.zb72 .mk{position:absolute;width:20px;height:20px;border-radius:50%;background:var(--primary);color:var(--on-primary);font:700 var(--fs-pill) var(--font);display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 2px var(--bg-canvas);z-index:5}
+.zb72 .mt{width:100%;border-collapse:collapse;font-size:var(--fs-base)}
+.zb72 .mt td{padding:0 8px;height:30px;border-top:1px solid var(--border)}
+.zb72 .mt td:first-child{white-space:nowrap;width:150px}
+.zb72 .mt td:last-child{color:var(--text-2);width:80px}
+.zb72 .mt .kc{margin-right:4px}
+.zb72 .tip{align-self:flex-start}
+.zb72 .sbar span{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.zb72 .empty{justify-content:flex-start;padding-top:34px}
+.zb72 .code span{white-space:pre}
+.zb72 .mt2 td:first-child{width:130px}
+.zb72 .mt2 td:last-child{width:auto}
+.zb72 .tb-btn,.zb72 .srch span,.zb72 .agent{white-space:nowrap}
+.zb72 .board{--warn:#e2b13c;--warn-bg:#3d3420;--warn-text:#e2b13c;height:auto;padding-bottom:44px}
+.zb72 h2{margin:30px 0 14px;font-size:var(--fs-head);font-weight:600;display:flex;gap:10px;align-items:baseline}
+.zb72 h2 small{font-weight:400;font-size:var(--fs-small);color:var(--text-2)}
+.zb72 .g{display:flex;flex-wrap:wrap;gap:28px 32px;align-items:flex-start}
+.zb72 .st>.t{font-size:var(--fs-small);color:var(--text-2);margin-bottom:8px}
+.zb72 .st>.t b{color:var(--text);font-weight:600}
+.zb72 .dlg{background:var(--bg-window);border-radius:var(--r-modal);border:1px solid var(--border);box-shadow:var(--shadow-pop);overflow:hidden;font-size:var(--fs-base)}
+.zb72 .dh{height:44px;display:flex;align-items:center;padding:0 10px 0 18px;font-size:var(--fs-head);font-weight:600}
+.zb72 .dh .ib{margin-left:auto}
+.zb72 .db{padding:6px 18px 18px;display:flex;flex-direction:column;gap:14px}
+.zb72 .db p{margin:0;color:var(--text-2);line-height:1.45}
+.zb72 .df{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid var(--border);background:var(--bg-ring)}
+.zb72 .df .l{margin-right:auto;font-size:var(--fs-small);color:var(--text-2)}
+.zb72 .b{height:32px;padding:0 12px;border-radius:var(--r-ctl);border:1px solid transparent;font:500 var(--fs-base) var(--font);display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--text);background:none}
+.zb72 .b.p{background:var(--primary);color:var(--on-primary)}
+.zb72 .b.s{border-color:var(--border);background:var(--bg-window)}
+.zb72 .b.d{border-color:var(--err)}
+.zb72 .b.sm{height:24px;padding:0 10px;font-size:var(--fs-small)}
+.zb72 .b[disabled]{opacity:.45}
+.zb72 .tile{width:44px;height:44px;border-radius:var(--r-island);background:var(--bg-field);display:flex;align-items:center;justify-content:center;flex:none}
+.zb72 .tile .ic{width:24px;height:24px}
+.zb72 .fc{background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-card)}
+.zb72 .fc .r{display:flex;gap:10px;align-items:center;padding:8px 12px;font-size:var(--fs-small);color:var(--text-2)}
+.zb72 .fc .r+.r{border-top:1px solid var(--border)}
+.zb72 .wp{height:20px;padding:0 10px;border-radius:var(--r-pill);display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-small);font-weight:500;background:var(--warn-bg);color:var(--warn-text)}
+.zb72 .dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--c,var(--ok))}
+.zb72 .lk{color:var(--accent-text);font-size:var(--fs-small);background:none;border:0;padding:0;font-family:inherit}
+.zb72 .dots{display:inline-flex;gap:3px;align-items:center}
+.zb72 .dots i{width:7px;height:7px;border-radius:50%;background:var(--text)}
+.zb72 .sm{font-size:var(--fs-small)}
+.zb72 .mu{color:var(--text-2)}
+.zb72 .hs{display:flex;align-items:center;gap:8px}
+.zb72 .grow{flex:1;min-width:0}
+.zb72 .er{color:var(--err-text)}
+.zb72 .pop{background:var(--bg-window);border:1px solid var(--border);border-radius:var(--r-popover);box-shadow:var(--shadow-pop);overflow:hidden;font-size:var(--fs-base)}
+.zb72 .pi{height:40px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--border)}
+.zb72 .pr{height:28px;display:flex;align-items:center;gap:8px;padding:0 12px;white-space:nowrap}
+.zb72 .pr.on{background:var(--sel)}
+.zb72 .pr.h{background:var(--hover)}
+.zb72 .pr .e{margin-left:auto;color:var(--text-2);font-size:var(--fs-small)}
+.zb72 .pr mark{background:var(--match-bg);color:inherit}
+.zb72 .gh{padding:8px 12px 4px;font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2)}
+.zb72 .pf{display:flex;gap:14px;align-items:center;padding:8px 12px;border-top:1px solid var(--border);font-size:var(--fs-small);color:var(--text-2)}
+.zb72 .cd{font:400 12.5px/20px var(--mono);white-space:pre;color:var(--syn-text)}
+.zb72 .cd .k{color:var(--syn-kw)}
+.zb72 .cd .f{color:var(--syn-fn)}
+.zb72 .cd .v{color:var(--syn-var)}
+.zb72 .cd .s{color:var(--syn-str)}
+.zb72 .cd .m{color:var(--syn-com)}
+.zb72 .mbar{height:28px;display:flex;align-items:center;gap:18px;padding:0 14px;background:var(--bg-ring);border-radius:var(--r-ctl);font-size:var(--fs-base)}
+.zb72 .mbar b{font-weight:700}
+.zb72 .nm{width:292px;background:#2f3136;border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow-menu);padding:5px;font-size:var(--fs-base)}
+.zb72 .nm div{min-height:22px;display:flex;align-items:center;padding:0 8px;border-radius:var(--r-badge);gap:8px;white-space:nowrap}
+.zb72 .nm div>i{margin-left:auto;font-style:normal;color:var(--text-2);padding-left:10px}
+.zb72 .nm .on{background:var(--primary);color:var(--on-primary)}
+.zb72 .nm .on>i{color:inherit}
+.zb72 .nm hr{border:0;border-top:1px solid var(--border);margin:5px 8px}
+.zb72 .nm .x{color:var(--text-dis)}
+.zb72 .tt{display:flex;height:36px;background:var(--bg-window);border-bottom:1px solid var(--bg-ring)}
+.zb72 .tt>span{display:flex;align-items:center;gap:8px;padding:0 12px;color:var(--text-2);border-bottom:2px solid transparent;white-space:nowrap}
+.zb72 .tt>.on{background:var(--tab-active);color:var(--text);border-color:var(--accent)}
+.zb72 .tag{height:18px;padding:0 7px;border-radius:var(--r-badge);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:600}
+.zb72 .tag .ic{width:11px;height:11px}
+.zb72 .tag.run{background:var(--primary);color:var(--on-primary)}
+.zb72 .tag.wait{background:var(--agent-bg);color:var(--agent)}
+.zb72 .fw{margin:0 0 34px}
+.zb72 .fw>.t{font-size:var(--fs-base);margin:0 0 10px;color:var(--text-2)}
+.zb72 .fw>.t b{color:var(--text)}
+.zb72 .win .body{flex:1;display:flex;gap:6px;padding:0 0 0;min-height:0}
+.zb72 .win .mid{flex:1;display:flex;flex-direction:column;gap:6px;min-width:0;min-height:0}
+.zb72 .win .top{flex:1;display:flex;gap:6px;min-height:0}
+.zb72 .ov{position:absolute;z-index:3}
+.zb72 .ctr{position:absolute;inset:0;z-index:4;display:flex;align-items:center;justify-content:center;background:var(--scrim)}
+.zb72 .tree{padding:4px 6px;font-size:var(--fs-base)}
+.zb72 .tree div{height:24px;display:flex;align-items:center;gap:6px;border-radius:var(--r-ctl);padding-right:8px;white-space:nowrap}
+.zb72 .tree .on{background:var(--sel)}
+.zb72 .tree .e{margin-left:auto;color:var(--text-2);font-size:var(--fs-small)}
+.zb72 .src{display:flex;font:400 13px/22px var(--mono);flex:1;min-height:0;overflow:hidden;position:relative}
+.zb72 .src .g{width:56px;text-align:right;padding-right:16px;color:var(--text-3);white-space:pre;flex:none}
+.zb72 .src .c{white-space:pre;color:var(--syn-text);flex:1}
+.zb72 .src .k{color:var(--syn-kw)}
+.zb72 .src .f{color:var(--syn-fn)}
+.zb72 .src .v{color:var(--syn-var)}
+.zb72 .src .s{color:var(--syn-str)}
+.zb72 .src .m{color:var(--syn-com)}
+.zb72 .src .y{color:var(--syn-cls)}
+.zb72 .src .cur{background:rgba(255,255,255,.045);display:inline-block;width:100%}
+.zb72 .mac{height:28px;display:flex;align-items:center;gap:4px;padding:0 10px;background:#24262a;font-size:var(--fs-base);border-radius:var(--r-ctl);margin-bottom:8px}
+.zb72 .mac span{padding:2px 8px;border-radius:var(--r-key)}
+.zb72 .mac .on{background:var(--primary);color:var(--on-primary)}
+.zb72 .sw2{width:32px;height:18px;border-radius:9px;background:var(--bg-hint);border:1px solid var(--text-3);position:relative;flex:none;display:inline-block}
+.zb72 .sw2:after{content:"";position:absolute;width:12px;height:12px;border-radius:50%;left:2px;top:2px;background:var(--text)}
+.zb72 .sw2.on{background:var(--primary);border-color:var(--primary)}
+.zb72 .sw2.on:after{left:16px;background:var(--on-primary)}
+.zb72 .set{display:flex;min-height:760px}
+.zb72 .nav{width:250px;flex:none;padding:10px;border-right:1px solid var(--border);background:var(--bg-ring)}
+.zb72 .nav .n{height:28px;display:flex;align-items:center;gap:6px;padding:0 10px;border-radius:var(--r-ctl)}
+.zb72 .nav .n.on{background:var(--sel)}
+.zb72 .nav .s2{height:24px;display:flex;align-items:center;padding:0 10px 0 32px;font-size:var(--fs-small);color:var(--text-2)}
+.zb72 .cont{flex:1;padding:16px 40px 28px;min-width:0}
+.zb72 .cont h3{font-size:var(--fs-head);margin:26px 0 4px;padding-bottom:8px;border-bottom:1px solid var(--border);font-weight:600}
+.zb72 .row2{display:flex;gap:24px;align-items:center;padding:11px 0;border-bottom:1px solid rgba(255,255,255,.05)}
+.zb72 .row2 .x{flex:1;min-width:0}
+.zb72 .row2 .d{font-size:var(--fs-small);color:var(--text-2);line-height:1.45;margin-top:2px;max-width:780px}
+.zb72 .drop{min-width:170px;height:26px;padding:0 8px;background:var(--bg-field);border:1px solid var(--border);border-radius:var(--r-ctl);display:inline-flex;align-items:center;justify-content:space-between;gap:10px}
+</style>
+</helmet>
+<div class="zb72" style="width: 1640px; height: 6074px; position: relative; overflow: hidden">
+<div class="board"><div class="hd"><h1>72 · Finding things</h1><span class="sub">Popups open over the editor, 92 px from the top, or next to the code they are about.</span></div>
+<div class="fw"><div class="t"><b>Find Action ⇧⌘A</b></div><div class="win"><div class="tbar"><div class="l"><span style="display:flex;gap:8px;margin-right:8px"><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-red)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-yellow)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-green)"></i></span><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><defs><linearGradient id="zw10" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b1446"></stop><stop offset=".6" stop-color="#2a1d6b"></stop><stop offset="1" stop-color="#ff7a3d"></stop></linearGradient></defs><rect width="22" height="22" rx="5" fill="url(#zw10)"></rect><circle cx="11" cy="6.2" r="1.9" fill="#fff4d6"></circle><path d="M4.2 17.2 11 10.2l6.8 7" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"></path></svg><span class="tb-btn" style="color:var(--text)"><b>larkspur-shop</b><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span><span class="tb-btn"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg>feat/coupon-stacking<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="srch"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"></circle><path d="m10.5 10.5 3.5 3.5"></path></svg><span>Search everywhere</span><span class="sp"></span><span class="kc">⇧⇧</span></div><div class="r"><span class="tb-btn">phpunit<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;color:var(--ok)" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10l8-5Z"></path></svg></span><span class="tb-btn sq" style="position:relative"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"></circle><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.600l1.400 1.400M11 11l1.400 1.400M12.400 3.600 11 5M5 11l-1.400 1.400"></path></svg></span></div></div><div class="body"><div class="rail"><span class="rb on"><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 4.5V8l2.5 1.5"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13.5 5v6L8 14l-5.5-3V5Z"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"></rect><path d="m4.5 6 2 2-2 2M8.5 10h3"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 14.5 13.5h-13ZM8 6.5v3.2M8 11.6v.1"></path></svg></span></div><div class="mid"><div class="top"><div class="isl" style="width:270px;flex:none"><div class="ph36">Project<span class="sp"></span><span class="ib"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"></path></svg></span></div><div class="tree"><div class="" style="padding-left:8px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>larkspur-shop</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>app</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Http</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Models</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Services</div><div class="on" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>CartService.php</div><div class="" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>InvoiceJob.php</div><div class="" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>TaxService.php</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>config</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>resources</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>routes</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>tests</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>composer.json</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>package.json</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>README.md</div></div></div><section class="isl ed"><div class="tabs"><div class="tab on"><svg class="ic" style="width:13px;height:13px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>CartService.php<svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div><div class="tab "><svg class="ic" style="width:13px;height:13px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>OrderController.php<svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div></div><div class="crumb"><span>app</span> › <span>Services</span> › <span>CartService.php</span></div><div class="src"><div class="g">1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32</div><div class="c"><span class="k">namespace</span> App\Services;
+
+<span class="k">use</span> App\Models\Product;
+<span class="k">use</span> App\Support\Money;
+
+<span class="k">final</span> <span class="k">class</span> CartService
+{
+    <span class="k">private</span> array <span class="v">$items</span> = [];
+
+    <span class="k">public</span> <span class="k">function</span> <span class="f">addItem</span>(Product <span class="v">$product</span>, int <span class="v">$qty</span>): void
+    {
+        <span class="v">$this</span>-&gt;items[] = <span class="k">new</span> <span class="f">CartItem</span>(<span class="v">$product</span>, <span class="v">$qty</span>);
+    }
+
+    <span class="k">public</span> <span class="k">function</span> <span class="f">calculateTotals</span>(?Coupon <span class="v">$coupon</span> = null): Totals
+    {
+<span class="cur">        <span class="v">$sum</span> = Money::<span class="f">zero</span>(<span class="s">'USD'</span>);</span><br>        <span class="k">foreach</span> (<span class="v">$this</span>-&gt;items <span class="k">as</span> <span class="v">$item</span>) {
+            <span class="v">$sum</span> = <span class="v">$sum</span>-&gt;<span class="f">add</span>(<span class="v">$item</span>-&gt;price-&gt;<span class="f">times</span>(<span class="v">$item</span>-&gt;qty)-&gt;<span class="f">round</span>());
+        }
+        <span class="k">if</span> (<span class="v">$coupon</span>) {
+            <span class="v">$sum</span> = <span class="v">$coupon</span>-&gt;<span class="f">applyTo</span>(<span class="v">$sum</span>);
+        }
+        <span class="k">return</span> <span class="k">new</span> <span class="f">Totals</span>(<span class="v">$sum</span>, <span class="v">$this</span>-&gt;<span class="f">taxFor</span>(<span class="v">$sum</span>));
+    }
+
+    <span class="m">// Rounded per line, so the total matches the receipt.</span><br>    <span class="k">private</span> <span class="k">function</span> <span class="f">taxFor</span>(Money <span class="v">$sum</span>): Money
+    {
+        <span class="k">return</span> <span class="v">$sum</span>-&gt;<span class="f">times</span>(0.0825)-&gt;<span class="f">round</span>();
+    }
+}</div></div></section></div></div><div class="rail"><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="5" width="10" height="8" rx="2"></rect><path d="M8 5V2.5M6 8.5v1M10 8.5v1"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="4" rx="1"></rect><rect x="2" y="9" width="12" height="4" rx="1"></rect></svg></span></div></div><div class="sbar"><span><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>larkspur-shop › app › Services › CartService.php</span><span class="sp"></span><span><svg class="ic" style="width:13px;height:13px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg>Synced 17:30</span><span>13:9</span><span>PHP</span><span>UTF-8</span><span>LF</span><span>4 spaces</span></div><div class="ov" style="left:0;right:0;top:92px;display:flex;justify-content:center"><div class="pop" style="width:620px"><div class="pi"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"></circle><path d="m10.5 10.5 3.5 3.5"></path></svg><span>refor<span class="caret"></span></span></div><div class="pr on"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13.5 5v6L8 14l-5.5-3V5Z"></path></svg><span><mark>Refor</mark>mat Code</span><span class="e"><span class="kc">⌥⌘L</span> </span></div><div class="pr "><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13.5 5v6L8 14l-5.5-3V5Z"></path></svg><span><mark>Refor</mark>mat Selection</span><span class="e"></span></div><div class="pr "><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13.5 5v6L8 14l-5.5-3V5Z"></path></svg><span>PHP: <mark>Refor</mark>mat with Pint</span><span class="e"></span></div></div></div></div></div><div class="fw"><div class="t"><b>Recent Locations ⇧⌘E</b></div><div class="win"><div class="tbar"><div class="l"><span style="display:flex;gap:8px;margin-right:8px"><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-red)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-yellow)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-green)"></i></span><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><defs><linearGradient id="zw11" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b1446"></stop><stop offset=".6" stop-color="#2a1d6b"></stop><stop offset="1" stop-color="#ff7a3d"></stop></linearGradient></defs><rect width="22" height="22" rx="5" fill="url(#zw11)"></rect><circle cx="11" cy="6.2" r="1.9" fill="#fff4d6"></circle><path d="M4.2 17.2 11 10.2l6.8 7" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"></path></svg><span class="tb-btn" style="color:var(--text)"><b>larkspur-shop</b><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span><span class="tb-btn"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg>feat/coupon-stacking<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="srch"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"></circle><path d="m10.5 10.5 3.5 3.5"></path></svg><span>Search everywhere</span><span class="sp"></span><span class="kc">⇧⇧</span></div><div class="r"><span class="tb-btn">phpunit<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;color:var(--ok)" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10l8-5Z"></path></svg></span><span class="tb-btn sq" style="position:relative"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"></circle><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.600l1.400 1.400M11 11l1.400 1.400M12.400 3.600 11 5M5 11l-1.400 1.400"></path></svg></span></div></div><div class="body"><div class="rail"><span class="rb on"><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 4.5V8l2.5 1.5"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13.5 5v6L8 14l-5.5-3V5Z"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"></rect><path d="m4.5 6 2 2-2 2M8.5 10h3"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 14.5 13.5h-13ZM8 6.5v3.2M8 11.6v.1"></path></svg></span></div><div class="mid"><div class="top"><div class="isl" style="width:270px;flex:none"><div class="ph36">Project<span class="sp"></span><span class="ib"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"></path></svg></span></div><div class="tree"><div class="" style="padding-left:8px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>larkspur-shop</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>app</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Http</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Models</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Services</div><div class="on" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>CartService.php</div><div class="" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>InvoiceJob.php</div><div class="" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>TaxService.php</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>config</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>resources</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>routes</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>tests</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>composer.json</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>package.json</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>README.md</div></div></div><section class="isl ed"><div class="tabs"><div class="tab on"><svg class="ic" style="width:13px;height:13px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>CartService.php<svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div><div class="tab "><svg class="ic" style="width:13px;height:13px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>OrderController.php<svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div></div><div class="crumb"><span>app</span> › <span>Services</span> › <span>CartService.php</span></div><div class="src"><div class="g">1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32</div><div class="c"><span class="k">namespace</span> App\Services;
+
+<span class="k">use</span> App\Models\Product;
+<span class="k">use</span> App\Support\Money;
+
+<span class="k">final</span> <span class="k">class</span> CartService
+{
+    <span class="k">private</span> array <span class="v">$items</span> = [];
+
+    <span class="k">public</span> <span class="k">function</span> <span class="f">addItem</span>(Product <span class="v">$product</span>, int <span class="v">$qty</span>): void
+    {
+        <span class="v">$this</span>-&gt;items[] = <span class="k">new</span> <span class="f">CartItem</span>(<span class="v">$product</span>, <span class="v">$qty</span>);
+    }
+
+    <span class="k">public</span> <span class="k">function</span> <span class="f">calculateTotals</span>(?Coupon <span class="v">$coupon</span> = null): Totals
+    {
+<span class="cur">        <span class="v">$sum</span> = Money::<span class="f">zero</span>(<span class="s">'USD'</span>);</span><br>        <span class="k">foreach</span> (<span class="v">$this</span>-&gt;items <span class="k">as</span> <span class="v">$item</span>) {
+            <span class="v">$sum</span> = <span class="v">$sum</span>-&gt;<span class="f">add</span>(<span class="v">$item</span>-&gt;price-&gt;<span class="f">times</span>(<span class="v">$item</span>-&gt;qty)-&gt;<span class="f">round</span>());
+        }
+        <span class="k">if</span> (<span class="v">$coupon</span>) {
+            <span class="v">$sum</span> = <span class="v">$coupon</span>-&gt;<span class="f">applyTo</span>(<span class="v">$sum</span>);
+        }
+        <span class="k">return</span> <span class="k">new</span> <span class="f">Totals</span>(<span class="v">$sum</span>, <span class="v">$this</span>-&gt;<span class="f">taxFor</span>(<span class="v">$sum</span>));
+    }
+
+    <span class="m">// Rounded per line, so the total matches the receipt.</span><br>    <span class="k">private</span> <span class="k">function</span> <span class="f">taxFor</span>(Money <span class="v">$sum</span>): Money
+    {
+        <span class="k">return</span> <span class="v">$sum</span>-&gt;<span class="f">times</span>(0.0825)-&gt;<span class="f">round</span>();
+    }
+}</div></div></section></div></div><div class="rail"><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="5" width="10" height="8" rx="2"></rect><path d="M8 5V2.5M6 8.5v1M10 8.5v1"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="4" rx="1"></rect><rect x="2" y="9" width="12" height="4" rx="1"></rect></svg></span></div></div><div class="sbar"><span><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>larkspur-shop › app › Services › CartService.php</span><span class="sp"></span><span><svg class="ic" style="width:13px;height:13px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg>Synced 17:30</span><span>13:9</span><span>PHP</span><span>UTF-8</span><span>LF</span><span>4 spaces</span></div><div class="ov" style="left:0;right:0;top:92px;display:flex;justify-content:center"><div class="pop" style="width:680px"><div class="pi"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"></circle><path d="m10.5 10.5 3.5 3.5"></path></svg><span class="mu"><span class="caret"></span> Search recent locations…</span></div><div style="padding:8px 12px;background:var(--sel);border-bottom:1px solid var(--border)"><div class="hs sm" style="margin-bottom:4px"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg><b>OrderController.php</b><span class="mu" style="margin-left:auto">store · line 43</span></div><div class="cd" style="background:var(--bg-editor);border-radius:var(--r-ctl);padding:4px 10px"><span class="k">public function</span> <span class="f">store</span>(Request <span class="v">$request</span>): RedirectResponse
+{
+    <span class="v">$cart</span> = <span class="v">$this</span>-&gt;carts-&gt;forUser(<span class="v">$request</span>-&gt;user());</div></div><div style="padding:8px 12px;;border-bottom:1px solid var(--border)"><div class="hs sm" style="margin-bottom:4px"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg><b>CartService.php</b><span class="mu" style="margin-left:auto">addItem · line 28</span></div><div class="cd" style="background:var(--bg-editor);border-radius:var(--r-ctl);padding:4px 10px"><span class="k">public function</span> <span class="f">addItem</span>(Product <span class="v">$product</span>, int <span class="v">$qty</span>): void
+{
+    <span class="v">$this</span>-&gt;items[] = <span class="k">new</span> CartItem(<span class="v">$product</span>, <span class="v">$qty</span>);</div></div><div style="padding:8px 12px;;border-bottom:1px solid var(--border)"><div class="hs sm" style="margin-bottom:4px"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg><b>routes/web.php</b><span class="mu" style="margin-left:auto">line 14</span></div><div class="cd" style="background:var(--bg-editor);border-radius:var(--r-ctl);padding:4px 10px">Route::<span class="f">post</span>(<span class="s">'/orders'</span>, [OrderController::<span class="k">class</span>, <span class="s">'store'</span>]);</div></div><div class="pf"><span>⏎ Open</span><span>↑↓ Move</span><span>esc Close</span></div></div></div></div></div><div class="fw"><div class="t"><b>Show Usages ⌥⌘F7</b> · opens under the symbol</div><div class="win"><div class="tbar"><div class="l"><span style="display:flex;gap:8px;margin-right:8px"><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-red)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-yellow)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-green)"></i></span><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><defs><linearGradient id="zw12" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b1446"></stop><stop offset=".6" stop-color="#2a1d6b"></stop><stop offset="1" stop-color="#ff7a3d"></stop></linearGradient></defs><rect width="22" height="22" rx="5" fill="url(#zw12)"></rect><circle cx="11" cy="6.2" r="1.9" fill="#fff4d6"></circle><path d="M4.2 17.2 11 10.2l6.8 7" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"></path></svg><span class="tb-btn" style="color:var(--text)"><b>larkspur-shop</b><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span><span class="tb-btn"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg>feat/coupon-stacking<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="srch"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"></circle><path d="m10.5 10.5 3.5 3.5"></path></svg><span>Search everywhere</span><span class="sp"></span><span class="kc">⇧⇧</span></div><div class="r"><span class="tb-btn">phpunit<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;color:var(--ok)" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10l8-5Z"></path></svg></span><span class="tb-btn sq" style="position:relative"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"></circle><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.600l1.400 1.400M11 11l1.400 1.400M12.400 3.600 11 5M5 11l-1.400 1.400"></path></svg></span></div></div><div class="body"><div class="rail"><span class="rb on"><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 4.5V8l2.5 1.5"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13.5 5v6L8 14l-5.5-3V5Z"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"></rect><path d="m4.5 6 2 2-2 2M8.5 10h3"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 14.5 13.5h-13ZM8 6.5v3.2M8 11.6v.1"></path></svg></span></div><div class="mid"><div class="top"><div class="isl" style="width:270px;flex:none"><div class="ph36">Project<span class="sp"></span><span class="ib"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"></path></svg></span></div><div class="tree"><div class="" style="padding-left:8px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>larkspur-shop</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>app</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Http</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Models</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Services</div><div class="on" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>CartService.php</div><div class="" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>InvoiceJob.php</div><div class="" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>TaxService.php</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>config</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>resources</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>routes</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>tests</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>composer.json</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>package.json</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>README.md</div></div></div><section class="isl ed"><div class="tabs"><div class="tab on"><svg class="ic" style="width:13px;height:13px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>CartService.php<svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div><div class="tab "><svg class="ic" style="width:13px;height:13px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>OrderController.php<svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div></div><div class="crumb"><span>app</span> › <span>Services</span> › <span>CartService.php</span></div><div class="src"><div class="g">1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32</div><div class="c"><span class="k">namespace</span> App\Services;
+
+<span class="k">use</span> App\Models\Product;
+<span class="k">use</span> App\Support\Money;
+
+<span class="k">final</span> <span class="k">class</span> CartService
+{
+    <span class="k">private</span> array <span class="v">$items</span> = [];
+
+    <span class="k">public</span> <span class="k">function</span> <span class="f">addItem</span>(Product <span class="v">$product</span>, int <span class="v">$qty</span>): void
+    {
+        <span class="v">$this</span>-&gt;items[] = <span class="k">new</span> <span class="f">CartItem</span>(<span class="v">$product</span>, <span class="v">$qty</span>);
+    }
+
+    <span class="k">public</span> <span class="k">function</span> <span class="f">calculateTotals</span>(?Coupon <span class="v">$coupon</span> = null): Totals
+    {
+<span class="cur">        <span class="v">$sum</span> = Money::<span class="f">zero</span>(<span class="s">'USD'</span>);</span><br>        <span class="k">foreach</span> (<span class="v">$this</span>-&gt;items <span class="k">as</span> <span class="v">$item</span>) {
+            <span class="v">$sum</span> = <span class="v">$sum</span>-&gt;<span class="f">add</span>(<span class="v">$item</span>-&gt;price-&gt;<span class="f">times</span>(<span class="v">$item</span>-&gt;qty)-&gt;<span class="f">round</span>());
+        }
+        <span class="k">if</span> (<span class="v">$coupon</span>) {
+            <span class="v">$sum</span> = <span class="v">$coupon</span>-&gt;<span class="f">applyTo</span>(<span class="v">$sum</span>);
+        }
+        <span class="k">return</span> <span class="k">new</span> <span class="f">Totals</span>(<span class="v">$sum</span>, <span class="v">$this</span>-&gt;<span class="f">taxFor</span>(<span class="v">$sum</span>));
+    }
+
+    <span class="m">// Rounded per line, so the total matches the receipt.</span><br>    <span class="k">private</span> <span class="k">function</span> <span class="f">taxFor</span>(Money <span class="v">$sum</span>): Money
+    {
+        <span class="k">return</span> <span class="v">$sum</span>-&gt;<span class="f">times</span>(0.0825)-&gt;<span class="f">round</span>();
+    }
+}</div></div></section></div></div><div class="rail"><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="5" width="10" height="8" rx="2"></rect><path d="M8 5V2.5M6 8.5v1M10 8.5v1"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="4" rx="1"></rect><rect x="2" y="9" width="12" height="4" rx="1"></rect></svg></span></div></div><div class="sbar"><span><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>larkspur-shop › app › Services › CartService.php</span><span class="sp"></span><span><svg class="ic" style="width:13px;height:13px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg>Synced 17:30</span><span>13:9</span><span>PHP</span><span>UTF-8</span><span>LF</span><span>4 spaces</span></div><div class="ov" style="left:520px;top:442px"><div class="pop" style="width:640px"><div class="pi"><b>Usages of calculateTotals</b><span class="mu sm" style="margin-left:auto">4 usages</span></div><div class="pr on"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg><span class="sm">CartService.php</span><span class="mu sm">61</span><span class="cd" style="margin-left:8px"><span class="v">$t</span> = <span class="v">$this</span>-&gt;<mark>calculateTotals</mark>(<span class="v">$items</span>);</span></div><div class="pr "><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg><span class="sm">OrderController.php</span><span class="mu sm">46</span><span class="cd" style="margin-left:8px"><span class="v">$cart</span>-&gt;<mark>calculateTotals</mark>(<span class="v">$coupon</span>)</span></div><div class="pr "><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg><span class="sm">InvoiceJob.php</span><span class="mu sm">33</span><span class="cd" style="margin-left:8px"><span class="v">$svc</span>-&gt;<mark>calculateTotals</mark>(<span class="v">$order</span>)</span></div><div class="pr "><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg><span class="sm">CartServiceTest.php</span><span class="mu sm">18</span><span class="cd" style="margin-left:8px">-&gt;<mark>calculateTotals</mark>([])</span></div><div class="pf"><span>⏎ Open</span><span>↑↓ Move</span><span>esc Close</span></div></div></div></div></div><div class="fw"><div class="t"><b>File Structure ⌘F12</b></div><div class="win"><div class="tbar"><div class="l"><span style="display:flex;gap:8px;margin-right:8px"><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-red)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-yellow)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-green)"></i></span><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><defs><linearGradient id="zw13" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b1446"></stop><stop offset=".6" stop-color="#2a1d6b"></stop><stop offset="1" stop-color="#ff7a3d"></stop></linearGradient></defs><rect width="22" height="22" rx="5" fill="url(#zw13)"></rect><circle cx="11" cy="6.2" r="1.9" fill="#fff4d6"></circle><path d="M4.2 17.2 11 10.2l6.8 7" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"></path></svg><span class="tb-btn" style="color:var(--text)"><b>larkspur-shop</b><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span><span class="tb-btn"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg>feat/coupon-stacking<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="srch"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"></circle><path d="m10.5 10.5 3.5 3.5"></path></svg><span>Search everywhere</span><span class="sp"></span><span class="kc">⇧⇧</span></div><div class="r"><span class="tb-btn">phpunit<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;color:var(--ok)" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10l8-5Z"></path></svg></span><span class="tb-btn sq" style="position:relative"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"></circle><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.600l1.400 1.400M11 11l1.400 1.400M12.400 3.600 11 5M5 11l-1.400 1.400"></path></svg></span></div></div><div class="body"><div class="rail"><span class="rb on"><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 4.5V8l2.5 1.5"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13.5 5v6L8 14l-5.5-3V5Z"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"></rect><path d="m4.5 6 2 2-2 2M8.5 10h3"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 14.5 13.5h-13ZM8 6.5v3.2M8 11.6v.1"></path></svg></span></div><div class="mid"><div class="top"><div class="isl" style="width:270px;flex:none"><div class="ph36">Project<span class="sp"></span><span class="ib"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"></path></svg></span></div><div class="tree"><div class="" style="padding-left:8px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>larkspur-shop</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>app</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Http</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Models</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Services</div><div class="on" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>CartService.php</div><div class="" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>InvoiceJob.php</div><div class="" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>TaxService.php</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>config</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>resources</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>routes</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>tests</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>composer.json</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>package.json</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>README.md</div></div></div><section class="isl ed"><div class="tabs"><div class="tab on"><svg class="ic" style="width:13px;height:13px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>CartService.php<svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div><div class="tab "><svg class="ic" style="width:13px;height:13px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>OrderController.php<svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div></div><div class="crumb"><span>app</span> › <span>Services</span> › <span>CartService.php</span></div><div class="src"><div class="g">1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32</div><div class="c"><span class="k">namespace</span> App\Services;
+
+<span class="k">use</span> App\Models\Product;
+<span class="k">use</span> App\Support\Money;
+
+<span class="k">final</span> <span class="k">class</span> CartService
+{
+    <span class="k">private</span> array <span class="v">$items</span> = [];
+
+    <span class="k">public</span> <span class="k">function</span> <span class="f">addItem</span>(Product <span class="v">$product</span>, int <span class="v">$qty</span>): void
+    {
+        <span class="v">$this</span>-&gt;items[] = <span class="k">new</span> <span class="f">CartItem</span>(<span class="v">$product</span>, <span class="v">$qty</span>);
+    }
+
+    <span class="k">public</span> <span class="k">function</span> <span class="f">calculateTotals</span>(?Coupon <span class="v">$coupon</span> = null): Totals
+    {
+<span class="cur">        <span class="v">$sum</span> = Money::<span class="f">zero</span>(<span class="s">'USD'</span>);</span><br>        <span class="k">foreach</span> (<span class="v">$this</span>-&gt;items <span class="k">as</span> <span class="v">$item</span>) {
+            <span class="v">$sum</span> = <span class="v">$sum</span>-&gt;<span class="f">add</span>(<span class="v">$item</span>-&gt;price-&gt;<span class="f">times</span>(<span class="v">$item</span>-&gt;qty)-&gt;<span class="f">round</span>());
+        }
+        <span class="k">if</span> (<span class="v">$coupon</span>) {
+            <span class="v">$sum</span> = <span class="v">$coupon</span>-&gt;<span class="f">applyTo</span>(<span class="v">$sum</span>);
+        }
+        <span class="k">return</span> <span class="k">new</span> <span class="f">Totals</span>(<span class="v">$sum</span>, <span class="v">$this</span>-&gt;<span class="f">taxFor</span>(<span class="v">$sum</span>));
+    }
+
+    <span class="m">// Rounded per line, so the total matches the receipt.</span><br>    <span class="k">private</span> <span class="k">function</span> <span class="f">taxFor</span>(Money <span class="v">$sum</span>): Money
+    {
+        <span class="k">return</span> <span class="v">$sum</span>-&gt;<span class="f">times</span>(0.0825)-&gt;<span class="f">round</span>();
+    }
+}</div></div></section></div></div><div class="rail"><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="5" width="10" height="8" rx="2"></rect><path d="M8 5V2.5M6 8.5v1M10 8.5v1"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="4" rx="1"></rect><rect x="2" y="9" width="12" height="4" rx="1"></rect></svg></span></div></div><div class="sbar"><span><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>larkspur-shop › app › Services › CartService.php</span><span class="sp"></span><span><svg class="ic" style="width:13px;height:13px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg>Synced 17:30</span><span>13:9</span><span>PHP</span><span>UTF-8</span><span>LF</span><span>4 spaces</span></div><div class="ov" style="left:0;right:0;top:92px;display:flex;justify-content:center"><div class="pop" style="width:520px"><div class="pi"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"></circle><path d="m10.5 10.5 3.5 3.5"></path></svg><span class="mu"><span class="caret"></span> Search symbols in this file…</span></div><div class="pr "><svg class="ic" style="width:16px;height:16px;color:var(--syn-cls)" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13.5 5v6L8 14l-5.5-3V5Z"></path></svg><span>CartService</span><span class="e">class</span></div><div class="pr " style="padding-left:32px"><svg class="ic" style="width:16px;height:16px;color:var(--syn-meth)" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13.5 5v6L8 14l-5.5-3V5Z"></path></svg>addItem(Product $product, int $qty)<span class="e">10</span></div><div class="pr on" style="padding-left:32px"><svg class="ic" style="width:16px;height:16px;color:var(--syn-meth)" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13.5 5v6L8 14l-5.5-3V5Z"></path></svg>calculateTotals(?Coupon $coupon)<span class="e">15</span></div><div class="pr " style="padding-left:32px"><svg class="ic" style="width:16px;height:16px;color:var(--syn-meth)" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13.5 5v6L8 14l-5.5-3V5Z"></path></svg>taxFor(Money $sum)<span class="e">28</span></div></div></div></div></div><div class="fw"><div class="t"><b>Line/Column ⌘L</b></div><div class="win"><div class="tbar"><div class="l"><span style="display:flex;gap:8px;margin-right:8px"><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-red)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-yellow)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-green)"></i></span><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><defs><linearGradient id="zw14" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b1446"></stop><stop offset=".6" stop-color="#2a1d6b"></stop><stop offset="1" stop-color="#ff7a3d"></stop></linearGradient></defs><rect width="22" height="22" rx="5" fill="url(#zw14)"></rect><circle cx="11" cy="6.2" r="1.9" fill="#fff4d6"></circle><path d="M4.2 17.2 11 10.2l6.8 7" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"></path></svg><span class="tb-btn" style="color:var(--text)"><b>larkspur-shop</b><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span><span class="tb-btn"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg>feat/coupon-stacking<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="srch"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"></circle><path d="m10.5 10.5 3.5 3.5"></path></svg><span>Search everywhere</span><span class="sp"></span><span class="kc">⇧⇧</span></div><div class="r"><span class="tb-btn">phpunit<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;color:var(--ok)" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10l8-5Z"></path></svg></span><span class="tb-btn sq" style="position:relative"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"></circle><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.600l1.400 1.400M11 11l1.400 1.400M12.400 3.600 11 5M5 11l-1.400 1.400"></path></svg></span></div></div><div class="body"><div class="rail"><span class="rb on"><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 4.5V8l2.5 1.5"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13.5 5v6L8 14l-5.5-3V5Z"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"></rect><path d="m4.5 6 2 2-2 2M8.5 10h3"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 14.5 13.5h-13ZM8 6.5v3.2M8 11.6v.1"></path></svg></span></div><div class="mid"><div class="top"><div class="isl" style="width:270px;flex:none"><div class="ph36">Project<span class="sp"></span><span class="ib"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"></path></svg></span></div><div class="tree"><div class="" style="padding-left:8px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>larkspur-shop</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>app</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Http</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Models</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Services</div><div class="on" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>CartService.php</div><div class="" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>InvoiceJob.php</div><div class="" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>TaxService.php</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>config</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>resources</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>routes</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>tests</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>composer.json</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>package.json</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>README.md</div></div></div><section class="isl ed"><div class="tabs"><div class="tab on"><svg class="ic" style="width:13px;height:13px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>CartService.php<svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div><div class="tab "><svg class="ic" style="width:13px;height:13px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>OrderController.php<svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div></div><div class="crumb"><span>app</span> › <span>Services</span> › <span>CartService.php</span></div><div class="src"><div class="g">1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32</div><div class="c"><span class="k">namespace</span> App\Services;
+
+<span class="k">use</span> App\Models\Product;
+<span class="k">use</span> App\Support\Money;
+
+<span class="k">final</span> <span class="k">class</span> CartService
+{
+    <span class="k">private</span> array <span class="v">$items</span> = [];
+
+    <span class="k">public</span> <span class="k">function</span> <span class="f">addItem</span>(Product <span class="v">$product</span>, int <span class="v">$qty</span>): void
+    {
+        <span class="v">$this</span>-&gt;items[] = <span class="k">new</span> <span class="f">CartItem</span>(<span class="v">$product</span>, <span class="v">$qty</span>);
+    }
+
+    <span class="k">public</span> <span class="k">function</span> <span class="f">calculateTotals</span>(?Coupon <span class="v">$coupon</span> = null): Totals
+    {
+<span class="cur">        <span class="v">$sum</span> = Money::<span class="f">zero</span>(<span class="s">'USD'</span>);</span><br>        <span class="k">foreach</span> (<span class="v">$this</span>-&gt;items <span class="k">as</span> <span class="v">$item</span>) {
+            <span class="v">$sum</span> = <span class="v">$sum</span>-&gt;<span class="f">add</span>(<span class="v">$item</span>-&gt;price-&gt;<span class="f">times</span>(<span class="v">$item</span>-&gt;qty)-&gt;<span class="f">round</span>());
+        }
+        <span class="k">if</span> (<span class="v">$coupon</span>) {
+            <span class="v">$sum</span> = <span class="v">$coupon</span>-&gt;<span class="f">applyTo</span>(<span class="v">$sum</span>);
+        }
+        <span class="k">return</span> <span class="k">new</span> <span class="f">Totals</span>(<span class="v">$sum</span>, <span class="v">$this</span>-&gt;<span class="f">taxFor</span>(<span class="v">$sum</span>));
+    }
+
+    <span class="m">// Rounded per line, so the total matches the receipt.</span><br>    <span class="k">private</span> <span class="k">function</span> <span class="f">taxFor</span>(Money <span class="v">$sum</span>): Money
+    {
+        <span class="k">return</span> <span class="v">$sum</span>-&gt;<span class="f">times</span>(0.0825)-&gt;<span class="f">round</span>();
+    }
+}</div></div></section></div></div><div class="rail"><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="5" width="10" height="8" rx="2"></rect><path d="M8 5V2.5M6 8.5v1M10 8.5v1"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="4" rx="1"></rect><rect x="2" y="9" width="12" height="4" rx="1"></rect></svg></span></div></div><div class="sbar"><span><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>larkspur-shop › app › Services › CartService.php</span><span class="sp"></span><span><svg class="ic" style="width:13px;height:13px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg>Synced 17:30</span><span>13:9</span><span>PHP</span><span>UTF-8</span><span>LF</span><span>4 spaces</span></div><div class="ov" style="left:0;right:0;top:92px;display:flex;justify-content:center"><div class="pop" style="width:360px"><div class="pi"><span>28:9<span class="caret"></span></span></div><div class="pf" style="border:0">Go to line 28, column 9 of 33</div></div></div></div></div><div class="fw"><div class="t"><b>Navigation bar</b> · a folder part is open</div><div class="win"><div class="tbar"><div class="l"><span style="display:flex;gap:8px;margin-right:8px"><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-red)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-yellow)"></i><i style="width:12px;height:12px;border-radius:50%;background:var(--tl-green)"></i></span><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><defs><linearGradient id="zw15" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b1446"></stop><stop offset=".6" stop-color="#2a1d6b"></stop><stop offset="1" stop-color="#ff7a3d"></stop></linearGradient></defs><rect width="22" height="22" rx="5" fill="url(#zw15)"></rect><circle cx="11" cy="6.2" r="1.9" fill="#fff4d6"></circle><path d="M4.2 17.2 11 10.2l6.8 7" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"></path></svg><span class="tb-btn" style="color:var(--text)"><b>larkspur-shop</b><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span><span class="tb-btn"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg>feat/coupon-stacking<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span></div><div class="srch"><svg class="ic" style="width:14px;height:14px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"></circle><path d="m10.5 10.5 3.5 3.5"></path></svg><span>Search everywhere</span><span class="sp"></span><span class="kc">⇧⇧</span></div><div class="r"><span class="tb-btn">phpunit<svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;color:var(--ok)" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3v10l8-5Z"></path></svg></span><span class="tb-btn sq" style="position:relative"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span><span class="tb-btn sq"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"></circle><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.600l1.400 1.400M11 11l1.400 1.400M12.400 3.600 11 5M5 11l-1.400 1.400"></path></svg></span></div></div><div class="body"><div class="rail"><span class="rb on"><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.6"></circle><circle cx="4.5" cy="12.5" r="1.6"></circle><circle cx="11.5" cy="6" r="1.6"></circle><path d="M4.5 5.1v5.8M11.5 7.6c0 3-4 2.5-7 3.5"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 4.5V8l2.5 1.5"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 13.5 5v6L8 14l-5.5-3V5Z"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"></rect><path d="m4.5 6 2 2-2 2M8.5 10h3"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 14.5 13.5h-13ZM8 6.5v3.2M8 11.6v.1"></path></svg></span></div><div class="mid"><div class="top"><div class="isl" style="width:270px;flex:none"><div class="ph36">Project<span class="sp"></span><span class="ib"><svg class="ic" style="width:16px;height:16px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"></path></svg></span></div><div class="tree"><div class="" style="padding-left:8px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>larkspur-shop</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>app</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Http</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Models</div><div class="" style="padding-left:40px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>Services</div><div class="on" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>CartService.php</div><div class="" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>InvoiceJob.php</div><div class="" style="padding-left:56px"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>TaxService.php</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>config</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>resources</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>routes</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>tests</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>composer.json</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>package.json</div><div class="" style="padding-left:24px"><svg class="ic" style="width:14px;height:14px;color:var(--text-2)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>README.md</div></div></div><section class="isl ed"><div class="tabs"><div class="tab on"><svg class="ic" style="width:13px;height:13px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>CartService.php<svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div><div class="tab "><svg class="ic" style="width:13px;height:13px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>OrderController.php<svg class="ic" style="width:11px;height:11px;" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"></path></svg></div></div><div class="crumb"><span>app</span> › <span>Services</span> › <span>CartService.php</span></div><div class="src"><div class="g">1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22
+23
+24
+25
+26
+27
+28
+29
+30
+31
+32</div><div class="c"><span class="k">namespace</span> App\Services;
+
+<span class="k">use</span> App\Models\Product;
+<span class="k">use</span> App\Support\Money;
+
+<span class="k">final</span> <span class="k">class</span> CartService
+{
+    <span class="k">private</span> array <span class="v">$items</span> = [];
+
+    <span class="k">public</span> <span class="k">function</span> <span class="f">addItem</span>(Product <span class="v">$product</span>, int <span class="v">$qty</span>): void
+    {
+        <span class="v">$this</span>-&gt;items[] = <span class="k">new</span> <span class="f">CartItem</span>(<span class="v">$product</span>, <span class="v">$qty</span>);
+    }
+
+    <span class="k">public</span> <span class="k">function</span> <span class="f">calculateTotals</span>(?Coupon <span class="v">$coupon</span> = null): Totals
+    {
+<span class="cur">        <span class="v">$sum</span> = Money::<span class="f">zero</span>(<span class="s">'USD'</span>);</span><br>        <span class="k">foreach</span> (<span class="v">$this</span>-&gt;items <span class="k">as</span> <span class="v">$item</span>) {
+            <span class="v">$sum</span> = <span class="v">$sum</span>-&gt;<span class="f">add</span>(<span class="v">$item</span>-&gt;price-&gt;<span class="f">times</span>(<span class="v">$item</span>-&gt;qty)-&gt;<span class="f">round</span>());
+        }
+        <span class="k">if</span> (<span class="v">$coupon</span>) {
+            <span class="v">$sum</span> = <span class="v">$coupon</span>-&gt;<span class="f">applyTo</span>(<span class="v">$sum</span>);
+        }
+        <span class="k">return</span> <span class="k">new</span> <span class="f">Totals</span>(<span class="v">$sum</span>, <span class="v">$this</span>-&gt;<span class="f">taxFor</span>(<span class="v">$sum</span>));
+    }
+
+    <span class="m">// Rounded per line, so the total matches the receipt.</span><br>    <span class="k">private</span> <span class="k">function</span> <span class="f">taxFor</span>(Money <span class="v">$sum</span>): Money
+    {
+        <span class="k">return</span> <span class="v">$sum</span>-&gt;<span class="f">times</span>(0.0825)-&gt;<span class="f">round</span>();
+    }
+}</div></div></section></div></div><div class="rail"><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="5" width="10" height="8" rx="2"></rect><path d="M8 5V2.5M6 8.5v1M10 8.5v1"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3ZM7 14h2"></path></svg></span><span class="rb "><svg class="ic" style="width:17px;height:17px;" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="4" rx="1"></rect><rect x="2" y="9" width="12" height="4" rx="1"></rect></svg></span></div></div><div class="sbar"><span><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h4.5l1.5 1.5h7V13h-13Z"></path></svg>larkspur-shop › app › Services › CartService.php</span><span class="sp"></span><span><svg class="ic" style="width:13px;height:13px;" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 0 1-9 3M3 8a5 5 0 0 1 9-3M12 2v3H9M4 14v-3h3"></path></svg>Synced 17:30</span><span>13:9</span><span>PHP</span><span>UTF-8</span><span>LF</span><span>4 spaces</span></div><div class="ov" style="left:170px;bottom:32px"><div class="menu" style="width:220px"><div class="mi sel"><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>CartService.php</div><div class="mi "><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>InvoiceJob.php</div><div class="mi "><svg class="ic" style="width:14px;height:14px;color:var(--lang-php)" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h5l3 3v10H4ZM9 1.5v3h3"></path></svg>TaxService.php</div></div></div></div></div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1640,"height":6074}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

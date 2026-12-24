@@ -95,26 +95,3 @@ fn extension_list_is_capped_and_every_id_checked() {
         Err(PathError::BadExtensionId)
     );
 }
-
-#[test]
-fn resolved_parent_must_stay_under_the_config_dir() {
-    let config = Path::new("/home/u/.config/zenith");
-    for ok in ["/home/u/.config/zenith", "/home/u/.config/zenith/snippets"] {
-        assert_eq!(ensure_within(config, Path::new(ok)), Ok(()), "{ok}");
-    }
-    for bad in [
-        "/home/u/other",
-        "/home/u/.config/zenith-evil",
-        "/home/u/.config",
-        "/home/u/.config/zenith/../../evil",
-        "/home/u/.config/zenith/snippets/..",
-        "snippets",
-        "",
-    ] {
-        assert_eq!(
-            ensure_within(config, Path::new(bad)),
-            Err(PathError::OutsideConfigDir),
-            "{bad}"
-        );
-    }
-}

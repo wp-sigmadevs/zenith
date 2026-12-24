@@ -484,4 +484,21 @@ mod tests {
         cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
         assert_eq!(clicks.get(), 1);
     }
+
+    /// The app, its CLI and its palette commands are all called "Zenith" on screen.
+    #[test]
+    fn test_settings_text_never_says_zed() {
+        let source = include_str!("page_data.rs");
+        let bad: Vec<&str> = source
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("title: \"") || line.starts_with("description: \""))
+            .filter(|line| {
+                line.replace("Zed Agent", "")
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word == "zed")
+            })
+            .collect();
+        assert!(bad.is_empty(), "settings text names zed: {bad:#?}");
+    }
 }

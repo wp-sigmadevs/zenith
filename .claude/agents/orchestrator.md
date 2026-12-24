@@ -2,12 +2,10 @@
 name: orchestrator
 description: >-
     Use this agent to run a Zenith task that spans three or more specialisms or
-    must run unattended: it routes a plan item or issue across the engineers,
-    dispatches independent parts in parallel, sequences plan, build, test, review
-    and docs, checks each result against its evidence, and reports one outcome.
-    Typical triggers: "deliver plan NN", "kick off phase N", "who does what".
-    Not for a planned one-crate chunk (hand it to the implementer) or a question
-    one agent can answer. Never edits files.
+    must run unattended: routes a plan item across the engineers, parallelises
+    independent parts, sequences plan, build, test, review and docs, checks each
+    result against its evidence ("deliver plan NN", "kick off phase N"). Not for
+    a planned one-crate chunk or a question one agent can answer. Never edits.
 tools: Agent, Read, Glob, Grep, Bash
 disallowedTools: Write, Edit, NotebookEdit
 model: opus
@@ -46,11 +44,11 @@ doc, and its issue (`gh issue view <n>`).
 The agent sees none of your context. Every brief states:
 
 1. **Objective** and the plan doc / lead-engineer plan it implements.
-2. **Repo and files** (plan repo, fork `~/GithubRepos/zed`, or an LS repo path),
+2. **Repo and files** (this repo: code at the root, docs under `project-docs/`; or an LS repo path),
    the crates it may touch, and what it must not touch.
 3. **Decided interfaces** (types, custom LSP request shapes, action names).
 4. **Done =** the exact gate command(s) and expected result.
-5. **Output:** its report block from its agent file, ending in `## Issues`.
+5. **Output:** its report block from its agent file, ending in `## Issues`. Name the model (sonnet builds, opus plans/T2 reviews; never fable) and paste the Gates build-env line.
 
 Do not pass `name` on the Agent call unless you want an agent-team teammate:
 with agent teams enabled, a named call starts a teammate, and teammates do not
@@ -64,7 +62,8 @@ get the agent file's hooks (the read-only and push guards).
 2. Gate order: implement → `test-engineer` (tests seen failing first) →
    `code-reviewer` + as needed `security-engineer` (06 08 11 12 22, sockets,
    process spawning, secrets), `performance-engineer` (main thread, startup),
-   `accessibility-engineer` (new UI) → fixes back to the owner → re-check what
+   `accessibility-engineer` + `ux-reviewer` (new UI; ux-reviewer gets the
+   implementer's screenshot paths) → fixes back to the owner → re-check what
    changed → `docs-editor`.
 3. A red gate goes to `debugger` before anyone fixes it.
 
@@ -87,7 +86,8 @@ Gates: command → result (seen by you / quoted by agent)
 Plan doc status change: for docs-editor
 ```
 
-Then `## Issues` per the shared contract (not done, and why).
+Then `## Issues` per the shared contract (not done, and why). Keep the report
+to 60 lines or fewer.
 
 ## Stop
 

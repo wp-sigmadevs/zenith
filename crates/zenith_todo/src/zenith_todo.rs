@@ -12,11 +12,11 @@ use editor::{Editor, EditorEvent, HighlightKey, SelectionEffects, scroll::Autosc
 use file_icons::FileIcons;
 use fs::Fs;
 use git::{blame::BlameEntry, repository::DiffType};
-use gpui::{AnyElement, 
-    Action, App, AppContext as _, ClickEvent, Context, Entity, EntityId, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Global, HighlightStyle, IntoElement, ParentElement, Pixels, PromptLevel,
-    Render, Role, ScrollStrategy, Styled, Task, UniformListScrollHandle, WeakEntity, Window,
-    actions, px, uniform_list,
+use gpui::{
+    Action, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EntityId, EventEmitter,
+    FocusHandle, Focusable, FontWeight, Global, HighlightStyle, IntoElement, ParentElement, Pixels,
+    PromptLevel, Render, Role, ScrollStrategy, Styled, Task, UniformListScrollHandle, WeakEntity,
+    Window, actions, px, uniform_list,
 };
 use language::{Buffer, BufferEvent, BufferSnapshot};
 use project::{
@@ -1112,16 +1112,20 @@ impl TodoPanel {
         } else {
             gpui::transparent_black()
         };
-        div().rounded(px(6.)).border_1().border_color(border).child(
-            ButtonLike::new(id)
-                .style(ButtonStyle::Subtle)
-                .toggle_state(active)
-                .aria_role(role)
-                .aria_label(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx)))
-                .child(Label::new(label)),
-        )
-        .into_any_element()
+        div()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(border)
+            .child(
+                ButtonLike::new(id)
+                    .style(ButtonStyle::Subtle)
+                    .toggle_state(active)
+                    .aria_role(role)
+                    .aria_label(label)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx)))
+                    .child(Label::new(label)),
+            )
+            .into_any_element()
     }
 
     /// Author dropdown (authors seen in the results) and age chips.

@@ -1,6 +1,6 @@
-# Home session task list — Zenith — written 2026-12-14
+# Home session task list — Zenith — written 2026-12-14, refreshed 2026-12-15
 
-Start: `git pull origin ui/00-design-tokens` (head after this push). Read `.claude/handoff-ae9f32b2-58ae-4890-a838-30c6e73dcd3a.md` first. Rules: push only on the owner's word; Sonnet builds, Opus reviews T2, never Fable; gates unpiped + rc; sabotage every new test; `df -h ~` >= 30 GiB before cargo; env `export CARGO_INCREMENTAL=0 DEVELOPER_DIR=<Xcode path on that machine>`.
+Start: `git pull origin ui/00-design-tokens` (origin head `76a65367bb` on 2026-12-15). Read `.claude/handoff-ae9f32b2-58ae-4890-a838-30c6e73dcd3a.md` first. Rules: push only on the owner's word; Sonnet builds, Opus reviews T2, never Fable; gates unpiped + rc; sabotage every new test; `df -h ~` >= 30 GiB before cargo; env `export CARGO_INCREMENTAL=0 DEVELOPER_DIR=<Xcode path on that machine>`.
 
 ## 0. Owner steps (only the owner can do them; do first)
 1. Pull the DMG from CI run `49277188999` (`gh -R wp-sigmadevs/zenith run list --workflow build-mac-dmg.yml --limit 1`; re-trigger with `gh -R wp-sigmadevs/zenith workflow run build-mac-dmg.yml --ref ui/00-design-tokens` if "job was not acquired").
@@ -33,5 +33,12 @@ Start: `git pull origin ui/00-design-tokens` (head after this push). Read `.clau
 
 ## 6. Housekeeping
 - Local branch `worktree-agent-a8caac8c51a6ef136` (3 commits not patch-equivalent): compare diffs, delete only on the owner's word.
-- `.claude/agent-memory` files stay uncommitted unless the owner says otherwise.
+- `.claude/agent-memory` files: committed on the owner's word 2026-12-15 (`76a65367bb`); otherwise leave them out.
 - Update `project-docs/HANDOFF.md` §2 and `project-docs/plan/ui/README.md` status counts after each built chunk.
+
+## 7. Settings sync (UI-56), state 2026-12-15
+- Built and pushed: 56.5a, 56.5b-1 (session core), 56.5b-2 (account identity by user id, sign-out). `cargo nextest run -p zenith_settings_sync` 384/384. Nothing has run in the app, a real Keychain or GitHub.
+- Next: 56.5c-1 local IO (Opus plan first; paste its rows into `project-docs/plan/ui/UI-56-settings-sync.md` §7), then 56.5c-2, 56.5d, 56.5e (wire into `zenith::init`), 56.5f; 56.6 UI, 56.7 extensions.
+- Parked: `sign_out_failed` is memory only; `StateError::Fs` on sign-out not retryable; gist owner check by login not id; 56.6 sign-in must go through the task slot.
+- phpcs: chunk D needs the owner's C0 result (delete line 30 of `~/.config/zenith/settings.json`, test `"zenith": {"inspections": {"phpcs": false}}`); chunk A (per-folder switch) open.
+- Read `.claude/handoff-ae9f32b2-58ae-4890-a838-30c6e73dcd3a.md` for rules and measurements.

@@ -55,6 +55,15 @@ impl PrivateFs for MemFs {
         self.nodes.borrow_mut().retain(|p, _| !p.starts_with(path));
         Ok(())
     }
+
+    fn read_private(&self, path: &Path, max: usize) -> Result<Option<Vec<u8>>, FsError> {
+        Ok(self
+            .file(path.to_str().unwrap_or_default())
+            .map(|(bytes, _)| {
+                let end = bytes.len().min(max.saturating_add(1));
+                bytes[..end].to_vec()
+            }))
+    }
 }
 
 const ROOT: &str = "/data/settings_sync/backups";
@@ -159,4 +168,50 @@ fn a_bad_stamp_a_bad_path_or_a_reused_stamp_is_refused_before_any_write() {
     assert_eq!(again, Err(BackupError::StampInUse));
     let kept = fs.file(&format!("{ROOT}/20261205T120000Z/keymap.json"));
     assert_eq!(kept.map(|(bytes, _)| bytes), Some(b"first".to_vec()));
+}
+
+fn at(seconds: i64, nanos: u32) -> DateTime<Utc> {
+    DateTime::from_timestamp(seconds, nanos).unwrap()
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|name| name.to_string()).collect()
+}
+
+#[test]
+fn next_stamp_names_now_when_nothing_exists() {
+    assert_eq!(
+        next_stamp(at(1_797_336_245, 0), &[]),
+        Some("20261215T120405Z".to_string())
+    );
+}
+
+#[test]
+fn next_stamp_moves_one_second_past_the_newest_stamp() {
+    let now = at(1_797_336_245, 0);
+    let cases: [(&[&str], Option<&str>); 8] = [
+        (&["20261215T120405Z"], Some("20261215T120406Z")),
+        (&["20261215T235959Z"], Some("20261216T000000Z")),
+        (&["20261231T235959Z"], Some("20270101T000000Z")),
+        (&["99991231T235959Z"], None),
+        (&["20261399T999999Z", "notes.txt"], Some("20261215T120405Z")),
+        (&["20261399T120000Z"], Some("20261215T120405Z")),
+        (&["20261216T250000Z"], Some("20261215T120405Z")),
+        (&["20261201T000000Z"], Some("20261215T120405Z")),
+    ];
+    for (existing, want) in cases {
+        assert_eq!(
+            next_stamp(now, &names(existing)),
+            want.map(str::to_string),
+            "{existing:?}"
+        );
+    }
+}
+
+#[test]
+fn next_stamp_cuts_seconds_instead_of_rounding() {
+    assert_eq!(
+        next_stamp(at(1_797_336_245, 999_000_000), &[]),
+        Some("20261215T120405Z".to_string())
+    );
 }

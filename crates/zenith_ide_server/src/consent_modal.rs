@@ -1,5 +1,5 @@
 //! The question "may this program connect?": one modal over the workspace that follows the
-//! server's queue of waiting clients. It closes only through an answer (Allow until Zenith closes,
+//! server's queue of waiting clients. It closes only through an answer (Allow until quit,
 //! Always allow, Deny, Esc) or when nobody is waiting any more; a click outside or another modal
 //! cannot dismiss it.
 
@@ -240,8 +240,8 @@ impl Render for ConsentModal {
             format!("Project {}.", roots.join(", "))
         };
         let message = format!(
-            "{project} The name is reported by the program; Zenith cannot verify it. Allow until \
-             Zenith closes lasts until the IDE server is turned off or Zenith quits."
+            "{project} The name is reported by the program; Zenith cannot verify it. \"Allow \
+             until quit\" lasts until the IDE server is turned off or Zenith quits."
         );
         let dialog = AlertDialog::new(
             "zenith-ide-consent",
@@ -290,7 +290,7 @@ impl Render for ConsentModal {
             div()
                 .debug_selector(|| "zenith-ide-allow-once".into())
                 .child(
-                    ZButton::secondary("zenith-ide-allow-once", "Allow until Zenith closes")
+                    ZButton::secondary("zenith-ide-allow-once", "Allow until quit")
                         .medium()
                         .tab_index(1)
                         .track_focus(&self.allow_once_focus)

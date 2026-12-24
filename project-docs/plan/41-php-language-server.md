@@ -43,7 +43,7 @@ Upstream touches: 3 of the 5-line budget, all in `default.json`. Reviewers: secu
 ## Risks
 - PHPantom is pre-1.0 and fast-moving.
 - Zed's PHP extension downloads the latest PHPantom release unpinned (supply chain). Fix: pin via `lsp.phpantom.binary.path` to a managed copy.
-- PHPantom also runs phpstan/phpcs/mago, which duplicates `zenith_inspections` (plan 21). Turning it off needs `.phpantom.toml`; the editor option subset covers only indexing, stubs and inlay hints.
+- PHPantom also runs phpstan/phpcs/mago, which duplicates `zenith_inspections` (plan 21). Turning it off needs `.phpantom.toml`; the editor option subset covers only indexing, stubs and inlay hints. Planned fix D (UNVERIFIED, not built): when `zenith.inspections.phpcs` is on, write `[phpcs] command = ""` into the PHPantom config so phpcs findings are not shown twice; the key name and effect have not been checked against PHPantom.
 - Global `code_lens` also enables other servers' lenses. Blade files also go to PHPantom.
 
 ## Doc fixes to follow (docs-editor)

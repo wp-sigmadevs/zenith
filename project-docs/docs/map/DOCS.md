@@ -19,6 +19,7 @@ Open the row for your task, then only the file it links.
 | Stock-Zed config layer (plan 03) | [zed-kit/README.md](../../zed-kit/README.md) | install.sh, templates, zed-php-fmt, verify checklist |
 | Engineer agents, routing, hooks | [.claude/agents/README.md](../../../.claude/agents/README.md) | Roster and per-phase routing |
 | Target look | [mockups/zenith-v2.html](../../mockups/zenith-v2.html) | v1 = all features; v2 = target; plan 14 |
+| Mockup boards for every feature and Settings page (102) | [mockups/claude-design-v3/index.html](../../mockups/claude-design-v3/index.html) | HTML sources; the canvas files are in [mockups/claude-design/](../../mockups/claude-design/index.html); convert with `to-canvas.py` |
 | Owner app-check screenshots | [docs/screenshots/2026-11-27-round2/](../screenshots/2026-11-27-round2/) | 14 PNGs behind plan 44 Round 2 (R1-R16); FTP host and username hidden in the Deployment one |
 | Brand assets | [brand/](../../brand/) | Icon SVG + PNGs |
 | gh accounts, repo admin, licences, issue tracking | [docs/guides/repo-admin.md](../guides/repo-admin.md) | Which account for admin tasks |

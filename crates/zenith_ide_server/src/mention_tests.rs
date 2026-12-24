@@ -488,7 +488,7 @@ async fn mention_pending_client_gets_the_approve_hint(cx: &mut gpui::TestAppCont
     assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_PENDING));
     assert_eq!(
         MENTION_PENDING,
-        "Approve Claude Code first: run 'zenith ide server: approve connection' from the command palette, or click 'IDE: approve' in the status bar."
+        "Approve Claude Code first: run 'zenith ide server: approve connection' from the command palette, or click 'Agents: approve' in the status bar."
     );
 }
 
@@ -855,4 +855,38 @@ async fn a_stale_autohide_timer_does_not_cut_a_later_long_notice_short(
     cx.executor().advance_clock(Duration::from_secs(4));
     cx.run_until_parked();
     assert_eq!(count(&f, cx), 1, "the long notice is still up");
+}
+
+#[gpui::test]
+async fn mention_of_a_file_deleted_after_the_guard_passes_says_so(cx: &mut gpui::TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let a = open(&f, "a.php", cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    let fs = f.project.read_with(cx, |project, _| project.fs().clone());
+    fs.remove_file(Path::new("/dir/a.php"), RemoveOptions::default())
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    // The file is back on disk (the guard finds it) but the buffer has not heard yet.
+    fs.as_fake().pause_events();
+    fs.as_fake()
+        .insert_file("/dir/a.php", b"hello".to_vec())
+        .await;
+    select(&a, cx, Point::new(0, 0)..Point::new(0, 3));
+    assert_eq!(send(Some(&a), cx).as_deref(), Some(MENTION_DELETED));
+    assert_eq!(mentions(&mut outbox), Vec::<Value>::new());
+}
+
+#[gpui::test]
+async fn mention_after_the_server_stops_during_the_path_check(cx: &mut gpui::TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    long_a(&f, cx).await;
+    let a = open(&f, "a.php", cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    select(&a, cx, Point::new(1, 0)..Point::new(2, 3));
+    let shown = send_after(Some(&a), cx, |cx| set_enabled(cx, false));
+    assert_eq!(shown.as_deref(), Some(MENTION_OFF));
+    assert_eq!(mentions(&mut outbox), Vec::<Value>::new());
 }

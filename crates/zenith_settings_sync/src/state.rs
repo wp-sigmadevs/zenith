@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     backup::{FsError, PrivateFs},
     envelope::is_valid_sync_id,
-    files::{MAX_FILE_BYTES, MAX_FILES, check_extension_ids, check_path},
+    files::{MAX_EXTENSIONS, MAX_FILE_BYTES, MAX_FILES, check_extension_id, check_path},
+    github::valid_login,
 };
 
 #[cfg(test)]
@@ -19,6 +20,9 @@ mod tests;
 pub const STATE_FILE: &str = "state.json";
 /// 300 files of 256 KiB, plus the JSON around them.
 pub const MAX_STATE_BYTES: usize = MAX_FILES * MAX_FILE_BYTES + 1024 * 1024;
+/// Ids in `extensions_base`: what this Mac last saw on the list, which is at most the ids
+/// installed here plus the ids on the list (200 each).
+pub const MAX_EXTENSIONS_BASE: usize = 2 * MAX_EXTENSIONS;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StateError {
@@ -31,16 +35,8 @@ pub enum StateError {
 }
 
 /// Gist ids are lowercase hex.
-fn is_gist_id(id: &str) -> bool {
+pub(crate) fn is_gist_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// GitHub logins: letters, digits and hyphens, at most 39.
-fn is_login(login: &str) -> bool {
-    (1..=39).contains(&login.len())
-        && login
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// Lowercase hex SHA-256 of the text.
@@ -74,6 +70,8 @@ pub struct SyncState {
     pub gist_id: Option<String>,
     pub sync_id: Option<String>,
     pub login: Option<String>,
+    /// The numeric GitHub user id of the account that created the link; the login is display only.
+    pub user_id: Option<u64>,
     pub generation_seen: u64,
     pub files: BTreeMap<String, FileBase>,
     pub extensions_base: Vec<String>,
@@ -93,8 +91,13 @@ impl SyncState {
         }
         let state: Self = serde_json::from_slice(bytes).map_err(|_| StateError::Invalid)?;
         let paths_ok = state.files.keys().all(|path| check_path(path).is_ok());
-        let ids_ok = check_extension_ids(&state.extensions_base).is_ok()
-            && check_extension_ids(&state.extensions_ignored).is_ok();
+        let ids_ok = state.extensions_base.len() <= MAX_EXTENSIONS_BASE
+            && state.extensions_ignored.len() <= MAX_EXTENSIONS
+            && state
+                .extensions_base
+                .iter()
+                .chain(&state.extensions_ignored)
+                .all(|id| check_extension_id(id).is_ok());
         // The bases are what a merge trusts: each hash must be the hash of its text.
         let bases_ok = state.files.values().all(|base| {
             base.base_text.len() <= MAX_FILE_BYTES
@@ -102,10 +105,22 @@ impl SyncState {
         });
         let names_ok = state.gist_id.as_deref().is_none_or(is_gist_id)
             && state.sync_id.as_deref().is_none_or(is_valid_sync_id)
-            && state.login.as_deref().is_none_or(is_login);
-        (paths_ok && ids_ok && bases_ok && names_ok && state.files.len() <= MAX_FILES)
+            && state.login.as_deref().is_none_or(valid_login);
+        // A full link names its owner by numeric id: the login can change, the id cannot.
+        let owner_ok =
+            state.gist_id.is_none() || state.sync_id.is_none() || state.user_id.is_some();
+        (paths_ok && ids_ok && bases_ok && names_ok && owner_ok && state.files.len() <= MAX_FILES)
             .then_some(state)
             .ok_or(StateError::Invalid)
+    }
+
+    /// Reads `dir/state.json`; `Ok(None)` when there is none yet. A file over `MAX_STATE_BYTES`
+    /// is `TooLarge`, and anything `from_bytes` refuses is `Invalid`.
+    pub fn load(fs: &dyn PrivateFs, dir: &Path) -> Result<Option<Self>, StateError> {
+        match fs.read_private(&dir.join(STATE_FILE), MAX_STATE_BYTES)? {
+            None => Ok(None),
+            Some(bytes) => Self::from_bytes(&bytes).map(Some),
+        }
     }
 
     /// Writes `dir/state.json` with mode 0600.

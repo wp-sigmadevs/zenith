@@ -61,7 +61,7 @@ pub fn show(cx: &mut App) {
         v.minor,
         v.patch
     );
-    let handle = cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None::<TitlebarOptions>,
@@ -76,12 +76,12 @@ pub fn show(cx: &mut App) {
         },
         move |_, cx| cx.new(|_| SplashView { version }),
     );
-    let Ok(handle) = handle else { return };
-    cx.set_global(Splash(handle.into(), Instant::now()));
-
     cx.observe_new(|_: &mut Workspace, _, cx| close_soon(cx))
         .detach();
+    // `open_window` is a task now: the card exists, and the safety timer starts, once it resolves.
     cx.spawn(async move |cx| {
+        let Ok(handle) = opening.await else { return };
+        cx.update(|cx| cx.set_global(Splash(handle.into(), Instant::now())));
         cx.background_executor().timer(MAX_SHOWN).await;
         cx.update(close);
     })
@@ -331,8 +331,12 @@ mod tests {
         cx.update(|cx| {
             release_channel::init(semver::Version::new(0, 1, 0), cx);
             show_if_enabled_in(r#"{ "zenith": { "splash": { "enabled": false } } }"#, cx);
-            assert_eq!(cx.windows().len(), 0);
-            show_if_enabled_in("{}", cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.windows().len()), 0);
+        cx.update(|cx| show_if_enabled_in("{}", cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
             assert_eq!(cx.windows().len(), 1);
             close(cx);
         });
@@ -343,6 +347,9 @@ mod tests {
         cx.update(|cx| {
             release_channel::init(semver::Version::new(0, 1, 0), cx);
             show(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
             assert_eq!(cx.windows().len(), 1);
             close(cx);
             assert_eq!(cx.windows().len(), 0);

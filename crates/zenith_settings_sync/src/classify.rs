@@ -3,22 +3,72 @@ use crate::{
     jsonc::{self, Member, Value, to_json},
     secret_name::name_segments,
     state::sha256_hex,
-    strip::{StripError, check_duplicates, path_matches, safe_path, safe_segment},
+    strip::{
+        StripError, check_duplicates, display_path, display_segment, path_matches, safe_path,
+        safe_segment,
+    },
 };
 
 #[cfg(test)]
 mod tests;
 
 /// One executable-class value that differs between local and remote.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ExecChange {
     pub path: String,
+    /// `path` with its characters as they are (secrets still hidden), for a view that escapes
+    /// them itself: `?` in `path` stands for any character, so two keys can look the same.
+    shown_path: String,
     pub local: Option<String>,
     pub remote: Option<String>,
+    /// The whole local value, uncut, for the `Show full value` view. Never in `Debug`.
+    local_full: Option<String>,
+    /// The whole remote value, uncut, for the `Show full value` row. Never in `Debug`.
+    remote_full: Option<String>,
     /// SHA-256 over each raw path segment and array index (separate parts), the full values and (keymap) the context and key. `path`,
     /// `local` and `remote` are cut and sanitised for display, so two different changes can show
     /// the same; an approval must match this too. Never shown, never in `Debug`.
     fingerprint: String,
+}
+
+impl ExecChange {
+    /// The remote value as it is, where `remote` is cut for display. `None` when the remote has
+    /// no such value.
+    pub fn remote_full(&self) -> Option<&str> {
+        self.remote_full.as_deref()
+    }
+
+    /// The local value as it is, where `local` is cut for display. `None` when this Mac has no
+    /// such value.
+    pub fn local_full(&self) -> Option<&str> {
+        self.local_full.as_deref()
+    }
+
+    /// The fingerprint: what two changes are the same by (see the field). Never shown.
+    pub(crate) fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    /// The path with its characters as they are, secrets hidden; escape it before showing it.
+    pub fn shown_path(&self) -> &str {
+        &self.shown_path
+    }
+}
+
+#[cfg(test)]
+impl ExecChange {
+    /// This change with `full` as its uncut remote value: a value larger than a settings file can
+    /// hold (`MAX_FILE_BYTES`), for views that must cope with far more rows than a file gives.
+    pub(crate) fn with_remote_full(mut self, full: String) -> Self {
+        self.remote_full = Some(full);
+        self
+    }
+
+    /// This change with `full` as its uncut local value (see `with_remote_full`).
+    pub(crate) fn with_local_full(mut self, full: String) -> Self {
+        self.local_full = Some(full);
+        self
+    }
 }
 
 impl std::fmt::Debug for ExecChange {
@@ -47,7 +97,7 @@ fn full(value: Option<&serde_json::Value>) -> String {
 }
 
 /// Settings that run a command, redirect traffic or widen what an agent may do (plan §4.4).
-const EXEC_PATHS: [&str; 21] = [
+const EXEC_PATHS: [&str; 23] = [
     "terminal.shell",
     "context_servers.*.command",
     "context_servers.*.url",
@@ -65,14 +115,16 @@ const EXEC_PATHS: [&str; 21] = [
     "auto_install_extensions",
     "agent.always_allow_tool_actions",
     "agent.profiles.*.always_allow_tool_actions",
+    "agent.profiles.*.tool_permissions",
     "session.trust_all_worktrees",
     "prettier.plugins",
     "languages.*.prettier.plugins",
     "zenith.scratches.runners",
+    "copilot.enterprise_uri",
 ];
 /// A key with one of these words in its name is executable-class at any depth, so a setting
 /// added upstream after this list was written still asks first (R0 R2d).
-const EXEC_NAMES: [&str; 28] = [
+const EXEC_NAMES: [&str; 30] = [
     "command",
     "cmd",
     "program",
@@ -88,6 +140,8 @@ const EXEC_NAMES: [&str; 28] = [
     "paths",
     "commands",
     "urls",
+    "uri",
+    "uris",
     "bin",
     "exe",
     "exec",
@@ -153,8 +207,11 @@ pub fn keymap_exec_changes(local: &str, remote: &str) -> Result<Vec<ExecChange>,
                 .find(|l| l.context == binding.context && l.keystroke == binding.keystroke);
             ExecChange {
                 path: format!("keymap.{}", safe_segment(&binding.keystroke)),
+                shown_path: format!("keymap.{}", display_segment(&binding.keystroke)),
                 local: before.map(shown_binding),
                 remote: Some(shown_binding(binding)),
+                local_full: before.map(|b| b.action.to_string()),
+                remote_full: Some(binding.action.to_string()),
                 fingerprint: fingerprint(&[
                     "keymap",
                     &binding.context,
@@ -247,8 +304,11 @@ fn walk(
             if before != after {
                 changes.push(ExecChange {
                     path: safe_path(path),
+                    shown_path: display_path(path),
                     local: before.as_ref().map(shown),
                     remote: after.as_ref().map(shown),
+                    local_full: before.as_ref().map(ToString::to_string),
+                    remote_full: after.as_ref().map(ToString::to_string),
                     fingerprint: fingerprint(
                         &std::iter::once("settings")
                             .chain(fp.iter().map(String::as_str))

@@ -8,7 +8,68 @@
  "launch": {
   "view": "canvas"
  },
- "pages": [],
+ "pages": [
+  {
+   "id": "core",
+   "name": "Core screens"
+  },
+  {
+   "id": "g1-shell",
+   "name": "Shell"
+  },
+  {
+   "id": "g2-find",
+   "name": "Find"
+  },
+  {
+   "id": "g3-php",
+   "name": "PHP"
+  },
+  {
+   "id": "g4-frameworks",
+   "name": "Frameworks"
+  },
+  {
+   "id": "g5-panels",
+   "name": "Panels"
+  },
+  {
+   "id": "g6-vcs",
+   "name": "Git"
+  },
+  {
+   "id": "g7-deploy-data",
+   "name": "Deploy and data"
+  },
+  {
+   "id": "g8-run-agents",
+   "name": "Tests and agents"
+  },
+  {
+   "id": "g9-components",
+   "name": "Components"
+  },
+  {
+   "id": "g10-editor-run",
+   "name": "Editor and run"
+  },
+  {
+   "id": "g11-system-agents",
+   "name": "System"
+  },
+  {
+   "id": "g12-as-built",
+   "name": "As built"
+  },
+  {
+   "id": "g13-full-screens",
+   "name": "Full screens"
+  },
+  {
+   "id": "g14-settings-pages",
+   "name": "Settings pages"
+  }
+ ],
  "boards": {
   "Main.dc.html": {
    "x": 0,
@@ -86,6 +147,734 @@
    "w": 1640,
    "h": 1560,
    "title": "11 · Component sheet"
+  },
+  "EmptyEditor12.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1640,
+   "h": 1442,
+   "title": "12 · Empty editor",
+   "page": "g1-shell"
+  },
+  "Welcome13.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 1640,
+   "h": 1580,
+   "title": "13 · Welcome screen",
+   "page": "g1-shell"
+  },
+  "TrustAndRestricted14.dc.html": {
+   "x": 3440,
+   "y": 0,
+   "w": 1640,
+   "h": 2060,
+   "title": "14 · Trust and Restricted Mode",
+   "page": "g1-shell"
+  },
+  "ProjectSwitcherAndOpen15.dc.html": {
+   "x": 0,
+   "y": 2180,
+   "w": 1640,
+   "h": 2035,
+   "title": "15 · Project switcher and Open Project",
+   "page": "g1-shell"
+  },
+  "Settings16.dc.html": {
+   "x": 1720,
+   "y": 2180,
+   "w": 1640,
+   "h": 1493,
+   "title": "16 · Zenith Settings",
+   "page": "g1-shell"
+  },
+  "FindInFiles17.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1640,
+   "h": 1965,
+   "title": "17 · Find in Files",
+   "page": "g2-find"
+  },
+  "RecentFiles18.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 1640,
+   "h": 1585,
+   "title": "18 · Recent Files",
+   "page": "g2-find"
+  },
+  "Bookmarks19.dc.html": {
+   "x": 3440,
+   "y": 0,
+   "w": 1640,
+   "h": 1595,
+   "title": "19 · Bookmarks",
+   "page": "g2-find"
+  },
+  "Notifications20.dc.html": {
+   "x": 0,
+   "y": 2085,
+   "w": 1640,
+   "h": 1695,
+   "title": "20 · Notifications",
+   "page": "g2-find"
+  },
+  "ContextMenus21.dc.html": {
+   "x": 1720,
+   "y": 2085,
+   "w": 1640,
+   "h": 1817,
+   "title": "21 · Context menus",
+   "page": "g2-find"
+  },
+  "PhpToolchain22.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1640,
+   "h": 2719,
+   "title": "22 · PHP toolchain",
+   "page": "g3-php"
+  },
+  "ExternalLibrariesAndIncludePaths23.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 1640,
+   "h": 3480,
+   "title": "23 · External libraries and include paths",
+   "page": "g3-php"
+  },
+  "NewPhpClass24.dc.html": {
+   "x": 3440,
+   "y": 0,
+   "w": 1640,
+   "h": 3720,
+   "title": "24 · New PHP Class",
+   "page": "g3-php"
+  },
+  "LiveTemplatesAndPostfix25.dc.html": {
+   "x": 0,
+   "y": 3840,
+   "w": 1640,
+   "h": 2540,
+   "title": "25 · Live templates and postfix",
+   "page": "g3-php"
+  },
+  "Refactoring26.dc.html": {
+   "x": 1720,
+   "y": 3840,
+   "w": 1640,
+   "h": 2900,
+   "title": "26 · Refactoring",
+   "page": "g3-php"
+  },
+  "Wordpress27.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1640,
+   "h": 2101,
+   "title": "27 · WordPress tool window",
+   "page": "g4-frameworks"
+  },
+  "Laravel28.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 1640,
+   "h": 2191,
+   "title": "28 · Laravel tool window",
+   "page": "g4-frameworks"
+  },
+  "Nextjs29.dc.html": {
+   "x": 3440,
+   "y": 0,
+   "w": 1640,
+   "h": 2042,
+   "title": "29 · Next.js tool window",
+   "page": "g4-frameworks"
+  },
+  "ComposerNpm30.dc.html": {
+   "x": 0,
+   "y": 2311,
+   "w": 1640,
+   "h": 2059,
+   "title": "30 · Composer and npm panel",
+   "page": "g4-frameworks"
+  },
+  "LanguageServerStates31.dc.html": {
+   "x": 1720,
+   "y": 2311,
+   "w": 1640,
+   "h": 1894,
+   "title": "31 · PHP language server states",
+   "page": "g4-frameworks"
+  },
+  "ProblemsInspections32.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1640,
+   "h": 1376,
+   "title": "32 · Problems and inspections",
+   "page": "g5-panels"
+  },
+  "Todo33.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 1640,
+   "h": 1336,
+   "title": "33 · TODO panel",
+   "page": "g5-panels"
+  },
+  "Scratches34.dc.html": {
+   "x": 3440,
+   "y": 0,
+   "w": 1640,
+   "h": 1506,
+   "title": "34 · Scratches",
+   "page": "g5-panels"
+  },
+  "LocalHistory35.dc.html": {
+   "x": 0,
+   "y": 1626,
+   "w": 1640,
+   "h": 1364,
+   "title": "35 · Local History",
+   "page": "g5-panels"
+  },
+  "Terminal36.dc.html": {
+   "x": 1720,
+   "y": 1626,
+   "w": 1640,
+   "h": 1465,
+   "title": "36 · Terminal",
+   "page": "g5-panels"
+  },
+  "GitPanelAndCommit37.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1640,
+   "h": 1348,
+   "title": "37 · Git panel and commit",
+   "page": "g6-vcs"
+  },
+  "MergeConflicts38.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 1640,
+   "h": 1272,
+   "title": "38 · Merge conflicts",
+   "page": "g6-vcs"
+  },
+  "InteractiveRebase39.dc.html": {
+   "x": 3440,
+   "y": 0,
+   "w": 1640,
+   "h": 1428,
+   "title": "39 · Interactive rebase",
+   "page": "g6-vcs"
+  },
+  "DiffAndCompare40.dc.html": {
+   "x": 0,
+   "y": 1548,
+   "w": 1640,
+   "h": 1608,
+   "title": "40 · Diff and compare",
+   "page": "g6-vcs"
+  },
+  "BlameAndHistory41.dc.html": {
+   "x": 1720,
+   "y": 1548,
+   "w": 1640,
+   "h": 1298,
+   "title": "41 · Blame and history",
+   "page": "g6-vcs"
+  },
+  "DeploymentDialog42.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1640,
+   "h": 2350,
+   "title": "42 · Deployment dialog",
+   "page": "g7-deploy-data"
+  },
+  "RemoteHost43.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 1640,
+   "h": 2105,
+   "title": "43 · Remote Host",
+   "page": "g7-deploy-data"
+  },
+  "HttpClient44.dc.html": {
+   "x": 3440,
+   "y": 0,
+   "w": 1640,
+   "h": 2239,
+   "title": "44 · HTTP Client",
+   "page": "g7-deploy-data"
+  },
+  "Database45.dc.html": {
+   "x": 0,
+   "y": 2470,
+   "w": 1640,
+   "h": 2360,
+   "title": "45 · Database",
+   "page": "g7-deploy-data"
+  },
+  "Interpreters46.dc.html": {
+   "x": 1720,
+   "y": 2470,
+   "w": 1640,
+   "h": 2145,
+   "title": "46 · CLI Interpreters",
+   "page": "g7-deploy-data"
+  },
+  "TestRunner47.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1640,
+   "h": 1366,
+   "title": "47 · Test runner",
+   "page": "g8-run-agents"
+  },
+  "ProfilerCoverage48.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 1640,
+   "h": 2181,
+   "title": "48 · Profiler and coverage",
+   "page": "g8-run-agents"
+  },
+  "AgentWorktrees49.dc.html": {
+   "x": 3440,
+   "y": 0,
+   "w": 1640,
+   "h": 1366,
+   "title": "49 · Agent worktrees",
+   "page": "g8-run-agents"
+  },
+  "AccountsAndMcp50.dc.html": {
+   "x": 0,
+   "y": 2301,
+   "w": 1640,
+   "h": 2381,
+   "title": "50 · Accounts and IDE server",
+   "page": "g8-run-agents"
+  },
+  "Migration51.dc.html": {
+   "x": 1720,
+   "y": 2301,
+   "w": 1640,
+   "h": 2235,
+   "title": "51 · PhpStorm and WebStorm migration",
+   "page": "g8-run-agents"
+  },
+  "ControlsStates52.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1640,
+   "h": 1480,
+   "title": "52 · Controls and states",
+   "page": "g9-components"
+  },
+  "FeedbackAndOverlays53.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 1640,
+   "h": 2260,
+   "title": "53 · Feedback and overlays",
+   "page": "g9-components"
+  },
+  "FocusAndKeyboard54.dc.html": {
+   "x": 3440,
+   "y": 0,
+   "w": 1640,
+   "h": 1880,
+   "title": "54 · Focus and keyboard",
+   "page": "g9-components"
+  },
+  "NarrowNewSurfaces55.dc.html": {
+   "x": 0,
+   "y": 2380,
+   "w": 1640,
+   "h": 1400,
+   "title": "55 · Narrow: dialog and tool window",
+   "page": "g9-components"
+  },
+  "EditorAssists56.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1640,
+   "h": 2308,
+   "title": "56 · Editor assists",
+   "page": "g10-editor-run"
+  },
+  "Navigation57.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 1640,
+   "h": 2144,
+   "title": "57 · Navigation",
+   "page": "g10-editor-run"
+  },
+  "RunDebug58.dc.html": {
+   "x": 3440,
+   "y": 0,
+   "w": 1640,
+   "h": 2478,
+   "title": "58 · Run and debug",
+   "page": "g10-editor-run"
+  },
+  "Extensions59.dc.html": {
+   "x": 0,
+   "y": 2598,
+   "w": 1640,
+   "h": 2196,
+   "title": "59 · Extensions",
+   "page": "g10-editor-run"
+  },
+  "KeymapEditor60.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1640,
+   "h": 1346,
+   "title": "60 · Settings, Keymap",
+   "page": "g11-system-agents"
+  },
+  "AboutAndUpdates61.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 1640,
+   "h": 1462,
+   "title": "61 · About and updates",
+   "page": "g11-system-agents"
+  },
+  "IdeServer62.dc.html": {
+   "x": 3440,
+   "y": 0,
+   "w": 1640,
+   "h": 1649,
+   "title": "62 · IDE server for external agents",
+   "page": "g11-system-agents"
+  },
+  "AgentReview63.dc.html": {
+   "x": 0,
+   "y": 1769,
+   "w": 1640,
+   "h": 1612,
+   "title": "63 · Agent review queue",
+   "page": "g11-system-agents"
+  },
+  "SettingsSync64.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1640,
+   "h": 1989,
+   "title": "64 · Settings Sync",
+   "page": "g12-as-built"
+  },
+  "SettingsSyncSteps65.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 1640,
+   "h": 3234,
+   "title": "65 · Settings Sync: steps",
+   "page": "g12-as-built"
+  },
+  "MenuBar66.dc.html": {
+   "x": 3440,
+   "y": 0,
+   "w": 1640,
+   "h": 2743,
+   "title": "66 · Menu bar",
+   "page": "g12-as-built"
+  },
+  "Popups67.dc.html": {
+   "x": 0,
+   "y": 3354,
+   "w": 1640,
+   "h": 2314,
+   "title": "67 · Popups: locations, usages, new, recover",
+   "page": "g12-as-built"
+  },
+  "WindowPieces68.dc.html": {
+   "x": 1720,
+   "y": 3354,
+   "w": 1640,
+   "h": 2730,
+   "title": "68 · Window pieces: splash, navigation bar, Markdown, prompts",
+   "page": "g12-as-built"
+  },
+  "Pickers69.dc.html": {
+   "x": 3440,
+   "y": 3354,
+   "w": 1640,
+   "h": 1605,
+   "title": "69 · Pickers: actions, themes, languages, structure, remote",
+   "page": "g12-as-built"
+  },
+  "AgentTerminalAndPanel70.dc.html": {
+   "x": 0,
+   "y": 6204,
+   "w": 1640,
+   "h": 1755,
+   "title": "70 · Agents: terminal tab and Agent panel",
+   "page": "g12-as-built"
+  },
+  "SettingsSyncInWindow71.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1640,
+   "h": 9050,
+   "title": "71 · Settings Sync, start to finish",
+   "page": "g13-full-screens"
+  },
+  "FindingInWindow72.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 1640,
+   "h": 6074,
+   "title": "72 · Finding things",
+   "page": "g13-full-screens"
+  },
+  "CreateRecoverRemoteInWindow73.dc.html": {
+   "x": 3440,
+   "y": 0,
+   "w": 1640,
+   "h": 7066,
+   "title": "73 · Create, recover, theme and remote",
+   "page": "g13-full-screens"
+  },
+  "MarkdownAndPromptsInWindow74.dc.html": {
+   "x": 0,
+   "y": 9170,
+   "w": 1640,
+   "h": 5081,
+   "title": "74 · Markdown views and prompts",
+   "page": "g13-full-screens"
+  },
+  "AgentsInWindow75.dc.html": {
+   "x": 1720,
+   "y": 9170,
+   "w": 1640,
+   "h": 5081,
+   "title": "75 · Agents at work",
+   "page": "g13-full-screens"
+  },
+  "MenusInWindow176.dc.html": {
+   "x": 3440,
+   "y": 9170,
+   "w": 1640,
+   "h": 4233,
+   "title": "76 · Menu bar in use: Zenith, File, Edit, View",
+   "page": "g13-full-screens"
+  },
+  "MenusInWindow277.dc.html": {
+   "x": 0,
+   "y": 14371,
+   "w": 1640,
+   "h": 4233,
+   "title": "77 · Menu bar in use: Navigate, Code, Refactor, Run",
+   "page": "g13-full-screens"
+  },
+  "MenusInWindow378.dc.html": {
+   "x": 1720,
+   "y": 14371,
+   "w": 1640,
+   "h": 4233,
+   "title": "78 · Menu bar in use: Git, Tools, Window, Help",
+   "page": "g13-full-screens"
+  },
+  "EditorFeaturesInWindow79.dc.html": {
+   "x": 3440,
+   "y": 14371,
+   "w": 1640,
+   "h": 6074,
+   "title": "79 · Editor features",
+   "page": "g13-full-screens"
+  },
+  "CodeAndGitPanelsInWindow80.dc.html": {
+   "x": 0,
+   "y": 20565,
+   "w": 1640,
+   "h": 6074,
+   "title": "80 · Outline, call hierarchy and Git views",
+   "page": "g13-full-screens"
+  },
+  "General81.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1640,
+   "h": 2005,
+   "title": "81 · Settings: General",
+   "page": "g14-settings-pages"
+  },
+  "Appearance82.dc.html": {
+   "x": 1720,
+   "y": 0,
+   "w": 1640,
+   "h": 3643,
+   "title": "82 · Settings: Appearance",
+   "page": "g14-settings-pages"
+  },
+  "Keymap83.dc.html": {
+   "x": 3440,
+   "y": 0,
+   "w": 1640,
+   "h": 922,
+   "title": "83 · Settings: Keymap",
+   "page": "g14-settings-pages"
+  },
+  "Editor84.dc.html": {
+   "x": 0,
+   "y": 3763,
+   "w": 1640,
+   "h": 5267,
+   "title": "84 · Settings: Editor",
+   "page": "g14-settings-pages"
+  },
+  "LanguagesTools85.dc.html": {
+   "x": 1720,
+   "y": 3763,
+   "w": 1640,
+   "h": 1713,
+   "title": "85 · Settings: Languages & Tools",
+   "page": "g14-settings-pages"
+  },
+  "SearchFiles86.dc.html": {
+   "x": 3440,
+   "y": 3763,
+   "w": 1640,
+   "h": 1821,
+   "title": "86 · Settings: Search & Files",
+   "page": "g14-settings-pages"
+  },
+  "WindowLayout87.dc.html": {
+   "x": 0,
+   "y": 9150,
+   "w": 1640,
+   "h": 4494,
+   "title": "87 · Settings: Window & Layout",
+   "page": "g14-settings-pages"
+  },
+  "Panels88.dc.html": {
+   "x": 1720,
+   "y": 9150,
+   "w": 1640,
+   "h": 5380,
+   "title": "88 · Settings: Panels",
+   "page": "g14-settings-pages"
+  },
+  "Debugger89.dc.html": {
+   "x": 3440,
+   "y": 9150,
+   "w": 1640,
+   "h": 922,
+   "title": "89 · Settings: Debugger",
+   "page": "g14-settings-pages"
+  },
+  "Terminal90.dc.html": {
+   "x": 0,
+   "y": 14650,
+   "w": 1640,
+   "h": 2574,
+   "title": "90 · Settings: Terminal",
+   "page": "g14-settings-pages"
+  },
+  "VersionControl91.dc.html": {
+   "x": 1720,
+   "y": 14650,
+   "w": 1640,
+   "h": 2494,
+   "title": "91 · Settings: Version Control",
+   "page": "g14-settings-pages"
+  },
+  "Collaboration92.dc.html": {
+   "x": 3440,
+   "y": 14650,
+   "w": 1640,
+   "h": 922,
+   "title": "92 · Settings: Collaboration",
+   "page": "g14-settings-pages"
+  },
+  "Ai93.dc.html": {
+   "x": 0,
+   "y": 17344,
+   "w": 1640,
+   "h": 1998,
+   "title": "93 · Settings: AI",
+   "page": "g14-settings-pages"
+  },
+  "Network94.dc.html": {
+   "x": 1720,
+   "y": 17344,
+   "w": 1640,
+   "h": 922,
+   "title": "94 · Settings: Network",
+   "page": "g14-settings-pages"
+  },
+  "Developer95.dc.html": {
+   "x": 3440,
+   "y": 17344,
+   "w": 1640,
+   "h": 922,
+   "title": "95 · Settings: Developer",
+   "page": "g14-settings-pages"
+  },
+  "LanguagePhp96.dc.html": {
+   "x": 0,
+   "y": 19462,
+   "w": 1640,
+   "h": 6196,
+   "title": "96 · Settings: one language (PHP)",
+   "page": "g14-settings-pages"
+  },
+  "ZenithInterface97.dc.html": {
+   "x": 1720,
+   "y": 19462,
+   "w": 1640,
+   "h": 2000,
+   "title": "97 · Settings: Interface (planned page)",
+   "page": "g14-settings-pages"
+  },
+  "ZenithTools98.dc.html": {
+   "x": 3440,
+   "y": 19462,
+   "w": 1640,
+   "h": 2315,
+   "title": "98 · Settings: Tools (planned page)",
+   "page": "g14-settings-pages"
+  },
+  "ZenithFrameworks99.dc.html": {
+   "x": 0,
+   "y": 25778,
+   "w": 1640,
+   "h": 922,
+   "title": "99 · Settings: Frameworks (planned page)",
+   "page": "g14-settings-pages"
+  },
+  "AiConnections100.dc.html": {
+   "x": 1720,
+   "y": 25778,
+   "w": 1640,
+   "h": 1390,
+   "title": "100 · Settings: AI providers, agents, MCP servers and skills",
+   "page": "g14-settings-pages"
+  },
+  "AiToolPermissions101.dc.html": {
+   "x": 3440,
+   "y": 25778,
+   "w": 1640,
+   "h": 1219,
+   "title": "101 · Settings: agent tool permissions",
+   "page": "g14-settings-pages"
+  },
+  "AiEditPrediction102.dc.html": {
+   "x": 0,
+   "y": 27288,
+   "w": 1640,
+   "h": 922,
+   "title": "102 · Settings: edit prediction provider",
+   "page": "g14-settings-pages"
   }
  },
  "order": [
@@ -99,7 +888,98 @@
   "Run.dc.html",
   "ToolWindows.dc.html",
   "Narrow.dc.html",
-  "Components.dc.html"
+  "Components.dc.html",
+  "EmptyEditor12.dc.html",
+  "Welcome13.dc.html",
+  "TrustAndRestricted14.dc.html",
+  "ProjectSwitcherAndOpen15.dc.html",
+  "Settings16.dc.html",
+  "FindInFiles17.dc.html",
+  "RecentFiles18.dc.html",
+  "Bookmarks19.dc.html",
+  "Notifications20.dc.html",
+  "ContextMenus21.dc.html",
+  "PhpToolchain22.dc.html",
+  "ExternalLibrariesAndIncludePaths23.dc.html",
+  "NewPhpClass24.dc.html",
+  "LiveTemplatesAndPostfix25.dc.html",
+  "Refactoring26.dc.html",
+  "Wordpress27.dc.html",
+  "Laravel28.dc.html",
+  "Nextjs29.dc.html",
+  "ComposerNpm30.dc.html",
+  "LanguageServerStates31.dc.html",
+  "ProblemsInspections32.dc.html",
+  "Todo33.dc.html",
+  "Scratches34.dc.html",
+  "LocalHistory35.dc.html",
+  "Terminal36.dc.html",
+  "GitPanelAndCommit37.dc.html",
+  "MergeConflicts38.dc.html",
+  "InteractiveRebase39.dc.html",
+  "DiffAndCompare40.dc.html",
+  "BlameAndHistory41.dc.html",
+  "DeploymentDialog42.dc.html",
+  "RemoteHost43.dc.html",
+  "HttpClient44.dc.html",
+  "Database45.dc.html",
+  "Interpreters46.dc.html",
+  "TestRunner47.dc.html",
+  "ProfilerCoverage48.dc.html",
+  "AgentWorktrees49.dc.html",
+  "AccountsAndMcp50.dc.html",
+  "Migration51.dc.html",
+  "ControlsStates52.dc.html",
+  "FeedbackAndOverlays53.dc.html",
+  "FocusAndKeyboard54.dc.html",
+  "NarrowNewSurfaces55.dc.html",
+  "EditorAssists56.dc.html",
+  "Navigation57.dc.html",
+  "RunDebug58.dc.html",
+  "Extensions59.dc.html",
+  "KeymapEditor60.dc.html",
+  "AboutAndUpdates61.dc.html",
+  "IdeServer62.dc.html",
+  "AgentReview63.dc.html",
+  "SettingsSync64.dc.html",
+  "SettingsSyncSteps65.dc.html",
+  "MenuBar66.dc.html",
+  "Popups67.dc.html",
+  "WindowPieces68.dc.html",
+  "Pickers69.dc.html",
+  "AgentTerminalAndPanel70.dc.html",
+  "SettingsSyncInWindow71.dc.html",
+  "FindingInWindow72.dc.html",
+  "CreateRecoverRemoteInWindow73.dc.html",
+  "MarkdownAndPromptsInWindow74.dc.html",
+  "AgentsInWindow75.dc.html",
+  "MenusInWindow176.dc.html",
+  "MenusInWindow277.dc.html",
+  "MenusInWindow378.dc.html",
+  "EditorFeaturesInWindow79.dc.html",
+  "CodeAndGitPanelsInWindow80.dc.html",
+  "General81.dc.html",
+  "Appearance82.dc.html",
+  "Keymap83.dc.html",
+  "Editor84.dc.html",
+  "LanguagesTools85.dc.html",
+  "SearchFiles86.dc.html",
+  "WindowLayout87.dc.html",
+  "Panels88.dc.html",
+  "Debugger89.dc.html",
+  "Terminal90.dc.html",
+  "VersionControl91.dc.html",
+  "Collaboration92.dc.html",
+  "Ai93.dc.html",
+  "Network94.dc.html",
+  "Developer95.dc.html",
+  "LanguagePhp96.dc.html",
+  "ZenithInterface97.dc.html",
+  "ZenithTools98.dc.html",
+  "ZenithFrameworks99.dc.html",
+  "AiConnections100.dc.html",
+  "AiToolPermissions101.dc.html",
+  "AiEditPrediction102.dc.html"
  ],
  "notes": {},
  "designSystems": []

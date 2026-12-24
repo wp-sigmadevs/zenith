@@ -11,11 +11,14 @@ pub mod keycaps;
 pub mod logo;
 pub mod motion;
 pub mod progress;
+pub mod status_icon;
 pub mod surface;
 pub mod tokens;
 pub mod tool_window;
 pub mod tooltip;
 
+#[cfg(test)]
+mod mask_font_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
@@ -30,6 +33,7 @@ pub use focus::{DIALOG_CONTEXT, FocusNextControl, FocusPreviousControl, FocusRin
 pub use keycaps::{KeyCap, KeyCaps};
 pub use logo::LogoMark;
 pub use progress::{Progress, Skeleton, Spinner};
+pub use status_icon::StatusIcon;
 pub use surface::{
     AlertColors, AlertDialog, DialogFrame, EmptyState, ToastCard, ZBanner, alert_colors,
     alert_icon, dialog_surface,

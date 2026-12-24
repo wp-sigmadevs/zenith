@@ -25,6 +25,8 @@ pub fn order() -> ZenithStatusOrder {
     ]);
     #[cfg(feature = "look")]
     right.push(TypeId::of::<zenith_look::IndentIndicator>());
+    #[cfg(feature = "settings_sync")]
+    right.push(TypeId::of::<zenith_settings_sync::SyncStatusItem>());
     ZenithStatusOrder { left, right }
 }
 
@@ -57,6 +59,15 @@ mod tests {
         assert_eq!(
             order().left[first],
             TypeId::of::<diagnostics::items::DiagnosticIndicator>()
+        );
+    }
+
+    #[cfg(feature = "settings_sync")]
+    #[test]
+    fn test_sync_item_rightmost() {
+        assert_eq!(
+            order().right.last(),
+            Some(&TypeId::of::<zenith_settings_sync::SyncStatusItem>())
         );
     }
 

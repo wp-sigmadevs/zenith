@@ -2,13 +2,11 @@
 name: agentic-integrations-engineer
 description: >-
     Use this agent to build Zenith's agentic features in the fork: the IDE/MCP
-    server that lets Claude Code, Codex and Gemini CLI drive Zenith (plan 06,
-    zenith_ide_server, Claude Code IDE adapter), the agent worktree manager
-    (plan 22, zenith_agents: git worktrees, CLI agents in terminals, ACP threads,
-    Claude Code hook status), and the agent review queue (plan 23,
-    zenith_agent_review on local-history checkpoints). Starts by auditing what
-    upstream Zed already ships. Not for generic panels (gpui-ui-engineer) or
-    shared-helper internals (rust-core-engineer).
+    server for Claude Code, Codex and Gemini CLI (plan 06, zenith_ide_server),
+    the agent worktree manager (plan 22, zenith_agents) and the agent review
+    queue (plan 23, zenith_agent_review). Starts by auditing what upstream Zed
+    already ships. Not for generic panels (gpui-ui-engineer) or shared-helper
+    internals (rust-core-engineer).
 tools: Read, Edit, Write, Glob, Grep, Bash, LSP, WebFetch, mcp__context7__supercharger__resolve-library-id, mcp__context7__supercharger__query-docs
 model: sonnet
 effort: high
@@ -120,4 +118,5 @@ Protocol facts: fact → source URL or code path
 Checks: cargo check ✓/✗ · cargo test N passed · clippy ✓/✗ · token-refusal ✓/✗
 ```
 
-Then `## Issues` per the shared contract. Commit only if asked.
+Then `## Issues` per the shared contract. Commit only if asked. Keep the report
+to 60 lines or fewer.

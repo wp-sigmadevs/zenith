@@ -18,8 +18,7 @@ Checked 2026-11-20. Not legal advice; Zed's own trademark policy text was not fo
 
 Lines for the next release that users must read. Remove each one once it has shipped.
 
-- Deployment: FTP/FTPS/SFTP passwords saved by builds from before 2026-11-23 are not found any more, because Keychain entries are now tied to user, host, port and protocol. Enter each saved password once more in Deployment Settings (Remote Host panel).
-- HTTP client history: URLs are now stored without `user:password@`, and without default ports or uppercase schemes; more field names are masked (`pin`, `otp`, `cvv`, `ssn`, card numbers, `tokens`, `refresh` and others).
+None. The last two lines moved into the `zenith-v0.2.0-beta.4` notes on 2026-12-24.
 
 ## Zed's hosted services
 - Sign-in, Zed Agent hosted models, collab, extensions registry: Zed Industries' Terms (`legal/terms.md` in the fork). Do not imply Zed supports Zenith.

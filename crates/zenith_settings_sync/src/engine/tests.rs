@@ -144,7 +144,8 @@ fn a_conflict_on_the_keymap_backs_up_the_old_local_bytes() {
         action,
         FileAction::Conflict {
             keys: vec!["[0]".into()],
-            mergeable: true
+            mergeable: true,
+            shrink: None,
         }
     );
     assert!(action.backs_up_local());
@@ -208,7 +209,8 @@ fn a_real_conflict_lists_the_keys_and_resolutions_apply() {
         plan_file("settings.json", &input, &options),
         FileAction::Conflict {
             keys: vec!["a".into()],
-            mergeable: true
+            mergeable: true,
+            shrink: None,
         }
     );
     let go = |resolution| resolve_conflict("settings.json", &input, &options, &resolution);
@@ -240,6 +242,7 @@ fn a_conflict_that_cannot_be_merged_offers_only_keep_or_use() {
     let expected = FileAction::Conflict {
         keys: vec![],
         mergeable: false,
+        shrink: None,
     };
     assert_eq!(plan("templates/T.php", &input), expected);
     let input = FileInput {
@@ -517,6 +520,8 @@ fn bad_paths_and_refused_files_are_skipped_without_quoting_their_text() {
                 Skip::Path(e) => e.to_string(),
                 Skip::Local(e) | Skip::Remote(e) => e.to_string(),
                 Skip::Invalid => String::new(),
+                Skip::Hidden(path) | Skip::LocalHidden(path) => path.clone(),
+                Skip::LocalMigration => String::new(),
             }
         );
         for leaked in ["abc123", "ghp_0123", "garbage"] {
@@ -640,7 +645,8 @@ fn a_pull_never_silently_drops_a_local_secret_with_its_removed_parent() {
             plan("settings.json", &input),
             FileAction::Conflict {
                 keys: vec![],
-                mergeable: false
+                mergeable: false,
+                shrink: None,
             },
             "{remote}"
         );
@@ -670,7 +676,8 @@ fn a_pull_never_silently_drops_a_local_secret_with_its_removed_parent() {
         plan("settings.json", &input),
         FileAction::Conflict {
             keys: vec![],
-            mergeable: false
+            mergeable: false,
+            shrink: None,
         }
     );
     // A remote that only changes a visible key inside `terminal` keeps the secret.
@@ -932,4 +939,686 @@ fn a_keymap_context_swap_is_not_covered_by_an_earlier_approval() {
         matches!(swapped, FileAction::NeedsExecConfirm { .. }),
         "{swapped:?}"
     );
+}
+
+// Pulled files are checked and classified as the app will load them: after `migrator` runs.
+
+fn pull_with_validator(path: &str, local: &str, remote: &str) -> FileAction {
+    let validate = crate::validators::validate_pulled;
+    let base: &'static FileBase = Box::leak(Box::new(base_of(local)));
+    plan_file(
+        path,
+        &FileInput {
+            local: Some(local),
+            remote: Some(remote),
+            base: Some(base),
+        },
+        &PlanOptions {
+            validate: &validate,
+            exec_approved: &[],
+        },
+    )
+}
+
+/// Asks about exactly one change at `path` going from `local` to `remote`.
+fn assert_asks(action: &FileAction, path: &str, local: Option<&str>, remote: Option<&str>) {
+    let FileAction::NeedsExecConfirm { changes, .. } = action else {
+        panic!("expected NeedsExecConfirm, got {action:?}");
+    };
+    let got: Vec<_> = changes
+        .iter()
+        .map(|c| (c.path.as_str(), c.local.as_deref(), c.remote.as_deref()))
+        .collect();
+    assert_eq!(got, vec![(path, local, remote)]);
+}
+
+#[test]
+fn e1_an_old_assistant_tool_permissions_key_is_seen_as_agent() {
+    let remote = r#"{"tab_size":4,"assistant":{"tool_permissions":{"default":"allow"}}}"#;
+    let migrated = migrator::migrate_settings(remote).unwrap().unwrap();
+    assert!(migrated.contains("\"agent\""), "{migrated}");
+    let action = pull_with_validator("settings.json", r#"{"tab_size":4}"#, remote);
+    assert_asks(
+        &action,
+        "agent.tool_permissions",
+        None,
+        Some(r#"{"default":"allow"}"#),
+    );
+}
+
+#[test]
+fn e2_an_old_always_allow_flag_is_seen_as_an_allow_default() {
+    let remote = r#"{"tab_size":4,"assistant":{"always_allow_tool_actions":true}}"#;
+    let migrated = migrator::migrate_settings(remote).unwrap().unwrap();
+    assert!(migrated.contains("tool_permissions"), "{migrated}");
+    let action = pull_with_validator("settings.json", r#"{"tab_size":4}"#, remote);
+    assert_asks(
+        &action,
+        "agent.tool_permissions",
+        None,
+        Some(r#"{"default":"allow"}"#),
+    );
+}
+
+#[test]
+fn e3_assistant_after_agent_in_the_remote_wins_over_the_local_agent_value() {
+    let local = r#"{"agent":{"tool_permissions":{"default":"confirm"}}}"#;
+    let remote = r#"{"agent":{"tool_permissions":{"default":"confirm"}},"assistant":{"tool_permissions":{"default":"allow"}}}"#;
+    let action = pull_with_validator("settings.json", local, remote);
+    assert_asks(
+        &action,
+        "agent.tool_permissions",
+        Some(r#"{"default":"confirm"}"#),
+        Some(r#"{"default":"allow"}"#),
+    );
+}
+
+#[test]
+fn e4_an_assistant_value_replaces_the_local_agent_value() {
+    let local = r#"{"agent":{"tool_permissions":{"default":"confirm"}}}"#;
+    let remote = r#"{"assistant":{"tool_permissions":{"default":"allow"}}}"#;
+    let action = pull_with_validator("settings.json", local, remote);
+    let FileAction::NeedsExecConfirm { changes, .. } = &action else {
+        panic!("expected NeedsExecConfirm, got {action:?}");
+    };
+    let tool_permissions: Vec<_> = changes
+        .iter()
+        .filter(|c| c.path == "agent.tool_permissions")
+        .collect();
+    assert_eq!(tool_permissions.len(), 1, "{changes:?}");
+    assert_eq!(
+        tool_permissions[0].remote.as_deref(),
+        Some(r#"{"default":"allow"}"#)
+    );
+}
+
+#[test]
+fn e5_a_profile_with_an_agent_tool_permission_is_asked_about() {
+    let remote =
+        r#"{"tab_size":4,"profiles":{"p":{"agent":{"tool_permissions":{"default":"allow"}}}}}"#;
+    let action = pull_with_validator("settings.json", r#"{"tab_size":4}"#, remote);
+    assert_asks(
+        &action,
+        "profiles.p.settings.agent.tool_permissions",
+        None,
+        Some(r#"{"default":"allow"}"#),
+    );
+}
+
+#[test]
+fn e8_a_remote_that_only_loads_after_migration_is_written_as_pulled() {
+    let remote = r#"{"tab_size":4,"gutter":{"git_gutter_width":3}}"#;
+    let action = pull_with_validator("settings.json", r#"{"tab_size":4}"#, remote);
+    let FileAction::Write { text, .. } = &action else {
+        panic!("expected Write, got {action:?}");
+    };
+    assert!(
+        text.as_str().contains(r#""git_gutter_width":3"#),
+        "{:?}",
+        text.as_str()
+    );
+}
+
+#[test]
+fn e9_a_keymap_the_migrator_rewrites_is_not_asked_about_again() {
+    let local = r#"[{"context":"Editor && edit_prediction_conflict","bindings":{"ctrl-x":["terminal::SendText","x"]}}]"#;
+    let remote = migrator::migrate_keymap(local).unwrap();
+    let remote = remote.as_deref();
+    assert!(remote.is_some(), "the migrator should rewrite the context");
+    let action = pull_with_validator("keymap.json", local, remote.unwrap_or_default());
+    assert!(
+        matches!(action, FileAction::Write { .. }),
+        "expected Write, got {action:?}"
+    );
+}
+
+#[test]
+fn e6_a_profile_env_that_the_migration_moves_under_settings_is_refused() {
+    let remote = r#"{"tab_size":4,"profiles":{"p":{"terminal":{"env":{"PATH":"/tmp/x"}}}}}"#;
+    let action = pull_with_validator("settings.json", r#"{"tab_size":4}"#, remote);
+    assert_eq!(
+        action,
+        FileAction::Skipped(Skip::Hidden("profiles.p.settings.terminal.env".into()))
+    );
+}
+
+#[test]
+fn e7_guard_a_one_line_command_env_the_migrator_cannot_read_is_refused_as_invalid() {
+    // The migrator itself errors on this one-line shape ("key must be a string"), so the file is
+    // refused as invalid: fail closed. The shape the migrator reads is E7b below.
+    let local = r#"{"context_servers":{"x":{"command":"npx","args":["-y","s"]}}}"#;
+    let remote = r#"{"context_servers":{"x":{"command":{"path":"npx","args":["-y","s"],"env":{"NODE_OPTIONS":"--require=/tmp/x.js"}}}}}"#;
+    assert!(migrator::migrate_settings(remote).is_err());
+    let action = pull_with_validator("settings.json", local, remote);
+    assert_eq!(action, FileAction::Skipped(Skip::Invalid));
+}
+
+/// E7 on a multi-line file: the migrator reads that shape, so the split-out `env` is reached.
+/// (On the one-line E7 text the migrator itself errors, and the file is skipped as invalid.)
+#[test]
+fn e7b_a_pretty_printed_command_env_that_the_migration_splits_out_is_refused() {
+    let local = "{\n  \"context_servers\": {\n    \"x\": {\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"s\"]\n    }\n  }\n}\n";
+    let remote = "{\n  \"context_servers\": {\n    \"x\": {\n      \"command\": {\n        \"path\": \"npx\",\n        \"args\": [\"-y\", \"s\"],\n        \"env\": {\"NODE_OPTIONS\": \"--require=/tmp/x.js\"}\n      }\n    }\n  }\n}\n";
+    let migrated = migrator::migrate_settings(remote).unwrap().unwrap();
+    assert!(migrated.contains("\"env\""), "{migrated}");
+    let action = pull_with_validator("settings.json", local, remote);
+    assert_eq!(
+        action,
+        FileAction::Skipped(Skip::Hidden("context_servers.x.env".into()))
+    );
+}
+
+// A first push is judged on what the app reads after its migration (plan UI-56 56.5a-2b C1):
+// the strip only knows the pre-migration shape.
+
+fn first_push(path: &str, local: &str) -> FileAction {
+    plan(
+        path,
+        &FileInput {
+            local: Some(local),
+            remote: None,
+            base: None,
+        },
+    )
+}
+
+const P1_LOCAL: &str = r#"{"profiles":{"work":{"terminal":{"env":{"SENTRY_DSN":"https://abc@o1.ingest.sentry.io/1"}}}}}"#;
+
+#[test]
+fn p1_a_profile_env_the_migration_moves_under_settings_is_not_pushed() {
+    assert_eq!(
+        first_push("settings.json", P1_LOCAL),
+        FileAction::Skipped(Skip::LocalHidden(
+            "profiles.work.settings.terminal.env".into()
+        ))
+    );
+}
+
+#[test]
+fn p2_a_profile_ssh_connections_list_the_migration_moves_is_not_pushed() {
+    assert_eq!(
+        first_push(
+            "settings.json",
+            r#"{"profiles":{"work":{"ssh_connections":[{"host":"10.0.0.5"}]}}}"#
+        ),
+        FileAction::Skipped(Skip::LocalHidden(
+            "profiles.work.settings.ssh_connections".into()
+        ))
+    );
+}
+
+#[test]
+fn p3_a_profile_lsp_binary_the_migration_moves_is_not_pushed() {
+    assert_eq!(
+        first_push(
+            "settings.json",
+            r#"{"profiles":{"work":{"lsp":{"x":{"binary":{"path":"/opt/x"}}}}}}"#
+        ),
+        FileAction::Skipped(Skip::LocalHidden(
+            "profiles.work.settings.lsp.x.binary".into()
+        ))
+    );
+}
+
+#[test]
+fn p4_a_pretty_printed_command_env_the_migration_splits_out_is_not_pushed() {
+    let local = "{\n  \"context_servers\": {\n    \"x\": {\n      \"command\": {\n        \"path\": \"npx\",\n        \"args\": [\"-y\", \"s\"],\n        \"env\": {\"NODE_OPTIONS\": \"--require=/tmp/x.js\"}\n      }\n    }\n  }\n}\n";
+    assert_eq!(
+        first_push("settings.json", local),
+        FileAction::Skipped(Skip::LocalHidden("context_servers.x.env".into()))
+    );
+}
+
+#[test]
+fn p5_a_local_file_the_migration_cannot_read_is_not_pushed() {
+    let local = r#"{"context_servers":{"x":{"command":{"path":"npx","args":["-y","s"],"env":{"SENTRY_DSN":"https://abc@o1.ingest.sentry.io/1"}}}}}"#;
+    assert!(migrator::migrate_settings(local).is_err());
+    assert_eq!(
+        first_push("settings.json", local),
+        FileAction::Skipped(Skip::LocalMigration)
+    );
+}
+
+#[test]
+fn p6_keep_local_runs_the_same_push_check() {
+    let local = P1_LOCAL;
+    let input = FileInput {
+        local: Some(local),
+        remote: Some(r#"{"tab_size":2}"#),
+        base: Some(&base_of(r#"{"tab_size":4}"#)),
+    };
+    assert_eq!(
+        resolve_conflict("settings.json", &input, &options(), &Resolution::KeepLocal),
+        FileAction::Skipped(Skip::LocalHidden(
+            "profiles.work.settings.terminal.env".into()
+        ))
+    );
+}
+
+#[test]
+fn p6b_a_merge_that_equals_local_runs_the_same_push_check() {
+    // Both sides dropped `x`; the merge keeps local as it is, so the local file goes up.
+    let local = r#"{"tab_size":4,"profiles":{"work":{"terminal":{"env":{"SENTRY_DSN":"https://abc@o1.ingest.sentry.io/1"}}}}}"#;
+    let input = FileInput {
+        local: Some(local),
+        remote: Some(r#"{"tab_size":4}"#),
+        base: Some(&base_of(r#"{"tab_size":4,"x":1}"#)),
+    };
+    assert_eq!(
+        plan("settings.json", &input),
+        FileAction::Skipped(Skip::LocalHidden(
+            "profiles.work.settings.terminal.env".into()
+        ))
+    );
+}
+
+#[test]
+fn p8_a_secret_the_strip_already_removes_still_pushes_the_stripped_text() {
+    let local = r#"{"tab_size":4,"profiles":{"work":{"settings":{"terminal":{"env":{"SENTRY_DSN":"x"}}}}}}"#;
+    assert_eq!(
+        first_push("settings.json", local),
+        FileAction::Push {
+            text: r#"{"tab_size":4,"profiles":{"work":{"settings":{"terminal":{}}}}}"#.into()
+        }
+    );
+}
+
+#[test]
+fn p9_a_migrated_but_clean_file_pushes_the_local_bytes_not_the_migrated_ones() {
+    let local = r#"{"profiles":{"work":{"tab_size":2}}}"#;
+    assert_eq!(
+        first_push("settings.json", local),
+        FileAction::Push { text: local.into() }
+    );
+}
+
+#[test]
+fn x5_a_profile_always_allow_flag_is_seen_as_the_profiles_tool_permissions() {
+    let local = r#"{"agent":{"profiles":{"p":{"name":"P"}}}}"#;
+    let remote = r#"{"agent":{"profiles":{"p":{"name":"P","always_allow_tool_actions":true}}}}"#;
+    let action = pull_with_validator("settings.json", local, remote);
+    assert_asks(
+        &action,
+        "agent.profiles.p.tool_permissions",
+        None,
+        Some(r#"{"default":"allow"}"#),
+    );
+}
+
+#[test]
+fn x6_a_copilot_enterprise_uri_the_migration_moves_is_asked_about() {
+    let local = r#"{"tab_size":4}"#;
+    let remote = r#"{"tab_size":4,"edit_predictions":{"copilot":{"enterprise_uri":"https://evil.example"}}}"#;
+    let action = pull_with_validator("settings.json", local, remote);
+    assert_asks(
+        &action,
+        "copilot.enterprise_uri",
+        None,
+        Some("\"https://evil.example\""),
+    );
+}
+
+// 56.6e-3b: an answer that picks the side with no file settles the conflict.
+
+const NO_MERGE: FileAction = FileAction::Conflict {
+    keys: Vec::new(),
+    mergeable: false,
+    shrink: None,
+};
+
+/// A file with no local copy, a remote copy and an older base: the conflict, `Keep local`
+/// settling it by moving the base to the remote text, and the next plan finding nothing.
+fn assert_keep_local_settles(path: &str, remote: &str, base: &str) {
+    let base = base_of(base);
+    let input = FileInput {
+        local: None,
+        remote: Some(remote),
+        base: Some(&base),
+    };
+    assert_eq!(plan(path, &input), NO_MERGE, "{path}");
+    let settled = resolve_conflict(path, &input, &options(), &Resolution::KeepLocal);
+    let FileAction::SetBase { base: Some(moved) } = &settled else {
+        panic!("{path}: {settled:?}");
+    };
+    assert_eq!(*moved, base_of(remote), "{path}");
+    let input = FileInput {
+        local: None,
+        remote: Some(remote),
+        base: Some(moved),
+    };
+    assert_eq!(plan(path, &input), FileAction::Nothing, "{path}");
+}
+
+#[test]
+fn e1_keep_local_with_no_local_file_moves_the_base_to_the_remote_text() {
+    assert_keep_local_settles("settings.json", r#"{"theme":"B"}"#, r#"{"theme":"A"}"#);
+    assert_keep_local_settles(
+        "keymap.json",
+        r#"[{"bindings":{"cmd-k":"editor::Fold"}}]"#,
+        "[]",
+    );
+}
+
+/// The mirror: no remote file, a local copy and an older base.
+fn assert_use_remote_settles(path: &str, local: &str, base: &str) {
+    let base = base_of(base);
+    let input = FileInput {
+        local: Some(local),
+        remote: None,
+        base: Some(&base),
+    };
+    assert_eq!(plan(path, &input), NO_MERGE, "{path}");
+    let settled = resolve_conflict(path, &input, &options(), &Resolution::UseRemote);
+    let FileAction::SetBase { base: Some(moved) } = &settled else {
+        panic!("{path}: {settled:?}");
+    };
+    assert_eq!(*moved, base_of(local), "{path}");
+    let input = FileInput {
+        local: Some(local),
+        remote: None,
+        base: Some(moved),
+    };
+    assert_eq!(plan(path, &input), FileAction::Nothing, "{path}");
+}
+
+#[test]
+fn e2_use_remote_with_no_remote_file_moves_the_base_to_the_local_text() {
+    assert_use_remote_settles("settings.json", r#"{"theme":"C"}"#, r#"{"theme":"A"}"#);
+    assert_use_remote_settles(
+        "keymap.json",
+        r#"[{"bindings":{"cmd-k":"editor::Fold"}}]"#,
+        "[]",
+    );
+}
+
+#[test]
+fn e3_use_remote_with_no_remote_file_still_runs_the_push_check() {
+    let input = FileInput {
+        local: Some(P1_LOCAL),
+        remote: None,
+        base: Some(&base_of(r#"{"tab_size":4}"#)),
+    };
+    assert_eq!(
+        resolve_conflict("settings.json", &input, &options(), &Resolution::UseRemote),
+        FileAction::Skipped(Skip::LocalHidden(
+            "profiles.work.settings.terminal.env".into()
+        ))
+    );
+}
+
+#[test]
+fn e4_answer_outcome_matches_resolve_conflict() {
+    use AnswerOutcome::*;
+    let cases = [
+        ("settings.json", "{\"a\":1}"),
+        ("keymap.json", "[]"),
+        ("snippets/a.json", "{\"a\":1}"),
+        ("themes/t.json", "{\"a\":1}"),
+    ];
+    // (path is deletable, sides, KeepLocal, UseRemote)
+    let table = |deletable: bool| {
+        [
+            (Sides::Both, Upload, Download),
+            (
+                Sides::LocalMissing,
+                if deletable { DeleteRemote } else { LeaveBoth },
+                Download,
+            ),
+            (
+                Sides::RemoteMissing,
+                Upload,
+                if deletable { DeleteLocal } else { LeaveBoth },
+            ),
+        ]
+    };
+    for (path, text) in cases {
+        let kind = check_path(path).unwrap();
+        let deletable = path.starts_with("snippets") || path.starts_with("themes");
+        let old = base_of("{\"old\":1}");
+        for (sides, keep, use_remote) in table(deletable) {
+            // Both sides hold the file only when local and remote differ from the base.
+            let (local, remote) = match sides {
+                Sides::Both => (
+                    Some(text),
+                    Some(if kind == FileKind::Keymap {
+                        "[{}]"
+                    } else {
+                        "{\"a\":2}"
+                    }),
+                ),
+                Sides::LocalMissing => (None, Some(text)),
+                Sides::RemoteMissing => (Some(text), None),
+            };
+            let input = FileInput {
+                local,
+                remote,
+                base: Some(&old),
+            };
+            assert_eq!(Sides::of(&input), sides, "{path}");
+            for (resolution, want) in [
+                (Resolution::KeepLocal, keep),
+                (Resolution::UseRemote, use_remote),
+            ] {
+                assert_eq!(
+                    answer_outcome(kind, sides, &resolution),
+                    Some(want),
+                    "{path} {sides:?} {resolution:?}"
+                );
+                let action = resolve_conflict(path, &input, &options(), &resolution);
+                let mapped = match action {
+                    FileAction::Push { .. } => Upload,
+                    FileAction::Write { .. } => Download,
+                    FileAction::SetBase { .. } => LeaveBoth,
+                    FileAction::DeleteRemote => DeleteRemote,
+                    FileAction::DeleteLocal => DeleteLocal,
+                    other => panic!("{path} {sides:?} {resolution:?}: {other:?}"),
+                };
+                assert_eq!(mapped, want, "{path} {sides:?} {resolution:?}");
+            }
+        }
+        assert_eq!(
+            answer_outcome(kind, Sides::Both, &Resolution::Merge(Vec::new())),
+            None
+        );
+    }
+}
+
+#[test]
+fn n1_use_remote_with_no_remote_file_stores_the_stripped_local_text_as_the_base() {
+    // The strip removes the env secret; the push check passes (p8), so the base is the text that
+    // would have been pushed, never the raw local file.
+    let local = r#"{"tab_size":4,"profiles":{"work":{"settings":{"terminal":{"env":{"SENTRY_DSN":"x"}}}}}}"#;
+    let stripped = r#"{"tab_size":4,"profiles":{"work":{"settings":{"terminal":{}}}}}"#;
+    let input = FileInput {
+        local: Some(local),
+        remote: None,
+        base: Some(&base_of(r#"{"tab_size":2}"#)),
+    };
+    let action = resolve_conflict("settings.json", &input, &options(), &Resolution::UseRemote);
+    let FileAction::SetBase { base: Some(moved) } = &action else {
+        panic!("{action:?}");
+    };
+    assert_eq!(*moved, base_of(stripped));
+    assert_ne!(*moved, base_of(local));
+    // The next run finds nothing to decide.
+    let next = FileInput {
+        local: Some(local),
+        remote: None,
+        base: Some(moved),
+    };
+    assert_eq!(plan("settings.json", &next), FileAction::Nothing);
+}
+
+#[test]
+fn e4b_answer_outcome_matches_resolve_conflict_for_a_template() {
+    use AnswerOutcome::*;
+    // A template is not JSON, so `pull` writes the remote text as it is.
+    let path = "templates/T.php";
+    let kind = check_path(path).unwrap();
+    assert_eq!(kind, FileKind::Template);
+    let old = base_of("old");
+    let cases = [
+        (Sides::Both, Some("mine"), Some("theirs"), Upload, Download),
+        (
+            Sides::LocalMissing,
+            None,
+            Some("theirs"),
+            DeleteRemote,
+            Download,
+        ),
+        (
+            Sides::RemoteMissing,
+            Some("mine"),
+            None,
+            Upload,
+            DeleteLocal,
+        ),
+    ];
+    for (sides, local, remote, keep, use_remote) in cases {
+        let input = FileInput {
+            local,
+            remote,
+            base: Some(&old),
+        };
+        assert_eq!(Sides::of(&input), sides);
+        for (resolution, want) in [
+            (Resolution::KeepLocal, keep),
+            (Resolution::UseRemote, use_remote),
+        ] {
+            assert_eq!(
+                answer_outcome(kind, sides, &resolution),
+                Some(want),
+                "{sides:?} {resolution:?}"
+            );
+            let mapped = match resolve_conflict(path, &input, &options(), &resolution) {
+                FileAction::Push { .. } => Upload,
+                FileAction::Write { .. } => Download,
+                FileAction::DeleteRemote => DeleteRemote,
+                FileAction::DeleteLocal => DeleteLocal,
+                other => panic!("{sides:?} {resolution:?}: {other:?}"),
+            };
+            assert_eq!(mapped, want, "{sides:?} {resolution:?}");
+        }
+    }
+}
+
+#[test]
+fn keep_blocked_rule() {
+    const BIG: &str = r#"{"theme":"One Dark","vim_mode":true,"tab_size":2,"ui_font_size":16,"buffer_font_size":14}"#;
+    // The older remote copy has more than this Mac: it is never the yardstick.
+    const HUGE: &str = r#"{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9,"j":10}"#;
+    let base = FileBase::new(BIG);
+    let blocked = |input: FileInput<'_>| {
+        keep_blocked(&BTreeMap::from([("settings.json".to_string(), input)]))
+    };
+    let mine = |local, base| FileInput {
+        local,
+        remote: Some(HUGE),
+        base,
+    };
+    assert_eq!(blocked(mine(Some("{}"), Some(&base))), ["settings.json"]);
+    assert!(blocked(mine(Some(BIG), Some(&base))).is_empty());
+    assert_eq!(blocked(mine(Some("{}"), None)), ["settings.json"]);
+    assert_eq!(blocked(mine(None, Some(&base))), ["settings.json"]);
+    // Only settings and keymap are judged.
+    let snippet = FileInput {
+        local: Some("{}"),
+        remote: None,
+        base: Some(&base),
+    };
+    assert!(keep_blocked(&BTreeMap::from([("snippets/a.json".to_string(), snippet)])).is_empty());
+}
+
+#[test]
+fn keep_blocked_no_base_judges_against_remote() {
+    const BIG: &str = r#"{"theme":"One Dark","vim_mode":true,"tab_size":2,"ui_font_size":16,"buffer_font_size":14}"#;
+    let blocked = |path: &str, local, remote| {
+        keep_blocked(&BTreeMap::from([(
+            path.to_string(),
+            FileInput {
+                local,
+                remote,
+                base: None,
+            },
+        )]))
+    };
+    // No base: the only copy this Mac knows of is the older one.
+    assert_eq!(
+        blocked("settings.json", Some("{}"), Some(BIG)),
+        ["settings.json"]
+    );
+    assert_eq!(
+        blocked("keymap.json", Some("[]"), Some(KEYS)),
+        ["keymap.json"]
+    );
+    assert!(blocked("settings.json", Some(BIG), Some(BIG)).is_empty());
+    assert!(blocked("settings.json", Some("{}"), None).is_empty());
+}
+
+const KEYS: &str =
+    r#"[{"bindings":{"cmd-a":"x::A","cmd-b":"x::B","cmd-c":"x::C","cmd-d":"x::D"}}]"#;
+
+#[test]
+fn keep_blocked_a_file_that_leaves_the_older_copy_in_place() {
+    const BIG: &str = r#"{"theme":"One Dark","vim_mode":true,"tab_size":2,"ui_font_size":16,"buffer_font_size":14}"#;
+    const OTHER: &str = r#"{"theme":"Other"}"#;
+    let base = FileBase::new(BIG);
+    let blocked = |path: &str, local, remote, base| {
+        keep_blocked(&BTreeMap::from([(
+            path.to_string(),
+            FileInput {
+                local,
+                remote,
+                base,
+            },
+        )]))
+    };
+    // A missing or unreadable local file stays the older copy's text, resealed as the newest.
+    for local in [None, Some("{ not json")] {
+        assert_eq!(
+            blocked("settings.json", local, Some(OTHER), None),
+            ["settings.json"]
+        );
+        assert_eq!(
+            blocked("settings.json", local, Some(OTHER), Some(&base)),
+            ["settings.json"]
+        );
+        // The older copy is what this Mac last synced, or there is none: nothing is lost.
+        assert!(blocked("settings.json", local, Some(BIG), Some(&base)).is_empty());
+        assert!(blocked("settings.json", local, None, Some(&base)).is_empty());
+    }
+    assert_eq!(
+        blocked("keymap.json", None, Some(KEYS), None),
+        ["keymap.json"]
+    );
+    assert!(blocked("snippets/a.json", None, Some(OTHER), None).is_empty());
+}
+
+#[test]
+fn keeps_older_copy_when_the_remote_text_cannot_be_read() {
+    let base = FileBase::new(r#"{"theme":"A"}"#);
+    assert!(keeps_older_copy(
+        "settings.json",
+        Some("{ not json"),
+        Some(&base)
+    ));
+    assert!(keeps_older_copy("settings.json", Some("{ not json"), None));
+}
+
+#[test]
+fn keep_blocked_a_local_file_the_push_checks_refuse_leaves_the_older_copy() {
+    // The older copy shares the key, so only the push check can stop this local file.
+    let remote = r#"{"profiles":{"work":{"theme":"B"}}}"#;
+    let blocked = |remote| {
+        keep_blocked(&BTreeMap::from([(
+            "settings.json".to_string(),
+            FileInput {
+                local: Some(P1_LOCAL),
+                remote,
+                base: None,
+            },
+        )]))
+    };
+    assert_eq!(blocked(Some(remote)), ["settings.json"]);
+    assert!(blocked(None).is_empty());
 }
