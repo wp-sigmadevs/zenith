@@ -17,6 +17,7 @@ use gpui::{
 };
 use http_client::{
     AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Request, StatusCode,
+    http::HeaderMap,
 };
 use settings::{RegisterSetting, Settings, SettingsStore};
 use ui::{Color, IconName};
@@ -75,6 +76,8 @@ pub(crate) enum Failed {
     /// Connection error, timeout or a body that never finished.
     Offline,
     Limited,
+    /// A 403 that carries nothing of GitHub's: something in between refused the request.
+    Blocked,
     /// Any other status (redirects included), a bad body or a missing cache.
     Unexpected,
 }
@@ -84,6 +87,9 @@ impl Failed {
         match self {
             Failed::Offline => "You appear to be offline. Nothing was changed.",
             Failed::Limited => "GitHub is limiting requests. Try again later. Nothing was changed.",
+            Failed::Blocked => {
+                "The request was refused, probably by a proxy or firewall. Nothing was changed."
+            }
             Failed::Unexpected => "GitHub answered with something unexpected. Nothing was changed.",
         }
     }
@@ -96,10 +102,47 @@ pub(crate) enum Fetched {
         etag: Option<String>,
     },
     NotModified,
-    /// `reset` is the raw `x-ratelimit-reset` (unix seconds), not yet clamped.
+    /// `reset` is the raw `x-ratelimit-reset` (unix seconds), `retry_after` the raw seconds of
+    /// `retry-after`; neither is clamped yet.
     RateLimited {
         reset: Option<u64>,
+        retry_after: Option<u64>,
     },
+}
+
+/// What a 403 or 429 means. GitHub marks its own answers with headers; a 403 with none of them
+/// came from something in between. The headers are untrusted: a junk number counts as absent.
+fn refusal(status: StatusCode, headers: &HeaderMap) -> Result<Fetched, Failed> {
+    let number = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok())
+    };
+    let mut reset = number("x-ratelimit-reset");
+    let retry_after = number("retry-after");
+    // Requests left over: a secondary limit (403 or 429), and the reset belongs to another window.
+    if number("x-ratelimit-remaining").is_some_and(|left| left > 0) {
+        reset = None;
+    }
+    if status == StatusCode::FORBIDDEN {
+        let limiter = [
+            "x-ratelimit-limit",
+            "x-ratelimit-remaining",
+            "x-ratelimit-reset",
+        ]
+        .iter()
+        .any(|name| headers.contains_key(*name));
+        if !limiter {
+            if !headers.contains_key("x-github-request-id") {
+                return Err(Failed::Blocked);
+            }
+            if retry_after.is_none() {
+                return Err(Failed::Unexpected);
+            }
+        }
+    }
+    Ok(Fetched::RateLimited { reset, retry_after })
 }
 
 /// `GET FEED_URL`. Redirects are not followed and any 3xx is an error; the body is capped at
@@ -134,12 +177,9 @@ pub(crate) async fn fetch(
         match status {
             StatusCode::NOT_MODIFIED => return Ok(Fetched::NotModified),
             StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS => {
-                let reset = response
-                    .headers()
-                    .get("x-ratelimit-reset")
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.trim().parse::<u64>().ok());
-                return Ok(Fetched::RateLimited { reset });
+                return refusal(status, response.headers()).inspect_err(|_| {
+                    log::warn!("update check: GitHub answered {status}");
+                });
             }
             StatusCode::OK => {}
             // Every 3xx lands here: redirects are never followed.
@@ -235,7 +275,7 @@ pub struct Updater {
     last_check: Option<u64>,
     last_attempt: Option<u64>,
     /// Absolute unix seconds, already clamped.
-    rate_limited_until: Option<u64>,
+    pub(crate) rate_limited_until: Option<u64>,
     toasted: HashSet<semver::Version>,
     beta: bool,
     auto: bool,
@@ -450,8 +490,10 @@ impl Updater {
                 self.persist_pick(None, None, cx);
                 self.failed(manual, Failed::Unexpected, cx);
             }
-            Ok(Fetched::RateLimited { reset }) => {
-                self.rate_limited_until = reset.map(|reset| schedule::clamp_reset(now, reset));
+            Ok(Fetched::RateLimited { reset, retry_after }) => {
+                self.rate_limited_until = schedule::limited_until(now, reset, retry_after);
+                // An open Limited card shows this time, whoever asked.
+                cx.notify();
                 self.failed(manual, Failed::Limited, cx);
             }
             Err(failed) => self.failed(manual, failed, cx),
@@ -1110,6 +1152,153 @@ pub(crate) mod tests {
             "GitHub is limiting requests. Try again later. Nothing was changed."
         );
         updater.read_with(cx, |u, _| assert_eq!(u.rate_limited_until, Some(T0 + 600)));
+    }
+
+    /// One manual check answered with `status` and `headers`: the card's state and the time the
+    /// limit ends.
+    fn refused(
+        code: u16,
+        headers: &[(&'static str, &str)],
+        cx: &mut TestAppContext,
+    ) -> (UpdateState, Option<u64>) {
+        app(cx, false, false, &[]);
+        let headers: Vec<(&'static str, String)> = headers
+            .iter()
+            .map(|(name, value)| (*name, value.to_string()))
+            .collect();
+        let (updater, _) = start(cx, "0.1.0", move |_| status(code, headers.clone()));
+        manual(&updater, cx);
+        let until = updater.read_with(cx, |u, _| u.rate_limited_until);
+        (state(&updater, cx), until)
+    }
+
+    #[gpui::test]
+    fn test_a_403_with_no_requests_left_is_limited_until_the_reset(cx: &mut TestAppContext) {
+        let reset = (T0 + 600).to_string();
+        assert_eq!(
+            refused(
+                403,
+                &[
+                    ("x-ratelimit-remaining", "0"),
+                    ("x-ratelimit-reset", &reset)
+                ],
+                cx
+            ),
+            (UpdateState::Failed(Failed::Limited), Some(T0 + 600))
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_403_with_requests_left_takes_no_time_from_the_reset(cx: &mut TestAppContext) {
+        let reset = (T0 + 600).to_string();
+        assert_eq!(
+            refused(
+                403,
+                &[
+                    ("x-ratelimit-remaining", "37"),
+                    ("x-ratelimit-reset", &reset)
+                ],
+                cx
+            ),
+            (UpdateState::Failed(Failed::Limited), None)
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_github_403_with_retry_after_is_limited(cx: &mut TestAppContext) {
+        assert_eq!(
+            refused(
+                403,
+                &[("x-github-request-id", "A:1"), ("retry-after", "90")],
+                cx
+            ),
+            (UpdateState::Failed(Failed::Limited), Some(T0 + 90))
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_github_403_without_a_limit_is_unexpected(cx: &mut TestAppContext) {
+        assert_eq!(
+            refused(403, &[("x-github-request-id", "A:1")], cx),
+            (UpdateState::Failed(Failed::Unexpected), None)
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_403_without_headers_is_blocked(cx: &mut TestAppContext) {
+        assert_eq!(
+            refused(403, &[], cx),
+            (UpdateState::Failed(Failed::Blocked), None)
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_403_with_only_retry_after_is_blocked(cx: &mut TestAppContext) {
+        assert_eq!(
+            refused(403, &[("retry-after", "90")], cx),
+            (UpdateState::Failed(Failed::Blocked), None)
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_429_without_headers_is_limited(cx: &mut TestAppContext) {
+        assert_eq!(
+            refused(429, &[], cx),
+            (UpdateState::Failed(Failed::Limited), None)
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_429_with_requests_left_takes_no_time_from_the_reset(cx: &mut TestAppContext) {
+        let reset = (T0 + 3000).to_string();
+        assert_eq!(
+            refused(
+                429,
+                &[
+                    ("x-ratelimit-remaining", "37"),
+                    ("x-ratelimit-reset", &reset),
+                    ("retry-after", "60")
+                ],
+                cx
+            ),
+            (UpdateState::Failed(Failed::Limited), Some(T0 + 60))
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_429_with_no_requests_left_is_limited_until_the_reset(cx: &mut TestAppContext) {
+        let reset = (T0 + 600).to_string();
+        assert_eq!(
+            refused(
+                429,
+                &[
+                    ("x-ratelimit-remaining", "0"),
+                    ("x-ratelimit-reset", &reset)
+                ],
+                cx
+            ),
+            (UpdateState::Failed(Failed::Limited), Some(T0 + 600))
+        );
+    }
+
+    /// A background answer moves the time an open Limited card shows, so it must repaint.
+    #[gpui::test]
+    fn test_a_background_limit_repaints(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        let (updater, _) = start(cx, "0.1.0", |_| status(429, vec![]));
+        let repaints = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = repaints.clone();
+        let _watch = cx.update(|cx| cx.observe(&updater, move |_, _| seen.set(seen.get() + 1)));
+        updater.update(cx, |u, cx| {
+            let limited = Fetched::RateLimited {
+                reset: None,
+                retry_after: Some(3600),
+            };
+            u.finish(false, Ok(limited), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(repaints.get(), 1);
+        updater.read_with(cx, |u, _| assert_eq!(u.rate_limited_until, Some(T0 + 3600)));
     }
 
     #[gpui::test]

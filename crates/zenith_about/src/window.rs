@@ -18,7 +18,7 @@ use zenith_ui::{
 };
 
 use crate::{
-    check::{UpdateState, Updater},
+    check::{Failed, UpdateState, Updater},
     feed,
     install::Step,
     release_tag_label, version_info,
@@ -209,6 +209,13 @@ impl AboutWindow {
                 )
                 .into(),
             ),
+            UpdateState::Failed(Failed::Limited) => {
+                let updater = self.updater.read(cx);
+                // A time that has passed would read as one still to come.
+                let until = updater.rate_limited_until.filter(|at| *at > updater.now());
+                let time = until.map(clock);
+                Some(limited_text(time.as_deref()).into())
+            }
             UpdateState::Failed(failed) => Some(failed.message().into()),
             UpdateState::Installing { release, step } => Some(
                 match step {
@@ -774,14 +781,32 @@ fn local_offset() -> time::UtcOffset {
     time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)
 }
 
+/// Unix seconds as a date; a number out of range is the epoch.
+fn stamp(secs: u64) -> time::OffsetDateTime {
+    i64::try_from(secs)
+        .ok()
+        .and_then(|secs| time::OffsetDateTime::from_unix_timestamp(secs).ok())
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH)
+}
+
+/// The time of day of `at`, rounded up to the minute so it is never too early: "2:32 PM".
+fn clock(at: u64) -> String {
+    let at = stamp(at.div_ceil(60).saturating_mul(60));
+    time_format::format_time(at.checked_to_offset(local_offset()).unwrap_or(at))
+}
+
+/// The second line of the Limited card, with the time the limit ends when GitHub gave one.
+fn limited_text(time: Option<&str>) -> String {
+    match time {
+        Some(time) => {
+            format!("GitHub is limiting requests. Try again after {time}. Nothing was changed.")
+        }
+        None => Failed::Limited.message().to_string(),
+    }
+}
+
 /// What a time looks like in "Last checked ...": "today at 2:08 PM".
 fn when(at: u64, now: u64, offset: time::UtcOffset) -> String {
-    let stamp = |secs: u64| {
-        i64::try_from(secs)
-            .ok()
-            .and_then(|secs| time::OffsetDateTime::from_unix_timestamp(secs).ok())
-            .unwrap_or(time::OffsetDateTime::UNIX_EPOCH)
-    };
     let text = time_format::format_localized_timestamp(
         stamp(at),
         stamp(now),
@@ -871,7 +896,7 @@ mod tests {
     use super::*;
     use crate::{
         CheckForUpdates,
-        check::tests::{Net, Reply, feed_of, ok, start},
+        check::tests::{Net, Reply, T0, feed_of, ok, start},
         install::{
             Reason,
             tests::{Fake, Setup, release as rel, sum_for},
@@ -1428,6 +1453,102 @@ mod tests {
             UpdateState::Failed(crate::check::Failed::Limited),
             cx,
         );
+    }
+
+    /// GitHub's answer when the hour's requests are used up, with the reset 10 minutes away.
+    fn out_of_requests(_: usize) -> Reply {
+        crate::check::tests::status(
+            403,
+            vec![
+                ("x-ratelimit-remaining", "0".into()),
+                ("x-ratelimit-reset", (T0 + 600).to_string()),
+            ],
+        )
+    }
+
+    #[test]
+    fn test_the_limited_text_names_the_time() {
+        assert_eq!(
+            limited_text(Some("2:32 PM")),
+            "GitHub is limiting requests. Try again after 2:32 PM. Nothing was changed."
+        );
+        assert_eq!(
+            limited_text(None),
+            "GitHub is limiting requests. Try again later. Nothing was changed."
+        );
+    }
+
+    #[test]
+    fn test_the_clock_rounds_up_to_the_minute() {
+        assert_eq!(clock(1800000601), clock(1800000660));
+        assert_ne!(clock(1800000601), clock(1800000600));
+        // Junk never panics.
+        let _ = clock(u64::MAX);
+    }
+
+    #[gpui::test]
+    fn test_the_limited_card_says_when_to_try_again(cx: &mut TestAppContext) {
+        let (mut vcx, window, _, _) = open_with_fake_github("0.1.0", out_of_requests, cx);
+        vcx.simulate_keystrokes("enter");
+        let detail = card(window, &vcx).1.expect("a second line");
+        assert_eq!(detail, limited_text(Some(&clock(T0 + 600))));
+        assert!(!detail.contains("later"), "{detail}");
+    }
+
+    #[gpui::test]
+    fn test_the_limited_card_drops_a_time_that_has_passed(cx: &mut TestAppContext) {
+        let (mut vcx, window, _, _) = open_with_fake_github("0.1.0", out_of_requests, cx);
+        vcx.simulate_keystrokes("enter");
+        vcx.executor().advance_clock(Duration::from_secs(601));
+        assert_eq!(
+            card(window, &vcx).1.expect("a second line"),
+            limited_text(None)
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_refused_request_card_names_a_proxy(cx: &mut TestAppContext) {
+        let (mut vcx, window, _, _) =
+            open_with_fake_github("0.1.0", |_| crate::check::tests::status(403, vec![]), cx);
+        vcx.simulate_keystrokes("enter");
+        assert_eq!(
+            card(window, &vcx),
+            (
+                "Could not check for updates".into(),
+                Some(
+                    "The request was refused, probably by a proxy or firewall. Nothing was changed."
+                        .into()
+                )
+            )
+        );
+    }
+
+    #[gpui::test]
+    fn test_open_release_page_opens_the_releases_page(cx: &mut TestAppContext) {
+        let (mut vcx, _, _, _) =
+            open_with_fake_github("0.1.0", |_| crate::check::tests::status(403, vec![]), cx);
+        // Check, then Tab from Try Again to Open release page.
+        vcx.simulate_keystrokes("enter");
+        vcx.simulate_keystrokes("tab enter");
+        assert_eq!(
+            vcx.opened_url().as_deref(),
+            Some("https://github.com/wp-sigmadevs/zenith/releases")
+        );
+    }
+
+    #[gpui::test]
+    fn test_limited_card_with_a_time_is_not_clipped(cx: &mut TestAppContext) {
+        set_build_hash(cx);
+        let (mut vcx, window, _, _) = open_with_fake_github("0.1.0", out_of_requests, cx);
+        vcx.simulate_keystrokes("enter");
+        let detail = card(window, &vcx).1.expect("a second line");
+        assert!(detail.contains("Try again after "), "{detail}");
+        assert_fits_in_both_themes("limited with a time", &mut vcx);
+    }
+
+    #[gpui::test]
+    fn test_blocked_card_is_not_clipped(cx: &mut TestAppContext) {
+        assert_state_fits("blocked", UpdateState::Failed(Failed::Blocked), cx);
     }
 
     #[gpui::test]

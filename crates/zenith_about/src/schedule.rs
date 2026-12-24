@@ -14,6 +14,16 @@ pub fn clamp_reset(now: u64, reset: u64) -> u64 {
     reset.min(now.saturating_add(MAX_RESET.as_secs()))
 }
 
+/// When a limit ends: the later of `reset` and `now + retry_after`, clamped like a reset.
+/// `None` when neither is given or that time is not in the future.
+pub fn limited_until(now: u64, reset: Option<u64>, retry_after: Option<u64>) -> Option<u64> {
+    let retry = retry_after.map(|secs| now.saturating_add(secs));
+    retry
+        .max(reset)
+        .map(|at| clamp_reset(now, at))
+        .filter(|at| *at > now)
+}
+
 /// How long until a background check is allowed: 4 h after the last attempt, and not before the
 /// rate-limit reset. Zero means now. All arithmetic saturates; the inputs are not trusted.
 pub fn due(now: u64, last: Option<u64>, reset: Option<u64>) -> Duration {
@@ -52,6 +62,36 @@ mod tests {
             due(NOW, Some(NOW), Some(NOW + 600)),
             Duration::from_secs(4 * 3600)
         );
+    }
+
+    #[test]
+    fn test_limited_until_reads_the_reset() {
+        assert_eq!(
+            limited_until(1800000000, Some(1800000600), None),
+            Some(1800000600)
+        );
+    }
+
+    #[test]
+    fn test_limited_until_takes_the_later_of_reset_and_retry_after() {
+        assert_eq!(limited_until(NOW, None, Some(90)), Some(NOW + 90));
+        assert_eq!(limited_until(NOW, Some(NOW + 60), Some(90)), Some(NOW + 90));
+        assert_eq!(
+            limited_until(NOW, Some(NOW + 600), Some(90)),
+            Some(NOW + 600)
+        );
+    }
+
+    #[test]
+    fn test_limited_until_drops_a_time_that_is_not_in_the_future() {
+        assert_eq!(limited_until(NOW, Some(NOW - 5), None), None);
+        assert_eq!(limited_until(NOW, Some(NOW), None), None);
+        assert_eq!(limited_until(NOW, None, None), None);
+    }
+
+    #[test]
+    fn test_limited_until_clamps_a_huge_retry_after_without_panic() {
+        assert_eq!(limited_until(NOW, None, Some(u64::MAX)), Some(NOW + 86400));
     }
 
     #[test]
