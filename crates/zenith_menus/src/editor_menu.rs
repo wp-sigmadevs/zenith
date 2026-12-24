@@ -177,10 +177,7 @@ pub(crate) fn spec() -> Vec<Spec> {
         Item("Show Context Actions", "editor::ToggleCodeActions"),
         Menu(
             "AI Actions",
-            vec![
-                ("Add to Thread", "agent::AddSelectionToThread"),
-                ("Inline Assist", "assistant::InlineAssist"),
-            ],
+            vec![("Add to Thread", "agent::AddSelectionToThread")],
         ),
         Item("Send to Claude Code", SEND_TO_CLAUDE_CODE),
         Separator,
@@ -340,7 +337,6 @@ pub(crate) enum State {
 pub(crate) fn state(name: &str, facts: &Facts, has_handler: bool) -> State {
     let (shown, enabled) = match name {
         "agent::AddSelectionToThread" => (!facts.ai_disabled && facts.has_selection, true),
-        "assistant::InlineAssist" => (!facts.ai_disabled, true),
         SEND_TO_CLAUDE_CODE => (!facts.ai_disabled && has_handler, true),
         "debugger::RunToCursor" | "editor::FormatSelections" => (has_handler, true),
         "debugger::EvaluateSelectedText" => (has_handler && facts.has_selection, true),
@@ -679,7 +675,7 @@ pub(crate) mod tests {
             State::Enabled
         );
         assert_eq!(case("editor::FormatSelections", &all, false), State::Hidden);
-        // Add to Thread needs a selection; both AI items vanish when AI is off.
+        // Add to Thread needs a selection and vanishes when AI is off.
         assert_eq!(
             case("agent::AddSelectionToThread", &none, true),
             State::Hidden
@@ -693,7 +689,7 @@ pub(crate) mod tests {
             ..all
         };
         assert_eq!(
-            case("assistant::InlineAssist", &ai_off, true),
+            case("agent::AddSelectionToThread", &ai_off, true),
             State::Hidden
         );
         // Everything else is always on, with or without a handler (global actions have none).

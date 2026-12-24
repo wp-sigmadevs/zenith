@@ -1,6 +1,6 @@
 //! PhpStorm-style bulb (plan M5): the code-actions menu always ends with
-//! "AI Actions…", which opens the inline assistant for the selection. The
-//! lightbulb icon itself is `IconName::ZenithLightbulb`.
+//! "Add to Agent Thread", which adds the selection to the agent panel's thread.
+//! The lightbulb icon itself is `IconName::ZenithLightbulb`.
 
 use agent_settings::AgentSettings;
 use anyhow::Result;
@@ -37,7 +37,7 @@ impl CodeActionProvider for AiActionsProvider {
             server_id: SERVER_ID,
             range,
             lsp_action: LspAction::Action(Box::new(lsp::CodeAction {
-                title: "AI Actions…".into(),
+                title: "Add to Agent Thread".into(),
                 kind: Some(lsp::CodeActionKind::EMPTY),
                 ..lsp::CodeAction::default()
             })),
@@ -53,10 +53,9 @@ impl CodeActionProvider for AiActionsProvider {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<ProjectTransaction>> {
-        // The editor is still focused, so the existing inline assist action
-        // reaches the workspace handler and works on its selection.
-        let inline_assist = zed_actions::assistant::InlineAssist::default().boxed_clone();
-        window.dispatch_action(inline_assist, cx);
+        // The editor is still focused, so upstream's action reaches the workspace
+        // handler and reads its selection.
+        window.dispatch_action(zed_actions::agent::AddSelectionToThread.boxed_clone(), cx);
         Task::ready(Ok(ProjectTransaction::default()))
     }
 }
