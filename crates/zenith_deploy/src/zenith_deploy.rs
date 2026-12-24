@@ -671,6 +671,8 @@ pub(crate) mod test_support {
         /// Makes `stat` / `upload_file` never answer (a dead connection).
         pub stat_hang: Arc<Mutex<bool>>,
         pub put_hang: Arc<Mutex<bool>>,
+        /// Makes `disconnect` never answer, and log nothing.
+        pub disconnect_hang: Arc<Mutex<bool>>,
         /// The next put waits until this resolves (a slow upload).
         pub put_gate: Arc<Mutex<Option<futures::channel::oneshot::Receiver<()>>>>,
         /// A put does not change the server's stat (a server that rewrites the file).
@@ -847,6 +849,9 @@ pub(crate) mod test_support {
             Ok(())
         }
         async fn disconnect(&mut self) -> Result<()> {
+            if self.disconnect_hang.lock().is_ok_and(|hang| *hang) {
+                futures::future::pending::<()>().await;
+            }
             self.push("disconnect".into());
             Ok(())
         }

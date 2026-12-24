@@ -39,9 +39,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use gpui::{
-    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, TaskExt as _, WeakEntity,
-};
+use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, WeakEntity};
 use language::{Buffer, LineEnding, Rope};
 use util::ResultExt as _;
 
@@ -50,7 +48,7 @@ use crate::{
     config::{ServerConfig, ServerType},
     on_save::{self, Excluded},
     remote_path::{validate_name, validate_remote_path},
-    secrets, spawn_operation, spawn_operation_with_timeout,
+    secrets, spawn_operation_with_timeout,
     transport::{MAX_DOWNLOAD_BYTES, RemoteStat, Transport, upload_entry},
     upload_timeout,
 };
@@ -515,17 +513,9 @@ async fn cycle(
             new_stat: Some(verified_baseline(stat, len)),
         },
         // The re-stat failed (421, an I/O error): the session may be out of step, so it is
-        // closed rather than reused for a queued save. Closed before returning, so the queued
-        // save's new session never overlaps it on a server that allows one; a server that does
-        // not answer costs a few seconds, then the socket is dropped.
-        Ok((mut transport, Err(_))) => {
-            cx.update(|cx| {
-                spawn_operation_with_timeout(cx, CLOSE_TIMEOUT, async move {
-                    transport.disconnect().await
-                })
-            })
-            .await
-            .log_err();
+        // closed rather than reused for a queued save.
+        Ok((transport, Err(_))) => {
+            close(cx, transport).await;
             Cycle {
                 transport: None,
                 outcome: UploadOutcome::Uploaded,
@@ -1129,10 +1119,19 @@ struct MappedRun {
     limit: std::sync::Arc<smol::lock::Semaphore>,
 }
 
-fn disconnect(cx: &mut AsyncApp, mut transport: Box<dyn Transport>) {
+/// Closes a session and waits for it, so the caller's slot is held until the server has let go:
+/// one that allows a single session refuses an overlapping connect. A server that does not
+/// answer costs [`CLOSE_TIMEOUT`], then the socket is dropped.
+async fn close(cx: &mut AsyncApp, mut transport: Box<dyn Transport>) {
     cx.update(|cx| {
-        spawn_operation(cx, async move { transport.disconnect().await }).detach_and_log_err(cx)
-    });
+        spawn_operation_with_timeout(
+            cx,
+            CLOSE_TIMEOUT,
+            async move { transport.disconnect().await },
+        )
+    })
+    .await
+    .log_err();
 }
 
 /// The upload loop of one copy: one session, one cycle per saved text, stopping at the first
@@ -1186,7 +1185,7 @@ async fn run_upload(
             })
             .ok();
             if let Some(transport) = session {
-                disconnect(cx, transport);
+                close(cx, transport).await;
             }
             return;
         }
@@ -1208,7 +1207,7 @@ async fn run_upload(
                 })
                 .ok();
                 if let Some(transport) = session {
-                    disconnect(cx, transport);
+                    close(cx, transport).await;
                 }
                 return;
             }
@@ -1241,11 +1240,11 @@ async fn run_upload(
                                     )
                                 })
                                 .ok();
-                                disconnect(cx, transport);
+                                close(cx, transport).await;
                                 return;
                             }
                             Ok(None) | Err(_) => {
-                                disconnect(cx, transport);
+                                close(cx, transport).await;
                                 return;
                             }
                         }
@@ -1291,7 +1290,7 @@ async fn run_upload(
             }
             None => {
                 if let Some(transport) = done.transport {
-                    disconnect(cx, transport);
+                    close(cx, transport).await;
                 }
                 return;
             }
@@ -1822,6 +1821,36 @@ mod tests {
         );
         assert_eq!(f.puts().len(), 1);
         assert_eq!(f.copy_stat(cx), None);
+    }
+
+    #[gpui::test]
+    async fn a_queued_save_waits_for_the_close_after_a_failed_verify_restat(
+        cx: &mut TestAppContext,
+    ) {
+        let f = fixture(cx).await;
+        *f.remote.stat_error_after_put.lock().expect("error") = Some("421 closing".into());
+        *f.remote.disconnect_hang.lock().expect("flag") = true;
+        let connects = || {
+            f.remote
+                .log()
+                .iter()
+                .filter(|line| line.starts_with("connect"))
+                .count()
+        };
+        f.save("one", cx);
+        assert_eq!(f.upload(true, false, cx), UploadStart::Started);
+        f.save("two", cx);
+        assert_eq!(f.upload(true, false, cx), UploadStart::Queued);
+        cx.run_until_parked();
+        assert_eq!(connects(), 1, "the first session is still closing");
+        cx.executor()
+            .advance_clock(CLOSE_TIMEOUT + Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(connects(), 2);
+        assert_eq!(
+            *f.events.borrow(),
+            [UploadOutcome::Uploaded, UploadOutcome::AskFirst]
+        );
     }
 
     #[gpui::test]
@@ -2849,6 +2878,32 @@ mod tests {
         assert_eq!(f.puts().len(), 3, "the others went one after the other");
         assert_eq!(f.connects(), 3);
         assert_eq!(f.outcomes(), vec![UploadOutcome::Uploaded; 3]);
+    }
+
+    #[gpui::test]
+    async fn a_close_that_never_answers_keeps_the_slot_until_its_deadline(cx: &mut TestAppContext) {
+        let f = mapped_fixture(cx, |server| server.advanced.connections = 1).await;
+        *f.remote.disconnect_hang.lock().expect("flag") = true;
+        let mut buffers = Vec::new();
+        for rel in ["inc/a.php", "inc/b.php"] {
+            let buffer = f.open(rel, cx).await;
+            Fixture::save_in(&buffer, "new", cx);
+            assert_eq!(f.upload(&buffer, true, cx), UploadStart::Started);
+            buffers.push(buffer);
+        }
+        cx.run_until_parked();
+        assert_eq!(f.connects(), 1, "the first session is still closing");
+        assert_eq!(
+            f.outcomes(),
+            [UploadOutcome::Uploaded],
+            "the result does not wait for the close"
+        );
+        cx.executor()
+            .advance_clock(CLOSE_TIMEOUT + Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(f.connects(), 2);
+        assert_eq!(f.puts().len(), 2);
+        assert_eq!(f.outcomes(), vec![UploadOutcome::Uploaded; 2]);
     }
 
     #[gpui::test]
