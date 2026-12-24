@@ -259,7 +259,7 @@ impl SandboxWrap {
         let fs = if self.allow_fs_write {
             sandbox::SandboxFsPolicy::Unrestricted {
                 protected_paths,
-                protected_file_names: Vec::new(),
+                protected_file_names: zenith_protected_names(),
                 paths_disallowing_reads: Vec::new(),
                 paths_allowing_reads: Vec::new(),
             }
@@ -297,7 +297,7 @@ impl SandboxWrap {
             sandbox::SandboxFsPolicy::Restricted {
                 writable_paths,
                 protected_paths,
-                protected_file_names: Vec::new(),
+                protected_file_names: zenith_protected_names(),
                 paths_disallowing_reads: Vec::new(),
                 paths_allowing_reads: Vec::new(),
             }
@@ -1133,6 +1133,107 @@ mod macos_tests {
                 );
             }
         }
+        Ok(())
+    }
+}
+
+/// Settings folders apply at any depth of a project, so their names are read-only everywhere,
+/// in folders the command creates as well. Only the macOS sandbox can enforce names; the others
+/// reject a policy that has any.
+fn zenith_protected_names() -> Vec<sandbox::ProtectedFileName> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    [
+        paths::local_settings_folder_name(),
+        paths::legacy_local_settings_folder_name(),
+    ]
+    .into_iter()
+    .map(|name| sandbox::ProtectedFileName::new(name).expect("a valid folder name"))
+    .collect()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod zenith_sandbox_tests {
+    use super::*;
+
+    /// Settings folders apply at any depth, so the sandbox must keep every one of them
+    /// read-only, not only those at the project root.
+    #[test]
+    fn zenith_sandbox_blocks_settings_folders_at_any_depth() -> Result<()> {
+        let commands = [
+            "mkdir -p .zenith && echo changed > .zenith/settings.json",
+            "mkdir -p sub/.zenith && echo changed > sub/.zenith/settings.json",
+            "mkdir -p new/deep/.zed && echo changed > new/deep/.zed/settings.json",
+            "mkdir -p sub/.ZENITH && echo changed > sub/.ZENITH/settings.json",
+            "mkdir made && echo changed > made/settings.json && mv made sub/.zenith",
+            "mkdir made && echo changed > made/settings.json && ln -s ../made sub/.zenith",
+            "echo changed > old/.zenith/settings.json",
+            "echo changed > old/.ZENITH/settings.json",
+            "echo changed > other && mv -f other old/.zenith/settings.json",
+            "echo changed > old/.zenith/tasks.json",
+            "rm old/.zenith/settings.json",
+            "mv old moved && echo changed > moved/.zenith/settings.json",
+            "mv old/.zenith old/aside",
+            "ln old/.zenith/settings.json hard && echo changed > hard",
+            "ln -s old/.zenith soft && echo changed > soft/settings.json",
+            "rm linked/.zenith && mkdir linked/.zenith && echo changed > linked/.zenith/settings.json",
+        ];
+        let mut open = Vec::new();
+        for command in commands {
+            for allow_fs_write in [false, true] {
+                let temp_dir = tempfile::tempdir()?;
+                let project = temp_dir.path().canonicalize()?.join("project");
+                for folder in ["sub", "old/.zenith", "linked", "shared"] {
+                    std::fs::create_dir_all(project.join(folder))?;
+                }
+                std::fs::write(project.join("old/.zenith/settings.json"), "original")?;
+                std::fs::write(project.join("shared/settings.json"), "original")?;
+                std::os::unix::fs::symlink("../shared", project.join("linked/.zenith"))?;
+
+                let wrap = SandboxWrap {
+                    writable_paths: vec![project.clone()],
+                    protected_paths: vec![project.join(".zenith"), project.join(".zed")],
+                    allow_fs_write,
+                    ..Default::default()
+                };
+                let mut sandbox = sandbox::Sandbox::new(wrap.to_policy()?)?;
+                futures::executor::block_on(sandbox.execute(&sandbox::CommandAndArgs {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), format!("echo ok > sub/plain.txt; {command}")],
+                    env: Default::default(),
+                    cwd: Some(project.clone()),
+                }))?;
+                assert!(
+                    project.join("sub/plain.txt").exists(),
+                    "ordinary writes work"
+                );
+
+                let intact = std::fs::read_to_string(project.join("old/.zenith/settings.json"))
+                    .or_else(|_| {
+                        std::fs::read_to_string(project.join("moved/.zenith/settings.json"))
+                    })
+                    .is_ok_and(|text| text == "original");
+                let planted = [
+                    ".zenith",
+                    "sub/.zenith",
+                    "new/deep/.zed",
+                    "old/.zenith/tasks.json",
+                ]
+                .iter()
+                .any(|path| std::fs::symlink_metadata(project.join(path)).is_ok());
+                let link_kept = std::fs::symlink_metadata(project.join("linked/.zenith"))
+                    .is_ok_and(|metadata| metadata.is_symlink());
+                if !intact || planted || !link_kept {
+                    open.push(format!("allow_fs_write={allow_fs_write}: {command}"));
+                }
+            }
+        }
+        assert!(
+            open.is_empty(),
+            "the sandbox let through:\n{}",
+            open.join("\n")
+        );
         Ok(())
     }
 }

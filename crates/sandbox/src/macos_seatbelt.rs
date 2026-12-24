@@ -545,6 +545,7 @@ fn generate_seatbelt_config(
     (regex "{escaped_regex}"))
 "#
         ));
+        config.push_str(&zenith_protected_name_subtree(name));
     }
 
     match permissions.network {
@@ -808,6 +809,12 @@ fn case_folded_regex(text: &str) -> String {
         }
     }
     regex
+}
+
+/// A protected name can be a folder: deny writes to everything inside it too.
+fn zenith_protected_name_subtree(name: &ProtectedFileName) -> String {
+    let regex = escape_sandbox_string(&format!("/{}/", case_folded_regex(name.as_str())));
+    format!("(deny file-write* (regex \"{regex}\"))\n")
 }
 
 #[cfg(test)]

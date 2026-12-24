@@ -40,6 +40,7 @@ log.workspace = true
 markdown.workspace = true
 mime.workspace = true
 parking_lot = { workspace = true, optional = true }
+paths.workspace = true
 image.workspace = true
 project.workspace = true
 sandbox.workspace = true

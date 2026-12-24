@@ -36,7 +36,7 @@ use settings::{GrantedWritePath, Settings};
 use std::path::PathBuf;
 
 pub const SANDBOX_WRITE_EXCEPTIONS: &str = if cfg!(target_os = "macos") {
-    "protected Git metadata and project .zenith, .zed and .agents/skills folders"
+    "protected Git metadata, any .zenith or .zed folder and project .agents/skills folders"
 } else {
     "protected Git metadata and existing project .zenith, .zed and .agents/skills folders"
 };
