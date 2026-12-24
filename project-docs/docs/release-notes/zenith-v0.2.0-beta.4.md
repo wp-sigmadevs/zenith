@@ -85,6 +85,7 @@ This release merges recent work from Zed, including faster editor drawing, sever
 
 ### Upgrade notes
 
+- **Updating from beta.3:** beta.3 does not offer newer betas by default. Add `{ "zenith": { "updates": { "beta": true } } }` to your settings and run Check for Updates, or install the DMG from this page. You can remove the setting after the update.
 - Deployment: FTP, FTPS and SFTP passwords saved by builds from before 2026-11-23 are not found any more, because Keychain entries are now tied to user, host, port and protocol. Enter each saved password once more in Deployment Settings (Remote Host panel).
 - HTTP client history: URLs are now stored without `user:password@`, and without default ports or uppercase schemes. More field names are masked (`pin`, `otp`, `cvv`, `ssn`, card numbers, `tokens`, `refresh` and others).
 - The IDE server runs after the update unless you turn it off. Each client still needs your allow.
