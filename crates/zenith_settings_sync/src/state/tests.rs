@@ -8,6 +8,7 @@ fn state() -> SyncState {
         gist_id: Some("abc123".into()),
         sync_id: Some("123e4567-e89b-42d3-a456-426614174000".into()),
         login: Some("me".into()),
+        user_id: Some(583231),
         generation_seen: 7,
         extensions_base: vec!["php".into()],
         extensions_ignored: vec!["toml".into()],
@@ -82,4 +83,93 @@ fn a_tampered_state_file_is_refused_not_trusted() {
     }
     let huge = vec![b' '; MAX_STATE_BYTES + 1];
     assert_eq!(SyncState::from_bytes(&huge), Err(StateError::TooLarge));
+}
+
+#[test]
+fn load_reads_back_what_save_wrote_and_none_when_absent() {
+    let fs = MemFs::default();
+    let dir = Path::new("/data/settings_sync");
+    assert_eq!(SyncState::load(&fs, dir), Ok(None));
+    fs.write_private(&dir.join(STATE_FILE), b"x").unwrap();
+    assert_eq!(SyncState::load(&fs, dir), Err(StateError::Invalid));
+    let state = state();
+    state.save(&fs, dir).unwrap();
+    assert_eq!(SyncState::load(&fs, dir), Ok(Some(state)));
+}
+
+#[test]
+fn login_rule_is_one() {
+    let long = "a".repeat(39);
+    let too_long = "a".repeat(40);
+    let accepted = ["octo-cat", "a", long.as_str(), "-a"];
+    let refused = [
+        "",
+        too_long.as_str(),
+        "octo_cat",
+        "mona-cat_octo",
+        "a b",
+        "a/b",
+        "é",
+        "octo-cat\n",
+    ];
+    for login in accepted {
+        let json = serde_json::json!({ "login": login }).to_string();
+        assert!(crate::github::valid_login(login), "valid_login {login:?}");
+        assert!(
+            SyncState::from_bytes(json.as_bytes()).is_ok(),
+            "from_bytes {login:?}"
+        );
+    }
+    for login in refused {
+        let json = serde_json::json!({ "login": login }).to_string();
+        assert!(!crate::github::valid_login(login), "valid_login {login:?}");
+        assert_eq!(
+            SyncState::from_bytes(json.as_bytes()),
+            Err(StateError::Invalid),
+            "from_bytes {login:?}"
+        );
+    }
+}
+
+#[test]
+fn full_link_needs_an_owner_id() {
+    let linked = r#"{"gist_id":"aa5a315d61ae9438b18d","sync_id":"0b1c2d3e-4f50-4162-8394-a5b6c7d8e9f0","login":"octo-cat","generation_seen":3}"#;
+    assert_eq!(
+        SyncState::from_bytes(linked.as_bytes()),
+        Err(StateError::Invalid)
+    );
+    assert_eq!(
+        SyncState::from_bytes(br#"{"user_id":-1}"#),
+        Err(StateError::Invalid)
+    );
+    assert!(SyncState::from_bytes(br#"{"gist_id":"aa5a315d61ae9438b18d"}"#).is_ok());
+    let with_id = linked.replace(
+        r#""login":"octo-cat","#,
+        r#""login":"octo-cat","user_id":583231,"#,
+    );
+    let state = SyncState::from_bytes(with_id.as_bytes()).expect("a full link with an owner id");
+    assert_eq!(state.user_id, Some(583231));
+}
+
+#[test]
+fn the_extension_base_holds_400_ids_and_the_ignore_list_200() {
+    let ids = |count: usize| -> Vec<String> { (0..count).map(|n| format!("e{n:03}")).collect() };
+    let with = |base: usize, ignored: usize| SyncState {
+        extensions_base: ids(base),
+        extensions_ignored: ids(ignored),
+        ..SyncState::default()
+    };
+    for (base, ignored, ok) in [
+        (400, 200, true),
+        (401, 0, false),
+        (0, 201, false),
+        (200, 200, true),
+    ] {
+        let bytes = with(base, ignored).to_bytes().unwrap();
+        assert_eq!(
+            SyncState::from_bytes(&bytes).is_ok(),
+            ok,
+            "base {base}, ignored {ignored}"
+        );
+    }
 }

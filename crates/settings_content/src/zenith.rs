@@ -68,6 +68,9 @@ pub struct ZenithSettingsContent {
     pub updates: Option<ZenithUpdatesSettingsContent>,
     /// Settings for the terminal.
     pub terminal: Option<ZenithTerminalSettingsContent>,
+    /// Settings for syncing settings through a secret GitHub gist: unlisted, but anyone with the
+    /// link can read it; the contents are encrypted.
+    pub sync: Option<ZenithSyncSettingsContent>,
 }
 
 /// Settings for the terminal.
@@ -81,6 +84,29 @@ pub struct ZenithTerminalSettingsContent {
     ///
     /// Default: when_opened
     pub restore: Option<ZenithTerminalRestore>,
+    /// Whether quitting, restarting or closing a window asks first when a terminal is busy: an
+    /// agent that is working, or a program such as `npm` that is running (an idle shell, an
+    /// agent that waits for you, `tmux`, `less` and `top` never ask).
+    ///
+    /// Default: true
+    pub confirm_quit_with_running: Option<bool>,
+    /// Whether Zenith gives zsh a built-in prompt (macOS, local terminals). "auto": the prompt
+    /// shows unless your own setup already has one (a PROMPT set in `.zshrc`, Oh My Zsh,
+    /// powerlevel10k, starship, pure, spaceship or prezto). "off": your shell starts untouched.
+    /// Applies to terminals opened afterwards.
+    ///
+    /// Default: auto
+    pub prompt: Option<ZenithTerminalPrompt>,
+}
+
+/// Whether Zenith's built-in zsh prompt may apply.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+#[serde(rename_all = "snake_case")]
+pub enum ZenithTerminalPrompt {
+    /// Apply unless the user's own setup already has a prompt.
+    Auto,
+    /// Never apply.
+    Off,
 }
 
 /// Whether and when saved terminal tabs come back after a restart.
@@ -103,9 +129,10 @@ pub struct ZenithUpdatesSettingsContent {
     ///
     /// Default: true
     pub check_automatically: Option<bool>,
-    /// Whether pre-release versions are offered too.
+    /// Whether pre-release versions are offered too. When unset, they are offered only while
+    /// the running Zenith is itself a pre-release; an explicit value always wins.
     ///
-    /// Default: false
+    /// Default: unset
     pub beta: Option<bool>,
 }
 
@@ -232,16 +259,23 @@ pub struct ZenithAgentReviewSettingsContent {
 pub struct ZenithIdeServerSettingsContent {
     /// Whether this window serves agents on 127.0.0.1.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
-    /// HTTP port for MCP clients; 0 picks a free port each start.
+    /// The port of the HTTP listener (see `mcp_http`); 0 picks a free port each start. Set a fixed
+    /// one when an MCP client's config names the URL. Changing it restarts the server.
     ///
     /// Default: 0
     pub port: Option<u16>,
-    /// Whether to write a Claude Code lock file in ~/.claude/ide.
+    /// Whether to write a Claude Code lock file in ~/.claude/ide and listen for it (WebSocket).
     ///
     /// Default: true
     pub claude_code_lockfile: Option<bool>,
+    /// Whether to also serve MCP over HTTP on 127.0.0.1 for other MCP clients such as Codex.
+    /// Clients send the token written to the `ide_server/mcp_token` file in Zenith's data folder
+    /// as a bearer token, and are asked before they get anything.
+    ///
+    /// Default: false
+    pub mcp_http: Option<bool>,
 }
 
 /// Settings for the New-from-template popup.
@@ -486,6 +520,42 @@ pub struct ZenithScratchesSettingsContent {
     pub project_panel_node: Option<bool>,
 }
 
+/// Settings for syncing settings through a secret GitHub gist: unlisted, but anyone with the link
+/// can read it; the contents are encrypted. They belong to this machine: `zenith.sync` is never
+/// uploaded and a pull never changes it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct ZenithSyncSettingsContent {
+    /// Whether settings sync runs on this machine.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// Whether `settings.json` syncs.
+    ///
+    /// Default: true
+    pub settings: Option<bool>,
+    /// Whether `keymap.json` syncs.
+    ///
+    /// Default: true
+    pub keymap: Option<bool>,
+    /// Whether snippets sync.
+    ///
+    /// Default: true
+    pub snippets: Option<bool>,
+    /// Whether user themes sync.
+    ///
+    /// Default: true
+    pub themes: Option<bool>,
+    /// Whether the list of installed extensions syncs.
+    ///
+    /// Default: true
+    pub extensions: Option<bool>,
+    /// Seconds to wait after the last local change before a sync starts. Values outside
+    /// 2 to 300 are brought into that range.
+    ///
+    /// Default: 5
+    pub debounce_seconds: Option<u64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,5 +573,28 @@ mod tests {
         }
         let unset: ZenithTerminalSettingsContent = serde_json::from_str("{}").unwrap();
         assert_eq!(unset.restore, None);
+    }
+
+    #[test]
+    fn terminal_prompt_values_are_snake_case() {
+        for (text, mode) in [
+            ("auto", ZenithTerminalPrompt::Auto),
+            ("off", ZenithTerminalPrompt::Off),
+        ] {
+            let parsed: ZenithTerminalSettingsContent =
+                serde_json::from_str(&format!(r#"{{"prompt":"{text}"}}"#)).unwrap();
+            assert_eq!(parsed.prompt, Some(mode));
+        }
+        let unset: ZenithTerminalSettingsContent = serde_json::from_str("{}").unwrap();
+        assert_eq!(unset.prompt, None);
+    }
+
+    #[test]
+    fn confirm_quit_with_running_parses_and_defaults_to_unset() {
+        let off: ZenithTerminalSettingsContent =
+            serde_json::from_str(r#"{"confirm_quit_with_running":false}"#).unwrap();
+        assert_eq!(off.confirm_quit_with_running, Some(false));
+        let unset: ZenithTerminalSettingsContent = serde_json::from_str("{}").unwrap();
+        assert_eq!(unset.confirm_quit_with_running, None);
     }
 }

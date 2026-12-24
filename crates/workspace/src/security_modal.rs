@@ -901,7 +901,12 @@ impl SecurityModal {
         parents.dedup();
         parents
             .into_iter()
-            .map(|parent| self.shorten_path(parent, path_style).display().to_string().into())
+            .map(|parent| {
+                self.shorten_path(parent, path_style)
+                    .display()
+                    .to_string()
+                    .into()
+            })
             .collect()
     }
     pub fn zenith_is_single(&self) -> bool {
@@ -942,5 +947,66 @@ impl SecurityModal {
     }
     pub fn zenith_stay(&mut self, cx: &mut Context<Self>) {
         self.stay_restricted_and_dismiss(cx)
+    }
+}
+
+/// Revokes trust in `path` (pass `TrustSource::path`) on the local `worktree_store` and saves the
+/// trust table now, without the throttle. `Ok` only once that save ran and succeeded; a refused
+/// revoke, a failed save, or a save cancelled by a newer one is `Err`. Never trusts, never
+/// restarts: the caller restarts on `Ok`.
+pub fn zenith_revoke_trust(
+    worktree_store: &Entity<WorktreeStore>,
+    path: &Path,
+    cx: &mut gpui::App,
+) -> Task<anyhow::Result<()>> {
+    let Some(trusted_worktrees) = TrustedWorktrees::try_get_global(cx) else {
+        return Task::ready(Err(anyhow::anyhow!("trust is not tracked")));
+    };
+    let db = WorkspaceDb::global(cx);
+    let (saved_tx, saved_rx) = futures::channel::oneshot::channel();
+    let revoked = trusted_worktrees.update(cx, |trusted_worktrees, cx| {
+        // Runs inside this update: must not read `TrustedWorktrees`.
+        trusted_worktrees.revoke(worktree_store, path, cx, move |trusted_paths, cx| {
+            cx.background_spawn(async move {
+                saved_tx
+                    .send(db.save_trusted_worktrees(trusted_paths).await)
+                    .ok();
+            })
+        })
+    });
+    cx.background_spawn(async move {
+        revoked?;
+        saved_rx
+            .await
+            .map_err(|_| anyhow::anyhow!("the trust save was cancelled before it finished"))?
+    })
+}
+
+// ---- Zenith (UI-09 9.4b): run gate for tasks and debug sessions. ----
+
+/// Set by `zenith_trust::init`. Called with the project and workspace about to run project code;
+/// returns true to refuse (it also shows the trust dialog, deferred). No global = upstream
+/// behaviour: nothing is refused.
+pub struct ZenithRunGate(
+    pub fn(&Entity<project::Project>, &WeakEntity<crate::Workspace>, &mut Window, &mut App) -> bool,
+);
+impl gpui::Global for ZenithRunGate {}
+
+/// True when the run gate refuses to start project code. False when no gate is registered.
+pub fn zenith_refuse(
+    project: &Entity<project::Project>,
+    workspace: &WeakEntity<crate::Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let gate = cx.try_global::<ZenithRunGate>().map(|gate| gate.0);
+    gate.is_some_and(|gate| gate(project, workspace, window, cx))
+}
+
+impl crate::Workspace {
+    /// `None` when the run gate refuses: `?` in a task path falls to its cancelled branch.
+    pub fn zenith_run_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<()> {
+        let (project, workspace) = (self.project().clone(), cx.weak_entity());
+        (!zenith_refuse(&project, &workspace, window, cx)).then_some(())
     }
 }

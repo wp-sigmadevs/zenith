@@ -6,25 +6,30 @@ mod bar_items;
 mod editor_menu;
 mod flatten;
 mod minimap;
+mod recent;
+mod recents;
 mod sticky;
 mod tab_menu;
 #[cfg(test)]
 mod tests;
 mod tools;
 
-use gpui::{App, AppContext as _, DismissEvent, Global, Menu};
+use gpui::{Action as _, App, AppContext as _, DismissEvent, Global, Menu};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::{Settings as _, SettingsStore};
+use ui::{Color, IconName};
 use workspace::notifications::{
     NotificationId, show_app_notification, simple_message_notification::MessageNotification,
 };
 
 pub use bar_items::bar_action_names;
 pub use editor_menu::editor_action_names;
+pub use recent::OpenRecentProject;
 pub use tools::tools_action_names;
 use tools::{
-    FEATURES, Feature, changed_restart_features, feature, feature_states, set_feature, tools_menu,
+    FEATURES, Feature, ToggleIslands, ToggleNavbar, ToggleToolWindowRails,
+    changed_restart_features, feature, feature_states, set_feature, tools_menu,
 };
 
 /// Switches one Zenith feature on or off in the user settings; the Tools menu items run it.
@@ -61,31 +66,56 @@ struct UpstreamMenus(fn(&mut App) -> Vec<Menu>);
 
 impl Global for UpstreamMenus {}
 
+/// The brand pass over a finished menu bar, set by the app (`set_rebrand`). Every rebuild after
+/// the first applies it, so a rebuilt bar never shows upstream's product name again.
+#[derive(Clone, Copy)]
+struct Rebrand(fn(Vec<Menu>) -> Vec<Menu>);
+
+impl Global for Rebrand {}
+
+/// Sets the brand pass applied to the bar on every rebuild; it must be safe to run twice, as
+/// the app also applies it to the first build. Without one the menus are left as built.
+pub fn set_rebrand(rebrand: fn(Vec<Menu>) -> Vec<Menu>, cx: &mut App) {
+    cx.set_global(Rebrand(rebrand));
+}
+
+/// Whether the navbar was on when Zenith started: its Jump action is registered only then, so
+/// switching the navbar on later leaves Jump to Navigation Bar greyed until a restart.
+#[derive(Clone, Copy)]
+struct NavbarAtStartup(bool);
+
+impl Global for NavbarAtStartup {}
+
 pub fn init(cx: &mut App) {
     editor_menu::init(cx);
     minimap::init(cx);
     sticky::init(cx);
     tab_menu::init(cx);
+    recents::init(cx);
     cx.on_action(toggle_feature);
     for feature in FEATURES {
         (feature.register)(cx);
     }
     let mut shown = FeatureToggles::get_global(cx).clone();
+    cx.set_global(NavbarAtStartup(feature_on("navbar", &shown.0)));
     let mut view_shown = view_state(cx);
+    let mut search_shown = editor_menu::search_on(cx);
     cx.observe_global::<SettingsStore>(move |cx| {
         let now = FeatureToggles::get_global(cx).clone();
         let view_now = view_state(cx);
-        if now == shown && view_now == view_shown {
+        let search_now = editor_menu::search_on(cx);
+        if now == shown && view_now == view_shown && search_now == search_shown {
             return;
         }
         view_shown = view_now;
+        search_shown = search_now;
         // The notice follows the settings actually changing, so a failed write shows none.
         for feature in changed_restart_features(&shown.0, &now.0) {
             show_restart_notice(feature, cx);
         }
         shown = now;
         if let Some(&UpstreamMenus(upstream)) = cx.try_global::<UpstreamMenus>() {
-            let menus = menu_bar(upstream, &shown.0, cx);
+            let menus = rebranded(menu_bar(upstream, &shown.0, cx), cx);
             cx.set_menus(menus);
         }
     })
@@ -108,13 +138,63 @@ pub fn app_menus(upstream: fn(&mut App) -> Vec<Menu>, cx: &mut App) -> Vec<Menu>
     menu_bar(upstream, &toggles, cx)
 }
 
+/// Builds the bar again and sets it, for a change that is not a setting (the recent projects).
+pub(crate) fn rebuild_menus(cx: &mut App) {
+    if let Some(&UpstreamMenus(upstream)) = cx.try_global::<UpstreamMenus>() {
+        let toggles = FeatureToggles::get_global(cx).0.clone();
+        let menus = rebranded(menu_bar(upstream, &toggles, cx), cx);
+        cx.set_menus(menus);
+    }
+}
+
+/// Replaces the stored recent projects and rebuilds the bar, as the workspace database read
+/// does. For tests of the app crate, which cannot reach the module.
+#[doc(hidden)]
+pub fn seed_recent_projects(stored: Vec<util::path_list::PathList>, cx: &mut App) {
+    recents::seed(stored, cx);
+}
+
+fn rebranded(menus: Vec<Menu>, cx: &App) -> Vec<Menu> {
+    match cx.try_global::<Rebrand>() {
+        Some(&Rebrand(rebrand)) => rebrand(menus),
+        None => menus,
+    }
+}
+
+fn feature_on(key: &str, toggles: &[bool]) -> bool {
+    feature(key).map_or(true, |(i, _)| toggles.get(i).copied().unwrap_or(true))
+}
+
 fn menu_bar(upstream: fn(&mut App) -> Vec<Menu>, toggles: &[bool], cx: &mut App) -> Vec<Menu> {
     let upstream = upstream(cx);
     let tools = tools_menu(toggles, |name| cx.build_action(name, None).ok());
     let mut extras = bar_items::resolve(cx);
-    let mut view = vec![minimap::menu_item(cx)];
-    view.extend(sticky::menu_items(cx));
-    extras.push(("View", view));
+    let on = |key: &str| feature_on(key, toggles);
+    let marks = [
+        (ToggleNavbar.name(), on("navbar")),
+        (ToggleToolWindowRails.name(), on("rails")),
+        (ToggleIslands.name(), on("islands")),
+        (minimap::ToggleMinimap.name(), minimap::is_shown(cx)),
+        (
+            sticky::ToggleStickyLinesInEditor.name(),
+            sticky::editor_on(cx),
+        ),
+        (
+            sticky::ToggleStickyFoldersInProject.name(),
+            sticky::project_on(cx),
+        ),
+    ];
+    let projects = recents::for_menu_bar(cx);
+    recent::fill(&mut extras, &projects);
+    let search = editor_menu::search_on(cx);
+    // ponytail: startup state only; falls back to the live setting before `init` has run.
+    let navbar = cx
+        .try_global::<NavbarAtStartup>()
+        .map_or_else(|| on("navbar"), |startup| startup.0);
+    for (_, items) in &mut extras {
+        bar_items::check(items, &marks);
+        bar_items::gate(items, search, navbar);
+    }
     let menus = app_menu::arrange(upstream, tools, extras);
     flatten::for_platform(menus, cfg!(target_os = "macos"))
 }
@@ -158,12 +238,18 @@ pub(crate) fn restart_notice_text(feature: &Feature) -> String {
 fn show_restart_notice(feature: &'static Feature, cx: &mut App) {
     show_app_notification(restart_notice_id(feature), cx, move |cx| {
         cx.new(|cx| {
-            MessageNotification::new(restart_notice_text(feature), cx)
-                .primary_message("Restart")
-                .primary_on_click(|_, cx| {
-                    cx.emit(DismissEvent);
-                    workspace::reload(cx);
-                })
+            MessageNotification::zenith(
+                restart_notice_text(feature),
+                None,
+                IconName::Info,
+                Color::Accent,
+                cx,
+            )
+            .primary_message("Restart")
+            .primary_on_click(|_, cx| {
+                cx.emit(DismissEvent);
+                workspace::reload(cx);
+            })
         })
     });
 }

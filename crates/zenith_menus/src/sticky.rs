@@ -3,7 +3,7 @@
 //! the Minimap item.
 
 use editor::EditorSettings;
-use gpui::{App, MenuItem, actions};
+use gpui::{App, actions};
 use settings::{Settings as _, SettingsStore};
 
 actions!(
@@ -44,19 +44,4 @@ pub(crate) fn project_on(cx: &App) -> bool {
         .as_ref()
         .and_then(|panel| panel.sticky_scroll)
         .unwrap_or(true)
-}
-
-pub(crate) fn menu_items(cx: &App) -> Vec<MenuItem> {
-    vec![
-        crate::bar_items::action(
-            "Sticky Lines in Editor",
-            Box::new(ToggleStickyLinesInEditor),
-        )
-        .checked(editor_on(cx)),
-        crate::bar_items::action(
-            "Sticky Folders in Project",
-            Box::new(ToggleStickyFoldersInProject),
-        )
-        .checked(project_on(cx)),
-    ]
 }

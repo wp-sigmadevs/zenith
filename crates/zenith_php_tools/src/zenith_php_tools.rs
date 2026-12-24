@@ -1170,6 +1170,26 @@ pub fn worktree_trust(project: &Entity<Project>, worktree_id: WorktreeId, cx: &m
     })
 }
 
+/// Title and message of the install banner; `needs_composer` adds the Composer download.
+fn banner_text(profile: Profile, needs_composer: bool) -> (String, String) {
+    let tools = match profile {
+        Profile::WordPress => "PHPCS with the WordPress standards, PHPStan",
+        Profile::Laravel => "Pint, PHPStan with Larastan",
+        Profile::Php => "PHPStan, PHP-CS-Fixer",
+    };
+    let composer = if needs_composer {
+        " It will also download Composer, checked against its published checksum."
+    } else {
+        ""
+    };
+    (
+        format!("Set up {} tools?", profile.name()),
+        format!(
+            "Zenith can install {tools}, in its own folder.{composer} Closing this asks again next time."
+        ),
+    )
+}
+
 /// Offers to install the profile's tools: once per session until answered, and
 /// only in a trusted local project with PHP and Composer present and no tool found.
 fn maybe_offer(
@@ -1204,21 +1224,26 @@ fn maybe_offer(
     if !should_offer(load_consent(&home, profile), trusted, local, has_all_tools) {
         return;
     }
+    show_install_banner(workspace, profile, php, composer, cx);
+}
+
+/// The "Set up … tools?" toast, with Install and Never.
+fn show_install_banner(
+    workspace: &mut Workspace,
+    profile: Profile,
+    php: PathBuf,
+    composer: Option<PathBuf>,
+    cx: &mut Context<Workspace>,
+) {
     let weak = cx.entity().downgrade();
-    let download_note = if composer.is_none() {
-        " It will also download Composer, checked against its published checksum."
-    } else {
-        ""
-    };
-    let label = match profile {
-        Profile::WordPress => "WordPress tools: PHPCS with the WordPress standards, PHPStan",
-        Profile::Laravel => "Laravel tools: Pint, PHPStan with Larastan",
-        Profile::Php => "PHP tools: PHPStan, PHP-CS-Fixer",
-    };
+    let (title, message) = banner_text(profile, composer.is_none());
     workspace.show_notification(BannerId::unique::<InstallBanner>(), cx, |cx| {
         cx.new(|cx| {
-            MessageNotification::new(
-                format!("Zenith can set up {label}, in its own folder.{download_note} Closing this asks again next time."),
+            MessageNotification::zenith(
+                title,
+                Some(message.into()),
+                IconName::Download,
+                Color::Accent,
                 cx,
             )
             .primary_message("Install")
@@ -1329,10 +1354,25 @@ fn start_install(
 
 struct ToolsNotice;
 
-fn notice(workspace: &mut Workspace, text: impl Into<SharedString>, cx: &mut Context<Workspace>) {
+/// The toast icon for a tone: failures and warnings stand out, success checks, the rest inform.
+pub fn notice_icon(color: Color) -> IconName {
+    match color {
+        Color::Error => IconName::XCircle,
+        Color::Success => IconName::Check,
+        Color::Warning => IconName::Warning,
+        _ => IconName::Info,
+    }
+}
+
+fn notice(
+    workspace: &mut Workspace,
+    text: impl Into<SharedString>,
+    color: Color,
+    cx: &mut Context<Workspace>,
+) {
     let text = text.into();
     workspace.show_notification(NotificationId::unique::<ToolsNotice>(), cx, |cx| {
-        cx.new(|cx| MessageNotification::new(text, cx))
+        cx.new(|cx| MessageNotification::zenith(text, None, notice_icon(color), color, cx))
     });
 }
 
@@ -1369,16 +1409,23 @@ fn manage(
         return notice(
             workspace,
             "PHP tools are managed for local projects only.",
+            Color::Accent,
             cx,
         );
     }
     if !worktree_trusted(&project, worktree_id, cx) {
-        return notice(workspace, "Trust this project to manage its PHP tools.", cx);
+        return notice(
+            workspace,
+            "Trust this project to manage its PHP tools.",
+            Color::Warning,
+            cx,
+        );
     }
     if installing(cx) {
         return notice(
             workspace,
             "PHP tools are being installed; try again when that ends.",
+            Color::Accent,
             cx,
         );
     }
@@ -1420,6 +1467,7 @@ fn manage(
                     notice(
                         workspace,
                         "PHP tools are being installed; nothing removed.",
+                        Color::Accent,
                         cx,
                     );
                 }
@@ -1431,14 +1479,20 @@ fn manage(
             let result = cx
                 .background_spawn(async move { remove(&home, profile) })
                 .await;
-            let text = match result {
-                Ok(()) => format!("Removed Zenith's {} tools.", profile.name()),
-                Err(error) => format!(
-                    "Could not remove Zenith's {} tools: {error}",
-                    profile.name()
+            let (text, color) = match result {
+                Ok(()) => (
+                    format!("Removed Zenith's {} tools.", profile.name()),
+                    Color::Success,
+                ),
+                Err(error) => (
+                    format!(
+                        "Could not remove Zenith's {} tools: {error}",
+                        profile.name()
+                    ),
+                    Color::Error,
                 ),
             };
-            workspace.update(cx, |workspace, cx| notice(workspace, text, cx))?;
+            workspace.update(cx, |workspace, cx| notice(workspace, text, color, cx))?;
             return Ok(());
         }
         workspace.update_in(cx, |workspace, window, cx| {
@@ -1446,6 +1500,7 @@ fn manage(
                 return notice(
                     workspace,
                     "PHP not found: install Herd or Homebrew PHP first.",
+                    Color::Error,
                     cx,
                 );
             };
@@ -1453,6 +1508,7 @@ fn manage(
                 return notice(
                     workspace,
                     "PHP tools are being installed; try again when that ends.",
+                    Color::Accent,
                     cx,
                 );
             }
@@ -1490,6 +1546,7 @@ fn show_install_log(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
                 notice(
                     workspace,
                     "No PHP tools install log yet for this project type.",
+                    Color::Accent,
                     cx,
                 )
             })?;
@@ -2820,5 +2877,56 @@ mod tests {
         ))
         .unwrap_err();
         assert!(missing.contains("HTTP 404"), "{missing}");
+    }
+
+    #[test]
+    fn test_install_banner_text() {
+        let (title, message) = banner_text(Profile::WordPress, false);
+        assert_eq!(title, "Set up WordPress tools?");
+        assert!(message.contains("PHPCS"), "{message}");
+        assert!(!message.contains("Composer"), "{message}");
+        assert_eq!(
+            banner_text(Profile::Laravel, false).0,
+            "Set up Laravel tools?"
+        );
+        let (title, message) = banner_text(Profile::Php, true);
+        assert_eq!(title, "Set up PHP tools?");
+        assert!(message.contains("PHP-CS-Fixer"), "{message}");
+        assert!(message.contains("Composer"), "{message}");
+        // The label is the title now; the message does not repeat it.
+        assert!(!message.contains("PHP tools:"), "{message}");
+    }
+
+    #[test]
+    fn test_notice_icon_follows_tone() {
+        assert_eq!(notice_icon(Color::Error), IconName::XCircle);
+        assert_eq!(notice_icon(Color::Success), IconName::Check);
+        assert_eq!(notice_icon(Color::Warning), IconName::Warning);
+        assert_eq!(notice_icon(Color::Accent), IconName::Info);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_install_banner_shows(cx: &mut gpui::TestAppContext) {
+        let (_dir, _status, multi, cx) = php_window_multi(cx, Vec::new()).await;
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
+        let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+        let id = BannerId::unique::<InstallBanner>();
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            workspace.read_with(cx, |workspace, _| workspace.has_notification(&id))
+        };
+        cx.run_until_parked();
+        assert!(!shown(cx), "no banner before the offer");
+        workspace.update(cx, |workspace, cx| {
+            show_install_banner(
+                workspace,
+                Profile::WordPress,
+                PathBuf::from("php"),
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert!(shown(cx), "the offer shows the banner");
     }
 }

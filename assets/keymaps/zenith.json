@@ -71,6 +71,15 @@
     },
   },
   {
+    // The Find in Files controls that are not editors (toggle chips, scope and history buttons):
+    // the base keymap's context-less "tab" (menu::SelectNext) would move the picked result.
+    "context": "FindInFilesControl",
+    "bindings": {
+      "tab": "picker::ConfirmCompletion",
+      "shift-tab": "zenith_search::FocusPreviousField",
+    },
+  },
+  {
     // The Deployment dialog. Tab and Shift-Tab move between its controls; the base keymap's
     // context-less "tab" (menu::SelectNext) does nothing there. Enter on a button, tab or row is
     // handled by the control itself (menu::Confirm on it), not here.
@@ -192,6 +201,9 @@
       // Show Usages popup (⌘⌥F7), as in PhpStorm; the JetBrains keymap's own binding
       // for these keys opens the usages in a tab, which the popup's button still does.
       "secondary-alt-f7": "zenith_search::ShowUsages",
+      // Send to Claude Code. The base keymaps bind these keys only inside `AcpThread > Editor`
+      // (agent::ToggleThinkingMode), which this context excludes.
+      "secondary-alt-k": "zenith_ide_server::SendToClaudeCode",
     },
   },
   {
@@ -204,6 +216,19 @@
       // Switcher: more ⌃Tab steps down the list, ⌃⇧Tab back up.
       "ctrl-tab": "zenith_search::Switcher",
       "ctrl-shift-tab": "menu::SelectPrevious",
+      // Recent Files: drops the picked file from the list (PhpStorm uses plain Backspace,
+      // which the filter needs). Anywhere else it falls through to the editor's own meaning.
+      "secondary-backspace": "zenith_search::RemoveFromRecent",
+    },
+  },
+  {
+    // Recent Files' Opened | Edited switch. The base keymap's context-less "tab"
+    // (menu::SelectNext) would step the list; the switch's own context ties with it and, loaded
+    // later, wins (fork-findings.md:241). Tab and Shift-Tab walk filter <-> switch.
+    "context": "RecentFilesSwitch",
+    "bindings": {
+      "tab": "zenith_search::NextTab",
+      "shift-tab": "zenith_search::PreviousTab",
     },
   },
   {
@@ -297,6 +322,13 @@
     },
   },
   {
+    // The title-bar Restricted Mode badge (zenith_title_bar): Space presses it like Enter does.
+    "context": "ZenithRestrictedBadge",
+    "bindings": {
+      "space": "menu::Confirm",
+    },
+  },
+  {
     // The Zenith welcome screen. Without this the base keymap's context-less "tab"
     // (menu::SelectNext) swallows Tab; the nav, header buttons and search then never get it.
     "context": "ZenithWelcome",
@@ -357,6 +389,53 @@
       "cmd-.": "menu::Cancel",
       "left": "zenith_ui::FocusPreviousControl",
       "right": "zenith_ui::FocusNextControl",
+    },
+  },
+  {
+    // Bookmarks, as in PhpStorm: F3 toggles, ⌥F3 toggles with a label, ⌘F3 lists them. No base
+    // keymap binds these keys in an editor.
+    "context": "Editor && mode == full",
+    "bindings": {
+      "f3": "editor::ToggleBookmark",
+      "alt-f3": "editor::ToggleBookmarkWithLabel",
+      "secondary-f3": "editor::ViewBookmarks",
+    },
+  },
+  {
+    // Run menu rows that have no key in any base keymap. ⌃⇧R and ⌃⇧D are PhpStorm's Run and Debug
+    // of the current configuration on macOS; PhpStorm's ⌘F2 (Stop) and ⌘R (Rerun) belong to
+    // Select All Occurrences and, under the JetBrains keymap, Replace, so Stop and Rerun take ⌃⇧F2
+    // and ⌃⇧F5, which no base keymap binds.
+    "context": "Workspace",
+    "bindings": {
+      "ctrl-shift-r": "zenith_run::RunSelected",
+      "ctrl-shift-d": "zenith_run::DebugSelected",
+      "ctrl-shift-f2": "zenith_run::StopRun",
+      "ctrl-shift-f5": "zenith_run::RerunLast",
+    },
+  },
+  {
+    // Zenith gives these PhpStorm keys to other actions (above), so the stock binding never runs.
+    // Unbinding it keeps the menu bar from showing a shortcut that does another action. Only
+    // keys Zenith itself overrides are listed: unbinding any other would break the base keymap.
+    "context": "Workspace",
+    "unbind": {
+      "cmd-shift-n": "workspace::NewWindow",
+      "cmd-o": "workspace::Open",
+      "alt-cmd-o": "projects::OpenRecent",
+      "cmd-shift-e": "project_panel::ToggleFocus",
+    },
+  },
+  {
+    "context": "Editor",
+    "unbind": {
+      "cmd-shift-i": "editor::Format",
+    },
+  },
+  {
+    "context": "Workspace && !Terminal",
+    "unbind": {
+      "cmd-shift-r": "task::Spawn",
     },
   },
 ]

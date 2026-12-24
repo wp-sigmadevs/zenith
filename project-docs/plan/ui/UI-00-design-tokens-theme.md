@@ -22,7 +22,7 @@ Decoration only (never built): `--bg-canvas #131416` (page behind the window), `
 
 | Element | Status | Where | Gap |
 |---|---|---|---|
-| Default dark theme | BUILT (Zenith Dark since 2026-12-07, 0.3; Driftwood stays selectable) | `assets/settings/default.json:12` `"dark": "Zenith Dark"`; Driftwood theme in `assets/themes/archipelago/archipelago.json:751`; bundled themes auto-load from `assets/themes/**.json` in `crates/theme_settings/src/theme_settings.rs:218-241` (`load_bundled_themes`) | Driftwood is the owner's Archipelago theme (separate repo). v3 tokens differ from it in 21 keys (§4.1). |
+| Default dark theme | BUILT (Zenith Dark was default 2026-12-07 to 2026-12-09; Driftwood is the default again since 2026-12-09, commit db42f3419a; Zenith Dark stays bundled and selectable) | `assets/settings/default.json:12` `"dark": "Driftwood"`; Driftwood theme in `assets/themes/archipelago/archipelago.json:751`; bundled themes auto-load from `assets/themes/**.json` in `crates/theme_settings/src/theme_settings.rs:218-241` (`load_bundled_themes`) | Driftwood is the owner's Archipelago theme (separate repo). v3 tokens differ from it in 21 keys (§4.1). |
 | Zenith overrides on Driftwood | BUILT | `assets/settings/default.json:15-24` (`theme_overrides.Driftwood`: amber warning, thin indent guides) | Overrides live in user-mergeable settings, not in a theme. |
 | Icon theme Archipelago Icons | BUILT | `assets/settings/default.json:14`; shipped by `crates/zenith_look/src/zenith_look.rs:62-78` | none |
 | UI font Inter | BUILT | `assets/settings/default.json:76` `"ui_font_family": "Inter"`, `assets/fonts/inter/` | none |

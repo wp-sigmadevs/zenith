@@ -5,14 +5,14 @@ use command_palette::{
     action_last_invoked, humanize_action_name, normalize_action_query, record_command_invocation,
 };
 use command_palette_hooks::CommandPaletteFilter;
-use editor::{Bias, Editor, SelectionEffects, scroll::Autoscroll};
+use editor::{Bias, Editor, SelectionEffects, display_map::HighlightKey, scroll::Autoscroll};
 use file_icons::FileIcons;
 use fuzzy_nucleo::{
     MaxResults, PathMatchOptions, StringMatch, StringMatchCandidate, StringMatchOptions,
 };
 use gpui::{
     Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Render,
-    SharedString, Task, WeakEntity, Window, actions,
+    Role, SharedString, Subscription, Task, WeakEntity, Window, actions,
 };
 use language::SymbolKind;
 use open_path_prompt::file_finder_settings::FileFinderSettings;
@@ -33,15 +33,18 @@ use std::{
     },
     time::Duration,
 };
+mod agent_files;
 mod find_in_files;
+mod find_view;
 mod mask_history;
 mod popup;
+mod se_view;
 mod style;
 mod usages;
 use popup::{Frame, PopupKind};
-use style::{popup_band, popup_surface};
+use style::popup_surface;
 use text::Point;
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, TintColor, prelude::*};
+use ui::prelude::*;
 use util::{
     ResultExt as _,
     paths::{PathStyle, PathWithPosition},
@@ -52,7 +55,9 @@ use workspace::{
     notifications::{NotifyResultExt as _, NotifyTaskExt as _},
 };
 use zenith_ui::tokens::{MIN_ICON_CONTRAST, MIN_TEXT_CONTRAST, composite, readable_on_min, rgb};
+use zenith_ui::{KeyCaps, ZButton, ZCheckbox};
 
+pub use agent_files::{AgentBuffersSource, set_agent_buffers_source};
 pub use zed_actions::zenith_search::{GoToFile, RecentFiles, Toggle};
 
 actions!(
@@ -75,7 +80,8 @@ actions!(
         ReplaceInFiles,
         /// Pins the Find in Files popup: it stays open when focus leaves it.
         TogglePinFindPopup,
-        /// Moves Find in Files to the next scope tab: In Project, Module, Directory, Scope.
+        /// Moves Find in Files to the next scope: Project, Libraries, Module, Directory, Changed Files,
+        /// Open Files (the dropdown lists them in the board's order instead).
         CycleFindScope,
         /// Moves Find in Files to the next search context: Anywhere, In Comments,
         /// In String Literals and the "Except" ones.
@@ -100,13 +106,30 @@ actions!(
         /// Moves to the next Search Everywhere tab.
         NextTab,
         /// Moves to the previous Search Everywhere tab.
-        PreviousTab
+        PreviousTab,
+        /// Includes or leaves out ignored files and symbols outside the project in the
+        /// open Search Everywhere popup.
+        ToggleNonProjectItems,
+        /// Recent Files: show only edited files, or all opened files again.
+        ToggleEditedOnly,
+        /// Removes the selected file from Recent Files.
+        RemoveFromRecent
     ]
 );
 
 const RECENT_FILES_LIMIT: usize = 20;
 const RECENT_LOCATIONS_LIMIT: usize = 50;
 const SYMBOL_QUERY_DEBOUNCE: Duration = Duration::from_millis(100);
+/// How long the Recent Files selection rests on a file before its preview opens the buffer,
+/// so holding an arrow key does not open every file passed.
+const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(50);
+/// The board's list column; the preview takes the rest of the popup.
+const RECENT_LIST_WIDTH: Pixels = px(372.);
+/// The Recent header's height: the preview starts below it.
+const RECENT_HEADER_HEIGHT: Pixels = px(52.);
+/// The longest Enter and clicks wait on the language server on All; after it the files and
+/// actions already listed can be picked, and a late answer still joins the list.
+const SYMBOL_WAIT_CAP: Duration = Duration::from_secs(2);
 /// Results per group on the All tab, so one source can't push the others off.
 const ALL_TAB_GROUP_LIMIT: usize = 8;
 
@@ -257,7 +280,7 @@ impl Tab {
             Tab::Symbols => "Search symbols…",
             Tab::Actions => "Search actions…",
             Tab::Locations => "Search recent locations…",
-            Tab::Recent => "Search recent files…",
+            Tab::Recent => "Filter files and tool windows",
             Tab::All | Tab::Hooks => "Classes, files, symbols, actions",
         }
     }
@@ -283,20 +306,64 @@ impl Tab {
 
 pub struct SearchEverywhere {
     picker: Entity<Picker<SearchDelegate>>,
-    /// Recent Files' left column: every panel, as PhpStorm lists tool windows.
-    tool_windows: Vec<ToolWindow>,
+    /// The whole popup: Tab and Shift-Tab wrap inside it.
+    scope: FocusHandle,
     /// Switcher: the modifiers held when it opened; releasing them opens the pick.
     init_modifiers: Option<gpui::Modifiers>,
     /// The card: dragging the header moves it, the corner grip resizes it.
     frame: Frame,
+    /// Clears `SearchDelegate::indexing` once every worktree that was still scanning is done;
+    /// dropping it (closing the popup) cancels the wait.
+    _scan: Task<()>,
+    project: Entity<Project>,
+    /// Recent Files: the file the preview is for (it may still be loading).
+    wanted: Option<PreviewTarget>,
+    /// Recent Files: the read-only editor showing `wanted`, once its buffer is open.
+    preview: Option<RecentPreview>,
+    /// Opens `wanted`'s buffer after `PREVIEW_DEBOUNCE`; replacing it cancels the load before.
+    _preview_load: Task<()>,
+    /// Every file whose buffer a preview load asked for.
+    #[cfg(test)]
+    preview_loads: Vec<ProjectPath>,
+}
+
+/// Files taken off Recent Files with "remove from list", for this session. The workspace also
+/// keeps a persisted history (a private field) that lists them again after a restart.
+#[derive(Default)]
+struct HiddenRecent(HashSet<ProjectPath>);
+
+impl gpui::Global for HiddenRecent {}
+
+/// What the Recent Files preview shows: a file, at the place it was last left.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct PreviewTarget {
+    project_path: ProjectPath,
+    /// The row of the newest recorded place in the file; `None` when none is known.
+    row: Option<u32>,
+    /// The row's label (`dir/name`), for the preview header.
+    label: SharedString,
+}
+
+struct RecentPreview {
+    editor: Entity<Editor>,
+    /// Keeps the keyboard in the filter when the preview is clicked.
+    _focus: Subscription,
 }
 
 struct ToolWindow {
     name: SharedString,
     icon: IconName,
     toggle: Box<dyn Action>,
-    /// The key that toggles it, as text ("⌘1"); empty when unbound.
-    shortcut: String,
+}
+
+impl Clone for ToolWindow {
+    fn clone(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            icon: self.icon,
+            toggle: self.toggle.boxed_clone(),
+        }
+    }
 }
 
 /// On a light theme, `color` darkened until it reads at `min`:1 on the popup, on a hovered row
@@ -318,9 +385,15 @@ fn readable_in_popup(color: Hsla, min: f32, picked: bool, cx: &App) -> Hsla {
     .fold(color, |color, wash| readable_on_min(color, wash, min))
 }
 
+/// `tool_window_color_on` for a row at rest (the tests' reference).
+#[cfg(test)]
+fn tool_window_color(name: &str, cx: &App) -> Hsla {
+    tool_window_color_on(name, false, cx)
+}
+
 /// PhpStorm tints each tool window's icon; the ones Zenith has get the same hue, adjusted on
 /// a light theme so it reads.
-fn tool_window_color(name: &str, cx: &App) -> Hsla {
+fn tool_window_color_on(name: &str, picked: bool, cx: &App) -> Hsla {
     let hue = match name {
         "Commit" => rgb(0xe5a948),
         "Project" => rgb(0x4fb8c4),
@@ -333,8 +406,7 @@ fn tool_window_color(name: &str, cx: &App) -> Hsla {
         "Agents" | "Agent" => rgb(zenith_ui::tokens::AGENT),
         _ => cx.theme().colors().text_muted,
     };
-    // Tool-window rows are hovered, never picked.
-    readable_in_popup(hue, MIN_ICON_CONTRAST, false, cx)
+    readable_in_popup(hue, MIN_ICON_CONTRAST, picked, cx)
 }
 
 /// The split marker on the picked file row.
@@ -364,9 +436,6 @@ fn row_text_color(cx: &App) -> Hsla {
     readable_in_popup(cx.theme().colors().text_muted, MIN_TEXT_CONTRAST, true, cx)
 }
 
-/// Recent Files' left column of tool windows, in rems.
-const TOOL_WINDOWS_WIDTH: f32 = 12.;
-
 fn tool_windows(workspace: &Workspace, window: &Window, cx: &App) -> Vec<ToolWindow> {
     [
         workspace.left_dock(),
@@ -378,10 +447,6 @@ fn tool_windows(workspace: &Workspace, window: &Window, cx: &App) -> Vec<ToolWin
     .filter(|panel| panel.enabled(cx))
     .filter_map(|panel| {
         let toggle = panel.toggle_action(window, cx);
-        let shortcut = window
-            .highest_precedence_binding_for_action(&*toggle)
-            .map(|_| window.keystroke_text_for(&*toggle, cx))
-            .unwrap_or_default();
         Some(ToolWindow {
             name: panel
                 .icon_tooltip(window, cx)?
@@ -389,14 +454,18 @@ fn tool_windows(workspace: &Workspace, window: &Window, cx: &App) -> Vec<ToolWin
                 .to_string()
                 .into(),
             icon: panel.icon(window, cx)?,
-            shortcut,
             toggle,
         })
     })
     .collect()
 }
 
-impl ModalView for SearchEverywhere {}
+impl ModalView for SearchEverywhere {
+    // The boards dim the window behind the popup (UI-14 §10 Q1, owner 2026-12-09).
+    fn fade_out_background(&self) -> bool {
+        true
+    }
+}
 impl EventEmitter<DismissEvent> for SearchEverywhere {}
 
 impl Focusable for SearchEverywhere {
@@ -406,12 +475,18 @@ impl Focusable for SearchEverywhere {
 }
 
 impl SearchEverywhere {
-    /// Opens on `tab`; asking for the tab already shown closes the modal, asking
-    /// for another switches to it (⇧⇧ then ⌘⇧A goes All → Actions).
+    /// Opens on `tab`; asking for the tab already shown closes the modal (on Recent Files it
+    /// flips Opened | Edited instead), asking for another switches to it (⇧⇧ then ⌘⇧A goes
+    /// All → Actions).
     fn open(workspace: &mut Workspace, tab: Tab, window: &mut Window, cx: &mut Context<Workspace>) {
         if let Some(modal) = workspace.active_modal::<Self>(cx) {
             if modal.read(cx).picker.read(cx).delegate.tab == tab {
-                workspace.hide_modal(window, cx);
+                if tab == Tab::Recent {
+                    // PhpStorm: ⌘E again flips Opened and Edited.
+                    modal.update(cx, |modal, cx| modal.set_edited_only(None, window, cx));
+                } else {
+                    workspace.hide_modal(window, cx);
+                }
             } else {
                 modal.update(cx, |modal, cx| modal.switch_tab(tab, window, cx));
             }
@@ -424,12 +499,30 @@ impl SearchEverywhere {
         let workspace_handle = cx.entity().downgrade();
         let project = workspace.project().clone();
         // Read now: the delegate first matches while this workspace is mid-update.
+        let recent_locations = recent_locations(workspace, cx);
+        let cursor_rows = open_cursor_rows(workspace, cx);
+        // A file removed from the list stays out until it is used again.
+        let live = live_paths(workspace, cx);
+        cx.default_global::<HiddenRecent>()
+            .0
+            .retain(|project_path| !live.contains(project_path));
         let recent_files = workspace
-            .recent_navigation_history(Some(RECENT_FILES_LIMIT), cx)
+            .recent_navigation_history(None, cx)
             .into_iter()
             .map(|(project_path, _)| project_path)
+            .filter(|project_path| !cx.global::<HiddenRecent>().0.contains(project_path))
+            .take(RECENT_FILES_LIMIT)
             .collect();
-        let recent_locations = recent_locations(workspace, cx);
+        // Worktrees still reading their files: the popup warns that results may be incomplete.
+        let scans = project
+            .read(cx)
+            .visible_worktrees(cx)
+            .filter_map(|worktree| {
+                let worktree = worktree.read(cx);
+                let scanning = worktree.scan_id() > worktree.completed_scan_id();
+                scanning.then(|| worktree.as_local().map(|local| local.scan_complete()))?
+            })
+            .collect::<Vec<_>>();
         // Deferred: some panels' `icon` (e.g. the terminal's) read the workspace,
         // which is mid-update here and would panic.
         let workspace_for_tools = workspace_handle.clone();
@@ -440,18 +533,23 @@ impl SearchEverywhere {
             let tool_windows = tool_windows(workspace.read(cx), window, cx);
             if let Some(modal) = workspace.read(cx).active_modal::<Self>(cx) {
                 modal.update(cx, |modal, cx| {
-                    modal.tool_windows = tool_windows;
+                    modal.picker.update(cx, |picker, cx| {
+                        picker.delegate.tool_windows = tool_windows;
+                        // The tool-window rows join the list.
+                        picker.refresh(window, cx);
+                    });
                     cx.notify();
                 });
             }
         });
         workspace.toggle_modal(window, cx, move |window, cx| {
-            let this = Self::new(
+            let mut this = Self::new(
                 tab,
                 workspace_handle,
                 project,
                 recent_files,
                 recent_locations,
+                cursor_rows,
                 previous_focus_handle,
                 window,
                 cx,
@@ -459,6 +557,7 @@ impl SearchEverywhere {
             if tab == Tab::Locations {
                 this.load_closed_file_snippets(cx);
             }
+            this.watch_scans(scans, window, cx);
             this
         });
     }
@@ -469,6 +568,7 @@ impl SearchEverywhere {
         project: Entity<Project>,
         recent_files: Vec<ProjectPath>,
         recent_locations: Vec<Location>,
+        cursor_rows: Vec<(ProjectPath, u32)>,
         previous_focus_handle: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -486,34 +586,269 @@ impl SearchEverywhere {
         let delegate = SearchDelegate {
             modal: cx.entity().downgrade(),
             workspace,
-            project,
+            project: project.clone(),
             recent_files,
             recent_locations,
+            cursor_rows,
             previous_focus_handle,
             tab,
             commands,
             symbols: Vec::new(),
+            tool_windows: Vec::new(),
+            agent_buffers: agent_files::agent_buffers(project.entity_id(), cx),
             matches: Vec::new(),
             selected_ix: 0,
             latest_query: String::new(),
             file_target: None,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             edited_only: false,
+            keep_selection_once: false,
+            header_width: None,
             select_previous_file: false,
             all_filter: AllFilter::default(),
+            focus: None,
+            include_non_project: false,
+            indexing: false,
+            searching: false,
+            symbol_cache: None,
+            symbol_task: Task::ready(()),
+            symbol_cap: Task::ready(()),
         };
-        let picker = cx.new(|cx| Picker::uniform_list(delegate, window, cx).embedded());
+        // A list, not a uniform list: the group headers are shorter than the rows.
+        let picker = cx.new(|cx| Picker::list(delegate, window, cx).embedded());
         Self {
             picker,
-            tool_windows: Vec::new(),
+            scope: cx.focus_handle(),
             init_modifiers: None,
             frame: Frame::default(),
+            _scan: Task::ready(()),
+            project,
+            wanted: None,
+            preview: None,
+            _preview_load: Task::ready(()),
+            #[cfg(test)]
+            preview_loads: Vec::new(),
         }
+    }
+
+    /// Shows the indexing warning until every scan in `scans` is done, then searches again
+    /// so the files read meanwhile count.
+    fn watch_scans(
+        &mut self,
+        scans: Vec<impl Future<Output = ()> + 'static>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if scans.is_empty() {
+            return;
+        }
+        self.picker
+            .update(cx, |picker, _| picker.delegate.indexing = true);
+        self._scan = cx.spawn_in(window, async move |this, cx| {
+            for scan in scans {
+                scan.await;
+            }
+            this.update_in(cx, |this, window, cx| {
+                this.picker.update(cx, |picker, cx| {
+                    picker.delegate.indexing = false;
+                    // Symbols asked for while the files were read may have been left out.
+                    picker.delegate.symbol_cache = None;
+                    // The Recent popups list history: a new search would only reset the pick.
+                    if picker.delegate.on_strip_tab() {
+                        picker.refresh(window, cx);
+                    }
+                    cx.notify();
+                });
+                cx.notify();
+            })
+            .log_err();
+        });
+    }
+
+    /// The popup's "Include non-project items": ignored files and symbols outside the project.
+    fn toggle_non_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker.update(cx, |picker, cx| {
+            picker.delegate.include_non_project = !picker.delegate.include_non_project;
+            picker.delegate.symbol_cache = None;
+            picker.refresh(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Recent Files' Opened | Edited switch; `None` flips it.
+    fn set_edited_only(
+        &mut self,
+        edited_only: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker.update(cx, |picker, cx| {
+            let delegate = &mut picker.delegate;
+            delegate.edited_only = edited_only.unwrap_or(!delegate.edited_only);
+            picker.refresh(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Points the Recent Files preview at `target` (`None`: nothing to show, so no buffer is
+    /// opened). The buffer opens after `PREVIEW_DEBOUNCE` of rest, and a newer target cancels
+    /// the load still waiting.
+    fn show_preview(
+        &mut self,
+        target: Option<PreviewTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.wanted == target {
+            return;
+        }
+        self.wanted = target.clone();
+        // At once: the header names `wanted`, so an old file's text must not sit under it.
+        self.preview = None;
+        cx.notify();
+        let Some(target) = target else {
+            self._preview_load = Task::ready(());
+            return;
+        };
+        let project = self.project.clone();
+        self._preview_load = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(PREVIEW_DEBOUNCE).await;
+            #[cfg(test)]
+            this.update(cx, |this, _| {
+                this.preview_loads.push(target.project_path.clone())
+            })
+            .log_err();
+            let open = project.update(cx, |project, cx| {
+                project.open_buffer(target.project_path.clone(), cx)
+            });
+            let Some(buffer) = open.await.log_err() else {
+                // The old editor is another file's: better none than a wrong one.
+                this.update(cx, |this, cx| {
+                    if this.wanted.as_ref() == Some(&target) {
+                        this.preview = None;
+                        cx.notify();
+                    }
+                })
+                .log_err();
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.set_preview_editor(target, buffer, window, cx)
+            })
+            .log_err();
+        });
+    }
+
+    /// Shows `buffer` read-only, scrolled to the target's row and the row tinted. Dropped when
+    /// the selection moved on while the buffer was opening.
+    fn set_preview_editor(
+        &mut self,
+        target: PreviewTarget,
+        buffer: Entity<language::Buffer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.wanted.as_ref() != Some(&target) {
+            return;
+        }
+        // No project: the preview is for looking, so no language server is told about the file
+        // and a right-click has no menu to take the keyboard.
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::for_buffer(buffer, None, window, cx);
+            editor.set_read_only(true);
+            editor
+        });
+        let row = target.row.unwrap_or(0);
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let start = snapshot.clip_point(Point::new(row, 0), Bias::Left);
+            let end = snapshot.clip_point(Point::new(start.row, u32::MAX), Bias::Left);
+            if target.row.is_some() {
+                editor.highlight_background(
+                    HighlightKey::PickerPreview,
+                    &[snapshot.anchor_before(start)..snapshot.anchor_after(end)],
+                    |_, theme| theme.colors().editor_active_line_background,
+                    cx,
+                );
+            }
+            editor.change_selections(
+                SelectionEffects::scroll(Autoscroll::center()),
+                window,
+                cx,
+                |selections| selections.select_ranges([start..start]),
+            );
+        });
+        // The keyboard stays in the filter: a click on the preview must not strand it there.
+        let focus = cx.on_focus(&editor.focus_handle(cx), window, |this, window, cx| {
+            this.picker.focus_handle(cx).focus(window, cx)
+        });
+        self.preview = Some(RecentPreview {
+            editor,
+            _focus: focus,
+        });
+        cx.notify();
+    }
+
+    /// ⌘⌫ on Recent Files: the picked file leaves the list now, and stays out (and out of the
+    /// panes' history) until it is opened again; a file still open in a tab is open, so it
+    /// comes back.
+    fn remove_from_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // With text in the filter ⌘⌫ keeps its macOS meaning: it clears the filter.
+        if !self.picker.read(cx).query(cx).is_empty() {
+            cx.propagate();
+            return;
+        }
+        let removed = self.picker.update(cx, |picker, _| {
+            let delegate = &mut picker.delegate;
+            if delegate.tab != Tab::Recent {
+                return None;
+            }
+            let Some(SearchMatch::File { project_path, .. }) =
+                delegate.matches.get(delegate.selected_ix)
+            else {
+                return None;
+            };
+            let project_path = project_path.clone();
+            delegate.recent_files.retain(|path| *path != project_path);
+            delegate.keep_selection_once = true;
+            // The row below slides up into this one; with no file below, the pick goes up.
+            if !matches!(
+                delegate.matches.get(delegate.selected_ix + 1),
+                Some(SearchMatch::File { .. })
+            ) {
+                delegate.selected_ix = delegate.selected_ix.saturating_sub(1);
+            }
+            Some(project_path)
+        });
+        let Some(project_path) = removed else {
+            // Not a file: ⌘⌫ keeps its meaning in the filter.
+            cx.propagate();
+            return;
+        };
+        cx.default_global::<HiddenRecent>()
+            .0
+            .insert(project_path.clone());
+        if let Some(workspace) = self.picker.read(cx).delegate.workspace.upgrade() {
+            workspace.update(cx, |workspace, cx| {
+                for pane in workspace.panes().to_vec() {
+                    pane.update(cx, |pane, cx| {
+                        pane.remove_navigation_history_paths(
+                            &std::iter::once(project_path.clone()).collect(),
+                            cx,
+                        )
+                    });
+                }
+            });
+        }
+        self.picker
+            .update(cx, |picker, cx| picker.refresh(window, cx));
+        cx.notify();
     }
 
     fn switch_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.picker.update(cx, |picker, cx| {
             picker.delegate.tab = tab;
+            picker.delegate.symbol_cache = None;
             picker.refresh_placeholder(window, cx);
             picker.refresh(window, cx);
         });
@@ -521,12 +856,21 @@ impl SearchEverywhere {
     }
 
     fn cycle_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        // The Recent popups have no tab strip: Tab must not leave them.
-        if matches!(
-            self.picker.read(cx).delegate.tab,
-            Tab::Recent | Tab::Locations
-        ) {
-            return;
+        // The Recent popups have no tab strip: Tab walks their controls (the filter, the
+        // Opened | Edited switch) and must not leave them.
+        match self.picker.read(cx).delegate.tab {
+            Tab::Recent => {
+                // Two stops, the filter and the switch: each step goes to the other.
+                let filter = self.picker.focus_handle(cx);
+                if filter.is_focused(window) {
+                    zenith_ui::move_focus(&self.scope, true, window, cx);
+                } else {
+                    filter.focus(window, cx);
+                }
+                return;
+            }
+            Tab::Locations => return,
+            _ => {}
         }
         let tab = self.picker.read(cx).delegate.tab.cycle(step);
         self.switch_tab(tab, window, cx);
@@ -536,32 +880,56 @@ impl SearchEverywhere {
 impl Render for SearchEverywhere {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current_tab = self.picker.read(cx).delegate.tab;
-        let border = cx.theme().colors().border_variant;
         let header = match current_tab {
-            Tab::Recent | Tab::Locations => {
-                self.render_popup_header(current_tab, cx).into_any_element()
-            }
+            // Their whole header is the picker's editor row (`render_editor`).
+            Tab::Recent | Tab::Locations => div().into_any_element(),
             _ => h_flex()
-                .p_1()
-                .gap_1()
-                .border_b_1()
-                .border_color(border)
-                .children(
-                    Tab::ORDER
-                        .into_iter()
-                        .filter(|tab| tab.is_ready())
-                        .map(|tab| {
-                            Button::new(tab.label(), tab.label())
-                                .label_size(LabelSize::Small)
-                                .toggle_state(tab == current_tab)
-                                .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                                .disabled(!tab.is_ready())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.switch_tab(tab, window, cx)
-                                }))
-                        }),
+                .pt(px(10.))
+                .px(px(12.))
+                .pb(px(6.))
+                .gap(px(2.))
+                .child(
+                    h_flex()
+                        .id("zenith-se-tabs")
+                        .role(Role::TabList)
+                        .aria_label("Search categories")
+                        .gap(px(2.))
+                        .children(Tab::ORDER.into_iter().map(|tab| {
+                            let enabled = tab.is_ready();
+                            se_view::tab(tab.label(), tab == current_tab, enabled, cx).when(
+                                enabled,
+                                |this| {
+                                    this.on_click(cx.listener(move |this, _, window, cx| {
+                                        this.switch_tab(tab, window, cx)
+                                    }))
+                                },
+                            )
+                        })),
                 )
                 .child(div().flex_1())
+                .when(
+                    matches!(
+                        current_tab,
+                        Tab::All | Tab::Classes | Tab::Files | Tab::Symbols
+                    ),
+                    |this| {
+                        let include = self.picker.read(cx).delegate.include_non_project;
+                        this.child(
+                            div()
+                                .debug_selector(|| "zenith-se-non-project".into())
+                                .mr(px(8.))
+                                .child(
+                                    ZCheckbox::new("zenith-se-non-project-box", include.into())
+                                        .label("Include non-project items")
+                                        .on_click(cx.listener(
+                                            |this, _: &ui::ToggleState, window, cx| {
+                                                this.toggle_non_project(window, cx)
+                                            },
+                                        )),
+                                ),
+                        )
+                    },
+                )
                 .when(current_tab == Tab::All, |this| {
                     this.child(
                         div()
@@ -576,42 +944,158 @@ impl Render for SearchEverywhere {
         } else {
             PopupKind::Search
         };
-        // The list and its footer fill the card, beside the tool-window column in Recent Files.
+        // The list and its footer fill the card.
         let (width, height) = self.frame.size(kind, window, cx);
         let inner = width - popup::BORDER;
-        let picker_width = if current_tab == Tab::Recent {
-            inner - rems(TOOL_WINDOWS_WIDTH).to_pixels(window.rem_size())
-        } else {
-            inner
-        };
-        self.picker.update(cx, |picker, cx| {
-            picker.set_embedded_size((picker_width, height), cx)
-        });
         let body = if current_tab == Tab::Recent {
-            h_flex()
-                .items_start()
-                .child(self.render_tool_windows(cx))
-                .child(div().flex_1().min_w_0().child(self.picker.clone()))
-                .into_any_element()
+            self.render_recent_body(inner, height, window, cx)
         } else {
+            self.picker.update(cx, |picker, cx| {
+                picker.delegate.focus = Some(picker.focus_handle(cx));
+                picker.set_embedded_size((inner, height), cx)
+            });
             self.picker.clone().into_any_element()
         };
         let root = v_flex()
+            .track_focus(&self.scope)
+            // `scope` is only a container for `move_focus`: a click on the popup's own chrome
+            // (header, title, footer, grip) must not move the keyboard to it. Runs before the
+            // tracked element's own focus-on-click, which honours this.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .key_context("SearchEverywhere")
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(1, window, cx)))
             .on_action(
                 cx.listener(|this, _: &PreviousTab, window, cx| this.cycle_tab(-1, window, cx)),
-            );
-        self.frame.render(
-            kind,
-            root,
-            header,
-            body,
-            |this: &mut Self| &mut this.frame,
-            window,
-            cx,
-        )
+            )
+            .on_action(cx.listener(|this, _: &ToggleNonProjectItems, window, cx| {
+                this.toggle_non_project(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleEditedOnly, window, cx| {
+                if this.picker.read(cx).delegate.tab == Tab::Recent {
+                    this.set_edited_only(None, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RemoveFromRecent, window, cx| {
+                this.remove_from_recent(window, cx)
+            }));
+        self.frame
+            .render(
+                kind,
+                root,
+                header,
+                body,
+                |this: &mut Self| &mut this.frame,
+                window,
+                cx,
+            )
+            .id("zenith-search-popup")
+            .role(Role::Dialog)
+            .aria_label(current_tab.label())
+    }
+}
+
+impl SearchEverywhere {
+    /// Recent Files' body: the list column (the header row overflows it to span the popup),
+    /// the preview beside it below the header, and the footer under both.
+    fn render_recent_body(
+        &mut self,
+        inner: Pixels,
+        height: Option<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let list_width = RECENT_LIST_WIDTH.min(inner);
+        let row_height = height.unwrap_or(px(600.)) - se_view::RECENT_FOOTER_HEIGHT;
+        let hints = self.picker.update(cx, |picker, cx| {
+            picker.delegate.focus = Some(picker.focus_handle(cx));
+            picker.delegate.header_width = Some(inner);
+            picker.set_embedded_size((list_width, Some(row_height)), cx);
+            picker.delegate.recent_hints(window)
+        });
+        let preview = self.render_preview(cx);
+        v_flex()
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(row_height)
+                    .items_start()
+                    .child(div().flex_none().w(list_width).child(self.picker.clone()))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(div().flex_none().h(RECENT_HEADER_HEIGHT))
+                            .child(preview),
+                    ),
+            )
+            .child(se_view::recent_footer(hints, cx))
+            .into_any_element()
+    }
+
+    /// The preview beside the list: the picked file's header, then its text, read-only, at the
+    /// place it was last left.
+    fn render_preview(&self, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors();
+        let delegate = &self.picker.read(cx).delegate;
+        let muted = Color::Custom(row_text_color(cx));
+        let picked_file = matches!(
+            delegate.matches.get(delegate.selected_ix),
+            Some(SearchMatch::File { .. })
+        );
+        let content = match (&self.wanted, &self.preview) {
+            (Some(target), preview) => {
+                let (name, folder, _) = split_path_label(&target.label, &[]);
+                let pill = match target.row {
+                    Some(row) => format!("line {} \u{b7} last position", row + 1),
+                    None => "start of file".to_string(),
+                };
+                let icon = FileFinderSettings::get_global(cx)
+                    .file_icons
+                    .then(|| FileIcons::get_icon(Path::new(&name), cx))
+                    .flatten()
+                    .map(|icon| {
+                        Icon::from_path(icon)
+                            .color(Color::Custom(row_icon_color(cx)))
+                            .into_any_element()
+                    });
+                v_flex()
+                    .size_full()
+                    .child(se_view::preview_header(
+                        icon,
+                        name.into(),
+                        folder,
+                        pill,
+                        muted,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .children(preview.as_ref().map(|preview| preview.editor.clone())),
+                    )
+                    .into_any_element()
+            }
+            (None, _) if picked_file => div().into_any_element(),
+            // A tool window is picked, or nothing is listed.
+            (None, _) if delegate.matches.is_empty() => div().into_any_element(),
+            (None, _) => se_view::no_preview(),
+        };
+        div()
+            .id("zenith-recent-preview")
+            .debug_selector(|| "zenith-recent-preview".into())
+            .role(Role::Group)
+            .aria_label("Preview")
+            .flex_1()
+            .min_h_0()
+            .border_l_1()
+            .border_color(c.border_variant)
+            .bg(c.editor_background)
+            .child(content)
+            .into_any_element()
     }
 }
 
@@ -739,113 +1223,23 @@ impl SearchEverywhere {
         };
         if !event.modified() || !init_modifiers.is_subset_of(event) {
             self.init_modifiers = None;
-            if self.picker.read(cx).delegate.matches.is_empty() {
+            // The Switcher opens a file: with none listed (tool windows only) letting go of
+            // ⌃ just closes, and never toggles a panel.
+            let has_file = self
+                .picker
+                .read(cx)
+                .delegate
+                .matches
+                .iter()
+                .any(|row| matches!(row, SearchMatch::File { .. }));
+            if !has_file {
                 cx.emit(DismissEvent);
             } else {
+                // Enter goes to the query, not to a control the pointer focused meanwhile.
+                self.picker.focus_handle(cx).focus(window, cx);
                 window.dispatch_action(menu::Confirm.boxed_clone(), cx);
             }
         }
-    }
-
-    /// PhpStorm's popup title row: "Recent Files  [ ] Show edited only".
-    fn render_popup_header(&self, tab: Tab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let edited_only = self.picker.read(cx).delegate.edited_only;
-        h_flex()
-            .debug_selector(|| "zenith-popup-header".into())
-            .h_11()
-            .px_4()
-            .justify_between()
-            .bg(popup_band(cx))
-            .child(Label::new(tab.label()).weight(gpui::FontWeight::SEMIBOLD))
-            .when(tab == Tab::Recent, |this| {
-                this.child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            ui::Checkbox::new("zenith-edited-only", edited_only.into())
-                                .label("Show edited only")
-                                .label_size(LabelSize::Small)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.picker.update(cx, |picker, cx| {
-                                        picker.delegate.edited_only = !picker.delegate.edited_only;
-                                        picker.refresh(window, cx);
-                                    });
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Label::new(if cfg!(target_os = "macos") {
-                                "⌘E"
-                            } else {
-                                "Ctrl+E"
-                            })
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                        ),
-                )
-            })
-    }
-
-    /// PhpStorm lists the tool windows beside the recent files.
-    fn render_tool_windows(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        v_flex()
-            .debug_selector(|| "zenith-tool-windows".into())
-            .w(rems(TOOL_WINDOWS_WIDTH))
-            .flex_none()
-            .py_1()
-            .border_r_1()
-            .border_color(cx.theme().colors().border_variant)
-            .children(
-                self.tool_windows
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, tool_window)| {
-                        let toggle = tool_window.toggle.boxed_clone();
-                        ListItem::new(("zenith-tool-window", ix))
-                            .inset(true)
-                            .spacing(ListItemSpacing::Sparse)
-                            .start_slot(
-                                Icon::new(tool_window.icon)
-                                    .size(IconSize::Small)
-                                    .color(Color::Custom(tool_window_color(&tool_window.name, cx))),
-                            )
-                            .child(Label::new(tool_window.name.clone()).truncate())
-                            .when(!tool_window.shortcut.is_empty(), |item| {
-                                item.end_slot(
-                                    Label::new(tool_window.shortcut.clone()).color(Color::Muted),
-                                )
-                            })
-                            .on_click(cx.listener(move |_, _, window, cx| {
-                                cx.emit(DismissEvent);
-                                window.dispatch_action(toggle.boxed_clone(), cx);
-                            }))
-                    }),
-            )
-            .child(
-                div()
-                    .mt_1()
-                    .pt_1()
-                    .border_t_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .child(
-                        ListItem::new("zenith-recent-locations")
-                            .inset(true)
-                            .spacing(ListItemSpacing::Sparse)
-                            .child(Label::new("Recent Locations"))
-                            .end_slot(
-                                Label::new(if cfg!(target_os = "macos") {
-                                    "⇧⌘E"
-                                } else {
-                                    "Ctrl+Shift+E"
-                                })
-                                .color(Color::Muted),
-                            )
-                            .on_click(cx.listener(|_, _, window, cx| {
-                                cx.emit(DismissEvent);
-                                window.dispatch_action(RecentLocations.boxed_clone(), cx);
-                            })),
-                    ),
-            )
     }
 }
 
@@ -870,6 +1264,72 @@ enum SearchMatch {
         label: SharedString,
         positions: Vec<usize>,
     },
+    /// Index into `SearchDelegate::tool_windows` (Recent Files).
+    ToolWindow(usize),
+    /// A group's caps heading on the All tab ("3 of 8"). Not a result: it cannot be picked
+    /// or opened.
+    Header {
+        kind: &'static str,
+        shown: usize,
+        total: usize,
+    },
+}
+
+/// The tag at the right end of a Recent Files row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RecentTag {
+    Edited,
+    Agent,
+}
+
+impl RecentTag {
+    /// What assistive technology announces after the file's name: the tag's meaning.
+    fn description(self) -> &'static str {
+        match self {
+            RecentTag::Edited => "Edited",
+            RecentTag::Agent => "Agent changed",
+        }
+    }
+}
+
+/// Whether the file has unsaved or undoable changes in this session (the "edited" tag).
+fn is_edited(project: &Project, project_path: &ProjectPath, cx: &App) -> bool {
+    project
+        .get_open_buffer(project_path, cx)
+        .is_some_and(|buffer| {
+            let buffer = buffer.read(cx);
+            buffer.is_dirty() || buffer.peek_undo_stack().is_some()
+        })
+}
+
+/// Recent Files' list: the files, then the tool windows, each group under a heading (which
+/// carries no count) and skipped when empty.
+fn recent_sections(
+    files_kind: &'static str,
+    files: Vec<SearchMatch>,
+    tools: Vec<SearchMatch>,
+) -> Vec<SearchMatch> {
+    let mut rows = Vec::with_capacity(files.len() + tools.len() + 2);
+    for (kind, group) in [(files_kind, files), ("Tool windows", tools)] {
+        if !group.is_empty() {
+            rows.push(SearchMatch::Header {
+                kind,
+                shown: 0,
+                total: 0,
+            });
+            rows.extend(group);
+        }
+    }
+    rows
+}
+
+/// What the language server answered for `query` on the All tab, kept so the search that
+/// follows its arrival (a `Picker::list` only recounts its rows on a new search) needs no
+/// second request.
+struct SymbolCache {
+    query: String,
+    symbols: Vec<Symbol>,
+    matches: Vec<StringMatch>,
 }
 
 /// A place visited: file and 0-based row, newest first in `recent_locations`.
@@ -931,6 +1391,45 @@ fn recent_locations(workspace: &Workspace, cx: &App) -> Vec<Location> {
         .collect()
 }
 
+/// The files the panes use now: open in a tab, or with an entry in a navigation history. The
+/// workspace's persisted history (private) is not counted: it is what "remove from list" hides.
+fn live_paths(workspace: &Workspace, cx: &App) -> HashSet<ProjectPath> {
+    let mut live = HashSet::default();
+    for pane in workspace.panes() {
+        let pane = pane.read(cx);
+        live.extend(pane.items().filter_map(|item| item.project_path(cx)));
+        pane.nav_history()
+            .for_each_entry(cx, &mut |_, (project_path, _)| {
+                live.insert(project_path);
+            });
+    }
+    live
+}
+
+/// The cursor's row in every file open in an editor of any pane (the active pane's first).
+fn open_cursor_rows(workspace: &Workspace, cx: &App) -> Vec<(ProjectPath, u32)> {
+    let mut rows = Vec::new();
+    let active = workspace.active_pane();
+    let panes =
+        std::iter::once(active).chain(workspace.panes().iter().filter(|pane| *pane != active));
+    for pane in panes {
+        for item in pane.read(cx).items() {
+            let (Some(editor), Some(project_path)) =
+                (item.act_as::<Editor>(cx), item.project_path(cx))
+            else {
+                continue;
+            };
+            let editor = editor.read(cx);
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let row = snapshot
+                .summary_for_anchor::<Point>(&editor.selections.newest_anchor().head())
+                .row;
+            rows.push((project_path, row));
+        }
+    }
+    rows
+}
+
 /// Line `row` without its indent, or `None` when it is blank or past the end.
 fn line_snippet(snapshot: &text::BufferSnapshot, row: u32) -> Option<SharedString> {
     if row > snapshot.max_point().row {
@@ -949,6 +1448,9 @@ pub struct SearchDelegate {
     project: Entity<Project>,
     recent_files: Vec<ProjectPath>,
     recent_locations: Vec<Location>,
+    /// Where the cursor of each file open in an editor is (0-based row): the preview's place
+    /// for it, which the navigation history only knows after a jump.
+    cursor_rows: Vec<(ProjectPath, u32)>,
     previous_focus_handle: FocusHandle,
     tab: Tab,
     commands: Vec<Command>,
@@ -959,12 +1461,38 @@ pub struct SearchDelegate {
     /// Where to land from a `file:row:column` or `file:start-end` query.
     file_target: Option<FileTarget>,
     cancel_flag: Arc<AtomicBool>,
-    /// Recent Files' "Show edited only".
+    /// Recent Files' Opened | Edited switch: on = the files changed this session.
     edited_only: bool,
+    /// The next search keeps the pick where it is (a file was removed from the list).
+    keep_selection_once: bool,
+    /// Recent Files: the popup's whole inner width, which the header row spans although the
+    /// picker holding it is only the list column wide.
+    header_width: Option<Pixels>,
+    /// Recent Files' tool-window rows (the panels; set once the workspace can be read).
+    tool_windows: Vec<ToolWindow>,
+    /// Buffers an agent changed and nobody reviewed yet; the "agent" tag. Read once when the
+    /// popup opens, from the source the umbrella installs (`agent_files`).
+    agent_buffers: HashSet<text::BufferId>,
+
     /// Switcher: start on the second recent file (the one before the current).
     select_previous_file: bool,
     /// Groups the All tab shows.
     all_filter: AllFilter,
+    /// The query field's focus handle (set while the modal renders; the footer reads the
+    /// keys bound in its context from it).
+    focus: Option<FocusHandle>,
+    /// "Include non-project items": ignored files, and symbols outside the project.
+    include_non_project: bool,
+    /// A worktree was still scanning when the popup opened: results may be incomplete.
+    indexing: bool,
+    /// The latest query has not been answered yet, so an empty list is not "nothing found".
+    searching: bool,
+    symbol_cache: Option<SymbolCache>,
+    /// The All tab's language-server request; replacing it cancels the one before.
+    symbol_task: Task<()>,
+    /// Ends the wait on `symbol_task` after `SYMBOL_WAIT_CAP`; replacing it cancels the
+    /// timer of an older search.
+    symbol_cap: Task<()>,
 }
 
 impl SearchDelegate {
@@ -1025,6 +1553,7 @@ impl SearchDelegate {
         if query.is_empty() {
             return Task::ready(Default::default());
         }
+        let include_non_project = self.include_non_project;
         // rust-analyzer takes `path::Name` queries; rank on the last segment only.
         let filter_query = query
             .rsplit_once("::")
@@ -1054,9 +1583,19 @@ impl SearchDelegate {
                 symbols
                     .iter()
                     .map(|symbol| match &symbol.path {
-                        SymbolLocation::InProject(path) => project
-                            .entry_for_path(path, cx)
-                            .is_some_and(|entry| !entry.is_ignored),
+                        SymbolLocation::InProject(path) => {
+                            // A project inside a folder a parent repository ignores is still
+                            // the project (as `search_files` takes it).
+                            let ignored_root = project
+                                .worktree_for_id(path.worktree_id, cx)
+                                .and_then(|worktree| {
+                                    worktree.read(cx).root_entry().map(|e| e.is_ignored)
+                                })
+                                .unwrap_or(false);
+                            project
+                                .entry_for_path(path, cx)
+                                .is_some_and(|entry| ignored_root || !entry.is_ignored)
+                        }
                         SymbolLocation::OutsideProject { .. } => false,
                     })
                     .collect::<Vec<_>>()
@@ -1078,6 +1617,10 @@ impl SearchDelegate {
                 cx.background_executor().clone(),
             )
             .await;
+            // Out-of-project symbols only when asked for; they come last either way.
+            if !include_non_project {
+                matches.retain(|string_match| in_project[string_match.candidate_id]);
+            }
             // Stable: keeps fuzzy order within each group.
             matches.sort_by_key(|string_match| !in_project[string_match.candidate_id]);
             for string_match in &mut matches {
@@ -1137,8 +1680,9 @@ impl SearchDelegate {
         })
     }
 
-    /// Recent Files: the recently opened files, fuzzy-filtered by the query; with
-    /// "Show edited only", just those changed this session.
+    /// Recent Files: the recently opened files, then the tool windows, both fuzzy-filtered by
+    /// the query, each group under its heading; the Edited list has just the files changed
+    /// this session.
     fn search_recent(
         &self,
         query: String,
@@ -1150,15 +1694,7 @@ impl SearchDelegate {
         let recent = self
             .recent_files
             .iter()
-            .filter(|project_path| {
-                !self.edited_only
-                    || project
-                        .get_open_buffer(project_path, cx)
-                        .is_some_and(|buffer| {
-                            let buffer = buffer.read(cx);
-                            buffer.is_dirty() || buffer.peek_undo_stack().is_some()
-                        })
-            })
+            .filter(|project_path| !self.edited_only || is_edited(project, project_path, cx))
             .filter_map(|project_path| {
                 let worktree = project.worktree_for_id(project_path.worktree_id, cx)?;
                 let worktree = worktree.read(cx);
@@ -1173,30 +1709,45 @@ impl SearchDelegate {
                 ))
             })
             .collect::<Vec<_>>();
+        let files_kind = if self.edited_only {
+            "Recently edited files"
+        } else {
+            "Recent files"
+        };
+        let tool_names = self
+            .tool_windows
+            .iter()
+            .map(|tool_window| tool_window.name.clone())
+            .collect::<Vec<_>>();
         if query.is_empty() {
-            return Task::ready(
-                recent
-                    .into_iter()
-                    .map(|(project_path, label)| SearchMatch::File {
-                        project_path,
-                        label,
-                        positions: Vec::new(),
-                    })
-                    .collect(),
-            );
+            let files = recent
+                .into_iter()
+                .map(|(project_path, label)| SearchMatch::File {
+                    project_path,
+                    label,
+                    positions: Vec::new(),
+                })
+                .collect();
+            let tools = (0..tool_names.len()).map(SearchMatch::ToolWindow).collect();
+            return Task::ready(recent_sections(files_kind, files, tools));
         }
         let candidates = recent
             .iter()
             .enumerate()
             .map(|(ix, (_, label))| StringMatchCandidate::new(ix, label))
             .collect::<Vec<_>>();
+        let tool_candidates = tool_names
+            .iter()
+            .enumerate()
+            .map(|(ix, name)| StringMatchCandidate::new(ix, name))
+            .collect::<Vec<_>>();
         let executor = cx.background_executor().clone();
         cx.background_spawn(async move {
-            fuzzy_nucleo::match_strings_async(
+            let files = fuzzy_nucleo::match_strings_async(
                 &candidates,
                 &query,
                 StringMatchOptions::default(),
-                executor,
+                executor.clone(),
             )
             .await
             .into_iter()
@@ -1205,7 +1756,18 @@ impl SearchDelegate {
                 label: string_match.string,
                 positions: string_match.positions,
             })
-            .collect()
+            .collect();
+            let tools = fuzzy_nucleo::match_strings_async(
+                &tool_candidates,
+                &query,
+                StringMatchOptions::default(),
+                executor,
+            )
+            .await
+            .into_iter()
+            .map(|string_match| SearchMatch::ToolWindow(string_match.candidate_id))
+            .collect();
+            recent_sections(files_kind, files, tools)
         })
     }
 
@@ -1221,6 +1783,7 @@ impl SearchDelegate {
         let worktrees = project.visible_worktrees(cx).collect::<Vec<_>>();
         let include_root_name = worktrees.len() > 1;
         let include_ignored = FileFinderSettings::get_global(cx).include_ignored;
+        let include_non_project = self.include_non_project;
 
         if query.is_empty() {
             let recent = self
@@ -1257,9 +1820,10 @@ impl SearchDelegate {
                 let worktree = worktree.read(cx);
                 PathMatchCandidateSet {
                     snapshot: worktree.snapshot(),
-                    include_ignored: include_ignored.unwrap_or_else(|| {
-                        worktree.root_entry().is_some_and(|entry| entry.is_ignored)
-                    }),
+                    include_ignored: include_non_project
+                        || include_ignored.unwrap_or_else(|| {
+                            worktree.root_entry().is_some_and(|entry| entry.is_ignored)
+                        }),
                     include_root_name,
                     candidates: Candidates::Files,
                 }
@@ -1312,13 +1876,201 @@ impl SearchDelegate {
         self.symbols = symbols;
         self.matches = matches;
         self.selected_ix = if std::mem::take(&mut self.select_previous_file) {
-            1.min(self.matches.len().saturating_sub(1))
+            // The file before the current one, else the only file; a heading or a tool window
+            // is never it.
+            let mut files = self
+                .matches
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| matches!(row, SearchMatch::File { .. }))
+                .map(|(ix, _)| ix);
+            let first = files.next();
+            files.next().or(first).unwrap_or(0)
         } else if reset_selection {
             0
         } else {
             self.selected_ix.min(self.matches.len().saturating_sub(1))
         };
+        // Never rest on a heading.
+        self.selected_ix = self.nearest_selectable(self.selected_ix);
+        self.searching = false;
         cx.notify();
+    }
+
+    /// `ix`, or the next row that is a result (the one before when none follows).
+    fn nearest_selectable(&self, ix: usize) -> usize {
+        let selectable =
+            |ix: &usize| !matches!(self.matches.get(*ix), Some(SearchMatch::Header { .. }));
+        (ix..self.matches.len())
+            .find(selectable)
+            .or_else(|| (0..ix.min(self.matches.len())).rev().find(selectable))
+            .unwrap_or(0)
+    }
+
+    /// The strip tabs (not Recent Files or Recent Locations) draw their own empty state.
+    fn on_strip_tab(&self) -> bool {
+        !matches!(self.tab, Tab::Recent | Tab::Locations)
+    }
+
+    /// The query was answered and nothing matched.
+    fn shows_empty_state(&self) -> bool {
+        self.on_strip_tab()
+            && !self.searching
+            && self.matches.is_empty()
+            && !self.latest_query.is_empty()
+    }
+
+    /// Recent Files' filter was answered and nothing matched.
+    fn shows_recent_empty(&self) -> bool {
+        self.tab == Tab::Recent
+            && !self.searching
+            && self.matches.is_empty()
+            && !self.latest_query.is_empty()
+    }
+
+    /// "Nothing matches" and the button that empties the filter.
+    fn render_recent_empty(&self, cx: &mut Context<Picker<Self>>) -> AnyElement {
+        let picker = cx.entity().downgrade();
+        let clear = ZButton::secondary("zenith-recent-clear", "Clear filter").on_click(
+            move |_, window, cx| {
+                picker
+                    .update(cx, |picker, cx| {
+                        picker.set_query("", window, cx);
+                        picker.focus_handle(cx).focus(window, cx);
+                    })
+                    .ok();
+            },
+        );
+        se_view::recent_empty_state(&self.latest_query, clear)
+    }
+
+    /// What the preview shows for row `ix`: a file, at the newest place recorded in it.
+    fn preview_target(&self, ix: usize) -> Option<PreviewTarget> {
+        if self.tab != Tab::Recent {
+            return None;
+        }
+        let SearchMatch::File {
+            project_path,
+            label,
+            ..
+        } = self.matches.get(ix)?
+        else {
+            return None;
+        };
+        // An open file's own cursor, else the newest place recorded in a file that was closed.
+        let row = self
+            .cursor_rows
+            .iter()
+            .find(|(path, _)| path == project_path)
+            .map(|(_, row)| *row)
+            .or_else(|| {
+                self.recent_locations
+                    .iter()
+                    .find(|location| location.project_path == *project_path)
+                    .map(|location| location.row)
+            });
+        Some(PreviewTarget {
+            project_path: project_path.clone(),
+            row,
+            label: label.clone(),
+        })
+    }
+
+    /// Recent Files' and Recent Locations' footer hints, each with the key bound in the filter's context; one with no
+    /// key is left out.
+    fn recent_hints(&self, window: &Window) -> Vec<se_view::Hint> {
+        let keys = |action: &dyn Action| {
+            self.focus
+                .as_ref()
+                .and_then(|focus| KeyCaps::for_action_in(action, focus, window))
+        };
+        [
+            Some((
+                "navigate",
+                KeyCaps::new(vec!["↑".into(), "↓".into()]),
+                "navigate",
+            )),
+            keys(&menu::Confirm).map(|keys| ("open", keys, "open")),
+            keys(&menu::SecondaryConfirm).map(|keys| ("split", keys, "open in split")),
+            // ⌘⌫ clears a filter that has text: only an empty one lets it remove.
+            keys(&RemoveFromRecent)
+                .filter(|_| self.tab == Tab::Recent && self.latest_query.is_empty())
+                .map(|keys| ("remove", keys, "remove from list")),
+            Some((
+                "close",
+                keys(&menu::Cancel).unwrap_or_else(|| KeyCaps::new(vec!["esc".into()])),
+                "close",
+            )),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// "Find in Files" from the empty state: closes this popup, then opens that one holding
+    /// the query. It stays open when the workspace is gone, and seeds only a popup it opened.
+    fn open_find_in_files(&mut self, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let query = self.latest_query.clone();
+        self.dismissed(window, cx);
+        // After the dismissal is handled, so the new popup remembers the editor's focus and
+        // not this popup's search box.
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                find_in_files::FindInFilesModal::open(workspace, false, window, cx);
+                if let Some(modal) = workspace.active_modal::<find_in_files::FindInFilesModal>(cx) {
+                    modal.update(cx, |modal, cx| modal.set_query(&query, window, cx));
+                }
+            });
+        });
+    }
+
+    /// The warning that the files are still being read, inset like a row.
+    fn render_indexing(&self) -> AnyElement {
+        div()
+            .px(px(6.))
+            .pb(px(6.))
+            .child(se_view::indexing_banner())
+            .into_any_element()
+    }
+
+    /// "Nothing found for …", with the buttons that go on: Include non-project items (where
+    /// that widens the search) and Find in Files (the same as Enter).
+    fn render_empty_state(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> AnyElement {
+        let picker = cx.entity().downgrade();
+        let modal = self.modal.clone();
+        let widens = matches!(
+            self.tab,
+            Tab::All | Tab::Classes | Tab::Files | Tab::Symbols
+        );
+        let include = (widens && !self.include_non_project).then(|| {
+            ZButton::secondary("zenith-se-include-button", "Include non-project items").on_click(
+                move |_, window, cx| {
+                    modal
+                        .update(cx, |modal, cx| modal.toggle_non_project(window, cx))
+                        .ok();
+                },
+            )
+        });
+        let mut find = ZButton::primary("zenith-se-find-button", "Find in Files")
+            .aria_description("Search the contents of every file for this text")
+            .on_click(move |_, window, cx| {
+                picker
+                    .update(cx, |picker, cx| {
+                        picker.delegate.open_find_in_files(window, cx)
+                    })
+                    .ok();
+            });
+        if let Some(keys) = ui::text_for_action(&FindInFiles, window, cx) {
+            find = find.key_hint(keys);
+        }
+        se_view::empty_state(&self.latest_query, include, find)
     }
 
     /// Short kind shown on each All-tab row.
@@ -1360,11 +2112,45 @@ impl SearchDelegate {
         self.dismissed(window, cx);
     }
 
+    /// Recent Files: what a file row says about itself at its right end.
+    fn recent_tag(&self, search_match: &SearchMatch, cx: &App) -> Option<RecentTag> {
+        let SearchMatch::File { project_path, .. } = search_match else {
+            return None;
+        };
+        if self.tab != Tab::Recent {
+            return None;
+        }
+        let project = self.project.read(cx);
+        let agent = project
+            .get_open_buffer(project_path, cx)
+            .is_some_and(|buffer| self.agent_buffers.contains(&buffer.read(cx).remote_id()));
+        if agent {
+            Some(RecentTag::Agent)
+        } else {
+            is_edited(project, project_path, cx).then_some(RecentTag::Edited)
+        }
+    }
+
+    /// A tool-window row's accessible description: the key that toggles it, when it has one.
+    fn tool_window_description(
+        &self,
+        ix: usize,
+        window: &Window,
+        cx: &App,
+    ) -> Option<SharedString> {
+        let keys = ui::text_for_action(&*self.tool_windows.get(ix)?.toggle, window, cx)?;
+        Some(format!("Toggle shortcut {keys}").into())
+    }
+
+    /// The group a row belongs to. Only the tests ask since the group headings (14.3).
+    #[cfg(test)]
     fn kind_label(&self, search_match: &SearchMatch) -> &'static str {
         match search_match {
             SearchMatch::Action(_) => "Action",
             SearchMatch::File { .. } => "File",
             SearchMatch::Location { .. } => "Location",
+            SearchMatch::Header { .. } => "Header",
+            SearchMatch::ToolWindow(_) => "Tool window",
             SearchMatch::Symbol(string_match) => {
                 match self.symbols.get(string_match.candidate_id) {
                     Some(symbol) if is_class_like(symbol) => "Class",
@@ -1375,34 +2161,43 @@ impl SearchDelegate {
     }
 }
 
-/// The All tab: classes, files, other symbols, actions, as PhpStorm groups them.
+/// The All tab: classes, files, other symbols, actions, as PhpStorm groups them, each under
+/// a header counting its rows. `files_kind` names the files group ("Recent files" while
+/// nothing is typed).
 fn merge_all_tab(
     symbols: &[Symbol],
     symbol_matches: Vec<StringMatch>,
     files: Vec<SearchMatch>,
     actions: Vec<SearchMatch>,
     filter: AllFilter,
+    files_kind: &'static str,
 ) -> Vec<SearchMatch> {
     let (classes, other_symbols): (Vec<_>, Vec<_>) = symbol_matches
         .into_iter()
         .partition(|string_match| is_class_like(&symbols[string_match.candidate_id]));
-    let keep = |on: bool, group: Vec<SearchMatch>| {
-        if on {
-            group.into_iter().take(ALL_TAB_GROUP_LIMIT).collect()
-        } else {
-            Vec::new()
+    let mut merged = Vec::new();
+    let mut push_group = |on: bool, kind: &'static str, group: Vec<SearchMatch>| {
+        if on && !group.is_empty() {
+            merged.push(SearchMatch::Header {
+                kind,
+                shown: group.len().min(ALL_TAB_GROUP_LIMIT),
+                total: group.len(),
+            });
+            merged.extend(group.into_iter().take(ALL_TAB_GROUP_LIMIT));
         }
     };
-    let mut merged = keep(
+    push_group(
         filter.classes,
+        "Classes",
         classes.into_iter().map(SearchMatch::Symbol).collect(),
     );
-    merged.extend(keep(filter.files, files));
-    merged.extend(keep(
+    push_group(filter.files, files_kind, files);
+    push_group(
         filter.symbols,
+        "Symbols",
         other_symbols.into_iter().map(SearchMatch::Symbol).collect(),
-    ));
-    merged.extend(keep(filter.actions, actions));
+    );
+    push_group(filter.actions, "Actions", actions);
     merged
 }
 
@@ -1522,7 +2317,7 @@ fn file_label(prefix: &RelPath, path: &RelPath, path_style: PathStyle) -> String
 }
 
 impl PickerDelegate for SearchDelegate {
-    type ListItem = ListItem;
+    type ListItem = AnyElement;
 
     fn name() -> &'static str {
         "search everywhere"
@@ -1530,6 +2325,53 @@ impl PickerDelegate for SearchDelegate {
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
         self.tab.placeholder().into()
+    }
+
+    fn render_editor(
+        &self,
+        editor: &Arc<dyn picker::ErasedEditor>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Div> {
+        Some(match self.tab {
+            Tab::Recent => {
+                let modal = self.modal.clone();
+                let switch = zenith_ui::Segmented::new(
+                    "zenith-recent-mode",
+                    "Show",
+                    ["Opened", "Edited"],
+                    self.edited_only as usize,
+                )
+                .on_select(move |ix, window, cx| {
+                    modal
+                        .update(cx, |modal, cx| {
+                            modal.set_edited_only(Some(ix == 1), window, cx)
+                        })
+                        .ok();
+                });
+                se_view::recent_header(
+                    "Recent Files",
+                    "Filter files and tool windows",
+                    editor,
+                    Some(switch),
+                    KeyCaps::for_action(&RecentFiles, window),
+                    self.header_width,
+                    window,
+                    cx,
+                )
+            }
+            Tab::Locations => se_view::recent_header(
+                "Recent Locations",
+                "Filter recent locations",
+                editor,
+                None,
+                KeyCaps::for_action(&RecentLocations, window),
+                None,
+                window,
+                cx,
+            ),
+            _ => se_view::search_row(editor, window, cx),
+        })
     }
 
     fn match_count(&self) -> usize {
@@ -1544,10 +2386,46 @@ impl PickerDelegate for SearchDelegate {
         self.selected_ix = ix;
     }
 
+    /// Recent Files: the preview follows the pick. Deferred, because the picker is being
+    /// updated now and the modal may be too.
+    fn selected_index_changed(
+        &self,
+        ix: usize,
+        _: &mut Window,
+        _: &mut Context<Picker<Self>>,
+    ) -> Option<Box<dyn Fn(&mut Window, &mut App) + 'static>> {
+        if self.tab != Tab::Recent {
+            return None;
+        }
+        let target = self.preview_target(ix);
+        let modal = self.modal.clone();
+        Some(Box::new(move |window, cx| {
+            let (modal, target) = (modal.clone(), target.clone());
+            window.defer(cx, move |window, cx| {
+                modal
+                    .update(cx, |modal, cx| modal.show_preview(target, window, cx))
+                    .ok();
+            });
+        }))
+    }
+
     /// The picked row keeps its highlight while another row is hovered (the row's own hover
     /// wash shows the pointer); a click or the keyboard moves the pick.
     fn select_on_hover(&self) -> bool {
         false
+    }
+
+    /// Group headings are not results: arrows skip them and a click on one does nothing.
+    fn can_select(&self, ix: usize, _: &mut Window, _: &mut Context<Picker<Self>>) -> bool {
+        !matches!(self.matches.get(ix), Some(SearchMatch::Header { .. }))
+    }
+
+    /// The strip tabs say it themselves once a query found nothing (the empty state in the
+    /// footer, or the hint under an empty All tab); the picker's plain line is for the rest.
+    fn no_matches_text(&self, _: &mut Window, _: &mut App) -> Option<SharedString> {
+        let own = (self.on_strip_tab() && (!self.latest_query.is_empty() || self.tab == Tab::All))
+            || (self.tab == Tab::Recent && !self.latest_query.is_empty());
+        (!own).then(|| "No matches".into())
     }
 
     fn update_matches(
@@ -1557,6 +2435,8 @@ impl PickerDelegate for SearchDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
         self.latest_query = query.clone();
+        // Until `set_matches` answers it, an empty list is not "nothing found".
+        self.searching = true;
         // Reset before the early returns, or a `file:12` typed on All sticks to other tabs.
         self.file_target = None;
         let tab = self.tab;
@@ -1566,11 +2446,22 @@ impl PickerDelegate for SearchDelegate {
         }
         if tab == Tab::Recent {
             let recent = self.search_recent(query, cx);
+            let reset_selection = !std::mem::take(&mut self.keep_selection_once);
             return cx.spawn_in(window, async move |picker, cx| {
                 let matches = recent.await;
                 picker
-                    .update(cx, |picker, cx| {
-                        picker.delegate.set_matches(Vec::new(), matches, true, cx)
+                    .update_in(cx, |picker, window, cx| {
+                        let delegate = &mut picker.delegate;
+                        delegate.set_matches(Vec::new(), matches, reset_selection, cx);
+                        // `set_selected_index` is not called for a new list: point the
+                        // preview at the new pick here.
+                        let target = delegate.preview_target(delegate.selected_ix);
+                        let modal = delegate.modal.clone();
+                        window.defer(cx, move |window, cx| {
+                            modal
+                                .update(cx, |modal, cx| modal.show_preview(target, window, cx))
+                                .ok();
+                        });
                     })
                     .log_err();
             });
@@ -1600,34 +2491,113 @@ impl PickerDelegate for SearchDelegate {
         } else {
             Task::ready(Vec::new())
         };
-        let symbols = if matches!(tab, Tab::All | Tab::Classes | Tab::Symbols) {
-            self.search_symbols(query, tab == Tab::Classes, window, cx)
+        let all_filter = self.all_filter;
+        let files_kind = if is_empty_query {
+            "Recent files"
+        } else {
+            "Files"
+        };
+        let cached = (tab == Tab::All && !is_empty_query)
+            .then(|| {
+                self.symbol_cache
+                    .as_ref()
+                    .filter(|cache| cache.query == query)
+                    .map(|cache| (cache.symbols.clone(), cache.matches.clone()))
+            })
+            .flatten();
+        // With neither Classes nor Symbols shown, All has no use for the language server.
+        let shows_symbols = tab != Tab::All || all_filter.classes || all_filter.symbols;
+        let language_server_pending =
+            tab == Tab::All && !is_empty_query && cached.is_none() && shows_symbols;
+        let symbols = if let Some(cached) = cached {
+            Task::ready(cached)
+        } else if shows_symbols && matches!(tab, Tab::All | Tab::Classes | Tab::Symbols) {
+            self.search_symbols(query.clone(), tab == Tab::Classes, window, cx)
         } else {
             Task::ready(Default::default())
         };
-        let all_filter = self.all_filter;
+        if language_server_pending {
+            // Files and actions are local: list them now, then search again once the
+            // language server has answered (the answer is kept, so that search is quick).
+            // A server that is slow holds Enter for `SYMBOL_WAIT_CAP` only; its late answer
+            // still joins the list.
+            let cap_query = query.clone();
+            self.symbol_cap = cx.spawn_in(window, async move |picker, cx| {
+                cx.background_executor().timer(SYMBOL_WAIT_CAP).await;
+                picker
+                    .update(cx, |picker, cx| {
+                        let delegate = &mut picker.delegate;
+                        if delegate.tab == Tab::All
+                            && delegate.latest_query == cap_query
+                            && delegate.searching
+                        {
+                            delegate.searching = false;
+                            cx.notify();
+                        }
+                    })
+                    .log_err();
+            });
+            self.symbol_task = cx.spawn_in(window, async move |picker, cx| {
+                let (symbols, matches) = symbols.await;
+                picker
+                    .update_in(cx, |picker, window, cx| {
+                        if picker.delegate.latest_query == query {
+                            picker.delegate.symbol_cache = Some(SymbolCache {
+                                query,
+                                symbols,
+                                matches,
+                            });
+                            picker.refresh(window, cx);
+                        }
+                    })
+                    .log_err();
+            });
+            return cx.spawn_in(window, async move |picker, cx| {
+                let files = files.await;
+                let actions = actions.await;
+                let matches =
+                    merge_all_tab(&[], Vec::new(), files, actions, all_filter, files_kind);
+                picker
+                    .update(cx, |picker, cx| {
+                        picker.delegate.set_matches(Vec::new(), matches, true, cx);
+                        // The language server has not answered yet.
+                        picker.delegate.searching = true;
+                    })
+                    .log_err();
+            });
+        }
+        self.symbol_task = Task::ready(());
+        self.symbol_cap = Task::ready(());
         cx.spawn_in(window, async move |picker, cx| {
             let files = files.await;
             let actions = actions.await;
-            if tab == Tab::All && !is_empty_query {
-                // Files and actions are local; show them before the language server answers.
-                let matches =
-                    merge_all_tab(&[], Vec::new(), files.clone(), actions.clone(), all_filter);
-                picker
-                    .update(cx, |picker, cx| {
-                        picker.delegate.set_matches(Vec::new(), matches, true, cx)
-                    })
-                    .log_err();
-            }
             let (symbols, symbol_matches) = symbols.await;
             let matches = if tab == Tab::All {
-                merge_all_tab(&symbols, symbol_matches, files, actions, all_filter)
+                merge_all_tab(
+                    &symbols,
+                    symbol_matches,
+                    files,
+                    actions,
+                    all_filter,
+                    files_kind,
+                )
             } else {
-                files
+                let mut matches: Vec<_> = files
                     .into_iter()
                     .chain(symbol_matches.into_iter().map(SearchMatch::Symbol))
                     .chain(actions)
-                    .collect()
+                    .collect();
+                if tab == Tab::Files && is_empty_query && !matches.is_empty() {
+                    matches.insert(
+                        0,
+                        SearchMatch::Header {
+                            kind: "Recent files",
+                            shown: matches.len(),
+                            total: matches.len(),
+                        },
+                    );
+                }
+                matches
             };
             let reset_selection = tab != Tab::All || is_empty_query;
             picker
@@ -1641,8 +2611,27 @@ impl PickerDelegate for SearchDelegate {
     }
 
     fn confirm(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        // The list is still growing (symbols come last): a pick now could be another row
+        // by the time it is whole. Enter and clicks work again once it is.
+        if self.searching && self.tab == Tab::All {
+            return;
+        }
         match self.matches.get(self.selected_ix) {
+            // Nothing found: Enter takes the empty state's main way on, as its button does.
+            None if self.shows_empty_state() => self.open_find_in_files(window, cx),
             None => self.dismissed(window, cx),
+            // Not reachable (`can_select`), and never opened if it were.
+            Some(SearchMatch::Header { .. }) => {}
+            Some(SearchMatch::ToolWindow(ix)) => {
+                let Some(tool_window) = self.tool_windows.get(*ix) else {
+                    return;
+                };
+                let toggle = tool_window.toggle.boxed_clone();
+                // As the Action arm: the toggle runs where the popup was opened from.
+                window.focus(&self.previous_focus_handle, cx);
+                self.dismissed(window, cx);
+                window.dispatch_action(toggle, cx);
+            }
             Some(SearchMatch::Action(string_match)) => {
                 let Some(command) = self.commands.get(string_match.candidate_id) else {
                     return;
@@ -1714,51 +2703,97 @@ impl PickerDelegate for SearchDelegate {
         self.modal.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
     }
 
-    /// PhpStorm's footer: the selected file's full path, and how to open it beside.
-    fn render_footer(&self, _: &mut Window, cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
-        let SearchMatch::File { project_path, .. } = self.matches.get(self.selected_ix)? else {
-            return None;
+    /// The footer is always there (owner 2026-12-09): the picked file's full path when there
+    /// is one, then the keys that work in this tab, as bound in the focused context.
+    fn render_footer(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        if self.tab == Tab::Recent {
+            // The popup draws Recent Files' footer under the list and the preview; the list
+            // column only holds the empty state.
+            return self
+                .shows_recent_empty()
+                .then(|| self.render_recent_empty(cx));
+        }
+        if self.tab == Tab::Locations {
+            // Recent Files' band: hints only, no path line.
+            return Some(se_view::recent_footer(self.recent_hints(window), cx));
+        }
+        let path = match self.matches.get(self.selected_ix) {
+            Some(SearchMatch::File { project_path, .. }) => self
+                .project
+                .read(cx)
+                .absolute_path(project_path, cx)
+                .map(|path| {
+                    util::paths::PathExt::compact(&path)
+                        .to_string_lossy()
+                        .into_owned()
+                }),
+            _ => None,
         };
-        let path = self.project.read(cx).absolute_path(project_path, cx)?;
-        let path = util::paths::PathExt::compact(&path);
-        let split_hint = self.tab != Tab::Recent;
+        // `for_action_in`: Tab and Open are bound under `SearchEverywhere > Editor`, which
+        // `for_action` (context-free bindings only) never sees.
+        let keys = |action: &dyn Action| {
+            self.focus
+                .as_ref()
+                .and_then(|focus| KeyCaps::for_action_in(action, focus, window))
+        };
+        let strip_tab = !matches!(self.tab, Tab::Recent | Tab::Locations);
+        let hints = [
+            strip_tab
+                .then(|| keys(&NextTab))
+                .flatten()
+                .map(|keys| ("next-tab", keys, "Next tab")),
+            Some((
+                "navigate",
+                KeyCaps::new(vec!["↑".into(), "↓".into()]),
+                "Navigate",
+            )),
+            keys(&menu::Confirm).map(|keys| ("open", keys, "Open")),
+            keys(&menu::SecondaryConfirm).map(|keys| ("split", keys, "Open in split")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let footer = se_view::footer(path, hints, cx);
+        let muted = Color::Custom(row_text_color(cx));
+        if !self.matches.is_empty() {
+            // Under the list: the hint while nothing is typed on All.
+            let hint = (self.tab == Tab::All && self.latest_query.is_empty())
+                .then(|| se_view::type_hint(muted));
+            return Some(if hint.is_some() {
+                v_flex().children(hint).child(footer).into_any_element()
+            } else {
+                footer
+            });
+        }
+        // No rows: the middle of the card is the warning, then the empty state or the hint.
+        let middle = if self.shows_empty_state() {
+            Some(self.render_empty_state(window, cx))
+        } else if self.on_strip_tab() && self.tab == Tab::All && self.latest_query.is_empty() {
+            Some(se_view::type_hint(muted))
+        } else {
+            None
+        };
+        if middle.is_none() && !self.indexing {
+            return Some(footer);
+        }
         Some(
-            h_flex()
-                .debug_selector(|| "zenith-popup-footer".into())
-                .h_8()
-                .pl_3()
-                .pr_6()
-                .gap_3()
-                .justify_between()
-                .bg(popup_band(cx))
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
-                .child(
-                    Label::new(path.to_string_lossy().into_owned())
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .truncate(),
-                )
-                .when(split_hint, |this| {
-                    let key = if cfg!(target_os = "macos") {
-                        "⇧↵"
-                    } else {
-                        "Shift+Enter"
-                    };
-                    this.child(
-                        h_flex()
-                            .gap_1()
-                            .flex_none()
-                            .child(
-                                Label::new("Open In Right Split")
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .child(Label::new(key).size(LabelSize::Small).color(Color::Muted)),
-                    )
-                })
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .children(self.indexing.then(|| self.render_indexing()))
+                .child(div().flex_1().min_h_0().children(middle))
+                .child(footer)
                 .into_any_element(),
         )
+    }
+
+    /// The warning under the search row while the files are still being read.
+    fn render_header(&self, _: &mut Window, _: &mut Context<Picker<Self>>) -> Option<AnyElement> {
+        self.indexing.then(|| self.render_indexing())
     }
 
     fn render_match(
@@ -1770,36 +2805,53 @@ impl PickerDelegate for SearchDelegate {
     ) -> Option<Self::ListItem> {
         let search_match = self.matches.get(ix)?;
         let muted = Color::Custom(row_text_color(cx));
-        // PhpStorm labels each group once, on its first row.
-        let kind = self.kind_label(search_match);
-        let group_starts = starts_group(
-            ix.checked_sub(1)
-                .and_then(|previous| self.matches.get(previous))
-                .map(|previous| self.kind_label(previous)),
-            kind,
-        );
-        let item = ListItem::new(ix)
-            .inset(true)
-            .spacing(ListItemSpacing::Sparse)
-            .toggle_state(selected)
-            .end_slot::<AnyElement>(if self.tab == Tab::All && group_starts {
-                Some(
-                    Label::new(kind.to_uppercase())
-                        .size(LabelSize::XSmall)
-                        .color(muted)
-                        .into_any_element(),
-                )
-            } else if selected && matches!(search_match, SearchMatch::File { .. }) {
-                // PhpStorm marks the picked file with the split it would open in.
-                Some(
-                    Icon::new(IconName::ZenithColumns)
+        // PhpStorm labels each group once: the heading above its rows says which it is.
+        if let SearchMatch::Header { kind, shown, total } = search_match {
+            return Some(se_view::header(ix, kind, *shown, *total, muted));
+        }
+        // Recent Files: an edited or agent-changed file says so at its right end.
+        let recent_tag = self.recent_tag(search_match, cx);
+        let tag = recent_tag.map(|tag| se_view::tag(tag == RecentTag::Agent, cx));
+        if let SearchMatch::ToolWindow(tool_ix) = search_match {
+            let tool_window = self.tool_windows.get(*tool_ix)?;
+            let spec = se_view::RowSpec {
+                ix,
+                selected,
+                icon: Some(
+                    Icon::new(tool_window.icon)
                         .size(IconSize::Small)
-                        .color(Color::Custom(split_icon_color(cx)))
+                        .color(Color::Custom(tool_window_color_on(
+                            &tool_window.name,
+                            selected,
+                            cx,
+                        )))
                         .into_any_element(),
-                )
-            } else {
-                None
-            });
+                ),
+                name: tool_window.name.clone(),
+                positions: Vec::new(),
+                detail: None,
+                // A tool window without a key has no keycap.
+                end: KeyCaps::for_action(&*tool_window.toggle, window)
+                    .map(|keys| keys.into_any_element()),
+                description: self.tool_window_description(*tool_ix, window, cx),
+                muted,
+                detail_middle: false,
+            };
+            return Some(se_view::row(se_view::ROW_HEIGHT_RECENT, spec, cx));
+        }
+        let end = if tag.is_some() {
+            tag
+        } else if selected && matches!(search_match, SearchMatch::File { .. }) {
+            // PhpStorm marks the picked file with the split it would open in.
+            Some(
+                Icon::new(IconName::ZenithColumns)
+                    .size(IconSize::Small)
+                    .color(Color::Custom(split_icon_color(cx)))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
         let file_icon = |path: &str, cx: &App| {
             FileFinderSettings::get_global(cx)
                 .file_icons
@@ -1865,6 +2917,7 @@ impl PickerDelegate for SearchDelegate {
                     Some(format!("{file_name}:{}", symbol.range.start.0.row + 1)),
                 )
             }
+            SearchMatch::Header { .. } | SearchMatch::ToolWindow(_) => return None,
             SearchMatch::Location {
                 label, positions, ..
             }
@@ -1883,53 +2936,48 @@ impl PickerDelegate for SearchDelegate {
                 )
             }
         };
-        let title = h_flex()
-            .debug_selector(|| "zenith-row-title".into())
-            .gap_2()
-            .min_w_0()
-            .child(
-                HighlightedLabel::new(name, positions)
-                    .weight(gpui::FontWeight::MEDIUM)
-                    .truncate(),
-            )
-            .children(detail.map(|detail| {
-                Label::new(detail)
-                    .size(LabelSize::Small)
-                    .color(muted)
-                    .truncate()
-            }));
+        let spec = se_view::RowSpec {
+            ix,
+            selected,
+            icon,
+            name,
+            positions,
+            detail: detail.map(Into::into),
+            end,
+            description: recent_tag.map(|tag| tag.description().into()),
+            muted,
+            detail_middle: self.tab == Tab::Recent,
+        };
         // Recent Locations: the code line under each place. Every row gets the
         // second line, so the list keeps one row height.
-        let content = match search_match {
+        Some(match search_match {
             SearchMatch::Location { ix, .. } => {
                 let snippet = self
                     .recent_locations
                     .get(*ix)
                     .and_then(|location| location.snippet.clone())
                     .unwrap_or_default();
-                v_flex()
-                    .min_w_0()
-                    .child(title)
+                let snippet = div()
+                    .debug_selector(|| "zenith-location-snippet".into())
                     .child(
-                        div()
-                            .debug_selector(|| "zenith-location-snippet".into())
-                            .child(
-                                Label::new(snippet)
-                                    .size(LabelSize::Small)
-                                    .color(muted)
-                                    .buffer_font(cx)
-                                    .truncate(),
-                            ),
+                        Label::new(snippet)
+                            .size(LabelSize::Custom(zenith_ui::tokens::FS_SMALL))
+                            .color(muted)
+                            .buffer_font(cx)
+                            .truncate(),
                     )
-                    .into_any_element()
+                    .into_any_element();
+                se_view::row_two_line(spec, snippet, cx)
             }
-            _ => title.into_any_element(),
-        };
-        Some(item.start_slot::<gpui::AnyElement>(icon).child(content))
+            _ if self.tab == Tab::Recent => se_view::row(se_view::ROW_HEIGHT_RECENT, spec, cx),
+            _ => se_view::row(se_view::ROW_HEIGHT, spec, cx),
+        })
     }
 }
 
 /// A row opens a group when the row before it is of another kind (or there is none).
+/// Since the group headings (UI-14 14.3) only the tests ask: no row carries a caps kind.
+#[cfg(test)]
 fn starts_group(previous_kind: Option<&str>, kind: &str) -> bool {
     previous_kind != Some(kind)
 }
@@ -2004,8 +3052,10 @@ fn symbol_badge_letter(kind: SymbolKind) -> (&'static str, BadgeColor) {
 mod tests {
 
     use super::*;
+    use crate::style::popup_band;
     use futures::StreamExt as _;
     use gpui::{TestAppContext, VisualTestContext};
+    use project::ProjectItem as _;
     use serde_json::json;
     use settings::KeymapFile;
     use std::{cell::RefCell, rc::Rc};
@@ -2263,6 +3313,16 @@ mod tests {
             SearchEverywhere::open(workspace, tab, window, cx)
         });
         cx.run_until_parked();
+    }
+
+    fn open_on_without_parking(
+        tab: Tab,
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) {
+        workspace.update_in(cx, |workspace, window, cx| {
+            SearchEverywhere::open(workspace, tab, window, cx)
+        });
     }
 
     fn open_picker(
@@ -2571,6 +3631,8 @@ mod tests {
                     SearchMatch::File { label, .. } => Some(label.to_string()),
                     SearchMatch::Action(_)
                     | SearchMatch::Symbol(_)
+                    | SearchMatch::Header { .. }
+                    | SearchMatch::ToolWindow(_)
                     | SearchMatch::Location { .. } => None,
                 })
                 .collect::<Vec<_>>();
@@ -2637,15 +3699,30 @@ mod tests {
             })
         };
 
+        workspace.update_in(cx, |workspace, window, cx| {
+            let weak_workspace = cx.entity().downgrade();
+            let panel = cx.new(|cx| WorkspaceReadingPanel {
+                workspace: weak_workspace,
+                focus_handle: cx.focus_handle(),
+            });
+            workspace.add_panel(panel, window, cx);
+        });
         open_on(Tab::Recent, &workspace, cx);
         let picker = open_picker(&workspace, cx);
         assert!(
             cx.debug_bounds("zenith-popup-header").is_some(),
             "title row"
         );
-        assert!(
-            cx.debug_bounds("zenith-tool-windows").is_some(),
-            "tool windows column"
+        // UI-16 D1: the tool windows are rows of the list, under their heading.
+        assert_eq!(
+            recent_rows(&picker, cx),
+            [
+                "# Recent files".to_string(),
+                format!("file {}", path!("src/lib.rs")),
+                format!("file {}", path!("src/main.rs")),
+                "# Tool windows".to_string(),
+                "tool Reader".to_string(),
+            ]
         );
         // Only what was opened, newest first; README was never opened.
         assert_eq!(
@@ -2678,6 +3755,16 @@ mod tests {
         cx.dispatch_action(menu::Cancel);
         cx.run_until_parked();
 
+        // Recent Locations, which the old tool-window column linked to, is still reachable.
+        cx.dispatch_action(RecentLocations);
+        cx.run_until_parked();
+        let locations = open_picker(&workspace, cx);
+        locations.read_with(cx, |picker, _| {
+            assert_eq!(picker.delegate.tab, Tab::Locations)
+        });
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+
         // Switcher: ⌃ held, ⌃Tab picks the previous file; letting go opens it.
         cx.simulate_modifiers_change(gpui::Modifiers::control());
         cx.dispatch_action(Switcher);
@@ -2685,7 +3772,8 @@ mod tests {
         let picker = open_picker(&workspace, cx);
         picker.read_with(cx, |picker, _| {
             assert_eq!(picker.delegate.tab, Tab::Recent);
-            assert_eq!(picker.delegate.selected_ix, 1);
+            // Row 0 is the "Recent files" heading: the previous file is the third row.
+            assert_eq!(picker.delegate.selected_ix, 2);
         });
         cx.simulate_modifiers_change(gpui::Modifiers::default());
         cx.run_until_parked();
@@ -2696,6 +3784,950 @@ mod tests {
                 .and_then(|item| item.project_path(cx))
                 .expect("a file is open");
             assert_eq!(opened.path.as_unix_str(), "src/main.rs");
+        });
+    }
+
+    async fn open_empty(
+        cx: &mut TestAppContext,
+        tab: Tab,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let app_state = init_test(cx);
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        open_on(tab, &workspace, cx);
+        (workspace, cx)
+    }
+
+    /// UI-14 14.2a: the strip shows all six tabs; Hooks is there but disabled, and the
+    /// tab key cycle skips it.
+    #[gpui::test]
+    async fn test_six_tabs_hooks_disabled(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_empty(cx, Tab::All).await;
+        for selector in [
+            "zenith-se-tab-all",
+            "zenith-se-tab-classes",
+            "zenith-se-tab-files",
+            "zenith-se-tab-symbols",
+            "zenith-se-tab-hooks",
+            "zenith-se-tab-actions",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector} is drawn");
+        }
+        let picker = open_picker(&workspace, cx);
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            cx.dispatch_action(NextTab);
+            cx.run_until_parked();
+            seen.push(picker.read_with(cx, |picker, _| picker.delegate.tab));
+        }
+        assert_eq!(
+            seen,
+            [
+                Tab::Classes,
+                Tab::Files,
+                Tab::Symbols,
+                Tab::Actions,
+                Tab::All
+            ]
+        );
+    }
+
+    /// A click on an enabled tab switches to it; the disabled Hooks tab ignores clicks.
+    #[gpui::test]
+    async fn test_clicking_a_tab_switches_it_and_hooks_ignores_clicks(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_empty(cx, Tab::All).await;
+        let picker = open_picker(&workspace, cx);
+        let files = cx.debug_bounds("zenith-se-tab-files").expect("files tab");
+        cx.simulate_click(files.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| assert_eq!(picker.delegate.tab, Tab::Files));
+        let hooks = cx.debug_bounds("zenith-se-tab-hooks").expect("hooks tab");
+        cx.simulate_click(hooks.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| assert_eq!(picker.delegate.tab, Tab::Files));
+    }
+
+    /// The board's search row is 44 px high.
+    #[gpui::test]
+    async fn test_search_row_is_44_px(cx: &mut TestAppContext) {
+        let (_workspace, cx) = open_empty(cx, Tab::All).await;
+        let row = cx.debug_bounds("zenith-search-field").expect("search row");
+        assert_eq!(row.size.height, px(44.));
+    }
+
+    /// Like `open_empty`, with Tab bound as the keymap binds it (under the modal's context).
+    async fn open_with_tab_bound(
+        cx: &mut TestAppContext,
+        tab: Tab,
+        files: serde_json::Value,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "tab",
+                NextTab,
+                Some("SearchEverywhere > Editor"),
+            )])
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), files)
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        open_on(tab, &workspace, cx);
+        (workspace, cx)
+    }
+
+    /// UI-14 14.2b: a result row is 30 px high on the board.
+    #[gpui::test]
+    async fn test_row_is_30_px(cx: &mut TestAppContext) {
+        let (_workspace, cx) =
+            open_with_tab_bound(cx, Tab::Files, json!({ "a.rs": "", "b.rs": "" })).await;
+        cx.simulate_input(".rs");
+        cx.run_until_parked();
+        let row = cx.debug_bounds("zenith-se-row-0").expect("first row");
+        assert_eq!(row.size.height, px(30.));
+    }
+
+    /// The footer's "Next tab" hint shows the key bound under the modal's context. It needs
+    /// `for_action_in`: `for_action` only sees context-free bindings and finds none here.
+    /// Recent Files has no tab strip, so no hint there.
+    #[gpui::test]
+    async fn test_footer_hint_next_tab_shown(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(cx, Tab::All, json!({ "a.rs": "" })).await;
+        assert!(cx.debug_bounds("zenith-se-hint-next-tab").is_some());
+        assert!(cx.debug_bounds("zenith-se-hint-navigate").is_some());
+        assert!(cx.debug_bounds("zenith-se-hint-open").is_some());
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        open_on(Tab::Recent, &workspace, cx);
+        assert!(cx.debug_bounds("zenith-popup-footer").is_some());
+        assert!(cx.debug_bounds("zenith-se-hint-next-tab").is_none());
+    }
+
+    /// The footer is there with no picked file (no path line, hints only).
+    #[gpui::test]
+    async fn test_footer_always_present(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(cx, Tab::Actions, json!({})).await;
+        let picker = open_picker(&workspace, cx);
+        picker.read_with(cx, |picker, _| {
+            assert!(!matches!(
+                picker.delegate.matches.get(picker.delegate.selected_ix),
+                Some(SearchMatch::File { .. })
+            ));
+        });
+        let footer = cx.debug_bounds("zenith-popup-footer").expect("footer");
+        assert_eq!(footer.size.height, px(30.) + px(1.));
+        assert!(cx.debug_bounds("zenith-se-hint-navigate").is_some());
+    }
+
+    /// On the All tab the kind caps sit on each group's header (14.3: the headers replaced the
+    /// caps on a group's first row), and no result row carries any.
+    #[gpui::test]
+    async fn test_kind_cap_only_on_first_row_of_group(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(
+            cx,
+            Tab::All,
+            json!({ "readme.md": "", "render.rs": "", "reset.rs": "" }),
+        )
+        .await;
+        cx.simulate_input("re");
+        cx.run_until_parked();
+        let picker = open_picker(&workspace, cx);
+        let (kinds, rows) = picker.read_with(cx, |picker, _| {
+            let delegate = &picker.delegate;
+            let kinds: Vec<_> = delegate
+                .matches
+                .iter()
+                .map(|m| delegate.kind_label(m))
+                .collect();
+            (kinds, delegate.matches.len().min(8))
+        });
+        let headers = (0..rows).filter(|&ix| kinds[ix] == "Header").count();
+        // Non-vacuous: two groups, and a group with more than one row.
+        assert!(headers >= 2 && headers < rows, "{kinds:?}");
+        // `debug_bounds` wants a `'static` selector; a test may leak a few.
+        let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+        for ix in 0..rows {
+            let header = kinds[ix] == "Header";
+            let drawn = if header { "header" } else { "row" };
+            assert!(
+                cx.debug_bounds(leak(format!("zenith-se-{drawn}-{ix}")))
+                    .is_some(),
+                "{drawn} {ix} of {kinds:?}"
+            );
+            assert_eq!(
+                cx.debug_bounds(leak(format!("zenith-se-kind-{ix}")))
+                    .is_some(),
+                header,
+                "row {ix} of {kinds:?}"
+            );
+        }
+    }
+
+    /// Selected row of the open popup, and what kind each row is.
+    fn selection(
+        picker: &Entity<Picker<SearchDelegate>>,
+        cx: &mut VisualTestContext,
+    ) -> (usize, Vec<&'static str>) {
+        picker.read_with(cx, |picker, _| {
+            let delegate = &picker.delegate;
+            (
+                delegate.selected_ix,
+                delegate
+                    .matches
+                    .iter()
+                    .map(|m| delegate.kind_label(m))
+                    .collect(),
+            )
+        })
+    }
+
+    /// UI-14 14.3: each All-tab group sits under a header; the picker never rests on one,
+    /// skips it on the arrows, and a click on it does nothing.
+    #[gpui::test]
+    async fn test_all_tab_groups_have_headers(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(
+            cx,
+            Tab::All,
+            json!({ "a": { "CartService.php": "", "cart.js": "" } }),
+        )
+        .await;
+        cx.simulate_input("cart");
+        cx.run_until_parked();
+        let picker = open_picker(&workspace, cx);
+        picker.read_with(cx, |picker, _| {
+            assert!(matches!(
+                picker.delegate.matches.first(),
+                Some(SearchMatch::Header {
+                    kind: "Files",
+                    shown: 2,
+                    total: 2
+                })
+            ));
+        });
+        // The pick starts on the first result, not on the header.
+        let (selected, kinds) = selection(&picker, cx);
+        assert_eq!(
+            (selected, kinds[..3].to_vec()),
+            (1, vec!["Header", "File", "File"])
+        );
+        cx.dispatch_action(menu::SelectNext);
+        assert_eq!(selection(&picker, cx).0, 2);
+        cx.dispatch_action(menu::SelectPrevious);
+        assert_eq!(selection(&picker, cx).0, 1);
+        // Up from the first result goes past the header: to the last result.
+        cx.dispatch_action(menu::SelectPrevious);
+        let (selected, kinds) = selection(&picker, cx);
+        assert_eq!(selected, kinds.len() - 1, "{kinds:?}");
+        assert_ne!(kinds[selected], "Header");
+
+        // A click on the header neither moves the pick nor opens anything.
+        cx.dispatch_action(menu::SelectFirst);
+        let before = selection(&picker, cx).0;
+        let header = cx.debug_bounds("zenith-se-header-0").expect("header drawn");
+        cx.simulate_click(header.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(selection(&picker, cx).0, before);
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_some());
+        });
+        // Enter on a header (forced) opens nothing either.
+        picker.update(cx, |picker, _| picker.delegate.selected_ix = 0);
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_some());
+            assert!(workspace.active_item(cx).is_none());
+        });
+    }
+
+    /// UI-14 14.3: with nothing typed, the recent files sit under a "Recent files" header.
+    #[gpui::test]
+    async fn test_empty_query_shows_recent_header(cx: &mut TestAppContext) {
+        let (workspace, cx) =
+            open_with_tab_bound(cx, Tab::Files, json!({ "main.rs": "fn main() {}" })).await;
+        cx.simulate_input("main");
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        for tab in [Tab::All, Tab::Files] {
+            open_on(tab, &workspace, cx);
+            let picker = open_picker(&workspace, cx);
+            picker.read_with(cx, |picker, _| {
+                assert!(
+                    matches!(
+                        picker.delegate.matches.first(),
+                        Some(SearchMatch::Header {
+                            kind: "Recent files",
+                            shown: 1,
+                            total: 1
+                        })
+                    ),
+                    "{tab:?}"
+                );
+            });
+            assert_eq!(selection(&picker, cx).0, 1, "{tab:?}");
+            assert!(cx.debug_bounds("zenith-se-header-0").is_some());
+            cx.dispatch_action(menu::Cancel);
+            cx.run_until_parked();
+        }
+        // The hint line under the list, on All only.
+        open_on(Tab::All, &workspace, cx);
+        assert!(cx.debug_bounds("zenith-se-type-hint").is_some());
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        open_on(Tab::Files, &workspace, cx);
+        assert!(cx.debug_bounds("zenith-se-type-hint").is_none());
+    }
+
+    /// UI-14 14.3: an ignored file is found only once "Include non-project items" is on
+    /// (the checkbox and the action both flip it). The worktree does not read inside an
+    /// ignored folder, so `vendor/lib/Foo.php` stays unfound either way: the plan's example
+    /// could not be tested as written.
+    #[gpui::test]
+    async fn test_include_non_project_finds_ignored_files(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(
+            cx,
+            Tab::Files,
+            json!({
+                ".git": {},
+                ".gitignore": "vendor/\n*.log\n",
+                "vendor": { "lib": { "Foo.php": "" } },
+                "Foo.log": "",
+                "app.php": "",
+            }),
+        )
+        .await;
+        cx.simulate_input("Foo");
+        cx.run_until_parked();
+        let picker = open_picker(&workspace, cx);
+        assert_eq!(selection(&picker, cx).1, Vec::<&str>::new());
+
+        let checkbox = cx
+            .debug_bounds("zenith-se-non-project")
+            .expect("checkbox on the Files tab");
+        cx.simulate_click(checkbox.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(selection(&picker, cx).1, vec!["File"]);
+        picker.read_with(cx, |picker, _| assert!(picker.delegate.include_non_project));
+
+        cx.dispatch_action(ToggleNonProjectItems);
+        cx.run_until_parked();
+        assert_eq!(selection(&picker, cx).1, Vec::<&str>::new());
+        picker.read_with(cx, |picker, _| {
+            assert!(!picker.delegate.include_non_project)
+        });
+    }
+
+    /// UI-14 14.3: a query nothing matches shows the empty state, and "Find in Files" (the
+    /// button, and Enter) opens that popup holding the same query.
+    #[gpui::test]
+    async fn test_no_results_offers_find_in_files(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(cx, Tab::Files, json!({ "a.rs": "" })).await;
+        cx.simulate_input("zzzz");
+        cx.run_until_parked();
+        let picker = open_picker(&workspace, cx);
+        assert!(cx.debug_bounds("zenith-se-empty").is_some());
+        assert!(cx.debug_bounds("zenith-se-include").is_some());
+        // The picker's own "No matches" line would say it twice.
+        assert_eq!(
+            picker.update_in(cx, |picker, window, cx| picker
+                .delegate
+                .no_matches_text(window, cx)),
+            None
+        );
+        let find = cx
+            .debug_bounds("zenith-se-find")
+            .expect("Find in Files button");
+        cx.simulate_click(find.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+            let modal = workspace
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .expect("Find in Files is open");
+            assert_eq!(modal.read(cx).query_text(cx), "zzzz");
+        });
+        drop(picker);
+
+        // Enter does the same from the keyboard.
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        open_on(Tab::Files, &workspace, cx);
+        cx.simulate_input("yyyy");
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+            let modal = workspace
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .expect("Find in Files is open");
+            assert_eq!(modal.read(cx).query_text(cx), "yyyy");
+        });
+    }
+
+    /// The empty state waits for the answer: while the language server is still asked, an
+    /// empty list is not "nothing found". With "Include non-project items" already on, the
+    /// button that turns it on is gone.
+    #[gpui::test]
+    async fn test_empty_state_waits_for_the_search_to_finish(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(cx, Tab::Symbols, json!({ "a.rs": "" })).await;
+        cx.simulate_input("qq");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-se-empty").is_none());
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-se-empty").is_some());
+        assert!(cx.debug_bounds("zenith-se-include").is_some());
+        cx.dispatch_action(ToggleNonProjectItems);
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-se-empty").is_some());
+        assert!(cx.debug_bounds("zenith-se-include").is_none());
+        drop(workspace);
+    }
+
+    /// UI-14 14.3: a worktree still scanning when the popup opens shows the indexing
+    /// warning, which goes away when the scan is done.
+    #[gpui::test]
+    async fn test_indexing_banner_while_a_worktree_scans(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "a.rs": "" }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        // The worktree exists, but its first scan has not run.
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(path!("/root"), true, cx)
+            })
+            .await
+            .expect("worktree");
+        open_on_without_parking(Tab::All, &workspace, cx);
+        assert!(
+            open_picker(&workspace, cx).read_with(cx, |picker, _| picker.delegate.indexing),
+            "scanning when opened"
+        );
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-se-indexing").is_none());
+        assert!(!open_picker(&workspace, cx).read_with(cx, |picker, _| picker.delegate.indexing));
+    }
+
+    /// A project with a fake language server that answers every workspace-symbol request with
+    /// `symbols`. `project_root` is the folder opened (a folder inside `tree`, which is
+    /// inserted at `tree_root`); `file` is opened so the server starts.
+    async fn open_with_language_server<'a>(
+        cx: &'a mut TestAppContext,
+        tree_root: &str,
+        tree: serde_json::Value,
+        project_root: &str,
+        file: &str,
+        symbols: Vec<lsp::SymbolInformation>,
+    ) -> (
+        Entity<Project>,
+        Entity<Workspace>,
+        &'a mut VisualTestContext,
+    ) {
+        open_with_slow_language_server(
+            cx,
+            tree_root,
+            tree,
+            project_root,
+            file,
+            symbols,
+            Duration::ZERO,
+        )
+        .await
+    }
+
+    /// As `open_with_language_server`, but each answer comes `delay` after the request.
+    async fn open_with_slow_language_server<'a>(
+        cx: &'a mut TestAppContext,
+        tree_root: &str,
+        tree: serde_json::Value,
+        project_root: &str,
+        file: &str,
+        symbols: Vec<lsp::SymbolInformation>,
+        delay: Duration,
+    ) -> (
+        Entity<Project>,
+        Entity<Workspace>,
+        &'a mut VisualTestContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state.fs.as_fake().insert_tree(tree_root, tree).await;
+        let project = Project::test(app_state.fs.clone(), [project_root.as_ref()], cx).await;
+        let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+        language_registry.add(Arc::new(language::Language::new(
+            language::LanguageConfig {
+                name: "Rust".into(),
+                matcher: language::LanguageMatcher {
+                    path_suffixes: vec!["rs".into()],
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            },
+            None,
+        )));
+        let mut fake_servers = language_registry.register_fake_lsp(
+            "Rust",
+            language::FakeLspAdapter {
+                capabilities: lsp::ServerCapabilities {
+                    workspace_symbol_provider: Some(lsp::OneOf::Left(true)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let _buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(file, cx)
+            })
+            .await
+            .expect("buffer opens");
+        let fake_server = fake_servers.next().await.expect("language server starts");
+        fake_server.set_request_handler::<lsp::WorkspaceSymbolRequest, _, _>(move |_, cx| {
+            let symbols = symbols.clone();
+            let executor = cx.background_executor().clone();
+            async move {
+                if !delay.is_zero() {
+                    executor.timer(delay).await;
+                }
+                Ok(Some(lsp::WorkspaceSymbolResponse::Flat(symbols)))
+            }
+        });
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        (project, workspace, cx)
+    }
+
+    fn match_count(picker: &Entity<Picker<SearchDelegate>>, cx: &mut VisualTestContext) -> usize {
+        picker.read_with(cx, |picker, _| picker.delegate.matches.len())
+    }
+
+    /// Review fix: a project opened inside a folder that a parent repository ignores
+    /// (`site/.gitignore` has `plugins/`) is still the project: its symbols are kept.
+    #[gpui::test]
+    async fn test_symbols_are_kept_when_the_project_root_is_ignored(cx: &mut TestAppContext) {
+        let (project, workspace, cx) = open_with_language_server(
+            cx,
+            path!("/site"),
+            json!({
+                ".git": {},
+                ".gitignore": "plugins/\n",
+                "plugins": { "p": { "a.rs": "struct Widget;\n" } },
+            }),
+            path!("/site/plugins/p"),
+            path!("/site/plugins/p/a.rs"),
+            vec![symbol(
+                "Widget",
+                lsp::SymbolKind::STRUCT,
+                path!("/site/plugins/p/a.rs"),
+                0,
+            )],
+        )
+        .await;
+        // Non-vacuous: the root really is ignored, as the file finder's fallback assumes.
+        project.read_with(cx, |project, cx| {
+            let worktree = project.visible_worktrees(cx).next().expect("a worktree");
+            assert!(
+                worktree
+                    .read(cx)
+                    .root_entry()
+                    .is_some_and(|entry| entry.is_ignored)
+            );
+        });
+        open_on(Tab::Symbols, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        cx.simulate_input("Widget");
+        cx.run_until_parked();
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        assert_eq!(match_count(&picker, cx), 1);
+    }
+
+    /// Review fix: while the language server has not answered, Enter on All does nothing
+    /// (the list is not whole); once the final list is in, it opens the top row.
+    #[gpui::test]
+    async fn test_enter_on_all_while_searching_does_nothing(cx: &mut TestAppContext) {
+        let (_project, workspace, cx) = open_with_language_server(
+            cx,
+            path!("/root"),
+            json!({ "widget.rs": "fn helper() {}\nstruct Widget;\n" }),
+            path!("/root"),
+            path!("/root/widget.rs"),
+            vec![symbol(
+                "Widget",
+                lsp::SymbolKind::STRUCT,
+                path!("/root/widget.rs"),
+                1,
+            )],
+        )
+        .await;
+        open_on(Tab::All, &workspace, cx);
+        cx.simulate_input("widget");
+        cx.run_until_parked();
+        // The file is listed, the symbol is not: the server is still being waited for.
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(
+                workspace.active_modal::<SearchEverywhere>(cx).is_some(),
+                "Enter does nothing yet, the popup stays"
+            );
+            assert!(workspace.active_item(cx).is_none(), "nothing opened");
+        });
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        // Nothing was stored: the answer arriving opens nothing by itself.
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_some());
+            assert!(workspace.active_item(cx).is_none());
+        });
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        let editor = workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("the top row opens in an editor")
+        });
+        editor.update(cx, |editor, cx| {
+            let caret = editor
+                .selections
+                .all_adjusted(&editor.display_snapshot(cx))
+                .into_iter()
+                .next()
+                .expect("one caret");
+            assert_eq!(caret.start, Point::new(1, 0), "the symbol's line");
+        });
+    }
+
+    /// Review fix: an Enter given while searching is dropped, not kept: switching tab and
+    /// letting the search finish opens nothing.
+    #[gpui::test]
+    async fn test_enter_while_searching_is_dropped_on_tab_switch(cx: &mut TestAppContext) {
+        let (_project, workspace, cx) = open_with_language_server(
+            cx,
+            path!("/root"),
+            json!({ "widget.rs": "struct Widget;\n" }),
+            path!("/root"),
+            path!("/root/widget.rs"),
+            vec![symbol(
+                "Widget",
+                lsp::SymbolKind::STRUCT,
+                path!("/root/widget.rs"),
+                0,
+            )],
+        )
+        .await;
+        open_on(Tab::All, &workspace, cx);
+        cx.simulate_input("widget");
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Confirm);
+        cx.dispatch_action(NextTab);
+        cx.run_until_parked();
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_some());
+            assert!(workspace.active_item(cx).is_none());
+        });
+    }
+
+    /// A project whose language server answers "widget" after `delay`, opened on All.
+    async fn open_all_with_slow_server(
+        cx: &mut TestAppContext,
+        delay: Duration,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let (_project, workspace, cx) = open_with_slow_language_server(
+            cx,
+            path!("/root"),
+            json!({ "widget.rs": "fn helper() {}\nstruct Widget;\n" }),
+            path!("/root"),
+            path!("/root/widget.rs"),
+            vec![symbol(
+                "Widget",
+                lsp::SymbolKind::STRUCT,
+                path!("/root/widget.rs"),
+                1,
+            )],
+            delay,
+        )
+        .await;
+        open_on(Tab::All, &workspace, cx);
+        (workspace, cx)
+    }
+
+    fn searching(picker: &Entity<Picker<SearchDelegate>>, cx: &mut VisualTestContext) -> bool {
+        picker.read_with(cx, |picker, _| picker.delegate.searching)
+    }
+
+    /// Review fix (timeout): a language server that is slow to answer holds Enter for at most
+    /// `SYMBOL_WAIT_CAP`; then Enter opens the top row of what is listed.
+    #[gpui::test]
+    async fn test_enter_opens_the_top_row_after_the_symbol_wait_cap(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_all_with_slow_server(cx, Duration::from_secs(10)).await;
+        cx.simulate_input("widget");
+        cx.run_until_parked();
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_some());
+            assert!(workspace.active_item(cx).is_none(), "still within the cap");
+        });
+        cx.executor().advance_clock(SYMBOL_WAIT_CAP);
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        let editor = workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+            workspace
+                .active_item_as::<Editor>(cx)
+                .expect("the top file row opens")
+        });
+        // The late answer finds the popup closed: nothing more opens or moves.
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| {
+            let caret = editor
+                .selections
+                .all_adjusted(&editor.display_snapshot(cx))
+                .into_iter()
+                .next()
+                .expect("one caret");
+            assert_eq!(caret.start.row, 0, "the file, not the symbol's line");
+        });
+    }
+
+    /// Review fix (timeout): past the cap the answer still fills the list when it comes, and
+    /// opens nothing by itself.
+    #[gpui::test]
+    async fn test_late_symbol_answer_after_the_cap_fills_the_list(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_all_with_slow_server(cx, Duration::from_secs(10)).await;
+        let picker = open_picker(&workspace, cx);
+        cx.simulate_input("widget");
+        cx.run_until_parked();
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        assert!(searching(&picker, cx));
+        cx.executor().advance_clock(SYMBOL_WAIT_CAP);
+        cx.run_until_parked();
+        assert!(!searching(&picker, cx), "the cap ended the wait");
+        assert!(!selection(&picker, cx).1.contains(&"Class"));
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        assert!(
+            selection(&picker, cx).1.contains(&"Class"),
+            "the late answer"
+        );
+        picker.read_with(cx, |picker, _| {
+            assert!(picker.delegate.symbol_cache.is_some())
+        });
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_some());
+            assert!(workspace.active_item(cx).is_none());
+        });
+    }
+
+    /// Review fix (timeout): the cap of an old query never ends the wait of the new one.
+    #[gpui::test]
+    async fn test_symbol_wait_cap_of_an_old_query_leaves_a_new_search_waiting(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, cx) = open_all_with_slow_server(cx, Duration::from_secs(60)).await;
+        let picker = open_picker(&workspace, cx);
+        cx.simulate_input("widget");
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(SYMBOL_WAIT_CAP - Duration::from_millis(500));
+        cx.run_until_parked();
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        // Past the first query's cap, before the second's.
+        cx.executor().advance_clock(Duration::from_millis(1000));
+        cx.run_until_parked();
+        assert!(
+            searching(&picker, cx),
+            "the new query is still being waited for"
+        );
+        cx.executor().advance_clock(SYMBOL_WAIT_CAP);
+        cx.run_until_parked();
+        assert!(!searching(&picker, cx), "its own cap ends it");
+    }
+
+    /// Review fix (filter): with Classes and Symbols unticked the language server is not asked
+    /// and Enter does not wait for it.
+    #[gpui::test]
+    async fn test_enter_does_not_wait_when_no_symbol_group_is_shown(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_all_with_slow_server(cx, Duration::from_secs(60)).await;
+        let picker = open_picker(&workspace, cx);
+        picker.update(cx, |picker, _| {
+            picker.delegate.all_filter.classes = false;
+            picker.delegate.all_filter.symbols = false;
+        });
+        cx.simulate_input("widget");
+        cx.run_until_parked();
+        assert!(!searching(&picker, cx));
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+            assert!(workspace.active_item_as::<Editor>(cx).is_some());
+        });
+    }
+
+    /// Review fix: symbols dropped while the files were still being read (cached as absent)
+    /// come back when the scan finishes, because the scan's search asks the server again.
+    #[gpui::test]
+    async fn test_scan_finish_asks_the_language_server_again(cx: &mut TestAppContext) {
+        let (_project, workspace, cx) = open_with_language_server(
+            cx,
+            path!("/root"),
+            json!({ "widget.rs": "struct Widget;\n" }),
+            path!("/root"),
+            path!("/root/widget.rs"),
+            vec![symbol(
+                "Widget",
+                lsp::SymbolKind::STRUCT,
+                path!("/root/widget.rs"),
+                0,
+            )],
+        )
+        .await;
+        open_on(Tab::All, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        cx.simulate_input("widget");
+        cx.run_until_parked();
+        let has_symbol = |cx: &mut VisualTestContext| selection(&picker, cx).1.contains(&"Class");
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        assert!(has_symbol(cx), "the server answers");
+        // An answer given while the scan was still running: nothing known yet.
+        picker.update_in(cx, |picker, window, cx| {
+            picker.delegate.symbol_cache = Some(SymbolCache {
+                query: "widget".into(),
+                symbols: Vec::new(),
+                matches: Vec::new(),
+            });
+            picker.refresh(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(!has_symbol(cx), "the stale answer is used");
+        workspace.update_in(cx, |workspace, window, cx| {
+            let modal = workspace
+                .active_modal::<SearchEverywhere>(cx)
+                .expect("open");
+            modal.update(cx, |modal, cx| {
+                modal.watch_scans(vec![std::future::ready(())], window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        assert!(has_symbol(cx), "the scan's search asked again");
+    }
+
+    /// Review fix: the scan finishing does not search again on the Recent popups (the pick
+    /// would jump back to the top).
+    #[gpui::test]
+    async fn test_scan_finish_leaves_the_recent_popup_alone(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(cx, Tab::Recent, json!({ "a.rs": "" })).await;
+        let picker = open_picker(&workspace, cx);
+        let worktree_id = workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project().read(cx);
+            project
+                .visible_worktrees(cx)
+                .next()
+                .expect("a worktree")
+                .read(cx)
+                .id()
+        });
+        // A recent file appears after the popup was opened: only a new search would list it.
+        picker.update(cx, |picker, _| {
+            picker.delegate.recent_files = vec![ProjectPath {
+                worktree_id,
+                path: util::rel_path::rel_path("a.rs").into(),
+            }];
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            let modal = workspace
+                .active_modal::<SearchEverywhere>(cx)
+                .expect("open");
+            modal.update(cx, |modal, cx| {
+                modal.watch_scans(vec![std::future::ready(())], window, cx)
+            });
+        });
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| {
+            assert!(!picker.delegate.indexing, "the warning is gone");
+        });
+        assert_eq!(match_count(&picker, cx), 0, "no new search on Recent Files");
+    }
+
+    /// `esc` shows while the query is empty; once there is text an x clears it.
+    #[gpui::test]
+    async fn test_clear_button_empties_the_query(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_empty(cx, Tab::All).await;
+        let picker = open_picker(&workspace, cx);
+        assert!(
+            cx.debug_bounds("zenith-se-esc").is_some(),
+            "esc while empty"
+        );
+        assert!(cx.debug_bounds("zenith-se-clear").is_none());
+
+        cx.simulate_input("abc");
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, cx| assert_eq!(picker.query(cx), "abc"));
+        assert!(
+            cx.debug_bounds("zenith-se-esc").is_none(),
+            "no esc with text"
+        );
+        let clear = cx.debug_bounds("zenith-se-clear").expect("clear button");
+
+        cx.simulate_click(clear.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, cx| assert_eq!(picker.query(cx), ""));
+        assert!(cx.debug_bounds("zenith-se-esc").is_some(), "esc is back");
+        assert!(cx.debug_bounds("zenith-se-clear").is_none());
+    }
+
+    /// The window behind the popup is dimmed while it is open (the modal layer paints the
+    /// scrim from `fade_out_background`; it has no element id of its own).
+    #[gpui::test]
+    async fn test_dim_present(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_empty(cx, Tab::All).await;
+        workspace.update(cx, |workspace, cx| {
+            let modal = workspace
+                .active_modal::<SearchEverywhere>(cx)
+                .expect("open");
+            assert!(modal.read(cx).fade_out_background());
+        });
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
         });
     }
 
@@ -2847,6 +4879,8 @@ mod tests {
         });
     }
 
+    actions!(zenith_search_test, [ToggleReader]);
+
     /// Reads its workspace in `icon`, like the terminal panel does.
     struct WorkspaceReadingPanel {
         workspace: WeakEntity<Workspace>,
@@ -2899,7 +4933,7 @@ mod tests {
             Some("Reader")
         }
         fn toggle_action(&self) -> Box<dyn Action> {
-            menu::Cancel.boxed_clone()
+            ToggleReader.boxed_clone()
         }
         fn activation_priority(&self) -> u32 {
             99
@@ -2930,11 +4964,1389 @@ mod tests {
             assert!(
                 modal
                     .read(cx)
+                    .picker
+                    .read(cx)
+                    .delegate
                     .tool_windows
                     .iter()
                     .any(|tool_window| tool_window.name.as_ref() == "Reader")
             );
         });
+    }
+
+    /// Opens `workspace_with_recent_files` with the test panel as a tool window.
+    async fn recent_with_a_panel(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let (workspace, cx) = workspace_with_recent_files(cx).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            let weak_workspace = cx.entity().downgrade();
+            let panel = cx.new(|cx| WorkspaceReadingPanel {
+                workspace: weak_workspace,
+                focus_handle: cx.focus_handle(),
+            });
+            workspace.add_panel(panel, window, cx);
+        });
+        (workspace, cx)
+    }
+
+    /// What the Recent list shows, row by row.
+    fn recent_rows(
+        picker: &Entity<Picker<SearchDelegate>>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<String> {
+        picker.read_with(cx, |picker, _| {
+            picker
+                .delegate
+                .matches
+                .iter()
+                .map(|row| match row {
+                    SearchMatch::Header { kind, .. } => format!("# {kind}"),
+                    SearchMatch::File { label, .. } => format!("file {label}"),
+                    SearchMatch::ToolWindow(ix) => {
+                        format!("tool {}", picker.delegate.tool_windows[*ix].name)
+                    }
+                    SearchMatch::Action(_)
+                    | SearchMatch::Symbol(_)
+                    | SearchMatch::Location { .. } => "other".to_string(),
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    async fn test_recent_lists_tool_windows_below_files(cx: &mut TestAppContext) {
+        let (workspace, cx) = recent_with_a_panel(cx).await;
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        assert_eq!(
+            recent_rows(&picker, cx),
+            [
+                "# Recent files".to_string(),
+                format!("file {}", path!("src/lib.rs")),
+                format!("file {}", path!("src/main.rs")),
+                "# Tool windows".to_string(),
+                "tool Reader".to_string(),
+            ]
+        );
+        // The pick never rests on a heading.
+        picker.read_with(cx, |picker, _| assert_eq!(picker.delegate.selected_ix, 1));
+        // A query that matches no tool window hides the section and its heading.
+        cx.simulate_input("main");
+        cx.run_until_parked();
+        assert_eq!(
+            recent_rows(&picker, cx),
+            [
+                "# Recent files".to_string(),
+                format!("file {}", path!("src/main.rs")),
+            ]
+        );
+        // And one that matches only a tool window hides the files'.
+        picker.update_in(cx, |picker, window, cx| {
+            picker.set_query("reader", window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            recent_rows(&picker, cx),
+            ["# Tool windows".to_string(), "tool Reader".to_string()]
+        );
+    }
+
+    /// A workspace with `main.rs` and `lib.rs` on disk, `opened` of them opened, and the test
+    /// panel as a tool window. Counts the times the panel's toggle arrives.
+    async fn switcher_workspace<'a>(
+        cx: &'a mut TestAppContext,
+        opened: &[&str],
+    ) -> (
+        Entity<Workspace>,
+        Rc<RefCell<usize>>,
+        &'a mut VisualTestContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "src": { "main.rs": "", "lib.rs": "" } }),
+            )
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        let worktree_id = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .project()
+                .read(cx)
+                .worktrees(cx)
+                .next()
+                .unwrap()
+                .read(cx)
+                .id()
+        });
+        for file in opened {
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    let path = ProjectPath {
+                        worktree_id,
+                        path: RelPath::from_unix_str(file).unwrap().into(),
+                    };
+                    workspace.open_path(path, None, true, window, cx)
+                })
+                .await
+                .unwrap();
+        }
+        let toggled = Rc::new(RefCell::new(0));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let weak_workspace = cx.entity().downgrade();
+            let panel = cx.new(|cx| WorkspaceReadingPanel {
+                workspace: weak_workspace,
+                focus_handle: cx.focus_handle(),
+            });
+            workspace.add_panel(panel, window, cx);
+            let toggled = toggled.clone();
+            workspace.register_action(move |_, _: &ToggleReader, _, _| {
+                *toggled.borrow_mut() += 1;
+            });
+        });
+        (workspace, toggled, cx)
+    }
+
+    /// ⌃Tab then letting go of ⌃ never toggles a panel: with no second file the pick is the
+    /// first file, and with no file at all the popup just closes.
+    #[gpui::test]
+    async fn test_switcher_with_no_files_closes_without_toggling_a_panel(cx: &mut TestAppContext) {
+        let (workspace, toggled, cx) = switcher_workspace(cx, &[]).await;
+        cx.simulate_modifiers_change(gpui::Modifiers::control());
+        cx.dispatch_action(Switcher);
+        cx.run_until_parked();
+        let picker = open_picker(&workspace, cx);
+        assert_eq!(
+            recent_rows(&picker, cx),
+            ["# Tool windows".to_string(), "tool Reader".to_string()]
+        );
+        cx.simulate_modifiers_change(gpui::Modifiers::default());
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+        });
+        assert_eq!(*toggled.borrow(), 0, "no panel toggled");
+    }
+
+    #[gpui::test]
+    async fn test_switcher_with_one_file_picks_that_file(cx: &mut TestAppContext) {
+        let (workspace, toggled, cx) = switcher_workspace(cx, &["src/main.rs"]).await;
+        cx.simulate_modifiers_change(gpui::Modifiers::control());
+        cx.dispatch_action(Switcher);
+        cx.run_until_parked();
+        let picker = open_picker(&workspace, cx);
+        picker.read_with(cx, |picker, _| {
+            assert!(matches!(
+                picker.delegate.matches.get(picker.delegate.selected_ix),
+                Some(SearchMatch::File { .. })
+            ));
+        });
+        cx.simulate_modifiers_change(gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(*toggled.borrow(), 0, "no panel toggled");
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+            let opened = workspace
+                .active_item(cx)
+                .and_then(|item| item.project_path(cx));
+            assert_eq!(
+                opened.map(|path| path.path.as_unix_str().to_string()),
+                Some("src/main.rs".to_string())
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_switcher_with_two_files_picks_the_previous_one(cx: &mut TestAppContext) {
+        let (workspace, toggled, cx) = switcher_workspace(cx, &["src/main.rs", "src/lib.rs"]).await;
+        cx.simulate_modifiers_change(gpui::Modifiers::control());
+        cx.dispatch_action(Switcher);
+        cx.run_until_parked();
+        let picker = open_picker(&workspace, cx);
+        picker.read_with(cx, |picker, _| {
+            assert!(matches!(
+                picker.delegate.matches.get(picker.delegate.selected_ix),
+                Some(SearchMatch::File { label, .. }) if label.as_ref() == path!("src/main.rs")
+            ));
+        });
+        cx.simulate_modifiers_change(gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(*toggled.borrow(), 0, "no panel toggled");
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+            let opened = workspace
+                .active_item(cx)
+                .and_then(|item| item.project_path(cx));
+            assert_eq!(
+                opened.map(|path| path.path.as_unix_str().to_string()),
+                Some("src/main.rs".to_string())
+            );
+        });
+    }
+
+    /// ⌃Tab picks the file before the current one: never a heading or a tool window, and the
+    /// pick survives the tool windows joining the list a moment later.
+    #[gpui::test]
+    async fn test_switcher_picks_the_previous_file_not_a_heading(cx: &mut TestAppContext) {
+        let (workspace, cx) = recent_with_a_panel(cx).await;
+        cx.simulate_modifiers_change(gpui::Modifiers::control());
+        cx.dispatch_action(Switcher);
+        cx.run_until_parked();
+        let picker = open_picker(&workspace, cx);
+        assert_eq!(recent_rows(&picker, cx).len(), 5, "tool windows joined");
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(picker.delegate.selected_ix, 2);
+            assert!(matches!(
+                picker.delegate.matches.get(2),
+                Some(SearchMatch::File { label, .. }) if label.as_ref() == path!("src/main.rs")
+            ));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_recent_tool_window_row_confirms_its_toggle(cx: &mut TestAppContext) {
+        let (workspace, cx) = recent_with_a_panel(cx).await;
+        // Count the times the test panel's toggle arrives.
+        let toggled = Rc::new(RefCell::new(0));
+        cx.update(|_, cx| {
+            let toggled = toggled.clone();
+            cx.on_action(move |_: &ToggleReader, _| *toggled.borrow_mut() += 1);
+        });
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        picker.update_in(cx, |picker, window, cx| {
+            picker.set_query("reader", window, cx)
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+        });
+        assert_eq!(*toggled.borrow(), 1);
+    }
+
+    /// The toggle reaches the workspace's own action handler, not just a global one: the popup
+    /// gives focus back to where it came from before dispatching.
+    #[gpui::test]
+    async fn test_recent_tool_window_toggle_reaches_the_workspace(cx: &mut TestAppContext) {
+        let (workspace, toggled, cx) = switcher_workspace(cx, &["src/main.rs"]).await;
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        picker.update_in(cx, |picker, window, cx| {
+            picker.set_query("reader", window, cx)
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        assert_eq!(*toggled.borrow(), 1, "the workspace handled the toggle");
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+        });
+    }
+
+    /// An edited file's row says "Edited" to assistive technology, an agent's "Agent changed";
+    /// a tool window with a key names it, and one without says nothing.
+    #[gpui::test]
+    async fn test_recent_rows_describe_their_tags_and_keys(cx: &mut TestAppContext) {
+        let (workspace, cx) = recent_with_a_panel(cx).await;
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            workspace.active_item_as::<Editor>(cx).unwrap()
+        });
+        editor.update_in(cx, |editor, window, cx| editor.insert("x", window, cx));
+        cx.run_until_parked();
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        let describe = |cx: &mut VisualTestContext| {
+            picker.update_in(cx, |picker, window, cx| {
+                let delegate = &picker.delegate;
+                delegate
+                    .matches
+                    .iter()
+                    .map(|row| match row {
+                        SearchMatch::File { .. } => delegate
+                            .recent_tag(row, cx)
+                            .map(|tag| tag.description().to_string()),
+                        SearchMatch::ToolWindow(ix) => delegate
+                            .tool_window_description(*ix, window, cx)
+                            .map(|text| text.to_string()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        // Rows: heading, lib.rs (edited), main.rs, heading, Reader (no key yet).
+        assert_eq!(
+            describe(cx),
+            [None, Some("Edited".to_string()), None, None, None]
+        );
+        cx.update(|_, cx| cx.bind_keys([gpui::KeyBinding::new("cmd-9", ToggleReader, None)]));
+        let described = describe(cx);
+        assert!(
+            described[4]
+                .as_deref()
+                .is_some_and(|text| text.starts_with("Toggle shortcut ") && text.len() > 16),
+            "{described:?}"
+        );
+        // The agent's tag wins.
+        let buffer_id = workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project().read(cx);
+            let worktree_id = project.worktrees(cx).next().unwrap().read(cx).id();
+            let main = ProjectPath {
+                worktree_id,
+                path: RelPath::from_unix_str("src/lib.rs").unwrap().into(),
+            };
+            project
+                .get_open_buffer(&main, cx)
+                .unwrap()
+                .read(cx)
+                .remote_id()
+        });
+        picker.update(cx, |picker, _| {
+            picker.delegate.agent_buffers.insert(buffer_id)
+        });
+        assert_eq!(describe(cx)[1], Some("Agent changed".to_string()));
+    }
+
+    /// The Edited list has an action, so the switch is reachable without a pointer.
+    #[gpui::test]
+    async fn test_toggle_edited_only_action_flips_the_mode(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace_with_recent_files(cx).await;
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        picker.read_with(cx, |picker, _| assert!(!picker.delegate.edited_only));
+        cx.dispatch_action(ToggleEditedOnly);
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| assert!(picker.delegate.edited_only));
+        assert_eq!(
+            recent_rows(&picker, cx).first().map(String::as_str),
+            None,
+            "nothing was edited"
+        );
+        cx.dispatch_action(ToggleEditedOnly);
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| assert!(!picker.delegate.edited_only));
+    }
+
+    /// A click on any part of the popup that is not a control (the drag header, the title)
+    /// leaves the keyboard with the query: typing still lands in it and no popup-wide handle
+    /// takes the focus.
+    #[gpui::test]
+    async fn test_click_on_popup_chrome_keeps_the_query_focused(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace_with_recent_files(cx).await;
+        for (tab, targets) in [
+            (Tab::All, &["zenith-popup-drag", "zenith-popup-footer"][..]),
+            (
+                Tab::Recent,
+                &["zenith-recent-title", "zenith-popup-footer"][..],
+            ),
+        ] {
+            open_on(tab, &workspace, cx);
+            let picker = open_picker(&workspace, cx);
+            let modal =
+                workspace.update(cx, |w, cx| w.active_modal::<SearchEverywhere>(cx).unwrap());
+            let scope = modal.read_with(cx, |modal, _| modal.scope.clone());
+            let filter = picker.read_with(cx, |picker, cx| picker.focus_handle(cx));
+            for (target, button) in targets.iter().flat_map(|target| {
+                [
+                    gpui::MouseButton::Left,
+                    gpui::MouseButton::Right,
+                    gpui::MouseButton::Middle,
+                ]
+                .map(|button| (target, button))
+            }) {
+                let bounds = cx.debug_bounds(target).expect("painted");
+                cx.simulate_mouse_down(bounds.center(), button, gpui::Modifiers::none());
+                cx.run_until_parked();
+                let focused = cx.update(|window, cx| window.focused(cx));
+                assert_ne!(
+                    focused,
+                    Some(scope.clone()),
+                    "{tab:?} {target} {button:?}: scope took focus"
+                );
+                cx.simulate_input("x");
+                let query = picker.read_with(cx, |picker, cx| picker.query(cx));
+                assert!(
+                    query.ends_with('x'),
+                    "{tab:?} {target} {button:?}: typed into {query:?}"
+                );
+                assert_eq!(
+                    cx.update(|window, cx| window.focused(cx)),
+                    Some(filter.clone())
+                );
+            }
+            workspace.update_in(cx, |w, window, cx| w.hide_modal(window, cx));
+        }
+    }
+
+    /// ⌃Tab, a click on the switch, then letting go of ⌃ opens the pick: the Enter goes to
+    /// the query, not to the focused segment (which would flip the mode).
+    #[gpui::test]
+    async fn test_switcher_release_after_focusing_the_switch_opens_the_pick(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _toggled, cx) =
+            switcher_workspace(cx, &["src/main.rs", "src/lib.rs"]).await;
+        cx.update(|_, cx| {
+            let zenith = zenith_keymap(cx);
+            cx.bind_keys(zenith);
+        });
+        cx.simulate_modifiers_change(gpui::Modifiers::control());
+        cx.dispatch_action(Switcher);
+        cx.run_until_parked();
+        // Focus the switch (a click on a segment does the same).
+        cx.simulate_keystrokes("tab");
+        let picker = open_picker(&workspace, cx);
+        let filter = picker.read_with(cx, |picker, cx| picker.focus_handle(cx));
+        cx.update(|window, _| assert!(!filter.is_focused(window), "the switch has focus"));
+        // It is a segment: only one answers the arrows by switching the mode.
+        cx.simulate_keystrokes("right");
+        picker.read_with(cx, |picker, _| assert!(picker.delegate.edited_only));
+        cx.simulate_keystrokes("left");
+        // Each switch searched again, so the pick is whatever the list picked last.
+        let picked = picker.read_with(cx, |picker, _| {
+            assert!(!picker.delegate.edited_only);
+            match picker.delegate.matches.get(picker.delegate.selected_ix) {
+                Some(SearchMatch::File { label, .. }) => label.to_string(),
+                _ => panic!("a file is picked"),
+            }
+        });
+        cx.simulate_modifiers_change(gpui::Modifiers::default());
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_none());
+            let opened = workspace
+                .active_item(cx)
+                .and_then(|item| item.project_path(cx));
+            assert_eq!(
+                opened.map(|path| path.path.as_unix_str().to_string()),
+                Some(picked.replace('\\', "/"))
+            );
+        });
+        picker.read_with(cx, |picker, _| assert!(!picker.delegate.edited_only));
+    }
+
+    /// A tool window without a key has no keycap; one with a key shows it. Never an action id.
+    #[gpui::test]
+    async fn test_recent_tool_window_keycap_only_when_bound(cx: &mut TestAppContext) {
+        let (workspace, cx) = recent_with_a_panel(cx).await;
+        open_on(Tab::Recent, &workspace, cx);
+        // Rows: header, lib.rs, main.rs, header, Reader.
+        assert!(cx.debug_bounds("zenith-se-row-4").is_some(), "tool row");
+        assert!(
+            cx.debug_bounds("zenith-se-end-4").is_none(),
+            "unbound: no keycap"
+        );
+        cx.update(|_, cx| cx.bind_keys([gpui::KeyBinding::new("cmd-9", ToggleReader, None)]));
+        workspace.update_in(cx, |w, window, cx| w.hide_modal(window, cx));
+        open_on(Tab::Recent, &workspace, cx);
+        assert!(
+            cx.debug_bounds("zenith-se-end-4").is_some(),
+            "bound: keycap"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_recent_rows_are_32px(cx: &mut TestAppContext) {
+        let (workspace, cx) = recent_with_a_panel(cx).await;
+        open_on(Tab::Recent, &workspace, cx);
+        for row in ["zenith-se-row-1", "zenith-se-row-4"] {
+            let bounds = cx.debug_bounds(row).expect("row painted");
+            assert_eq!(bounds.size.height, px(32.), "{row}");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_cmd_e_again_switches_to_edited(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace_with_recent_files(cx).await;
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            workspace.active_item_as::<Editor>(cx).unwrap()
+        });
+        editor.update_in(cx, |editor, window, cx| editor.insert("x", window, cx));
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        picker.read_with(cx, |picker, _| assert!(!picker.delegate.edited_only));
+        open_on(Tab::Recent, &workspace, cx);
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<SearchEverywhere>(cx).is_some());
+        });
+        picker.read_with(cx, |picker, _| assert!(picker.delegate.edited_only));
+        assert_eq!(
+            recent_rows(&picker, cx),
+            [
+                "# Recently edited files".to_string(),
+                format!("file {}", path!("src/lib.rs")),
+            ]
+        );
+        open_on(Tab::Recent, &workspace, cx);
+        picker.read_with(cx, |picker, _| assert!(!picker.delegate.edited_only));
+    }
+
+    /// Tab walks filter -> Opened | Edited switch -> filter, Shift-Tab the other way, with the
+    /// base keymap's context-less `tab: menu::SelectNext` loaded: it must not step the list.
+    #[gpui::test]
+    async fn test_recent_tab_walks_filter_and_switch_with_the_real_keymap(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace_with_recent_files(cx).await;
+        cx.update(|_, cx| {
+            cx.bind_keys([
+                gpui::KeyBinding::new("tab", menu::SelectNext, None),
+                gpui::KeyBinding::new("shift-tab", menu::SelectPrevious, None),
+            ]);
+            let zenith = zenith_keymap(cx);
+            cx.bind_keys(zenith);
+        });
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        let filter = picker.read_with(cx, |picker, cx| picker.focus_handle(cx));
+        // The filter is not a tab stop: the switch is the only one, so the walk is explicit.
+        assert!(!filter.tab_stop);
+        let modal = workspace.update(cx, |w, cx| w.active_modal::<SearchEverywhere>(cx).unwrap());
+        let scope = modal.read_with(cx, |modal, _| modal.scope.clone());
+        let focused = |cx: &mut VisualTestContext| cx.update(|window, cx| window.focused(cx));
+        let selected = |cx: &mut VisualTestContext| {
+            picker.read_with(cx, |picker, _| picker.delegate.selected_ix)
+        };
+        assert_eq!(focused(cx), Some(filter.clone()), "filter first");
+        let row = selected(cx);
+        cx.simulate_keystrokes("tab");
+        let switch = focused(cx).expect("something is focused");
+        assert_ne!(
+            Some(switch.clone()),
+            Some(filter.clone()),
+            "Tab leaves the filter"
+        );
+        assert_ne!(switch, scope, "on a control, not the popup");
+        cx.update(|window, cx| assert!(scope.contains_focused(window, cx), "still inside"));
+        assert_eq!(selected(cx), row, "Tab did not step the list");
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused(cx), Some(filter.clone()), "back to the filter");
+        assert_eq!(selected(cx), row);
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(focused(cx), Some(switch), "Shift-Tab goes to the switch");
+        assert_eq!(selected(cx), row);
+        // The arrows switch the mode from the switch.
+        cx.simulate_keystrokes("right");
+        picker.read_with(cx, |picker, _| assert!(picker.delegate.edited_only));
+        cx.simulate_keystrokes("left");
+        picker.read_with(cx, |picker, _| assert!(!picker.delegate.edited_only));
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(focused(cx), Some(filter), "Shift-Tab back to the filter");
+        assert_eq!(selected(cx), row);
+    }
+
+    #[gpui::test]
+    async fn test_edited_tag_on_changed_buffer(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace_with_recent_files(cx).await;
+        let editor = workspace.read_with(cx, |workspace, cx| {
+            workspace.active_item_as::<Editor>(cx).unwrap()
+        });
+        let (lib, main) = workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project().read(cx);
+            let worktree_id = project.worktrees(cx).next().unwrap().read(cx).id();
+            let path = |file: &str| ProjectPath {
+                worktree_id,
+                path: RelPath::from_unix_str(file).unwrap().into(),
+            };
+            (path("src/lib.rs"), path("src/main.rs"))
+        });
+        workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project().read(cx);
+            assert!(!is_edited(project, &lib, cx), "untouched");
+        });
+        editor.update_in(cx, |editor, window, cx| editor.insert("x", window, cx));
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project().read(cx);
+            assert!(is_edited(project, &lib, cx));
+            assert!(!is_edited(project, &main, cx));
+        });
+        // Row 1 is lib.rs (edited), row 2 main.rs (not): the tag is painted on the first only.
+        open_on(Tab::Recent, &workspace, cx);
+        assert!(cx.debug_bounds("zenith-se-tag-edited").is_some());
+        assert!(cx.debug_bounds("zenith-se-end-1").is_some());
+        assert!(cx.debug_bounds("zenith-se-end-2").is_none());
+        // The agent's tag wins over "edited" on a file in the review set.
+        let picker = open_picker(&workspace, cx);
+        let buffer_id = workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project().read(cx);
+            project
+                .get_open_buffer(&main, cx)
+                .unwrap()
+                .read(cx)
+                .remote_id()
+        });
+        picker.update_in(cx, |picker, window, cx| {
+            picker.delegate.agent_buffers.insert(buffer_id);
+            picker.refresh(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-se-tag-agent").is_some());
+    }
+
+    /// The source `set_agent_buffers_source` is given in the test below: one project, one buffer.
+    static AGENT_PENDING: std::sync::OnceLock<(gpui::EntityId, text::BufferId)> =
+        std::sync::OnceLock::new();
+
+    fn test_agent_source(project_id: gpui::EntityId, _: &App) -> HashSet<text::BufferId> {
+        AGENT_PENDING
+            .get()
+            .filter(|(project, _)| *project == project_id)
+            .map(|(_, buffer)| *buffer)
+            .into_iter()
+            .collect()
+    }
+
+    /// The tag's source is installed from outside: the popup reads it for its project when it
+    /// opens, and tags that file "agent".
+    #[gpui::test]
+    async fn test_agent_tag_from_source(cx: &mut TestAppContext) {
+        let (workspace, _, _, cx) = workspace_with_files(
+            cx,
+            json!({ "a.php": "<?php echo 1;\n", "b.php": "<?php echo 2;\n" }),
+            &["a.php", "b.php"],
+        )
+        .await;
+        // Nothing installed: nothing is tagged.
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        picker.read_with(cx, |picker, _| {
+            assert!(picker.delegate.agent_buffers.is_empty())
+        });
+        assert!(cx.debug_bounds("zenith-se-tag-agent").is_none());
+        workspace.update_in(cx, |w, window, cx| w.hide_modal(window, cx));
+
+        let (project_id, buffer_id) = workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project();
+            let path = workspace
+                .recent_navigation_history(None, cx)
+                .into_iter()
+                .map(|(path, _)| path)
+                .find(|path| path.path.as_unix_str() == "a.php")
+                .expect("a.php");
+            let buffer = project.read(cx).get_open_buffer(&path, cx).expect("open");
+            (project.entity_id(), buffer.read(cx).remote_id())
+        });
+        AGENT_PENDING.set((project_id, buffer_id)).unwrap();
+        cx.update(|_, cx| set_agent_buffers_source(test_agent_source, cx));
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(picker.delegate.agent_buffers, HashSet::from([buffer_id]));
+        });
+        assert!(cx.debug_bounds("zenith-se-tag-agent").is_some());
+    }
+
+    /// Recent Locations wears Recent Files' footer: the board's 34 px band of hints with no
+    /// path line, and only the keys that apply (no "remove from list").
+    #[gpui::test]
+    async fn test_recent_locations_footer_is_the_hint_strip(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace_with_recent_files(cx).await;
+        cx.update(|_, cx| {
+            cx.bind_keys(KeymapFile::load_panic_on_failure(
+                r#"[{ "context": "Picker > Editor", "bindings": { "alt-enter": "menu::SecondaryConfirm", "escape": "menu::Cancel" } }]"#,
+                cx,
+            ));
+            let zenith = zenith_keymap(cx);
+            cx.bind_keys(zenith);
+        });
+        open_on(Tab::Locations, &workspace, cx);
+        let card = cx.debug_bounds("zenith-popup-drag").expect("card");
+        let footer = cx.debug_bounds("zenith-popup-footer").expect("footer");
+        assert_eq!(footer.size.height, se_view::RECENT_FOOTER_HEIGHT);
+        assert_eq!(footer.size.width, card.size.width);
+        for hint in [
+            "zenith-se-hint-navigate",
+            "zenith-se-hint-open",
+            "zenith-se-hint-split",
+            "zenith-se-hint-close",
+        ] {
+            assert!(cx.debug_bounds(hint).is_some(), "{hint}");
+        }
+        assert!(cx.debug_bounds("zenith-se-hint-remove").is_none());
+    }
+
+    /// A workspace over `tree` with `files` opened in order (each stays open).
+    async fn workspace_with_files<'a>(
+        cx: &'a mut TestAppContext,
+        tree: serde_json::Value,
+        files: &[&str],
+    ) -> (
+        Entity<Workspace>,
+        WorktreeId,
+        Vec<Box<dyn workspace::item::ItemHandle>>,
+        &'a mut VisualTestContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), tree)
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        let worktree_id = workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .project()
+                .read(cx)
+                .worktrees(cx)
+                .next()
+                .unwrap()
+                .read(cx)
+                .id()
+        });
+        let mut items = Vec::new();
+        for file in files {
+            items.push(open_file(&workspace, worktree_id, file, cx).await);
+        }
+        (workspace, worktree_id, items, cx)
+    }
+
+    async fn open_file(
+        workspace: &Entity<Workspace>,
+        worktree_id: WorktreeId,
+        file: &str,
+        cx: &mut VisualTestContext,
+    ) -> Box<dyn workspace::item::ItemHandle> {
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                let path = ProjectPath {
+                    worktree_id,
+                    path: RelPath::from_unix_str(file).unwrap().into(),
+                };
+                workspace.open_path(path, None, true, window, cx)
+            })
+            .await
+            .unwrap()
+    }
+
+    fn close_file(
+        workspace: &Entity<Workspace>,
+        item: &dyn workspace::item::ItemHandle,
+        cx: &mut VisualTestContext,
+    ) {
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let id = item.item_id();
+        pane.update_in(cx, |pane, window, cx| {
+            pane.close_item_by_id(id, workspace::SaveIntent::Skip, window, cx)
+        })
+        .detach();
+        cx.run_until_parked();
+    }
+
+    /// Picks the row listing `file` (as its label ends).
+    fn pick_file(picker: &Entity<Picker<SearchDelegate>>, file: &str, cx: &mut VisualTestContext) {
+        let ix = picker.read_with(cx, |picker, _| {
+            picker
+                .delegate
+                .matches
+                .iter()
+                .position(
+                    |row| matches!(row, SearchMatch::File { label, .. } if label.ends_with(file)),
+                )
+                .unwrap_or_else(|| panic!("{file} is not listed"))
+        });
+        picker.update_in(cx, |picker, window, cx| {
+            picker.set_selected_index(ix, None, true, window, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    /// Lets the preview's debounce pass and the load finish.
+    fn rest(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(PREVIEW_DEBOUNCE * 2);
+        cx.run_until_parked();
+    }
+
+    fn modal_of(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Entity<SearchEverywhere> {
+        workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<SearchEverywhere>(cx)
+                .expect("open")
+        })
+    }
+
+    #[gpui::test]
+    async fn test_remove_from_recent_drops_the_file(cx: &mut TestAppContext) {
+        let (workspace, _, items, cx) = workspace_with_files(
+            cx,
+            json!({ "a.php": "<?php\n", "b.php": "<?php\n" }),
+            &["a.php", "b.php"],
+        )
+        .await;
+        cx.update(|_, cx| {
+            let zenith = zenith_keymap(cx);
+            cx.bind_keys(zenith);
+        });
+        // a.php is closed: only the navigation history still lists it.
+        close_file(&workspace, items[0].as_ref(), cx);
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        let listed = |picker: &Entity<Picker<SearchDelegate>>, cx: &mut VisualTestContext| {
+            recent_rows(picker, cx)
+                .iter()
+                .any(|row| row.ends_with("a.php"))
+        };
+        assert!(listed(&picker, cx), "a.php is a recent file");
+        pick_file(&picker, "a.php", cx);
+        cx.simulate_keystrokes("secondary-backspace");
+        cx.run_until_parked();
+        assert!(!listed(&picker, cx), "removed from the open list");
+
+        // The pick stays where it was, on a row.
+        picker.read_with(cx, |picker, _| {
+            assert!(matches!(
+                picker.delegate.matches.get(picker.delegate.selected_ix),
+                Some(SearchMatch::File { .. })
+            ));
+        });
+        // Closed and reopened, it is still gone.
+        workspace.update_in(cx, |w, window, cx| w.hide_modal(window, cx));
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        assert!(!listed(&picker, cx), "gone for good");
+        // Used again, it is a recent file again.
+        workspace.update_in(cx, |w, window, cx| w.hide_modal(window, cx));
+        let worktree_id = workspace.read_with(cx, |w, cx| {
+            w.project()
+                .read(cx)
+                .worktrees(cx)
+                .next()
+                .unwrap()
+                .read(cx)
+                .id()
+        });
+        let again = open_file(&workspace, worktree_id, "a.php", cx).await;
+        close_file(&workspace, again.as_ref(), cx);
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        assert!(listed(&picker, cx), "opened again, listed again");
+    }
+
+    /// With a tool window picked, ⌘⌫ removes nothing and keeps its meaning in the filter
+    /// (the editor's delete to line start).
+    #[gpui::test]
+    async fn test_remove_from_recent_leaves_cmd_backspace_to_the_filter(cx: &mut TestAppContext) {
+        let (workspace, cx) = recent_with_a_panel(cx).await;
+        cx.update(|_, cx| {
+            cx.bind_keys(KeymapFile::load_panic_on_failure(
+                r#"[{ "context": "Editor", "bindings": { "secondary-backspace": "editor::DeleteToBeginningOfLine" } }]"#,
+                cx,
+            ));
+            let zenith = zenith_keymap(cx);
+            cx.bind_keys(zenith);
+        });
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        // Only the tool window matches, and it is the pick.
+        picker.update_in(cx, |picker, window, cx| {
+            picker.set_query("reader", window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            recent_rows(&picker, cx),
+            ["# Tool windows".to_string(), "tool Reader".to_string()]
+        );
+        cx.simulate_keystrokes("secondary-backspace");
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, cx| assert_eq!(picker.query(cx), ""));
+    }
+
+    /// R1: with text in the filter, ⌘⌫ keeps its macOS meaning (it clears the filter); the
+    /// file is removed only from an empty filter, and the footer offers "remove" only then.
+    #[gpui::test]
+    async fn test_remove_from_recent_with_a_filter_clears_the_filter_instead(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _, _, cx) = workspace_with_files(
+            cx,
+            json!({ "a.php": "<?php\n", "b.php": "<?php\n" }),
+            &["a.php", "b.php"],
+        )
+        .await;
+        cx.update(|_, cx| {
+            cx.bind_keys(KeymapFile::load_panic_on_failure(
+                r#"[{ "context": "Editor", "bindings": { "secondary-backspace": "editor::DeleteToBeginningOfLine" } }]"#,
+                cx,
+            ));
+            let zenith = zenith_keymap(cx);
+            cx.bind_keys(zenith);
+        });
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        assert!(
+            cx.debug_bounds("zenith-se-hint-remove").is_some(),
+            "an empty filter offers remove"
+        );
+        picker.update_in(cx, |picker, window, cx| picker.set_query("a", window, cx));
+        cx.run_until_parked();
+        pick_file(&picker, "a.php", cx);
+        assert!(
+            cx.debug_bounds("zenith-se-hint-remove").is_none(),
+            "a filter in the way: no remove hint"
+        );
+        cx.simulate_keystrokes("secondary-backspace");
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, cx| assert_eq!(picker.query(cx), ""));
+        assert!(
+            recent_rows(&picker, cx)
+                .iter()
+                .any(|row| row.ends_with("a.php")),
+            "the file is still listed"
+        );
+    }
+
+    /// Three files and a tool window: rows are heading, c, b, a, heading, tool.
+    async fn three_files_with_a_panel(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let (workspace, _, _, cx) = workspace_with_files(
+            cx,
+            json!({ "a.php": "<?php\n", "b.php": "<?php\n", "c.php": "<?php\n" }),
+            &["a.php", "b.php", "c.php"],
+        )
+        .await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            let weak_workspace = cx.entity().downgrade();
+            let panel = cx.new(|cx| WorkspaceReadingPanel {
+                workspace: weak_workspace,
+                focus_handle: cx.focus_handle(),
+            });
+            workspace.add_panel(panel, window, cx);
+        });
+        (workspace, cx)
+    }
+
+    /// R1: removing the last file picks the file above it, not the first tool window.
+    #[gpui::test]
+    async fn test_remove_from_recent_last_file_picks_the_file_above(cx: &mut TestAppContext) {
+        let (workspace, cx) = three_files_with_a_panel(cx).await;
+        cx.update(|_, cx| {
+            let zenith = zenith_keymap(cx);
+            cx.bind_keys(zenith);
+        });
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        pick_file(&picker, "a.php", cx);
+        cx.simulate_keystrokes("secondary-backspace");
+        cx.run_until_parked();
+        let picked = picker.read_with(cx, |picker, _| {
+            match picker.delegate.matches.get(picker.delegate.selected_ix) {
+                Some(SearchMatch::File { label, .. }) => label.to_string(),
+                _ => "not a file".to_string(),
+            }
+        });
+        assert!(picked.ends_with("b.php"), "{picked}");
+        // A removal that leaves a file below keeps the row.
+        pick_file(&picker, "c.php", cx);
+        cx.simulate_keystrokes("secondary-backspace");
+        cx.run_until_parked();
+        let picked = picker.read_with(cx, |picker, _| {
+            match picker.delegate.matches.get(picker.delegate.selected_ix) {
+                Some(SearchMatch::File { label, .. }) => label.to_string(),
+                _ => "not a file".to_string(),
+            }
+        });
+        assert!(picked.ends_with("b.php"), "{picked}");
+    }
+
+    /// R2: a new pick clears the preview at once, and a header never sits over another
+    /// file's text.
+    #[gpui::test]
+    async fn test_recent_preview_clears_at_once_and_never_shows_another_file(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, cx) = three_files_with_a_panel(cx).await;
+        open_on(Tab::Recent, &workspace, cx);
+        rest(cx);
+        let picker = open_picker(&workspace, cx);
+        let modal = modal_of(&workspace, cx);
+        // The editor shown, and whether its file is the one the header names.
+        let shown = |cx: &mut VisualTestContext| {
+            modal.read_with(cx, |modal, cx| {
+                let editor = modal.preview.as_ref()?.editor.clone();
+                let path = editor
+                    .read(cx)
+                    .buffer()
+                    .read(cx)
+                    .as_singleton()
+                    .and_then(|buffer| buffer.read(cx).project_path(cx));
+                Some(
+                    path == modal
+                        .wanted
+                        .as_ref()
+                        .map(|target| target.project_path.clone()),
+                )
+            })
+        };
+        assert_eq!(shown(cx), Some(true), "the first file is previewed");
+        pick_file(&picker, "a.php", cx);
+        assert_eq!(
+            shown(cx),
+            None,
+            "cleared at once, not left under the new header"
+        );
+        rest(cx);
+        assert_eq!(shown(cx), Some(true), "the new file is previewed");
+        // A tool window has no file to show.
+        let tool = picker.read_with(cx, |picker, _| {
+            picker
+                .delegate
+                .matches
+                .iter()
+                .position(|row| matches!(row, SearchMatch::ToolWindow(_)))
+                .expect("a tool window")
+        });
+        picker.update_in(cx, |picker, window, cx| {
+            picker.set_selected_index(tool, None, true, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx), None, "nothing to show");
+    }
+
+    /// R2: removing the only file leaves the pick on a row that can be picked.
+    #[gpui::test]
+    async fn test_remove_from_recent_only_file_leaves_a_selectable_pick(cx: &mut TestAppContext) {
+        let (workspace, _, _, cx) =
+            workspace_with_files(cx, json!({ "a.php": "<?php\n" }), &["a.php"]).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            let weak_workspace = cx.entity().downgrade();
+            let panel = cx.new(|cx| WorkspaceReadingPanel {
+                workspace: weak_workspace,
+                focus_handle: cx.focus_handle(),
+            });
+            workspace.add_panel(panel, window, cx);
+        });
+        cx.update(|_, cx| {
+            let zenith = zenith_keymap(cx);
+            cx.bind_keys(zenith);
+        });
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        pick_file(&picker, "a.php", cx);
+        cx.simulate_keystrokes("secondary-backspace");
+        cx.run_until_parked();
+        rest(cx);
+        picker.read_with(cx, |picker, _| {
+            let delegate = &picker.delegate;
+            assert!(
+                !delegate
+                    .matches
+                    .iter()
+                    .any(|row| matches!(row, SearchMatch::File { .. })),
+                "the file is gone"
+            );
+            assert!(matches!(
+                delegate.matches.get(delegate.selected_ix),
+                Some(SearchMatch::ToolWindow(_))
+            ));
+        });
+    }
+
+    /// R1: a file open in several panes previews at the active pane's cursor.
+    #[gpui::test]
+    async fn test_open_cursor_rows_lists_the_active_pane_first(cx: &mut TestAppContext) {
+        let text = (0..20)
+            .map(|row| format!("line {row}\n"))
+            .collect::<String>();
+        let (workspace, _, items, cx) =
+            workspace_with_files(cx, json!({ "a.php": text }), &["a.php"]).await;
+        let first = items[0].clone().downcast::<Editor>().expect("an editor");
+        first.update_in(cx, |editor, window, cx| {
+            editor.go_to_singleton_buffer_range(Point::new(5, 0)..Point::new(5, 0), window, cx)
+        });
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let split = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.split_and_clone(pane, workspace::SplitDirection::Right, window, cx)
+            })
+            .await
+            .expect("the file splits");
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate_pane_in_direction(workspace::SplitDirection::Right, window, cx);
+        });
+        cx.run_until_parked();
+        let active_is_split =
+            workspace.read_with(cx, |workspace, _| workspace.active_pane() == &split);
+        assert!(active_is_split, "the new pane is the active one");
+        split.update_in(cx, |pane, window, cx| {
+            let editor = pane
+                .active_item()
+                .and_then(|item| item.act_as::<Editor>(cx))
+                .expect("an editor");
+            editor.update(cx, |editor, cx| {
+                editor.go_to_singleton_buffer_range(Point::new(2, 0)..Point::new(2, 0), window, cx)
+            });
+        });
+        let rows = workspace.read_with(cx, |workspace, cx| open_cursor_rows(workspace, cx));
+        assert_eq!(
+            rows.iter().map(|(_, row)| *row).collect::<Vec<_>>(),
+            [2, 5],
+            "the active pane's cursor first"
+        );
+    }
+
+    /// R1: the preview is for looking: a right-click neither opens a menu nor moves the
+    /// keyboard out of the filter, and its editor has no project (no language server sees it).
+    #[gpui::test]
+    async fn test_right_clicking_the_preview_keeps_the_filter_focused(cx: &mut TestAppContext) {
+        let (workspace, _, _, cx) =
+            workspace_with_files(cx, json!({ "a.php": "<?php echo 1;\n" }), &["a.php"]).await;
+        open_on(Tab::Recent, &workspace, cx);
+        rest(cx);
+        let picker = open_picker(&workspace, cx);
+        let filter = picker.read_with(cx, |picker, cx| picker.focus_handle(cx));
+        let modal = modal_of(&workspace, cx);
+        let editor = modal.read_with(cx, |modal, _| {
+            modal
+                .preview
+                .as_ref()
+                .expect("the preview is open")
+                .editor
+                .clone()
+        });
+        editor.read_with(cx, |editor, _| {
+            assert!(editor.project().is_none(), "no project: no language server")
+        });
+        let preview = cx.debug_bounds("zenith-recent-preview").expect("preview");
+        let at = preview.center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(filter));
+        editor.read_with(cx, |editor, _| assert!(!editor.has_mouse_context_menu()));
+    }
+
+    #[gpui::test]
+    async fn test_recent_preview_shows_last_position(cx: &mut TestAppContext) {
+        let text = (0..20)
+            .map(|row| format!("line {row}\n"))
+            .collect::<String>();
+        let (workspace, _, items, cx) = workspace_with_files(
+            cx,
+            json!({ "a.php": text, "b.php": "<?php\n" }),
+            &["a.php", "b.php"],
+        )
+        .await;
+        // The cursor leaves a.php on row 5.
+        let first = items[0].clone().downcast::<Editor>().expect("an editor");
+        first.update_in(cx, |editor, window, cx| {
+            editor.go_to_singleton_buffer_range(Point::new(5, 0)..Point::new(5, 0), window, cx)
+        });
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        pick_file(&picker, "a.php", cx);
+        rest(cx);
+        let modal = modal_of(&workspace, cx);
+        let editor = modal.read_with(cx, |modal, _| {
+            modal
+                .preview
+                .as_ref()
+                .expect("the preview is open")
+                .editor
+                .clone()
+        });
+        editor.update(cx, |editor, cx| {
+            assert!(editor.read_only(cx), "the preview is read-only");
+            let head = editor
+                .selections
+                .newest::<Point>(&editor.display_snapshot(cx))
+                .head();
+            assert_eq!(head.row, 5);
+        });
+        assert!(cx.debug_bounds("zenith-recent-preview-pill").is_some());
+        modal.read_with(cx, |modal, _| {
+            assert_eq!(modal.wanted.as_ref().and_then(|target| target.row), Some(5));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_recent_no_match_clear_filter(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace_with_recent_files(cx).await;
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        assert!(cx.debug_bounds("zenith-recent-clear").is_none());
+        cx.simulate_input("zzz");
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, cx| assert_eq!(picker.query(cx), "zzz"));
+        assert!(cx.debug_bounds("zenith-recent-empty").is_some());
+        let clear = cx
+            .debug_bounds("zenith-recent-clear")
+            .expect("the Clear filter button");
+        cx.simulate_click(clear.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, cx| assert_eq!(picker.query(cx), ""));
+        assert!(cx.debug_bounds("zenith-recent-empty").is_none());
+        // The keyboard is back in the filter.
+        cx.simulate_input("m");
+        picker.read_with(cx, |picker, cx| assert_eq!(picker.query(cx), "m"));
+    }
+
+    /// A tool window or a heading has no file to show: no buffer is asked for.
+    #[gpui::test]
+    async fn test_recent_preview_never_loads_for_a_heading_or_tool_window(cx: &mut TestAppContext) {
+        let (workspace, cx) = recent_with_a_panel(cx).await;
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        picker.read_with(cx, |picker, _| {
+            assert!(picker.delegate.preview_target(0).is_none(), "a heading");
+            assert!(picker.delegate.preview_target(4).is_none(), "a tool window");
+            assert!(picker.delegate.preview_target(1).is_some(), "a file");
+        });
+        // The pick moves from a file to the tool window before the file's load runs.
+        picker.update_in(cx, |picker, window, cx| {
+            picker.set_selected_index(4, None, true, window, cx)
+        });
+        cx.run_until_parked();
+        rest(cx);
+        let modal = modal_of(&workspace, cx);
+        modal.read_with(cx, |modal, _| {
+            assert!(modal.preview_loads.is_empty(), "{:?}", modal.preview_loads);
+            assert!(modal.wanted.is_none() && modal.preview.is_none());
+        });
+        // "No preview" says so.
+        assert!(cx.debug_bounds("zenith-recent-no-preview").is_some());
+    }
+
+    /// Moving through the files quickly loads only the one the pick rests on.
+    #[gpui::test]
+    async fn test_recent_preview_rapid_selection_cancels_earlier_loads(cx: &mut TestAppContext) {
+        let (workspace, _, _, cx) = workspace_with_files(
+            cx,
+            json!({ "a.php": "", "b.php": "", "c.php": "" }),
+            &["a.php", "b.php", "c.php"],
+        )
+        .await;
+        open_on(Tab::Recent, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        for file in ["a.php", "b.php", "a.php", "b.php"] {
+            pick_file(&picker, file, cx);
+        }
+        rest(cx);
+        let modal = modal_of(&workspace, cx);
+        modal.read_with(cx, |modal, _| {
+            let loads = modal
+                .preview_loads
+                .iter()
+                .map(|path| path.path.as_unix_str().to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(loads, ["b.php"], "only the rested-on file loads");
+            assert!(modal.preview.is_some());
+        });
+    }
+
+    /// The popup is the list column and the preview side by side under a header and over a
+    /// footer, each spanning what the board gives it.
+    #[gpui::test]
+    async fn test_recent_popup_has_list_column_preview_and_full_width_footer(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, cx) = workspace_with_recent_files(cx).await;
+        open_on(Tab::Recent, &workspace, cx);
+        let card = cx.debug_bounds("zenith-popup-drag").expect("card");
+        let header = cx.debug_bounds("zenith-popup-header").expect("header");
+        let footer = cx.debug_bounds("zenith-popup-footer").expect("footer");
+        let preview = cx.debug_bounds("zenith-recent-preview").expect("preview");
+        let row = cx.debug_bounds("zenith-se-row-1").expect("a row");
+        assert_eq!(header.size.width, card.size.width);
+        assert_eq!(footer.size.width, card.size.width);
+        assert_eq!(footer.size.height, px(34.));
+        assert_eq!(preview.left() - card.left(), RECENT_LIST_WIDTH);
+        assert!(
+            row.right() <= preview.left(),
+            "rows stay in the list column"
+        );
+        assert_eq!(preview.top(), header.bottom());
+        assert!(preview.bottom() <= footer.top() + px(0.5));
+        // The default card is 70 rem wide.
+        let rem = cx.update(|window, _| window.rem_size());
+        assert_eq!(card.size.width + popup::BORDER, rems(70.).to_pixels(rem));
+        for hint in [
+            "zenith-se-hint-navigate",
+            "zenith-se-hint-open",
+            "zenith-se-hint-close",
+        ] {
+            assert!(cx.debug_bounds(hint).is_some(), "{hint}");
+        }
+    }
+
+    /// The footer names the keys that work here, including remove from list.
+    #[gpui::test]
+    async fn test_recent_footer_hints_follow_the_keymap(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace_with_recent_files(cx).await;
+        open_on(Tab::Recent, &workspace, cx);
+        assert!(
+            cx.debug_bounds("zenith-se-hint-remove").is_none(),
+            "no key, no hint"
+        );
+        workspace.update_in(cx, |w, window, cx| w.hide_modal(window, cx));
+        cx.update(|_, cx| {
+            cx.bind_keys(KeymapFile::load_panic_on_failure(
+                r#"[{ "context": "Picker > Editor", "bindings": { "alt-enter": "menu::SecondaryConfirm", "escape": "menu::Cancel" } }]"#,
+                cx,
+            ));
+            let zenith = zenith_keymap(cx);
+            cx.bind_keys(zenith);
+        });
+        open_on(Tab::Recent, &workspace, cx);
+        for hint in [
+            "zenith-se-hint-navigate",
+            "zenith-se-hint-open",
+            "zenith-se-hint-split",
+            "zenith-se-hint-remove",
+            "zenith-se-hint-close",
+        ] {
+            assert!(cx.debug_bounds(hint).is_some(), "{hint}");
+        }
+    }
+
+    /// Clicking the preview must not take the keyboard from the filter.
+    #[gpui::test]
+    async fn test_clicking_the_preview_keeps_the_filter_focused(cx: &mut TestAppContext) {
+        let (workspace, _, _, cx) =
+            workspace_with_files(cx, json!({ "a.php": "<?php echo 1;\n" }), &["a.php"]).await;
+        open_on(Tab::Recent, &workspace, cx);
+        rest(cx);
+        let picker = open_picker(&workspace, cx);
+        let filter = picker.read_with(cx, |picker, cx| picker.focus_handle(cx));
+        // Opening the popup showed the picked file.
+        let modal = modal_of(&workspace, cx);
+        modal.read_with(cx, |modal, _| assert!(modal.preview.is_some()));
+        let preview = cx.debug_bounds("zenith-recent-preview").expect("preview");
+        cx.simulate_click(preview.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), Some(filter));
+        cx.simulate_input("a");
+        picker.read_with(cx, |picker, cx| assert_eq!(picker.query(cx), "a"));
+    }
+
+    /// The header row holds the title, the 32 px field, the switch and the ⌘E keycap.
+    #[gpui::test]
+    async fn test_recent_header_is_one_52px_row(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace_with_recent_files(cx).await;
+        open_on(Tab::Recent, &workspace, cx);
+        let header = cx.debug_bounds("zenith-popup-header").expect("header");
+        assert_eq!(header.size.height, px(52.));
+        let field = cx.debug_bounds("zenith-search-field").expect("field");
+        assert_eq!(field.size.height, px(32.));
+        // Inside the header, on one line.
+        assert!(header.contains(&field.origin));
+        // Locations has the same row, with no switch.
+        workspace.update_in(cx, |w, window, cx| w.hide_modal(window, cx));
+        open_on(Tab::Locations, &workspace, cx);
+        assert!(cx.debug_bounds("zenith-popup-header").is_some());
     }
 
     #[gpui::test]
@@ -3023,8 +6435,9 @@ mod tests {
         picker.read_with(cx, |picker, _| {
             assert_eq!(picker.delegate.file_target, None);
             // Without a file row, Confirm would do nothing and the caret check would pass anyway.
+            // (Row 0 is the "Recent files" heading.)
             assert!(matches!(
-                picker.delegate.matches.first(),
+                picker.delegate.matches.get(picker.delegate.selected_ix),
                 Some(SearchMatch::File { .. })
             ));
         });
@@ -3169,6 +6582,13 @@ mod tests {
                             path!("/root/widget_trait.php"),
                             1,
                         ),
+                        // Outside the project: left out until "Include non-project items".
+                        symbol(
+                            "WidgetElsewhere",
+                            lsp::SymbolKind::CLASS,
+                            path!("/elsewhere/widget.rs"),
+                            0,
+                        ),
                     ])))
                 }
             }
@@ -3277,23 +6697,46 @@ mod tests {
                     .collect::<Vec<_>>()
             })
         };
+        let asked = requests.load(Ordering::SeqCst);
         cx.simulate_input("widget");
         cx.run_until_parked();
         // Files show before the language server answers.
         let early = kinds(&picker, cx);
-        assert_eq!(early[..2], ["File", "File"]);
+        assert_eq!(early[..3], ["Header", "File", "File"]);
         assert!(!early.contains(&"Class") && !early.contains(&"Symbol"));
 
         cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
         cx.run_until_parked();
         let all = kinds(&picker, cx);
         assert_eq!(
-            all[..7],
+            all[..10],
             [
-                "Class", "Class", "Class", "File", "File", "Symbol", "Symbol"
+                "Header", "Class", "Class", "Class", "Header", "File", "File", "Header", "Symbol",
+                "Symbol"
             ]
         );
-        assert!(all[7..].iter().all(|kind| *kind == "Action"));
+        // Whatever follows is the actions group, under its header.
+        if let Some((header, actions)) = all[10..].split_first() {
+            assert_eq!(*header, "Header");
+            assert!(actions.iter().all(|kind| *kind == "Action"));
+        }
+        // Showing the answer after the files did not ask the language server again.
+        assert_eq!(requests.load(Ordering::SeqCst), asked + 1);
+
+        // A symbol outside the project joins, after the others, once asked for.
+        cx.dispatch_action(ToggleNonProjectItems);
+        cx.run_until_parked();
+        cx.executor().advance_clock(SYMBOL_QUERY_DEBOUNCE);
+        cx.run_until_parked();
+        let with_outside = kinds(&picker, cx);
+        assert_eq!(
+            with_outside.iter().filter(|kind| **kind == "Class").count(),
+            4
+        );
+        assert_eq!(
+            with_outside[..5],
+            ["Header", "Class", "Class", "Class", "Class"]
+        );
     }
 
     #[gpui::test]
@@ -4984,6 +8427,252 @@ mod tests {
         assert_eq!(preview_height_of(cx), px(210.));
     }
 
+    #[gpui::test]
+    async fn test_results_are_grouped_by_file(cx: &mut TestAppContext) {
+        use find_in_files::Row;
+        let (_, modal, cx) = open_find_in_files(
+            serde_json::json!({
+                "a.php": "needle\nx\nneedle\n",
+                "b.php": "needle\n",
+            }),
+            cx,
+        )
+        .await;
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            modal.read_with(cx, |m, _| m.rows().to_vec()),
+            [
+                Row::File {
+                    first_hit: 0,
+                    count: 2
+                },
+                Row::Hit(0),
+                Row::Hit(1),
+                Row::File {
+                    first_hit: 2,
+                    count: 1
+                },
+                Row::Hit(2),
+            ]
+        );
+        // The group rows are drawn, above their hits; the arrows skip them.
+        let file = cx.debug_bounds("zenith-find-file-0").expect("group row");
+        let hit = cx.debug_bounds("zenith-find-hit-0").expect("first hit");
+        assert!(file.bottom() <= hit.top(), "{file:?} {hit:?}");
+        assert!(cx.debug_bounds("zenith-find-file-3").is_some());
+        cx.dispatch_action(menu::SelectNext);
+        assert_eq!(modal.read_with(cx, |m, _| m.selected_index()), 1);
+        cx.dispatch_action(menu::SelectNext);
+        assert_eq!(modal.read_with(cx, |m, _| m.selected_index()), 2);
+    }
+
+    #[gpui::test]
+    async fn test_selection_scrolls_to_its_row_not_its_hit_index(cx: &mut TestAppContext) {
+        let files: serde_json::Map<String, serde_json::Value> = (0..40)
+            .map(|ix| (format!("f{ix:02}.php"), "needle\n".into()))
+            .collect();
+        let (_, modal, cx) = open_find_in_files(files.into(), cx).await;
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        cx.dispatch_action(menu::SelectLast);
+        cx.run_until_parked();
+        // 40 files make 80 rows: hit 39 is row 79, far below the first screen.
+        let list = cx.debug_bounds("zenith-find-results").expect("list");
+        let last = cx
+            .debug_bounds("zenith-find-hit-39")
+            .expect("the last hit is scrolled into view");
+        assert!(last.bottom() <= list.bottom() + px(1.), "{last:?} {list:?}");
+        // Back at the top its group row is in view too, not just the first hit.
+        cx.dispatch_action(menu::SelectFirst);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-find-file-0").is_some());
+    }
+
+    #[gpui::test]
+    async fn test_clicking_a_first_hit_does_not_scroll_the_list(cx: &mut TestAppContext) {
+        let files: serde_json::Map<String, serde_json::Value> = (0..40)
+            .map(|ix| (format!("f{ix:02}.php"), "needle\n".into()))
+            .collect();
+        let (workspace, modal, cx) = open_find_in_files(files.into(), cx).await;
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        // The selection is below the row that gets clicked.
+        cx.dispatch_action(menu::SelectLast);
+        cx.run_until_parked();
+        // Hit 10 (row 21) at the top edge, its file's header just above the viewport.
+        modal.update(cx, |m, cx| {
+            m.set_list_offset(px(-21. * 26.));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = modal.read_with(cx, |m, _| m.list_offset());
+        let at = cx
+            .debug_bounds("zenith-find-hit-10")
+            .expect("hit 10 at the top edge")
+            .center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(modal.read_with(cx, |m, _| m.selected_index()), 10);
+        // The row stays under the pointer, so the second click of a double-click lands on it.
+        assert_eq!(modal.read_with(cx, |m, _| m.list_offset()), before);
+        let double = |cx: &mut VisualTestContext| {
+            cx.simulate_event(gpui::MouseDownEvent {
+                position: at,
+                modifiers: gpui::Modifiers::none(),
+                button: gpui::MouseButton::Left,
+                click_count: 2,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position: at,
+                modifiers: gpui::Modifiers::none(),
+                button: gpui::MouseButton::Left,
+                click_count: 2,
+            });
+        };
+        double(cx);
+        cx.run_until_parked();
+        assert!(workspace.update(cx, |w, cx| {
+            w.active_modal::<find_in_files::FindInFilesModal>(cx)
+                .is_none()
+        }));
+    }
+
+    #[gpui::test]
+    async fn test_a_long_file_name_keeps_the_count_and_editable_pills_inside(
+        cx: &mut TestAppContext,
+    ) {
+        let name = format!("{}.php", "long_".repeat(400));
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ name: "needle\n" }), cx).await;
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("zenith-find-file-0").expect("group row");
+        let count = cx.debug_bounds("zenith-find-file-count-0").expect("count");
+        assert!(count.right() <= row.right(), "{count:?} {row:?}");
+        assert!(count.size.width > px(0.), "{count:?}");
+        // The name shortens on one line instead of wrapping or pushing the pill out.
+        let name = cx.debug_bounds("zenith-find-file-name-0").expect("name");
+        assert!(name.size.height < px(24.), "{name:?}");
+        assert!(name.right() <= count.left(), "{name:?} {count:?}");
+        let preview_name = cx.debug_bounds("zenith-find-preview-name").expect("name");
+        assert!(preview_name.size.height < px(24.), "{preview_name:?}");
+        let header = cx
+            .debug_bounds("zenith-find-preview-header")
+            .expect("header");
+        let editable = cx.debug_bounds("zenith-find-editable").expect("pill");
+        assert!(
+            editable.right() <= header.right(),
+            "{editable:?} {header:?}"
+        );
+        assert!(editable.size.width > px(0.), "{editable:?}");
+    }
+
+    #[gpui::test]
+    async fn test_splitter_shows_focus_only_for_keyboard_focus(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_with_hit(cx).await;
+        modal.update_in(cx, |m, window, cx| m.focus_splitter(window, cx));
+        cx.simulate_keystrokes("left");
+        assert!(modal.update_in(cx, |m, window, _| m.splitter_focus_visible(window)));
+        // The pointer takes over: focus stays, the accent does not.
+        let at = cx.debug_bounds("zenith-find-results").unwrap().center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        assert!(modal.update_in(cx, |m, window, _| m.splitter_focused(window)));
+        assert!(!modal.update_in(cx, |m, window, _| m.splitter_focus_visible(window)));
+    }
+
+    #[gpui::test]
+    async fn test_preview_header_names_the_line(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(
+            serde_json::json!({ "src": { "a.php": "needle\nx\nx\nx\nx\nneedle\n" } }),
+            cx,
+        )
+        .await;
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            modal.read_with(cx, |m, _| m.preview_title()),
+            "src · line 1"
+        );
+        cx.dispatch_action(menu::SelectNext);
+        cx.run_until_parked();
+        let title = modal.read_with(cx, |m, _| m.preview_title());
+        assert_eq!(title, "src · line 6");
+        // The header is on screen with the Editable pill, 28 px tall.
+        let header = cx
+            .debug_bounds("zenith-find-preview-header")
+            .expect("header");
+        assert_eq!(header.size.height, px(28.));
+        assert!(cx.debug_bounds("zenith-find-editable").is_some());
+        // No hit, no header text.
+        modal.update_in(cx, |m, window, cx| m.set_query("zzz", window, cx));
+        cx.run_until_parked();
+        assert_eq!(modal.read_with(cx, |m, _| m.preview_title()), "");
+        assert!(cx.debug_bounds("zenith-find-editable").is_none());
+    }
+
+    #[test]
+    fn test_splitter_label_names_the_height() {
+        assert_eq!(
+            find_view::splitter_label(px(213.6)),
+            "Resize preview, 214 pixels"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_splitter_has_a_grip_and_a_readout_only_while_dragging(cx: &mut TestAppContext) {
+        let (_, _modal, cx) = open_with_hit(cx).await;
+        let grip = cx.debug_bounds("zenith-find-splitter-grip").expect("grip");
+        assert_eq!((grip.size.width, grip.size.height), (px(36.), px(4.)));
+        assert!(cx.debug_bounds("zenith-find-split-readout").is_none());
+        let start = cx.debug_bounds("zenith-find-splitter").unwrap().center();
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, none);
+        for step in 1..=4 {
+            cx.simulate_mouse_move(
+                start - gpui::point(px(0.), px(5. * step as f32)),
+                gpui::MouseButton::Left,
+                none,
+            );
+        }
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-find-split-readout").is_some());
+        assert!(cx.debug_bounds("zenith-find-split-min").is_none());
+        cx.simulate_mouse_up(
+            start - gpui::point(px(0.), px(20.)),
+            gpui::MouseButton::Left,
+            none,
+        );
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-find-split-readout").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_splitter_at_the_floor_shows_the_min_tag(cx: &mut TestAppContext) {
+        let (_, _modal, cx) = open_with_hit(cx).await;
+        let start = cx.debug_bounds("zenith-find-splitter").unwrap().center();
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, none);
+        for step in 1..=4 {
+            cx.simulate_mouse_move(
+                start + gpui::point(px(0.), px(100. * step as f32)),
+                gpui::MouseButton::Left,
+                none,
+            );
+        }
+        cx.run_until_parked();
+        assert_eq!(preview_height_of(cx), px(80.));
+        assert!(cx.debug_bounds("zenith-find-split-min").is_some());
+        assert!(cx.debug_bounds("zenith-find-split-readout").is_none());
+        cx.simulate_mouse_up(
+            start + gpui::point(px(0.), px(400.)),
+            gpui::MouseButton::Left,
+            none,
+        );
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-find-split-min").is_none());
+    }
+
     /// The keymaps are not loaded in tests: binds the keys the splitter meets in the app,
     /// the base keymap's context-less ones and the `zenith.json` block for the splitter.
     fn bind_splitter_keys(cx: &mut VisualTestContext) {
@@ -5030,14 +8719,33 @@ mod tests {
     async fn test_tab_leaves_the_splitter_and_moves_no_height(cx: &mut TestAppContext) {
         let (_, modal, cx) = open_with_hit(cx).await;
         bind_splitter_keys(cx);
+        // Plan UI-15 D6: the chips, scope, mask toggle and history are Tab stops before the splitter.
+        cx.update(|_, cx| {
+            cx.bind_keys([
+                gpui::KeyBinding::new(
+                    "tab",
+                    picker::ConfirmCompletion,
+                    Some(find_view::CONTROL_CONTEXT),
+                ),
+                gpui::KeyBinding::new(
+                    "shift-tab",
+                    FocusPreviousField,
+                    Some(find_view::CONTROL_CONTEXT),
+                ),
+            ])
+        });
         let focus = |cx: &mut VisualTestContext| {
             modal.update_in(cx, |m, window, cx| {
                 (m.query_focused(window, cx), m.splitter_focused(window))
             })
         };
-        // Tab from the query box reaches the splitter: the file mask is between.
+        let at = |cx: &mut VisualTestContext| {
+            modal.update_in(cx, |m, window, cx| m.focused_control(window, cx))
+        };
+        // Tab from the query box reaches the splitter: seven stops (three chips, scope, mask
+        // toggle, mask, history) are between, so eight Tabs.
         assert_eq!(focus(cx), (true, false));
-        cx.simulate_keystrokes("tab tab");
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
         assert_eq!(focus(cx), (false, true));
         cx.simulate_keystrokes("up");
         let grown = preview_height_of(cx);
@@ -5045,11 +8753,11 @@ mod tests {
         cx.simulate_keystrokes("tab");
         assert_eq!(focus(cx), (true, false));
         assert_eq!(preview_height_of(cx), grown);
-        // Shift-Tab goes back, to the box before the splitter.
-        cx.simulate_keystrokes("tab tab");
+        // Shift-Tab goes back, to the control before the splitter.
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
         assert_eq!(focus(cx), (false, true));
         cx.simulate_keystrokes("shift-tab");
-        assert_eq!(focus(cx), (false, false));
+        assert_eq!(at(cx), Some("history"));
         assert_eq!(preview_height_of(cx), grown);
     }
 
@@ -5392,6 +9100,898 @@ mod tests {
             }
         });
     }
+
+    // ---- UI-15 15.1: header, Find row, Include row ----
+
+    #[test]
+    fn test_format_count_adds_thousands_separators() {
+        assert_eq!(find_view::format_count(9602), "9,602");
+        assert_eq!(find_view::format_count(12), "12");
+        assert_eq!(find_view::format_count(0), "0");
+        assert_eq!(find_view::format_count(1_234_567), "1,234,567");
+    }
+
+    /// The base keymap's context-less keys the popup meets, then Zenith's own file: the
+    /// Tab blocks live in `assets/keymaps/zenith.json`.
+    fn bind_find_keys(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            cx.bind_keys([
+                gpui::KeyBinding::new("tab", menu::SelectNext, None),
+                gpui::KeyBinding::new("shift-tab", menu::SelectPrevious, None),
+                gpui::KeyBinding::new("tab", picker::ConfirmCompletion, Some("Picker > Editor")),
+            ]);
+            let bindings = zenith_keymap(cx);
+            cx.bind_keys(bindings);
+        });
+    }
+
+    fn focused_control(
+        modal: &Entity<find_in_files::FindInFilesModal>,
+        cx: &mut VisualTestContext,
+    ) -> Option<&'static str> {
+        modal.update_in(cx, |m, window, cx| m.focused_control(window, cx))
+    }
+
+    #[gpui::test]
+    async fn test_find_header_shows_files_pill_and_close(cx: &mut TestAppContext) {
+        let (workspace, modal, cx) = open_find_in_files(
+            serde_json::json!({ "a.php": "x\n", "b.php": "y\n", "c.php": "z\n" }),
+            cx,
+        )
+        .await;
+        assert!(cx.debug_bounds("zenith-find-files").is_some());
+        assert_eq!(modal.read_with(cx, |m, cx| m.files_in_scope(cx)), 3);
+        let close = cx
+            .debug_bounds("zenith-find-close")
+            .expect("close")
+            .center();
+        cx.simulate_click(close, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |w, cx| {
+            w.active_modal::<find_in_files::FindInFilesModal>(cx)
+                .is_none()
+        }));
+    }
+
+    // ---- UI-15 15.4: footer, empty and error states, mask history edit ----
+
+    /// Draws the popup again (a state change alone does not repaint a test window).
+    fn redraw(cx: &mut VisualTestContext, step: u8) {
+        cx.simulate_resize(gpui::size(px(900. + f32::from(step)), px(700.)));
+    }
+
+    /// The state card sits wholly inside the result list (a card taller than the list is cut).
+    fn assert_card_fits_the_list(cx: &mut VisualTestContext) {
+        let list = cx.debug_bounds("zenith-find-results").expect("list");
+        let card = cx.debug_bounds("zenith-find-state-card").expect("card");
+        assert!(
+            card.top() >= list.top() && card.bottom() <= list.bottom(),
+            "{card:?} in {list:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_invalid_regex_shows_pattern_error(cx: &mut TestAppContext) {
+        let (_, modal, cx) =
+            open_find_in_files(serde_json::json!({ "a.php": "add_action('x');\n" }), cx).await;
+        cx.dispatch_action(ToggleFindRegex);
+        modal.update_in(cx, |m, window, cx| {
+            m.set_query("add_(action|filter(", window, cx)
+        });
+        cx.run_until_parked();
+        let error = modal.read_with(cx, |m, _| m.pattern_error().map(str::to_string));
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|text| text.contains("without closing parenthesis")),
+            "{error:?}"
+        );
+        assert_eq!(
+            modal.read_with(cx, |m, cx| m.footer_text(cx)),
+            "Pattern error"
+        );
+        // The count belongs to a search that ran: none while the pattern is bad.
+        assert_eq!(modal.read_with(cx, |m, cx| m.count_text(cx)), None);
+        redraw(cx, 0);
+        assert!(cx.debug_bounds("zenith-find-pattern-error").is_some());
+        assert_card_fits_the_list(cx);
+        // A pattern that compiles clears it and searches.
+        modal.update_in(cx, |m, window, cx| m.set_query("add_(action)", window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            modal.read_with(cx, |m, _| m.pattern_error().is_none()),
+            true
+        );
+        assert_eq!(
+            modal.read_with(cx, |m, cx| m.footer_text(cx)),
+            "1 match in 1 file"
+        );
+        // The same text with the regex off is only text: no error.
+        modal.update_in(cx, |m, window, cx| m.set_query("add_(", window, cx));
+        cx.dispatch_action(ToggleFindRegex);
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.pattern_error().is_none()));
+        assert_eq!(modal.read_with(cx, |m, _| m.match_count()), 0);
+    }
+
+    #[gpui::test]
+    async fn test_no_results_offers_libraries_and_clear_mask(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(
+            serde_json::json!({ "a.php": "needle\n", "b.js": "needle\n" }),
+            cx,
+        )
+        .await;
+        modal.update_in(cx, |m, window, cx| m.set_mask("*.php", window, cx));
+        modal.update_in(cx, |m, window, cx| m.set_query("zzzz", window, cx));
+        cx.run_until_parked();
+        redraw(cx, 0);
+        assert!(modal.read_with(cx, |m, _| m.mask_enabled()));
+        assert!(cx.debug_bounds("zenith-find-include-libs").is_some());
+        assert!(cx.debug_bounds("zenith-find-clear-mask").is_some());
+        assert_card_fits_the_list(cx);
+        // Clear mask: the mask goes, the search runs again without it.
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        assert_eq!(modal.read_with(cx, |m, _| m.match_count()), 1);
+        modal.update_in(cx, |m, window, cx| m.set_query("zzzz", window, cx));
+        cx.run_until_parked();
+        redraw(cx, 1);
+        let clear = cx.debug_bounds("zenith-find-clear-mask").expect("clear");
+        cx.simulate_click(clear.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!modal.read_with(cx, |m, _| m.mask_enabled()));
+        // Only switched off: the typed mask stays, for the icon to turn back on.
+        assert_eq!(modal.read_with(cx, |m, cx| m.mask_text(cx)), "*.php");
+        redraw(cx, 2);
+        // No mask left to clear; Libraries is still on offer.
+        assert!(cx.debug_bounds("zenith-find-clear-mask").is_none());
+        let libraries = cx.debug_bounds("zenith-find-include-libs").expect("libs");
+        cx.simulate_click(libraries.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            modal.read_with(cx, |m, _| m.scope()),
+            find_in_files::Scope::ProjectAndLibraries
+        );
+        redraw(cx, 3);
+        assert!(cx.debug_bounds("zenith-find-include-libs").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_ready_state_names_the_files_and_the_toggle_keys(cx: &mut TestAppContext) {
+        let (_, modal, cx) =
+            open_find_in_files(serde_json::json!({ "a.php": "x\n", "b.php": "y\n" }), cx).await;
+        redraw(cx, 0);
+        assert_eq!(modal.read_with(cx, |m, cx| m.footer_text(cx)), "Ready");
+        for id in [
+            "zenith-find-legend-case",
+            "zenith-find-legend-word",
+            "zenith-find-legend-regex",
+        ] {
+            assert!(cx.debug_bounds(id).is_some(), "{id}");
+        }
+        assert_card_fits_the_list(cx);
+    }
+
+    #[gpui::test]
+    async fn test_footer_reports_search_time(cx: &mut TestAppContext) {
+        let (_, modal, cx) =
+            open_find_in_files(serde_json::json!({ "a.php": "needle\n" }), cx).await;
+        redraw(cx, 0);
+        assert!(modal.read_with(cx, |m, _| m.searched_in().is_none()));
+        assert!(cx.debug_bounds("zenith-find-timing").is_none());
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        // Still running: no time yet.
+        assert_eq!(modal.read_with(cx, |m, cx| m.footer_text(cx)), "Searching…");
+        assert!(modal.read_with(cx, |m, _| m.searched_in().is_none()));
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.searched_in().is_some()));
+        assert_eq!(
+            modal.read_with(cx, |m, cx| m.footer_text(cx)),
+            "1 match in 1 file"
+        );
+        redraw(cx, 1);
+        assert!(cx.debug_bounds("zenith-find-timing").is_some());
+        // Back to nothing typed: "Ready" again, and no stale time.
+        modal.update_in(cx, |m, window, cx| m.set_query("", window, cx));
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.searched_in().is_none()));
+        assert_eq!(modal.read_with(cx, |m, cx| m.footer_text(cx)), "Ready");
+    }
+
+    #[gpui::test]
+    async fn test_mask_history_rows_can_be_removed_and_cleared(cx: &mut TestAppContext) {
+        let (_, modal, cx) =
+            open_find_in_files(serde_json::json!({ "a.php": "needle\n" }), cx).await;
+        cx.update(|_, cx| {
+            mask_history::clear(cx);
+            mask_history::remember("*.php", cx);
+            mask_history::remember("*.js", cx);
+        });
+        assert_eq!(
+            cx.update(|_, cx| mask_history::entries(cx)),
+            ["*.js", "*.php"]
+        );
+        cx.dispatch_action(ToggleFileMaskHistory);
+        redraw(cx, 0);
+        assert!(modal.read_with(cx, |m, _| m.mask_menu_open()));
+        let forget = cx
+            .debug_bounds("zenith-find-mask-forget-*.js")
+            .expect("remove button");
+        cx.simulate_click(forget.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| mask_history::entries(cx)), ["*.php"]);
+        // The menu stays open and lists what is left.
+        assert!(modal.read_with(cx, |m, _| m.mask_menu_open()));
+        redraw(cx, 1);
+        assert!(cx.debug_bounds("zenith-find-mask-row-*.js").is_none());
+        assert!(cx.debug_bounds("zenith-find-mask-row-*.php").is_some());
+        // Clear history: back to the defaults, menu closed.
+        let clear = cx
+            .debug_bounds("MENU_ITEM-Clear history")
+            .expect("clear history");
+        cx.simulate_click(clear.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| mask_history::is_default(cx)));
+        assert!(!modal.read_with(cx, |m, _| m.mask_menu_open()));
+    }
+
+    #[gpui::test]
+    async fn test_find_rows_have_the_board_sizes_and_the_include_row_follows(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        let query = cx.debug_bounds("zenith-find-query").expect("query");
+        assert_eq!(query.size.height, px(32.));
+        let mask = cx.debug_bounds("zenith-find-mask-field").expect("mask");
+        assert_eq!(mask.size.height, px(32.));
+        assert!(mask.top() >= query.bottom(), "{mask:?} under {query:?}");
+        // The mask left the header: no Directory row until that scope is picked.
+        assert!(cx.debug_bounds("zenith-find-directory").is_none());
+        modal.update_in(cx, |m, window, cx| {
+            m.pick_scope(find_in_files::Scope::Directory, window, cx)
+        });
+        cx.run_until_parked();
+        let directory = cx.debug_bounds("zenith-find-directory").expect("directory");
+        assert_eq!(directory.size.height, px(32.));
+        assert!(
+            directory.top() >= mask.bottom(),
+            "{directory:?} under {mask:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_find_field_counts_matches_and_files(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(
+            serde_json::json!({ "a.php": "needle\nneedle\n", "b.php": "needle\n" }),
+            cx,
+        )
+        .await;
+        assert_eq!(modal.read_with(cx, |m, cx| m.count_text(cx)), None);
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            modal.read_with(cx, |m, cx| m.count_text(cx)).as_deref(),
+            Some("3 in 2 files")
+        );
+        assert!(cx.debug_bounds("zenith-find-count").is_some());
+    }
+
+    #[gpui::test]
+    async fn test_tab_walks_query_toggles_scope_mask(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        bind_find_keys(cx);
+        assert_eq!(focused_control(&modal, cx), Some("query"));
+        for expected in [
+            "case",
+            "word",
+            "regex",
+            "scope",
+            "mask-toggle",
+            "mask",
+            "history",
+            "splitter",
+            "query",
+        ] {
+            cx.simulate_keystrokes("tab");
+            assert_eq!(focused_control(&modal, cx), Some(expected));
+        }
+        // Shift-Tab walks back, also from a chip.
+        cx.simulate_keystrokes("tab tab");
+        assert_eq!(focused_control(&modal, cx), Some("word"));
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(focused_control(&modal, cx), Some("case"));
+        // The chips moved nothing else.
+        assert!(!modal.read_with(cx, |m, _| m.case_sensitive()));
+    }
+
+    #[gpui::test]
+    async fn test_space_on_case_chip_toggles_case(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        modal.update_in(cx, |m, window, cx| m.focus_control("case", window, cx));
+        assert!(!modal.read_with(cx, |m, _| m.case_sensitive()));
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        assert!(modal.read_with(cx, |m, _| m.case_sensitive()));
+        // The chip keeps the focus: a typed key did not reach the query.
+        assert_eq!(focused_control(&modal, cx), Some("case"));
+    }
+
+    #[gpui::test]
+    async fn test_enter_on_a_chip_toggles_it_and_opens_no_hit(cx: &mut TestAppContext) {
+        let (workspace, modal, cx) = open_with_hit(cx).await;
+        modal.update_in(cx, |m, window, cx| m.focus_control("case", window, cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.case_sensitive()));
+        assert!(
+            workspace.read_with(cx, |w, cx| w
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .is_some()),
+            "Enter opened the hit instead"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_chip_click_toggles_and_keeps_the_query_focused(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        let regex = cx.debug_bounds("zenith-find-regex").expect("chip").center();
+        cx.simulate_click(regex, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.regex_on()));
+        assert_eq!(focused_control(&modal, cx), Some("query"));
+    }
+
+    #[gpui::test]
+    async fn test_include_row_mask_icon_toggles_the_mask(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        modal.update_in(cx, |m, window, cx| m.set_mask("*.php", window, cx));
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.mask_enabled()));
+        let icon = cx
+            .debug_bounds("zenith-find-mask-on")
+            .expect("mask icon")
+            .center();
+        cx.simulate_click(icon, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!modal.read_with(cx, |m, _| m.mask_enabled()));
+        cx.simulate_click(icon, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.mask_enabled()));
+    }
+
+    #[gpui::test]
+    async fn test_scope_button_opens_the_scope_menu(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        assert!(!modal.read_with(cx, |m, _| m.scope_menu_open()));
+        let button = cx
+            .debug_bounds("zenith-find-scope")
+            .expect("scope")
+            .center();
+        cx.simulate_click(button, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(modal.read_with(cx, |m, _| m.scope_menu_open()));
+    }
+
+    // ---- UI-15 15.2 ----
+
+    #[gpui::test]
+    async fn test_scope_libraries_searches_ignored_files(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let (_, modal, cx) = open_find_in_files(
+            serde_json::json!({
+                ".gitignore": "vendor/\n",
+                "a.php": "needle\n",
+                "vendor": { "b.php": "needle\n" },
+            }),
+            cx,
+        )
+        .await;
+        let rows = |cx: &mut VisualTestContext| modal.read_with(cx, |m, _| m.hit_labels());
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), ["a.php:1"], "Project skips the ignored vendor/");
+        modal.update_in(cx, |m, window, cx| {
+            m.pick_scope(Scope::ProjectAndLibraries, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(rows(cx), ["a.php:1", "b.php:1"]);
+        modal.update_in(cx, |m, window, cx| m.pick_scope(Scope::Project, window, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), ["a.php:1"]);
+    }
+
+    /// A project with a git repo where `a.php` is modified, `b.php` is clean and `c.php` is new.
+    async fn open_find_with_changes(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<find_in_files::FindInFilesModal>,
+        &mut VisualTestContext,
+    ) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                serde_json::json!({
+                    ".git": {},
+                    "a.php": "needle\n",
+                    "b.php": "needle\n",
+                    "c.php": "needle\n",
+                }),
+            )
+            .await;
+        app_state.fs.as_fake().set_head_and_index_for_repo(
+            path!("/root/.git").as_ref(),
+            &[
+                ("a.php", "old\n".to_string()),
+                ("b.php", "needle\n".to_string()),
+            ],
+        );
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            find_in_files::FindInFilesModal::open(workspace, false, window, cx)
+        });
+        cx.run_until_parked();
+        let modal = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .expect("open")
+        });
+        (modal, cx)
+    }
+
+    #[gpui::test]
+    async fn test_scope_changed_searches_only_changed_files(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let (modal, cx) = open_find_with_changes(cx).await;
+        let rows = |cx: &mut VisualTestContext| modal.read_with(cx, |m, _| m.hit_labels());
+        modal.update_in(cx, |m, window, cx| m.set_query("needle", window, cx));
+        cx.run_until_parked();
+        assert_eq!(rows(cx), ["a.php:1", "b.php:1", "c.php:1"]);
+        modal.update_in(cx, |m, window, cx| m.pick_scope(Scope::Changed, window, cx));
+        cx.run_until_parked();
+        // The modified and the new file; the clean one is out.
+        assert_eq!(rows(cx), ["a.php:1", "c.php:1"]);
+        assert_eq!(modal.read_with(cx, |m, cx| m.files_in_scope(cx)), 2);
+        // Leaving the scope lets the opened buffers go.
+        modal.update_in(cx, |m, window, cx| m.pick_scope(Scope::Project, window, cx));
+        cx.run_until_parked();
+        assert_eq!(modal.read_with(cx, |m, _| m.changed_buffer_count()), 0);
+        assert_eq!(rows(cx).len(), 3);
+    }
+
+    #[gpui::test]
+    async fn test_cycle_scope_reaches_libraries_and_changed_files(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        let mut seen = vec![modal.read_with(cx, |m, _| m.scope())];
+        for _ in 0..6 {
+            cx.dispatch_action(CycleFindScope);
+            cx.run_until_parked();
+            seen.push(modal.read_with(cx, |m, _| m.scope()));
+        }
+        assert_eq!(
+            seen,
+            [
+                Scope::Project,
+                Scope::ProjectAndLibraries,
+                Scope::Module,
+                Scope::Directory,
+                Scope::Changed,
+                Scope::OpenFiles,
+                Scope::Project,
+            ]
+        );
+    }
+
+    /// The numbers beside the menu entries (the menu itself cannot be keyboard-driven in a test).
+    #[gpui::test]
+    async fn test_scope_menu_counts_changed_and_project_files(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let (modal, cx) = open_find_with_changes(cx).await;
+        let counts = modal.read_with(cx, |m, cx| m.scope_counts(cx));
+        let count = |scope: Scope| {
+            counts
+                .iter()
+                .find(|(s, _)| *s == scope)
+                .map(|(_, n)| n.as_str())
+        };
+        assert_eq!(count(Scope::Changed), Some("2"));
+        assert_eq!(count(Scope::OpenFiles), Some("0"));
+        // a, b, c (the .git folder's contents are not project files).
+        assert_eq!(count(Scope::Project), Some("3"));
+        // Nothing cheap to say about libraries.
+        assert_eq!(count(Scope::ProjectAndLibraries), None);
+    }
+
+    // ---- UI-15 15.2 R1 ----
+
+    /// Every `DeploySearch` the app gets from now on.
+    fn capture_deploys(cx: &mut VisualTestContext) -> Rc<RefCell<Vec<workspace::DeploySearch>>> {
+        let deployed = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let deployed = deployed.clone();
+            cx.on_action(move |action: &workspace::DeploySearch, _| {
+                deployed.borrow_mut().push(action.clone())
+            });
+        });
+        deployed
+    }
+
+    /// Opens a fresh popup with "needle" typed in, in `scope`.
+    fn reopen_find(
+        workspace: &Entity<Workspace>,
+        scope: find_in_files::Scope,
+        cx: &mut VisualTestContext,
+    ) -> Entity<find_in_files::FindInFilesModal> {
+        // Opening an open popup closes it.
+        workspace.update_in(cx, |workspace, window, cx| workspace.hide_modal(window, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            find_in_files::FindInFilesModal::open(workspace, false, window, cx)
+        });
+        cx.run_until_parked();
+        let modal = workspace.update(cx, |workspace, cx| {
+            workspace
+                .active_modal::<find_in_files::FindInFilesModal>(cx)
+                .expect("open")
+        });
+        modal.update_in(cx, |m, window, cx| {
+            m.set_query("needle", window, cx);
+            m.pick_scope(scope, window, cx);
+        });
+        cx.run_until_parked();
+        modal
+    }
+
+    /// "Open in Find Window" (the secondary confirm key): the hand-off to the search tab.
+    fn hand_off(cx: &mut VisualTestContext) {
+        cx.dispatch_action(menu::SecondaryConfirm);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_hand_off_is_unchanged_for_project_libraries_and_directory(
+        cx: &mut TestAppContext,
+    ) {
+        use find_in_files::Scope;
+        let (workspace, _, cx) = open_find_in_files(
+            serde_json::json!({
+                ".gitignore": "vendor/\n",
+                "inc": { "a.php": "needle\n" },
+                "vendor": { "b.php": "needle\n" },
+            }),
+            cx,
+        )
+        .await;
+        let deployed = capture_deploys(cx);
+        let last = |deployed: &Rc<RefCell<Vec<workspace::DeploySearch>>>| {
+            deployed.borrow().last().cloned().expect("handed over")
+        };
+        let modal = reopen_find(&workspace, Scope::Project, cx);
+        hand_off(cx);
+        let action = last(&deployed);
+        assert_eq!(action.included_files.as_deref(), Some(""));
+        assert_eq!(action.include_ignored, Some(false));
+        assert_eq!(action.query.as_deref(), Some("needle"));
+        drop(modal);
+        // The mask goes over; the next time, without it, the includes are sent empty again.
+        let modal = reopen_find(&workspace, Scope::Project, cx);
+        modal.update_in(cx, |m, window, cx| m.set_mask("*.php", window, cx));
+        cx.run_until_parked();
+        hand_off(cx);
+        assert_eq!(last(&deployed).included_files.as_deref(), Some("*.php"));
+        reopen_find(&workspace, Scope::Project, cx);
+        hand_off(cx);
+        assert_eq!(last(&deployed).included_files.as_deref(), Some(""));
+        reopen_find(&workspace, Scope::ProjectAndLibraries, cx);
+        hand_off(cx);
+        assert_eq!(last(&deployed).include_ignored, Some(true));
+        let modal = reopen_find(&workspace, Scope::Directory, cx);
+        modal.update_in(cx, |m, window, cx| m.set_directory("inc", window, cx));
+        cx.run_until_parked();
+        hand_off(cx);
+        assert_eq!(last(&deployed).included_files.as_deref(), Some("inc"));
+        assert_eq!(deployed.borrow().len(), 5);
+    }
+
+    /// A search tab has no buffer set: for the two file-list scopes the hand-off does nothing.
+    #[gpui::test]
+    async fn test_hand_off_does_nothing_for_open_files_and_changed_files(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let (modal, cx) = open_find_with_changes(cx).await;
+        let workspace = cx.update(|window, cx| {
+            window
+                .root::<MultiWorkspace>()
+                .flatten()
+                .map(|mw| mw.read(cx).workspace().clone())
+                .expect("root")
+        });
+        drop(modal);
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    path!("/root/a.php").into(),
+                    workspace::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        let deployed = capture_deploys(cx);
+        for scope in [Scope::OpenFiles, Scope::Changed] {
+            let modal = reopen_find(&workspace, scope, cx);
+            assert!(
+                !modal.read_with(cx, |m, _| m.hit_labels().is_empty()),
+                "{scope:?}"
+            );
+            hand_off(cx);
+            assert!(deployed.borrow().is_empty(), "{scope:?}");
+            assert!(
+                workspace.read_with(cx, |w, cx| {
+                    w.active_modal::<find_in_files::FindInFilesModal>(cx)
+                        .is_some()
+                }),
+                "{scope:?}: the popup stays open"
+            );
+            // Enter with "Open results in new tab" ticked opens the hit instead.
+            modal.update(cx, |m, _| m.set_open_in_tab(true));
+            cx.dispatch_action(menu::Confirm);
+            cx.run_until_parked();
+            assert!(deployed.borrow().is_empty(), "{scope:?}");
+            assert!(
+                workspace.read_with(cx, |w, cx| {
+                    w.active_modal::<find_in_files::FindInFilesModal>(cx)
+                        .is_none()
+                }),
+                "{scope:?}: Enter opened the hit"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_open_files_scope_searches_open_tabs_in_ignored_folders(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                serde_json::json!({
+                    ".gitignore": "vendor/\n",
+                    "a.php": "needle\n",
+                    "vendor": { "b.php": "needle\n" },
+                }),
+            )
+            .await;
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    path!("/root/vendor/b.php").into(),
+                    workspace::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        let modal = reopen_find(&workspace, Scope::OpenFiles, cx);
+        assert_eq!(
+            modal.read_with(cx, |m, _| m.hit_labels()),
+            ["b.php:1"],
+            "the open vendor tab is searched"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_changed_files_scope_searches_changed_files_in_ignored_folders(
+        cx: &mut TestAppContext,
+    ) {
+        use find_in_files::Scope;
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                serde_json::json!({
+                    ".git": {},
+                    ".gitignore": "vendor/\n",
+                    "vendor": { "b.php": "needle\n" },
+                }),
+            )
+            .await;
+        // Tracked in spite of the ignore rule (force-added), and edited since.
+        app_state.fs.as_fake().set_head_and_index_for_repo(
+            path!("/root/.git").as_ref(),
+            &[("vendor/b.php", "old\n".to_string())],
+        );
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        let modal = reopen_find(&workspace, Scope::Changed, cx);
+        assert_eq!(modal.read_with(cx, |m, _| m.hit_labels()), ["b.php:1"]);
+    }
+
+    #[gpui::test]
+    async fn test_changed_files_are_capped_and_say_so(cx: &mut TestAppContext) {
+        use find_in_files::Scope;
+        let app_state = init_test(cx);
+        let mut tree = serde_json::Map::new();
+        tree.insert(".git".into(), serde_json::json!({}));
+        let mut head = Vec::new();
+        for ix in 0..205 {
+            tree.insert(format!("f{ix:03}.php"), "needle\n".into());
+            head.push((format!("f{ix:03}.php"), "old\n".to_string()));
+        }
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), serde_json::Value::Object(tree))
+            .await;
+        let head: Vec<(&str, String)> = head.iter().map(|(p, c)| (p.as_str(), c.clone())).collect();
+        app_state
+            .fs
+            .as_fake()
+            .set_head_and_index_for_repo(path!("/root/.git").as_ref(), &head);
+        let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        let modal = reopen_find(&workspace, Scope::Changed, cx);
+        assert_eq!(modal.read_with(cx, |m, cx| m.files_in_scope(cx)), 200);
+        let counts = modal.read_with(cx, |m, cx| m.scope_counts(cx));
+        assert!(counts.contains(&(Scope::Changed, "200+".to_string())));
+        assert_eq!(modal.read_with(cx, |m, _| m.hit_labels().len()), 200);
+        let count = modal.read_with(cx, |m, cx| m.count_text(cx)).expect("done");
+        assert_eq!(count, "200+ in 200+ files");
+    }
+
+    #[gpui::test]
+    async fn test_changed_files_say_searching_not_no_matches_while_they_open(
+        cx: &mut TestAppContext,
+    ) {
+        use find_in_files::Scope;
+        let (modal, cx) = open_find_with_changes(cx).await;
+        modal.update_in(cx, |m, window, cx| {
+            m.set_query("needle", window, cx);
+            m.pick_scope(Scope::Changed, window, cx);
+        });
+        // The files are not open yet.
+        let text = modal.read_with(cx, |m, cx| m.empty_text(cx));
+        assert_eq!(text, "Searching…");
+        // Typing meanwhile does not flip it to "No matches" either, at any step on the way.
+        modal.update_in(cx, |m, window, cx| m.set_query("needl", window, cx));
+        for _ in 0..200 {
+            let hits = modal.read_with(cx, |m, _| m.hit_labels().len());
+            let text = modal.read_with(cx, |m, cx| m.empty_text(cx));
+            assert!(hits > 0 || text == "Searching…", "{text}");
+            if !cx.executor().tick() {
+                break;
+            }
+        }
+        cx.run_until_parked();
+        assert_eq!(
+            modal.read_with(cx, |m, _| m.hit_labels()),
+            ["a.php:1", "c.php:1"]
+        );
+    }
+
+    // ---- UI-15 15.1 R1 ----
+
+    /// Tab indents the real file in the preview and closing saves it: Tab must never go there.
+    #[gpui::test]
+    async fn test_tab_never_enters_the_preview(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_with_hit(cx).await;
+        bind_find_keys(cx);
+        let preview = modal
+            .read_with(cx, |m, _| m.preview_editor())
+            .expect("preview");
+        let in_preview = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                preview
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+            })
+        };
+        modal.update_in(cx, |m, window, cx| m.focus_control("splitter", window, cx));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused_control(&modal, cx), Some("query"));
+        for _ in 0..12 {
+            cx.simulate_keystrokes("tab");
+            assert!(!in_preview(cx));
+        }
+        assert!(
+            !modal.read_with(cx, |m, _| m.preview_edited()),
+            "the preview was typed in"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_directory_follows_history_in_the_tab_order(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
+        bind_find_keys(cx);
+        modal.update_in(cx, |m, window, cx| {
+            m.pick_scope(find_in_files::Scope::Directory, window, cx);
+            m.focus_query(window, cx);
+        });
+        for expected in [
+            "case",
+            "word",
+            "regex",
+            "scope",
+            "mask-toggle",
+            "mask",
+            "history",
+            "directory",
+            "splitter",
+            "query",
+        ] {
+            cx.simulate_keystrokes("tab");
+            assert_eq!(focused_control(&modal, cx), Some(expected));
+        }
+    }
+
+    #[gpui::test]
+    async fn test_picking_from_a_menu_puts_the_keyboard_in_the_box(cx: &mut TestAppContext) {
+        let (_, modal, cx) =
+            open_find_in_files(serde_json::json!({ "a.php": "needle\n" }), cx).await;
+        cx.update(|_, cx| mask_history::remember("*.php", cx));
+        // The mask history: open it with the mouse, pick, then typing reaches the mask.
+        let history = cx
+            .debug_bounds("zenith-find-mask-history")
+            .expect("history")
+            .center();
+        cx.simulate_click(history, gpui::Modifiers::none());
+        cx.run_until_parked();
+        modal.update_in(cx, |m, window, cx| m.pick_history_entry(0, window, cx));
+        cx.run_until_parked();
+        assert_eq!(focused_control(&modal, cx), Some("mask"));
+        cx.simulate_input("x");
+        assert_eq!(modal.read_with(cx, |m, cx| m.mask_text(cx)), "*.phpx");
+        // The scope menu: a scope that has no box of its own returns to the query.
+        modal.update_in(cx, |m, window, cx| m.focus_control("scope", window, cx));
+        modal.update_in(cx, |m, window, cx| {
+            m.pick_scope(find_in_files::Scope::OpenFiles, window, cx)
+        });
+        assert_eq!(focused_control(&modal, cx), Some("query"));
+        modal.update_in(cx, |m, window, cx| {
+            m.pick_scope(find_in_files::Scope::Directory, window, cx)
+        });
+        assert_eq!(focused_control(&modal, cx), Some("directory"));
+    }
+
+    #[gpui::test]
+    async fn test_directory_row_leaves_the_list_its_rows_in_a_small_popup(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_with_hit(cx).await;
+        modal.update_in(cx, |m, window, cx| {
+            m.pick_scope(find_in_files::Scope::Directory, window, cx)
+        });
+        cx.run_until_parked();
+        let grip = cx.debug_bounds("zenith-popup-resize").unwrap().center();
+        modal.update_in(cx, |m, window, cx| {
+            m.resize_between(grip, grip - gpui::point(px(0.), px(9000.)), window, cx)
+        });
+        cx.run_until_parked();
+        let list = cx.debug_bounds("zenith-find-results").unwrap().size.height;
+        assert!(list >= px(3. * 26.) - px(0.5), "{list:?}");
+    }
 }
 
 #[cfg(test)]
@@ -5470,6 +10070,7 @@ mod zenith_filter_tests {
             .map(|search_match| match search_match {
                 SearchMatch::File { .. } => "file",
                 SearchMatch::Action(_) => "action",
+                SearchMatch::Header { .. } => "header",
                 _ => "other",
             })
             .collect()
@@ -5483,8 +10084,9 @@ mod zenith_filter_tests {
             vec![file("a")],
             vec![action("b")],
             AllFilter::default(),
+            "Files",
         );
-        assert_eq!(kinds(&all), ["file", "action"]);
+        assert_eq!(kinds(&all), ["header", "file", "header", "action"]);
         let no_files = AllFilter {
             files: false,
             ..AllFilter::default()
@@ -5495,7 +10097,8 @@ mod zenith_filter_tests {
             vec![file("a")],
             vec![action("b")],
             no_files,
+            "Files",
         );
-        assert_eq!(kinds(&filtered), ["action"]);
+        assert_eq!(kinds(&filtered), ["header", "action"]);
     }
 }

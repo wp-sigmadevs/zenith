@@ -4,7 +4,7 @@
 // documentation: https://zed.dev/docs/configuring-zed (upstream reference)
 //
 // To see all of Zenith's default settings without changing your
-// custom settings, run `zed: open default settings` from the
+// custom settings, run `zenith: open default settings` from the
 // command palette (cmd-shift-p / ctrl-shift-p)
 {
   "diagnostics": { "inline": { "enabled": true } },
@@ -36,6 +36,6 @@
   "theme": {
     "mode": "dark",
     "light": "One Light",
-    "dark": "Zenith Dark",
+    "dark": "Driftwood",
   },
 }

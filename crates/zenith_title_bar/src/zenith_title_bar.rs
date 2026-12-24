@@ -1,8 +1,17 @@
 //! Zenith additions to the title bar (plan 34, step 2).
 
 mod project_switcher;
+mod restricted;
+#[cfg(test)]
+mod restricted_tests;
 mod run;
 mod switcher_rows;
+mod sync_button;
+#[cfg(test)]
+mod sync_button_tests;
+mod trusted_via;
+#[cfg(test)]
+mod trusted_via_tests;
 
 use std::collections::HashMap;
 
@@ -18,11 +27,14 @@ use zenith_ui::{KeyCap, tokens as T};
 pub use project_switcher::{
     ProjectSwitcher, ToggleProjectSwitcher, open_recent_paths, project_switcher,
 };
+pub use restricted::restricted_badge;
 pub use run::{DebugSelected, RerunLast, RunConfig, RunModel, RunSelected, StopRun};
+pub use sync_button::{SYNC_OPEN_ACTION, SyncSource, set_sync_source};
 
 pub fn init(cx: &mut gpui::App) {
     run::init(cx);
     project_switcher::init(cx);
+    restricted::init(cx);
 }
 
 /// `zenith.title_bar.enabled`: off, the title bar is upstream's. Read on every render.
@@ -171,15 +183,20 @@ pub fn middle(project: &Entity<Project>, window: &Window, cx: &App) -> AnyElemen
         .child(div().w(px(8.)))
         .child(agent_chip(project, compact, cx))
         .child(div().w(px(4.)))
+        .children(sync_button::sync_button(cx))
         .child(
-            IconButton::new("zenith-settings", IconName::Settings)
-                .icon_size(BUTTON_ICON)
-                .tab_index(0isize)
-                .tooltip(action_tooltip(
-                    "Settings",
-                    Box::new(zed_actions::OpenSettings),
-                ))
-                .on_click(dispatch(Box::new(zed_actions::OpenSettings))),
+            div()
+                .debug_selector(|| "zenith-settings-gear".into())
+                .child(
+                    IconButton::new("zenith-settings", IconName::Settings)
+                        .icon_size(BUTTON_ICON)
+                        .tab_index(0isize)
+                        .tooltip(action_tooltip(
+                            "Settings",
+                            Box::new(zed_actions::OpenSettings),
+                        ))
+                        .on_click(dispatch(Box::new(zed_actions::OpenSettings))),
+                ),
         )
         .into_any_element()
 }

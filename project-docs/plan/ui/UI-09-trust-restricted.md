@@ -7,7 +7,7 @@
 | Depends on | UI-00 (0.1, 0.2), UI-01 (1.1 focus, 1.2 `ZButton`, 1.3 `Badge`, 1.4 `ZCheckbox`, 1.5 `InlineMessage`). UI-02 owns where the title-bar badge sits; this plan supplies the badge. |
 | Tier | **T2** (UI of a security gate: what the dialog says and which folders a click trusts). Opus plan = this file; gates; Opus review R1 full diff + `security-engineer` + `accessibility-engineer`; R2 fix diff only; cap 3. |
 | Size | M, 4 chunks (+1 optional), about 10 builder-hours |
-| Upstream lines | 6 sites with 9.3b (+ `trusted_worktrees.rs` appended block); 9.1-9.4 without 9.3b: 5 sites: `security_modal.rs` 1 hook line + 1 appended block, `title_bar.rs` 1 line, root `Cargo.toml` 2 lines (new crate) |
+| Upstream lines | 9 sites with 9.3b and 9.4b (9.3b: `trusted_worktrees.rs` appended block; 9.4b: `tasks.rs` 1 line, `debugger_panel.rs` 3 lines, `running.rs` 3-line hook + appended block); 9.1-9.4 without those: 5 sites: `security_modal.rs` 1 hook line + 1 appended block, `title_bar.rs` 1 line, root `Cargo.toml` 2 lines (new crate) |
 | Crates | NEW `zenith_trust`; `zenith_title_bar` (existing); `zenith` umbrella (feature `trust`); upstream `workspace`, `title_bar` hooked |
 
 Verified against `~/GithubRepos/zenith`, branch `ui/00-design-tokens` (first pass `e18075c028`; re-verified 2026-12-02, see below). `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
@@ -25,7 +25,7 @@ Resolved / wrong:
 
 ## Verification 2026-12-02 (Opus)
 
-Status: built = the trust logic, the modal, Enter = trust, ⌃⌘S = stay, the upstream badge (`title_bar.rs:732`). R11 is merged (`60cd0d790a`, `29310dc5d1`). All of 9.1 to 9.4 remain. Verdict: 9.1 to 9.4 are ready with the fixes below; 9.5 waits on Q1 (open).
+Status: built = the trust logic, the modal, Enter = trust, ⌃⌘S = stay, the upstream badge (`title_bar.rs:732`). R11 is merged (`60cd0d790a`, `29310dc5d1`). 9.1 to 9.4b are built (audit 2026-12-14: 4/5; 9.4b gate `5493c80423`, `1852364e6c`); not app-checked. 9.5 waits on Q1 (open).
 
 Fixes made to the body:
 
@@ -43,7 +43,7 @@ Owner answers 2026-12-02: Q4 true claims only; Q5 start focus on the dialog root
 - Header, padding 22 24 6, gap 14: 40×40 icon tile (radius 10 `T::R_ISLAND`, bg `s.warning_background`, shield icon `T::WARN_SOFT_2`); title "Trust this project?" (`FS_TITLE` 16 semibold); under it a path chip 24 high, radius 5 (`T::R_BADGE`), bg `T::BG_FIELD`, folder icon + `~/Downloads/larkspur-shop-main` (mono `FS_SMALL`, `c.text_muted`), margin-top 6.
 - Body, padding 10 24 4, `FS_BASE` `c.text_muted`: "Zenith can run code that comes with a project. Only trust it if you know where it came from. In Restricted Mode you can still read and edit files."
 - Three bullets, padding 8 24 6, gap 10. Each: 22×22 tile (radius 6, bg `T::BG_FIELD`, icon `T::WARN_SOFT_2`) + title `FS_BASE` `c.text` + sub `FS_SMALL` `c.text_muted`:
-  1. play icon: "Tasks and debug configurations in .zenith/ do not load" (no sub-label)
+  1. play icon: "Tasks and debug sessions do not start" (no sub-label; 9.4b, was "Tasks and debug configurations in .zenith/ do not load")
   2. gear icon: "Project language servers stay off" (no sub-label)
   3. lock icon: "Project settings, agent skills and MCP servers are ignored" / ".zenith/settings.json"
   Owner Q4 (2026-12-02): only claims backed by code. Dropped from the board: Composer scripts, run configurations, `.claude` hooks, Prettier, formatters (none is trust-gated: `json.rs:103-123` tasks, `run.rs:351-358`, no reader of `.claude/settings.json`, `prettier_store.rs`).
@@ -93,7 +93,7 @@ Decoration: editor content, project tree, the "AS" project badge.
 - **D7. Esc = Stay in Restricted Mode** (board), via `menu::Cancel` on the modal root before the workspace's cancel handler (`workspace.rs:9398`). Behaviour change from upstream (Esc did nothing). Security: staying restricted is the safe default, so this is fail-closed. Esc saves `keep_worktrees_restricted` (`security_modal.rs:84-85`), so the prompt does not return on the next open; document this in the release notes.
 - **D8. Banner is a local strip, not `ZBanner`.** `ZBanner` is a rounded card (UI-01 §4); the board's banner is a full-width strip with a bottom border. One use: rendered inline in `zenith_trust`; extract on a second use.
 - **D9. Learn more is hidden until a URL exists** (Q2). Never link to an upstream page with the other product's name.
-- **D10. Run / Debug** (corrected 2026-12-02: upstream does NOT gate Run). Chunk 9.4 gates Zenith's own `launch` (`run.rs:371`): when the project is restricted it opens the trust modal instead of running. Fork code only. The buttons show the tooltip "Run is off in Restricted Mode. Trust the project to enable it."
+- **D10. Run / Debug** (corrected 2026-12-02: upstream does NOT gate Run). Chunk 9.4 gates Zenith's own `launch` (`run.rs:371`): when the project is restricted it opens the trust modal instead of running. Fork code only. Not enough alone: upstream routes (`task::Spawn`, `Rerun`, runnables, `debugger::Start`) skip `launch`, so 9.4b adds a last-line gate at 3 upstream sites (see 9.4b section). The buttons show the tooltip "Run is off in Restricted Mode. Trust the project to enable it."
 
 ## 4. Design → code mapping
 
@@ -367,28 +367,13 @@ Verified facts (2026-12-03): the trust store has no read or revoke API for one f
 
 - Files: upstream `crates/project/src/trusted_worktrees.rs` (NEW appended block, 1 site), upstream `crates/workspace/src/security_modal.rs` (grow the existing appended block), `crates/zenith_title_bar/src/restricted.rs`.
 - Steps:
-  1. Append to `trusted_worktrees.rs` (after the last item):
+  1. Built in (i), `trusted_worktrees.rs` appended block: `TrustedWorktreesStore::trusted_via(&self, &Entity<WorktreeStore>, WorktreeId, &App) -> Option<TrustSource>` (the broadest saved path strictly above a visible folder worktree; `None` under `trust_all_worktrees`) and `revoke(&mut self, &Entity<WorktreeStore>, &Path, cx, serialize) -> anyhow::Result<()>` (removes the path and everything under it from every local store and from `db_trusted_paths`, re-restricts, then `schedule_serialization`). `TrustSource::path()` is what `revoke` takes (a path deeper than the one that grants the trust is `Ok` but changes nothing; revoking only ever removes trust, so a wrong path is harmless). Paths compare by components (`/dl2/x` is not under `/dl`).
+  2. In the `security_modal.rs` appended block (built in (ii)):
      ```rust
-     // ---- Zenith (UI-09 9.3b): which trusted folder covers a project; revoke one folder. ----
-     impl TrustedWorktreesStore {
-         /// Outermost trusted folder STRICTLY above a visible folder worktree of this store
-         /// (same `path_style.starts_with` test as `can_trust`). `None` when `trust_all_worktrees` is on.
-         pub fn zenith_trusted_via(&self, worktree_store: &Entity<WorktreeStore>, cx: &App) -> Option<PathBuf>;
-         /// Removes `folder` and every trust entry at or under it (AbsPath, and Worktree ids whose
-         /// path is at or under it) from every store with the same host, and from
-         /// `db_trusted_paths[host]`; then runs `can_trust` on each visible worktree of those stores
-         /// so they are restricted again and `Restricted` is emitted.
-         pub fn zenith_revoke(&mut self, worktree_store: &Entity<WorktreeStore>, folder: &Path, cx: &mut Context<Self>);
-     }
+     pub fn zenith_revoke_trust(worktree_store: &Entity<WorktreeStore>, path: &Path, cx: &mut App) -> Task<anyhow::Result<()>>
      ```
-     Paths are compared component-wise (`/dl2/x` is not under `/dl`). Sort candidates with `PathBuf` order so the outermost wins.
-  2. In the `security_modal.rs` appended block add
-     ```rust
-     /// Revoke `folder` on this store's host, save the trust table now (not throttled), then restart.
-     pub fn zenith_revoke_trust(worktree_store: Entity<WorktreeStore>, folder: PathBuf, cx: &mut App) -> Task<anyhow::Result<()>>
-     ```
-     It calls `zenith_revoke`, then `schedule_serialization` with a closure that runs `WorkspaceDb::global(cx).save_trusted_worktrees(paths)` and signals a `oneshot` when done; awaits it; on `Ok` calls `crate::reload(cx)` (`workspace.rs:12446`); on `Err` returns it (caller shows "Could not save. Trust for <folder> returns after a restart." as an error toast and does not restart). Never calls `trust`.
-  3. `restricted.rs`: in `restricted_badge`, after the 4 s chip branch: `zenith_trusted_via` is `Some(folder)` → a neutral chip trigger (`.debug_selector(|| "zenith-trusted-via".into())`, `Role::Button`, `aria_label("Trusted via <folder>")`, text `Trusted via <folder>` in `c.text_muted`, check icon `s.success`, `focus_ring`) opening `TrustedViaPopover` (340 wide, same shell as step 3): "Trusted via <folder>" (semibold), "Every project in <folder> is trusted, so this one is too." (muted), `ZButton::danger("zenith-trust-revoke", "Revoke…")`, `ZButton::secondary("zenith-trust-manage", "Manage trust")`. Revoke → `window.prompt(PromptLevel::Warning, "Revoke trust for <folder>?", Some("Every project in this folder opens in Restricted Mode. Zenith restarts to turn project features off."), &["Revoke and Restart", "Cancel"], cx)`; only "Revoke and Restart" calls `zenith_revoke_trust`. `<folder>`: local paths shorten the home prefix to `~`; remote paths stay absolute (R5).
+     It calls `revoke` with a `serialize` closure that runs `WorkspaceDb::save_trusted_worktrees` (`pub(crate)`, which is why this is upstream) and signals a `oneshot` when the save finished; the task is `Ok` only after a successful save. A refused revoke, a failed save, or a save replaced by a newer one (the old task is dropped) is `Err`. It never trusts and never restarts: the fork caller (`trusted_via::revoke`, `zenith_title_bar/src/trusted_via.rs`) restarts on `Ok` with `workspace::reload(cx)` (`workspace.rs:12463`; the clear-all handler is at `:8674`) and, on `Err`, logs and shows a toast without restarting.
+  3. `restricted.rs`: in `restricted_badge`, after the 4 s chip branch: `zenith_trusted_via` is `Some(folder)` → a neutral chip trigger (`.debug_selector(|| "zenith-trusted-via".into())`, `Role::Button`, `aria_label("Trusted via <folder>")`, text `Trusted via <folder>` in `c.text_muted`, check icon `s.success`, `focus_ring`) opening `TrustedViaPopover` (340 wide, same shell as step 3): "Trusted via <folder>" (semibold), "Projects in <folder> are trusted, so this one is too." (muted), `ZButton::danger("zenith-trust-revoke", "Revoke…")`, `ZButton::secondary("zenith-trust-manage", "Manage trust")`. Revoke → `window.prompt(PromptLevel::Warning, "Revoke trust for <folder>?", Some("Projects in this folder, including ones you trusted one by one, open in Restricted Mode. Zenith restarts to turn their project features off. If you cancel the restart, project features stay on until Zenith restarts."), &["Revoke and Restart", "Cancel"], cx)`; only "Revoke and Restart" calls `zenith_revoke_trust`. `<folder>`: local paths shorten the home prefix to `~`; remote paths stay absolute (R5).
 - Tests (literal paths; each fails first):
 
 | Test | Setup | Expected |
@@ -403,6 +388,8 @@ Verified facts (2026-12-03): the trust store has no read or revoke API for one f
 | `test_revoke_cancel_changes_nothing` | prompt → "Cancel" | still trusted; DB unchanged |
 | `test_trusted_via_theme_and_size_matrix` | 2 themes × 3 sizes | chip bounds `Some`, `right <= viewport.width`; popover `bottom <= viewport.height`; chip icon = literal row 4 |
 
+  Revoke is local only (`trusted_via::source` is `None` for a remote project). Error toast: "Could not save the revoke for ~/X, so Zenith did not restart. Projects in it are restricted for now but may be trusted again after a restart." Copy never says "every" (a single-file worktree can stay trusted).
+- (ii) tests, `zenith_title_bar/src/trusted_via_tests.rs`: `revoke_confirmed_saves_then_restarts` (saved `/dl` + trusted `/x/y`, confirm: DB `{/x/y}`, restricted, restart), `revoke_cancelled_prompt_changes_nothing`, `revoke_replaced_save_is_err_no_restart` (a trust event in the same turn replaces the save), `revoke_flow_replaced_save_shows_toast_no_restart` (whole flow: a subscriber trusts `/z/w` on the revoke's own `Restricted` event, the workspace's save replaces ours: `RevokeFailed` toast, no restart), `revoke_refused_shows_toast_no_restart` (trust-all on: `RevokeRefused` toast, "Trust is set to all projects, so nothing was revoked and Zenith did not restart."), `source_is_none_for_remote` (a collab project via `mark_as_collab_for_testing`: `source` is `None` although `/dl` covers it).
 - Gate: `cargo nextest run -p project -E 'test(trusted)' -p workspace -E 'test(security) + test(zenith)' -p zenith_title_bar`; clippy `-p zenith_title_bar`; `cargo check -p zenith`.
 - Commit: `feat(zenith_title_bar): Trusted via <folder> chip with Revoke`
 - Reviewers (T2): Opus plan check of this sub-chunk, Opus R1 full diff, `security-engineer` (revoke completeness: no path under the folder survives in memory or DB on any store of the host; save before restart), `accessibility-engineer`.
@@ -411,8 +398,8 @@ Verified facts (2026-12-03): the trust store has no read or revoke API for one f
 
 - Files: EDIT `crates/zenith_title_bar/src/run.rs`. Fork code only.
 - Steps:
-  1. At the top of `launch` (`run.rs:371`), before `RunModel::for_project`, `model.refresh` and the `Rerun`/`Spawn` fallbacks (`:393-396`): `if TrustedWorktrees::has_restricted_worktrees(&workspace.project().read(cx).worktree_store(), cx) { workspace.show_worktree_trust_security_modal(true, window, cx); return; }`. All three actions go through `launch`: `RunSelected`, `DebugSelected`, `RerunLast` (`run.rs:351-359`). `StopRun` stays ungated.
-  2. `run_controls(project, compact, cx)` (`run.rs:517`) computes `restricted` the same way. `run_button` (`:611`) gains a `tooltip: Option<&'static str>` override (else `crate::action_tooltip(title, ..)` as today) and a `.debug_selector(|| id.into())`; when restricted pass `"Run is off in Restricted Mode. Trust the project to enable it."` for `zenith-run` and `"Debug is off in Restricted Mode. Trust the project to enable it."` for `zenith-debug`. Buttons stay enabled (the click opens the modal).
+  1. At the top of `launch` (`run.rs:371`), before `RunModel::for_project`, `model.refresh` and the `Rerun`/`Spawn` fallbacks (`:393-396`): `if is_restricted(workspace.project(), cx) { workspace.show_worktree_trust_security_modal(true, window, cx); return; }`, where `is_restricted` is fail-closed: no `TrustedWorktrees` global (store unreadable) counts as restricted, otherwise `has_restricted_worktrees(&worktree_store, cx)` (`trusted_worktrees.rs:157`). All three actions go through `launch`: `RunSelected`, `DebugSelected`, `RerunLast` (`run.rs:351-359`). `StopRun` stays ungated.
+  2. `run_controls(project, compact, cx)` (`run.rs:517`) computes `restricted` the same way. `run_button` (`:611`) gains a `restricted: Option<&'static str>` param (the sentence is both the tooltip, instead of `crate::action_tooltip(title, ..)`, and the aria label); the `.debug_selector(|| id.into())` sits on the `div` wrapping each button in `run_controls`; when restricted pass `"Run is off in Restricted Mode. Trust the project to enable it."` for `zenith-run` and `"Debug is off in Restricted Mode. Trust the project to enable it."` for `zenith-debug`. Buttons stay enabled (the click opens the modal).
 - Tests (literal; each fails first):
 
 | Test | Setup | Expected |
@@ -442,8 +429,11 @@ Verified facts (2026-12-03): the trust store has no read or revoke API for one f
 | `crates/title_bar/src/title_bar.rs` | `.children(self.render_restricted_mode(cx))` (line 349) | replaced by `zenith_title_bar::restricted_badge(..).or_else(..)` | Badge sits inside upstream's title-bar section |
 | `Cargo.toml` (root) | `members`, after `"crates/zenith_todo",` | `"crates/zenith_trust",` | new crate |
 | `Cargo.toml` (root) | `[workspace.dependencies]`, after `zenith_todo = …` | `zenith_trust = { path = "crates/zenith_trust" }` | new crate |
+| `crates/workspace/src/tasks.rs` (9.4b, site 7) | after the save step in `schedule_resolved_task_internal` (~`:137`) | 1 line: `workspace.zenith_run_gate(window, cx)?;` | Every task route (Spawn, Rerun, runnables) ends here |
+| `crates/debugger_ui/src/debugger_panel.rs` (9.4b, site 8) | top of `start_session` | 3 lines: `if workspace::security_modal::zenith_refuse(..) { return; }` (rustfmt split it) | Every debug start (F4, start modal, rerun) ends here |
+| `crates/debugger_ui/src/session/running.rs` (9.4b, site 9) | `rerun_session`, before the scenario `take()` | 3-line hook + appended `zenith_refuses_rerun` block: `workspace::security_modal::zenith_refuse(..)` gate, only when the scenario has a build task | A refusal keeps the scenario, so a rerun after re-trust rebuilds. Plain restart of a running session stays ungated (Q2) |
 
-Total: 5 sites (the appended block counts as one); 6 with 9.3b. Upstream-PR candidate (plan 16 A2): a generic `SecurityModal` render override.
+Total: 5 sites (the appended block counts as one); 6 with 9.3b; 9 with 9.4b (the `ZenithRunGate` block is appended to `security_modal.rs`, an already counted site). Upstream-PR candidate (plan 16 A2): a generic `SecurityModal` render override.
 
 ## 7. Visual acceptance
 
@@ -538,3 +528,129 @@ Only `crates/zenith_trust/src/modal.rs` changed; zero upstream edits.
 - `folder_is_broad` also treats any ANCESTOR of the home folder as broad (`/Users`, `/home`, `C:\Users`: every account's home), compared component-wise with either separator (`/Users2` is not an ancestor of `/Users/me`). The check uses the local home folder (`std::env::home_dir`).
 - Enter and the Trust button go through `trust()`: if the box is ticked but `scope()` is `None` (not on screen), it is unticked first, so a hidden scope is never trusted. Nothing mutates in render.
 - Still open (owner decides; needs another upstream line): the modal's own home folder for REMOTE projects is private, so an ancestor of a remote home (`/home`) is not detected; the local home is only a fallback.
+
+## Chunk 9.2 status + deviations (2026-12-11)
+
+Built in `c6e08d5af2` (local): `zenith_trust/src/{banner.rs,status.rs,restricted_tests.rs}`, one fork-only line in `crates/zenith/src/status_order.rs` (badge first on the left). No upstream lines. Opus code review PASS (no MUST), security review ship (no findings). 13 new tests, all sabotage-proven. Owner visual check (§7) still open: never rendered.
+
+Deviations from the chunk text (code wins):
+
+- State: no stored `has_item` bool (the pane draws its toolbar only with an active item, `pane.rs:4623`); `location()` reads `has_restricted_worktrees` each time. `show_worktree_trust_security_modal` is `workspace.rs:9506`.
+- The `WorktreeStore` subscription reacts to `WorktreeAdded/Removed/Released` only (the only events that change the answer; reviewer checked). Needed because removing the last restricted folder emits no trust event.
+- Dismissal clears when a new restricted folder appears (Q9). Status badge is not hideable (`hide_setting` None) and not clickable (Q11).
+- Banner role is `Group` (label "Restricted Mode"), the badge is `Role::Status`; Warning icon and a primary "Trust…" button replace the plan's Lock icon and ghost "Trust Project…" (wording is the builder's; owner to confirm copy).
+- A project with no open tab shows only the badge (toolbar needs an active item). Collab guests see neither (upstream never tracks trust for guests); accepted by security review.
+- Test matrix uses One Dark/One Light at 640x500 and 360x480, not Zenith Dark / 1000x420. Dev-dep `recent_projects` (test-support) is required for the gate to compile (E0004 otherwise); the reviewer called it unused, so do not remove it without running the gate.
+- Open: no named action/keybinding for dismiss; banner text colour contrast checked in One Dark/One Light only, not Driftwood.
+
+## Chunk 9.3a status + deviations (2026-12-11)
+
+Built in `2d12306028` (crate) and `b48a025ff2` (the one upstream hook, `title_bar.rs:349`), R1 fixes in the commit after them (local, unpushed). Only `crates/zenith_title_bar/src/restricted.rs` plus one `assets/keymaps/zenith.json` block (Space on the badge). No `trusted_worktrees.rs` edit, no Revoke, no "Trusted via" (9.3b).
+
+Deviations from the chunk text (code wins):
+
+- `Anchor::TopLeft`, not `TopRight`: the badge sits at the left edge, so TopRight pushes the popover off or back to the window edge (a test with the badge 80 px in fails on TopRight).
+- State is `RecentlyTrusted(HashMap<EntityId, Task<()>>)`, not `Instant`s: the `Task` is the 4 s timer (`background_executor().timer`, so tests use `advance_clock`); a second trust replaces the entry and cancels the old timer. No `Subscribed` marker global: each `Workspace` subscribes in `observe_new` and records only its OWN worktree store on `Trusted` (the subscription dies with the workspace).
+- `restricted_badge(project, workspace, cx: &App)` (not `&mut App`); `slot()` is the single decision point and reads `zenith.title_bar.enabled` only after a branch matched.
+- Tooltip is `Tooltip::with_meta("Restricted Mode", ToggleWorktreeSecurity, "This project is not trusted")` so it shows the binding, not `Tooltip::text`.
+- Popover focus: `PopoverMenu` focuses the root, an `on_focus` listener forwards to the Trust button (`trust_focus`); the view takes no `window.focus` of its own. Width is `340/16 rem`, `max_h` is the viewport minus 64 px; only the intro-and-list area (`zenith-restricted-scroll`, `overflow_y_scroll`) scrolls, the button row (Trust Project…, Manage trust) stays outside it and always in view.
+- Test-only `#[cfg(test)] OpenPopover` global: the test platform runs no frame request, so `PopoverMenu`'s two next-frame hops never focus the popover; tests focus it through this handle. Real-app focus-on-open is therefore only owner-checked.
+- R1 (a11y): intro is a `Role::Label` div, the rows a `Role::List` of `Role::ListItem`; Space opens the badge (`ZenithRestrictedBadge` key context); Esc on a closed badge focuses the centre pane (`Workspace::focus_center_pane`); intro text is `readable_on(text_muted, background)`; contrast and size matrices cover One Dark, One Light, Zenith Dark and Driftwood (focus ring on `title_bar_background` is >= 3:1 in all four, no `focus_ring_on` variant needed). The test platform builds no accessibility tree, so roles are checked by row presence plus a source guard, not by reading the tree.
+
+Known gaps and owner questions:
+
+- The "Trusted" chip is `Role::Status` but is likely NOT announced: gpui has no live-region API. Needs a lead decision (a gpui hook, or a toast/announcement).
+- The chip also shows after trust that did not come from the popover or dialog: a git worktree opened under a trusted folder, `auto_trust_all` (`session.trust_all_worktrees`) and remote trust events. Owner to confirm that is wanted.
+- R2: the popover now has a fourth list row with a warning icon, "Not disabled: formatting can still run a project's own Prettier or other project-local tools" (the dialog's `BODY` says the Prettier part, `modal.rs:16`); the "or other project-local tools" wording is the builder's. The tasks row still names only `.zenith/` (fails safe: the dialog is one click away). Owner to confirm the copy ("Zed Agent skills" per the plan).
+- Owner VoiceOver steps (a11y review): (1) Tab to the badge: it is read as a button, "Restricted Mode", collapsed. (2) Space and Enter both open it; focus lands on "Trust Project…"; the dialog reads "Restricted Mode", the intro line, then a list of four items (the fourth starts "Not disabled"). (3) Tab and Shift-Tab cycle Trust, Manage trust and wrap; Esc closes and returns to the badge. (4) With the popover closed, Esc on the badge moves to the editor. (5) After trusting, check whether "Trusted" is announced (expected: not). (6) Repeat in Zenith Dark, Driftwood and One Light, and in a short window (the list scrolls, the two buttons stay in view).
+- Visual check (§7) still open: the badge, popover and chip were never rendered in the app.
+- R2 (Opus review of R1): the badge's Esc handler (focus the centre pane) exists only while the popover is closed (`.when(!open, ..)`), so Esc with the popover open never also refocuses the editor; the buttons moved out of the scrolling area (see Popover focus above); the focus-ring test calls `zenith_ui::focus::ring_accent` (made `pub`, no behaviour change) instead of a copy of its formula.
+
+## Chunk 9.3b (ii) status + deviations (2026-12-12)
+
+Built: `zenith_revoke_trust` (security_modal.rs end block, upstream site unchanged at 6) and `zenith_title_bar/src/trusted_via.rs` (`source`, `via_label`, `revoke`). No chip or popover yet: (iii) calls `trusted_via::revoke` (the module is `allow(dead_code)` outside tests until then).
+
+Deviations from the chunk text (code wins):
+
+- Names are `trusted_via` / `revoke` + `TrustSource`, not `zenith_trusted_via` / `zenith_revoke`; `revoke` takes `&Path` and a `serialize` closure, and has no restart inside.
+- `zenith_revoke_trust` returns `Ok` only once the save ran and succeeded; the restart happens in the fork flow, not upstream.
+- Prompt is `window.prompt` (Warning, "Revoke and Restart" / "Cancel"); Esc cancels. The restart is `workspace::reload`, so `confirm_quit` or a dirty buffer can still let the user cancel the restart.
+- Tests cannot seed the database directly (`save_trusted_worktrees` is `pub(crate)`): they trust `/x/y` through the store and advance the clock past the 200 ms throttle, which saves `{/dl, /x/y}`.
+- The replaced-save case is tested on `zenith_revoke_trust` and through the whole flow (a `Restricted` subscriber trusts another path during the revoke, so the workspace's `Trusted` save replaces ours).
+- Refused vs not saved: the flow reads `trust_all_worktrees` when the task is `Err`; on it the toast is `RevokeRefused` ("nothing was revoked"), otherwise `RevokeFailed` ("may be trusted again after a restart"). The store refuses only under trust-all for the local store and absolute path the flow always passes.
+- Remote guard is tested with a collab project (`mark_as_collab_for_testing`); a real SSH remote project is unverified.
+- Test save waits use `workspace::SERIALIZATION_THROTTLE_TIME` plus 50 ms.
+
+Risks:
+
+- `save_trusted_worktrees` clears the table, then inserts (not transactional): a failed or cancelled save can leave the table empty until the next save. That fails closed (everything restricted after a restart).
+- A concurrent trust event replaces our pending save. We then report `Err` and skip the restart although the replacing save persists the revoke; the toast says "may be trusted again".
+- Revoke does not stop running language servers or applied project settings; the restart does. If the user cancels the restart (`confirm_quit`, dirty buffers), the project shows Restricted but features stay on until a restart (the prompt says so).
+- A single-file worktree under the folder can stay trusted while any other path is trusted (`can_trust`); the copy avoids "every".
+- Low-confidence race (security review): `save_trusted_worktrees` clears then inserts, not in one transaction, so a just-dropped older save (cancelled but already running on the background executor) could re-insert `/dl` after our clear, in a window of about 200 ms. Upstream fix: one transaction. Not reproduced.
+- The window can close between the save and `reload`: negligible (the revoke is already saved, the next start is restricted).
+- Visual check still open (no UI in (ii)); the prompt rendering is the platform's.
+
+## Chunk 9.3b (iii) status + deviations (2026-12-12)
+
+Built: the "Trusted via ~/X" chip and its Revoke popover, in `zenith_title_bar/src/restricted.rs` only (no upstream edit, no keymap change, no new dependency). `trusted_via` is no longer `allow(dead_code)`. 9.3b is complete in code; visual check and the owner's VoiceOver pass are open.
+
+Deviations from the chunk text (code wins):
+
+- `Slot` gains `Via(TrustSource)` (no longer `Copy`). Order Badge, then 4 s Chip, then Via, so Via is hidden while anything is restricted and during the "Trusted" chip, and appears when the chip ends. `slot()` reads `trusted_via::source` live on every render (nothing cached); it is `None` for remote, trust-all, a path trusted directly and a single-file worktree.
+- The chip reuses `RestrictedTrigger` (`Kind::Restricted | Kind::Via(folder)`): same Space/Enter, Esc-to-centre-pane when closed, tab stop and focus ring; only the look, aria label ("Trusted via ~/X") and tooltip ("Trusted because ~/X is trusted") differ. The look is an outline chip, no wash: text is `readable_on(text_muted, title_bar_background)`, the check icon is the success colour made 3:1 on the title bar (`via_colours`). Max width 16 rem, single line with an ellipsis; the full folder is in the tooltip and the label.
+- The popover frame is shared: `popover_shell` (dialog role, `DIALOG_CONTEXT`, Tab group, Esc and click-outside close, 340 px, height capped), used by `RestrictedPopover` and the new `TrustedViaPopover`. Focus starts on "Revoke…" (tab 0), then "Manage trust" (tab 1). Popover id `zenith-trusted-via-popover`, anchor `TopLeft`.
+- Revoke… emits `DismissEvent` first, then reads `trusted_via::source` again (live) and calls `trusted_via::revoke` (prompt "Revoke and Restart" / "Cancel"). Nothing is revoked, saved or restarted before the answer. If the covering folder vanished meanwhile, the click only closes.
+- Copy is in `ViaCopy` (one place for chip, tooltip, title, body); it never says "every".
+- Tests are in `restricted_tests.rs` (they need its host and keymap helpers) and `trusted_via_tests.rs` (`via_label_shortens_home`). The matrix covers One Dark, One Light, Zenith Dark and Driftwood at 1000x700, 640x500 and 1000x200 with a long folder with spaces (the label must stay one line inside the chip).
+- The test platform builds no accessibility tree: roles are proven by selector presence plus a source guard (`via_roles_are_in_the_source`). Real-app focus-on-open (PopoverMenu's next-frame hops) is test-simulated through `OpenViaPopover`, as in 9.3a.
+- The two-button tab order cannot be told apart from its reverse (a two-element cycle); the tests prove the stops exist, the wrap, Shift-Tab and the initial focus on Revoke….
+
+Owner VoiceOver steps: (1) Tab to the chip: read as a button "Trusted via ~/X", collapsed. (2) Space or Enter opens it; focus lands on "Revoke…"; the dialog reads "Trusted via ~/X" and the body line. (3) Tab and Shift-Tab cycle Revoke… and Manage trust; Esc closes and returns to the chip. (4) Revoke… closes the popover and the system confirmation appears; Cancel changes nothing. (5) With the chip closed, Esc moves to the editor. (6) Repeat in Zenith Dark, Driftwood and One Light.
+
+Visual check (§7) still open: chip and popover never rendered in the app. `cargo run`, open a project under a saved trusted folder (trust a parent with the box ticked, wait 4 s), screenshot the chip and the open popover.
+
+### Chunk 9.3b (iii) review round 1 (2026-12-12)
+
+- Revoke has a command: `zenith_title_bar::RevokeTrustedVia` (`trusted_via.rs`, no default keybinding, palette only). It is registered per workspace in `restricted::init`, reads the covering folder live and calls `trusted_via::revoke` (which prompts); with no covering folder it does nothing. The popover's "Revoke…" closes the popover and dispatches it.
+- Stale title: the popover keeps the `TrustSource` it opened with. If the live source differs when "Revoke…" is pressed, nothing is asked and the popover closes (the chip names the new folder). A popover whose folder vanished altogether cannot be clicked: the chip, and so the popover, leaves the tree on the next frame, so that case is covered by the action's own "no source, no prompt" test.
+- A single-file worktree under a trusted folder shows no chip (`single_file_under_trusted_folder_has_no_via_chip`; sabotaged with the upstream `is_single_file` guard in `trusted_via` removed).
+- A failed or refused revoke now also focuses the centre pane after the toast, so focus is not left on a chip that flips to the badge.
+- Both chips carry the tooltip text as `aria_description`; both use `min_h` (not a fixed height). The via popover body scrolls (`zenith-trusted-via-scroll`), the buttons stay below it (`via_long_body_scrolls_buttons_stay`). Not done: a `ui_font_size` row in the matrix (needs a font-size settings path per theme; left for the owner's visual pass).
+- Keyboard: the chip is reached with F6 (region navigation into the title-bar toolbar) from the editor; Tab only steps between the title bar's controls. Esc on a closed chip focuses the editor.
+- Multi-root: only the first covering folder is named. After Revoke and Restart another root can still be trusted (by its own saved path or another folder); the chip then names that one, or the badge shows if a root is restricted.
+
+## Chunk 9.4 status + deviations (2026-12-12)
+
+- Built in `3e015e3380`, `crates/zenith_title_bar/src/run.rs` only. `launch` (the one path of `RunSelected`, `DebugSelected`, `RerunLast`) calls `refuse_if_restricted` first, and again after the refresh and task contexts land (a worktree can turn restricted meanwhile). `StopRun` stays ungated.
+- Fail-closed: `is_restricted` treats a missing trust store as restricted (it logs a warning and opens the modal), not as trusted; the plan text above said `has_restricted_worktrees` directly, which would have run everything without a store.
+- Restricted buttons stay enabled; the click opens the modal. Tooltip is the plain sentence for `zenith-run`, `zenith-debug` and (R1) `zenith-rerun`; the same sentence is the button's aria label. `zenith-stop` is untouched.
+- Review round 1 fixes: test that a restricted click stops at the first gate (a test-only counter where the refresh starts; fails with the first gate removed); hover tests that the tooltip text the button builds is the restricted sentence or "Run"/"Debug"/"Rerun" (the test platform has no accessibility tree and its tooltip glyphs are unreadable, so the tests check the text that the helpers `named`, `restricted_tip` and `action_tip` record and apply from one variable each: the aria label at the point it is applied, the tooltip text when hover shows it; neither proves the drawn pixels); the race test is renamed `test_a_worktree_restricted_between_the_click_and_the_refresh_is_gated` (it restricts the worktree after the click, it does not add one).
+- Not seen in the running app: no bundle check yet. Owner step: open a project never trusted, click the run triangle, expect the trust modal and no task started; hover the triangle for the tooltip; Trust, click again, the task runs.
+
+## Chunk 9.4b status + deviations (2026-12-12)
+
+Built. Closes the hole the 9.4 security review found: upstream task and debug routes ran project code while restricted.
+
+- Gate: a fn-pointer global `ZenithRunGate` in the appended block of `crates/workspace/src/security_modal.rs` (no new upstream site for it), registered by `zenith_trust::init` (`crates/zenith_trust/src/run_gate.rs`). No gate registered (upstream tests, `trust` feature off) = upstream behaviour.
+- Sites 7 and 8: `tasks.rs` 1 line (`workspace.zenith_run_gate(window, cx)?;` after the save step; a refusal falls to the existing cancelled branch) and `debugger_panel.rs` `start_session` 3 lines. Upstream sites now 9 (see Owner decisions below).
+- Fail-closed: no trust store counts as restricted. The modal is shown through `window.defer` so the workspace is not updated re-entrantly.
+- Deviation: the helper is `zenith_refuse`, not `zenith_refuse_run` (the longer name made rustfmt split the line).
+- Copy: banner "Restricted Mode: tasks, debugging and project language servers are off until you trust this project."; modal bullet 1 "Tasks and debug sessions do not start".
+- Tests: 16 in `crates/zenith_trust/src/run_gate_tests.rs` (the 15 planned plus a trusted debug control).
+- Owner Q1-Q4 accepted (2026-12-12): a scratch file outside the project is refused while restricted; restart of a running debug session and child sessions are not gated (started while trusted); `trust` feature off = ungated; collab guest and vim `:!` are not gated.
+- Known risk: a refused task still enters task history (upstream records history before the gate); a rerun from history is gated.
+- Open: popover copy in `crates/zenith_title_bar/src/restricted.rs` still says "Tasks and debug configurations"; owner confirm open. Not seen in the running app.
+
+### Review round 1 (Opus code + security, 2026-12-12)
+
+No MUST and no exploitable bypass found.
+
+- Tests: 16. The open-dialog test was removed: a guard against toggle-closing the modal was a no-op because `SecurityModal::on_before_dismiss` returns `Dismiss(false)`, so the guard and its test were dropped. The save-step, invisible-worktree and rerun tests were strengthened and sabotage-proven (each fails with the fix removed). Round 2: the invisible-worktree test now uses a directory worktree (a single-file worktree is auto-trusted once any folder is trusted, which hid the check); the partial-trust test is renamed `a_partly_trusted_project_with_an_invisible_worktree_is_refused`. Round 2 review: no MUST.
+- Gates after the last edit: nextest 671 pass; clippy and `cargo check -p zenith` exit 0.
+- Owner decisions (2026-12-12):
+  - (a) APPROVED and built: 9th upstream site, `crates/debugger_ui/src/session/running.rs` `rerun_session`, 3-line hook calling an appended `zenith_refuses_rerun` block. It gates before the scenario `take()` only when the scenario has a build task, via `workspace::security_modal::zenith_refuse`. A refusal now keeps the scenario, so after re-trust the rerun rebuilds. `rerun_session_with_a_build_task_is_refused` extended (refuse, trust, rerun again => a new session); sabotage (hook removed) fails it at runtime. Plain restart of a running session stays ungated (Q2). Gates after the last edit: nextest 671 pass, clippy and `cargo check -p zenith` exit 0.
+  - (b) ACCEPTED, not built: no re-check after the PID picker/save step (~1217-1225), unlike `tasks.rs`. Not exploitable: it needs the user to revoke trust or add an untrusted folder during the wait.
+- Lower confidence, unconfirmed upstream trust-model items (not verified against upstream by this review):
+  - Single-file auto-trust (`trusted_worktrees.rs` ~599-616) lets a file dragged into a trusted window offer that folder's `package.json` scripts or cargo `build.rs`.
+  - Task context building (`cargo metadata`, `rust.rs` ~1230) runs before the gate.

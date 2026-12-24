@@ -3,6 +3,7 @@ mod mappings;
 mod alacritty;
 mod pty_info;
 pub mod terminal_settings;
+mod zenith_prompt;
 
 #[cfg(not(windows))]
 use anyhow::Context as _;
@@ -36,6 +37,7 @@ use util::{ResultExt as _, paths::PathStyle, truncate_and_trailoff};
 use std::os::unix::process::ExitStatusExt;
 use std::{
     borrow::Cow,
+    cell::OnceCell,
     cmp::{self, min},
     fmt::{self, Display, Formatter},
     ops::{BitOr, BitOrAssign, Deref, Range as StdRange},
@@ -494,7 +496,7 @@ pub struct Content {
     pub display_offset: usize,
     pub columns: usize,
     pub screen_lines: usize,
-    pub selection_text: Option<String>,
+    selection_text: OnceCell<Option<String>>,
     pub selection: Option<SelectionRange>,
     pub cursor: Cursor,
     pub cursor_char: char,
@@ -656,91 +658,6 @@ pub fn insert_zed_terminal_env(
     env.insert("COLORTERM".to_string(), "truecolor".to_string());
     env.insert("TERM_PROGRAM_VERSION".to_string(), version.to_string());
 }
-
-#[cfg(target_os = "macos")]
-fn install_zenith_zdotdir() -> Option<PathBuf> {
-    install_zenith_zdotdir_in(&paths::data_dir().join("zdotdir"))
-}
-
-/// Writes the built-in zsh prompt files into `dir` (private to the user).
-/// Returns `None` when `dir` is a symlink or not ours, so no one else can
-/// plant startup files that the shell would source.
-#[cfg(target_os = "macos")]
-fn install_zenith_zdotdir_in(dir: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .ok()?;
-    let meta = std::fs::symlink_metadata(dir).ok()?;
-    // SAFETY: geteuid has no preconditions.
-    let euid = unsafe { libc::geteuid() };
-    if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != euid {
-        return None;
-    }
-    if meta.permissions().mode() & 0o077 != 0 {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).ok()?;
-    }
-    let dir = dir.to_path_buf();
-    let files: [(&str, &str); 4] = [
-        (
-            ".zshenv",
-            "[ -f \"$HOME/.zshenv\" ] && . \"$HOME/.zshenv\"\n",
-        ),
-        (
-            ".zprofile",
-            "[ -f \"$HOME/.zprofile\" ] && . \"$HOME/.zprofile\"\n",
-        ),
-        (
-            ".zlogin",
-            "[ -f \"$HOME/.zlogin\" ] && . \"$HOME/.zlogin\"\n",
-        ),
-        (".zshrc", ZENITH_ZSHRC),
-    ];
-    for (name, content) in files {
-        let path = dir.join(name);
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(content) {
-            std::fs::write(&path, content).ok()?;
-        }
-    }
-    Some(dir)
-}
-
-// Every git call below is hardened: a crafted .git/config (core.fsmonitor) or hook in an
-// untrusted project must not run code just because a terminal opened. There is no dirty-state
-// `git status`: it runs filter drivers (filter.<drv>.clean), which a repo can point at any command.
-#[cfg(target_os = "macos")]
-const ZENITH_ZSHRC: &str = r#"_zenith_dir="${ZDOTDIR:-$HOME}"
-ZDOTDIR="$HOME"
-[ -f "$HOME/.zshrc" ] && . "$HOME/.zshrc"
-if [ ! -d "$HOME/.oh-my-zsh" ]; then
-  setopt PROMPT_SUBST AUTO_CD HIST_IGNORE_DUPS SHARE_HISTORY
-  HISTFILE="${HISTFILE:-$HOME/.zsh_history}"
-  HISTSIZE=10000
-  SAVEHIST=10000
-  autoload -Uz compinit && compinit -C -d "${_zenith_dir}/.zcompdump" 2>/dev/null
-  zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}'
-  zstyle ':completion:*' menu select
-  bindkey '^[[A' history-search-backward 2>/dev/null
-  bindkey '^[[B' history-search-forward 2>/dev/null
-  alias ll='ls -lah'
-  alias la='ls -lAh'
-  alias gs='git status'
-  _zenith_precmd() {
-    local branch
-    branch=$(command git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null symbolic-ref --short HEAD 2>/dev/null || command git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null rev-parse --short HEAD 2>/dev/null)
-    if [ -n "$branch" ]; then
-      _zenith_git_prompt="%F{blue}git:(%F{red}${branch}%F{blue})%f "
-    else
-      _zenith_git_prompt=""
-    fi
-  }
-  autoload -Uz add-zsh-hook
-  add-zsh-hook precmd _zenith_precmd
-  PROMPT="%(?:%F{green}➜:%F{red}➜)  %F{cyan}%c%f \${_zenith_git_prompt}"
-fi
-"#;
 
 ///Upward flowing events, for changing the title and such
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1187,6 +1104,7 @@ impl TerminalBuilder {
         path_style: PathStyle,
     ) -> Task<Result<TerminalBuilder>> {
         let version = release_channel::AppVersion::global(cx);
+        let zenith_prompt = zenith_prompt::enabled(cx);
         let background_executor = cx.background_executor().clone();
         // Headless hosts (e.g. the eval CLI) have no controlling TTY, so PTY
         // allocation / acquiring a controlling terminal fails with `ENOTTY`.
@@ -1226,20 +1144,12 @@ impl TerminalBuilder {
 
             insert_zed_terminal_env(&mut env, &version);
 
-            #[cfg(target_os = "macos")]
-            if task.is_none()
-                && !is_remote_terminal
-                && !no_pty
-                && !env.contains_key("ZDOTDIR")
-                && std::env::var_os("ZDOTDIR").is_none()
-            {
-                if let Some(zdotdir) = install_zenith_zdotdir() {
-                    env.insert(
-                        "ZDOTDIR".to_string(),
-                        zdotdir.to_string_lossy().into_owned(),
-                    );
-                }
-            }
+            zenith_prompt::apply(
+                &mut env,
+                zenith_prompt,
+                &shell,
+                task.is_none() && !is_remote_terminal && !no_pty,
+            );
 
             #[derive(Default)]
             struct ShellParams {
@@ -2071,6 +1981,15 @@ impl Terminal {
 
     pub fn last_content(&self) -> &Content {
         &self.last_content
+    }
+
+    /// The selected text as of the first call after the latest sync, which locks the terminal.
+    /// Sync doesn't build it, since copying a large selection on every frame is slow.
+    pub fn selection_text(&self) -> Option<&str> {
+        self.last_content
+            .selection_text
+            .get_or_init(|| selection_text(&self.term.lock_unfair()))
+            .as_deref()
     }
 
     pub fn set_cursor_shape(&mut self, cursor_shape: SettingsCursorShape) {
@@ -5124,7 +5043,7 @@ mod tests {
                 );
                 terminal.last_content = make_content(&term, &terminal.last_content);
             }
-            assert_eq!(terminal.last_content.selection_text.as_deref(), Some("old"));
+            assert_eq!(terminal.selection_text(), Some("old"));
             terminal.events.push_back(InternalEvent::Copy(None));
             terminal
                 .events
@@ -5142,7 +5061,7 @@ mod tests {
             assert_eq!(terminal.last_content.terminal_bounds, bounds);
             assert_eq!(terminal.viewport_lines(), bounds.num_lines());
             assert!(terminal.matches.is_empty());
-            assert!(terminal.last_content.selection_text.is_none());
+            assert!(terminal.selection_text().is_none());
             assert!(terminal.events.is_empty());
             assert!(
                 !terminal
@@ -5153,6 +5072,24 @@ mod tests {
             );
         });
         assert_eq!(terminal.entity_id(), entity_id);
+    }
+
+    #[gpui::test]
+    async fn test_selection_text_is_built_on_demand(cx: &mut TestAppContext) {
+        let (terminal, cx) = init_terminal_test_with_window(cx, b"one two");
+        terminal.update_in(cx, |terminal, window, cx| {
+            assert_eq!(terminal.selection_text(), None);
+            let range = Range::new(Point::new(0, 0), Point::new(0, 2));
+            terminal.set_selection(Some(Selection::simple_range(range)));
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
+            assert!(terminal.last_content.selection_text.get().is_none());
+            terminal.write_output(b"\rten", cx);
+            assert_eq!(terminal.selection_text(), Some("ten"));
+            terminal.write_output(b"\rsix", cx);
+            assert_eq!(terminal.selection_text(), Some("ten"));
+            terminal.sync(MouseInputMode::ReportToTerminal, window, cx);
+            assert_eq!(terminal.selection_text(), Some("six"));
+        });
     }
 
     #[gpui::test]
@@ -6606,54 +6543,5 @@ mod tests {
 
         assert!(terminal.cwd_history.is_empty());
         assert_eq!(terminal.pending_cwd_boundary, None);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn zenith_zshrc_hardens_every_git_call() {
-        let hardening =
-            "command git --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null ";
-        assert_eq!(ZENITH_ZSHRC.matches("command git").count(), 2);
-        assert_eq!(ZENITH_ZSHRC.matches(hardening).count(), 2);
-        assert!(
-            !ZENITH_ZSHRC.contains("/dev/null status"),
-            "no prompt call may run git status: it runs filter drivers"
-        );
-        assert!(ZENITH_ZSHRC.contains("symbolic-ref --short HEAD"));
-        assert!(ZENITH_ZSHRC.contains("${_zenith_git_prompt}"));
-        for line in ZENITH_ZSHRC.lines().filter(|line| line.contains(" status")) {
-            assert!(
-                line.trim_start().starts_with("alias gs="),
-                "only the gs alias may mention git status: {line}"
-            );
-        }
-        assert!(!ZENITH_ZSHRC.contains("/tmp"));
-        assert!(!ZENITH_ZSHRC.contains("TMPDIR"));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn zenith_zdotdir_is_private_and_refuses_symlinks() {
-        use std::os::unix::fs::PermissionsExt;
-        let base = std::env::temp_dir().join(format!("zenith-zdotdir-test-{}", std::process::id()));
-        std::fs::create_dir_all(&base).unwrap();
-
-        let dir = base.join("zdotdir");
-        assert_eq!(install_zenith_zdotdir_in(&dir), Some(dir.clone()));
-        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700);
-        assert_eq!(
-            std::fs::read_to_string(dir.join(".zshrc")).unwrap(),
-            ZENITH_ZSHRC
-        );
-
-        let target = base.join("elsewhere");
-        std::fs::create_dir_all(&target).unwrap();
-        let link = base.join("link");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert_eq!(install_zenith_zdotdir_in(&link), None);
-        assert!(!target.join(".zshrc").exists());
-
-        std::fs::remove_dir_all(&base).unwrap();
     }
 }

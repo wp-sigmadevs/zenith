@@ -222,8 +222,6 @@ jobs:
           [[ -f "Zenith-${VERSION}-aarch64.dmg" ]] || { echo "DMG for $VERSION not in artifact" >&2; exit 1; }
           shasum -a 256 -c "Zenith-${VERSION}-aarch64.dmg.sha256"
           cd ..
-          if [[ "$VERSION" == 0.* || "$VERSION" == *-* ]]; then pre=true; else pre=false; fi
-          echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
           ./script/zenith-release-notes "$VERSION" "$REPO" > release-notes.md
 
       - name: Attest build provenance
@@ -236,7 +234,8 @@ jobs:
         with:
           name: Zenith ${{ needs.build-dmg.outputs.version }}
           body_path: release-notes.md
-          prerelease: ${{ steps.prep.outputs.prerelease }}
+          # Owner rule 2026-12-09: betas are published as normal releases, never as pre-releases.
+          prerelease: false
           draft: true
           generate_release_notes: true
           fail_on_unmatched_files: true

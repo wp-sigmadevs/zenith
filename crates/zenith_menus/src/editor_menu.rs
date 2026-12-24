@@ -15,9 +15,68 @@ use project::DisableAiSettings;
 use settings::Settings as _;
 use ui::{Color, ContextMenu, ContextMenuEntry, ContextMenuSubmenu, IconName, IconPosition};
 
+use crate::bar_items::SEND_TO_CLAUDE_CODE;
 use crate::{FeatureToggles, tools};
 
-/// One row of the menu layout: submenus are one level deep, items are `(label, action name)`.
+/// A submenu item that stands for a separator (not an action): `Spec::Menu` item lists may hold
+/// it, and `entries` collapses it like a top-level `Spec::Separator`.
+pub(crate) const SEP: (&str, &str) = ("", "-");
+
+/// `(Zenith action, upstream twin, is the Zenith feature live)`. Where the Zenith action is live
+/// (`live_action`), the twin is not built and `arrange` drops upstream's copy; where it is not,
+/// the twin takes its slot. Live means the action resolves and its feature is enabled: a disabled
+/// feature registers no handler, so its item would do nothing.
+pub(crate) const ALTERNATES: &[(&str, &str, fn(&App) -> bool)] = &[
+    (
+        "zenith_search::FindInFiles",
+        "pane::DeploySearch",
+        search_on,
+    ),
+    // ponytail: zenith_problems has no enabled switch or marker global, so build_action alone decides.
+    (
+        "zenith_problems::ToggleFocus",
+        "diagnostics::Deploy",
+        always,
+    ),
+    ("zenith_search::GoToFile", "file_finder::Toggle", search_on),
+    (
+        "zenith_search::GoToSymbol",
+        "project_symbols::Toggle",
+        search_on,
+    ),
+];
+
+/// `zenith_search::init` sets this marker once at startup when `zenith.search.enabled` is on; it is never cleared, so a later setting change needs a restart.
+pub(crate) fn search_on(cx: &App) -> bool {
+    cx.has_global::<zed_actions::zenith_search::Active>()
+}
+
+fn always(_: &App) -> bool {
+    true
+}
+
+/// The action called `name`, if it resolves and, for the Zenith side of an `ALTERNATES` pair, its
+/// feature is enabled. The resolver for every menu that lists a Zenith action with an upstream twin.
+pub(crate) fn live_action(name: &str, cx: &App) -> Option<Box<dyn Action>> {
+    let off = ALTERNATES
+        .iter()
+        .any(|(zenith, _, live)| *zenith == name && !live(cx));
+    if off {
+        return None;
+    }
+    if name == REPLACE {
+        return Some(Box::new(zed_actions::buffer_search::Deploy::replace()));
+    }
+    cx.build_action(name, None).ok()
+}
+
+/// The spec name of the Replace… row. No keymap binds `buffer_search::DeployReplace`; the
+/// JetBrains keymap binds ⌘R to `Deploy { replace_enabled: true }`, which opens the same bar, so
+/// the row carries that action and macOS draws the key.
+pub(crate) const REPLACE: &str = "buffer_search::DeployReplace";
+
+/// One row of the menu layout: submenus are one level deep, items are `(label, action name)`
+/// or `SEP`.
 pub(crate) enum Spec {
     Item(&'static str, &'static str),
     Menu(&'static str, Vec<(&'static str, &'static str)>),
@@ -28,16 +87,30 @@ pub(crate) enum Spec {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Entry<T> {
     Item(&'static str, T),
-    Menu(&'static str, Vec<(&'static str, T)>),
+    Menu(&'static str, Vec<Sub<T>>),
     Separator,
 }
 
-/// Resolves every name, drops unresolved items and submenus left empty, and collapses
-/// separators so none leads, trails or doubles.
+/// A row of a submenu once its action names are resolved.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Sub<T> {
+    Item(&'static str, T),
+    Separator,
+}
+
+/// Resolves every name (an `ALTERNATES` twin stands in for a Zenith action that does not
+/// resolve), drops unresolved items and submenus left empty, and collapses separators, in
+/// submenus too, so none leads, trails or doubles.
 pub(crate) fn entries<T>(
     spec: &[Spec],
     mut resolve: impl FnMut(&str) -> Option<T>,
 ) -> Vec<Entry<T>> {
+    let mut resolve = |name: &str| {
+        resolve(name).or_else(|| {
+            let (_, twin, _) = ALTERNATES.iter().find(|(zenith, ..)| *zenith == name)?;
+            resolve(twin)
+        })
+    };
     let mut out = Vec::new();
     let mut separator_due = false;
     for row in spec {
@@ -48,11 +121,19 @@ pub(crate) fn entries<T>(
             }
             Spec::Item(label, name) => resolve(name).map(|action| Entry::Item(label, action)),
             Spec::Menu(label, items) => {
-                let items: Vec<_> = items
-                    .iter()
-                    .filter_map(|(label, name)| Some((*label, resolve(name)?)))
-                    .collect();
-                (!items.is_empty()).then_some(Entry::Menu(label, items))
+                let mut subs = Vec::new();
+                let mut separator_due = false;
+                for &(label, name) in items {
+                    if (label, name) == SEP {
+                        separator_due = !subs.is_empty();
+                    } else if let Some(action) = resolve(name) {
+                        if std::mem::take(&mut separator_due) {
+                            subs.push(Sub::Separator);
+                        }
+                        subs.push(Sub::Item(label, action));
+                    }
+                }
+                (!subs.is_empty()).then_some(Entry::Menu(label, subs))
             }
         };
         if let Some(entry) = entry {
@@ -70,8 +151,17 @@ pub(crate) fn spec_names(spec: Vec<Spec>) -> Vec<&'static str> {
     spec.into_iter()
         .flat_map(|row| match row {
             Spec::Item(_, name) => vec![name],
-            Spec::Menu(_, items) => items.into_iter().map(|(_, name)| name).collect(),
+            Spec::Menu(_, items) => items
+                .into_iter()
+                .filter(|item| *item != SEP)
+                .map(|(_, name)| name)
+                .collect(),
             Spec::Separator => vec![],
+        })
+        .flat_map(|name| {
+            // The twin of a listed name must exist too: it takes the slot when the name is absent.
+            let twin = ALTERNATES.iter().find(|(zenith, ..)| *zenith == name);
+            std::iter::once(name).chain(twin.map(|(_, twin, _)| *twin))
         })
         .collect()
 }
@@ -92,6 +182,7 @@ pub(crate) fn spec() -> Vec<Spec> {
                 ("Inline Assist", "assistant::InlineAssist"),
             ],
         ),
+        Item("Send to Claude Code", SEND_TO_CLAUDE_CODE),
         Separator,
         Item("Cut", "editor::Cut"),
         Item("Copy", "editor::Copy"),
@@ -243,12 +334,14 @@ pub(crate) enum State {
 
 /// The same conditions upstream's default menu uses. `has_handler` is whether the focused
 /// element handles the action; it only matters for the debugger and range-format items,
-/// which upstream also gates on `is_action_available`. Global actions (Go To Class and the
+/// which upstream also gates on `is_action_available`, and for Send to Claude Code (a remote
+/// workspace registers no handler). Global actions (Go To Class and the
 /// like) have no handler in the focused dispatch path, so it is not applied to every item.
 pub(crate) fn state(name: &str, facts: &Facts, has_handler: bool) -> State {
     let (shown, enabled) = match name {
         "agent::AddSelectionToThread" => (!facts.ai_disabled && facts.has_selection, true),
         "assistant::InlineAssist" => (!facts.ai_disabled, true),
+        SEND_TO_CLAUDE_CODE => (!facts.ai_disabled && has_handler, true),
         "debugger::RunToCursor" | "editor::FormatSelections" => (has_handler, true),
         "debugger::EvaluateSelectedText" => (has_handler && facts.has_selection, true),
         "markdown::OpenPreview" => (facts.is_markdown, true),
@@ -345,7 +438,7 @@ pub(crate) fn deploy(
 
     let facts = facts(editor, point, cx);
     let rows = entries(&spec(), |name| -> Option<Resolved> {
-        let action = cx.build_action(name, None).ok()?;
+        let action = live_action(name, cx)?;
         let handled = window.is_action_available(&*action, cx);
         match state(name, &facts, handled) {
             State::Hidden => None,
@@ -415,8 +508,17 @@ fn fill(
                 let items = Rc::new(items);
                 let focus = focus.clone();
                 let mut submenu = ContextMenuSubmenu::new(label, move |mut sub, _, _| {
-                    for (label, (action, disabled)) in items.iter() {
-                        sub = sub.action_disabled_when(*disabled, *label, action.boxed_clone());
+                    for row in items.iter() {
+                        match row {
+                            Sub::Item(label, (action, disabled)) => {
+                                sub = sub.action_disabled_when(
+                                    *disabled,
+                                    *label,
+                                    action.boxed_clone(),
+                                );
+                            }
+                            Sub::Separator => sub = sub.separator(),
+                        }
                     }
                     with_context(sub, &focus)
                 });
@@ -477,7 +579,7 @@ pub(crate) mod tests {
             rows,
             vec![
                 Entry::Item("A", "x::A".to_string()),
-                Entry::Menu("M", vec![("D", "x::D".to_string())]),
+                Entry::Menu("M", vec![Sub::Item("D", "x::D".to_string())]),
             ]
         );
     }
@@ -600,6 +702,44 @@ pub(crate) mod tests {
             State::Enabled
         );
         assert_eq!(case("editor::Format", &none, false), State::Enabled);
+    }
+
+    #[test]
+    fn send_to_claude_code_needs_a_handler_and_ai_on() {
+        let name = "zenith_ide_server::SendToClaudeCode";
+        let none = Facts::default();
+        assert_eq!(state(name, &none, false), State::Hidden);
+        assert_eq!(state(name, &none, true), State::Enabled);
+        // Enabled without a selection (the default facts have none); AI off hides it either way.
+        let ai_off = Facts {
+            ai_disabled: true,
+            ..Facts::default()
+        };
+        assert_eq!(state(name, &ai_off, true), State::Hidden);
+        assert_eq!(state(name, &ai_off, false), State::Hidden);
+    }
+
+    #[test]
+    fn send_to_claude_code_follows_the_ai_actions_row() {
+        let rows = entries(
+            &spec(),
+            resolver(&[
+                "agent::AddSelectionToThread",
+                "zenith_ide_server::SendToClaudeCode",
+                "editor::Cut",
+            ]),
+        );
+        let labels: Vec<_> = rows
+            .iter()
+            .map(|row| match row {
+                Entry::Item(label, _) | Entry::Menu(label, _) => *label,
+                Entry::Separator => "-",
+            })
+            .collect();
+        assert_eq!(
+            labels[..4],
+            ["AI Actions", "Send to Claude Code", "-", "Cut"]
+        );
     }
 
     #[gpui::test]

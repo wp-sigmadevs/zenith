@@ -103,6 +103,36 @@ pub(crate) fn safe_segment(segment: &str) -> String {
     }
 }
 
+/// Like [`safe_segment`], but every other character stays as it is, for a caller that escapes it
+/// itself (the exec confirm shows `\u{00E9}` where [`sanitize`] shows `?`). Not cut: the view
+/// wraps it. `\` and `"` are doubled with a backslash, and a segment with a `.` in it (or none at
+/// all) is quoted, so `{"a.b":1}` and `{"a":{"b":1}}` differ and a typed backslash is not an escape.
+pub(crate) fn display_segment(segment: &str) -> String {
+    if text_has_secret(segment) {
+        return "<key>".to_string();
+    }
+    let mut out = String::with_capacity(segment.len() + 2);
+    for ch in segment.chars() {
+        if matches!(ch, '\\' | '"') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    if segment.is_empty() || segment.contains('.') {
+        out = format!("\"{out}\"");
+    }
+    out
+}
+
+/// [`safe_path`] with [`display_segment`]: raw characters, secrets still hidden, no length cap.
+pub(crate) fn display_path(path: &[String]) -> String {
+    let joined: Vec<String> = path
+        .iter()
+        .map(|segment| display_segment(segment))
+        .collect();
+    joined.join(".")
+}
+
 pub(crate) fn safe_path(path: &[String]) -> String {
     let joined: Vec<String> = path.iter().map(|segment| safe_segment(segment)).collect();
     joined.join(".").chars().take(MAX_PATH_CHARS).collect()
@@ -381,4 +411,69 @@ fn rescan_value(value: &Value, path: &mut Vec<String>, settings: bool) -> Result
         Value::Scalar(_) => {}
     }
     Ok(())
+}
+
+/// The first secret or machine-local member that `after` adds or changes against `before`, as a
+/// safe key path; `None` when every such member is already in `before` with the same value
+/// (removals are fine). Both texts are read unstripped: a pulled file that the app migrates can
+/// move a value under a name the strip rules drop (`profiles.<p>.terminal.env` becomes
+/// `profiles.<p>.settings.terminal.env`), and that must not reach the file unnoticed. Array
+/// items share their array's path. Never carries a value.
+pub(crate) fn hidden_added(before: &str, after: &str) -> Result<Option<String>, StripError> {
+    let before = jsonc::parse(before)?;
+    check_duplicates(&before.root, &mut Vec::new())?;
+    let after = jsonc::parse(after)?;
+    check_duplicates(&after.root, &mut Vec::new())?;
+    let mut known = std::collections::HashSet::new();
+    collect_hidden(&before.root, &mut Vec::new(), &mut known);
+    Ok(first_hidden_added(&after.root, &mut Vec::new(), &known))
+}
+
+type HiddenSet = std::collections::HashSet<(Vec<String>, String)>;
+
+fn collect_hidden(value: &Value, path: &mut Vec<String>, out: &mut HiddenSet) {
+    match value {
+        Value::Object(members) => {
+            for member in members {
+                path.push(member.key.clone());
+                if classify(path, true).is_some() {
+                    out.insert((path.clone(), jsonc::to_json(&member.value).to_string()));
+                } else {
+                    collect_hidden(&member.value, path, out);
+                }
+                path.pop();
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_hidden(item, path, out);
+            }
+        }
+        Value::Str(_) | Value::Scalar(_) => {}
+    }
+}
+
+fn first_hidden_added(value: &Value, path: &mut Vec<String>, known: &HiddenSet) -> Option<String> {
+    match value {
+        Value::Object(members) => {
+            for member in members {
+                path.push(member.key.clone());
+                let found = if classify(path, true).is_some() {
+                    let key = (path.clone(), jsonc::to_json(&member.value).to_string());
+                    (!known.contains(&key)).then(|| safe_path(path))
+                } else {
+                    first_hidden_added(&member.value, path, known)
+                };
+                path.pop();
+                if found.is_some() {
+                    return found;
+                }
+            }
+            None
+        }
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| first_hidden_added(item, path, known)),
+        Value::Str(_) | Value::Scalar(_) => None,
+    }
 }

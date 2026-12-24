@@ -19,14 +19,34 @@ pub(crate) struct Picked {
     /// Absolute path of the file (the link, not its target); set when exactly one buffer is touched.
     link: Option<PathBuf>,
     text: String,
-    start: (u32, u32),
-    end: (u32, u32),
+    /// `(row, column)`, zero-based, column in UTF-16 units.
+    pub(crate) start: (u32, u32),
+    pub(crate) end: (u32, u32),
     too_large: bool,
+    /// The one buffer the selection touches has edits that are not on disk. Not about the other
+    /// excerpts of a multibuffer; `false` unless exactly one buffer is touched.
+    pub(crate) dirty: bool,
+    /// The one buffer's file is gone from disk.
+    pub(crate) deleted: bool,
+    /// The editor shows no excerpt at all, so there is no buffer to touch.
+    pub(crate) no_excerpts: bool,
+}
+
+impl Picked {
+    /// Exactly one buffer that has no file: a new file that was never saved.
+    pub(crate) fn is_untitled(&self) -> bool {
+        matches!(self.files.as_slice(), [None])
+    }
 }
 
 /// Reads the newest selection only (no multi-cursor). Needs the main thread; the text is built
 /// here, which the size cap keeps cheap.
 pub(crate) fn pick(editor: &Editor, cx: &App) -> Picked {
+    pick_with(editor, cx, true)
+}
+
+/// `pick`, building the selection text only when `want_text`.
+pub(crate) fn pick_with(editor: &Editor, cx: &App, want_text: bool) -> Picked {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let newest = editor.selections.newest_anchor();
     let parts = snapshot.range_to_buffer_ranges(newest.start..newest.end);
@@ -37,6 +57,9 @@ pub(crate) fn pick(editor: &Editor, cx: &App) -> Picked {
         start: (0, 0),
         end: (0, 0),
         too_large: false,
+        dirty: false,
+        deleted: false,
+        no_excerpts: parts.is_empty(),
     };
     for (buffer, _, _) in &parts {
         let file = buffer.file().and_then(|file| {
@@ -57,10 +80,12 @@ pub(crate) fn pick(editor: &Editor, cx: &App) -> Picked {
     }
     if let [(buffer, range, _)] = parts.as_slice() {
         let (start, end) = (range.start.0, range.end.0);
-        if end - start > MAX_TEXT {
-            picked.too_large = true;
-        } else {
-            picked.text = buffer.text_for_range(start..end).collect();
+        if want_text {
+            if end - start > MAX_TEXT {
+                picked.too_large = true;
+            } else {
+                picked.text = buffer.text_for_range(start..end).collect();
+            }
         }
         let (from, to) = (
             buffer.offset_to_point_utf16(start),
@@ -68,6 +93,14 @@ pub(crate) fn pick(editor: &Editor, cx: &App) -> Picked {
         );
         picked.start = (from.row, from.column);
         picked.end = (to.row, to.column);
+        picked.dirty = editor
+            .buffer()
+            .read(cx)
+            .buffer(buffer.remote_id())
+            .is_some_and(|buffer| buffer.read(cx).is_dirty());
+        picked.deleted = buffer
+            .file()
+            .is_some_and(|file| file.disk_state().is_deleted());
     } else {
         picked.link = None;
     }
@@ -85,6 +118,34 @@ pub(crate) async fn selection(
     let Some(picked) = picked else {
         return Err("No selection available".into());
     };
+    let link = guarded_link(&picked, &project, cx).await?;
+    if picked.too_large {
+        return Err("selection too large".into());
+    }
+    let file_path = crate::mention::utf8_path(&link)?;
+    let url = url::Url::from_file_path(&link)
+        .map_err(|()| PathError::OutsideProject.message().to_string())?;
+    let point = |(line, character): (u32, u32)| json!({"line": line, "character": character});
+    Ok(json!({
+        "text": picked.text,
+        "filePath": file_path,
+        "fileUrl": url.as_str(),
+        "selection": {
+            "start": point(picked.start),
+            "end": point(picked.end),
+            "isEmpty": picked.start == picked.end,
+        },
+    }))
+}
+
+/// The absolute path (the link, not its target) of the one file `picked` touches, once every
+/// touched file has passed the path guard. Private beats outside beats the rest. Shared by
+/// `selection` and `mention`, so both refuse the same paths.
+pub(crate) async fn guarded_link(
+    picked: &Picked,
+    project: &Entity<Project>,
+    cx: &mut AsyncApp,
+) -> Result<PathBuf, String> {
     let mut refusal: Option<PathError> = None;
     for file in &picked.files {
         let verdict = match file {
@@ -102,24 +163,6 @@ pub(crate) async fn selection(
     if let Some(err) = refusal {
         return Err(err.message().into());
     }
-    let link = picked.link.filter(|_| picked.files.len() == 1);
-    let Some(link) = link else {
-        return Err("selection spans more than one file".into());
-    };
-    if picked.too_large {
-        return Err("selection too large".into());
-    }
-    let url = url::Url::from_file_path(&link)
-        .map_err(|()| PathError::OutsideProject.message().to_string())?;
-    let point = |(line, character): (u32, u32)| json!({"line": line, "character": character});
-    Ok(json!({
-        "text": picked.text,
-        "filePath": link.to_string_lossy(),
-        "fileUrl": url.as_str(),
-        "selection": {
-            "start": point(picked.start),
-            "end": point(picked.end),
-            "isEmpty": picked.start == picked.end,
-        },
-    }))
+    let link = picked.link.clone().filter(|_| picked.files.len() == 1);
+    link.ok_or_else(|| "selection spans more than one file".to_string())
 }

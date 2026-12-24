@@ -15,13 +15,16 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
+use ui::{Color, IconName};
 use util::ResultExt as _;
 use workspace::Workspace;
 use zenith_php_tools::{ProjectKind, Tool};
 
 mod new_since_branch;
+mod phpcbf_action;
 pub mod since_branch;
 mod suppress;
+pub use phpcbf_action::PhpcbfProvider;
 pub use suppress::{SuppressProvider, suppression_edit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +39,8 @@ pub struct Problem {
     pub path: PathBuf,
     pub line: u32,
     pub column: u32,
+    /// Exclusive 1-based UTF-16 end of the token at `column`, when known (PHPCS only).
+    pub end_column: Option<u32>,
     pub severity: Severity,
     pub message: String,
     pub rule: Option<String>,
@@ -137,7 +142,7 @@ pub fn fix_outcome(code: Option<i32>) -> Result<FixOutcome> {
         Some(0) => Ok(FixOutcome::Nothing),
         Some(1) => Ok(FixOutcome::Fixed),
         Some(2) => Ok(FixOutcome::FixedSome),
-        other => anyhow::bail!("phpcbf failed (exit code {other:?})"),
+        other => anyhow::bail!("exit code {other:?}"),
     }
 }
 
@@ -228,6 +233,7 @@ pub fn parse_phpcs(output: &str) -> Result<Vec<Problem>> {
                 path: path.clone(),
                 line: message.line,
                 column: message.column,
+                end_column: None,
                 severity: if message.kind == "ERROR" {
                     Severity::Error
                 } else {
@@ -308,6 +314,7 @@ fn phpstan_files(report: PhpstanReport) -> Vec<Problem> {
                 path: path.clone(),
                 line: message.line.unwrap_or(1),
                 column: 1,
+                end_column: None,
                 severity: Severity::Error,
                 message: match message.tip {
                     Some(tip) => format!("{}\n{tip}", message.message),
@@ -338,6 +345,49 @@ pub fn char_column(line: &str, column: u32, tab_width: u32) -> u32 {
     utf16
 }
 
+/// Where the token at the 1-based UTF-16 `column` of `line` ends (exclusive, same
+/// units), so an underline can cover all of it. A token is a word (letters, digits,
+/// `_`, `$`), a run of spaces and tabs, or any other single character. `None` when
+/// the column is not on a character of the line. One pass, never re-scanning.
+pub fn token_end(line: &str, column: u32) -> Option<u32> {
+    #[derive(PartialEq)]
+    enum Class {
+        Word,
+        Blank,
+        Other,
+    }
+    let class = |character: char| {
+        if character.is_alphanumeric() || character == '_' || character == '$' {
+            Class::Word
+        } else if character == ' ' || character == '\t' {
+            Class::Blank
+        } else {
+            Class::Other
+        }
+    };
+    if column == 0 {
+        return None;
+    }
+    let mut position = 1u32;
+    let mut token: Option<Class> = None;
+    for character in line.chars() {
+        let width = character.len_utf16() as u32;
+        match &token {
+            None if position + width > column => {
+                let first = class(character);
+                if first == Class::Other {
+                    return Some(position + width);
+                }
+                token = Some(first);
+            }
+            Some(first) if class(character) != *first => return Some(position),
+            _ => {}
+        }
+        position += width;
+    }
+    token.map(|_| position)
+}
+
 /// A ruleset is small; a bigger one (or a device) is not read.
 const RULESET_MAX: u64 = 1024 * 1024;
 /// The most of a PHP file read to map tab columns; a bigger one keeps PHPCS's columns.
@@ -366,6 +416,7 @@ fn fix_tab_columns(problems: &mut [Problem], text: &str, tab_width: u32) {
     for problem in problems {
         if let Some(line) = lines.get(problem.line.saturating_sub(1) as usize) {
             problem.column = char_column(line, problem.column, tab_width);
+            problem.end_column = token_end(line, problem.column);
         }
     }
 }
@@ -385,12 +436,16 @@ pub fn publish_params(
     let diagnostics = problems
         .iter()
         .map(|problem| {
-            let position = lsp::Position::new(
-                problem.line.saturating_sub(1),
-                problem.column.saturating_sub(1),
-            );
+            let line = problem.line.saturating_sub(1);
+            let start = lsp::Position::new(line, problem.column.saturating_sub(1));
+            // Cover the whole token when the end is known; else zero-width, which
+            // upstream widens to one character.
+            let end = match problem.end_column {
+                Some(end) if end > problem.column => lsp::Position::new(line, end - 1),
+                _ => start,
+            };
             lsp::Diagnostic {
-                range: lsp::Range::new(position, position),
+                range: lsp::Range::new(start, end),
                 severity: Some(match problem.severity {
                     Severity::Error => DiagnosticSeverity::ERROR,
                     Severity::Warning => DiagnosticSeverity::WARNING,
@@ -653,6 +708,7 @@ fn inspect_changed_files(
         return notify(
             workspace,
             "PHP tools run on local projects only.".into(),
+            Color::Accent,
             cx,
         );
     }
@@ -681,12 +737,12 @@ fn inspect_changed_files(
         })
         .collect();
     if trusted.is_empty() {
-        let message = if worktrees.is_empty() {
-            "Open a folder first."
+        let (message, color) = if worktrees.is_empty() {
+            ("Open a folder first.", Color::Accent)
         } else {
-            "Trust this project to run its PHP tools."
+            ("Trust this project to run its PHP tools.", Color::Warning)
         };
-        return notify(workspace, message.into(), cx);
+        return notify(workspace, message.into(), color, cx);
     }
     let max_parallel = InspectionSettings::get_global(cx).max_parallel;
     cx.spawn_in(window, async move |workspace, cx| {
@@ -770,7 +826,9 @@ async fn inspect_files(
     cx: &mut gpui::AsyncWindowContext,
 ) {
     workspace
-        .update(cx, |workspace, cx| notify(workspace, message, cx))
+        .update(cx, |workspace, cx| {
+            notify(workspace, message, Color::Accent, cx)
+        })
         .log_err();
     // One base lookup per folder for the whole batch, not one per file.
     let folders: std::collections::HashSet<WorktreeId> = files.iter().map(|(id, _)| *id).collect();
@@ -845,6 +903,7 @@ fn inspect_folder(
         return notify(
             workspace,
             "PHP tools run on local projects only.".into(),
+            Color::Accent,
             cx,
         );
     }
@@ -852,6 +911,7 @@ fn inspect_folder(
         return notify(
             workspace,
             "Trust this project to run its PHP tools.".into(),
+            Color::Warning,
             cx,
         );
     }
@@ -887,6 +947,7 @@ fn inspect_current_file(
         return notify(
             workspace,
             "PHP tools run on local projects only.".into(),
+            Color::Accent,
             cx,
         );
     }
@@ -897,17 +958,23 @@ fn inspect_current_file(
         return;
     };
     if project_path.path.extension() != Some("php") {
-        return notify(workspace, "PHPCS and PHPStan inspect PHP files.".into(), cx);
+        return notify(
+            workspace,
+            "PHPCS and PHPStan inspect PHP files.".into(),
+            Color::Accent,
+            cx,
+        );
     }
     if item.is_dirty(cx) {
         return notify(
             workspace,
             "Save the file first; the tools read the saved file.".into(),
+            Color::Accent,
             cx,
         );
     }
     if let Some(message) = untrusted_message(&project, project_path.worktree_id, cx) {
-        return notify(workspace, message.into(), cx);
+        return notify(workspace, message.into(), Color::Warning, cx);
     }
     let Some(abs_path) = project.read(cx).absolute_path(&project_path, cx) else {
         return;
@@ -969,6 +1036,7 @@ fn inspect_project(
         return notify(
             workspace,
             "PHP tools run on local projects only.".into(),
+            Color::Accent,
             cx,
         );
     }
@@ -977,6 +1045,7 @@ fn inspect_project(
         return notify(
             workspace,
             "Trust this project to run its PHP tools.".into(),
+            Color::Warning,
             cx,
         );
     }
@@ -1008,6 +1077,11 @@ pub struct Report {
     pub notes: Vec<String>,
 }
 
+/// Title and message of the failures toast.
+fn failure_parts(errors: &[String]) -> (&'static str, String) {
+    ("PHP inspections failed", errors.join("\n"))
+}
+
 /// Shows each distinct tool failure and notice once per session, so a broken
 /// ruleset does not raise a notification on every save.
 fn report_run(workspace: &mut Workspace, report: Report, cx: &mut gpui::Context<Workspace>) {
@@ -1022,8 +1096,12 @@ fn report_run(workspace: &mut Workspace, report: Report, cx: &mut gpui::Context<
             cx,
             |cx| {
                 cx.new(|cx| {
-                    workspace::notifications::simple_message_notification::MessageNotification::new(
-                        format!("PHP inspections failed: {}", new.join("\n")),
+                    let (title, message) = failure_parts(&new);
+                    workspace::notifications::simple_message_notification::MessageNotification::zenith(
+                        title,
+                        Some(message.into()),
+                        IconName::XCircle,
+                        Color::Error,
                         cx,
                     )
                 })
@@ -1048,8 +1126,12 @@ fn notify_once<Id: 'static>(
         cx,
         |cx| {
             cx.new(|cx| {
-                workspace::notifications::simple_message_notification::MessageNotification::new(
-                    message, cx,
+                workspace::notifications::simple_message_notification::MessageNotification::zenith(
+                    message,
+                    None,
+                    IconName::Info,
+                    Color::Accent,
+                    cx,
                 )
             })
         },
@@ -1123,14 +1205,25 @@ fn tool_environment(cx: &App) -> ToolEnvironment {
         })
 }
 
-fn notify(workspace: &mut Workspace, message: String, cx: &mut gpui::Context<Workspace>) {
+fn notify(
+    workspace: &mut Workspace,
+    message: String,
+    color: Color,
+    cx: &mut gpui::Context<Workspace>,
+) {
+    #[cfg(test)]
+    tests::NOTICES.with(|notices| notices.borrow_mut().push(message.clone()));
     workspace.show_notification(
         workspace::notifications::NotificationId::unique::<FixFileWithPhpcbf>(),
         cx,
         |cx| {
             cx.new(|cx| {
-                workspace::notifications::simple_message_notification::MessageNotification::new(
-                    message, cx,
+                workspace::notifications::simple_message_notification::MessageNotification::zenith(
+                    message,
+                    None,
+                    zenith_php_tools::notice_icon(color),
+                    color,
+                    cx,
                 )
             })
         },
@@ -1147,6 +1240,7 @@ fn fix_current_file(
         return notify(
             workspace,
             "PHP tools run on local projects only.".into(),
+            Color::Accent,
             cx,
         );
     }
@@ -1157,18 +1251,24 @@ fn fix_current_file(
         return;
     };
     if project_path.path.extension() != Some("php") {
-        return notify(workspace, "PHPCBF fixes PHP files.".into(), cx);
+        return notify(
+            workspace,
+            "PHPCBF fixes PHP files.".into(),
+            Color::Accent,
+            cx,
+        );
     }
     if item.is_dirty(cx) {
         return notify(
             workspace,
             "Save the file first; PHPCBF fixes the saved file.".into(),
+            Color::Accent,
             cx,
         );
     }
     let worktree_id = project_path.worktree_id;
     if let Some(message) = untrusted_message(&project, worktree_id, cx) {
-        return notify(workspace, message.into(), cx);
+        return notify(workspace, message.into(), Color::Warning, cx);
     }
     let (Some(abs_path), Some(worktree)) = (
         project.read(cx).absolute_path(&project_path, cx),
@@ -1205,17 +1305,21 @@ fn fix_current_file(
                 }
             })
             .await;
-        let message = match &result {
-            Ok(FixOutcome::Nothing) => "PHPCBF found nothing it can fix.".to_string(),
-            Ok(FixOutcome::Fixed) => "PHPCBF fixed the file.".to_string(),
-            Ok(FixOutcome::FixedSome) => {
-                "PHPCBF fixed what it could; some problems need a hand.".to_string()
-            }
-            Err(error) => format!("{error:#}"),
+        let (message, color) = match &result {
+            Ok(FixOutcome::Nothing) => (
+                "PHPCBF found nothing it can fix.".to_string(),
+                Color::Accent,
+            ),
+            Ok(FixOutcome::Fixed) => ("PHPCBF fixed the file.".to_string(), Color::Success),
+            Ok(FixOutcome::FixedSome) => (
+                "PHPCBF fixed what it could; some problems need a hand.".to_string(),
+                Color::Success,
+            ),
+            Err(error) => (format!("PHPCBF failed: {error:#}"), Color::Error),
         };
         workspace
             .update(cx, |workspace, cx| {
-                notify(workspace, message, cx);
+                notify(workspace, message, color, cx);
                 if matches!(result, Ok(FixOutcome::Fixed | FixOutcome::FixedSome)) {
                     let run = inspect_path(&project, worktree_id, abs_path, cx);
                     cx.spawn(async move |workspace, cx| {
@@ -1237,9 +1341,14 @@ pub fn init(cx: &mut App) {
     if !InspectionSettings::get_global(cx).enabled {
         return;
     }
-    cx.observe_new(|editor: &mut editor::Editor, _, _| {
+    cx.observe_new(|editor: &mut editor::Editor, _, cx| {
         if editor.mode().is_full() && editor.project().is_some() {
             editor.add_code_action_provider(std::rc::Rc::new(SuppressProvider));
+            // The fix runs on the active file, so only an editor that is that
+            // one file may offer it (not search results or a diff).
+            if editor.buffer().read(cx).is_singleton() {
+                editor.add_code_action_provider(std::rc::Rc::new(PhpcbfProvider));
+            }
         }
     })
     .detach();

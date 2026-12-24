@@ -8,6 +8,8 @@ use workspace::ZenithStatusOrder;
 
 pub fn order() -> ZenithStatusOrder {
     let mut left = vec![TypeId::of::<diagnostics::items::DiagnosticIndicator>()];
+    #[cfg(feature = "trust")]
+    left.insert(0, TypeId::of::<zenith_trust::RestrictedStatus>());
     #[cfg(feature = "agent_review")]
     left.push(TypeId::of::<zenith_agent_review::AgentStatus>());
     #[cfg(feature = "navbar")]
@@ -23,6 +25,8 @@ pub fn order() -> ZenithStatusOrder {
     ]);
     #[cfg(feature = "look")]
     right.push(TypeId::of::<zenith_look::IndentIndicator>());
+    #[cfg(feature = "settings_sync")]
+    right.push(TypeId::of::<zenith_settings_sync::SyncStatusItem>());
     ZenithStatusOrder { left, right }
 }
 
@@ -50,9 +54,29 @@ mod tests {
 
     #[test]
     fn test_problems_first_on_the_left() {
+        // The Restricted badge (when built in) comes before it.
+        let first = usize::from(cfg!(feature = "trust"));
+        assert_eq!(
+            order().left[first],
+            TypeId::of::<diagnostics::items::DiagnosticIndicator>()
+        );
+    }
+
+    #[cfg(feature = "settings_sync")]
+    #[test]
+    fn test_sync_item_rightmost() {
+        assert_eq!(
+            order().right.last(),
+            Some(&TypeId::of::<zenith_settings_sync::SyncStatusItem>())
+        );
+    }
+
+    #[cfg(feature = "trust")]
+    #[test]
+    fn test_restricted_badge_first_on_the_left() {
         assert_eq!(
             order().left[0],
-            TypeId::of::<diagnostics::items::DiagnosticIndicator>()
+            TypeId::of::<zenith_trust::RestrictedStatus>()
         );
     }
 }

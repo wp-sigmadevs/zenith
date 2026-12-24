@@ -46,13 +46,15 @@ Each plan ends with §10 Open questions (about 300 in total). Answer the ones fo
 - Doc fix done 2026-12-05: `gpui-ui-engineer.md` and plan 15 now say the kit lives in `zenith_ui`; `zenith_core` superseded: not built.
 - Owner app feedback 2026-12-02 (12 items, screenshots, batches, status): [feedback/2026-12-02.md](feedback/2026-12-02.md).
 
-## Build status (code audit 2026-12-03, branch `ui/00-design-tokens` @ `c7d1df45d6`)
+## Build status (code audit 2026-12-14, branch `ui/00-design-tokens` @ `2a0f30da16`)
 
-Counted from code and git log, not plan status lines. Partial work counts as 0; gated chunks count in the total. **35 / 280 chunks built (12.5 %).**
+Counted from code and git log, not plan status lines. Partial work counts as 0; gated chunks count in the total. **71 / 281 chunks built (25.3 %).** Audit 2026-12-03 was 35 / 280. UI-00..09: 44/52; UI-10..27: 16/87; UI-28..54: 0/128; UI-55 + UI-56: 11/14. Built is not app-checked: only UI-08 has a recorded owner app check. The rows below are the 2026-12-03 audit; this paragraph and the corrections after the table win where they differ.
+
+Per plan (2026-12-14): UI-07b 4/7 (B5 R1-R5 built after the count: Run, Window, app menu, Help; R6 and B6-B7 left); UI-09 4/5; UI-11 1/5 (11.3 only); UI-10 0/6; UI-12 0/3; UI-13 5/5; UI-14 3/4 (14.4 not built); UI-15 4/4; UI-16 3/3; UI-17..27 0/62; UI-55 7/7; UI-56 4/7. UI-54 backend (plan 06) is in the tree but not mapped to a UI-54 chunk (unconfirmed).
 
 | Plans | Built / chunks | Notes |
 |---|---|---|
-| UI-00 tokens | 3/3 | 0.3 built 2026-12-07: default theme Zenith Dark, Driftwood still selectable; 0.3b board `function` blue + popup surface `#2b2d30` |
+| UI-00 tokens | 3/3 | 0.3 built 2026-12-07: default theme Zenith Dark; reversed 2026-12-09: Driftwood is the default again, Zenith Dark selectable; 0.3b board `function` blue + popup surface `#2b2d30` |
 | UI-01 kit | 6/6 | |
 | UI-02 title bar | 5/5 | 2.5 built 2026-12-07 (42 px bar, traffic light y 13); 2.6 threads sidebar `auto_open` false built |
 | UI-03 rails, islands | 4/5 | 3.5 gated |
@@ -60,11 +62,11 @@ Counted from code and git log, not plan status lines. Partial work counts as 0; 
 | UI-05 status bar | 3/3 | |
 | UI-06 narrow layouts | 3/4 | 6.4 gated |
 | UI-07 menus | 3/4 | 7.3 monochrome icons gated |
-| UI-07b menu bar | 0/8 | planned 2026-12-03 |
+| UI-07b menu bar | 0/7 | planned 2026-12-03 |
 | UI-08 welcome | 6/6 | owner app check 2026-12-03 found layout bugs, fixed |
 | UI-09 trust | 1/5 | 9.1 only |
 | UI-10 to UI-27 | 0/94 | many features exist in the old look (search, PHP tools, templates, refactor, WordPress, Laravel); none rebuilt on the kit |
 | UI-28 to UI-54 | 0/128 | feature crates exist for Next.js, deploy, HTTP, TODO, scratches, local history, agent review (old look); database, test runner, profiler, run configs, rebase/merge, IDE server not built; UI-52 blocked |
 | UI-55, UI-56 | 0/14 | planned 2026-12-03 |
 
-Built since the audit (git log 2026-12-05; built, not yet checked in the app): UI-13 chunks 13.1-13.5 (`38b3b4f3ac`, `07960cd037`, `0adbf0bbda`, `a4d4e62aab`, `c4cca9e74c`, `c85796605a` for 13.4); UI-55 55.1-55.4 (`3025b4e8fd`, `8f277d0322`, `5fb4038b7f`, `f2ffddabea`; 55.5-55.7 not built); UI-56 56.1-56.3 (`c9342d8b1e`, `df3547b62f`, `eac2894fd7` + `8a90778720`); 56.4 A-D built and reviewed 2026-12-07 (`adff28b87e`, `65b59f564f`, `c559634685`); 56.5-56.7 not built.
+Built since the audit (git log 2026-12-05; built, not yet checked in the app): UI-13 chunks 13.1-13.5 (`38b3b4f3ac`, `07960cd037`, `0adbf0bbda`, `a4d4e62aab`, `c4cca9e74c`, `c85796605a` for 13.4); UI-55 55.1-55.4 (`3025b4e8fd`, `8f277d0322`, `5fb4038b7f`, `f2ffddabea`, 55.6 `8871b80950`, 55.7 `4b3b59f5f7`; 55.5 `43b541a6ca`, built and reviewed, not app-checked); UI-56 56.1-56.3 (`c9342d8b1e`, `df3547b62f`, `eac2894fd7` + `8a90778720`); 56.4 A-D built and reviewed 2026-12-07 (`adff28b87e`, `65b59f564f`, `c559634685`); 56.5-56.7 not built.

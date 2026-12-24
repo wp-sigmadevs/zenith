@@ -4,9 +4,10 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui::{
-    App, AppContext as _, BoxShadow, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
-    Hsla, Image, ImageFormat, Pixels, Role, ScrollHandle, SharedString, Size, Subscription, Task,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, img, point, px,
+    App, AppContext as _, BoxShadow, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    FontWeight, Hsla, Image, ImageFormat, Pixels, Role, ScrollHandle, SharedString, Size,
+    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, img, point, px,
 };
 use release_channel::{AppCommitSha, AppVersion, ReleaseChannel};
 use ui::{Color, prelude::*};
@@ -766,7 +767,7 @@ fn announcement(state: &UpdateState, text: &str, detail: Option<SharedString>) -
 
 /// Opens About, or brings the open one to the front.
 pub fn open(cx: &mut App) {
-    open_with(crate::ZENITH_VERSION, cx);
+    open_with(crate::ZENITH_VERSION, cx).detach();
 }
 
 fn local_offset() -> time::UtcOffset {
@@ -796,7 +797,10 @@ fn when(at: u64, now: u64, offset: time::UtcOffset) -> String {
     text
 }
 
-pub(crate) fn open_with(version: &'static str, cx: &mut App) -> Option<WindowHandle<AboutWindow>> {
+pub(crate) fn open_with(
+    version: &'static str,
+    cx: &mut App,
+) -> Task<Option<WindowHandle<AboutWindow>>> {
     // Don't open About twice.
     if let Some(existing) = cx
         .windows()
@@ -806,7 +810,7 @@ pub(crate) fn open_with(version: &'static str, cx: &mut App) -> Option<WindowHan
         existing
             .update(cx, |_, window, _| window.activate_window())
             .log_err();
-        return Some(existing);
+        return Task::ready(Some(existing));
     }
 
     // Open at the height of the state About starts in, so the window does not jump.
@@ -815,7 +819,7 @@ pub(crate) fn open_with(version: &'static str, cx: &mut App) -> Option<WindowHan
         height: height_for(&Updater::global_or_init(version, cx).read(cx).state),
     };
     let display_id = cx.active_display().map(|display| display.id());
-    cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("About Zenith".into()),
@@ -830,13 +834,13 @@ pub(crate) fn open_with(version: &'static str, cx: &mut App) -> Option<WindowHan
             app_id: ReleaseChannel::try_global(cx).map(|c| c.app_id().to_owned()),
             ..Default::default()
         },
-        |window, cx| {
+        move |window, cx| {
             window.activate_window();
             let updater = Updater::global_or_init(version, cx);
             cx.new(|cx| AboutWindow::new(updater, window, cx))
         },
-    )
-    .log_err()
+    );
+    cx.spawn(async move |_| opening.await.log_err())
 }
 
 /// The card's well (`--bg-ring`, or the error wash while failed) and the muted text colour
@@ -896,10 +900,21 @@ mod tests {
         });
     }
 
+    /// `open_with` is a task now; run it to completion and return the window it opened.
+    fn open_now(version: &'static str, cx: &TestAppContext) -> WindowHandle<AboutWindow> {
+        let opening = cx.update(|cx| open_with(version, cx));
+        cx.run_until_parked();
+        drop(opening);
+        cx.update(|cx| {
+            cx.windows()
+                .into_iter()
+                .find_map(|w| w.downcast::<AboutWindow>())
+        })
+        .expect("About window opens")
+    }
+
     fn open_about(version: &'static str, cx: &TestAppContext) -> VisualTestContext {
-        let window = cx
-            .update(|cx| open_with(version, cx))
-            .expect("About window opens");
+        let window = open_now(version, cx);
         let cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         cx
@@ -916,7 +931,10 @@ mod tests {
             .expect("link text");
         assert_eq!(link.size, text.size, "no padding or frame around the text");
         let button = T::H_BTN.to_pixels(vcx.update(|window, _| window.rem_size()));
-        assert!(link.size.height < button, "not a button-high chip: {link:?}");
+        assert!(
+            link.size.height < button,
+            "not a button-high chip: {link:?}"
+        );
     }
 
     #[test]
@@ -1152,7 +1170,7 @@ mod tests {
     fn test_dev_build_card(cx: &mut TestAppContext) {
         setup(cx);
         let app = cx.clone();
-        let window = cx.update(|cx| open_with("dev", cx)).unwrap();
+        let window = open_now("dev", cx);
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         window
@@ -1209,7 +1227,7 @@ mod tests {
         });
         let (updater, net) = start(cx, version, replies);
         cx.update(crate::init);
-        let window = cx.update(|cx| open_with(version, cx)).expect("About opens");
+        let window = open_now(version, cx);
         let vcx = VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
         (vcx, window, net, updater)
@@ -1632,7 +1650,7 @@ mod tests {
     #[gpui::test]
     fn test_copied_label_lasts_two_seconds(cx: &mut TestAppContext) {
         setup(cx);
-        let window = cx.update(|cx| open_with(RELEASE, cx)).unwrap();
+        let window = open_now(RELEASE, cx);
         let mut vcx = VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
         let copied = |vcx: &VisualTestContext| window.read_with(vcx, |a, _| a.copied).unwrap();
@@ -1655,7 +1673,7 @@ mod tests {
     fn test_build_hash_copy_says_copied_for_two_seconds(cx: &mut TestAppContext) {
         setup(cx);
         set_build_hash(cx);
-        let window = cx.update(|cx| open_with(RELEASE, cx)).unwrap();
+        let window = open_now(RELEASE, cx);
         let mut vcx = VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
         let copied = |vcx: &VisualTestContext| window.read_with(vcx, |a, _| a.sha_copied).unwrap();
@@ -1759,7 +1777,7 @@ mod tests {
         assert!(matches!(state(&updater, &vcx), UpdateState::Ready(_)));
 
         let mut restart = cx.expect_restart();
-        let window = cx.update(|cx| open_with("0.1.0", cx)).expect("About opens");
+        let window = open_now("0.1.0", cx);
         let mut vcx = VisualTestContext::from_window(window.into(), cx);
         vcx.run_until_parked();
         assert_eq!(card(window, &vcx).0, "Zenith 0.1.1 is installed");

@@ -18,12 +18,13 @@ Security review 2026-12-06 (`ui/feedback/2026-12-06-plan06-security-review.md`):
 | Transport: WebSocket, JSON-RPC 2.0, MCP `2025-03-26`; after `initialize` the CLI sends notification `ide_connected` (with its pid) | VERIFIED (reverse-engineered) | PROTOCOL.md |
 | The CLI adds "current selection + active file path" to every prompt (transcript line `⧉ Selected N lines from <file>`) | VERIFIED (official doc) | ide-integrations page |
 | That context arrives by IDE→CLI notification `selection_changed` `{text, filePath, fileUrl, selection:{start:{line,character}, end:{line,character}, isEmpty}}`, 0-based, end exclusive, `character` in UTF-16 units (VS Code) | VERIFIED (reverse-engineered) | PROTOCOL.md |
+| "Send to Claude Code" is the IDE→CLI notification `at_mentioned` `{filePath, lineStart, lineEnd}` (the plugin action behind ⌥⌘K in PhpStorm). Zenith sends `filePath` alone for a bare cursor. Line base: code sends rows as the editor counts them, `LINE_BASE = 0` (`crates/zenith_ide_server/src/mention.rs`); `lineEnd` is inclusive and a selection ending in column 0 of a later row leaves that row out | UNVERIFIED against Claude Code 2.1.346: the wire format (line base, empty-selection form, inclusive end) waits for the owner's probe (`ide_probe.py` + README, scratchpad `/private/tmp/claude-501/s/867278810756/scratchpad/`; not in the repo) | claudecode.nvim PROTOCOL.md names the notification (plan 43 notes) |
 | Auto-connect in the IDE's own terminal: the IDE sets `CLAUDE_CODE_SSE_PORT=<port>` and `ENABLE_IDE_INTEGRATION=true` in the terminal env; the CLI connects to the lock file with that port | VERIFIED that the env is set (README/PROTOCOL); its exact effect is UNVERIFIED (not in the official doc) | PROTOCOL.md, claudecode.nvim README |
 | Without the env: `/ide` (or `claude --ide`) lists lock files and the user picks one | VERIFIED (README: "`claude --ide`, or ... `/ide`") | claudecode.nvim README |
 | `/ide` only lists lock files whose `workspaceFolders` contain the CLI's cwd, and whose `pid` is alive | UNVERIFIED (no source states it) | — ⇒ chunk 06.2 manual gate |
 | Tool names and shapes (`getCurrentSelection`, `getLatestSelection`, `getOpenEditors` ⇒ `{tabs:[{uri,isActive,label,languageId,isDirty}]}`, `getWorkspaceFolders` ⇒ `{success,folders:[{name,uri,path}],rootPath}`, `getDiagnostics(uri?)`, `openFile(filePath,preview,startText,endText,selectToEndOfLine,makeFrontmost)`, `openDiff(old_file_path,new_file_path,new_file_contents,tab_name)` blocking ⇒ `FILE_SAVED`/`DIFF_REJECTED`, `checkDocumentDirty`, `saveDocument`, `close_tab` ⇒ `TAB_CLOSED`, `closeAllDiffTabs` ⇒ `CLOSED_<n>_DIFF_TABS`, `executeCode` Jupyter only) | VERIFIED (reverse-engineered) | PROTOCOL.md. `getDiagnostics` takes `uri` (a `file://` URI), not a path; `openFile` takes text anchors, not line numbers — UI-54 Decision 9 corrected below |
 
-Gemini CLI and Codex: not researched in this pass. Codex speaks plain MCP (chunk 06.8 covers it). Gemini CLI has its own IDE companion protocol (from memory, UNVERIFIED) — separate plan item, not in v1.
+Codex speaks plain MCP (chunk 06.8 covers it). Gemini CLI, Codex `/ide` and agy: see "Gemini / Codex / agy adapters (2026-12-14 research)" at the end of this file (read from source, not run against a real CLI).
 
 ### 0.2 What upstream Zed already ships (checked in this tree, 2026-12-03)
 
@@ -47,7 +48,7 @@ Gemini CLI and Codex: not researched in this pass. Codex speaks plain MCP (chunk
 - WebSocket accept (review S2, CWE-400): spawn one task per connection; handshake timeout 5 s, so a stalled client never blocks the accept loop.
 - Consent gates pushed selections (review S3): from 06.5, `selection_changed` goes only to clients with consent `AllowedOnce` or `AllowedAlways`; consent is `Pending` from WebSocket accept (not from `initialize`), so a `tools/call` before `initialize` is held too.
 - `getOpenEditors` (review S4): same filter as S6. `Workspace::items()` (`workspace.rs:4500`, checked 2026-12-06) has no worktree filter, so we filter ourselves (visible-worktree pattern at `workspace.rs:4551` in `most_recent_active_path`). Hidden worktrees, files outside the visible worktrees and private files are not listed.
-- `enabled` defaults to **false** (UI-54 Q1). Turning it on is the user's consent for read-only context (06.2-06.3). The first-connection consent prompt (06.5) lands before any write tool (06.7) and, per owner decision A (2026-12-06), also gates read tools and `selection_changed` from 06.5b on.
+- `enabled` defaults to **true** (owner 2026-12-09, reverses UI-54 Q1's "off"; code `.unwrap_or(true)` in `crates/zenith_ide_server/src/zenith_ide_server.rs`). Turn it off with `{"zenith":{"ide_server":{"enabled":false}}}`; `claude_code_lockfile: false` also stops Claude Code finding it. The consent prompt, not the switch, guards each client. The first-connection consent prompt (06.5) lands before any write tool (06.7) and, per owner decision A (2026-12-06), also gates read tools and `selection_changed` from 06.5b on.
 - `openDiff` never writes without the user's Accept in Zenith (S7).
 
 ### 0.4 Chunks (replaces UI-54 §5 order; one commit and one review round each)
@@ -58,7 +59,7 @@ Gates per chunk as UI-54 §5 (`cargo check -p zenith`, `cargo nextest run -p zen
 
 | Test | Input | Expected |
 |---|---|---|
-| `settings_defaults` | no user settings | `IdeServerSettings { enabled: false, port: 0, claude_code_lockfile: true }` |
+| `settings_defaults` | no user settings | `IdeServerSettings { enabled: true, port: 0, claude_code_lockfile: true }` (changed 2026-12-09; was `enabled: false`) |
 | `token_is_32_lower_hex_and_unique` | two `new_token()` | both len 32, chars `0-9a-f`, differ |
 | `ct_eq_cases` | `abc/abc`, `abc/abd`, `abc/abcd`, `""/""` | true, false, false, true |
 | `ide_dir_from_env` | pure `ide_dir_from(config_dir: Option<&OsStr>, home: &Path)`: `None`, `Some("")`, `Some("/cfg")`, `Some("rel/cfg")` (relative) with home `/h` | `/h/.claude/ide`, `/h/.claude/ide`, `/cfg/ide`, `/h/.claude/ide` |
@@ -171,11 +172,11 @@ Preconditions for 06.6 (`getDiagnostics`, `openFile`):
 - `rootPath` is null with no folders; unverified whether Claude Code accepts that.
 - Denied calls are not in the call log (from 06.5b).
 - Connected text is the constant "IDE: Claude Code".
-- Held Enter could approve the next queued client (not built); with the 06.5c guard a held key can approve queued clients one per 500 ms.
+- Held Enter could approve the next queued client (not built); with the 06.5c guard a held key can approve queued clients one per 500 ms. Changed 2026-12-09 (706bad1627): focus now starts on Deny, so a held Enter denies queued clients; it cannot approve them.
 - "Always allow" binds to a client-chosen name; the token is the real authentication.
 - Known gaps after 06.5c:
   - The input-guard timer starts when the modal is created, not when the window is visible (reset on window activation is not built).
-  - Focus moves from Deny to Allow once when the queue front is swapped.
+  - (Changed 2026-12-09, 706bad1627: focus now starts and ends on Deny; on a swap it rests on the dialog for one frame for the re-announcement, then returns to Deny.)
   - A token holder can keep changing the queue front so that Allow never registers (same-user DoS).
   - `invisible()` misses U+180B-180D, U+180F, U+17B4-17B5 and space-like characters, so lookalike names get a different key.
   - Two windows of one workspace may open the modal off-screen (unverified).
@@ -187,7 +188,7 @@ Preconditions for 06.6 (`getDiagnostics`, `openFile`):
 
 | Test | Input | Expected |
 |---|---|---|
-| `status_text_cases` | Off / listening no clients / pending / connected Claude Code / error | `None` / `("IDE :52814 listening", Muted)` / `("IDE: approve Claude Code", Warning)` / `("IDE: Claude Code", Muted)` / `("IDE server error", Error)` |
+| `status_text_cases` | Off / listening no clients / pending / connected Claude Code / error | `None` / `("Agents: ready", Muted)` / `("Agents: approve Claude Code", Warning)` / `("Agents: 1 connected", Muted)` / `("Agents: server error", Error)` |
 | `status_item_renders_light_and_dark` | each state × both themes, `VisualTestContext` | no panic; Warning label colour == `cx.theme().status().warning`, Error == `.error` in each theme |
 | `log_is_capped_at_200` | 205 entries | len 200, newest first |
 | `log_never_holds_token_or_text` | call with selection text `SECRET` and token `t0k` | no entry string contains `SECRET` or `t0k` |
@@ -196,7 +197,7 @@ Preconditions for 06.6 (`getDiagnostics`, `openFile`):
 - A: consent gates read tools too: all `tools/call` and `selection_changed` (§0.3, review S3, S8). The first `/ide` per project prompts.
 - B: a Deny is remembered until the server is turned off and on, or the app restarts.
 - C: `ForgetConnectionApprovals` action revokes "Always allow" (`ScopedKeyValueStore::delete_all`, `kvp.rs:134`), built in 06.5c.
-- D: the `ConsentModal` closes only by Allow once, Always allow for this project, Deny, or Esc (Esc = Deny). Click-outside does not dismiss.
+- D: the `ConsentModal` closes only by Allow until quit (was "Allow once"), Always allow for this project, Deny, or Esc (Esc = Deny). Click-outside does not dismiss.
 - E: the test changes listed under 06.5b are approved.
 
 **06.5a — connection concurrency refactor.** **DONE** (`1056fdffa2`; fix `7905361418`: `MAX_IN_FLIGHT` = 8 per connection, the 9th call gets -32000 "Too many calls in flight", `drop(replies)` before `Gone`; Opus R1: no MUST). Tool replies live in a `FuturesUnordered` inside the connection `select` loop, so `ping`, `Close`, `initialize` and `tools/list` are serviced while a call waits. Existing tests unchanged.
@@ -211,7 +212,7 @@ Preconditions for 06.6 (`getDiagnostics`, `openFile`):
 - `Route::Hello` carries the sanitised `clientInfo.name`: drop control and bidi/invisible chars (U+061C, U+200B-U+200F, U+202A-U+202E, U+2060-U+2069, U+FEFF), cap 64 chars, trim, empty ⇒ "unknown client".
 - Consent is `Pending` from WebSocket accept. `initialize`, `ping` and `tools/list` answer at once. `tools/call` is held in the connection task (cap `MAX_HELD` = 16; the 17th gets JSON-RPC error -32000 "Too many calls waiting for approval"). Denied ⇒ -32001 "Denied by the user". A canceled decision ⇒ Denied (not remembered).
 - The pump keeps `session: HashMap<key, Consent>`, a `pending` FIFO, `on_hello` and `decide(id, consent)`.
-- `StatusKind::Pending(name)` ⇒ "IDE: approve {name}" (Warning). The call log records the client name.
+- `StatusKind::Pending(name)` ⇒ "Agents: approve {name}" (Warning). The call log records the client name.
 
 Tests changed on purpose (owner approved; no assertion loosened): `fake_pump` and `ws_relays_calls_and_notes` gain a `Hello` arm answering `AllowedOnce`; `ws_tells_the_pump_when_a_ready_client_leaves` expectation changes (a client that only sends `initialize` now produces `Gone`: 0 ⇒ 1; the second client must initialize and be allowed before `initialized` makes it ready); the `reply()` helper also accepts `Route::Hello`; `status_tests` `StatusKind::Pending` ⇒ `Pending("Claude Code".into())`; `Call::Tool` gains `client` at its call sites.
 
@@ -227,34 +228,34 @@ Tests changed on purpose (owner approved; no assertion loosened): `fake_pump` an
 | `canceled_decision_denies` | decision channel dropped | client Denied, not remembered |
 | `second_initialize_keeps_first_name` | two `initialize` with different names | first name kept |
 | `gone_after_hello` | client leaves after `Hello` | pump receives `Gone` |
-| `status_pending_row` | `Pending("Claude Code")` | `("IDE: approve Claude Code", Warning)` |
-| `once_remembered_for_the_session` | Allow once, same key reconnects | not asked again until restart |
+| `status_pending_row` | `Pending("Claude Code")` | `("Agents: approve Claude Code", Warning)` |
+| `once_remembered_for_the_session` | Allow until quit, same key reconnects | not asked again until restart |
 | `deny_remembered_until_restart` | Deny, same key reconnects | Denied without a prompt; asked again after server off/on |
 | `same_key_resolved_together` | two clients, same key, one decision | both resolved |
 | `gone_prunes_pending` | queued client leaves | removed from `pending` |
 | `closed_while_pending` | server disabled while Pending | held calls end, no panic |
 | `log_names_the_client` | allowed call | call log entry holds the client name |
 
-**06.5c — `ConsentModal`.** *06.7 precondition (Opus R3): every `Call::Tool` carries the generation its connection held when it sent the call. Before any tool that changes state (openDiff, save, close tabs, anything that writes or runs) the pump compares it with `running.revoked`; if it moved, the pump answers `denied`, logs the call as revoked and runs nothing. A tool that waits on the user (openDiff) checks again when the user answers (generation unchanged and `!reply.is_canceled()`) and applies nothing otherwise. Test: queue a write call behind a held or slow call, press Forget, assert no file or editor change and a revoked log row. Known: answering a client that waited across a Forget closes its connection (it reconnects and is answered from the session); a failed delete of stored answers is only logged; Forget is per window but its delete clears stored answers for every project.* **Built** (`d5632269c3`; fix `bfcd9315fd`: revocation generation, 500 ms input guard, a11y announcements; Opus R1 found 2 MUST, both fixed; R2 found a bypass in the revoke sampling, fixed in `8bff0e1609` (generation sampled at Hello, checked when the answer is read and at the top of every connection event); R3 (final): ship, no MUST; the Decision-time check is pinned by `eb8837243d`). Manual gate below not yet run. `AlertDialog::new("zenith-ide-consent", Tone::Info, "{name} wants to connect", &focus).wide()`, not `DialogFrame`. Buttons: Allow once (secondary, initial focus), Always allow for this project (primary), Deny (ghost, key hint Esc). Message: "Project {roots}. The name is reported by the program; Zenith cannot verify it."
+**06.5c — `ConsentModal`.** *06.7 precondition (Opus R3): every `Call::Tool` carries the generation its connection held when it sent the call. Before any tool that changes state (openDiff, save, close tabs, anything that writes or runs) the pump compares it with `running.revoked`; if it moved, the pump answers `denied`, logs the call as revoked and runs nothing. A tool that waits on the user (openDiff) checks again when the user answers (generation unchanged and `!reply.is_canceled()`) and applies nothing otherwise. Test: queue a write call behind a held or slow call, press Forget, assert no file or editor change and a revoked log row. Known: answering a client that waited across a Forget closes its connection (it reconnects and is answered from the session); a failed delete of stored answers is only logged; Forget is per window but its delete clears stored answers for every project.* **Built** (`d5632269c3`; fix `bfcd9315fd`: revocation generation, 500 ms input guard, a11y announcements; Opus R1 found 2 MUST, both fixed; R2 found a bypass in the revoke sampling, fixed in `8bff0e1609` (generation sampled at Hello, checked when the answer is read and at the top of every connection event); R3 (final): ship, no MUST; the Decision-time check is pinned by `eb8837243d`). Manual gate below not yet run. `AlertDialog::new("zenith-ide-consent", Tone::Info, "{name} wants to connect", &focus).wide()`, not `DialogFrame`. Buttons: Allow until quit (secondary; was "Allow once"), Always allow for this project (primary), Deny (ghost, key hint Esc, initial focus); label and focus changed 2026-12-09, 706bad1627 (originally initial focus was on Allow once). Tab order Allow 1, Always 2, Deny 3. Message: "Project {roots}. The name is reported by the program; Zenith cannot verify it."
 - Persistence: KVS namespace `zenith_ide_server_consent`; key = all sorted visible roots joined by NUL, then NUL, then the client name. No roots ⇒ session only.
 - Actions: `ApproveConnection` (status item click while Pending), `ForgetConnectionApprovals` (decision C).
 - Manual gate (owner), run after the revoke fix lands:
 
 | Do this | It should |
 |---|---|
-| Set `"zenith": {"ide_server": {"enabled": true}}`, open a project, connect Claude Code with `/ide` | A centred dialog "<name> wants to connect" over a dimmed window; the project name; check rows for what the client can do and a cross row for what it cannot; focus on Allow once; status bar "IDE: approve <name>". Record the real `clientInfo.name` in fork-findings |
-| Tab three times | Always allow, Deny, back to Allow once |
+| Set `"zenith": {"ide_server": {"enabled": true}}`, open a project, connect Claude Code with `/ide` | A centred dialog "<name> wants to connect" over a dimmed window; the project name; check rows for what the client can do and a cross row for what it cannot; focus on Deny; status bar "Agents: approve <name>". Record the real `clientInfo.name` in fork-findings |
+| Tab three times | Allow until quit, Always allow, back to Deny |
 | Shift+Tab | Moves backwards |
 | Click outside the dialog, or open the palette | The dialog stays; the client is still Pending |
 | Hold Enter right after the dialog opens | Nothing is approved during the first 500 ms |
 | Esc | Dialog closes; the client gets "Denied by the user" |
 | Reconnect the same client in the same run | Not asked again (Deny is remembered until the server is turned off and on, or Zenith restarts) |
-| Allow once, then restart Zenith | Asked again |
+| Allow until quit, then restart Zenith | Asked again |
 | Always allow, then restart | No prompt |
 | Palette "zenith ide server: forget connection approvals" | The connected client is dropped and asked again |
-| Two clients at once | One dialog at a time; the next is shown with a re-announcement, Allow once focused |
-| Click the "IDE: approve" status item, or palette "approve connection" | The dialog opens |
-| VoiceOver | Announced as an alert dialog with its title and a message saying Allow once lasts until the server is turned off or Zenith restarts |
+| Two clients at once | One dialog at a time; the next is shown with a re-announcement, Deny focused |
+| Click the "Agents: approve" status item, or palette "approve connection" | The dialog opens |
+| VoiceOver | Announced as an alert dialog with its title and a message saying Allow until quit lasts until the server is turned off or Zenith restarts |
 | One Light and Zenith Dark | Readable; icons and text distinct |
 | A 64-character client name | The title wraps or truncates; no overflow |
 
@@ -262,12 +263,12 @@ Tests changed on purpose (owner approved; no assertion loosened): `fake_pump` an
 |---|---|---|
 | `consent_key_format` | roots `/b`, `/a`, client `X` | `"/a\0/b\0X"` (sorted, NUL-joined) |
 | `always_allow_is_remembered` | Always allow, new session | no prompt |
-| `allow_once_is_not_stored` | Allow once | nothing in KVS |
+| `allow_once_is_not_stored` | Allow until quit | nothing in KVS |
 | `esc_denies` | Esc | Deny |
 | `modal_survives_hide` | modal hidden and shown | still pending |
 | `queue_shows_next` | two pending clients, decide first | modal shows the second |
 | `modal_closes_when_client_leaves` | client leaves while modal open | modal closes |
-| `consent_modal_renders_light_and_dark` | both themes | no panic; focus ring on `Allow once` in both |
+| `consent_modal_renders_light_and_dark` | both themes | no panic; focus ring starts on `Deny`, Tab visits Allow until quit, Always, Deny, in both |
 | `approve_action_reopens` | `ApproveConnection` while Pending | modal reopens |
 | `consent_end_to_end` | real loopback client | prompt, Allow, call answered |
 
@@ -297,7 +298,7 @@ Known gaps (06.6):
 - **06.7a built and reviewed (2026-12-07, `f214e2dbd7`, "pump rework"):** `conn`/`generation` on `Call::Tool`, long waits (`waits.rs`), stale-generation denial. Gates rc=0, Opus R1 ship, no MUST.
 - **06.7b built and reviewed twice (2026-12-07, `a653b6bc80`):** `openDiff` backend, `close_tab`, `closeAllDiffTabs`, `resolve_new`, per-connection wait caps. The tools are not yet listed in `tools/list`; 06.7c lists them.
 - **06.7c preconditions** (from the "06.7b built and reviewed" section of the 06.7 brief): `DiffUi` show/close callbacks run inside `IdeServer.update`, so the view must not call `IdeServer.update` synchronously (events or defer; close safe after the user closed the tab and when called twice); bound and clean `tab_name` (shorten, strip control and bidi characters), view leads with `Proposal.name`, a same-name replacement must not move focus or the Accept button; lower the diff limit to 4 MiB; consider a case-insensitive private match for new names (`.ENV.local`); tag a user reject in the call log (e.g. `zenithError` "rejected"); one client with 4 connections can fill all 16 diff slots (known, agents only). Fail-closed and documented: replacing a same-named diff at the cap is refused; non-unix refuses existing files.
-- 06.8a and 06.9 unchanged: not built, blocked behind the `ws.rs` changes (handshake fix).
+- **06.8a built (2026-12-15):** 06.8a-1 `7e21b61977` (gate, request reader), 06.8a-2 `a1ea15f42b` + `d6e53583ad` (serve loop, shared `ws::session`, bounded session inbox), 06.8a-3 `d7369729af` (wired into the server: `mcp_http` setting, default false). T2: three review rounds. Not run against a real HTTP client (Codex/Gemini) and not seen in an app. 06.9 not built.
 
 Extra rows: same `tab_name` twice replaces the first diff (first call returns `DIFF_REJECTED`); client disconnect ⇒ its diff tabs close, file unchanged; diff item renders in both themes.
 
@@ -309,6 +310,34 @@ Brief (06.8a, HTTP MCP): `project-docs/plan/ui/feedback/2026-12-07-plan06-06.8-b
 
 Brief: `project-docs/plan/ui/feedback/2026-12-07-plan06-06.9-brief.md`.
 
+**06.10 — Send to Claude Code** (PhpStorm parity for the Claude Code plugin action; key `secondary-alt-k` = ⌥⌘K on macOS). BUILT locally 2026-12-14, not pushed, not seen in the app. Sends the file and line range only, never the text. 0 upstream lines.
+
+- **06.10a — action and server side** (`da6e53834b`, R2 `711d86e3a8`, R3 `01931ce730`). Action `zenith_ide_server::SendToClaudeCode`, registered on the workspace in `server.rs`. `mention.rs` builds the `at_mentioned` params from the newest selection; the path goes through the same guard as `selection_changed` (private, outside, split selection refused the same way). `IdeServer::send_mention` broadcasts at once to every connected, approved client (consent path as in §0.3: a pending client gets nothing; the notice names the approval). No size cap, no text is built. A buffer with unsaved edits still sends, with a caveat, because Claude Code reads the disk. Last-editor fallback when the focus is not an editor. Review: Opus R1 + R2, no MUST.
+- **06.10b — menu rows and key** (`29259687cc`). Editor context menu: row "Send to Claude Code" right after "AI Actions". Code menu: last row, after a separator. Key `secondary-alt-k` in context `!AcpThread > Editor && mode == full` (`assets/keymaps/zenith.json`; the base keymaps bind the key only inside `AcpThread > Editor`). The row is hidden when no handler is registered (a remote workspace registers none) or when AI is off (`bar_items.rs` `AI_ONLY`, `editor_menu.rs` `state`). The action is named by string (`zenith_menus` does not depend on `zenith_ide_server`). Review: T1 reviews, no MUST; accessibility SHOULDs fixed. Side effect: glyph-audit KNOWN label renamed (`ec704821a7`, see UI-07b B7); the Code menu gained one row.
+- **06.10c — messages and docs** (`ca1e8b1c27`; these docs). Texts as the `MENTION_*` consts in `server.rs` read now, shown as a toast:
+
+| Case | Text |
+|---|---|
+| AI off (global `disable_ai` only; a per-project setting is not honoured). Checked first | "AI features are turned off." |
+| Server off | "The IDE server is off (zenith.ide_server.enabled)." |
+| A client is connected but not approved | "Approve Claude Code first: run 'zenith ide server: approve connection' from the command palette, or click 'Agents: approve' in the status bar." |
+| No client | "Claude Code is not connected to this window. Run claude in a Zenith terminal, then type /ide." |
+| No editor | "Open a file in the editor first." |
+| Sent, selection | "Sent selection to Claude Code." |
+| Sent, bare cursor (file only) | "Sent file reference to Claude Code." |
+| Sent, unsaved edits | "Sent, but there are unsaved changes: Claude Code reads the file on disk." |
+
+Also possible: the path-guard refusals of §0.3 (private, outside, split). The server-off, not-connected and approve messages stay until dismissed (`mention_autohide`); the others hide after the default 5 s.
+
+- **Unverified:** the wire format (see §0.1 `at_mentioned` row); every rendered check. Owner probe first, then the manual steps below.
+- **Owner manual steps (VoiceOver and keyboard, none done yet):**
+  1. Cmd+F5 (VoiceOver on), select a line, press ⌥⌘K with Claude Code connected and approved: expect "Sent selection to Claude Code."
+  2. Code menu: last row "Send to Claude Code" shows ⌥⌘K with the editor focused. Record what the row does with the Project panel focused (UNKNOWN: the action is on the workspace, the key binding is editor-only).
+  3. Right-click in the editor: the row after "AI Actions" reads its label and shortcut.
+  4. Claude Code not connected: the full message stays until dismissed.
+  5. Connected but not approved: the message names the palette command "zenith ide server: approve connection".
+  6. Turn AI off (`disable_ai`): both rows are gone and ⌥⌘K shows "AI features are turned off."
+
 ### 0.5 Upstream lines
 
 06.1: 2 (root `Cargo.toml`, UI-54 §6). 06.2-06.8: 0. 06.9: about 4 (one line per env site in `project/src/terminals.rs` + one `project/Cargo.toml` dep) — only if Q2 says yes.
@@ -317,7 +346,7 @@ Brief: `project-docs/plan/ui/feedback/2026-12-07-plan06-06.9-brief.md`.
 
 **Answered 2026-12-06 (owner: "yes to all"):** 1 yes (consent prompt after read-only 06.3, before write tools), 2 yes (`/ide` by hand first, 06.9 later only if needed), 3 yes (Gemini CLI a separate item after 06.8). Trigger: colleague's beta.2 report that Claude Code in the terminal cannot see the open file.
 
-1. Consent prompt after read-only 06.3 rather than before? Recommendation: yes — `enabled` is off by default and the token file is user-only; the prompt lands before any write tool.
+1. Consent prompt after read-only 06.3 rather than before? Recommendation: yes — the token file is user-only (`enabled` was off by default here; it is on since 2026-12-09, the consent prompt is unchanged); the prompt lands before any write tool.
 2. Auto-connect env (06.9, ~4 upstream lines) or `/ide` by hand? Recommendation: ship 06.2-06.3 first; build 06.9 only if typing `/ide` once per session annoys you.
 3. Gemini CLI's own IDE protocol: separate plan item after 06.8? Recommendation: yes; Codex is covered by 06.8.
 
@@ -361,10 +390,10 @@ See §0.1 (Claude Code names) and UI-54 Decision 9 (generic names: `get_active_e
 ## Settings
 
 ```json
-"zenith": { "ide_server": { "enabled": false, "port": 0, "claude_code_lockfile": true } }
+"zenith": { "ide_server": { "enabled": true, "port": 0, "claude_code_lockfile": true } }
 ```
 
-`enabled` defaults to `false` (opt-in socket). `port` is the generic HTTP port (06.8); the WebSocket port is always random.
+`enabled` defaults to `true` (owner 2026-12-09; was opt-in). `port` is the generic HTTP port (06.8); the WebSocket port is always random.
 
 ## Security
 
@@ -387,3 +416,50 @@ Literal tables per chunk in §0.4; UI chunks render in "One Light" and "Zenith D
 ## Effort
 
 2-3 weeks total; 06.1-06.3 (owner's problem) about 4-5 builder-days.
+
+## Gemini / Codex / agy adapters (2026-12-14 research)
+
+Source: read from source, not run against a real CLI.
+
+### Gemini CLI
+
+| Item | Fact |
+|---|---|
+| Discovery file | `$TMPDIR/gemini-ide-<uid>/gemini-ide-server-<pid>-<port>.json`. Dir mode 0700, owned by the user, no symlinks. |
+| Fields | `port`, `workspacePath` (paths joined by `:`), `authToken`, `ideInfo{name,displayName}`. Zenith writes `zenith` / `Zenith`, never "Zed". |
+| Auto-detect | Gemini detects Zed only via `TERM_PROGRAM=="Zed"`. Zenith sets `"zed"`, so `ideInfo` in the file is required. |
+| Transport | MCP Streamable HTTP at `http://127.0.0.1:<port>/mcp` with `Authorization: Bearer`. Needs `GET /mcp` SSE for server pushes. |
+| Tools | `openDiff{filePath,newContent}` (returns `content:[]` at once); `closeDiff{filePath,suppressNotification}`. |
+| Notifications | `ide/contextUpdate` (workspaceState `openFiles` max 10, `selectedText` max 16 KB, cursor 1-based, about 50 ms debounce); `ide/diffAccepted{filePath,content}`; `ide/diffRejected{filePath}`. |
+| After Forget | The SDK gets 404 and does not reconnect. The user re-runs `/ide enable`. |
+
+### Codex `/ide`
+
+Reverse-engineered. Unix socket `~/.codex/ipc/ipc.sock`, u32-LE length-prefixed JSON, pull-only `ide-context` request. A closed-source extension normally hosts the router. Low priority.
+
+### agy
+
+No IDE discovery protocol. `agy acp` over stdio may already work in the agent panel (unchecked). MCP via `~/.gemini/config/mcp_config.json`.
+
+### Plan
+
+- 06.8a stays POST-only (`GET /mcp` => 405).
+- New chunk 06.8b (Gemini dialect): per-window listener, SSE, discovery file, `contextUpdate`, `openDiff`/`closeDiff` after 06.7c.
+
+### Open owner decisions
+
+| # | Decision |
+|---|---|
+| G1 | Build 06.8b after 06.8a and 06.7c. |
+| G2 | `gemini_cli` default false until the gate passes. |
+| G3 | Only `openDiff` / `closeDiff`. |
+| G4 | SSE only on Gemini listeners. |
+| G5 | Omit `isTrusted`. |
+| G6 | Accept returns content; Zenith does not write. |
+| G7 | 1 MiB body cap. |
+| G8 | Approve test edits (`Call::Ready` gains `Dialect`, `settings_defaults` gains `gemini_cli:false`). |
+| G9 | Plan 06 upstream lines would be 6 of 5 if 06.9 is built as written. |
+
+### UNKNOWN until an owner gate
+
+Gemini `clientInfo` / `Origin` / `Host`; exact notification strings; character units; Codex line base; `agy --ide-mcp-port` format.

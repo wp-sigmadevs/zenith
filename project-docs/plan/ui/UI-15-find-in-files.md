@@ -10,7 +10,7 @@
 | Upstream lines | 0 |
 | Crates | `zenith_search` (existing) |
 
-Verified against the fork `~/GithubRepos/zed`, branch `develop` @ `e18075c028`. `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
+Verified against `/Users/radiustheme/GithubRepos/zenith` @ `1aa79cedb4` (re-checked 2026-12-09). `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
 
 ## 1. Target (what the board shows)
 
@@ -52,11 +52,11 @@ Decoration only: the numbered focus-order dots, the fake caret, the sample sizes
 ## 3. Decisions
 
 - **D1. Restyle the built popup; keep every built behaviour** (pin, context funnel, Replace mode, Open in Find Window, Open results in new tab, Module scope). Rejected: rebuilding from the board, which would drop PhpStorm features the owner asked for in plan 44.
-- **D2. Scope tabs become one dropdown.** `Scope` gains `ProjectAndLibraries` and `Changed`; `OpenFiles` label becomes "Open Files"; `Project` label "Project Files". Module stays in the menu only when the project has 2+ worktrees. "Custom scope" is OUT: Zenith has no named-scope system (§10 Q1). `CycleFindScope` keeps cycling the menu order.
+- **D2. Scope tabs become one dropdown.** `Scope` gains `ProjectAndLibraries` and `Changed`; `OpenFiles` label becomes "Open Files"; `Project` label "Project Files". Module stays in the menu only when the project has 2+ worktrees. "Custom scope" is OUT: Zenith has no named-scope system (§10 Q1). `CycleFindScope` walks `Scope::CYCLE` (Project, Libraries, Module, Directory, Changed, Open Files), not the menu order (`Scope::ALL`, the board's): Open Files stays last so the cycle still wraps from it to Project, as the built test `test_find_in_files_scope_tabs_set_the_include_globs` expects. Open Files and Changed do not hand off to a search tab ("Open in Find Window" is disabled and does nothing there; Enter with "Open results in new tab" opens the hit instead): a tab has no buffer set, and naming the files as include globs risks escaping bugs and same-named worktree roots widening what Replace All edits (Opus R2, 2026-12-11). The hand-off always sends `included_files` (empty clears a reused tab) and `include_ignored` only for Libraries.
 - **D3. Project and External Libraries = `include_ignored: true`.** `vendor/` and `node_modules/` are gitignored, which is where PHP/JS libraries live; plan 39 library folders are already worktrees of the project. Rejected: a dependency on `zenith_external_libraries` (feature crates do not depend on each other).
-- **D4. Changed Files (Git) = open the changed files as buffers and pass them as the search's buffer set**, the same mechanism as Open Files (`scope_buffers` `:426`). Exact, no glob escaping. Paths from `GitStore::repositories` (`crates/project/src/git_store.rs:3317`) → `Repository::cached_status` (`:7121`) → `Repository::repo_path_to_project_path` (`:7133`). Cap 200 files; above it the menu row shows "200+" and the search uses the first 200 (logged with `log::info!`). Rejected: include globs built from paths (a `[` or `{` in a file name would match other files).
+- **D4. Changed Files (Git) = open the changed files as buffers and pass them as the search's buffer set** (popup only; no hand-off to a search tab, see D2), the same mechanism as Open Files (`scope_buffers` `:426`). Exact, no glob escaping. Paths from `GitStore::repositories` (`crates/project/src/git_store.rs:3317`) → `Repository::cached_status` (`:7121`) → `Repository::repo_path_to_project_path` (`:7133`). Cap 200 files; above it the menu row shows "200+" and the search uses the first 200 (logged with `log::info!`). Rejected: include globs built from paths (a `[` or `{` in a file name would match other files).
 - **D5. Footer.** Left: bold summary, `·`, key hints (`KeyCaps` from the keymap for `menu::SelectPrevious`/`SelectNext`, `menu::Confirm`, `menu::Cancel`). Right: "38 ms" timing (from `cx.background_executor().now()`, fake time in tests), then the built "Open results in new tab" checkbox and the "Open in Find Window" button. The board's "Search is live" prefix is dropped (always live).
-- **D6. Tab order** extends `fields()` with the toggle chips, the scope button and the history button. They need `FocusHandle`s: give each a `tab_index` and keep handles in the modal (`case_focus`, `word_focus`, `regex_focus`, `scope_focus`, `history_focus`). Results are reached with ↑/↓ from the query (as today), so the list itself is not a Tab stop; the preview stays a Tab stop through its editor (today: Tab from the splitter goes back to the query; add the preview editor after the splitter).
+- **D6. Tab order** extends `fields()` with the toggle chips, the scope button and the history button. They need `FocusHandle`s: give each a `tab_index` and keep handles in the modal (`case_focus`, `word_focus`, `regex_focus`, `scope_focus`, `history_focus`). Results are reached with ↑/↓ from the query (as today), so the list itself is not a Tab stop; the preview is NOT a Tab stop (Tab indents the real file there and closing saves it): Tab from the splitter goes back to the query, as before 15.1, and the preview is reached by click. The mask on/off icon is a stop of its own (before the mask), and the Directory row's field comes after the history button, as drawn (built in 15.1 R1).
 - **D7. Groups without collapse.** File group rows are headers (not selectable, skipped by ↑/↓). The board's chevron is drawn expanded and inert; collapse is §10 Q4. Rejected: collapsible groups now (needs a keyboard model for a list that is not focusable).
 - **D8. "Type at least 2 characters."** Built searches from 1 character. Keep 1 (PhpStorm searches from 1); empty state text says "Results update as you type." (§10 Q5.)
 
@@ -90,7 +90,7 @@ Decoration only: the numbered focus-order dots, the fake caret, the sample sizes
 
 Gate preamble for every chunk (exact):
 ```
-export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zed/target
+export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zenith/target
 df -h ~        # stop if less than 30 GiB free
 cargo check -p zenith
 cargo nextest run -p zenith_search
@@ -111,7 +111,7 @@ Fork rule: README.md must start with the `> [!IMPORTANT]` review line; add it if
   6. `render_search_box` `:1367` becomes two rows: `h_flex().px(px(16.)).gap(px(8.))` + `row_label("Find")` + field (magnifier, query editor flex 1, clear × as today, count `Label` "{matches} in {files} files" when the query is non-empty (reuse `summary(..)` `:2026` numbers), `toggle_chip("zenith-find-case","Aa",..)`, `toggle_chip("zenith-find-word","ab",..)` (label "ab" underlined: `Label::new("ab").underline()`), `toggle_chip("zenith-find-regex",".*",..)`, then the built funnel `render_context_menu` (moved here)). Replace field stays under it as today, with `row_label("Replace")`.
   7. Include row: `row_label("Include")` + field: leading mask toggle `toggle_chip("zenith-find-mask-on", .., IconName::Menu ..)` (the helper takes an optional icon instead of a text label) bound to `ToggleFindMask` (keeps `mask_enabled` and its tests), the mask editor (dimmed `Color::Disabled` when `!mask_enabled`), right the history trigger with `IconName::HistoryRerun` + `IconName::ChevronDown` (both exist in `crates/icons/src/icons.rs`). Mask editor placeholder: `"File mask, e.g. *.php, !vendor/**"` (set where the mask editor is built in `new` `:303`; anchor `set_placeholder_text`).
   8. `render_scope` row is deleted except the Directory field: when `scope == Directory`, a third row `row_label("Directory")` + the directory field.
-  9. Focus order: add `case_focus`, `word_focus`, `regex_focus`, `mask_toggle_focus`, `history_focus`, `scope_focus` (`cx.focus_handle()` in `new`). `fields()` `:788` returns: query, case, word, regex, (replace), scope, (directory), mask, history, splitter, preview editor (when present). Enter/Space on a chip: handle `menu::Confirm` on the chip element (`.on_action`) and call the same toggle (UI-01 D5).
+  9. Focus order: add `case_focus`, `word_focus`, `regex_focus`, `mask_toggle_focus`, `history_focus`, `scope_focus` (`cx.focus_handle()` in `new`). `fields()` `:788` returns: query, case, word, regex, (replace), scope, mask toggle, mask, history, (directory), splitter; Tab from the splitter wraps to the query. Enter/Space on a chip: handle `menu::Confirm` on the chip element (`.on_action`) and call the same toggle (UI-01 D5).
 - Tests (`zenith_search.rs` tests):
   - `test_format_count_adds_thousands_separators` (unit): `format_count(9602) == "9,602"`, `format_count(12) == "12"`.
   - `test_find_header_shows_files_pill_and_close`: FakeFs with 3 files; open Find in Files; `cx.debug_bounds("zenith-find-files")` is `Some`; click `zenith-find-close` → `active_modal::<FindInFilesModal>` is `None`.
@@ -162,7 +162,7 @@ Fork rule: README.md must start with the `> [!IMPORTANT]` review line; add it if
 - Steps:
   1. Timing: field `searched_in: Option<Duration>`; in `refresh` record `let started = cx.background_executor().now();` (`crates/gpui/src/executor.rs:192`) and in the spawned task's final `update_in` set `searched_in = Some(now - started)`.
   2. Regex error: in `refresh`, keep the `Err` of `SearchQuery::regex`: field `pattern_error: Option<String>` = `err.to_string()` when `self.regex` and the build failed; cleared on success or when regex is off. The field draws `field_with(.., error = pattern_error.is_some())`.
-  3. `render_footer` `:1701`: left `Label::new(summary).weight(MEDIUM)` (or "Pattern error" / "Ready" / "0 matches in 0 files"), `·`, hints (`KeyCaps::new(vec![KeyCap::new("↑"), KeyCap::new("↓")])` "navigate", `KeyCaps::for_action(&menu::Confirm, window)` "open", `KeyCaps::for_action(&menu::Cancel, window)` "close"); right: `format!("{} ms", d.as_millis())` when `searched_in` is set, the built checkbox and the built "Open in Find Window" button.
+  3. `render_footer` `:1701`: left `Label::new(summary).weight(MEDIUM)` (or "Pattern error" / "Ready" / "0 matches in 0 files"), `·`, hints (`KeyCaps::new(vec!["↑".into(), "↓".into()])` (takes `Vec<SharedString>`) "navigate", `KeyCaps::for_action_in(&menu::Confirm, &focus, window)` "open", `KeyCaps::for_action_in(&menu::Cancel, &focus, window)` "close" (plain `for_action` sees only context-free bindings)); right: `format!("{} ms", d.as_millis())` when `searched_in` is set, the built checkbox and the built "Open in Find Window" button.
   4. Empty states in `render_results` `:1512`:
      - no query: `EmptyState::new(IconName::MagnifyingGlass, format!("Search {} files", format_count(self.files_in_scope(cx)))).description("Results update as you type.")` + a legend of three rows (`toggle label`, name, `KeyCaps::for_action(&ToggleFindCase|Word|Regex, window)`).
      - `pattern_error`: `InlineMessage::new(Tone::Error, "Invalid regular expression")`, the query in mono, the error text muted, "Showing no results until the pattern is valid."
@@ -170,8 +170,8 @@ Fork rule: README.md must start with the `> [!IMPORTANT]` review line; add it if
   5. `mask_history.rs`: add `pub(crate) fn forget(mask: &str, cx: &mut App)` and `pub(crate) fn clear(cx: &mut App)` that edit the list and write it like `remember` (`:85-97`). Unit tests beside the existing ones: `test_forget_removes_one_mask`, `test_clear_leaves_the_defaults` (empty history offers `DEFAULT_MASKS`, `:139`).
   6. `render_mask_history` `:1278`: menu `header("Recent masks")`, each entry `IconName::HistoryRerun` + mono mask + an end × button that calls `forget` (use `ContextMenu::custom_entry` with a row element if `toggleable_entry` cannot hold a button; check `context_menu.rs` for `custom_entry`, cite it), separator, "Clear history" entry (disabled when the list equals the defaults).
 - Tests:
-  - `test_invalid_regex_shows_pattern_error`: regex on, query `add_(action|filter(`; `pattern_error()` is `Some` and contains "unclosed"; footer summary is "Pattern error".
-  - `test_no_results_offers_libraries_and_clear_mask`: query "zzzz" with mask `*.php` on; `debug_bounds("zenith-find-include-libs")` and `("zenith-find-clear-mask")` are `Some`; click clear mask → `mask_enabled()` false.
+  - `test_invalid_regex_shows_pattern_error`: regex on, query `add_(action|filter(`; `pattern_error()` is `Some` and contains "without closing parenthesis" (the text is fancy_regex's one-line "Parsing error at position N: ...", not "unclosed"); footer summary is "Pattern error".
+  - `test_no_results_offers_libraries_and_clear_mask`: query "zzzz" with mask `*.php` on; `debug_bounds("zenith-find-include-libs")` and `("zenith-find-clear-mask")` are `Some`; click clear mask → `mask_enabled()` false and the typed mask text is kept (Clear mask only unticks).
   - `test_footer_reports_search_time`: after a search, `searched_in` is `Some`.
 - Commit: `feat(zenith_search): Find in Files footer, empty, no-result and pattern-error states`
 - Reviewers: `code-reviewer`, `accessibility-engineer`.
@@ -193,7 +193,7 @@ Against `17-find-in-files.png`, on a screenshot of the running app (⌘⇧F with
 - [ ] States: empty query, nonsense query, bad regex with `.*` on (red field, message).
 - [ ] Scope menu: Project Files / Project and External Libraries / (Module) / Open Files / Changed Files (Git) / Directory… with counts.
 - [ ] Mask history: rows removable with ×; Clear history.
-- [ ] Keyboard walk: ⌘⇧F → type → Tab: Aa → ab → .* → scope → mask → history → splitter → preview; ↑/↓ from the query walks hits and skips file rows; ⌥C/⌥W/⌥X toggle; Esc closes.
+- [ ] Keyboard walk: ⌘⇧F → type → Tab: Aa → ab → .* → scope → mask icon → mask → history → (directory) → splitter → query; ↑/↓ from the query walks hits and skips file rows; ⌥C/⌥W/⌥X toggle; Esc closes.
 
 ## 8. Risks and pitfalls
 
@@ -208,7 +208,7 @@ Against `17-find-in-files.png`, on a screenshot of the running app (⌘⇧F with
 
 ```
 You are a Rust/GPUI implementer on Zenith, a fork of the Zed editor.
-Repo: /Users/radiustheme/GithubRepos/zed. Start from branch `develop` (with UI-14 chunk 14.1 merged); create `ui/15-find-in-files`.
+Repo: /Users/radiustheme/GithubRepos/zenith. Start from branch `develop` (with UI-14 chunk 14.1 merged); create `ui/15-find-in-files`.
 Follow UI-15-find-in-files.md, chunk 15.1 only, then stop and report. Repeat later for 15.2, 15.3, 15.4, one chunk per session.
 Fork rules:
 - All code in crates/zenith_search; no upstream file is touched.
@@ -218,7 +218,7 @@ Fork rules:
 - Colours from cx.theme() or zenith_ui::tokens; no hex literals.
 - Never push, never delete or weaken a test (every existing test_find_in_files_* and test_splitter_* must pass unchanged), never run cargo clean.
 Gates (unpiped, report exit codes):
-  export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zed/target
+  export CARGO_INCREMENTAL=0 DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer CARGO_TARGET_DIR=/Users/radiustheme/GithubRepos/zenith/target
   df -h ~   (stop if under 30 GiB free)
   cargo check -p zenith
   cargo nextest run -p zenith_search

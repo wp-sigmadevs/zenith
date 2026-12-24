@@ -15,7 +15,7 @@ use async_tungstenite::tungstenite::{
     protocol::WebSocketConfig,
 };
 use futures::{
-    FutureExt as _, SinkExt as _, Stream, StreamExt as _,
+    FutureExt as _, Sink, SinkExt as _, Stream, StreamExt as _,
     channel::{mpsc, oneshot},
     select_biased,
     stream::FuturesUnordered,
@@ -27,7 +27,7 @@ use std::{
     net::Ipv4Addr,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -55,6 +55,83 @@ fn waits_for_user(name: &str) -> bool {
         return true;
     }
     name == "openDiff"
+}
+
+/// The connection numbers of one server run, shared by the WebSocket and the HTTP listeners (a
+/// number never names two connections: the workspace side keys diffs and waits by it), and the
+/// cap of one listener. A listener gets its own cap from `split`, so a flood on one transport
+/// cannot lock the other out.
+#[derive(Clone)]
+pub struct Conns {
+    last: Arc<AtomicU64>,
+    open: Arc<AtomicUsize>,
+    max: usize,
+}
+
+impl Conns {
+    pub fn new(max: usize) -> Self {
+        Self::after(max, 0)
+    }
+
+    /// Like `new`, but the first number is `last + 1`: a run that follows another one never
+    /// reuses a number of the earlier run.
+    pub fn after(max: usize, last: u64) -> Self {
+        Self {
+            last: Arc::new(AtomicU64::new(last)),
+            open: Arc::new(AtomicUsize::new(0)),
+            max,
+        }
+    }
+
+    /// The same numbers, a cap (of the same size) of its own.
+    pub fn split(&self) -> Self {
+        Self {
+            last: self.last.clone(),
+            open: Arc::new(AtomicUsize::new(0)),
+            max: self.max,
+        }
+    }
+
+    /// The newest number handed out (0 before the first).
+    pub(crate) fn last(&self) -> u64 {
+        self.last.load(Ordering::SeqCst)
+    }
+
+    /// A fresh connection number; the first is 1.
+    pub(crate) fn next(&self) -> u64 {
+        self.last.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// A place for one more connection, or `None` at the cap. The place is given back when the
+    /// slot drops.
+    pub(crate) fn acquire(&self) -> Option<Slot> {
+        self.open
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |open| {
+                (open < self.max).then_some(open + 1)
+            })
+            .ok()
+            .map(|_| Slot(self.open.clone()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open(&self) -> usize {
+        self.open.load(Ordering::SeqCst)
+    }
+}
+
+impl From<usize> for Conns {
+    fn from(max: usize) -> Self {
+        Self::new(max)
+    }
+}
+
+/// One connection's place under the cap.
+pub(crate) struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 const TOKEN_HEADER: &str = "x-claude-code-ide-authorization";
@@ -113,12 +190,18 @@ pub fn check(head: &Request, port: u16, token: &str) -> Gate {
 
 /// Binds `127.0.0.1` on a random port. Synchronous and DNS-free.
 pub fn bind() -> std::io::Result<TcpListener> {
-    TcpListener::try_from(std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?)
+    bind_on(0)
+}
+
+/// Binds `127.0.0.1` on `port` (0: any free one).
+pub fn bind_on(port: u16) -> std::io::Result<TcpListener> {
+    TcpListener::try_from(std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))?)
 }
 
 /// Accepts connections until `accepts` ends or the future is dropped. A failed accept never ends
 /// it: the listener stays bound (and the lock file stays valid), so the error is logged and the
-/// next accept waits `backoff_timer`. At most `max_connections` run at once; more are dropped.
+/// next accept waits `backoff_timer`. At most `max_connections` (or the cap of the shared `Conns`)
+/// run at once; more are dropped.
 /// `handshake_timer` makes the timer that bounds each handshake. Connections send their requests
 /// for workspace data through `calls`.
 pub async fn serve<T: Future, B: Future>(
@@ -127,7 +210,7 @@ pub async fn serve<T: Future, B: Future>(
     token: Arc<str>,
     handshake_timer: impl Fn() -> T,
     backoff_timer: impl Fn() -> B,
-    max_connections: usize,
+    max_connections: impl Into<Conns>,
     calls: mpsc::Sender<Call>,
 ) {
     serve_revocable(
@@ -153,13 +236,13 @@ pub async fn serve_revocable<T: Future, B: Future>(
     token: Arc<str>,
     handshake_timer: impl Fn() -> T,
     backoff_timer: impl Fn() -> B,
-    max_connections: usize,
+    max_connections: impl Into<Conns>,
     calls: mpsc::Sender<Call>,
     revoked: Arc<AtomicU64>,
 ) {
+    let conns: Conns = max_connections.into();
     let mut accepts = std::pin::pin!(accepts);
     let mut connections = FuturesUnordered::new();
-    let mut next_conn = 0u64;
     let mut backoff = None;
     loop {
         let accepted = {
@@ -178,19 +261,26 @@ pub async fn serve_revocable<T: Future, B: Future>(
         };
         match accepted {
             None => return,
-            Some(Ok(stream)) if connections.len() < max_connections => {
-                next_conn += 1;
-                connections.push(connection(
+            Some(Ok(stream)) => {
+                let Some(slot) = conns.acquire() else {
+                    log::warn!("ide server: connection limit reached, connection dropped");
+                    continue;
+                };
+                let connection = connection(
                     stream,
                     port,
                     token.clone(),
                     handshake_timer(),
                     calls.clone(),
                     revoked.clone(),
-                    next_conn,
-                ));
+                    conns.next(),
+                );
+                connections.push(async move {
+                    // Held until the connection ends, so the place is given back at once.
+                    let _slot = slot;
+                    connection.await
+                });
             }
-            Some(Ok(_)) => log::warn!("ide server: connection limit reached, connection dropped"),
             Some(Err(err)) => {
                 log::warn!("ide server: accept failed ({:?}), retrying", err.kind());
                 backoff = Some(Box::pin(backoff_timer()));
@@ -238,7 +328,7 @@ async fn connection<T: Future>(
     port: u16,
     token: Arc<str>,
     timer: T,
-    mut calls: mpsc::Sender<Call>,
+    calls: mpsc::Sender<Call>,
     revoked: Arc<AtomicU64>,
     conn: u64,
 ) {
@@ -273,11 +363,25 @@ async fn connection<T: Future>(
         timer.await;
         None
     };
-    let Some(mut socket) = smol::future::or(handshake, timeout).await else {
+    let Some(socket) = smol::future::or(handshake, timeout).await else {
         log::info!("ide server: handshake failed or timed out");
         return;
     };
     log::info!("ide server: handshake ok");
+    session(socket, calls, revoked, conn).await;
+}
+
+/// The per-connection JSON-RPC loop, from the first message to the last: shared by WebSocket
+/// connections and by the HTTP sessions of `http::serve`. `conn` identifies the connection to the
+/// workspace side and must be unique within one server run, across both transports.
+pub(crate) async fn session<S, E>(
+    mut socket: S,
+    mut calls: mpsc::Sender<Call>,
+    revoked: Arc<AtomicU64>,
+    conn: u64,
+) where
+    S: Stream<Item = Result<Message, E>> + Sink<Message> + Unpin,
+{
     // Created once consent allows and the client has said `initialized`; nothing is pushed to a
     // client before that.
     let mut outbox: Option<mpsc::Receiver<Arc<str>>> = None;

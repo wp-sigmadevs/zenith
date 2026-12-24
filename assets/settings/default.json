@@ -1,5 +1,12 @@
 {
   "$schema": "zed://schemas/settings",
+  "experimental": {
+    "permissions": {
+      "default": "allowed",
+      "management": "automatic",
+      "resources": [],
+    },
+  },
   // The name of the Zed theme to use for the UI.
   //
   // `mode` is one of:
@@ -9,7 +16,7 @@
   "theme": {
     "mode": "dark",
     "light": "One Light",
-    "dark": "Zenith Dark",
+    "dark": "Driftwood",
   },
   "icon_theme": "Archipelago Icons",
   // Zenith: orange means "an agent did this", so Driftwood warnings use amber.
@@ -1402,13 +1409,12 @@
         "tools": {},
       },
     },
-    // Where to show notifications when the agent has either completed
+    // Whether to show operating system notifications when a hidden agent has completed
     // its response, or else needs confirmation before it can run a
     // tool action.
-    // "primary_screen" - Show the notification only on your primary screen (default)
-    // "all_screens" - Show these notifications on all screens
+    // "always" - Show notifications using the operating system (default)
     // "never" - Never show these notifications
-    "notify_when_agent_waiting": "primary_screen",
+    "notify_when_agent_waiting": "always",
     // When to play a sound when the agent has either completed
     // its response, or needs user input.
     // "never" - Never play the sound
@@ -1436,6 +1442,14 @@
     //
     // Example: "terminal_init_command": "claude"
     "terminal_init_command": "",
+    // Maximum size in bytes of a terminal tool command's output that is sent
+    // to the agent, when the command didn't request specific head/tail lines.
+    // Output beyond this limit is truncated; a value of 0 discards all
+    // command output. Larger values give the agent more context from verbose
+    // commands, but use more of the model's context window per tool call.
+    //
+    // Default: 16384
+    "terminal_output_limit_bytes": 16384,
     // How thinking blocks should be displayed by default in the agent panel.
     //
     // Default: auto
@@ -2953,9 +2967,6 @@
     // Maximum number of lines of output to display before scrolling.
     // Set to 0 to disable output height limits.
     "output_max_height_lines": 0,
-    // Maximum number of columns of output to display before scaling images.
-    // Set to 0 to disable output width limits.
-    "output_max_width_columns": 0,
   },
   // Vim settings
   "vim": {
@@ -2991,6 +3002,27 @@
   },
   // Zenith-only features.
   "zenith": {
+    // The IDE server that external agents connect to. It listens on 127.0.0.1 only and asks
+    // before an agent gets anything.
+    "ide_server": {
+      // Serve agents at all.
+      "enabled": true,
+      // Write a Claude Code lock file in ~/.claude/ide and listen for it (WebSocket).
+      "claude_code_lockfile": true,
+      // Also serve MCP over HTTP for other MCP clients (such as Codex). They send the token in
+      // the "ide_server/mcp_token" file of Zenith's data folder as a bearer token.
+      "mcp_http": false,
+      // The HTTP port; 0 picks a free port each start. Set a fixed one when a client's config
+      // names the URL.
+      "port": 0,
+    },
+    // Terminal additions.
+    "terminal": {
+      // Built-in zsh prompt (macOS): "auto" applies it unless your own setup already has a
+      // prompt (PROMPT in .zshrc, Oh My Zsh, powerlevel10k, starship, pure, spaceship, prezto);
+      // "off" leaves your shell untouched.
+      "prompt": "auto",
+    },
     // The startup splash card. Applies on the next start.
     "splash": {
       "enabled": true,
@@ -3139,8 +3171,10 @@
       // Check in the background: 60 s after launch, then every 4 hours. "Check for Updates"
       // always works.
       "check_automatically": true,
-      // Also offer pre-release versions (tags such as zenith-v0.2.0-beta.1).
-      "beta": false,
+      // Also offer pre-release versions (tags such as zenith-v0.2.0-beta.1). Unset on purpose:
+      // betas are offered while the running build is itself a pre-release; set true or false
+      // to force.
+      // "beta": false,
     },
   },
   // The server to connect to. If the environment variable

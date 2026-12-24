@@ -1,5 +1,4 @@
 //! Path allowlist and extension-id rules (plan UI-56 §4.3, T9).
-use std::path::{Component, Path};
 
 #[cfg(test)]
 mod tests;
@@ -26,8 +25,6 @@ pub enum PathError {
     BadExtensionId,
     #[error("Too many extensions to sync")]
     TooManyExtensions,
-    #[error("The target is outside the settings folder")]
-    OutsideConfigDir,
 }
 
 /// Longest file name (and extension id) the allowlist takes.
@@ -83,20 +80,4 @@ pub fn check_extension_ids<S: AsRef<str>>(ids: &[S]) -> Result<(), PathError> {
     }
     ids.iter()
         .try_for_each(|id| check_extension_id(id.as_ref()))
-}
-
-/// `resolved_parent` is the canonical parent of a write target (the caller canonicalizes it
-/// through `Fs`, which resolves symlinks) and `config_dir` the canonical settings folder. A parent
-/// that is a symlink out of the folder resolves to somewhere else and fails here. Comparison is
-/// by path component, so `…/zenith-evil` is not under `…/zenith`.
-pub fn ensure_within(config_dir: &Path, resolved_parent: &Path) -> Result<(), PathError> {
-    let clean = resolved_parent.is_absolute()
-        && resolved_parent
-            .components()
-            .all(|c| !matches!(c, Component::ParentDir | Component::CurDir));
-    if clean && resolved_parent.starts_with(config_dir) {
-        Ok(())
-    } else {
-        Err(PathError::OutsideConfigDir)
-    }
 }

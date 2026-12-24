@@ -67,7 +67,7 @@ crates/docs_preprocessor/actions.json
 *.swp
 .idea/
 *.backup-*
-.claude/supercharger-memory.md
+**/.claude/supercharger-memory.md
 .claude/settings.local.json
 .claude/worktrees/
 .supercharger.json

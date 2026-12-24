@@ -42,7 +42,7 @@ pub fn move_focus(container: &FocusHandle, forward: bool, window: &mut Window, c
 }
 
 /// The theme's focus colour, lightened or darkened until it is 3:1 on the page (WCAG 1.4.11).
-fn ring_accent(colors: &theme::ThemeColors) -> gpui::Hsla {
+pub fn ring_accent(colors: &theme::ThemeColors) -> gpui::Hsla {
     tokens::readable_on_min(
         colors.border_focused,
         colors.background,

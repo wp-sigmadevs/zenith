@@ -13,6 +13,7 @@ use settings::Settings as _;
 use since_branch::NewLines;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use ui::Color;
 use util::ResultExt as _;
 use workspace::Workspace;
 
@@ -174,6 +175,7 @@ pub(crate) fn toggle(
         return notify(
             workspace,
             "PHP tools run on local projects only.".into(),
+            Color::Accent,
             cx,
         );
     }
@@ -189,7 +191,7 @@ pub(crate) fn toggle(
         })
         .collect();
     let Some((first_id, first_root)) = folders.first().cloned() else {
-        return notify(workspace, "Open a folder first.".into(), cx);
+        return notify(workspace, "Open a folder first.".into(), Color::Accent, cx);
     };
     let on = !is_on(&first_root, cx);
     for (_, root) in &folders {

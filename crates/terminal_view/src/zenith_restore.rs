@@ -2,14 +2,18 @@
 //!
 //! Zed restores every saved terminal at launch, so every shell starts at once even with the
 //! terminal panel closed. Zenith defaults to `when_opened`: the tabs and splits come back at
-//! once but each shell starts only when its tab is first focused; `off` restores nothing;
+//! once but each shell starts only when its tab is first focused or first drawn; `off` restores nothing;
 //! `at_startup` is Zed's behaviour. Two one-line hooks call in here: `restore_panel` from
 //! `TerminalPanel::restore_serialized_state` and `deserialize` from `TerminalView::deserialize`.
+//! A third, `start_when_visible` at the top of `TerminalView::render`, starts the shell of a
+//! placeholder that is drawn (active tab of an open panel) even though focus is elsewhere.
 
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use anyhow::anyhow;
-use gpui::{App, AppContext as _, Entity, Task, TaskExt as _, WeakEntity, Window};
+use gpui::{
+    App, AppContext as _, Entity, EntityId, Global, Task, TaskExt as _, WeakEntity, Window,
+};
 use project::Project;
 use settings::{Settings, SettingsStore, ZenithTerminalRestore};
 use terminal::{TerminalBuilder, terminal_settings::TerminalSettings};
@@ -110,7 +114,33 @@ pub(crate) fn deserialize(
     }
 }
 
-/// A display-only terminal showing one dim line; the first focus starts the shell.
+/// Placeholders whose shell has not started yet, by view, with the folder it will start in.
+/// Whoever takes the entry first (first focus, or first draw) starts the one shell.
+#[derive(Default)]
+struct PendingShells(HashMap<EntityId, Option<PathBuf>>);
+
+impl Global for PendingShells {}
+
+/// Called from `TerminalView::render`, which only runs while the view is shown: the active tab
+/// of an open panel or editor pane. Hidden tabs and a closed panel are not drawn, so they wait.
+pub(crate) fn start_when_visible(window: &mut Window, cx: &mut gpui::Context<TerminalView>) {
+    let id = cx.entity_id();
+    if !cx
+        .try_global::<PendingShells>()
+        .is_some_and(|pending| pending.0.contains_key(&id))
+    {
+        return;
+    }
+    // Not started inside the draw: the spawn updates other entities.
+    cx.defer_in(window, move |view, window, cx| {
+        if let Some(cwd) = cx.default_global::<PendingShells>().0.remove(&id) {
+            view.start_shell(cwd, window, cx);
+        }
+    });
+}
+
+/// A display-only terminal showing one dim line; the shell starts on the first focus or the
+/// first time the tab is drawn.
 fn placeholder(
     project: &Entity<Project>,
     workspace: WeakEntity<Workspace>,
@@ -149,10 +179,15 @@ fn placeholder(
             window,
             cx,
         );
-        // Taken on the first focus, so focusing twice starts one shell.
-        let mut pending = Some(cwd);
+        // Taken by the first focus or draw, so a second one starts nothing.
+        let id = cx.entity_id();
+        cx.default_global::<PendingShells>().0.insert(id, cwd);
+        cx.on_release(move |_, cx| {
+            cx.default_global::<PendingShells>().0.remove(&id);
+        })
+        .detach();
         cx.on_focus_in(&view.focus_handle, window, move |view, window, cx| {
-            if let Some(cwd) = pending.take() {
+            if let Some(cwd) = cx.default_global::<PendingShells>().0.remove(&id) {
                 view.start_shell(cwd, window, cx);
             }
         })
@@ -245,7 +280,10 @@ mod tests {
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
                     settings.zenith.get_or_insert_default().terminal =
-                        Some(ZenithTerminalSettingsContent { restore: mode });
+                        Some(ZenithTerminalSettingsContent {
+                            restore: mode,
+                            ..Default::default()
+                        });
                 });
             });
         });
@@ -533,6 +571,189 @@ mod tests {
         )
         .await;
         assert_eq!(panel_counts(&panel, cx), (3, 1));
+    }
+
+    /// Which tabs of the panel's first pane have a running shell, in tab order.
+    fn tab_shells(panel: &Entity<TerminalPanel>, cx: &mut TestAppContext) -> Vec<bool> {
+        panel.read_with(cx, |panel, cx| {
+            let pane = panel.center.panes()[0].read(cx);
+            pane.items()
+                .filter_map(|item| item.downcast::<TerminalView>())
+                .map(|view| view.read(cx).terminal().read(cx).pid().is_some())
+                .collect()
+        })
+    }
+
+    fn active_tab(panel: &Entity<TerminalPanel>, cx: &mut TestAppContext) -> usize {
+        panel.read_with(cx, |panel, cx| {
+            panel.center.panes()[0].read(cx).active_item_index()
+        })
+    }
+
+    /// `len` tabs where only `started` has a shell.
+    fn only(len: usize, started: &[usize]) -> Vec<bool> {
+        (0..len).map(|ix| started.contains(&ix)).collect()
+    }
+
+    struct Shown {
+        window: WindowHandle<MultiWorkspace>,
+        workspace: Entity<Workspace>,
+        panel: Entity<TerminalPanel>,
+        /// Terminals created since the panel was loaded: one per started shell.
+        created: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    /// Loads the panel over `saved` tabs, adds it to a closed dock, then opens it WITHOUT focus
+    /// and keeps focus in the editor area, as when the panel is open at launch.
+    async fn shown_without_focus(
+        cx: &mut TestAppContext,
+        saved: &[u64],
+        focus_panel: bool,
+    ) -> Shown {
+        let (window, workspace, id) = setup(cx, Some(ZenithTerminalRestore::WhenOpened)).await;
+        save_layout(cx, id, saved).await;
+        let panel = window
+            .update(cx, |_, window, cx| {
+                let workspace = workspace.downgrade();
+                window.spawn(cx, async move |cx| {
+                    TerminalPanel::load(workspace, cx.clone()).await
+                })
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.add_panel(panel.clone(), window, cx)
+                })
+            })
+            .unwrap();
+        settle(cx).await;
+        assert_eq!(tab_shells(&panel, cx), vec![false; saved.len()]);
+        let created = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = created.clone();
+        std::mem::forget(cx.update(|cx| {
+            cx.observe_new(move |_: &mut terminal::Terminal, _, _| counter.set(counter.get() + 1))
+        }));
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_panel::<TerminalPanel>(window, cx);
+                    if focus_panel {
+                        workspace.focus_panel::<TerminalPanel>(window, cx);
+                    } else {
+                        let pane = workspace.active_pane().clone();
+                        pane.update(cx, |pane, cx| window.focus(&pane.focus_handle(cx), cx));
+                    }
+                })
+            })
+            .unwrap();
+        Shown {
+            window,
+            workspace,
+            panel,
+            created,
+        }
+    }
+
+    fn panel_has_focus(shown: &Shown, cx: &mut TestAppContext) -> bool {
+        shown
+            .window
+            .update(cx, |_, window, cx| {
+                shown
+                    .panel
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+            })
+            .unwrap()
+    }
+
+    #[gpui::test]
+    async fn when_opened_visible_active_tab_starts_without_focus(cx: &mut TestAppContext) {
+        let shown = shown_without_focus(cx, &[101, 102, 103], false).await;
+        settle(cx).await;
+        assert!(!panel_has_focus(&shown, cx), "focus stays in the editor");
+        // The active tab is drawn, so its shell starts; the hidden tabs do not.
+        let active = active_tab(&shown.panel, cx);
+        assert_eq!(tab_shells(&shown.panel, cx), only(3, &[active]));
+        assert_eq!(shown.created.get(), 1);
+    }
+
+    #[gpui::test]
+    async fn when_opened_switching_to_a_placeholder_tab_starts_it_without_focus(
+        cx: &mut TestAppContext,
+    ) {
+        let shown = shown_without_focus(cx, &[101, 102, 103], false).await;
+        settle(cx).await;
+        let first = active_tab(&shown.panel, cx);
+        assert_eq!(tab_shells(&shown.panel, cx), only(3, &[first]));
+        let next = (first + 1) % 3;
+        shown
+            .window
+            .update(cx, |_, window, cx| {
+                let pane = shown.panel.read(cx).center.panes()[0].clone();
+                pane.update(cx, |pane, cx| {
+                    pane.activate_item(next, true, false, window, cx)
+                });
+            })
+            .unwrap();
+        settle(cx).await;
+        assert!(!panel_has_focus(&shown, cx));
+        assert_eq!(tab_shells(&shown.panel, cx), only(3, &[first, next]));
+        assert_eq!(shown.created.get(), 2);
+    }
+
+    #[gpui::test]
+    async fn when_opened_inactive_tabs_and_a_closed_panel_stay_unstarted(cx: &mut TestAppContext) {
+        let shown = shown_without_focus(cx, &[101, 102, 103], false).await;
+        settle(cx).await;
+        let active = active_tab(&shown.panel, cx);
+        assert_eq!(
+            tab_shells(&shown.panel, cx),
+            only(3, &[active]),
+            "inactive tabs wait"
+        );
+        let other = (active + 1) % 3;
+        // Close the panel and switch tabs behind it: nothing is drawn, nothing starts.
+        shown
+            .window
+            .update(cx, |_, window, cx| {
+                shown.workspace.update(cx, |workspace, cx| {
+                    workspace.close_panel::<TerminalPanel>(window, cx)
+                });
+                let pane = shown.panel.read(cx).center.panes()[0].clone();
+                pane.update(cx, |pane, cx| {
+                    pane.activate_item(other, true, false, window, cx)
+                });
+            })
+            .unwrap();
+        settle(cx).await;
+        assert_eq!(tab_shells(&shown.panel, cx), only(3, &[active]));
+        assert_eq!(shown.created.get(), 1);
+    }
+
+    #[gpui::test]
+    async fn when_opened_focus_plus_visibility_start_exactly_one_shell(cx: &mut TestAppContext) {
+        let shown = shown_without_focus(cx, &[101, 102], true).await;
+        settle(cx).await;
+        assert!(panel_has_focus(&shown, cx));
+        let active = active_tab(&shown.panel, cx);
+        assert_eq!(tab_shells(&shown.panel, cx), only(2, &[active]));
+        assert_eq!(shown.created.get(), 1, "focus and draw share one start");
+        // Focus away and back, more draws: still the one shell.
+        shown
+            .window
+            .update(cx, |_, window, cx| {
+                shown.workspace.update(cx, |workspace, cx| {
+                    workspace.focus_center_pane(window, cx);
+                    workspace.focus_panel::<TerminalPanel>(window, cx);
+                })
+            })
+            .unwrap();
+        settle(cx).await;
+        assert_eq!(shown.created.get(), 1);
     }
 
     #[gpui::test]

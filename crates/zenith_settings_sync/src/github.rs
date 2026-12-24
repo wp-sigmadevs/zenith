@@ -19,10 +19,11 @@ use http_client::{
         header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER, USER_AGENT},
     },
 };
+use ring::digest;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use crate::SyncError;
+use crate::{SyncError, state::is_gist_id};
 
 /// Public OAuth App id of "Zenith Settings Sync"; device flow needs no client secret.
 pub const CLIENT_ID: &str = "Ov23liy6tK7LSSDj64CV";
@@ -31,6 +32,8 @@ pub const GIST_FILE: &str = "zenith-settings-sync.json";
 pub const GIST_DESCRIPTION: &str = "Zenith settings sync (encrypted). Do not edit.";
 /// An OAuth app cannot revoke a token without its client secret, so sign-out links here.
 pub const REVOKE_URL: &str = "https://github.com/settings/applications";
+/// The page of a gist, for `gist_page`; no `/revisions`, no query.
+pub const GIST_PAGE: &str = "https://gist.github.com/";
 pub const MAX_BODY_BYTES: u64 = 2 * 1024 * 1024;
 pub const API: &str = "https://api.github.com";
 /// Checked against docs.github.com/en/rest/about-the-rest-api/api-versions on 2026-12-07.
@@ -47,7 +50,8 @@ const WEB_HOST: &str = "github.com";
 /// on how the shared client was built.
 const USER_AGENT_VALUE: &str = "zenith-settings-sync";
 const MAX_TOKEN_CHARS: usize = 255;
-const MAX_LOGIN_CHARS: usize = 64;
+/// GitHub's own limit for a username.
+const MAX_LOGIN_CHARS: usize = 39;
 const MAX_GIST_ID_CHARS: usize = 64;
 
 /// Which T4 check refused a gist.
@@ -128,6 +132,12 @@ impl GithubToken {
         self.0.as_bytes()
     }
 
+    /// Names this token without holding it, so a late "rejected" or "delete" can tell whether the
+    /// Keychain still stores the token that was meant.
+    pub fn fingerprint(&self) -> TokenFingerprint {
+        TokenFingerprint::of(self.0.as_bytes())
+    }
+
     fn authorization(&self) -> Result<HeaderValue, GithubError> {
         let text = Zeroizing::new(format!("Bearer {}", self.0.as_str()));
         let mut value = HeaderValue::from_str(&text).map_err(|_| GithubError::Malformed)?;
@@ -137,6 +147,25 @@ impl GithubToken {
 }
 
 impl std::fmt::Debug for GithubToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("***")
+    }
+}
+
+/// SHA-256 of a token's bytes. `Debug` prints `***`; the digest is not the token, but it is still
+/// not worth showing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TokenFingerprint([u8; 32]);
+
+impl TokenFingerprint {
+    pub fn of(secret: &[u8]) -> Self {
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(digest::digest(&digest::SHA256, secret).as_ref());
+        Self(bytes)
+    }
+}
+
+impl std::fmt::Debug for TokenFingerprint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("***")
     }
@@ -180,12 +209,20 @@ pub fn gist_url(id: &str) -> Result<String, GithubError> {
     }
 }
 
-/// The one GitHub login rule: `connect` and the Keychain both use it.
+/// The web page of gist `id`, only for a gist id as the sync state holds it (`is_gist_id`: 1 to 64
+/// lowercase hex characters). Anything else (a `/`, `..`, a `?`, a `#`, a space) gives `None`, so
+/// a hostile value cannot steer the link elsewhere.
+pub fn gist_page(id: &str) -> Option<String> {
+    is_gist_id(id).then(|| format!("{GIST_PAGE}{id}"))
+}
+
+/// The one GitHub login rule: 1 to 39 letters, digits or `-`. `connect`, the Keychain and the
+/// state file all use it.
 pub(crate) fn valid_login(login: &str) -> bool {
     (1..=MAX_LOGIN_CHARS).contains(&login.len())
         && login
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn header_u64(headers: &HeaderMap, name: &str) -> Option<u64> {
@@ -346,15 +383,19 @@ pub struct GithubClient {
     pub(crate) transport: Arc<Transport>,
     pub(crate) token: GithubToken,
     pub(crate) login: String,
+    /// The numeric GitHub user id: it names the account, the login can change.
+    pub(crate) user_id: u64,
 }
 
 #[derive(Deserialize)]
 struct User {
     login: String,
+    id: u64,
 }
 
 impl GithubClient {
-    /// `GET /user`: proves the token works and fixes the login that owns every later check.
+    /// `GET /user`: proves the token works and fixes the login and the numeric user id that own
+    /// every later check.
     /// The transport is shared, so its rate gate survives a failed connect.
     pub async fn connect(
         transport: Arc<Transport>,
@@ -363,7 +404,8 @@ impl GithubClient {
         let body = transport
             .send(Method::GET, &format!("{API}/user"), Some(&token), None)
             .await?;
-        let User { login } = serde_json::from_slice(&body).map_err(|_| GithubError::Malformed)?;
+        let User { login, id } =
+            serde_json::from_slice(&body).map_err(|_| GithubError::Malformed)?;
         if !valid_login(&login) {
             return Err(GithubError::Malformed);
         }
@@ -371,11 +413,28 @@ impl GithubClient {
             transport,
             token,
             login,
+            user_id: id,
         })
     }
 
     pub fn login(&self) -> &str {
         &self.login
+    }
+
+    pub fn user_id(&self) -> u64 {
+        self.user_id
+    }
+
+    /// A second handle on the same session (no request), for a setup step that runs as a task:
+    /// dropping that task must not take the session's own client with it. The token copy is
+    /// zeroed on drop like the original.
+    pub(crate) fn duplicate(&self) -> Self {
+        Self {
+            transport: self.transport.clone(),
+            token: GithubToken(self.token.0.clone()),
+            login: self.login.clone(),
+            user_id: self.user_id,
+        }
     }
 }
 
@@ -853,27 +912,30 @@ mod tests {
                 Ok(respond(
                     200,
                     &[],
-                    AsyncBody::from(r#"{"login":"octo-cat_1","id":1}"#),
+                    AsyncBody::from(r#"{"login":"octo-cat1","id":1}"#),
                 ))
             }
         });
         let client = GithubClient::connect(Arc::new(Transport::new(http, cx.executor())), token())
             .await
             .unwrap();
-        assert_eq!(client.login(), "octo-cat_1");
+        assert_eq!(client.login(), "octo-cat1");
     }
 
     #[gpui::test]
     async fn test_connect_rejects_bad_logins(cx: &mut TestAppContext) {
-        let too_long = format!(r#"{{"login":"{}"}}"#, "a".repeat(65));
+        let too_long = format!(r#"{{"login":"{}","id":1}}"#, "a".repeat(65));
+        let forty = format!(r#"{{"login":"{}","id":1}}"#, "a".repeat(40));
         for body in [
-            r#"{"login":""}"#,
-            r#"{"login":"a b"}"#,
-            r#"{"login":"a/b"}"#,
-            r#"{"login":"gho_SECRET\n"}"#,
+            r#"{"login":"","id":1}"#,
+            r#"{"login":"a b","id":1}"#,
+            r#"{"login":"a/b","id":1}"#,
+            r#"{"login":"gho_SECRET\n","id":1}"#,
             r#"{"id":1}"#,
             "<html>gho_SECRET</html>",
             too_long.as_str(),
+            forty.as_str(),
+            r#"{"login":"octo_cat","id":1}"#,
         ] {
             let body = body.to_owned();
             let http = FakeHttpClient::create(move |_| {
@@ -964,5 +1026,40 @@ mod tests {
             get(&transport, "https://api.github.com/user").await,
             Err(GithubError::Network)
         );
+    }
+}
+
+#[cfg(test)]
+mod gist_page_tests {
+    use super::gist_page;
+
+    #[test]
+    fn gist_page_is_made_only_for_a_real_gist_id() {
+        assert_eq!(
+            gist_page("aa5a315d61ae9438b18d").as_deref(),
+            Some("https://gist.github.com/aa5a315d61ae9438b18d")
+        );
+        let longest = "a".repeat(64);
+        assert_eq!(
+            gist_page(&longest),
+            Some(format!("https://gist.github.com/{longest}"))
+        );
+        for id in [
+            "",
+            "../x",
+            "aa5a/..",
+            "aa5a/revisions",
+            "aa5a?x=1",
+            "aa5a#frag",
+            "aa5a b",
+            "aa5a\n",
+            "AA5A315D",
+            "aa5g",
+            "aa5a.evil.example",
+            "\u{FF41}\u{FF41}",
+            &"a".repeat(65),
+        ] {
+            assert_eq!(gist_page(id), None, "{id:?}");
+        }
     }
 }

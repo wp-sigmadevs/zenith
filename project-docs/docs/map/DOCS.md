@@ -4,7 +4,7 @@ Open the row for your task, then only the file it links.
 
 | Task | Where | Notes |
 |---|---|---|
-| What's built, what's next, machine setup | [HANDOFF.md](../../HANDOFF.md) | §2 state table + machine facts + plan-03 open issues, §4 next steps, §2b rebrand keep-as-"Zed" list |
+| What's built, what's next, machine setup | [HANDOFF.md](../../HANDOFF.md) | §2 short state + machine facts, §4 open next steps; old state rows, §2b rebrand keep-as-"Zed" list and dated statuses are in [HANDOFF-archive.md](../../HANDOFF-archive.md) |
 | Resume the last session | [.claude/handoff-*.md](../../../.claude) | Exactly one brief; newest session's state, failures, reproduce commands |
 | Roadmap, phases, plan status | [plan/README.md](../../plan/README.md) | Index of the 44 plan docs; status ⬜ 🟨 🔨 ⏸ ✅ (legend in the file) |
 | Plan status vs code, audit (2026-11-22) | [plan/status-2026-11-22.md](../../plan/status-2026-11-22.md), [plan/audit-2026-11-22.md](../../plan/audit-2026-11-22.md) | Snapshot: what's left per plan; security/code audit |
@@ -19,6 +19,7 @@ Open the row for your task, then only the file it links.
 | Stock-Zed config layer (plan 03) | [zed-kit/README.md](../../zed-kit/README.md) | install.sh, templates, zed-php-fmt, verify checklist |
 | Engineer agents, routing, hooks | [.claude/agents/README.md](../../../.claude/agents/README.md) | Roster and per-phase routing |
 | Target look | [mockups/zenith-v2.html](../../mockups/zenith-v2.html) | v1 = all features; v2 = target; plan 14 |
+| Mockup boards for every feature and Settings page (102) | [mockups/claude-design-v3/index.html](../../mockups/claude-design-v3/index.html) | HTML sources; the canvas files are in [mockups/claude-design/](../../mockups/claude-design/index.html); convert with `to-canvas.py` |
 | Owner app-check screenshots | [docs/screenshots/2026-11-27-round2/](../screenshots/2026-11-27-round2/) | 14 PNGs behind plan 44 Round 2 (R1-R16); FTP host and username hidden in the Deployment one |
 | Brand assets | [brand/](../../brand/) | Icon SVG + PNGs |
 | gh accounts, repo admin, licences, issue tracking | [docs/guides/repo-admin.md](../guides/repo-admin.md) | Which account for admin tasks |

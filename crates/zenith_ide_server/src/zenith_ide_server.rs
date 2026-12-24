@@ -9,7 +9,17 @@ mod consent_tests;
 mod diagnostics;
 #[cfg(test)]
 mod diagnostics_tests;
+pub mod http;
+#[cfg(test)]
+mod http_serve_tests;
+#[cfg(test)]
+mod http_server_tests;
+#[cfg(test)]
+mod http_tests;
 pub mod lockfile;
+mod mention;
+#[cfg(test)]
+mod mention_tests;
 mod open_diff;
 #[cfg(test)]
 mod open_diff_tests;
@@ -45,7 +55,9 @@ actions!(
         /// Opens the question about a program that wants to connect to the IDE server.
         ApproveConnection,
         /// Forgets every "Always allow" answer and disconnects the programs that were allowed.
-        ForgetConnectionApprovals
+        ForgetConnectionApprovals,
+        /// Sends the selection (file and lines) to Claude Code as an at-mention.
+        SendToClaudeCode
     ]
 );
 
@@ -54,6 +66,7 @@ pub struct IdeServerSettings {
     pub enabled: bool,
     pub port: u16,
     pub claude_code_lockfile: bool,
+    pub mcp_http: bool,
 }
 
 impl Settings for IdeServerSettings {
@@ -63,9 +76,10 @@ impl Settings for IdeServerSettings {
             .as_ref()
             .and_then(|zenith| zenith.ide_server.as_ref());
         Self {
-            enabled: server.and_then(|s| s.enabled).unwrap_or(false),
+            enabled: server.and_then(|s| s.enabled).unwrap_or(true),
             port: server.and_then(|s| s.port).unwrap_or(0),
             claude_code_lockfile: server.and_then(|s| s.claude_code_lockfile).unwrap_or(true),
+            mcp_http: server.and_then(|s| s.mcp_http).unwrap_or(false),
         }
     }
 }

@@ -32,10 +32,9 @@ pub(crate) const MIN_LIST_ROWS: f32 = 3.;
 /// The splitter's hit area, a thin line between the list and the preview.
 pub(crate) const SPLITTER_HEIGHT: f32 = 5.;
 
-/// The small boxes (mask, directory, replace) and the search box.
-pub(crate) const FIELD_HEIGHT: Pixels = px(30.);
-pub(crate) const SEARCH_BOX_HEIGHT: Pixels = px(36.);
-pub(crate) const MASK_WIDTH: Rems = rems(10.);
+/// Find in Files' rows (UI-15): every field is 32 px; the label column is 74 px.
+pub(crate) const FIND_FIELD_HEIGHT: Pixels = px(32.);
+pub(crate) const FIND_LABEL_WIDTH: Pixels = px(74.);
 
 #[cfg(test)]
 mod tests {

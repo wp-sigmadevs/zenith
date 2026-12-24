@@ -18,7 +18,8 @@ pub(crate) const FAILED_TITLE: &str = "Installing PHP tools failed";
 pub(crate) const INSTALLING_MESSAGE: &str = "This can take a minute.";
 pub(crate) const INSTALLED_MESSAGE: &str = "Run \"zenith php tools: status\" to see them.";
 
-/// What a screen reader gets for the toast: a failure interrupts (Alert), the rest wait (Status).
+/// Role and name a screen reader reads when it reaches a Zenith toast (Alert for errors, Status
+/// otherwise). Not spoken on arrival: gpui has no live-region support yet.
 fn announcement(title: &str, message: &str) -> (Role, SharedString) {
     let role = if title == FAILED_TITLE {
         Role::Alert

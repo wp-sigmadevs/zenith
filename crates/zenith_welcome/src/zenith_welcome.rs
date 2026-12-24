@@ -148,9 +148,9 @@ mod tests {
         });
     }
 
-    // Driftwood stays bundled and selectable; Zenith Dark is the default dark theme (UI-00 0.3).
+    // Zenith Dark stays bundled and selectable; Driftwood is the default dark theme (owner 2026-12-09).
     #[gpui::test]
-    fn test_driftwood_bundled_and_zenith_dark_default(cx: &mut TestAppContext) {
+    fn test_driftwood_default_and_zenith_dark_bundled(cx: &mut TestAppContext) {
         init_test(cx);
         cx.update(|cx| {
             let theme = theme::ThemeRegistry::global(cx)
@@ -163,7 +163,7 @@ mod tests {
             assert_eq!(zenith_dark.appearance, theme::Appearance::Dark);
         });
         let defaults = settings::default_settings();
-        assert!(defaults.contains(r#""dark": "Zenith Dark""#));
+        assert!(defaults.contains(r#""dark": "Driftwood""#));
         // Icons ship inside the app (zenith_look), not from the extension registry.
         assert!(defaults.contains(r#""icon_theme": "Archipelago Icons""#));
         assert!(!defaults.contains(r#""archipelago-icons": true"#));

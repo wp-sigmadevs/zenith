@@ -77,6 +77,8 @@ pub fn init(cx: &mut App) {
     zenith_external_libraries::init(cx);
     #[cfg(feature = "agent_review")]
     zenith_agent_review::init(cx);
+    #[cfg(all(feature = "search", feature = "agent_review"))]
+    zenith_search::set_agent_buffers_source(zenith_agent_review::pending_buffer_ids, cx);
     #[cfg(feature = "ide_server")]
     zenith_ide_server::init(cx);
     #[cfg(feature = "navbar")]
@@ -85,8 +87,20 @@ pub fn init(cx: &mut App) {
     zenith_deploy::init(cx);
     #[cfg(feature = "menus")]
     zenith_menus::init(cx);
+    #[cfg(feature = "menus")]
+    wire_menus(cx);
     #[cfg(feature = "terminal_agent_tabs")]
     terminal_view::zenith_agent_tab::init(cx);
+    #[cfg(feature = "settings_sync")]
+    zenith_settings_sync::init(cx);
+    #[cfg(feature = "settings_sync")]
+    zenith_title_bar::set_sync_source(zenith_settings_sync::title_look, cx);
+}
+
+/// Makes every menu rebuild apply the brand pass. `init` and its test both call this.
+#[cfg(feature = "menus")]
+pub(crate) fn wire_menus(cx: &mut App) {
+    zenith_menus::set_rebrand(brand::rebrand_menus, cx);
 }
 
 /// The menu bar: upstream's menus in PhpStorm order with a Tools menu. Call instead of
@@ -134,11 +148,38 @@ mod menu_actions {
 
     /// Optional crates each name prefix needs; a name is skipped (not failed) when its crate
     /// is compiled out of this build, as the menu itself drops such an item.
+    /// Actions defined in `debugger_ui`, which only the `zed` binary links (this crate has no
+    /// `debugger_ui` dependency, by decision). Verified by grep of `debugger_ui/src/debugger_ui.rs`
+    /// and by rendering the Run menu only, not by this test.
+    const BINARY_ONLY: &[&str] = &[
+        "debugger::Start",
+        "debugger::Continue",
+        "debugger::Pause",
+        "debugger::Restart",
+        "debugger::StepOver",
+        "debugger::StepInto",
+        "debugger::StepOut",
+        "debugger::Stop",
+        "debugger::ClearAllBreakpoints",
+        "debugger::FocusBreakpointList",
+        // Defined in the `zed` binary crate (`crates/zed/src/zed.rs`).
+        "zed::Minimize",
+        "zed::Zoom",
+        "zed::OpenProjectSettingsFile",
+        "zed::OpenDefaultSettings",
+    ];
+
     fn linked(name: &str) -> bool {
+        if BINARY_ONLY.contains(&name) {
+            return false;
+        }
         // `git_ui` (a valid name there: `DeployBranchDiff`, name = "DiffBranch") is linked by
         // the `zed` binary only.
         if name == "git::DiffBranch" {
             return false;
+        }
+        if name == "zenith::JumpToNavigationBar" {
+            return cfg!(feature = "navbar");
         }
         let Some((krate, _)) = name.split_once("::") else {
             return true;
@@ -146,6 +187,9 @@ mod menu_actions {
         match krate {
             // Upstream's CLI installer is linked by the `zed` binary, not by this crate.
             "cli" => false,
+            // Linked by the `zed` binary only.
+            "outline_panel" => false,
+            "terminal_panel" => cfg!(feature = "terminal_agent_tabs"),
             "zenith_agent_review" => cfg!(feature = "agent_review"),
             "zenith_deploy" => cfg!(feature = "deploy"),
             "zenith_external_libraries" => cfg!(feature = "external_libraries"),
@@ -161,6 +205,7 @@ mod menu_actions {
             "zenith_problems" => cfg!(feature = "problems"),
             "zenith_refactor" => cfg!(feature = "refactor"),
             "zenith_scratches" => cfg!(feature = "scratches"),
+            "zenith_search" => cfg!(feature = "search"),
             "zenith_templates" => cfg!(feature = "templates"),
             "zenith_todo" => cfg!(feature = "todo"),
             "zenith_wordpress" => cfg!(feature = "wordpress"),
@@ -186,5 +231,119 @@ mod menu_actions {
                 .collect()
         });
         assert!(missing.is_empty(), "no such action: {missing:?}");
+    }
+}
+
+/// The bar after a rebuild keeps the brand pass: nothing visible says "Zed".
+#[cfg(all(test, feature = "menus"))]
+mod rebuilt_bar {
+    use gpui::{App, Menu, MenuItem, NoAction, OwnedMenu, OwnedMenuItem, TestAppContext};
+    use settings::SettingsStore;
+    use util::path_list::PathList;
+
+    fn upstream(_: &mut App) -> Vec<Menu> {
+        vec![
+            Menu::new("Zed").items([
+                MenuItem::action("About Zed", NoAction),
+                MenuItem::action("Quit Zed", NoAction),
+            ]),
+            Menu::new("Help").items([MenuItem::action("Zed Repository", NoAction)]),
+        ]
+    }
+
+    fn labels(menus: &[OwnedMenu], out: &mut Vec<String>) {
+        for menu in menus {
+            out.push(menu.name.to_string());
+            items(&menu.items, out);
+        }
+    }
+
+    fn items(list: &[OwnedMenuItem], out: &mut Vec<String>) {
+        for item in list {
+            match item {
+                OwnedMenuItem::Action { name, .. } => out.push(name.to_string()),
+                OwnedMenuItem::Submenu(menu) => {
+                    out.push(menu.name.to_string());
+                    items(&menu.items, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn rebuilt_labels(rebrand: bool, cx: &mut TestAppContext) -> Vec<String> {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            if rebrand {
+                crate::wire_menus(cx);
+            }
+            let first = crate::app_menus(upstream, cx);
+            cx.set_menus(first);
+            zenith_menus::seed_recent_projects(vec![PathList::new(&["/work/Zed Notes"])], cx);
+            let mut out = Vec::new();
+            labels(&cx.get_menus().expect("menus"), &mut out);
+            out
+        })
+    }
+
+    #[gpui::test]
+    fn a_rebuild_keeps_the_brand_pass_and_project_folder_names(cx: &mut TestAppContext) {
+        let found = rebuilt_labels(true, cx);
+        assert!(
+            found.iter().any(|label| label == "Zed Notes"),
+            "project row lost: {found:?}"
+        );
+        let leaks: Vec<&String> = found
+            .iter()
+            .filter(|label| label.contains("Zed") && *label != "Zed Notes")
+            .collect();
+        assert!(leaks.is_empty(), "upstream name after a rebuild: {leaks:?}");
+    }
+
+    #[gpui::test]
+    fn the_brand_pass_runs_twice_without_harm(cx: &mut TestAppContext) {
+        let once = crate::brand::rebrand_menus(upstream_menus(cx));
+        let again = crate::brand::rebrand_menus(crate::brand::rebrand_menus(upstream_menus(cx)));
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        item_names(&once, &mut a);
+        item_names(&again, &mut b);
+        assert_eq!(a, b);
+    }
+
+    fn upstream_menus(cx: &mut TestAppContext) -> Vec<Menu> {
+        cx.update(upstream)
+    }
+
+    fn item_names(menus: &[Menu], out: &mut Vec<String>) {
+        for menu in menus {
+            out.push(menu.name.to_string());
+            for item in &menu.items {
+                match item {
+                    MenuItem::Action { name, .. } => out.push(name.to_string()),
+                    MenuItem::Submenu(menu) => item_names(std::slice::from_ref(menu), out),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// The title-bar sync button finds its action by name: the name `zenith_title_bar` holds must be
+/// the one `zenith_settings_sync` registers.
+#[cfg(all(test, feature = "settings_sync"))]
+mod sync_wiring {
+    use gpui::Action as _;
+
+    #[test]
+    fn the_title_bar_names_the_real_open_action() {
+        assert_eq!(
+            zenith_settings_sync::Open.name(),
+            zenith_title_bar::SYNC_OPEN_ACTION
+        );
+        assert_eq!(
+            zenith_title_bar::SYNC_OPEN_ACTION,
+            "zenith_settings_sync::Open"
+        );
     }
 }

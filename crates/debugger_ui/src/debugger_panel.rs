@@ -190,6 +190,9 @@ impl DebugPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if workspace::security_modal::zenith_refuse(&self.project, &self.workspace, window, cx) {
+            return;
+        }
         let dap_store = self.project.read(cx).dap_store();
         let Some(adapter) = DapRegistry::global(cx).adapter(&scenario.adapter) else {
             return;
@@ -197,6 +200,7 @@ impl DebugPanel {
         let quirks = SessionQuirks {
             compact: adapter.compact_child_session(),
             prefer_thread_name: adapter.prefer_thread_name(),
+            ..Default::default()
         };
         let session = dap_store.update(cx, |dap_store, cx| {
             dap_store.new_session(

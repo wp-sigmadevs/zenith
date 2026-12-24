@@ -346,7 +346,10 @@ impl Render for TitleBar {
                                 title_bar.child(menu)
                             },
                         )
-                        .children(self.render_restricted_mode(cx))
+                        .children(
+                            zenith_title_bar::restricted_badge(&self.project, &self.workspace, cx)
+                                .or_else(|| self.render_restricted_mode(cx)),
+                        )
                         .when(render_project_items, |title_bar| {
                             title_bar
                                 .when(title_bar_settings.show_project_items, |title_bar| {

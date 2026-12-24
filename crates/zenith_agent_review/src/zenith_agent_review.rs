@@ -15,12 +15,39 @@ use settings::{RegisterSetting, Settings, SettingsContent};
 use workspace::Workspace;
 
 pub use panel::AgentReviewPanel;
-pub use status::AgentStatus;
 pub use queue::{
     AgentReview, AgentReviewEvent, RevertOutcome, ReviewStatus, Summary, ThreadReview, Turn,
     TurnFile, keep_all, keep_all_in_project, keep_file, open_diff, reject_all, reject_file,
     revert_turn,
 };
+pub use status::AgentStatus;
+
+/// Buffers of `project_id` with agent edits not yet kept or rejected. Search Everywhere's
+/// Recent Files tags these rows "agent".
+pub fn pending_buffer_ids(
+    project_id: gpui::EntityId,
+    cx: &App,
+) -> std::collections::HashSet<language::BufferId> {
+    let Some(review) = AgentReview::global(cx) else {
+        return Default::default();
+    };
+    review
+        .read(cx)
+        .threads()
+        .iter()
+        .filter(|review| review.project_id == project_id)
+        .filter_map(|review| review.thread.upgrade())
+        .flat_map(|thread| {
+            thread
+                .read(cx)
+                .action_log()
+                .read(cx)
+                .changed_buffers(cx)
+                .map(|(buffer, _)| buffer.read(cx).remote_id())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
 
 actions!(
     zenith_agent_review,

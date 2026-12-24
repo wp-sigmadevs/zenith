@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>25 · Live templates and postfix</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&amp;display=swap">
+<style>
+body{margin:0;background:#131416}
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap");
+:root{--bg-canvas:#131416;      
+  --bg-ring:#1e1f22;        
+  --bg-window:#2b2d30;      
+  --bg-editor:#282c34;      
+  --bg-field:#31343a;       
+  --bg-hint:#363c44;        
+  --border:#393b40;
+  
+  --sel:#2a4371;            
+  --tab-active:#233558;
+  --accent:#538af9;         
+  --accent-text:#8fb6ff;
+  --accent-hover:#a9c4ff;
+  --primary:#2f6be0;        
+  --primary-hover:#2a62d4;  
+  --on-primary:#ffffff;     
+  --agent:#ff8b55;          
+  --agent-bg:rgba(255,122,61,.14);
+  --hover:rgba(255,255,255,.08);
+  --hl-line:rgba(255,255,255,.06);   
+  --match-bg:rgba(83,138,249,.30);   
+  --track-off:#4a4d54;               
+  --badge-bg:#4a5b8c;                
+  --icon-dim:#7d8bb0;                
+  --line-on-primary:rgba(255,255,255,.4); --line-on-primary-dim:rgba(255,255,255,.3);  
+  --kbd-on-primary-bg:rgba(0,0,0,.22);    --kbd-on-primary-line:rgba(255,255,255,.25); 
+  --row-tint:rgba(255,255,255,.04);       
+  --focus-halo:rgba(83,138,249,.35);      
+  
+  --text:#dfe1e5;
+  --text-2:#b4b7be;
+  --text-3:#9a9da4;         
+  --text-dis:#6b6e75;       
+  --linenum:#495162;
+  --indent-guide:#3b4048;
+  
+  --ok:#7cbf92;
+  --err:#f44747;            
+  --warn:#ff8c00;
+  --err-text:#ff7b72;       
+  --warn-text:#ffb257;      
+  --warn-bg:#44321d;
+  --err-bg:rgba(244,71,71,.14);
+  --ok-bg:rgba(109,176,131,.14);
+  --info-bg:rgba(83,138,249,.14);
+  
+  --err-soft:#ff8a8a;  --err-soft-2:#ff8f8f;   
+  --ok-soft:#8fd0a4;   --warn-soft:#ffb25e; --warn-soft-2:#ffb866;    
+  --ok-bg-2:rgba(109,176,131,.16); --err-bg-2:rgba(244,71,71,.16); --err-bg-3:rgba(244,71,71,.12);  
+  
+  --av-1:#8a4a7c; --av-2:#4a7c6a; --av-3:#7c6a4a;   
+  --syn-kw-2:#c678dd;                               
+  --brand-a:#e8326a; --brand-b:#2a7de1;             
+  
+  --r-window:12px; --r-modal:12px; --r-island:10px; --r-popover:10px; --r-card:8px;
+  --r-rail:7px; --r-search:7px; --r-ctl:6px; --r-badge:5px; --r-key:4px; --r-pill:999px;
+  --r-hair:2px;  
+  
+  --h-titlebar:42px; --w-rail:40px; --rail-btn:30px; --gap-island:5px;
+  --h-tab:36px; --h-crumb:28px; --h-status:26px; --h-row:24px; --h-panel-head:36px;
+  --w-panel:300px; --h-btn:24px;  --h-btn-lg:32px;  --h-pill:20px;
+  --h-input:26px; --w-modal:640px;   
+  
+  --font:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+  --fs-caps:11px; --fs-pill:11px; --fs-small:12px; --fs-base:13px; --fs-head:14px; --fs-title:16px; --fs-display:20px;
+  --track-caps:.06em;  
+  --fs-code:13.5px; --lh-code:24px;
+  
+  --dur-spin:.75s; --dur-pop:120ms; --dur-dialog-in:150ms; --dur-dialog-out:100ms; --dur-toast:200ms; --delay-tooltip:500ms;
+  --ease-out:cubic-bezier(.23,1,.32,1);
+  
+  --scrim:rgba(19,20,22,.62);                  
+  --shadow-pop:0 12px 36px rgba(0,0,0,.5);
+  --shadow-float:0 18px 48px rgba(0,0,0,.6);   
+  --shadow-dialog:0 24px 64px rgba(0,0,0,.6);  
+  --shadow-dialog-lg:0 24px 70px rgba(0,0,0,.6);  
+  --shadow-menu:0 12px 32px rgba(0,0,0,.5);    
+  --shadow-window:0 30px 80px rgba(0,0,0,.55); 
+  
+  --ring-island:0 0 0 1px var(--bg-ring); --ring-border:0 0 0 1px var(--border); --ring-gap:0 0 0 2px var(--bg-window);
+  
+  --syn-text:#abb2bf; --syn-kw:#c88da2; --syn-str:#98c379; --syn-num:#d19a66; --syn-fn:#61afef;
+  --syn-var:#e8767f; --syn-cls:#649fc4; --syn-ns:#63b7c0; --syn-key:#e5c07b; --syn-meth:#4fb3be; --syn-com:#939aa6;
+  --syn-brace:#d8b860; --syn-paren:#6cb463; --syn-const:#d4886a;  
+  --alt-kw:#cf8e6d; --alt-str:#6aab73; --alt-fn:#56a8f5; --alt-var:#c77dbb; --alt-com:#7a7e85;  
+  
+  --diff-add-bg:rgba(109,176,131,.17); --diff-add-word:rgba(109,176,131,.38);
+  --diff-del-bg:rgba(244,71,71,.15);   --diff-del-word:rgba(244,71,71,.36);
+  --diff-mod-bg:rgba(83,138,249,.17);  --diff-mod-word:rgba(83,138,249,.38);
+  --conflict-bg:rgba(255,140,0,.17);   --conflict-word:rgba(255,140,0,.34);
+  
+  --stop-bg:rgba(83,138,249,.30);      
+  --stop-line:rgba(83,138,249,.75);    
+  --client-bg:rgba(83,138,249,.18);    
+  --logo-deep:#1b1446; --logo-mid:#2a1d6b; --logo-spark:#fff4d6;   
+  --term-bg:#1e1f22;                   
+  --lang-php:#7e57c2; --lang-js:#d8b860; --lang-sh:#7cbf92; --lang-http:#4fb3be; --lang-ts:#50a8ff;  
+  --tl-red:#ff5f57; --tl-yellow:#febc2e; --tl-green:#28c840;                                          
+  --flame-core:#2e4f94; --flame-plugin:#8a4a22; --flame-vendor:#4a4d55; --flame-internal:#2f6a46;}
+@media (prefers-contrast:more){.zb25{--border:#5a5d63;--text-2:#d2d5db;--text-3:#c4c7cd;--text-dis:#9498a0;--linenum:#9aa2b2}
+.zb25 :focus-visible{outline-width:3px}}
+.zb25 .num{font-variant-numeric:tabular-nums}
+.zb25 *{box-sizing:border-box}
+.zb25{margin:0;background:var(--bg-canvas);color:var(--text);font:400 var(--fs-base)/1.4 var(--font)}
+.zb25 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.zb25 .mono{font-family:var(--mono)}
+@media (prefers-reduced-motion:reduce){.zb25 *{animation:none!important;transition:none!important}}
+.zb25{background:var(--bg-canvas)}
+.zb25 .board{width:1640px;padding:26px 36px 44px;background:var(--bg-canvas);position:relative}
+.zb25 .bh{display:flex;align-items:baseline;gap:14px;margin:0 0 14px}
+.zb25 .bh h1{margin:0;font:600 var(--fs-display)/1.3 var(--font);color:var(--text)}
+.zb25 .bh .no{font:600 var(--fs-small) var(--mono);color:var(--accent-text)}
+.zb25 .bh p{margin:0;color:var(--text-3);font-size:var(--fs-base)}
+.zb25 .sec{margin:26px 0 12px;font:600 var(--fs-caps)/1 var(--font);letter-spacing:.09em;text-transform:uppercase;color:var(--text-3)}
+.zb25 .sec b{color:var(--accent-text);font-weight:600}
+.zb25 svg.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;display:block}
+.zb25 svg.i.s{width:14px;height:14px}
+.zb25 svg.i.l{width:20px;height:20px}
+.zb25 .spin{animation:sp var(--dur-spin) linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.zb25 .win{width:1568px;height:930px;border-radius:var(--r-window);background:var(--bg-window);box-shadow:var(--shadow-window);overflow:hidden;display:flex;flex-direction:column;position:relative;color:var(--text);font-size:var(--fs-base)}
+.zb25 .tb{height:var(--h-titlebar);flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;padding:0 8px 0 14px;gap:10px}
+.zb25 .tb .l,.zb25 .tb .r{display:flex;align-items:center;gap:6px;min-width:0}
+.zb25 .tb .r{justify-content:flex-end;gap:2px}
+.zb25 .tl{display:flex;gap:8px;margin-right:12px}
+.zb25 .tl i{width:11px;height:11px;border-radius:50%;display:block}
+.zb25 .tl i:nth-child(1){background:var(--tl-red)}
+.zb25 .tl i:nth-child(2){background:var(--tl-yellow)}
+.zb25 .tl i:nth-child(3){background:var(--tl-green)}
+.zb25 .logo{width:22px;height:22px;border-radius:var(--r-badge);background:linear-gradient(180deg,var(--bg-ring),var(--agent));display:flex;align-items:center;justify-content:center;color:var(--text);margin-right:2px}
+.zb25 .tbtn{height:28px;border:0;background:transparent;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:8px;padding:0 6px;color:var(--text-2);font:inherit;font-size:var(--fs-base)}
+.zb25 .tbtn.sq{width:28px;justify-content:center;padding:0}
+.zb25 .badge{width:20px;height:20px;border-radius:var(--r-badge);background:var(--sel);color:var(--text);font-size:var(--fs-pill);font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.zb25 .srch{width:340px;height:28px;border-radius:var(--r-search);background:var(--bg-field);display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;color:var(--text-3);font-size:var(--fs-base)}
+.zb25 .srch span{flex:1}
+.zb25 .kbd{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:var(--r-key);border:1px solid var(--border);background:var(--bg-window);color:var(--text-3);font-size:var(--fs-pill);font-family:var(--font)}
+.zb25 .chip{height:26px;border-radius:var(--r-pill);background:var(--agent-bg);color:var(--agent);display:inline-flex;align-items:center;gap:6px;padding:0 8px;font-size:var(--fs-small);font-weight:500;margin-left:8px}
+.zb25 .body{flex:1;min-height:0;display:flex;gap:var(--gap-island);position:relative}
+.zb25 .rail{width:var(--w-rail);flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding:4px 0 6px}
+.zb25 .rb{width:var(--rail-btn);height:var(--rail-btn);border-radius:var(--r-rail);display:flex;align-items:center;justify-content:center;color:var(--text-2);position:relative}
+.zb25 .rb.on{background:var(--sel);color:var(--text)}
+.zb25 .rb.sp{flex:1;background:none}
+.zb25 .isl{background:var(--bg-window);border-radius:var(--r-island);box-shadow:var(--ring-island);overflow:hidden;display:flex;flex-direction:column;min-height:0}
+.zb25 .panel{width:280px;flex:none}
+.zb25 .ph{height:var(--h-panel-head);flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 8px 0 12px;font-size:var(--fs-head);font-weight:600}
+.zb25 .ph .a{display:flex;gap:2px}
+.zb25 .ib{width:24px;height:24px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;justify-content:center;color:var(--text-2)}
+.zb25 .tree{padding:2px 0;flex:1;min-height:0;overflow:hidden}
+.zb25 .tr{height:var(--h-row);display:flex;align-items:center;gap:4px;margin:0 6px;white-space:nowrap;font-size:var(--fs-base);color:var(--text);padding-right:10px}
+.zb25 .tr.sel{background:var(--sel);border-radius:var(--r-ctl)}
+.zb25 .tr .sub{color:var(--text-3);font-size:var(--fs-small);margin-left:4px}
+.zb25 .tr .tail{margin-left:auto;font-size:var(--fs-pill);color:var(--text-3)}
+.zb25 .tr .ch{width:12px;flex:none;color:var(--text-3);display:flex}
+.zb25 .ed{flex:1;min-width:0;background:var(--bg-editor)}
+.zb25 .tabs{height:var(--h-tab);flex:none;display:flex;align-items:stretch;box-shadow:inset 0 -1px 0 var(--indent-guide)}
+.zb25 .tab{display:flex;align-items:center;gap:6px;padding:0 8px 0 12px;font-size:var(--fs-base);color:var(--text-2)}
+.zb25 .tab.on{background:var(--tab-active);box-shadow:inset 0 -2px 0 var(--accent);color:var(--text)}
+.zb25 .crumb{height:var(--h-crumb);flex:none;display:flex;align-items:center;gap:4px;padding:0 14px;font-size:var(--fs-small);color:var(--text-3)}
+.zb25 .crumb b{font-weight:500;color:var(--text-2)}
+.zb25 .code{flex:1;min-height:0;overflow:hidden;font:400 var(--fs-code)/var(--lh-code) var(--mono);padding-top:6px;position:relative;color:var(--syn-text)}
+.zb25 .ln{display:flex;height:var(--lh-code);white-space:pre}
+.zb25 .ln .n{width:50px;flex:none;text-align:right;padding-right:12px;color:var(--linenum);font-size:var(--fs-base)}
+.zb25 .ln .g{width:24px;flex:none;display:flex;align-items:center;justify-content:center}
+.zb25 .ln .t{flex:1;min-width:0;padding-left:4px}
+.zb25 .ln.cur{background:var(--row-tint)}
+.zb25 .k{color:var(--syn-kw);font-style:italic}
+.zb25 .c{color:var(--syn-cls)}
+.zb25 .ns{color:var(--syn-ns)}
+.zb25 .f{color:var(--syn-cls)}
+.zb25 .v{color:var(--syn-var)}
+.zb25 .s{color:var(--syn-str)}
+.zb25 .m{color:var(--syn-num)}
+.zb25 .cm{color:var(--syn-com);font-style:italic}
+.zb25 .br{color:var(--syn-brace)}
+.zb25 .pa{color:var(--syn-paren)}
+.zb25 .th{color:var(--syn-const)}
+.zb25 .fn{color:var(--syn-fn)}
+.zb25 .sb{height:var(--h-status);flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-size:var(--fs-small);color:var(--text-2)}
+.zb25 .sb .g{display:flex;align-items:center;gap:16px}
+.zb25 .si{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 6px;border-radius:var(--r-ctl)}
+.zb25 .btn{height:var(--h-btn);padding:0 10px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:6px;font:500 var(--fs-small) var(--font);white-space:nowrap;background:var(--bg-window);border:1px solid var(--border);color:var(--text)}
+.zb25 .btn.p{background:var(--primary);border-color:var(--primary);color:var(--text)}
+.zb25 .btn.g{background:transparent;border-color:transparent;color:var(--accent-text)}
+.zb25 .btn.off{opacity:.5}
+.zb25 .btn.focus,.zb25 .focus{box-shadow:0 0 0 2px var(--accent)}
+.zb25 .btn.d{color:var(--err)}
+.zb25 .pill{height:var(--h-pill);padding:0 8px;border-radius:var(--r-pill);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:500;white-space:nowrap;border:1px solid var(--border);color:var(--text-2)}
+.zb25 .pill.ok{background:var(--ok-bg);color:var(--ok);border-color:transparent}
+.zb25 .pill.err{background:var(--err-bg);color:var(--err);border-color:transparent}
+.zb25 .pill.warn{background:var(--warn-bg);color:var(--warn);border-color:transparent}
+.zb25 .pill.acc{background:var(--tab-active);color:var(--accent-text);border-color:transparent}
+.zb25 .pill.ag{background:var(--agent-bg);color:var(--agent);border-color:transparent}
+.zb25 .fld{height:28px;border-radius:var(--r-ctl);background:var(--bg-field);border:1px solid var(--border);display:flex;align-items:center;gap:8px;padding:0 10px;font-size:var(--fs-base);color:var(--text);min-width:0}
+.zb25 .fld.mono{font-family:var(--mono);font-size:var(--fs-base)}
+.zb25 .fld.err{border-color:var(--err)}
+.zb25 .fld.warn{border-color:var(--warn)}
+.zb25 .fld .ph2{color:var(--text-3)}
+.zb25 .lab{font-size:var(--fs-small);color:var(--text-2);margin:0 0 4px;font-weight:500}
+.zb25 .hint{font-size:var(--fs-small);color:var(--text-3);margin-top:4px;display:flex;gap:6px;align-items:flex-start}
+.zb25 .hint.err{color:var(--err)}
+.zb25 .hint.warn{color:var(--warn)}
+.zb25 .hint.ok{color:var(--ok)}
+.zb25 .scrim{position:absolute;inset:0;background:var(--scrim)}
+.zb25 .modal{position:absolute;background:var(--bg-window);border-radius:var(--r-modal);box-shadow:var(--ring-border),var(--shadow-pop);display:flex;flex-direction:column;overflow:hidden}
+.zb25 .mh{height:44px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 10px 0 16px;font-size:var(--fs-head);font-weight:600;border-bottom:1px solid var(--bg-ring)}
+.zb25 .mf{flex:none;display:flex;align-items:center;gap:8px;padding:10px 16px;border-top:1px solid var(--bg-ring);background:var(--bg-window)}
+.zb25 .mf .btn{height:var(--h-btn-lg)}
+.zb25 .mf .sp{flex:1}
+.zb25 .pop{background:var(--bg-window);border-radius:var(--r-popover);box-shadow:var(--ring-border),var(--shadow-pop);overflow:hidden}
+.zb25 .card{background:var(--bg-window);border-radius:var(--r-card);box-shadow:var(--ring-border);padding:14px;position:relative}
+.zb25 .lbl{font-size:var(--fs-small);font-weight:600;color:var(--text-2);margin:0 0 8px;display:flex;align-items:center;gap:8px}
+.zb25 .lbl em{font-style:normal;color:var(--text-3);font-weight:400}
+.zb25 .stage{background:var(--bg-ring);border-radius:var(--r-card);padding:16px;position:relative}
+.zb25 .grid{display:grid;gap:18px}
+.zb25 .seg{display:inline-flex;border:1px solid var(--border);border-radius:var(--r-ctl);overflow:hidden;background:var(--bg-field)}
+.zb25 .seg span{height:var(--h-btn);padding:0 12px;display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-small);font-weight:500;color:var(--text-2)}
+.zb25 .seg span.on{background:var(--sel);color:var(--text)}
+.zb25 .cb{width:16px;height:16px;border-radius:var(--r-key);border:1.5px solid var(--text-3);flex:none;display:inline-flex;align-items:center;justify-content:center;color:var(--text)}
+.zb25 .cb.on{background:var(--primary);border-color:var(--primary)}
+.zb25 .sel{background:var(--sel)}
+.zb25 .mt{display:flex;align-items:center;gap:8px}
+.zb25 .notes{margin:14px 0 0;padding:12px 14px;border-radius:var(--r-card);background:var(--bg-window);box-shadow:var(--ring-border);font-size:var(--fs-small);color:var(--text-2);line-height:1.55}
+.zb25 .notes b{color:var(--text)}
+.zb25 .isl{position:relative}
+.zb25 .cp{width:max-content;position:absolute;display:flex;gap:6px;z-index:3;align-items:flex-start}
+.zb25 .cl{background:var(--bg-window);border-radius:var(--r-popover);box-shadow:var(--ring-border),var(--shadow-pop);overflow:hidden;width:520px;font:400 var(--fs-base) var(--font);color:var(--text)}
+.zb25 .ci{height:26px;display:flex;align-items:center;gap:8px;padding:0 10px}
+.zb25 .ci.on{background:var(--sel)}
+.zb25 .ci .kd{width:20px;height:20px;border-radius:var(--r-key);display:flex;align-items:center;justify-content:center;font:700 var(--fs-pill) var(--mono);flex:none}
+.zb25 .kd.t{background:var(--tab-active);color:var(--accent-text)}
+.zb25 .kd.p{background:var(--ok-bg);color:var(--ok)}
+.zb25 .kd.f{background:var(--bg-hint);color:var(--text-2)}
+.zb25 .kd.m{background:var(--bg-hint);color:var(--text-2)}
+.zb25 .ci .lb{font:500 var(--fs-base) var(--mono)}
+.zb25 .ci .lb b{color:var(--accent-text);font-weight:700}
+.zb25 .ci .dt{color:var(--text-2);font-size:var(--fs-small);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.zb25 .ci .tg2{margin-left:auto;font-size:var(--fs-pill);color:var(--text-3);white-space:nowrap;flex:none}
+.zb25 .ci.on .tg2{color:var(--text-2)}
+.zb25 .cf{height:26px;display:flex;align-items:center;gap:12px;padding:0 10px;border-top:1px solid var(--bg-ring);font-size:var(--fs-small);color:var(--text-3)}
+.zb25 .cd{width:340px;background:var(--bg-window);border-radius:var(--r-popover);box-shadow:var(--ring-border),var(--shadow-pop);padding:12px 14px;font-size:var(--fs-small);color:var(--text-2)}
+.zb25 .cd h2{margin:0 0 6px;font-size:var(--fs-base);color:var(--text);display:flex;gap:8px;align-items:center}
+.zb25 .cd pre{margin:8px 0;background:var(--bg-editor);border-radius:var(--r-ctl);padding:8px 10px;font:400 var(--fs-small)/20px var(--mono);color:var(--syn-text);white-space:pre}
+.zb25 .stop{outline:1px dashed var(--stop-line);outline-offset:0;border-radius:var(--r-hair);background:rgba(83,138,249,.10)}
+.zb25 .stop.on{background:var(--stop-bg);outline:1.5px solid var(--accent)}
+.zb25 .mini{background:var(--bg-editor);border-radius:var(--r-card);box-shadow:var(--ring-island);position:relative;overflow:hidden;padding:8px 0;font:400 var(--fs-code)/var(--lh-code) var(--mono);color:var(--syn-text)}
+.zb25 .hud{white-space:nowrap;position:absolute;display:flex;gap:8px;align-items:center;height:24px;padding:0 8px;border-radius:var(--r-pill);background:var(--bg-hint);color:var(--text);font:500 var(--fs-small) var(--font);box-shadow:var(--ring-border)}
+.zb25 .sw{margin:0 -0px;background:rgba(83,138,249,.20)}
+.zb25 .carett{display:inline-block;width:2px;height:17px;background:var(--text);vertical-align:-3px}
+.zb25 .menu2{background:var(--bg-window);border-radius:var(--r-popover);box-shadow:var(--ring-border),var(--shadow-pop);padding:4px;width:300px;font-size:var(--fs-base)}
+.zb25 .menu2 .ci{border-radius:var(--r-ctl);height:28px}
+.zb25 .hint2{font-size:var(--fs-small);color:var(--text-3);margin-top:8px;display:flex;gap:6px;align-items:flex-start}
+</style>
+</helmet>
+<div class="zb25" style="width: 1640px; height: 2540px; position: relative; overflow: hidden">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><symbol id="chev-r" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"></path></symbol><symbol id="chev-d" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></symbol><symbol id="chev-u" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"></path></symbol><symbol id="folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></symbol><symbol id="file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6"></path></symbol><symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.8-3.8"></path></symbol><symbol id="x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"></path></symbol><symbol id="dots" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1"></circle><circle cx="12" cy="12" r="1"></circle><circle cx="12" cy="19" r="1"></circle></symbol><symbol id="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"></path></symbol><symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"></path></symbol><symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"></path></symbol><symbol id="alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4M12 17h.01"></path></symbol><symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></symbol><symbol id="xcirc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="m15 9-6 6M9 9l6 6"></path></symbol><symbol id="chkcirc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></symbol><symbol id="ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="m4.9 4.9 14.2 14.2"></path></symbol><symbol id="copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></symbol><symbol id="dl" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><path d="m7 10 5 5 5-5M12 15V3"></path></symbol><symbol id="refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M3 21v-5h5"></path></symbol><symbol id="lib" viewBox="0 0 24 24"><path d="m16 6 4 14M12 6v14M8 8v12M4 4v16"></path></symbol><symbol id="pkg" viewBox="0 0 24 24"><path d="m7.5 4.27 9 5.15"></path><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5M12 22V12"></path></symbol><symbol id="term" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"></path></symbol><symbol id="lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></symbol><symbol id="play" viewBox="0 0 24 24"><path d="M6 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L7.5 3.64A1 1 0 0 0 6 4.5z"></path></symbol><symbol id="branch" viewBox="0 0 24 24"><path d="M6 3v12"></path><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></symbol><symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path></symbol><symbol id="bug" viewBox="0 0 24 24"><path d="m8 2 1.88 1.88M14.12 3.88 16 2M9 7.13v-1a3 3 0 1 1 6 0v1"></path><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6M12 20v-9M6 13H2M22 13h-4"></path></symbol><symbol id="bot" viewBox="0 0 24 24"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></symbol><symbol id="wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94z"></path></symbol><symbol id="edit" viewBox="0 0 24 24"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"></path></symbol><symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></symbol><symbol id="arr-r" viewBox="0 0 24 24"><path d="M5 12h14m-7-7 7 7-7 7"></path></symbol><symbol id="arr-u" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7M12 19V5"></path></symbol><symbol id="arr-d" viewBox="0 0 24 24"><path d="M12 5v14m7-7-7 7-7-7"></path></symbol><symbol id="code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"></path></symbol><symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></symbol><symbol id="loader" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"></path></symbol><symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01"></path></symbol><symbol id="eye" viewBox="0 0 24 24"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></symbol><symbol id="bolt" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z"></path></symbol><symbol id="list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"></path></symbol><symbol id="grip" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1"></circle><circle cx="15" cy="6" r="1"></circle><circle cx="9" cy="12" r="1"></circle><circle cx="15" cy="12" r="1"></circle><circle cx="9" cy="18" r="1"></circle><circle cx="15" cy="18" r="1"></circle></symbol><symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20"></path></symbol><symbol id="shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path></symbol><symbol id="tag" viewBox="0 0 24 24"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"></path><circle cx="7.5" cy="7.5" r=".5"></circle></symbol><symbol id="sort" viewBox="0 0 24 24"><path d="m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16"></path></symbol><symbol id="undo" viewBox="0 0 24 24"><path d="M3 7v6h6"></path><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"></path></symbol><symbol id="swap" viewBox="0 0 24 24"><path d="m16 3 4 4-4 4M20 7H4M8 21l-4-4 4-4M4 17h16"></path></symbol></defs></svg><main class="board" style="min-height:2540px"><div class="bh"><span class="no">25 · plan 26</span><h1>Live templates and postfix</h1><p>Completion popup with template and postfix items, tab stops, surround with</p></div><div class="sec"><b class="num">1</b> · Typing <span class="mono" style="text-transform:none">fore</span> at statement start: live templates first, then language-server items</div><div class="win" style="height:930px"><header class="tb"><div class="l"><div class="tl"><i></i><i></i><i></i></div><div class="logo"><svg class="i s" aria-hidden="true"><use href="#arr-u"></use></svg></div><span class="tbtn"><span class="badge">LG</span><b style="font-weight:600;color:var(--text)">lumen-gallery</b><svg class="i s" aria-hidden="true"><use href="#chev-d"></use></svg></span><span class="tbtn"><svg class="i s" aria-hidden="true"><use href="#branch"></use></svg><span>feat/column-override</span><svg class="i s" aria-hidden="true"><use href="#chev-d"></use></svg></span></div><div><div class="srch"><svg class="i s" aria-hidden="true"><use href="#search"></use></svg><span>Search everywhere</span><span class="kbd" style="flex:none">⇧⇧</span></div></div><div class="r"><span class="tbtn"><span style="color:var(--text-2)">PHPUnit: all</span><svg class="i s" aria-hidden="true"><use href="#chev-d"></use></svg></span><span class="tbtn sq" style="color:var(--ok)"><svg class="i s" aria-hidden="true"><use href="#play"></use></svg></span><span class="tbtn sq" style="color:var(--ok)"><svg class="i s" aria-hidden="true"><use href="#bug"></use></svg></span><span class="chip"><svg class="i s" aria-hidden="true"><use href="#bot"></use></svg><span>idle</span></span><span class="tbtn sq"><svg class="i " aria-hidden="true"><use href="#gear"></use></svg></span></div></header><div class="body"><nav class="rail"><div class="rb on"><svg class="i " aria-hidden="true"><use href="#folder"></use></svg></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#branch"></use></svg></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#clock"></use></svg></div><div class="rb sp"></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#list"></use></svg></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#wrench"></use></svg></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#term"></use></svg></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#alert"></use></svg></div></nav><section class="isl panel" style="width:280px"><div class="ph"><span>Project</span><div class="a"><span class="ib"><svg class="i " aria-hidden="true"><use href="#dots"></use></svg></span><span class="ib"><svg class="i " aria-hidden="true"><use href="#x"></use></svg></span></div></div><div class="tree" role="tree"><div class="tr" role="treeitem" style="padding-left:8px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-d"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#folder"></use></svg><span style="">shop-api</span><span class="sub">~/Sites/shop-api</span></div><div class="tr" role="treeitem" style="padding-left:22px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-d"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#folder"></use></svg><span style="">app</span></div><div class="tr" role="treeitem" style="padding-left:36px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-d"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#folder"></use></svg><span style="">Http</span></div><div class="tr" role="treeitem" style="padding-left:50px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-d"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#folder"></use></svg><span style="">Controllers</span></div><div class="tr" role="treeitem" style="padding-left:64px;"><span class="ch"></span><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span style="">Controller.php</span></div><div class="tr" role="treeitem" style="padding-left:64px;"><span class="ch"></span><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span style="">CustomerController.php</span></div><div class="tr sel" role="treeitem" style="padding-left:64px;"><span class="ch"></span><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span style="">OrderController.php</span></div><div class="tr" role="treeitem" style="padding-left:64px;"><span class="ch"></span><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span style="">ProductController.php</span></div><div class="tr" role="treeitem" style="padding-left:36px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#folder"></use></svg><span style="">Models</span></div><div class="tr" role="treeitem" style="padding-left:22px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#folder"></use></svg><span style="">resources</span></div><div class="tr" role="treeitem" style="padding-left:22px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#folder"></use></svg><span style="">routes</span></div><div class="tr" role="treeitem" style="padding-left:22px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#folder"></use></svg><span style="">tests</span></div><div class="tr" role="treeitem" style="padding-left:22px;"><span class="ch"></span><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span style="">composer.json</span></div><div class="tr" role="treeitem" style="padding-left:8px;"><span class="ch"><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg></span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#lib"></use></svg><span style="">External Libraries</span></div></div></section><div style="flex:1;min-width:0;display:flex;flex-direction:column"><section class="isl ed" style="flex:1"><div class="tabs" role="tablist"><div class="tab on"><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span>OrderController.php</span><svg class="i s" aria-hidden="true" style="color:var(--text-3)"><use href="#x"></use></svg></div><div class="tab"><svg class="i s" aria-hidden="true"><use href="#file"></use></svg><span>Order.php</span><span style="width:14px"></span></div></div><nav class="crumb"><span>shop-api</span><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg><span>app</span><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg><span>Http</span><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg><span>Controllers</span><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg><span>OrderController.php</span><svg class="i s" aria-hidden="true"><use href="#chev-r"></use></svg><b>index()</b></nav><div class="code"><div class="ln"><div class="n">1</div><div class="g"></div><div class="t">&lt;?php</div></div><div class="ln"><div class="n">2</div><div class="g"></div><div class="t"></div></div><div class="ln"><div class="n">3</div><div class="g"></div><div class="t"><span class="k">namespace</span> <span class="ns">App\Http\Controllers</span>;</div></div><div class="ln"><div class="n">4</div><div class="g"></div><div class="t"></div></div><div class="ln"><div class="n">5</div><div class="g"></div><div class="t"><span class="k">use</span> <span class="ns">App\Models\Order</span>;</div></div><div class="ln"><div class="n">6</div><div class="g"></div><div class="t"><span class="k">use</span> <span class="ns">Illuminate\Contracts\View\View</span>;</div></div><div class="ln"><div class="n">7</div><div class="g"></div><div class="t"><span class="k">use</span> <span class="ns">Illuminate\Http\Request</span>;</div></div><div class="ln"><div class="n">8</div><div class="g"></div><div class="t"></div></div><div class="ln"><div class="n">9</div><div class="g"></div><div class="t"><span class="k">final class</span> <span class="c">OrderController</span> <span class="k">extends</span> <span class="c">Controller</span></div></div><div class="ln"><div class="n">10</div><div class="g"></div><div class="t"><span class="br">{</span></div></div><div class="ln"><div class="n">11</div><div class="g"></div><div class="t">    <span class="k">public function</span> <span class="f">index</span><span class="pa">(</span><span class="c">Request</span> <span class="v">$request</span><span class="pa">)</span>: <span class="c">View</span> <span class="br">{</span></div></div><div class="ln"><div class="n">12</div><div class="g"></div><div class="t">        <span class="v">$orders</span> = <span class="c">Order</span>::<span class="f">query</span><span class="pa">()</span>-&gt;<span class="f">latest</span><span class="pa">()</span>-&gt;<span class="f">get</span><span class="pa">()</span>;</div></div><div class="ln"><div class="n">13</div><div class="g"></div><div class="t"></div></div><div class="ln cur"><div class="n">14</div><div class="g"></div><div class="t">        <span style="color:var(--text)">fore</span><span class="carett"></span></div></div><div class="ln"><div class="n">15</div><div class="g"></div><div class="t">    <span class="br">}</span></div></div><div class="cp" style="left:175px;top:342px"><div class="cl" style="width:520px" role="listbox" aria-label="Completions"><div class="ci on"><span class="kd t">T</span><span class="lb"><b>fore</b>ach</span><span class="dt">foreach ($ITER$ as $ITEM$) { $END$ }</span><span class="tg2">Live template</span></div><div class="ci"><span class="kd t">T</span><span class="lb"><b>fore</b>achk</span><span class="dt">foreach ($ITER$ as $KEY$ =&gt; $ITEM$) { … }</span><span class="tg2">Live template</span></div><div class="ci"><span class="kd t">T</span><span class="lb"><b>for</b>else</span><span class="dt">@forelse ($ITER$ as $ITEM$) … @empty (Blade)</span><span class="tg2">Live template</span></div><div class="ci"><span class="kd f">ƒ</span><span class="lb"><b>for</b>ward_static_call</span><span class="dt">(callable $callback, mixed ...$args): mixed</span><span class="tg2">function</span></div><div class="ci"><span class="kd f">ƒ</span><span class="lb"><b>for</b>ward_static_call_array</span><span class="dt">(callable $callback, array $args): mixed</span><span class="tg2">function</span></div><div class="ci"><span class="kd m">M</span><span class="lb"><b>for</b>ceFill</span><span class="dt">Model::forceFill(array $attributes)</span><span class="tg2">method</span></div><div class="cf"><span>↩ insert</span><span>⇥ replace</span><span>⌃Space docs</span><span style="margin-left:auto" class="num">6 items</span></div></div><div class="cd" style="width:330px"><h2>foreach<span class="pill acc">Live template</span></h2><div>Iterate over an array or collection. Tab stops are filled in order.</div><pre><span class="k">foreach</span> (<span class="stop">$ITER$</span> <span class="k">as</span> <span class="stop">$ITEM$</span>) {
+    <span class="stop">$END$</span>
+}</pre><div style="display:flex;gap:6px;flex-wrap:wrap"><span class="pill">user template: ~/.config/zenith/live-templates</span></div></div></div></div></section></div><nav class="rail"><div class="rb"><svg class="i " aria-hidden="true"><use href="#bot"></use></svg></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#list"></use></svg></div><div class="rb"><svg class="i " aria-hidden="true"><use href="#globe"></use></svg></div></nav></div><footer class="sb"><div class="g"><span class="si"><svg class="i s" aria-hidden="true"><use href="#chkcirc"></use></svg>0 errors</span></div><div class="g"><span class="si">PHP 8.4</span><span class="si">LF</span><span class="si">UTF-8</span><span class="si num">15:13</span></div></footer></div><div class="sec"><b class="num">2</b> · Postfix completion</div><div class="grid" style="grid-template-columns:1fr 1fr"><div class="stage" style="padding:14px"><div class="lbl">A · <span class="mono">$orders.n</span> <em>postfix ranks with real completions; only keys matching the typed prefix show</em></div><div class="mini" style="height:330px"><div class="ln"><div class="n">13</div><div class="g"></div><div class="t">        <span class="v">$orders</span> = <span class="c">Order</span>::<span class="f">query</span><span class="pa">()</span>-&gt;<span class="f">get</span><span class="pa">()</span>;</div></div><div class="ln"><div class="n">14</div><div class="g"></div><div class="t"></div></div><div class="ln"><div class="n">15</div><div class="g"></div><div class="t">        <span class="v">$orders</span>.<span style="color:var(--text)">n</span><span class="carett"></span></div></div><div class="cp" style="left:231px;top:78px"><div class="cl" style="width:470px" role="listbox" aria-label="Completions"><div class="ci on"><span class="kd p">.</span><span class="lb"><b>.n</b>otnull</span><span class="dt">if ($orders !== null) { … }</span><span class="tg2">Postfix</span></div><div class="ci"><span class="kd p">.</span><span class="lb"><b>.n</b>ull</span><span class="dt">if ($orders === null) { … }</span><span class="tg2">Postfix</span></div><div class="ci"><span class="kd p">.</span><span class="lb"><b>.n</b>ot</span><span class="dt">!$orders</span><span class="tg2">Postfix</span></div><div class="ci"><span class="kd f">ƒ</span><span class="lb"><b>n</b>ow</span><span class="dt">(): Carbon</span><span class="tg2">Laravel helper</span></div><div class="ci"><span class="kd f">ƒ</span><span class="lb"><b>n</b>umber_format</span><span class="dt">(float $num, int $decimals = 0): string</span><span class="tg2">function</span></div><div class="ci"><span class="kd f">ƒ</span><span class="lb"><b>n</b>l2br</span><span class="dt">(string $string): string</span><span class="tg2">function</span></div><div class="cf"><span>↩ insert</span><span>⇥ replace</span><span>⌃Space docs</span><span style="margin-left:auto" class="num">6 items</span></div></div></div></div></div><div class="stage" style="padding:14px"><div class="lbl">B · TypeScript postfix <em>.await after a call</em></div><div class="mini" style="height:250px"><div class="ln"><div class="n">1</div><div class="g"></div><div class="t"><span class="k">export async function</span> <span class="f">loadOrders</span><span class="pa">()</span> <span class="br">{</span></div></div><div class="ln"><div class="n">2</div><div class="g"></div><div class="t">  <span class="k">const</span> <span class="v">res</span> = <span class="fn">fetchOrders</span><span class="pa">()</span>.<span style="color:var(--text)">a</span><span class="carett"></span></div></div><div class="ln"><div class="n">3</div><div class="g"></div><div class="t"><span class="br">}</span></div></div><div class="cp" style="left:264px;top:54px"><div class="cl" style="width:380px" role="listbox" aria-label="Completions"><div class="ci on"><span class="kd p">.</span><span class="lb"><b>.</b>await</span><span class="dt">await fetchOrders()</span><span class="tg2">Postfix · TS</span></div><div class="ci"><span class="kd p">.</span><span class="lb"><b>.</b>const</span><span class="dt">const … = fetchOrders()</span><span class="tg2">Postfix · TS</span></div><div class="ci"><span class="kd f">ƒ</span><span class="lb"><b>a</b>rguments</span><span class="dt">IArguments</span><span class="tg2">global</span></div><div class="cf"><span>↩ insert</span><span>⇥ replace</span><span>⌃Space docs</span><span style="margin-left:auto" class="num">3 items</span></div></div></div></div></div><div class="stage" style="padding:14px"><div class="lbl">C · Expanded postfix <em>.foreach, singular deduced, one undo step</em></div><div class="mini" style="height:200px"><div class="ln"><div class="n">13</div><div class="g"></div><div class="t">        <span class="v">$orders</span> = <span class="c">Order</span>::<span class="f">query</span><span class="pa">()</span>-&gt;<span class="f">get</span><span class="pa">()</span>;</div></div><div class="ln"><div class="n">14</div><div class="g"></div><div class="t"></div></div><div class="ln"><div class="n">15</div><div class="g"></div><div class="t"></div></div><div class="ln"><div class="n">16</div><div class="g"></div><div class="t">        <span class="k">foreach</span> (<span class="v">$orders</span> <span class="k">as</span> <span class="stop on">$order</span>) <span class="br">{</span></div></div><div class="ln"><div class="n">17</div><div class="g"></div><div class="t">            <span class="stop">│</span></div></div><div class="ln"><div class="n">18</div><div class="g"></div><div class="t">        <span class="br">}</span></div></div><div class="cp" style="left:321px;top:106px"><div class="hud"><svg class="i s" aria-hidden="true"><use href="#undo"></use></svg><span>Replaced <span class="mono">$orders.foreach</span></span><span style="color:var(--text-2)">⌘Z restores the typed text</span></div></div></div></div><div class="stage" style="padding:14px"><div class="lbl">D · Postfix is not offered here <em>concatenation inside a string</em></div><div class="mini" style="height:170px"><div class="ln"><div class="n">13</div><div class="g"></div><div class="t">        <span class="v">$orders</span> = <span class="c">Order</span>::<span class="f">query</span><span class="pa">()</span>-&gt;<span class="f">get</span><span class="pa">()</span>;</div></div><div class="ln"><div class="n">14</div><div class="g"></div><div class="t"></div></div><div class="ln"><div class="n">15</div><div class="g"></div><div class="t">        <span class="v">$label</span> = <span class="s">'Order #'</span> . <span class="v">$order</span>-&gt;<span class="v">id</span> . <span class="s">'.n'</span>;<span class="carett"></span></div></div><div class="cp" style="left:142px;top:102px"><div class="hud" style="position:relative;left:0;top:0"><svg class="i s" aria-hidden="true"><use href="#info"></use></svg><span>Inside a string: no postfix, no live template</span></div></div></div></div></div><div class="sec"><b class="num">3</b> · Live template tab stops</div><div class="grid" style="grid-template-columns:1fr 1fr"><div class="stage" style="padding:14px"><div class="lbl">E · Expanded: tab stop 1 active <em>pending stops outlined dashed, active filled with ring</em></div><div class="mini" style="height:200px"><div class="ln"><div class="n">13</div><div class="g"></div><div class="t">        <span class="v">$orders</span> = <span class="c">Order</span>::<span class="f">query</span><span class="pa">()</span>-&gt;<span class="f">get</span><span class="pa">()</span>;</div></div><div class="ln"><div class="n">14</div><div class="g"></div><div class="t"></div></div><div class="ln"><div class="n">15</div><div class="g"></div><div class="t"></div></div><div class="ln"><div class="n">16</div><div class="g"></div><div class="t">        <span class="k">foreach</span> (<span class="stop on">$items</span> <span class="k">as</span> <span class="stop">$item</span>) <span class="br">{</span></div></div><div class="ln"><div class="n">17</div><div class="g"></div><div class="t">            <span class="stop">│</span></div></div><div class="ln"><div class="n">18</div><div class="g"></div><div class="t">        <span class="br">}</span></div></div><div class="" style="left:321px;top:106px"><div class="hud"><svg class="i s" aria-hidden="true" style="color:var(--accent-text)"><use href="#bolt"></use></svg><span>Tab stop 1 of 3</span><span style="color:var(--text-2)">⇥ next · ⇧⇥ back · Esc finish</span></div></div></div></div><div class="stage" style="padding:14px"><div class="lbl">F · Tab stop 2 <em>default suggested, finished stop 1 solid green outline</em></div><div class="mini" style="height:200px"><div class="ln"><div class="n">13</div><div class="g"></div><div class="t">        <span class="v">$orders</span> = <span class="c">Order</span>::<span class="f">query</span><span class="pa">()</span>-&gt;<span class="f">get</span><span class="pa">()</span>;</div></div><div class="ln"><div class="n">14</div><div class="g"></div><div class="t"></div></div><div class="ln"><div class="n">15</div><div class="g"></div><div class="t"></div></div><div class="ln"><div class="n">16</div><div class="g"></div><div class="t">        <span class="k">foreach</span> (<span class="stop" style="outline-style:solid;outline-color:var(--ok)">$orders</span> <span class="k">as</span> <span class="stop on">$order</span>) <span class="br">{</span></div></div><div class="ln"><div class="n">17</div><div class="g"></div><div class="t">            <span class="stop">│</span></div></div><div class="ln"><div class="n">18</div><div class="g"></div><div class="t">        <span class="br">}</span></div></div><div class="cp" style="left:321px;top:106px"><div class="hud"><svg class="i s" aria-hidden="true" style="color:var(--accent-text)"><use href="#bolt"></use></svg><span>Tab stop 2 of 3</span><span style="color:var(--text-2)">name guessed from $orders: $order</span></div></div></div></div><div class="stage" style="padding:14px"><div class="lbl">G · Last stop ($END$): template done</div><div class="mini" style="height:200px"><div class="ln"><div class="n">13</div><div class="g"></div><div class="t">        <span class="v">$orders</span> = <span class="c">Order</span>::<span class="f">query</span><span class="pa">()</span>-&gt;<span class="f">get</span><span class="pa">()</span>;</div></div><div class="ln"><div class="n">14</div><div class="g"></div><div class="t"></div></div><div class="ln"><div class="n">15</div><div class="g"></div><div class="t"></div></div><div class="ln"><div class="n">16</div><div class="g"></div><div class="t">        <span class="k">foreach</span> (<span class="v">$orders</span> <span class="k">as</span> <span class="v">$order</span>) <span class="br">{</span></div></div><div class="ln"><div class="n">17</div><div class="g"></div><div class="t">            <span class="v">$total</span> += <span class="v">$order</span>-&gt;<span class="v">total</span>;<span class="carett"></span></div></div><div class="ln"><div class="n">18</div><div class="g"></div><div class="t">        <span class="br">}</span></div></div></div></div><div class="stage" style="padding:14px"><div class="lbl">H · Surround With <em>selection kept highlighted behind the menu</em></div><div class="mini" style="height:250px"><div class="ln"><div class="n">13</div><div class="g"></div><div class="t">        <span class="v">$orders</span> = <span class="c">Order</span>::<span class="f">query</span><span class="pa">()</span>-&gt;<span class="f">get</span><span class="pa">()</span>;</div></div><div class="ln"><div class="n">14</div><div class="g"></div><div class="t"><span class="sw">        <span class="v">$total</span> = <span class="v">$orders</span>-&gt;<span class="f">sum</span><span class="pa">(</span><span class="s">'total'</span><span class="pa">)</span>;</span></div></div><div class="ln"><div class="n">15</div><div class="g"></div><div class="t"><span class="sw">        <span class="fn">logger</span><span class="pa">()</span>-&gt;<span class="f">info</span><span class="pa">(</span><span class="s">'orders summed'</span>, [<span class="s">'total'</span> =&gt; <span class="v">$total</span>]<span class="pa">)</span>;</span></div></div><div class="ln"><div class="n">16</div><div class="g"></div><div class="t"></div></div><div class="cp" style="left:240px;top:78px"><div class="menu2"><div class="ci" style="color:var(--text-3);font-size:var(--fs-small);height:24px">Surround with  <span class="kbd" style="margin-left:auto">⌥⌘T</span></div><div class="ci on"><span class="kd t">t</span><span>try / catch</span><span class="tg2">catch \Throwable $e</span></div><div class="ci"><span class="kd t">i</span><span>if</span><span class="tg2">if (…) { }</span></div><div class="ci"><span class="kd t">f</span><span>foreach</span><span class="tg2">foreach (…)</span></div><div class="ci"><span class="kd t">w</span><span>while</span><span class="tg2">while (…)</span></div><div class="ci"><span class="kd t">f</span><span>function</span><span class="tg2">function () { }</span></div></div></div></div></div></div><div class="notes"><b>Assumptions.</b> Tab stops are drawn as dashed outline (pending) and filled with a solid ring (active), so state is not colour-only; the HUD pill with tab / shift-tab / Esc is an assumed affordance (no hint is shown by default). Item kind is shown by a letter glyph plus the right-hand label (Live template, Postfix, function, method). Postfix keys come from the plan list; live-template rows such as foreachk and forelse are example user templates in ~/.config/zenith/live-templates. In PHP a postfix item appears only when the typed text after the dot starts a known key (plan risk: concatenation). Surround With is shown as a menu on a selection; its ⌥⌘T shortcut is a placeholder.</div></main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1640,"height":2540}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

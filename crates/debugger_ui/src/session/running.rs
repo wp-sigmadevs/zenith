@@ -40,7 +40,9 @@ use loaded_source_list::LoadedSourceList;
 use module_list::ModuleList;
 use project::{
     DebugScenarioContext, Project, WorktreeId,
-    debugger::session::{self, Session, SessionEvent, SessionStateEvent, ThreadId, ThreadStatus},
+    debugger::session::{
+        self, Session, SessionEndReason, SessionEvent, SessionStateEvent, ThreadId, ThreadStatus,
+    },
 };
 use rpc::proto::ViewId;
 use serde_json::Value;
@@ -962,7 +964,9 @@ impl RunningState {
             cx.subscribe(
                 &session,
                 |this, session, event: &SessionStateEvent, cx| match event {
-                    SessionStateEvent::Shutdown if session.read(cx).is_building() => {
+                    SessionStateEvent::Shutdown(SessionEndReason::StopRequested)
+                        if session.read(cx).is_building() =>
+                    {
                         this.shutdown(cx);
                     }
                     _ => {}
@@ -1851,6 +1855,9 @@ impl RunningState {
     }
 
     pub fn rerun_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.zenith_refuses_rerun(window, cx) {
+            return;
+        }
         if let Some((scenario, context)) = self.scenario.take().zip(self.scenario_context.take())
             && scenario.build.is_some()
         {
@@ -2165,5 +2172,18 @@ mod tests {
                 cx,
             );
         });
+    }
+}
+
+impl RunningState {
+    /// Zenith: a rerun that rebuilds is refused while the project is restricted, before the
+    /// stored scenario is taken, so a refusal keeps it for the rerun after re-trust.
+    fn zenith_refuses_rerun(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.scenario
+            .as_ref()
+            .is_some_and(|scenario| scenario.build.is_some())
+            && self.project.upgrade().is_some_and(|project| {
+                workspace::security_modal::zenith_refuse(&project, &self.workspace, window, cx)
+            })
     }
 }

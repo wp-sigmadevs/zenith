@@ -33,7 +33,7 @@ Fork checked at `e18075c028` (branch `develop`). Claude Code IDE protocol facts 
 - Keyboard: Tab order Enable → Auth token actions → Regenerate → lockfile → tools switch → agents list. Esc denies the prompt.
 
 ### 1b. States strip
-1. First-connection prompt: avatar + "Claude Code wants to connect" + "Project wp-content/plugins/larkspur-shop"; "IT WILL BE ABLE TO" ✓ "Read open files, selection and diagnostics", ✓ "Open files and show diffs for your approval"; "IT WILL NOT BE ABLE TO" ✗ "Run tasks or terminal commands (off in settings)"; buttons `Allow once` (focus ring), `Always allow for this project` (primary), `Deny Esc`.
+1. First-connection prompt: avatar + "Claude Code wants to connect" + "Project wp-content/plugins/larkspur-shop"; "IT WILL BE ABLE TO" ✓ "Read open files, selection and diagnostics", ✓ "Open files and show diffs for your approval"; "IT WILL NOT BE ABLE TO" ✗ "Run tasks or terminal commands (off in settings)"; buttons `Allow until quit`, `Always allow for this project` (primary), `Deny Esc` (focus ring; initial focus is on Deny, label and focus changed 2026-12-09, 706bad1627).
 2. Status bar indicator, 5 states: "IDE server off · Click to enable"; "IDE :52814 listening · No agents"; "IDE: Claude Code · 1 connected"; "IDE: approve Codex · Waiting" (amber); "IDE server error · Port in use" (red).
 3. Error: "Port 52814 is already in use / The IDE server is stopped. Agents cannot connect." + `Use another port` (primary), `Retry`, `Open call log`; warning "Gemini CLI disconnected / Its process exited at 14:02. Reconnect from the terminal."
 4. Server off: switch off, "Agents cannot connect while this is off."; port field disabled "Applies when enabled."; "No agents listed. Turn the server on to accept connections."
@@ -57,7 +57,7 @@ Fork checked at `e18075c028` (branch `develop`). Claude Code IDE protocol facts 
 
 ## 3. Decisions
 
-1. **New crate `zenith_ide_server`**, umbrella feature `ide_server`, **off by default in settings** (`zenith.ide_server.enabled` default `false`). An agent socket must be opt-in (plan 06 says `true`; see Q1). The crate is in the umbrella's default features so the setting can be turned on.
+1. **New crate `zenith_ide_server`**, umbrella feature `ide_server`, **on by default in settings** (`zenith.ide_server.enabled` default `true`; owner 2026-12-09 reversed the original `false`, see Q1). The first-connection consent modal still guards every client.
 2. **Two listeners, both on 127.0.0.1 only.**
    - Generic MCP: Streamable HTTP, `POST /mcp`, JSON responses only (no SSE stream; `GET /mcp` ⇒ 405), on `zenith.ide_server.port` (0 = random). Implemented with `tiny_http` on a dedicated OS thread (blocking `recv_timeout`), handing requests to the main thread through a channel.
    - Claude Code IDE adapter: WebSocket on a random port, announced in `~/.claude/ide/<port>.lock` when `claude_code_lockfile` is on. Implemented with `smol::net::TcpListener` + `async_tungstenite::accept_hdr_async`.
@@ -66,7 +66,7 @@ Fork checked at `e18075c028` (branch `develop`). Claude Code IDE protocol facts 
 4. **Tools run on the main thread** through `AsyncApp` + `WeakEntity<Workspace>`; network threads never touch entities.
 5. **One shared JSON-RPC core** (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`). The Claude Code adapter maps its camelCase tool names onto the same implementations (Decision 9).
 6. **UI first ships as a Zenith Item "IDE Server"** (opened by `zenith_ide_server::OpenSettings`, command palette), with the exact content of 1a. UI-11 later embeds the same `render_page` into Settings > Agents (Q2). Rejected: editing `settings_ui/src/page_data.rs` now (upstream-heavy, UI-11's call).
-7. **Consent prompt** on the first `initialize` from each client name per project: `Allow once` (this app session), `Always allow for this project` (KeyValueStore), `Deny` (this app session). Client names are self-reported, so the prompt is consent, not authentication; the token is the authentication.
+7. **Consent prompt** on the first `initialize` from each client name per project: `Allow until quit` (until the IDE server is turned off or Zenith quits; was "Allow once", renamed 2026-12-09, 706bad1627), `Always allow for this project` (KeyValueStore), `Deny` (this app session). Client names are self-reported, so the prompt is consent, not authentication; the token is the authentication.
 8. **Permissions model = board 62** (one switch for run/terminal tools, `open_diff` always needs the user's Accept). Board 50's per-tool Allow/Ask/Off table is not built (Q3).
 9. **Tool set v1:** `get_active_editor`, `get_open_files`, `get_diagnostics`, `open_file`, `open_diff`, `find_definition`, `find_references`, `workspace_symbols`, `get_workspace_folders`. Claude Code names, as built in 06.3 (plan 06 §0.4): `getCurrentSelection` ⇒ `{success:true, text, filePath, selection:{start,end,isEmpty}}` (no `fileUrl`; the `selection_changed` notification keeps `fileUrl`), errors `{success:false, message}`; `getLatestSelection` same shape, the newest selection kept after focus leaves the editor; `getOpenEditors` ⇒ `{tabs:[{uri,isActive,label,languageId,isDirty}]}` (no `success` field); `getWorkspaceFolders` ⇒ `{success, folders:[{name,uri,path}], rootPath}`. Generic names for 06.8: `getCurrentSelection`, `getLatestSelection` → `get_active_editor`; `getOpenEditors` → `get_open_files`; `getDiagnostics` → `get_diagnostics` (argument `uri`, a `file://` URI); `openFile` → `open_file` (arguments `filePath`, `startText`, `endText`, `selectToEndOfLine`, `makeFrontmost`: text anchors, not line numbers); plus the `selection_changed` notification pushed to clients (plan 06 §0.4 chunk 06.3); `openDiff` → `open_diff` (returns text `FILE_SAVED` / `DIFF_REJECTED`); `getWorkspaceFolders`; `checkDocumentDirty`; `saveDocument`; `close_tab`; `closeAllDiffTabs`. `run_task` and terminal are not in v1 (Q4); "Allow run_task and terminal tools" is shown disabled with "Not available yet".
 10. **Copy command includes the token** as a header: `claude mcp add --transport http zenith http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <token>"`. The board's header-free command would let any local process connect. Rejected: token-less HTTP (Q5).
@@ -91,7 +91,7 @@ S6. Every path argument: reject if it contains a `..` component; resolve with `P
 S7. `open_diff` never writes unless the user clicks Accept in Zenith. Accept applies the new text as one buffer transaction (undoable) and saves. Closing the tab, Reject, client disconnect or server stop ⇒ rejected. A diff belongs to the connection that opened it.
 S8. Consent prompt before the first tool call of a client (Decision 7). Denied clients get JSON-RPC error `-32001 "Denied by the user"` for every call. Consent is `Pending` from WebSocket accept; `selection_changed` goes only to `AllowedOnce`/`AllowedAlways` clients.
 S9. Call log records time, client, tool, the path argument (project-relative), duration and outcome. Never file contents, never the token.
-S10. Disconnect button closes that client's WS connection, or for HTTP clients revokes "Allow once" so the next call prompts again.
+S10. Disconnect button closes that client's WS connection, or for HTTP clients revokes "Allow until quit" so the next call prompts again.
 S11. Tools that would run code (`run_task`, terminal) are absent in v1 (Q4). When added later they must check `TrustedWorktrees::can_trust` (pattern `workspace/src/tasks.rs:245-252`) and only run labels from the task inventory.
 
 ## 4. Design → code mapping
@@ -112,7 +112,7 @@ S11. Tools that would run code (`run_task`, terminal) are absent in v1 (Q4). Whe
 | Disconnected warning | `ZBanner::new(Tone::Warn, ..).title("Gemini CLI disconnected")` | `s.warning_background` | |
 | Empty agents | `EmptyState::new(IconName::ZenithBot, "No agents connected yet").description(..)` + mono command block (`bg(c.editor_background)`, `.font_buffer(cx)` from `crates/ui/src/styles/typography.rs:13`) + `ZButton::secondary("copy-command","Copy command").icon(IconName::Copy)` | | |
 | Call log | `uniform_list` rows 24 px mono 12 px: time, 8 px `StatusDot` per client colour, `tool(arg)`, duration or "awaiting you" `Color::Warning` | `c.text_muted` | 24 px |
-| Prompt | `AlertDialog::new("zenith-ide-consent", Tone::Info, "<Agent> wants to connect", &focus).wide()` in a `ModalView` (not `DialogFrame`; plan 06 §0.4 06.5); footer `ZButton::secondary("allow-once","Allow once")`, `ZButton::primary("allow-always","Always allow for this project")`, `ZButton::ghost("deny","Deny").key_hint("Esc")` | | `W_DIALOG` 560 |
+| Prompt | `AlertDialog::new("zenith-ide-consent", Tone::Info, "<Agent> wants to connect", &focus).wide()` in a `ModalView` (not `DialogFrame`; plan 06 §0.4 06.5); footer `ZButton::secondary("allow-once","Allow until quit")` (was "Allow once"; initial focus is on Deny, tab order Allow 1, Always 2, Deny 3; 706bad1627), `ZButton::primary("allow-always","Always allow for this project")`, `ZButton::ghost("deny","Deny").key_hint("Esc")` | | `W_DIALOG` 560 |
 | Status bar item | `ButtonLike` + `Icon::new(IconName::BoltOutlined)` + `Label::new(text).size(LabelSize::Small)`; colours `Color::Muted` / `Color::Warning` / `Color::Error` | | `H_STATUS` 26 |
 
 Icons verified in `crates/icons/src/icons.rs`: `BoltOutlined` `:55`, `Eye` `:122`, `EyeOff` `:123`, `RotateCw` `:228`, `ZenithBot` `:305`. There is no shield or plug icon: use `IconName::Lock` (`:190`) for the address field and `IconName::ZenithBot` for the empty state. Do not add icons in this plan.
@@ -143,7 +143,7 @@ A test that hangs is a failure (fork rule).
      /// Settings for the IDE server (MCP) that external agents connect to.
      #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
      pub struct ZenithIdeServerSettingsContent {
-         /// Whether this window serves agents on 127.0.0.1. Default: false
+         /// Whether this window serves agents on 127.0.0.1. Default: true (was false until 2026-12-09)
          pub enabled: Option<bool>,
          /// HTTP port for MCP clients; 0 picks a free port each start. Default: 0
          pub port: Option<u16>,
@@ -152,7 +152,7 @@ A test that hangs is a failure (fork rule).
      }
      ```
      (No `allow_run_tools` until Q4 is decided.) This rebuilds `settings_content` dependants: run the gate's `cargo check -p zenith` only.
-  5. `zenith_ide_server.rs`: `IdeServerSettings { enabled: bool, port: u16, claude_code_lockfile: bool }` with `#[derive(Clone, Copy, Debug, PartialEq, Eq, RegisterSetting)]` and `impl Settings` copying `zenith_agent_review.rs:36-53` (defaults false, 0, true). `pub fn init(cx: &mut App) { IdeServerSettings::register(cx); }`.
+  5. `zenith_ide_server.rs`: `IdeServerSettings { enabled: bool, port: u16, claude_code_lockfile: bool }` with `#[derive(Clone, Copy, Debug, PartialEq, Eq, RegisterSetting)]` and `impl Settings` copying `zenith_agent_review.rs:36-53` (defaults true, 0, true; `enabled` was false until 2026-12-09). `pub fn init(cx: &mut App) { IdeServerSettings::register(cx); }`.
   6. `token.rs`:
      ```rust
      /// 32 lowercase hex chars from a CSPRNG.
@@ -184,7 +184,7 @@ A test that hangs is a failure (fork rule).
   - `lockfile_is_0600_and_named_by_port` (unix): tempdir; `write_lockfile(dir.join("ide"), 51724, ..)`; file `51724.lock` exists, `metadata.permissions().mode() & 0o777 == 0o600`, dir mode `0o700`, JSON has keys `pid`, `workspaceFolders`, `ideName == "Zenith"`, `transport == "ws"`, `authToken`.
   - `lockfile_refuses_symlinked_dir` (unix): `dir/ide` is a symlink to another tempdir ⇒ `Err`, nothing written in the target.
   - `remove_lockfile_ignores_symlink` (unix): a symlink named `1.lock` pointing at a real file ⇒ after `remove_lockfile`, the real file still exists.
-  - `settings_defaults`: with `let store = SettingsStore::test(cx); cx.set_global(store);` (errata 1) and `init(cx)`, `IdeServerSettings::get_global(cx) == IdeServerSettings { enabled: false, port: 0, claude_code_lockfile: true }`.
+  - `settings_defaults`: with `let store = SettingsStore::test(cx); cx.set_global(store);` (errata 1) and `init(cx)`, `IdeServerSettings::get_global(cx) == IdeServerSettings { enabled: true, port: 0, claude_code_lockfile: true }` (changed 2026-12-09; was `enabled: false``.
 - Commit: `feat(zenith_ide_server): crate, settings, token and lockfile`
 - Reviewers: `code-reviewer`, `security-engineer`.
 
@@ -264,7 +264,7 @@ A test that hangs is a failure (fork rule).
      `stop`: `remove_lockfile` first, then drop `http`, `ws`; state `Off`; clients `connected = false`. Also remove the lock file in `cx.on_app_quit` (pattern `lsp_store.rs:5003`); `start` sweeps stale Zenith locks (S5).
      `pub fn regenerate_token(&mut self, cx)` ⇒ `stop` + `start` (new token, lockfile rewritten).
      Per-window ownership: `cx.observe_new(|workspace: &mut Workspace, window, cx| { if window.is_none() || !workspace.project().read(cx).is_local() { return } let server = cx.new(|cx| IdeServer::new(workspace, cx)); /* store in IdeServers */ })`. Workspace has no generic slot: keep `IdeServers(HashMap<EntityId /*workspace*/, Entity<IdeServer>>)` as a `Global`, inserted here and removed on workspace release (`cx.on_release` of the workspace entity). Local check: `project.read(cx).is_local()` (`project/src/project.rs:3155`).
-  2. `status.rs`: `IdeStatus` item added with `status_bar.add_left_item` (copy `zenith_agent_review/src/status.rs:26-34`), text by `pub fn status_text(state: &ServerState, clients: &[ClientInfo]) -> Option<(String, Color)>`: Off ⇒ `None` (hidden; Decision 1); Listening, no connected ⇒ `("IDE :{port} listening", Muted)`; any client `consent == Pending` ⇒ `("IDE: approve {name}", Warning)`; connected ⇒ `("IDE: {names joined by ", "}", Muted)`; Error ⇒ `("IDE server error", Error)`. Click ⇒ `OpenSettings`.
+  2. `status.rs`: `IdeStatus` item added with `status_bar.add_left_item` (copy `zenith_agent_review/src/status.rs:26-34`), text by `pub fn status_text(state: &ServerState, clients: &[ClientInfo]) -> Option<(String, Color)>`: Off ⇒ `None` (hidden; Decision 1); Listening, no connected ⇒ `("Agents: ready", Muted)` (port in the tooltip); any client `consent == Pending` ⇒ `("Agents: approve {name}", Warning)`; connected ⇒ `("Agents: {n} connected", Muted)`; Error ⇒ `("Agents: server error", Error)`. Click ⇒ `OpenSettings`.
   3. Actions: `actions!(zenith_ide_server, [OpenSettings, RegenerateToken, CopyMcpCommand])` (OpenSettings view in 54.7).
 - Tests:
   - `status_text_cases`: the five literal strings above for constructed states.
@@ -282,7 +282,7 @@ A test that hangs is a failure (fork rule).
 - Steps:
   1. `pub enum Consent { Pending, AllowedOnce, AllowedAlways, Denied }`. Key for "always": namespace `"zenith_ide_server_consent"`, key = all sorted visible root paths joined by `\u{0}`, then `\u{0}`, then the client name (not one root; no roots ⇒ session only), value `"allow"`, through `KeyValueStore::global(cx).scoped(NS)` and `db::write_and_log` (copy `zenith_inspections/src/new_since_branch.rs:42-72`).
   2. Consent starts `Pending` at WebSocket accept (a `tools/call` before `initialize` is held too); `selection_changed` is sent only to `AllowedOnce`/`AllowedAlways` clients. On a client's `initialize`: stored "allow" ⇒ `AllowedAlways`; else `Pending`, show the modal in the server's window, and hold every `tools/call` from that client (respond after the decision; `tools/list` and `initialize` answer at once). Denied ⇒ `-32001 "Denied by the user"`.
-  3. `ConsentModal` (`ModalView`, `fade_out_background` true) rendering `AlertDialog::new("zenith-ide-consent", Tone::Info, format!("{name} wants to connect"), &focus).wide()` (not `DialogFrame`) with: project line "Project {project name}"; caps header "IT WILL BE ABLE TO" and two ✓ rows; "IT WILL NOT BE ABLE TO" and one ✗ row "Run tasks or terminal commands"; footer `Allow once` (secondary, initial focus), `Always allow for this project` (primary), `Deny` (ghost, Esc key cap). `menu::Cancel` (Esc) ⇒ Deny. Tab cycling is built into `AlertDialog` (errata 4 is obsolete).
+  3. `ConsentModal` (`ModalView`, `fade_out_background` true) rendering `AlertDialog::new("zenith-ide-consent", Tone::Info, format!("{name} wants to connect"), &focus).wide()` (not `DialogFrame`) with: project line "Project {project name}"; caps header "IT WILL BE ABLE TO" and two ✓ rows; "IT WILL NOT BE ABLE TO" and one ✗ row "Run tasks or terminal commands"; footer `Allow until quit` (secondary, tab 1; was "Allow once"), `Always allow for this project` (primary, tab 2), `Deny` (ghost, Esc key cap, tab 3, initial focus; label and focus changed 2026-12-09, 706bad1627). A 500 ms input guard after opening ignores Allow answers but never Deny/Esc. Enter activates the focused button, so a stray Enter denies. `menu::Cancel` (Esc) ⇒ Deny. Tab cycling is built into `AlertDialog` (errata 4 is obsolete).
   4. One modal at a time: queue further pending clients; show the next after a decision.
 - Tests:
   - `consent_key_format`: `key("/p", "claude-code") == "/p\u{0}claude-code"`.
@@ -363,10 +363,10 @@ Running app, `"zenith": { "ide_server": { "enabled": true } }`, next to board 62
 - [ ] Title with green "Listening on 127.0.0.1:<port>" tag.
 - [ ] Six rows with label, description, control; Listen address shows `127.0.0.1` + "Fixed"; port field `0` "auto"; token 16 bullets with eye, copy, Regenerate; run/terminal switch disabled "Not available yet."
 - [ ] Lockfile row says `~/.claude/ide/<ws port>.lock` (board shows one port; Decision 2).
-- [ ] `claude` in a Zenith terminal, `/ide`: consent modal "Claude Code wants to connect", focus ring on `Allow once`, Tab → `Always allow…` → `Deny`, Esc denies.
+- [ ] `claude` in a Zenith terminal, `/ide`: consent modal "Claude Code wants to connect", focus ring starts on `Deny` (a stray Enter denies), Tab → `Allow until quit` → `Always allow…` → `Deny`, Esc denies.
 - [ ] After Allow: table row "Claude Code · Connected · <project> · <last tool> · <calls>"; status bar "IDE: Claude Code".
 - [ ] Ask Claude Code to edit a file: "Proposed: <file>" tab with diff, Accept writes and ⌘Z undoes; Reject leaves the file.
-- [ ] Set the port to one in use: red banner "Port N is already in use", status bar "IDE server error" in red.
+- [ ] Set the port to one in use: red banner "Port N is already in use", status bar "Agents: server error" in red.
 - [ ] Turn off: status item disappears; server-off texts shown; port field disabled.
 - [ ] No agents: empty text and the copy command includes `--header "Authorization: Bearer …"`.
 - [ ] Call log lists each call newest first with ms or "awaiting you".
@@ -412,7 +412,7 @@ Report: files changed, gate commands with exit codes, the security steps (S1-S11
 
 ## 10. Open questions for the owner
 
-1. Default on or off? Plan 06 says `enabled: true`. Recommendation: off by default; turned on per user. A listening socket in every window should be a choice.
+1. Default on or off? Plan 06 says `enabled: true`. Recommendation was: off by default. **Answer: reversed by the owner 2026-12-09, on by default; consent prompt unchanged.** Security review: no MUST; mitigations: consent focus on Deny and the rename "Allow once" → "Allow until quit" are DONE (706bad1627); capping new client names (prompt flood) is still pending. Open review notes: client-name spoofing inherits Allow-until-close and Always allow (by design: the name is self-reported, the token is the authentication); stale-lock / cross-user port question is UNKNOWN (not checked). Turn off with `{"zenith":{"ide_server":{"enabled":false}}}`.
 2. Where does the page live long term: its own "IDE Server" tab (this plan) or Settings > Agents (board 62, UI-11)? Recommendation: ship the tab now, embed `render_page` when UI-11 adds a Zenith section.
 3. Board 50 shows per-tool Allow / Ask / Off. Board 62 shows one switch. Recommendation: board 62's model for v1; per-tool later only if asked.
 4. `run_task` and terminal tools: build now (off by default, trusted worktrees, task labels only) or later? Recommendation: later, as a separate T2 chunk after real use of v1.

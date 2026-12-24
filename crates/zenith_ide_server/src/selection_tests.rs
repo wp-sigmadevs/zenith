@@ -110,7 +110,7 @@ pub(crate) fn connect(f: &mut Fixture, cx: &mut VisualTestContext) -> Outbox {
     rx
 }
 
-fn notes(outbox: &mut Outbox) -> Vec<Value> {
+pub(crate) fn notes(outbox: &mut Outbox) -> Vec<Value> {
     let mut found = Vec::new();
     while let Ok(note) = outbox.try_recv() {
         found.push(serde_json::from_str(&note).unwrap());
@@ -118,7 +118,7 @@ fn notes(outbox: &mut Outbox) -> Vec<Value> {
     found
 }
 
-fn settle(cx: &mut VisualTestContext) {
+pub(crate) fn settle(cx: &mut VisualTestContext) {
     cx.executor().advance_clock(Duration::from_millis(150));
     cx.run_until_parked();
 }
@@ -182,7 +182,7 @@ pub(crate) async fn open(f: &Fixture, name: &str, cx: &mut VisualTestContext) ->
 }
 
 /// `/other/x.txt`, which lives in a worktree the user cannot see.
-async fn open_hidden(f: &Fixture, cx: &mut VisualTestContext) -> Entity<Editor> {
+pub(crate) async fn open_hidden(f: &Fixture, cx: &mut VisualTestContext) -> Entity<Editor> {
     let (worktree, path) = f
         .project
         .update(cx, |project, cx| {
@@ -201,7 +201,7 @@ async fn open_hidden(f: &Fixture, cx: &mut VisualTestContext) -> Entity<Editor> 
         .unwrap()
 }
 
-async fn open_untitled(f: &Fixture, cx: &mut VisualTestContext) -> Entity<Editor> {
+pub(crate) async fn open_untitled(f: &Fixture, cx: &mut VisualTestContext) -> Entity<Editor> {
     let project = f.project.clone();
     let buffer = project.update(cx, |project, cx| {
         project.create_local_buffer("hello", None, false, cx)
@@ -244,7 +244,7 @@ pub(crate) async fn open_multi(
     })
 }
 
-fn select(editor: &Entity<Editor>, cx: &mut VisualTestContext, range: Range<Point>) {
+pub(crate) fn select(editor: &Entity<Editor>, cx: &mut VisualTestContext, range: Range<Point>) {
     editor.update_in(cx, |editor, window, cx| {
         editor.change_selections(Default::default(), window, cx, |s| s.select_ranges([range]));
     });

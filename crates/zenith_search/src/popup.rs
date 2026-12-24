@@ -37,7 +37,8 @@ impl PopupKind {
     fn default_width(self) -> Rems {
         match self {
             Self::Search => rems(40.),
-            Self::Recent => rems(48.),
+            // The 372 px list column and the preview beside it (UI-16 D8).
+            Self::Recent => rems(70.),
             Self::Find => rems(44.),
             Self::Usages => rems(40.),
         }
@@ -46,9 +47,18 @@ impl PopupKind {
     fn min_width(self) -> Rems {
         match self {
             Self::Search => rems(28.),
-            Self::Recent => rems(34.),
+            Self::Recent => rems(48.),
             Self::Find => rems(36.),
             Self::Usages => rems(30.),
+        }
+    }
+
+    /// The body's height until the user drags the grip, for the popups whose body is a fixed
+    /// frame (the list column beside the preview) and cannot grow with its rows.
+    fn default_body_height(self) -> Option<Pixels> {
+        match self {
+            Self::Recent => Some(px(600.)),
+            Self::Search | Self::Find | Self::Usages => None,
         }
     }
 
@@ -56,7 +66,9 @@ impl PopupKind {
     fn min_body_height(self) -> Pixels {
         match self {
             // The search box and two rows.
-            Self::Search | Self::Recent => px(120.),
+            Self::Search => px(120.),
+            // The 52 px header, three 32 px rows and the 34 px footer.
+            Self::Recent => px(182.),
             // The query fields, three result rows, the default preview and the footer.
             Self::Find => px(445.),
             // Three rows and the footer.
@@ -65,8 +77,8 @@ impl PopupKind {
     }
 }
 
-/// The Replace row's height (a search box) and the gap above it.
-const REPLACE_ROW: f32 = 36. + 8.;
+/// A Replace or Directory row: a 32 px field and the 6 px gap above it.
+const EXTRA_ROW: f32 = 32. + 6.;
 
 /// What the user dragged each popup to this session: the card width and the
 /// height of everything under the header, and the Find in Files preview's height.
@@ -97,7 +109,7 @@ impl Render for NoDragPreview {
 /// been made in a bigger window, so it is clamped here, on every read: the
 /// body's minimum grows with the preview, and past the window's cap the
 /// footer and grip would leave the screen.
-pub(crate) fn preview_height(replace: bool, window: &Window, cx: &gpui::App) -> Pixels {
+pub(crate) fn preview_height(extra_rows: f32, window: &Window, cx: &gpui::App) -> Pixels {
     let sizes = cx.try_global::<PopupSizes>();
     let stored = sizes
         .and_then(|sizes| sizes.find_preview)
@@ -105,10 +117,8 @@ pub(crate) fn preview_height(replace: bool, window: &Window, cx: &gpui::App) -> 
     let sized = sizes.is_some_and(|sizes| sizes.cards.contains_key(&PopupKind::Find));
     // The body minimum (list rows included) was set for the default preview.
     let mut chrome = PopupKind::Find.min_body_height() - px(PREVIEW_HEIGHT);
-    if replace {
-        // The Replace row and the gap above it.
-        chrome += px(REPLACE_ROW);
-    }
+    // The Replace and Directory rows and the gaps above them.
+    chrome += px(EXTRA_ROW * extra_rows);
     if !sized {
         // The list shows its fixed rows, not the least it keeps, and the body
         // grows with the preview.
@@ -125,9 +135,12 @@ pub(crate) fn set_preview_height(height: Pixels, cx: &mut gpui::App) {
 
 /// How much taller than its default the Find in Files body must be: the body's
 /// minimum was set for the default preview, and the list needs the same room.
-fn preview_extra(kind: PopupKind, replace: bool, window: &Window, cx: &gpui::App) -> Pixels {
+fn preview_extra(kind: PopupKind, rows: f32, window: &Window, cx: &gpui::App) -> Pixels {
     match kind {
-        PopupKind::Find => preview_height(replace, window, cx) - px(PREVIEW_HEIGHT),
+        // The preview's growth, and the rows the body holds beyond the minimum's own.
+        PopupKind::Find => {
+            preview_height(rows, window, cx) - px(PREVIEW_HEIGHT) + px(EXTRA_ROW * rows)
+        }
         _ => Pixels::ZERO,
     }
 }
@@ -163,6 +176,8 @@ pub(crate) struct Frame {
     body: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Find in Files shows its Replace row, which the body must also hold.
     pub(crate) replace_row: bool,
+    /// ... and, while that scope is picked, its Directory row.
+    pub(crate) directory_row: bool,
 }
 
 impl Frame {
@@ -172,6 +187,11 @@ impl Frame {
             replace_row,
             ..Self::default()
         }
+    }
+
+    /// How many rows beyond the minimum's own the body holds.
+    pub(crate) fn extra_rows(&self) -> f32 {
+        f32::from(u8::from(self.replace_row)) + f32::from(u8::from(self.directory_row))
     }
 
     /// The largest card: most of the window, leaving the header and some air.
@@ -196,18 +216,22 @@ impl Frame {
             .try_global::<PopupSizes>()
             .and_then(|sizes| sizes.cards.get(&kind))
             .copied();
+        let default_height = kind.default_body_height();
         let wanted = size(
             stored.map_or(kind.default_width().to_pixels(rem), |size| size.width),
-            stored.map_or(Pixels::ZERO, |size| size.height),
+            stored.map_or(default_height.unwrap_or(Pixels::ZERO), |size| size.height),
         );
         let clamped = clamp_size(
             kind,
-            preview_extra(kind, self.replace_row, window, cx),
+            preview_extra(kind, self.extra_rows(), window, cx),
             wanted,
             max,
             rem,
         );
-        (clamped.width, stored.map(|_| clamped.height))
+        (
+            clamped.width,
+            (stored.is_some() || default_height.is_some()).then_some(clamped.height),
+        )
     }
 
     /// Fixes the popup at the height it is painted at, if the user has not sized
@@ -261,7 +285,7 @@ impl Frame {
                 cap.height.min(viewport.height - origin.y - margin),
             );
             let delta = position - last;
-            let extra = preview_extra(kind, self.replace_row, window, cx);
+            let extra = preview_extra(kind, self.extra_rows(), window, cx);
             let next = clamp_size(
                 kind,
                 extra,

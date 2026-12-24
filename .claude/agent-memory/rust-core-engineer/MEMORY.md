@@ -16,3 +16,23 @@
 - [sccache stale DEVELOPER_DIR](sccache-stale-developer-dir.md) — ring build fails via old sccache server; SCCACHE_SERVER_PORT=4999 workaround, serde derive feature
 - [phpantom missing-binary facts](phpantom-missing-binary-facts.md) — sync/notify_missing location, Disable list semantics, Install = clear path + extension download
 - [dap binary redaction](dap-binary-redaction-facts.md) — redacted()/Debug design, siblings left, hook trap on dummy secrets, workspace mid-edit breakage
+- [trust revoke facts](trust-revoke-facts.md) — trusted_via/revoke API, serialize-closure param, save rewrites whole map, test recipe
+- [run gate facts](run-gate-facts.md) — 9.4b ZenithRunGate design, hook sites, fake terminal test recipe, sed -i trap
+- [menus B3 Edit facts](menus-b3-edit-facts.md) — edit() spec, UNLINKED exact names, FindAllReferences leaves Navigate, zsh pipestatus
+- [menus B4 R1 facts](menus-b4-r1-facts.md) — View Tool Windows built; AI_ONLY, minimap lead interim, terminal_panel linked() unsabotageable
+- [menus B5 R3 facts](menus-b5-r3-facts.md) — Window menu real action names, zed:: names unlinked, ToggleZoom vs ToggleEditorZoom
+- [menus B5 R4 facts](menus-b5-r4-facts.md) — app menu real zed:: names, leading-sep drop in fallback, theme rows emptied via View claim
+- [settings-sync chrono clock](settings-sync-chrono-clock.md) — chrono::Local does not build in zenith_settings_sync (no clock feature); fixed by the `clock` feature, owner-approved, shipped 56.5b-1
+- [menus B5 R5 facts](menus-b5-r5-facts.md) — Help menu real names, dev gate in resolve(cx), OpenLog pty caveat, Keymap D6 outcome
+- [triggers 56.5d facts](triggers-56-5d-facts.md) — FakeFs watch semantics, rerun gated on watch, row-8 sabotage needs two drop sites
+- [toasts/cancel 56.5e-2 facts](toasts-cancel-56-5e2-facts.md) — toasts::init wiring, workspace_window test recipe, cancel flag sites, gist parse move
+- [file toast 56.6d](file-toast-56-6d-facts.md) — dedupe/empty-list rule, toast button test recipe (scan-click, Open without icon)
+- [answers 56.6e-2](answers-56-6e2-facts.md) — RunAnswers/ConflictId/settle design, answers module, no-watcher test trap
+- [settle missing side 56.6e-3b](settle-missing-side-56-6e3b.md) — Sides/AnswerOutcome/OpenConflict, leave_both settles one-side-missing settings/keymap conflicts
+- [shrink guard 56.6e-3c-1](shrink-guard-56-6e3c1.md) — Shrink/guard design, double backup site, push run event order, PBKDF2 test timeout flake
+- [exec model 56.6e-4a](exec-model-56-6e4a-facts.md) — ExecModel/visible design, dead_code expect trick, cut rule, sabotage recipe
+- [rollback e5a facts](rollback-e5a-facts.md) — Rollback(…, Option<String>) date, gist_page/is_gist_id rule, model API, hook trap on 'pass it'
+- [rekey e6a2 facts](rekey-e6a2-facts.md) — runtime/rekey.rs design, KeyNotSaved choice, reset-session rule, unpinned bits
+- [a8 palette action facts](a8-change-passphrase-action-facts.md) — ChangePassphrase action design, S1/C1-C3 already shipped, disk drop during sabotage
+- [ext plan 56.7a](ext-plan-56-7a-facts.md) — plan_extensions design, run() extra param, redundant terms dropped, drive/PassJob test harness, disk stop
+- [ext host 56.7b](ext-host-56-7b-facts.md) — uncompiled seam/design, real run events G,G,P, pending naming, rustfmt-only check

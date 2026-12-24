@@ -46,3 +46,8 @@ slow-timeout = { period = "300s", terminate-after = 1 }
 [[profile.default.overrides]]
 filter =  'package(editor) and test(test_random_blocks)'
 slow-timeout = { period = "300s", terminate-after = 1 }
+
+# Zenith: PBKDF2 key-derivation tests run ~15-50 s and time out under heavy machine load
+[[profile.default.overrides]]
+filter = 'package(zenith_settings_sync) and test(/^envelope::tests::/)'
+slow-timeout = { period = "300s", terminate-after = 1 }

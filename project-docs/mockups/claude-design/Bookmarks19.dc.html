@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>19 · Bookmarks</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&amp;display=swap">
+<style>
+body{margin:0;background:#131416}
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap");
+:root{--bg-canvas:#131416;      
+  --bg-ring:#1e1f22;        
+  --bg-window:#2b2d30;      
+  --bg-editor:#282c34;      
+  --bg-field:#31343a;       
+  --bg-hint:#363c44;        
+  --border:#393b40;
+  
+  --sel:#2a4371;            
+  --tab-active:#233558;
+  --accent:#538af9;         
+  --accent-text:#8fb6ff;
+  --accent-hover:#a9c4ff;
+  --primary:#2f6be0;        
+  --primary-hover:#2a62d4;  
+  --on-primary:#ffffff;     
+  --agent:#ff8b55;          
+  --agent-bg:rgba(255,122,61,.14);
+  --hover:rgba(255,255,255,.08);
+  --hl-line:rgba(255,255,255,.06);   
+  --match-bg:rgba(83,138,249,.30);   
+  --track-off:#4a4d54;               
+  --badge-bg:#4a5b8c;                
+  --icon-dim:#7d8bb0;                
+  --line-on-primary:rgba(255,255,255,.4); --line-on-primary-dim:rgba(255,255,255,.3);  
+  --kbd-on-primary-bg:rgba(0,0,0,.22);    --kbd-on-primary-line:rgba(255,255,255,.25); 
+  --row-tint:rgba(255,255,255,.04);       
+  --focus-halo:rgba(83,138,249,.35);      
+  
+  --text:#dfe1e5;
+  --text-2:#b4b7be;
+  --text-3:#9a9da4;         
+  --text-dis:#6b6e75;       
+  --linenum:#495162;
+  --indent-guide:#3b4048;
+  
+  --ok:#7cbf92;
+  --err:#f44747;            
+  --warn:#ff8c00;
+  --err-text:#ff7b72;       
+  --warn-text:#ffb257;      
+  --warn-bg:#44321d;
+  --err-bg:rgba(244,71,71,.14);
+  --ok-bg:rgba(109,176,131,.14);
+  --info-bg:rgba(83,138,249,.14);
+  
+  --err-soft:#ff8a8a;  --err-soft-2:#ff8f8f;   
+  --ok-soft:#8fd0a4;   --warn-soft:#ffb25e; --warn-soft-2:#ffb866;    
+  --ok-bg-2:rgba(109,176,131,.16); --err-bg-2:rgba(244,71,71,.16); --err-bg-3:rgba(244,71,71,.12);  
+  
+  --av-1:#8a4a7c; --av-2:#4a7c6a; --av-3:#7c6a4a;   
+  --syn-kw-2:#c678dd;                               
+  --brand-a:#e8326a; --brand-b:#2a7de1;             
+  
+  --r-window:12px; --r-modal:12px; --r-island:10px; --r-popover:10px; --r-card:8px;
+  --r-rail:7px; --r-search:7px; --r-ctl:6px; --r-badge:5px; --r-key:4px; --r-pill:999px;
+  --r-hair:2px;  
+  
+  --h-titlebar:42px; --w-rail:40px; --rail-btn:30px; --gap-island:5px;
+  --h-tab:36px; --h-crumb:28px; --h-status:26px; --h-row:24px; --h-panel-head:36px;
+  --w-panel:300px; --h-btn:24px;  --h-btn-lg:32px;  --h-pill:20px;
+  --h-input:26px; --w-modal:640px;   
+  
+  --font:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+  --fs-caps:11px; --fs-pill:11px; --fs-small:12px; --fs-base:13px; --fs-head:14px; --fs-title:16px; --fs-display:20px;
+  --track-caps:.06em;  
+  --fs-code:13.5px; --lh-code:24px;
+  
+  --dur-spin:.75s; --dur-pop:120ms; --dur-dialog-in:150ms; --dur-dialog-out:100ms; --dur-toast:200ms; --delay-tooltip:500ms;
+  --ease-out:cubic-bezier(.23,1,.32,1);
+  
+  --scrim:rgba(19,20,22,.62);                  
+  --shadow-pop:0 12px 36px rgba(0,0,0,.5);
+  --shadow-float:0 18px 48px rgba(0,0,0,.6);   
+  --shadow-dialog:0 24px 64px rgba(0,0,0,.6);  
+  --shadow-dialog-lg:0 24px 70px rgba(0,0,0,.6);  
+  --shadow-menu:0 12px 32px rgba(0,0,0,.5);    
+  --shadow-window:0 30px 80px rgba(0,0,0,.55); 
+  
+  --ring-island:0 0 0 1px var(--bg-ring); --ring-border:0 0 0 1px var(--border); --ring-gap:0 0 0 2px var(--bg-window);
+  
+  --syn-text:#abb2bf; --syn-kw:#c88da2; --syn-str:#98c379; --syn-num:#d19a66; --syn-fn:#61afef;
+  --syn-var:#e8767f; --syn-cls:#649fc4; --syn-ns:#63b7c0; --syn-key:#e5c07b; --syn-meth:#4fb3be; --syn-com:#939aa6;
+  --syn-brace:#d8b860; --syn-paren:#6cb463; --syn-const:#d4886a;  
+  --alt-kw:#cf8e6d; --alt-str:#6aab73; --alt-fn:#56a8f5; --alt-var:#c77dbb; --alt-com:#7a7e85;  
+  
+  --diff-add-bg:rgba(109,176,131,.17); --diff-add-word:rgba(109,176,131,.38);
+  --diff-del-bg:rgba(244,71,71,.15);   --diff-del-word:rgba(244,71,71,.36);
+  --diff-mod-bg:rgba(83,138,249,.17);  --diff-mod-word:rgba(83,138,249,.38);
+  --conflict-bg:rgba(255,140,0,.17);   --conflict-word:rgba(255,140,0,.34);
+  
+  --stop-bg:rgba(83,138,249,.30);      
+  --stop-line:rgba(83,138,249,.75);    
+  --client-bg:rgba(83,138,249,.18);    
+  --logo-deep:#1b1446; --logo-mid:#2a1d6b; --logo-spark:#fff4d6;   
+  --term-bg:#1e1f22;                   
+  --lang-php:#7e57c2; --lang-js:#d8b860; --lang-sh:#7cbf92; --lang-http:#4fb3be; --lang-ts:#50a8ff;  
+  --tl-red:#ff5f57; --tl-yellow:#febc2e; --tl-green:#28c840;                                          
+  --flame-core:#2e4f94; --flame-plugin:#8a4a22; --flame-vendor:#4a4d55; --flame-internal:#2f6a46;}
+@media (prefers-contrast:more){.zb19{--border:#5a5d63;--text-2:#d2d5db;--text-3:#c4c7cd;--text-dis:#9498a0;--linenum:#9aa2b2}
+.zb19 :focus-visible{outline-width:3px}}
+.zb19 .num{font-variant-numeric:tabular-nums}
+.zb19 *{box-sizing:border-box}
+.zb19{margin:0;background:var(--bg-canvas);color:var(--text);font:400 var(--fs-base)/1.4 var(--font)}
+.zb19 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.zb19 .mono{font-family:var(--mono)}
+@media (prefers-reduced-motion:reduce){.zb19 *{animation:none!important;transition:none!important}}
+.zb19{background:var(--bg-canvas)}
+.zb19{width:1640px;padding:0 0 40px}
+.zb19 .btitle{height:54px;display:flex;align-items:center;gap:16px;padding:0 36px}
+.zb19 .btitle b{font-size:var(--fs-head);font-weight:600}
+.zb19 .btitle span{color:var(--text-3);font-size:var(--fs-base)}
+.zb19 .win{position:relative;margin:0 36px;width:1568px;height:930px;border-radius:var(--r-window);background:var(--bg-window);box-shadow:var(--shadow-window);overflow:hidden;display:flex;flex-direction:column}
+.zb19 svg{flex:none;display:block}
+.zb19 .i{fill:none;stroke-linecap:round;stroke-linejoin:round}
+.zb19 button{font:inherit;color:inherit;cursor:default}
+.zb19 .tb{height:var(--h-titlebar);flex:none;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:0 8px 0 14px;gap:10px}
+.zb19 .tl{display:flex;gap:8px}
+.zb19 .tl i{width:11px;height:11px;border-radius:50%;display:block}
+.zb19 .tbl,.zb19 .tbr{display:flex;align-items:center;gap:6px}
+.zb19 .tbr{justify-content:flex-end;gap:2px}
+.zb19 .ghost{height:28px;border:0;background:transparent;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:8px;padding:0 6px;color:var(--text-2)}
+.zb19 .ghost.sq{width:28px;padding:0;justify-content:center}
+.zb19 .badge{width:20px;height:20px;border-radius:var(--r-badge);background:var(--badge-bg);color:var(--on-primary);font-size:var(--fs-pill);font-weight:700;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+.zb19 .sbox{width:340px;height:28px;border:0;border-radius:var(--r-search);background:var(--bg-field);display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;color:var(--text-3);font-size:var(--fs-base)}
+.zb19 .sbox span{flex:1;text-align:left}
+.zb19 .kbd{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:var(--r-key);border:1px solid var(--border);background:var(--bg-window);color:var(--text-3);font-size:var(--fs-pill);white-space:nowrap}
+.zb19 .chip{height:26px;border-radius:var(--r-pill);background:var(--agent-bg);color:var(--agent);display:inline-flex;align-items:center;gap:6px;padding:0 6px 0 8px;font-size:var(--fs-small);font-weight:500}
+.zb19 .chip em{font-style:normal;height:16px;min-width:16px;padding:0 4px;border-radius:var(--r-pill);background:var(--agent);color:var(--bg-ring);font-size:var(--fs-pill);font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.zb19 .body{flex:1;min-height:0;display:flex;gap:var(--gap-island)}
+.zb19 .rail{width:var(--w-rail);flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding:4px 0 6px}
+.zb19 .rb{position:relative;width:var(--rail-btn);height:var(--rail-btn);border:0;border-radius:var(--r-rail);background:transparent;color:var(--text-2);display:flex;align-items:center;justify-content:center;padding:0}
+.zb19 .rb.on{background:var(--sel);color:var(--text)}
+.zb19 .rb .dot{position:absolute;top:3px;right:3px;width:8px;height:8px;border-radius:50%;background:var(--agent);box-shadow:var(--ring-gap)}
+.zb19 .sp{flex:1}
+.zb19 .isl{background:var(--bg-window);border-radius:var(--r-island);box-shadow:var(--ring-island);display:flex;flex-direction:column;overflow:hidden;min-height:0}
+.zb19 .ph{height:var(--h-panel-head);flex:none;display:flex;align-items:center;gap:4px;padding:0 6px 0 12px;font-weight:600;font-size:var(--fs-head)}
+.zb19 .ph .t{flex:1}
+.zb19 .ib{width:24px;height:24px;border:0;border-radius:var(--r-ctl);background:transparent;color:var(--text-3);display:inline-flex;align-items:center;justify-content:center;padding:0;flex:none}
+.zb19 .ib:hover,.zb19 .hov{background:var(--hover)}
+.zb19 .tr{height:var(--h-row);display:flex;align-items:center;gap:6px;padding-right:8px;font-size:var(--fs-base);color:var(--text);white-space:nowrap;margin:0 4px;border-radius:var(--r-ctl)}
+.zb19 .tr.sel{background:var(--sel)}
+.zb19 .tr .mut{color:var(--text-3);font-size:var(--fs-small)}
+.zb19 .ed{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg-editor)}
+.zb19 .tabs{height:var(--h-tab);flex:none;display:flex;background:var(--bg-editor);box-shadow:inset 0 -1px 0 var(--indent-guide)}
+.zb19 .tab{height:var(--h-tab);display:flex;align-items:center;gap:6px;padding:0 6px 0 12px;color:var(--text-2);font-size:var(--fs-base)}
+.zb19 .tab.on{background:var(--tab-active);box-shadow:inset 0 -2px 0 var(--accent);color:var(--text)}
+.zb19 .tab .x{width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;color:var(--text-3)}
+.zb19 .crumb{height:var(--h-crumb);flex:none;display:flex;align-items:center;gap:4px;padding:0 14px;font-size:var(--fs-small);color:var(--text-3)}
+.zb19 .code{flex:1;min-height:0;overflow:hidden;font:400 var(--fs-code)/var(--lh-code) var(--mono);position:relative}
+.zb19 .ln{display:flex;height:var(--lh-code);white-space:pre}
+.zb19 .ln .g{width:44px;flex:none;display:flex;align-items:center;justify-content:flex-end;gap:4px;padding-right:12px;color:var(--linenum);font-size:var(--fs-base);position:relative;font-variant-numeric:tabular-nums}
+.zb19 .ln .g svg,.zb19 .ln .g .mn{position:absolute;left:6px;top:4px}
+.zb19 .ln.cur{background:var(--row-tint)}
+.zb19 .ln.cur .g{color:var(--text-2)}
+.zb19 .k{color:var(--syn-kw);font-style:italic}
+.zb19 .s{color:var(--syn-str)}
+.zb19 .v{color:var(--syn-var)}
+.zb19 .f{color:var(--syn-fn)}
+.zb19 .c{color:var(--syn-com);font-style:italic}
+.zb19 .n{color:var(--syn-num)}
+.zb19 .t2{color:var(--syn-cls)}
+.zb19 mark{background:var(--match-bg);color:inherit;border-radius:var(--r-key);box-shadow:0 0 0 1px var(--accent);padding:0}
+.zb19 .status{height:var(--h-status);flex:none;display:flex;align-items:center;gap:14px;padding:0 14px;font-size:var(--fs-small);color:var(--text-2)}
+.zb19 .status .r{margin-left:auto;display:flex;gap:14px;align-items:center}
+.zb19 .scrim{position:absolute;inset:0;background:var(--scrim)}
+.zb19 .pop{position:absolute;background:var(--bg-window);border-radius:var(--r-popover);box-shadow:var(--shadow-pop);overflow:hidden;display:flex;flex-direction:column}
+.zb19 .fld{height:32px;border-radius:var(--r-ctl);background:var(--bg-field);box-shadow:inset var(--ring-border);display:flex;align-items:center;gap:8px;padding:0 6px 0 10px;font-size:var(--fs-base);color:var(--text);min-width:0}
+.zb19 .fld.focus{box-shadow:inset 0 0 0 1px var(--accent),0 0 0 2px var(--focus-halo)}
+.zb19 .fld.err{box-shadow:inset 0 0 0 1px var(--err)}
+.zb19 .fld .ph2{color:var(--text-3)}
+.zb19 .fld .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zb19 .caret{display:inline-block;width:1px;height:16px;background:var(--text);vertical-align:middle;margin-left:1px}
+.zb19 .tg{width:var(--h-btn);height:var(--h-btn);border:0;border-radius:var(--r-ctl);background:transparent;color:var(--text-2);display:inline-flex;align-items:center;justify-content:center;font:600 var(--fs-small) var(--font);padding:0;flex:none;position:relative}
+.zb19 .tg.on{background:var(--sel);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent)}
+.zb19 .tg.on::after{content:"";position:absolute;left:6px;right:6px;bottom:3px;height:2px;border-radius:var(--r-hair);background:var(--accent-text)}
+.zb19 .btn{height:var(--h-btn);padding:0 12px;border-radius:var(--r-ctl);border:1px solid var(--border);background:var(--bg-field);color:var(--text);font-size:var(--fs-base);display:inline-flex;align-items:center;gap:6px}
+.zb19 .btn.pri{background:var(--primary);border-color:var(--primary);color:var(--on-primary);font-weight:500}
+.zb19 .focusring{outline:2px solid var(--accent);outline-offset:1px}
+.zb19 .pill{height:var(--h-pill);padding:0 8px;border-radius:var(--r-pill);background:var(--bg-field);color:var(--text-2);font-size:var(--fs-pill);display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.zb19 .cnt{min-width:20px;height:16px;padding:0 6px;border-radius:var(--r-pill);background:var(--bg-hint);color:var(--text-2);font-size:var(--fs-pill);font-weight:600;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+.zb19 .caps{font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-3)}
+.zb19 .mut{color:var(--text-3)}
+.zb19 .t2c{color:var(--text-2)}
+.zb19 .menu{background:var(--bg-window);border-radius:var(--r-popover);box-shadow:var(--shadow-pop);padding:6px;display:flex;flex-direction:column;font-size:var(--fs-base)}
+.zb19 .mi{height:28px;display:flex;align-items:center;gap:10px;padding:0 10px 0 8px;border-radius:var(--r-ctl);color:var(--text);white-space:nowrap}
+.zb19 .mi .ic{width:16px;color:var(--text-2);display:flex}
+.zb19 .mi .lb{flex:1}
+.zb19 .mi .sc{color:var(--text-3);font-size:var(--fs-small);letter-spacing:.04em;min-width:44px;text-align:right;font-variant-numeric:tabular-nums}
+.zb19 .mi .ar{color:var(--text-3);display:flex}
+.zb19 .mi.hov{background:var(--sel)}
+.zb19 .mi.hov .sc,.zb19 .mi.hov .ar,.zb19 .mi.hov .ic{color:var(--text)}
+.zb19 .mi.dis{color:var(--text-dis)}
+.zb19 .mi.dis .ic,.zb19 .mi.dis .sc{color:var(--text-dis);font-variant-numeric:tabular-nums}
+.zb19 .mi.ring{outline:2px solid var(--accent);outline-offset:-2px}
+.zb19 .msep{height:1px;background:var(--border);margin:4px 6px}
+.zb19 .card{background:var(--bg-window);border-radius:var(--r-card);box-shadow:var(--ring-border);display:flex;flex-direction:column;overflow:hidden}
+.zb19 .card>.cap{padding:10px 14px 8px;display:flex;gap:8px;align-items:center;font-size:var(--fs-small);font-weight:600;color:var(--text)}
+.zb19 .card>.cap span{color:var(--text-3);font-weight:400}
+.zb19 .stage{background:var(--bg-ring);padding:16px;flex:1;display:flex;flex-direction:column;gap:8px;position:relative}
+.zb19 .strip{margin:24px 36px 0;display:grid;gap:20px}
+.zb19 .sec{margin:28px 36px 0;font-size:var(--fs-base);font-weight:600;display:flex;gap:10px;align-items:baseline}
+.zb19 .sec span{font-weight:400;color:var(--text-3)}
+.zb19 .bt{height:30px;flex:none;display:flex;align-items:center;gap:2px;padding:0 8px;border-bottom:1px solid var(--border)}
+.zb19 .bt .sepv{width:1px;height:14px;background:var(--border);margin:0 4px}
+.zb19 .bg{height:var(--h-row);display:flex;align-items:center;gap:6px;padding:0 10px 0 8px;font-size:var(--fs-base);white-space:nowrap}
+.zb19 .bg .p{color:var(--text-3);font-size:var(--fs-small);flex:1;overflow:hidden;text-overflow:ellipsis}
+.zb19 .bi{min-height:40px;display:flex;align-items:center;gap:10px;padding:4px 10px 4px 30px;margin:0 4px;border-radius:var(--r-ctl)}
+.zb19 .bi .tx{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.zb19 .bi .d{font-size:var(--fs-base);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zb19 .bi .pv{font:400 var(--fs-small) var(--mono);color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:none}
+.zb19 .bi .ln2{font-size:var(--fs-small);color:var(--text-3);flex:none;font-variant-numeric:tabular-nums}
+.zb19 .bi.sel{background:var(--sel)}
+.zb19 .bi.sel .pv{color:var(--text-2)}
+.zb19 .bi.hv{background:var(--hover)}
+.zb19 .bi.fr{outline:2px solid var(--accent);outline-offset:-2px}
+.zb19 .bi .acts{display:flex;gap:0;flex:none}
+.zb19 .mn{min-width:18px;height:18px;border-radius:var(--r-key);background:var(--accent);color:var(--on-primary);font:700 var(--fs-pill)/18px var(--font);text-align:center;flex:none;padding:0 4px;box-shadow:var(--ring-island)}
+.zb19 .bk{color:var(--accent-text);flex:none;display:flex;width:18px;justify-content:center}
+.zb19 .bi .gl{width:20px;flex:none;display:flex;justify-content:center;margin-left:-4px}
+.zb19 .ln .g{width:58px}
+.zb19 .ln .g .mn{position:absolute;left:10px;top:3px;font-size:var(--fs-pill);height:17px;line-height:17px;min-width:17px}
+.zb19 .ln .g svg.bkm{position:absolute;left:12px;top:3px}
+.zb19 .cell{width:28px;height:28px;border-radius:var(--r-ctl);display:flex;align-items:center;justify-content:center;font:500 var(--fs-base) var(--font);color:var(--text);background:var(--bg-field);box-shadow:inset var(--ring-border);position:relative}
+.zb19 .cell.hv{background:var(--sel);box-shadow:inset 0 0 0 1px var(--accent)}
+.zb19 .cell.use{color:var(--text-dis);background:transparent;text-decoration:line-through}
+.zb19 .cell.use::after{content:"";position:absolute;bottom:3px;width:4px;height:4px;border-radius:50%;background:var(--text-dis)}
+.zb19 .cell.cur{outline:2px solid var(--accent);outline-offset:1px}
+.zb19 .fl{font-size:var(--fs-small);color:var(--text-2);margin-bottom:4px;display:block}
+.zb19 .empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center;padding:20px;flex:1}
+.zb19 .empty b{font-size:var(--fs-base)}
+.zb19 .empty p{margin:0;color:var(--text-2);font-size:var(--fs-base);line-height:1.5}
+.zb19 .tip{background:var(--bg-hint);border-radius:var(--r-ctl);padding:6px 10px;font-size:var(--fs-small);box-shadow:var(--shadow-pop);color:var(--text)}
+</style>
+</helmet>
+<div class="zb19" style="width: 1640px; height: 1595px; position: relative; overflow: hidden">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="p-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></symbol><symbol id="p-bm" viewBox="0 0 24 24"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"></path></symbol><symbol id="p-bot" viewBox="0 0 24 24"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2"></path><path d="M20 14h2"></path><path d="M15 13v2"></path><path d="M9 13v2"></path></symbol><symbol id="p-bug" viewBox="0 0 24 24"><path d="m8 2 1.88 1.88"></path><path d="M14.12 3.88 16 2"></path><path d="M9 7.13v-1a3 3 0 1 1 6 0v1"></path><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"></path><path d="M12 20v-9"></path></symbol><symbol id="p-chd" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></symbol><symbol id="p-chr" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"></path></symbol><symbol id="p-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14a9 3 0 0 0 18 0V5"></path><path d="M3 12a9 3 0 0 0 18 0"></path></symbol><symbol id="p-dots" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle></symbol><symbol id="f-php" viewBox="0 0 16 16"><ellipse cx="8" cy="8" rx="7.9" ry="5.6" fill="#8c7ae6"></ellipse><text x="8" y="10.3" font-family="Inter,sans-serif" font-weight="800" text-anchor="middle" font-size="6.6" font-style="italic" fill="var(--on-primary)">php</text></symbol><symbol id="p-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></symbol><symbol id="p-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></symbol><symbol id="p-git" viewBox="0 0 24 24"><path d="M6 3v12"></path><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></symbol><symbol id="p-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path><path d="M2 12h20"></path></symbol><symbol id="p-hist" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M12 7v5l4 2"></path></symbol><symbol id="p-pen" viewBox="0 0 24 24"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"></path></symbol><symbol id="p-play" viewBox="0 0 24 24"><path d="M6 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L7.5 3.64A1 1 0 0 0 6 4.5z"></path></symbol><symbol id="p-plus" viewBox="0 0 24 24"><path d="M5 12h14"></path><path d="M12 5v14"></path></symbol><symbol id="p-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.8-3.8"></path></symbol><symbol id="p-term" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6"></path><path d="M12 19h8"></path></symbol><symbol id="p-todo" viewBox="0 0 24 24"><path d="m3 17 2 2 4-4"></path><path d="m3 7 2 2 4-4"></path><path d="M13 6h8"></path><path d="M13 12h8"></path><path d="M13 18h8"></path></symbol><symbol id="p-trash" viewBox="0 0 24 24"><path d="M3 6h18"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></symbol><symbol id="p-up" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"></path></symbol><symbol id="p-warn" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path></symbol><symbol id="p-wp" viewBox="0 0 24 24"><circle cx="16" cy="4.5" r="2"></circle><path d="M16 6.5v7.5a6 6 0 0 1-12 0v-3l3 3"></path></symbol><symbol id="p-x" viewBox="0 0 24 24"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></symbol></svg>
+<div class="btitle"><b>19 · Bookmarks</b><span>Tool window · F3 toggle, ⌥F3 mnemonic, ⌃digit jump · grouped by file with line previews</span></div>
+<div class="win" style="height:930px"><header class="tb"><div class="tbl"><div class="tl" aria-hidden="true"><i style="background:var(--tl-red)"></i><i style="background:var(--tl-yellow)"></i><i style="background:var(--tl-green)"></i></div><span style="width:10px"></span>
+<svg width="22" height="22" viewBox="0 0 22 22" role="img" aria-label="Zenith"><defs><linearGradient id="zg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--logo-deep)"></stop><stop offset=".6" stop-color="var(--logo-mid)"></stop><stop offset="1" stop-color="var(--agent)"></stop></linearGradient></defs><rect width="22" height="22" rx="5" fill="url(#zg)"></rect><circle cx="11" cy="6.2" r="1.9" fill="var(--logo-spark)"></circle><path d="M4.2 17.2 11 10.2l6.8 7" stroke="var(--on-primary)" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+<button class="ghost" aria-label="Project lumen-gallery"><span class="badge">LG</span><b style="color:var(--text);font-size:var(--fs-base)">lumen-gallery</b><svg class="i" width="12" height="12" stroke="var(--text-3)" stroke-width="2" aria-hidden="true"><use href="#p-chd"></use></svg></button>
+<button class="ghost" aria-label="Branch feat/column-override"><svg class="i" width="15" height="15" stroke="var(--text-2)" stroke-width="1.7" aria-hidden="true"><use href="#p-git"></use></svg><span>feat/column-override</span><svg class="i" width="12" height="12" stroke="var(--text-3)" stroke-width="2" aria-hidden="true"><use href="#p-chd"></use></svg></button></div>
+<div><button class="sbox" aria-label="Search everywhere" style="border:0"><svg class="i" width="14" height="14" stroke="var(--text-3)" stroke-width="1.7" aria-hidden="true"><use href="#p-search"></use></svg><span>Search everywhere</span><span class="kbd" style="flex:none">⇧⇧</span></button></div>
+<div class="tbr"><button class="ghost"><svg width="14" height="14" viewBox="0 0 16 16"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="var(--lang-php)"></rect><path d="M5 4.5v4.2a3 3 0 0 0 6 0V4.5" stroke="var(--on-primary)" stroke-width="1.8" fill="none" stroke-linecap="round"></path></svg><span>AssetsTest</span><svg class="i" width="12" height="12" stroke="var(--text-3)" stroke-width="2" aria-hidden="true"><use href="#p-chd"></use></svg></button>
+<button class="ghost sq" aria-label="Run"><svg class="i" width="15" height="15" stroke="var(--ok)" stroke-width="1.2" aria-hidden="true" style="fill:var(--ok)"><use href="#p-play"></use></svg></button><button class="ghost sq" aria-label="Debug"><svg class="i" width="16" height="16" stroke="var(--ok)" stroke-width="1.7" aria-hidden="true"><use href="#p-bug"></use></svg></button><span style="width:8px"></span>
+<button class="chip" aria-label="Agents: 1 running, 2 to review"><svg class="i" width="15" height="15" stroke="var(--agent)" stroke-width="1.7" aria-hidden="true"><use href="#p-bot"></use></svg><span>1 running · review</span><em class="num">2</em></button><span style="width:4px"></span><button class="ghost sq" aria-label="Settings"><svg class="i" width="16" height="16" stroke="var(--text-2)" stroke-width="1.7" aria-hidden="true"><use href="#p-gear"></use></svg></button></div></header><div class="body"><nav class="rail" aria-label="Left tool windows"><button class="rb" aria-label="Project" aria-pressed="false" title="Project"><svg class="i" width="17" height="17" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><use href="#p-folder"></use></svg></button><button class="rb" aria-label="Commit" aria-pressed="false" title="Commit"><svg class="i" width="17" height="17" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><use href="#p-git"></use></svg></button><button class="rb" aria-label="Local History" aria-pressed="false" title="Local History"><svg class="i" width="17" height="17" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><use href="#p-hist"></use></svg></button><button class="rb on" aria-label="Bookmarks" aria-pressed="true" title="Bookmarks"><svg class="i" width="17" height="17" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><use href="#p-bm"></use></svg></button><div class="sp"></div><button class="rb" aria-label="TODO" aria-pressed="false" title="TODO"><svg class="i" width="17" height="17" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><use href="#p-todo"></use></svg></button><button class="rb" aria-label="WordPress" aria-pressed="false" title="WordPress"><svg class="i" width="17" height="17" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><use href="#p-wp"></use></svg></button><button class="rb" aria-label="Terminal" aria-pressed="false" title="Terminal"><svg class="i" width="17" height="17" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><use href="#p-term"></use></svg></button></nav><section class="isl" aria-label="Bookmarks" style="width:340px;flex:none"><div class="ph"><span class="t">Bookmarks</span><button class="ib" aria-label="Options"><svg class="i" width="14" height="14" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-dots"></use></svg></button><button class="ib" aria-label="Hide"><svg class="i" width="14" height="14" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-x"></use></svg></button></div><div class="bt"><button class="ib" aria-label="Toggle bookmark at line F3" title="Toggle bookmark F3"><svg class="i" width="15" height="15" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-plus"></use></svg></button><button class="ib" aria-label="Previous bookmark" title="Previous"><svg class="i" width="15" height="15" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-up"></use></svg></button><button class="ib" aria-label="Next bookmark" title="Next"><svg class="i" width="15" height="15" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-chd"></use></svg></button><span class="sepv"></span><button class="ib" aria-label="Rename description" title="Rename"><svg class="i" width="14" height="14" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-pen"></use></svg></button><button class="ib" aria-label="Delete" title="Delete bookmark"><svg class="i" width="14" height="14" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-trash"></use></svg></button><span class="sp"></span><span class="pill">5 bookmarks</span></div><div style="padding:2px 0;overflow:hidden;flex:1"><div class="bg"><svg class="i" width="11" height="11" stroke="var(--text-3)" stroke-width="2" aria-hidden="true"><use href="#p-chd"></use></svg><svg width="16" height="16" aria-hidden="true"><use href="#f-php"></use></svg><b style="font-weight:500">Assets.php</b><span class="p">includes/Core</span><span class="cnt">3</span></div><div class="bi "><span class="gl"><span class="bk" title="Bookmark"><svg class="i" width="15" height="15" stroke="currentColor" stroke-width="1.7" aria-hidden="true" style="fill:currentColor"><use href="#p-bm"></use></svg></span></span><div class="tx"><span class="d">Hook registration</span><span class="pv" style="">add_action( 'wp_enqueue_scripts', [ $this, 'enqueue' ] );</span></div><span class="ln2">:14</span></div><div class="bi sel"><span class="gl"><span class="mn">1</span></span><div class="tx"><span class="d">Enqueue entry bundle</span><span class="pv" style="">wp_enqueue_script( self::HANDLE, $entry['file'], [ 'wp-element' ], LUMEN_VERSION, true );</span></div><span class="ln2">:23</span></div><div class="bi "><span class="gl"><span class="mn">A</span></span><div class="tx"><span class="d" style="color:var(--text-3);font-style:italic">No description</span><span class="pv" style="">public function defer( string $tag, string $handle ): string</span></div><span class="ln2">:26</span></div><div class="bg"><svg class="i" width="11" height="11" stroke="var(--text-3)" stroke-width="2" aria-hidden="true"><use href="#p-chd"></use></svg><svg width="16" height="16" aria-hidden="true"><use href="#f-php"></use></svg><b style="font-weight:500">Rest.php</b><span class="p">includes/Core</span><span class="cnt">1</span></div><div class="bi hv"><span class="gl"><span class="mn">2</span></span><div class="tx"><span class="d">REST route permission</span><span class="pv" style="">'permission_callback' =&gt; [ $this, 'can_edit' ],</span></div><span class="acts"><button class="ib" aria-label="Rename" title="Rename"><svg class="i" width="13" height="13" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-pen"></use></svg></button><button class="ib" aria-label="Delete" title="Delete bookmark"><svg class="i" width="13" height="13" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-trash"></use></svg></button></span></div><div class="bg"><svg class="i" width="11" height="11" stroke="var(--text-3)" stroke-width="2" aria-hidden="true"><use href="#p-chd"></use></svg><svg width="16" height="16" aria-hidden="true"><use href="#f-php"></use></svg><b style="font-weight:500">AssetsTest.php</b><span class="p">tests/Unit</span><span class="cnt">1</span></div><div class="bi "><span class="gl"><span class="bk" title="Bookmark"><svg class="i" width="15" height="15" stroke="currentColor" stroke-width="1.7" aria-hidden="true" style="fill:currentColor"><use href="#p-bm"></use></svg></span></span><div class="tx"><span class="d" style="color:var(--text-3);font-style:italic">No description</span><span class="pv" style="">Functions\expect( 'wp_enqueue_script' )-&gt;once()-&gt;with( 'lumen-gallery' );</span></div><span class="ln2">:31</span></div></div></section><section class="isl ed" aria-label="Editor"><div class="tabs" role="tablist" aria-label="Open files"><div class="tab on" role="tab" aria-selected="true"><svg width="16" height="16" aria-hidden="true"><use href="#f-php"></use></svg><span>Assets.php</span><span class="x"><svg class="i" width="12" height="12" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><use href="#p-x"></use></svg></span></div><div class="tab" role="tab" aria-selected="false"><svg width="16" height="16" aria-hidden="true"><use href="#f-php"></use></svg><span>AssetsTest.php</span><span class="x"><svg class="i" width="12" height="12" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><use href="#p-x"></use></svg></span></div><div class="tab" role="tab" aria-selected="false"><svg width="16" height="16" aria-hidden="true"><use href="#f-php"></use></svg><span>Rest.php</span><span style="width:6px;height:6px;border-radius:50%;background:var(--agent);display:inline-block" aria-label="pending agent changes"></span><span class="x"><svg class="i" width="12" height="12" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><use href="#p-x"></use></svg></span></div><div class="sp"></div><button class="ib" style="margin:6px 8px" aria-label="More"><svg class="i" width="14" height="14" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-dots"></use></svg></button></div><nav class="crumb" aria-label="Breadcrumbs"><span>lumen-gallery</span><svg class="i" width="11" height="11" stroke="var(--text-dis)" stroke-width="2" aria-hidden="true"><use href="#p-chr"></use></svg><span>includes</span><svg class="i" width="11" height="11" stroke="var(--text-dis)" stroke-width="2" aria-hidden="true"><use href="#p-chr"></use></svg><span>Core</span><svg class="i" width="11" height="11" stroke="var(--text-dis)" stroke-width="2" aria-hidden="true"><use href="#p-chr"></use></svg><span>Assets.php</span><svg class="i" width="11" height="11" stroke="var(--text-dis)" stroke-width="2" aria-hidden="true"><use href="#p-chr"></use></svg><span>Assets</span><svg class="i" width="11" height="11" stroke="var(--text-dis)" stroke-width="2" aria-hidden="true"><use href="#p-chr"></use></svg><span>enqueue()</span></nav><div class="code"><div class="ln"><div class="g">1</div><div>&lt;?php</div></div><div class="ln"><div class="g">2</div><div><span class="k">namespace</span> <span class="t2">Lumen</span>\<span class="t2">Gallery</span>\<span class="t2">Core</span>;</div></div><div class="ln"><div class="g">3</div><div></div></div><div class="ln"><div class="g">4</div><div><span class="k">use</span> <span class="t2">Lumen</span>\<span class="t2">Gallery</span>\<span class="t2">Support</span>\<span class="t2">Manifest</span>;</div></div><div class="ln"><div class="g">5</div><div></div></div><div class="ln"><div class="g">6</div><div><span class="k">final</span> <span class="k">class</span> <span class="t2">Assets</span></div></div><div class="ln"><div class="g">7</div><div>{</div></div><div class="ln"><div class="g">8</div><div>    <span class="k">private</span> <span class="k">const</span> <span class="t2">HANDLE</span> = <span class="s">'lumen-gallery'</span>;</div></div><div class="ln"><div class="g">9</div><div></div></div><div class="ln"><div class="g">10</div><div>    <span class="k">public</span> <span class="k">function</span> <span class="f">__construct</span>( <span class="k">private</span> <span class="t2">Manifest</span> <span class="v">$manifest</span> ) {}</div></div><div class="ln"><div class="g">11</div><div></div></div><div class="ln"><div class="g">12</div><div>    <span class="k">public</span> <span class="k">function</span> <span class="f">register</span>(): <span class="k">void</span></div></div><div class="ln"><div class="g">13</div><div>    {</div></div><div class="ln"><div class="g"><svg class="bkm i" width="16" height="16" stroke="var(--accent-text)" stroke-width="1.7" style="fill:var(--accent-text)" aria-label="Bookmark"><use href="#p-bm"></use></svg>14</div><div>        <span class="f">add_action</span>( <span class="s">'wp_enqueue_scripts'</span>, [ <span class="v">$this</span>, <span class="s">'enqueue'</span> ] );</div></div><div class="ln"><div class="g">15</div><div>        <span class="f">add_filter</span>( <span class="s">'script_loader_tag'</span>, [ <span class="v">$this</span>, <span class="s">'defer'</span> ], <span class="n">10</span>, <span class="n">2</span> );</div></div><div class="ln"><div class="g">16</div><div>    }</div></div><div class="ln"><div class="g">17</div><div></div></div><div class="ln cur"><div class="g">18</div><div>    <span class="k">public</span> <span class="k">function</span> <span class="f">enqueue</span>(): <span class="k">void</span></div></div><div class="ln"><div class="g">19</div><div>    {</div></div><div class="ln"><div class="g">20</div><div>        <span class="v">$entry</span> = <span class="v">$this</span>-&gt;manifest-&gt;<span class="f">entry</span>( <span class="s">'assets/js/gallery.ts'</span> );</div></div><div class="ln"><div class="g">21</div><div></div></div><div class="ln"><div class="g">22</div><div>        <span class="f">wp_enqueue_style</span>( <span class="k">self</span>::<span class="t2">HANDLE</span>, <span class="v">$entry</span>[<span class="s">'css'</span>], [], LUMEN_VERSION );</div></div><div class="ln"><div class="g"><span class="mn">1</span>23</div><div>        <span class="f">wp_enqueue_script</span>( <span class="k">self</span>::<span class="t2">HANDLE</span>, <span class="v">$entry</span>[<span class="s">'file'</span>], [ <span class="s">'wp-element'</span> ], LUMEN_VERSION, <span class="k">true</span> );</div></div><div class="ln"><div class="g">24</div><div>    }</div></div><div class="ln"><div class="g">25</div><div></div></div><div class="ln"><div class="g"><span class="mn">A</span>26</div><div>    <span class="k">public</span> <span class="k">function</span> <span class="f">defer</span>( <span class="k">string</span> <span class="v">$tag</span>, <span class="k">string</span> <span class="v">$handle</span> ): <span class="k">string</span></div></div><div class="ln"><div class="g">27</div><div>    {</div></div><div class="ln"><div class="g">28</div><div>        <span class="k">return</span> <span class="v">$handle</span> === <span class="k">self</span>::<span class="t2">HANDLE</span> ? <span class="f">str_replace</span>( <span class="s">' src'</span>, <span class="s">' defer src'</span>, <span class="v">$tag</span> ) : <span class="v">$tag</span>;</div></div><div class="ln"><div class="g">29</div><div>    }</div></div><div class="ln"><div class="g">30</div><div>}</div></div></div></section><nav class="rail" aria-label="Right tool windows"><button class="rb" aria-label="Agents" aria-pressed="false" title="Agents"><svg class="i" width="17" height="17" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><use href="#p-bot"></use></svg></button><button class="rb" aria-label="Database" aria-pressed="false" title="Database"><svg class="i" width="17" height="17" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><use href="#p-db"></use></svg></button><button class="rb" aria-label="HTTP Client" aria-pressed="false" title="HTTP Client"><svg class="i" width="17" height="17" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><use href="#p-globe"></use></svg></button><div class="sp"></div><button class="rb" aria-label="Notifications" aria-pressed="false" title="Notifications"><svg class="i" width="17" height="17" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><use href="#p-bell"></use></svg></button></nav></div><footer class="status"><span style="color:var(--warn)"><svg class="i" width="14" height="14" stroke="var(--warn)" stroke-width="1.7" aria-hidden="true"><use href="#p-warn"></use></svg> 1</span><span style="color:var(--agent)"><svg class="i" width="14" height="14" stroke="var(--agent)" stroke-width="1.7" aria-hidden="true"><use href="#p-bot"></use></svg> Claude Code waiting for review</span><div class="r"><span>PHP 8.5 · docker</span><span class="num">13:9</span><span>UTF-8</span><span>LF</span><span>4 spaces</span></div></footer><div class="pop" style="left:452px;top:548px;width:344px;padding:12px 14px 12px"><div style="display:flex;align-items:center;gap:8px;margin-bottom:10px"><b style="font-size:var(--fs-base)">Bookmark with mnemonic</b><span style="margin-left:auto" class="kbd">⌥F3</span></div><div style="display:grid;grid-template-columns:repeat(10,28px);gap:4px"><div class="cell  num">0</div><div class="cell use num">1</div><div class="cell use num">2</div><div class="cell  num">3</div><div class="cell  num">4</div><div class="cell  num">5</div><div class="cell  num">6</div><div class="cell  num">7</div><div class="cell  num">8</div><div class="cell  num">9</div><div class="cell use">A</div><div class="cell ">B</div><div class="cell hv cur">C</div><div class="cell ">D</div><div class="cell ">E</div><div class="cell ">F</div><div class="cell ">G</div><div class="cell ">H</div><div class="cell ">I</div><div class="cell ">J</div><div class="cell ">K</div><div class="cell ">L</div><div class="cell ">M</div><div class="cell ">N</div><div class="cell ">O</div><div class="cell ">P</div><div class="cell ">Q</div><div class="cell ">R</div><div class="cell ">S</div><div class="cell ">T</div><div class="cell ">U</div><div class="cell ">V</div><div class="cell ">W</div><div class="cell ">X</div><div class="cell ">Y</div><div class="cell ">Z</div></div><div style="display:flex;flex-direction:column;gap:4px;margin-top:10px;font-size:var(--fs-small);color:var(--text-2)"><span style="display:flex;gap:6px;align-items:center"><span class="cell use num" style="width:18px;height:18px;font-size:var(--fs-pill)">1</span> struck through with a dot: already used, picking it moves that bookmark here</span><span>Type a key or use arrows · <span class="kbd">↵</span> set · <span class="kbd">⎋</span> cancel</span></div></div></div><div class="sec">Other states<span>mnemonic picker (open above) marks used keys with strike-through and a dot</span></div><div class="strip" style="grid-template-columns:repeat(4,1fr)"><div class="card" style="height:500px"><div class="cap">Add / edit dialog<span>description, mnemonic, conflict warning</span></div><div class="stage"><div style="position:relative;flex:1;display:flex;align-items:center"><div style="position:absolute;inset:0;background:var(--scrim)"></div><div class="pop" style="position:relative;width:100%;margin-top:6px"><div style="padding:16px 16px 12px;display:flex;flex-direction:column;gap:12px"><div style="display:flex;align-items:center"><b style="font-size:var(--fs-base)">Edit Bookmark</b><button class="ib" style="margin-left:auto" aria-label="Close"><svg class="i" width="14" height="14" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-x"></use></svg></button></div>
+<div style="display:flex;gap:6px;align-items:center;font-size:var(--fs-small);color:var(--text-2)"><svg width="14" height="14" aria-hidden="true"><use href="#f-php"></use></svg><span class="mono" style="font-size:var(--fs-small)">includes/Core/Assets.php:23</span></div>
+<div><label class="fl">Description</label><div class="fld focus" style="height:32px"><span style="flex:1">Enqueue entry bundle<span class="caret"></span></span></div></div>
+<div><label class="fl">Mnemonic</label><div style="display:flex;gap:8px;align-items:center"><div class="fld" style="width:84px"><span class="mn" style="margin-left:-2px">A</span><span style="flex:1"></span><svg class="i" width="12" height="12" stroke="var(--text-3)" stroke-width="2" aria-hidden="true"><use href="#p-chd"></use></svg></div><span style="font-size:var(--fs-small);color:var(--text-2)">0 to 9 or A to Z, or none</span></div>
+<div style="display:flex;gap:8px;margin-top:8px;padding:8px 10px;border-radius:var(--r-ctl);background:var(--warn-bg);font-size:var(--fs-small);color:var(--text);align-items:flex-start"><svg class="i" width="14" height="14" stroke="var(--warn)" stroke-width="1.5" aria-hidden="true"><use href="#p-warn"></use></svg><span><b style="font-weight:600">A is already used</b> by Assets.php:26. Saving moves A to this line.</span></div></div>
+<div style="display:flex;gap:8px;align-items:center;margin-top:2px"><button class="btn" style="border-color:transparent;background:transparent;color:var(--err-soft-2);padding-left:0"><svg class="i" width="13" height="13" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-trash"></use></svg> Remove</button><span class="sp"></span><button class="btn">Cancel <span class="kbd">⎋</span></button><button class="btn pri">Save <span class="kbd" style="background:rgba(255,255,255,.16);color:var(--on-primary);border-color:transparent">↵</span></button></div></div></div></div></div></div><div class="card" style="height:500px"><div class="cap">Empty<span>no bookmarks, shortcuts listed</span></div><div class="stage"><div style="background:var(--bg-window);border-radius:var(--r-island);box-shadow:var(--ring-island);flex:1;display:flex;flex-direction:column;overflow:hidden"><div class="ph"><span class="t">Bookmarks</span><button aria-label="Options" class="ib"><svg class="i" width="14" height="14" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-dots"></use></svg></button><button aria-label="Hide" class="ib"><svg class="i" width="14" height="14" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-x"></use></svg></button></div><div class="bt"><button class="ib" aria-label="Toggle bookmark"><svg class="i" width="15" height="15" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-plus"></use></svg></button><button aria-label="Move up" class="ib" style="opacity:.4" aria-disabled="true"><svg class="i" width="15" height="15" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-up"></use></svg></button><button aria-label="Move down" class="ib" style="opacity:.4" aria-disabled="true"><svg class="i" width="15" height="15" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-chd"></use></svg></button></div><div class="empty"><svg class="i" width="28" height="28" stroke="var(--text-dis)" stroke-width="1.4" aria-hidden="true"><use href="#p-bm"></use></svg><b>No bookmarks yet</b><p>Mark a line to jump back to it later. Bookmarks are saved per project.</p><div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;align-items:flex-start;font-size:var(--fs-small);color:var(--text-2)"><span><span class="kbd">F3</span> toggle at line</span><span><span class="kbd">⌥F3</span> toggle with mnemonic</span><span><span class="kbd">⌃1</span> to <span class="kbd">⌃9</span> jump to mnemonic</span></div></div></div></div></div><div class="card" style="height:500px"><div class="cap">List row states<span>normal, hover, selected, focus, rename, unresolved</span></div><div class="stage"><div style="background:var(--bg-window);border-radius:var(--r-island);box-shadow:var(--ring-island);flex:1;padding:6px 0"><div class="bi "><span class="gl"><span class="bk" title="Bookmark"><svg class="i" width="15" height="15" stroke="currentColor" stroke-width="1.7" aria-hidden="true" style="fill:currentColor"><use href="#p-bm"></use></svg></span></span><div class="tx"><span class="d">Hook registration</span><span class="pv" style="">add_action( 'wp_enqueue_scripts', [ $this, 'enqueue' ] );</span></div><span class="ln2">:14</span></div><div class="mut" style="font-size:var(--fs-small);padding:0 6px 6px 10px">Normal: glyph + description + line, never colour alone</div><div class="bi hv"><span class="gl"><span class="mn">1</span></span><div class="tx"><span class="d">Enqueue entry bundle</span><span class="pv" style="">wp_enqueue_script( self::HANDLE, $entry['file'], [ 'wp-element' ], LUMEN_VERSION, true );</span></div><span class="acts"><button class="ib" aria-label="Rename" title="Rename"><svg class="i" width="13" height="13" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-pen"></use></svg></button><button class="ib" aria-label="Delete" title="Delete bookmark"><svg class="i" width="13" height="13" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><use href="#p-trash"></use></svg></button></span></div><div class="mut" style="font-size:var(--fs-small);padding:0 6px 6px 10px">Hover: rename and delete appear in place of the line</div><div class="bi sel"><span class="gl"><span class="mn">1</span></span><div class="tx"><span class="d">Enqueue entry bundle</span><span class="pv" style="">wp_enqueue_script( self::HANDLE, $entry['file'], [ 'wp-element' ], LUMEN_VERSION, true );</span></div><span class="ln2">:23</span></div><div class="mut" style="font-size:var(--fs-small);padding:0 6px 6px 10px">Selected: preview brightens</div><div class="bi sel fr"><span class="gl"><span class="mn">A</span></span><div class="tx"><span class="d" style="color:var(--text-3);font-style:italic">No description</span><span class="pv" style="">public function defer( string $tag, string $handle ): string</span></div><span class="ln2">:26</span></div><div class="mut" style="font-size:var(--fs-small);padding:0 6px 6px 10px">Keyboard focus ring, no description set</div><div class="bi sel"><span class="gl"><span class="mn">1</span></span><div class="tx"><span class="fld focus" style="height:24px;padding:0 6px;margin:-2px 0 2px;box-shadow:inset 0 0 0 1px var(--accent),0 0 0 2px var(--focus-halo)"><span style="flex:1">Enqueue entry bundle<span class="caret" style="height:14px"></span></span></span><span class="pv" style=""></span></div><span class="ln2">:23</span></div><div class="mut" style="font-size:var(--fs-small);padding:0 6px 6px 10px">Renaming inline: Enter saves, Esc cancels</div><div class="bi "><span class="gl"><span class="bk" title="Bookmark"><svg class="i" width="15" height="15" stroke="currentColor" stroke-width="1.7" aria-hidden="true" style="fill:currentColor"><use href="#p-bm"></use></svg></span></span><div class="tx"><span class="d">Old hook name</span><span class="pv" style="font-family:var(--font);color:var(--warn)">line changed since last open, nearest match :31</span></div><span class="ln2" style="color:var(--warn);display:flex;gap:4px;align-items:center"><svg class="i" width="13" height="13" stroke="var(--warn)" stroke-width="1.5" aria-hidden="true"><use href="#p-warn"></use></svg>:44</span></div><div class="mut" style="font-size:var(--fs-small);padding:0 6px 6px 10px">Unresolved: content hash no longer matches</div></div></div></div><div class="card" style="height:500px"><div class="cap">Gutter glyphs<span>what the editor shows</span></div><div class="stage"><div style="background:var(--bg-editor);border-radius:var(--r-card);box-shadow:var(--ring-island);overflow:hidden;position:relative"><div class="ln"><div class="g">12</div><div>    <span class="k">public</span> <span class="k">function</span> <span class="f">register</span>(): <span class="k">void</span></div></div><div class="ln"><div class="g">13</div><div>    {</div></div><div class="ln"><div class="g"><svg class="bkm i" width="16" height="16" stroke="var(--accent-text)" stroke-width="1.7" style="fill:var(--accent-text)"><use href="#p-bm"></use></svg>14</div><div>        <span class="f">add_action</span>( <span class="s">'wp_enqueue_scripts'</span>, [ <span class="v">$this</span>, <span class="s">'enqueue'</span> ] );</div></div><div class="ln"><div class="g">15</div><div>        <span class="f">add_filter</span>( <span class="s">'script_loader_tag'</span>, [ <span class="v">$this</span>, <span class="s">'defer'</span> ], <span class="n">10</span>, <span class="n">2</span> );</div></div><div class="ln cur"><div class="g"><span class="mn">1</span>16</div><div>    }</div></div><div class="ln"><div class="g">17</div><div></div></div><div class="ln"><div class="g"><span class="mn">A</span>18</div><div>    <span class="k">public</span> <span class="k">function</span> <span class="f">enqueue</span>(): <span class="k">void</span></div></div><div class="ln"><div class="g">19</div><div>    {</div></div><div class="ln"><div class="g">20</div><div>        <span class="v">$entry</span> = <span class="v">$this</span>-&gt;manifest-&gt;<span class="f">entry</span>( <span class="s">'assets/js/gallery.ts'</span> );</div></div><div class="tip" style="position:absolute;left:56px;top:84px;display:flex;flex-direction:column;gap:2px"><b style="font-weight:600">Bookmark 1 · Enqueue entry bundle</b><span class="mut">Assets.php:16 · <span class="kbd">⌃1</span> jump here</span></div></div><div style="display:flex;flex-direction:column;gap:8px;font-size:var(--fs-small);color:var(--text-2);margin-top:6px"><span style="display:flex;gap:8px;align-items:center"><span class="bk" title="Bookmark"><svg class="i" width="15" height="15" stroke="currentColor" stroke-width="1.7" aria-hidden="true" style="fill:currentColor"><use href="#p-bm"></use></svg></span> Anonymous: bookmark glyph, F3</span><span style="display:flex;gap:8px;align-items:center"><span class="mn">1</span> Digit mnemonic, jump with ⌃ + digit</span><span style="display:flex;gap:8px;align-items:center"><span class="mn">A</span> Letter mnemonic, picker from ⌥F3</span><span style="display:flex;gap:8px;align-items:center"><span class="focusring" style="width:18px;height:18px;border-radius:var(--r-key);display:block"></span> Gutter glyph focus ring (tabbable from the editor)</span><span class="mut">Glyphs are 16 px in a 44 px gutter; hit area 24 x 24 px. Digit/letter vs glyph shape tells types apart without colour.</span></div></div></div></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1640,"height":1595}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>
