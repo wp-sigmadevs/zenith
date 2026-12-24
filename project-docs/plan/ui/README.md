@@ -47,6 +47,7 @@ Each plan ends with §10 Open questions (about 300 in total). Answer the ones fo
 - Mockup gap audit 2026-12-24 (102 boards against the code, build chunks, owner decisions): [feedback/2026-12-24-mockup-gap-audit.md](feedback/2026-12-24-mockup-gap-audit.md).
 - Beta.5 build plans 2026-12-24: [updater rate limit](feedback/2026-12-24-updater-rate-limit-plan.md), [shared look S1, S3, S4](feedback/2026-12-24-shared-look-plan.md), [Settings window restyle](feedback/2026-12-24-settings-restyle-plan.md) (approved).
 - Upstream merge to `61d40031a8`, plan and owner decisions: [feedback/2026-12-24-upstream-merge-plan.md](feedback/2026-12-24-upstream-merge-plan.md).
+- What's New notice and page (approved): [feedback/2026-12-24-whats-new-plan.md](feedback/2026-12-24-whats-new-plan.md).
 - Menus against the menu boards 2026-12-24: [feedback/2026-12-24-menu-board-diff.md](feedback/2026-12-24-menu-board-diff.md).
 - Owner app feedback 2026-12-02 (12 items, screenshots, batches, status): [feedback/2026-12-02.md](feedback/2026-12-02.md).
 
