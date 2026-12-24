@@ -1,5 +1,5 @@
 <!-- Written by the lead-engineer agent (Opus), 2026-12-24; saved unchanged by the main session. -->
-> Status 2026-12-24: audit only, nothing built. The owner has not answered the decisions in section 6 yet.
+> Status 2026-12-24: audit only, nothing built. The owner agreed on 2026-12-24 to the recommendations for Q1, Q2, Q3, Q4, Q7, Q8 and Q9 in section 6. Q5, Q6 and Q10 to Q13 were not asked one by one; the owner was told the recommendations would be followed.
 > Rows tagged `[p]` rest on plan tables from 2026-11-30: re-read the code before building one.
 
 # Mockup gap audit: 102 boards against the code
