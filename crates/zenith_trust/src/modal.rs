@@ -243,7 +243,7 @@ fn scrolling_body(
     let reachable = overflows || focus.is_focused(window);
     let line = window.line_height();
     let (measured, down, up) = (scroll.clone(), scroll.clone(), scroll.clone());
-    v_flex()
+    let body = v_flex()
         // The overflow is only known after layout: draw once more when it changes.
         .on_children_prepainted(move |_, window, cx| {
             if (measured.max_offset().y > px(0.)) != overflows {
@@ -272,12 +272,13 @@ fn scrolling_body(
                 .text_color(cx.theme().colors().text_muted)
                 .child(BODY),
         )
-        .child(bullets(legacy, cx))
-        .custom_scrollbars(
-            Scrollbars::always_visible(ScrollAxes::Vertical).tracked_scroll_handle(&scroll),
-            window,
-            cx,
-        )
+        .child(bullets(legacy, cx));
+    // The bar sits on a parent that does not scroll; on `body` it would move with the text.
+    v_flex().min_h_0().child(body).custom_scrollbars(
+        Scrollbars::always_visible(ScrollAxes::Vertical).tracked_scroll_handle(&scroll),
+        window,
+        cx,
+    )
 }
 
 /// Scrolls by `dy` (positive = down), within the limits.
@@ -1045,6 +1046,31 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(!restricted(&project, cx), "Enter on the body still trusts");
+    }
+
+    /// The thumb is the only 6 px wide quad; it is painted only while the body overflows.
+    #[gpui::test]
+    async fn test_the_scrollbar_thumb_follows_the_scroll(cx: &mut TestAppContext) {
+        let (_, workspace, cx) = open(&[path!("/dl/shop")], &[], cx).await;
+        cx.simulate_resize(gpui::size(px(1000.), px(400.)));
+        open_modal(&workspace, cx);
+        let thumb = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.update(|window, _| {
+                let width = px(6.).scale(window.scale_factor());
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .find(|quad| quad.bounds.size.width == width)
+                    .map(|quad| quad.bounds.origin.y)
+            })
+        };
+        let before = thumb(cx).expect("thumb");
+        cx.simulate_keystrokes("tab down");
+        assert!(thumb(cx).expect("thumb") > before, "the thumb moved down");
+        cx.simulate_resize(gpui::size(px(1000.), px(1000.)));
+        draw(cx);
+        assert!(thumb(cx).is_none(), "no thumb when everything fits");
     }
 
     #[gpui::test]
