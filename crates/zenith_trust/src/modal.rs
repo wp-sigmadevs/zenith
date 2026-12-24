@@ -465,8 +465,12 @@ fn scope_row(
                     d.child(Label::new("Trust all projects in").size(LabelSize::Custom(T::FS_BASE)))
                         .child(
                             div()
+                                .id("zenith-trust-parents-path")
                                 .debug_selector(|| "zenith-trust-parents-path".into())
                                 .max_w_full()
+                                // About four lines, then it scrolls: the buttons stay in view.
+                                .max_h(px(72.))
+                                .overflow_y_scroll()
                                 .font_buffer(cx)
                                 .text_size(T::FS_SMALL)
                                 .child(label.clone()),
@@ -1115,6 +1119,12 @@ mod tests {
         let path = cx.debug_bounds("zenith-trust-parents-path").expect("path");
         assert!(path.right() <= label.right(), "{path:?} in {label:?}");
         assert!(path.size.height > px(24.), "wrapped, not cut: {path:?}");
+
+        cx.simulate_resize(gpui::size(px(360.), px(400.)));
+        draw(cx);
+        let modal = cx.debug_bounds("zenith-trust-modal").expect("modal");
+        let footer = cx.debug_bounds("zenith-trust-footer").expect("footer");
+        assert!(footer.bottom() <= modal.bottom(), "{footer:?} in {modal:?}");
     }
 
     #[test]

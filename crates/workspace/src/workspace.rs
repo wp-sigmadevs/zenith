@@ -23736,6 +23736,7 @@ mod zenith_first_window_tests {
 
     #[gpui::test]
     async fn zenith_first_window_ignores_the_splash_size(cx: &mut TestAppContext) {
+        super::tests::init_test(cx);
         let card = Bounds::new(gpui::point(px(100.), px(100.)), size(px(640.), px(400.)));
         let splash = cx
             .update(|cx| {
@@ -23755,22 +23756,26 @@ mod zenith_first_window_tests {
             .expect("active");
         cx.run_until_parked();
 
-        let async_cx = cx.to_async();
-        let options = zenith_first_window(WindowOptions::default(), &async_cx);
-        let window = async_cx
-            .open_window(options, |_, cx| cx.new(|_| Empty))
+        let opened = cx
+            .update(|cx| {
+                let app_state = AppState::test(cx);
+                Workspace::new_local(vec![], app_state, None, None, None, OpenMode::Activate, cx)
+            })
             .await
-            .expect("window");
-        let opened = window
-            .update(cx, |_, window, _| window.bounds().size)
+            .expect("project window");
+        let bounds = opened
+            .window
+            .update(cx, |_, window, _| window.bounds())
             .expect("bounds");
-        assert_ne!(opened, card.size);
+        assert_ne!(bounds.size, card.size);
 
+        let later = zenith_first_window(WindowOptions::default(), &cx.to_async());
+        assert_eq!(later.window_bounds, None, "later windows still cascade");
         let saved = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(card)),
             ..Default::default()
         };
-        let kept = zenith_first_window(saved, &async_cx).window_bounds;
+        let kept = zenith_first_window(saved, &cx.to_async()).window_bounds;
         assert_eq!(kept, Some(WindowBounds::Windowed(card)), "saved bounds win");
     }
 }
