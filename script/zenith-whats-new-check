@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Check that the What's New page can read the notes of a Zenith tag: <notes dir>/zenith-v<VERSION>.md needs a
+# `Released: YYYY-MM-DD` line above `## Release body`, and in that body at least one of `### New`, `### Improved`,
+# `### Fixed`, none of them empty or repeated, and no picture.
+# Usage: zenith-whats-new-check VERSION [NOTES_DIR]   Silent on success; rc 1 with a message on stderr otherwise.
+set -euo pipefail
+export LC_ALL=C
+v=${1:-}
+dir=${2:-project-docs/docs/release-notes}
+die() { echo "zenith-whats-new-check: $*" >&2; exit 1; }
+
+[[ "$v" =~ ^[0-9A-Za-z.-]+$ ]] || die "bad version"
+f="$dir/zenith-v$v.md"
+
+# The body comes from zenith-release-notes (with a one-line template), so both read the same section of the file.
+tpl=$(mktemp)
+trap 'rm -f "$tpl"' EXIT
+echo '@CHANGELOG@' > "$tpl"
+body=$("$(dirname "$0")/zenith-release-notes" "$v" o/r "$dir" "$tpl") || die "cannot read the release body of $f"
+
+released=$(awk '/^ *(```|~~~)/{c=!c; next} !c&&/^## Release body[[:space:]]*$/{exit} !c&&/^Released:/{print}' "$f")
+[[ -n "$released" ]] || die "$f: no 'Released: YYYY-MM-DD' line above '## Release body'"
+[[ "$released" =~ ^Released:\ ([0-9]{4})-([0-9]{2})-([0-9]{2})[[:space:]]*$ ]] ||
+  die "$f: bad Released line (need one 'Released: YYYY-MM-DD'): $released"
+y=$((10#${BASH_REMATCH[1]}))
+m=$((10#${BASH_REMATCH[2]}))
+d=$((10#${BASH_REMATCH[3]}))
+days=(0 31 28 31 30 31 30 31 31 30 31 30 31)
+if ((y % 4 == 0 && (y % 100 != 0 || y % 400 == 0))); then days[2]=29; fi
+((m >= 1 && m <= 12 && d >= 1 && d <= days[m])) || die "$f: Released is not a real date: $released"
+
+# No pictures yet, inside code fences too.
+if grep -qiF -e '![' -e '<img' <<<"$body"; then die "$f: the release body has an image ('![' or '<img')"; fi
+
+# A section runs to the next heading of level 1 to 3; headings inside code fences are text.
+problem=$(awk '
+  function close_section() { if (name != "" && !content) { print "empty section: ### " name; failed = 1; exit } name = "" }
+  /^ *(```|~~~)/ { c = !c; next }
+  !c && /^ *##?#?([ \t\r]|$)/ {
+    close_section()
+    if ($0 ~ /^### (New|Improved|Fixed)[ \t\r]*$/) {
+      name = $2; sub(/\r$/, "", name); content = 0; found++
+      if (seen[name]++) { print "repeated section: ### " name; failed = 1; exit }
+    }
+    next
+  }
+  /[^ \t\r]/ { content = 1 }
+  END { if (failed) exit; close_section(); if (!failed && !found) print "none of ### New, ### Improved, ### Fixed" }
+' <<<"$body")
+[[ -z "$problem" ]] || die "$f: $problem"
