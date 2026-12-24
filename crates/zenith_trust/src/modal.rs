@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, Context, FocusHandle, Focusable, FontWeight, KeyContext, Pixels, Role,
     ScrollHandle, SharedString, Window, point, px,
 };
-use ui::{ToggleState, prelude::*};
+use ui::{ScrollAxes, Scrollbars, ToggleState, WithScrollbar as _, prelude::*};
 use workspace::security_modal::SecurityModal;
 use zenith_ui::{Badge, FocusRingExt as _, InlineMessage, Tone, ZButton, ZCheckbox, tokens as T};
 
@@ -235,8 +235,8 @@ fn scrolling_body(
     legacy: bool,
     focus: FocusHandle,
     scroll: ScrollHandle,
-    window: &Window,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
     let overflows = scroll.max_offset().y > px(0.);
     // Still tracked while focused, so a window made taller does not strand Enter and Escape.
@@ -273,6 +273,11 @@ fn scrolling_body(
                 .child(BODY),
         )
         .child(bullets(legacy, cx))
+        .custom_scrollbars(
+            Scrollbars::always_visible(ScrollAxes::Vertical).tracked_scroll_handle(&scroll),
+            window,
+            cx,
+        )
 }
 
 /// Scrolls by `dy` (positive = down), within the limits.
