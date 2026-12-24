@@ -5,9 +5,11 @@ The workflow puts the "Release body" section below on the release page, above th
 
 Items marked UNVERIFIED have no source in the repo; resolve or delete them before publishing.
 
+Released: 2026-12-09
+
 ## Release body
 
-### What is new
+### New
 
 **IDE support for Claude Code**
 
