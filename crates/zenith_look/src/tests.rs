@@ -15,7 +15,10 @@ fn test_every_icon_the_theme_names_is_bundled() {
         .map(|path| path[ICONS_PREFIX.len()..].to_string())
         .collect();
     let theme: serde_json::Value = serde_json::from_slice(
-        &assets.load(&format!("{ICONS_PREFIX}{THEME_FILE}")).unwrap().unwrap(),
+        &assets
+            .load(&format!("{ICONS_PREFIX}{THEME_FILE}"))
+            .unwrap()
+            .unwrap(),
     )
     .unwrap();
     let mut named = Vec::new();
@@ -25,7 +28,11 @@ fn test_every_icon_the_theme_names_is_bundled() {
         .iter()
         .filter(|path| !files.contains(path.trim_start_matches("./")))
         .collect();
-    assert!(missing.is_empty(), "missing: {:?}", &missing[..missing.len().min(5)]);
+    assert!(
+        missing.is_empty(),
+        "missing: {:?}",
+        &missing[..missing.len().min(5)]
+    );
 }
 
 fn collect_paths(value: &serde_json::Value, out: &mut Vec<String>) {
@@ -106,7 +113,12 @@ fn test_indent_item_follows_the_active_editor(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("zenith-indent").is_some(), "drawn");
     let indicator = root.read_with(cx, |root, _| root.indicator.clone());
-    assert_eq!(indicator.read_with(cx, |item, cx| item.label(cx)).as_deref(), Some("4 spaces"));
+    assert_eq!(
+        indicator
+            .read_with(cx, |item, cx| item.label(cx))
+            .as_deref(),
+        Some("4 spaces")
+    );
 
     cx.update(|_, cx| {
         cx.update_global::<settings::SettingsStore, _>(|store, cx| {
@@ -115,7 +127,12 @@ fn test_indent_item_follows_the_active_editor(cx: &mut gpui::TestAppContext) {
             });
         });
     });
-    assert_eq!(indicator.read_with(cx, |item, cx| item.label(cx)).as_deref(), Some("Tab"));
+    assert_eq!(
+        indicator
+            .read_with(cx, |item, cx| item.label(cx))
+            .as_deref(),
+        Some("Tab")
+    );
 }
 
 struct Root {
@@ -124,7 +141,11 @@ struct Root {
 }
 
 impl gpui::Render for Root {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
         use gpui::{ParentElement as _, Styled as _};
         gpui::div()
             .size_full()
@@ -144,7 +165,10 @@ mod hover_card_tests {
         test::editor_lsp_test_context::EditorLspTestContext,
     };
     use futures::StreamExt as _;
-    use gpui::{App, AppContext as _, BorrowAppContext as _, Bounds, Context, Pixels, ScrollHandle, SharedString, Window};
+    use gpui::{
+        App, AppContext as _, BorrowAppContext as _, Bounds, Context, Pixels, ScrollHandle,
+        SharedString, Window,
+    };
     use indoc::indoc;
     use markdown::Markdown;
     use settings::{Settings as _, SettingsStore};
@@ -176,12 +200,21 @@ mod hover_card_tests {
             Some(cx.new(|cx| Markdown::new("diagnostic".into(), None, None, cx)))
         }
 
-        fn open_link(&self, _: &mut Editor, _: SharedString, _: &mut Window, _: &mut Context<Editor>) {}
+        fn open_link(
+            &self,
+            _: &mut Editor,
+            _: SharedString,
+            _: &mut Window,
+            _: &mut Context<Editor>,
+        ) {
+        }
     }
 
     /// An editor hovered over `test` with BOTH a diagnostic and docs showing,
     /// and the real card renderer registered.
-    async fn hovered_with_diagnostic_and_docs(cx: &mut gpui::TestAppContext) -> EditorLspTestContext {
+    async fn hovered_with_diagnostic_and_docs(
+        cx: &mut gpui::TestAppContext,
+    ) -> EditorLspTestContext {
         cx.update(|cx| {
             assets::Assets.load_test_fonts(cx);
             let store = SettingsStore::test(cx);
@@ -232,7 +265,8 @@ mod hover_card_tests {
             let anchor = editor.selections.newest_anchor().head();
             hover_at(editor, Some(anchor), None, window, cx)
         });
-        let delay = cx.read(|cx: &App| editor::EditorSettings::get_global(cx).hover_popover_delay.0);
+        let delay =
+            cx.read(|cx: &App| editor::EditorSettings::get_global(cx).hover_popover_delay.0);
         cx.background_executor
             .advance_clock(Duration::from_millis(delay + 100));
         requests.next().await;
@@ -249,15 +283,24 @@ mod hover_card_tests {
     fn redraw(cx: &mut EditorLspTestContext) -> (Option<Bounds<Pixels>>, Option<Bounds<Pixels>>) {
         cx.update_editor(|editor, _, cx| {
             let state = &editor.hover_state;
-            state.diagnostic_popover.iter().for_each(|p| p.last_bounds.set(None));
-            state.info_popovers.iter().for_each(|p| p.last_bounds.set(None));
+            state
+                .diagnostic_popover
+                .iter()
+                .for_each(|p| p.last_bounds.set(None));
+            state
+                .info_popovers
+                .iter()
+                .for_each(|p| p.last_bounds.set(None));
             cx.notify();
         });
         cx.run_until_parked();
         cx.update_editor(|editor, _, _| {
             let state = &editor.hover_state;
             (
-                state.diagnostic_popover.as_ref().and_then(|p| p.last_bounds.get()),
+                state
+                    .diagnostic_popover
+                    .as_ref()
+                    .and_then(|p| p.last_bounds.get()),
                 state.info_popovers[0].last_bounds.get(),
             )
         })
@@ -289,7 +332,10 @@ mod hover_card_tests {
         });
         // Upstream's two popovers: both painted, each in its own rectangle.
         let (diagnostic, docs) = redraw(&mut cx);
-        assert!(diagnostic.is_some() && docs.is_some(), "both popovers painted");
+        assert!(
+            diagnostic.is_some() && docs.is_some(),
+            "both popovers painted"
+        );
         assert_ne!(diagnostic, docs);
     }
 
@@ -305,7 +351,10 @@ mod hover_card_tests {
                 scroll_handle: ScrollHandle::new(),
             })
         };
-        assert_eq!(text(Some("phpcs"), Some("Sniff.Code")), "phpcs: Sniff.Code: message");
+        assert_eq!(
+            text(Some("phpcs"), Some("Sniff.Code")),
+            "phpcs: Sniff.Code: message"
+        );
         assert_eq!(text(None, Some("Sniff.Code")), "Sniff.Code: message");
         assert_eq!(text(Some("phpcs"), None), "phpcs: message");
         assert_eq!(text(None, None), "message");

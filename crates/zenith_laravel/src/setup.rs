@@ -1119,12 +1119,23 @@ mod tests {
         let outside = text.find("return").unwrap() + 3;
 
         // `api.login` is in the index too; the typed `h` leaves it out.
-        assert_eq!(route_completions_at(&editor, &buffer, inside, cx).await, ["home"]);
-        assert!(route_completions_at(&editor, &buffer, outside, cx).await.is_empty());
+        assert_eq!(
+            route_completions_at(&editor, &buffer, inside, cx).await,
+            ["home"]
+        );
+        assert!(
+            route_completions_at(&editor, &buffer, outside, cx)
+                .await
+                .is_empty()
+        );
 
         set_enabled(false, cx);
         cx.run_until_parked();
-        assert!(route_completions_at(&editor, &buffer, inside, cx).await.is_empty());
+        assert!(
+            route_completions_at(&editor, &buffer, inside, cx)
+                .await
+                .is_empty()
+        );
     }
 
     /// Adds `name` with `content` to both the real disk and the fake one.
