@@ -96,7 +96,7 @@ Full list with shas: archive §4. Open items:
 6. Plan 37: M4b/M2/M3, C4 Compare (owner held), #9 layout; plan 44 menu chunks, #17 R3-R5 left as is; plan 44 round 2 R1-R8 in plan/44.
 7. lead-engineer re-checks agents' Zed API facts (8 items marked *verify*); verify plan 03 in Zed (checklist `zed-kit/README.md`), close its issue; plan 13 QA checklist + full workspace gate before 0.1 release.
 8. Upstream sync weekly (`plan/sync-log.md`); UI-09 9.4 verify, 9.5 optional.
-9. Owner (2026-12-14): decide GPUI after upstream `2b464f8cac` (keep GPUI in-tree and merge selectively, or a separate gpui fork repo) before merging `upstream/main`; (`sync/beta4-local` was merged into `ui/00-design-tokens` and pushed 2026-12-15, branch deleted); decide the `gpui_macos` glyph hook; run the Claude Code probe (`LINE_BASE`, `EMPTY_SELECTION`, filename refusal), then build the `at_mentioned` path refusal; DMG render checks.
+9. **Decided 2026-12-24: use upstream's gpui, no patches of ours; plan `project-docs/plan/ui/feedback/2026-12-24-upstream-merge-plan.md`.** Earlier note: Owner (2026-12-14): decide GPUI after upstream `2b464f8cac` (keep GPUI in-tree and merge selectively, or a separate gpui fork repo) before merging `upstream/main`; (`sync/beta4-local` was merged into `ui/00-design-tokens` and pushed 2026-12-15, branch deleted); decide the `gpui_macos` glyph hook; run the Claude Code probe (`LINE_BASE`, `EMPTY_SELECTION`, filename refusal), then build the `at_mentioned` path refusal; DMG render checks.
 
 **Beta.5 list (owner, 2026-12-24):**
 
