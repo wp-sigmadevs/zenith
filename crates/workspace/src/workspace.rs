@@ -10011,7 +10011,7 @@ async fn open_workspace_window(
 )> {
     let initialized = Rc::new(Cell::new(None));
     let window = cx
-        .open_window(options, {
+        .open_window(zenith_first_window(options, cx), {
             let initialized = initialized.clone();
             move |window, cx| {
                 let workspace = cx.new(|cx| build_workspace(window, cx));
@@ -23707,5 +23707,70 @@ mod zenith_close_guard_tests {
     #[gpui::test]
     async fn zenith_close_guard_unregistered_is_upstream(cx: &mut TestAppContext) {
         assert_eq!(close(None, CloseIntent::Quit, cx).await, (true, false));
+    }
+}
+
+/// Bounds for the first project window when none were saved. gpui would copy the active window,
+/// which at startup is the small splash card. Later windows still cascade from the open one.
+fn zenith_first_window(mut options: WindowOptions, cx: &AsyncApp) -> WindowOptions {
+    if options.window_bounds.is_none() {
+        options.window_bounds = cx.update(|cx| {
+            let mut windows = cx.windows().into_iter();
+            if windows.any(|window| window.downcast::<MultiWorkspace>().is_some()) {
+                return None;
+            }
+            let display = options
+                .display_id
+                .and_then(|id| cx.find_display(id))
+                .or_else(|| cx.primary_display())?;
+            Some(WindowBounds::Windowed(display.default_bounds()))
+        });
+    }
+    options
+}
+
+#[cfg(test)]
+mod zenith_first_window_tests {
+    use super::*;
+    use gpui::{Empty, TestAppContext, WindowKind, size};
+
+    #[gpui::test]
+    async fn zenith_first_window_ignores_the_splash_size(cx: &mut TestAppContext) {
+        let card = Bounds::new(gpui::point(px(100.), px(100.)), size(px(640.), px(400.)));
+        let splash = cx
+            .update(|cx| {
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(card)),
+                        kind: WindowKind::PopUp,
+                        ..Default::default()
+                    },
+                    |_, cx| cx.new(|_| Empty),
+                )
+            })
+            .await
+            .expect("splash");
+        splash
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("active");
+        cx.run_until_parked();
+
+        let async_cx = cx.to_async();
+        let options = zenith_first_window(WindowOptions::default(), &async_cx);
+        let window = async_cx
+            .open_window(options, |_, cx| cx.new(|_| Empty))
+            .await
+            .expect("window");
+        let opened = window
+            .update(cx, |_, window, _| window.bounds().size)
+            .expect("bounds");
+        assert_ne!(opened, card.size);
+
+        let saved = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(card)),
+            ..Default::default()
+        };
+        let kept = zenith_first_window(saved, &async_cx).window_bounds;
+        assert_eq!(kept, Some(WindowBounds::Windowed(card)), "saved bounds win");
     }
 }
