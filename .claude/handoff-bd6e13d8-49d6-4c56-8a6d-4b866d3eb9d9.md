@@ -4,28 +4,42 @@ The only brief. It replaces the office one (`git show e7f4a1aa3e:.claude/handoff
 
 ### Resume With
 
-> Read this file. We are on `sync/upstream-61d4003` at home. All automated gates have passed. Start at "Left to do" step 3, the reviews. Do not merge into `ui/00-design-tokens` or push without my word.
+> Read this file. We are on `sync/upstream-61d4003` at home. Gates, reviews and the app check are done. Continue at "Now" below. Do not merge into `ui/00-design-tokens` or push without my word.
 
 ### Start With
 
-`/sc-status`, then `git status -sb` and `df -h ~` (aim for 50 GiB or more, never build under 30). `/sc-autopilot` covers one session only: the owner runs it again if wanted.
+`/sc-status`, then `git status -sb`, `git log --oneline -8` and `df -h ~` (never build under 30 GiB).
 
-### Done (home, 2026-12-24 night)
+### Now (2026-12-24, late night)
 
-- Search Everywhere's first heading is back: `459f243c2f` (`crates/picker/src/picker.rs`).
-- Deploy closes a failed session before the queued save opens its own: `db69bf0f18` (`crates/zenith_deploy/src/remote_edit.rs`).
-- Sandbox tool text names `.zenith`; the trust dialog's four restrictions have a test: `c3321e462f`. Format only: `60708d62ab`.
-- Routers, agent files and guides point at the external gpui: `bf6db28120`.
-- Every automated gate on the merged code: numbers under Measurements.
+1. Two small fixes the owner approved for this branch, both older than the merge. Check `git log` for whether they are in:
+   - **First window is 640x400 on a fresh profile.** With no saved size, gpui's `default_bounds` copies the active window, which is the splash card (`crates/zenith_splash/src/zenith_splash.rs`).
+   - **Trust dialog:** a long parent folder path runs under the "Parent folder" badge (`scope_row`, `crates/zenith_trust/src/modal.rs`).
+   Then one Sonnet review of that diff.
+2. Step 5 docs (list under "Left to do").
+3. Report, the owner's "go", merge into `ui/00-design-tokens`, push on the owner's word, delete the sync branch.
+4. First job after the merge, before What's New: the agent sandbox hardening the owner approved. Details are in Claude's private memory on the home Mac (`sandbox-nested-settings-gap`), not here.
 
-### In Flight
+### Done: reviews (step 3)
 
-- The Zed merge on `sync/upstream-61d4003`: built and tested, **not reviewed and not seen in an app**.
-- **The commits above and the handoff commits exist only on the home Mac.** GitHub has the branch up to `4bad55be78`. The office cannot see them until the owner says push.
+Four round 1 reviews (Opus code, Opus security, Sonnet code, Sonnet accessibility), then Opus rounds 2 and 3 on the fixes and one extra narrow round the owner allowed. No open MUST; conflict resolutions reported clean. Pushed up to `6f1215755d`.
+
+| Commit | Fix |
+|---|---|
+| `0224956512`, `4e1138b34c` | Zenith's own settings, their backups and the keymap stay out of edit predictions |
+| `d39ecf9ec6`, `f2c88f8da7` | Deploy holds the upload slot until the old session closed; a re-save of the same file waits too |
+| `cad4969c71`, `56eeea5741`, `6f1215755d` | Trust dialog fits a short window, scrolls by keyboard, fixed scrollbar |
+| `ebd2a46db8`, `7df5792782`, `c4d5af4ca3` | Format, comments, one doc row |
+
+Gates after the fixes: `zenith_deploy` + `zenith_trust` 446 passed, then `zenith_trust` 75 of 75 at `6f1215755d`; `language`, `settings`, `settings_ui`, `edit_prediction` 451 passed; clippy on the touched crates and `cargo check --locked -p zenith -p zed` rc 0.
+
+### Done: app check (step 4)
+
+Dev binary (`cargo build --locked -p zed`), throwaway `--user-data-dir`, at `6f1215755d`. Fine on screen: start with the default and the JetBrains keymap, rails, Bangla, terminal prompt icons, Search Everywhere heading, Recent Files, Find in Files, right-click, bulb and ⋮ menus, ⇧⌘I, trust dialog at 640x400, About, Software Update. ⌘E starts on the **first** file; only the Switcher (⌃Tab) picks the previous one. Not seen: dragging the trust scrollbar, the trust dialog at 360 px width.
 
 ### Blockers
 
-- Merge into `ui/00-design-tokens`: needs reviews, the app check, the docs, then the owner's "go". Push needs its own word.
+- Merge: needs the two fixes, the docs, then the owner's "go". Push needs its own word.
 
 ### Worktrees
 
@@ -53,14 +67,14 @@ Plan, decisions, reasons: `project-docs/plan/ui/feedback/2026-12-24-upstream-mer
 - `459f243c2f` puts 4 lines plus a comment in an upstream file, over the one-line hook rule. The reviewer judges it.
 - `db69bf0f18` waits up to 5 s for a server to close, so "Uploaded" can show late.
 
-**Left to do, in order** (steps 1 and 2, fixes and gates, are done)
+**Left to do, in order** (steps 1 to 4 are done)
 3. Reviews: Opus code-reviewer and Opus security-engineer on the full diff, then the fix diff only, cap 3. `git show --remerge-diff <merge commit>` shows only our conflict resolutions. Points to press on: `util/src/command.rs` and `command/darwin.rs` (no `derive(Debug)` on `Command`: it would print environment secrets), the trust dialog text, the sandbox protecting both `.zenith` and `.zed`, `http_proxy`. One Sonnet review for the compile fixes and the Inline Assistant removal. Accessibility for the new trust bullet.
 4. On screen, in a dev build with a throwaway `--user-data-dir`, never the owner's signed-in install: starts with the macOS default and JetBrains keymaps; terminal prompt glyphs and Bangla text; menu bar, bulb menu, right-click and ⋮ menus; ⇧⌘I adds to the agent thread; trust dialog; Search Everywhere and Find in Files; rails; splash, About, Software Update. Quit any running Zenith first, or the new build hands over to it.
 5. Docs: plan 02 (gpui hooks gone, `sandboxing.rs` line in), plan 13, `sync-log.md`, fork-findings font entry, HANDOFF, UI-07b Q5, UI-51.
 6. Report to the owner, wait for "go", merge into `ui/00-design-tokens`, push on the owner's word, delete the sync branch.
 7. After that, one manual CI run with `release-dmg-test` (cold, about 2 hours).
 
-   Step 5 note: the DOCS router, the agent files, the fork-findings font entry and HANDOFF's font test line are already done. HANDOFF's "~2000 lines" of gpui changes is still wrong (about 160). Record the app check of Search Everywhere **and Recent Files** (its second row is preselected).
+   Step 5 note: the DOCS router, the agent files, the fork-findings font entry and HANDOFF's font test line are already done. HANDOFF's "~2000 lines" of gpui changes is still wrong (about 160). Record the app check (above).
 
 ### 2. Finished today (on `ui/00-design-tokens`)
 
@@ -160,8 +174,16 @@ gpui source: `~/.cargo/git/checkouts/gpui-*/ae35287/`. The picker cause is `scro
 
 ### 13. Issues
 
-- **NOT DONE:** reviews, app check, step 5 docs, merge, push.
-- **RISK:** tonight's commits are on one Mac only until pushed.
+- **NOT DONE:** step 5 docs, merge.
+- **BROKEN:** the "Welcome to Zed AI" card (`crates/ai_onboarding`) breaks the naming rule. After the merge.
+- **RISK:** README file icon nearly black on dark themes (icon pack). After the merge.
+- **RISK:** trust dialog buttons fall outside a window under about 320 px high with 4 or more folders.
+- **RISK:** the bulb row ignores a project's own `disable_ai` (`crates/zenith_look/src/bulb.rs`); the right-click menu checks it.
+- **RISK:** no "Uploading…" text for mapped project files (`is_uploading` in `crates/zenith_deploy/src/panel.rs`).
+- **RISK:** with a custom data folder, settings files are not excluded from edit predictions (upstream too).
+- **RISK:** the font weight test can pass through an installed JetBrains Mono.
+- **UNKNOWN:** whether "Stay restricted" on a link from outside the project blocks tasks for the whole window.
+- **UNKNOWN:** reviewers did not read all upstream changes (`dev_container`, the remote command socket, dependency advisories).
 - **RISK:** `.claude/settings.local.json.bak` is untracked, not git-ignored, and the repo is public. Never `git add` it; the owner deletes it.
 - **RISK:** the licence list does not name gpui (Apache-2.0): `private = { ignore = true }` skips unpublished crates. Add a credit before the next release.
 - **RISK:** Codex loads only `AGENTS.md`, upstream's Rust guide, so it never sees the Zenith rules.
