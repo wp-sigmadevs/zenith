@@ -36,9 +36,9 @@ use settings::{GrantedWritePath, Settings};
 use std::path::PathBuf;
 
 pub const SANDBOX_WRITE_EXCEPTIONS: &str = if cfg!(target_os = "macos") {
-    "protected Git metadata and project .zed and .agents/skills folders"
+    "protected Git metadata and project .zenith, .zed and .agents/skills folders"
 } else {
-    "protected Git metadata and existing project .zed and .agents/skills folders"
+    "protected Git metadata and existing project .zenith, .zed and .agents/skills folders"
 };
 
 /// The directory subtrees the sandbox always grants write access to for a
@@ -66,6 +66,7 @@ pub fn sandbox_protected_paths(project: &Project, cx: &App) -> Vec<PathBuf> {
         // macOS sandbox then blocks creating them; other platforms drop them.
         let worktree_abs_path = worktree.read(cx).abs_path();
         protected_paths.push(worktree_abs_path.join(paths::local_settings_folder_name()));
+        protected_paths.push(worktree_abs_path.join(paths::legacy_local_settings_folder_name()));
         protected_paths.push(
             worktree_abs_path
                 .join(AGENTS_DIR_NAME)
@@ -1369,7 +1370,7 @@ mod tests {
             project.read_with(cx, |project, cx| sandbox_protected_paths(project, cx));
 
         for worktree_root in [path!("/with_settings"), path!("/without_settings")] {
-            for protected_folder in [".zed", ".git", project_skills_relative_path()] {
+            for protected_folder in [".zenith", ".zed", ".git", project_skills_relative_path()] {
                 let protected_path = Path::new(worktree_root).join(protected_folder);
                 assert!(
                     protected_paths.contains(&protected_path),

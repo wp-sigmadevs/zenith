@@ -1030,7 +1030,7 @@ pub struct SandboxPermissionsContent {
 
     /// Whether sandboxed terminal commands may always write anywhere on the
     /// filesystem without prompting, except protected Git metadata and project
-    /// `.zed` and `.agents/skills` folders.
+    /// `.zenith`, `.zed` and `.agents/skills` folders.
     /// Default: false
     pub allow_fs_write_all: Option<bool>,
 
