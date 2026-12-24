@@ -450,8 +450,11 @@ fn scope_row(
         .child(
             h_flex()
                 .id("zenith-trust-parents-label")
+                .debug_selector(|| "zenith-trust-parents-label".into())
                 .flex_1()
                 .min_w_0()
+                // A long folder moves to its own line and wraps there: it is never cut or covered.
+                .flex_wrap()
                 .gap(px(6.))
                 .cursor_pointer()
                 .on_click(cx.listener(move |m, _, window, cx| {
@@ -462,6 +465,8 @@ fn scope_row(
                     d.child(Label::new("Trust all projects in").size(LabelSize::Custom(T::FS_BASE)))
                         .child(
                             div()
+                                .debug_selector(|| "zenith-trust-parents-path".into())
+                                .max_w_full()
                                 .font_buffer(cx)
                                 .text_size(T::FS_SMALL)
                                 .child(label.clone()),
@@ -1096,6 +1101,20 @@ mod tests {
             row.size.height > px(24.),
             "wrapped to several lines: {row:?}"
         );
+    }
+
+    #[gpui::test]
+    async fn test_a_long_parent_folder_wraps_before_its_badge(cx: &mut TestAppContext) {
+        let long = format!("/dl{}/shop", "/a-very-long-folder-name".repeat(6));
+        let (_, workspace, cx) = open(&[long.as_str()], &[], cx).await;
+        open_modal(&workspace, cx);
+        draw(cx);
+        let label = cx
+            .debug_bounds("zenith-trust-parents-label")
+            .expect("label");
+        let path = cx.debug_bounds("zenith-trust-parents-path").expect("path");
+        assert!(path.right() <= label.right(), "{path:?} in {label:?}");
+        assert!(path.size.height > px(24.), "wrapped, not cut: {path:?}");
     }
 
     #[test]
