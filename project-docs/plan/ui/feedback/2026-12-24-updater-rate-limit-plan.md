@@ -27,7 +27,7 @@ Upstream touches **0/5**. No new crates or dependencies.
 
 | Status and headers | Result | Time shown |
 |---|---|---|
-| 429, any headers | Limited | from the rule below, else none |
+| 429, any headers | Limited | from the rule below, else none; the reset is ignored when `x-ratelimit-remaining` > 0 (review, 2026-12-24) |
 | 403 + limiter header, `remaining` is 0 or absent | Limited | `x-ratelimit-reset` |
 | 403 + limiter header, `remaining` > 0 | Limited (secondary limit) | `retry-after` only; the reset belongs to another window |
 | 403 + `x-github-request-id` + `retry-after`, no limiter header | Limited | now + `retry-after` |
