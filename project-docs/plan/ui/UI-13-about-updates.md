@@ -351,3 +351,14 @@ Report: first line DONE|PARTIAL|BLOCKED; files changed; each gate with exit code
 - Signed builds: `codesign --verify --deep --strict -R=...leaf[subject.OU] = "<TEAM>"` plus `spctl`; Team ID must be 10 alphanumerics.
 - Version gate (§6b-11) runs on every install (it was Team-ID-only until 2026-12-04). `script/bundle-mac` stamps `CFBundleShortVersionString` from `ZENITH_VERSION` (13.4), so a stamped CI build passes; an unstamped bundle never installs (dev build).
 - Open follow-ups: writability pre-check before download (R5), timeout for `detach_now`, multi-volume images not rejected.
+
+## Beta.5 follow-ups (owner, 2026-12-24; not built)
+
+Why: the updater calls `api.github.com` without signing in, which GitHub limits to 60 requests an hour per IP address. Offices and VPNs share that number. A beta.3 user got "GitHub is limiting requests. Try again later." while updating to beta.4.
+
+1. **Say when, and offer a way out (T1).** Show the reset time in local time when GitHub sent one (`rate_limited_until`), and the current wording when it did not. Add a button that opens the release page.
+2. **Fallback without the API (T2: untrusted input; Opus plan and security review first).** When the API answers with a rate limit, get the version from the public release pages. To settle in the plan:
+   - which page to read. `releases/latest` redirects to the newest normal release; betas are published as normal releases since `0f730b22be`, so the Beta Updates setting must still be applied to the tag;
+   - the DMG size, which today comes from the API (`dmg_size`) and caps the download;
+   - the existing rules stay: URLs built from constants, exact hosts, capped bodies, SHA-256, version and signature checks.
+3. **To check with 1:** the "limiting requests" message may also show when a proxy or firewall answers 403. If so, give that case its own words.

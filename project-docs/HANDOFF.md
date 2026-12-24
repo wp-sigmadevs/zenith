@@ -37,6 +37,8 @@ Xcode notes from the work machine:
 
 ## 2. State
 
+**Update 2026-12-24 (office):** `zenith-v0.2.0-beta.4` is published (`7317626055` on `main`, PRs #33 and #34). One colleague updated from beta.3 inside the app; another got the GitHub rate-limit message. Next: the beta.5 list in §4.
+
 **Update 2026-12-24 (home):** everything through `5bc2a0636f` is pushed. A local DMG of that commit is built and installed on the home Mac. Next: full test suite, then the beta.4 PR into `develop` on the owner's word. The task list is in the one `.claude/handoff-*.md` brief.
 
 One line per area; full rows and shas in the archive (§2). Code wins over this file.
@@ -95,6 +97,13 @@ Full list with shas: archive §4. Open items:
 7. lead-engineer re-checks agents' Zed API facts (8 items marked *verify*); verify plan 03 in Zed (checklist `zed-kit/README.md`), close its issue; plan 13 QA checklist + full workspace gate before 0.1 release.
 8. Upstream sync weekly (`plan/sync-log.md`); UI-09 9.4 verify, 9.5 optional.
 9. Owner (2026-12-14): decide GPUI after upstream `2b464f8cac` (keep GPUI in-tree and merge selectively, or a separate gpui fork repo) before merging `upstream/main`; (`sync/beta4-local` was merged into `ui/00-design-tokens` and pushed 2026-12-15, branch deleted); decide the `gpui_macos` glyph hook; run the Claude Code probe (`LINE_BASE`, `EMPTY_SELECTION`, filename refusal), then build the `at_mentioned` path refusal; DMG render checks.
+
+**Beta.5 list (owner, 2026-12-24):**
+
+- Settings > General > Software Update: Automatic Updates and Beta Updates switches, in place of the dead "Auto Update" row. In progress.
+- Updater, rate limit (T1): the message says when to try again, and a button opens the release page. See UI-13, "Beta.5 follow-ups".
+- Updater, fallback (T2, Opus plan first): when the GitHub API refuses, find the version through the public release page. See UI-13.
+- Mockup chunks, in the order of `project-docs/plan/ui/feedback/2026-12-24-mockup-gap-audit.md` §4, starting with S1.
 
 ## 5. Gotchas
 
