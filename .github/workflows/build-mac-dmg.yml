@@ -87,6 +87,12 @@ jobs:
           REPO: ${{ github.repository }}
         run: ./script/zenith-release-notes "$VERSION" "$REPO" > /dev/null
 
+      - name: Check the app can show these release notes
+        if: github.event_name == 'push'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./script/zenith-whats-new-check "$VERSION"
+
       - name: Read pinned Rust toolchain
         id: rust
         run: |

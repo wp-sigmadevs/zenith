@@ -13,6 +13,7 @@ Checked 2026-11-20. Not legal advice; Zed's own trademark policy text was not fo
 3. Fork README keeps the Zenith / not-affiliated paragraph (added 2026-11-20); About window keeps the credit line.
 4. Name/logo: no Zed name or logo as Zenith's own. "Zed Agent" stays as Zed's feature name (owner 2026-11-20).
 5. Copy every line of "Pending release notes" below into the notes, then empty that list.
+6. Before tagging, run `script/zenith-release-notes <version> wp-sigmadevs/zenith` and `script/zenith-whats-new-check <version>`; both must exit 0.
 
 ## Pending release notes
 

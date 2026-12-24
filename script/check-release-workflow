@@ -53,6 +53,20 @@ rust=$(grep -nF 'name: Install Rust toolchain' "$wf" | head -n 1 | cut -d: -f1 |
 grep -qxF '        run: ./script/zenith-release-notes "$VERSION" "$REPO" > /dev/null' "$wf" || bad "early step does not run the script exactly"
 # shellcheck disable=SC2016
 grep -qxF '          ./script/zenith-release-notes "$VERSION" "$REPO" > release-notes.md' "$wf" || bad "release job does not write release-notes.md with the script exactly"
+# the What's New check is the step right after it: exactly these lines, then a blank one
+next=$(awk -v n="${early:-0}" 'n && NR>n && /^      - /{print NR; exit}' "$wf")
+want=$(cat <<'STEP'
+      - name: Check the app can show these release notes
+        if: github.event_name == 'push'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./script/zenith-whats-new-check "$VERSION"
+
+STEP
+printf x)
+[[ -n "$next" && "$(sed -n "$next,$((next + 5))p" "$wf"; printf x)" = "$want" ]] || bad "What's New notes check step missing, changed or not right after the release-notes check"
+# YAML lets a step go on after a blank line, so the next line must start another step
+[[ -n "$next" && "$(sed -n "$((next + 6))p" "$wf")" == '      - '* ]] || bad "What's New notes check step goes on after its blank line"
 grep -q 'continue-on-error' "$wf" && bad "continue-on-error present" || true
 for p in .github/release-notes-template.md project-docs/docs/release-notes/ script/zenith-release-notes; do
   grep -qxF "            $p" "$wf" || bad "release sparse-checkout lacks $p"
