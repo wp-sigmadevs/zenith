@@ -85,6 +85,8 @@ This release merges recent work from Zed, including faster editor drawing, sever
 
 ### Upgrade notes
 
+- Deployment: FTP, FTPS and SFTP passwords saved by builds from before 2026-11-23 are not found any more, because Keychain entries are now tied to user, host, port and protocol. Enter each saved password once more in Deployment Settings (Remote Host panel).
+- HTTP client history: URLs are now stored without `user:password@`, and without default ports or uppercase schemes. More field names are masked (`pin`, `otp`, `cvv`, `ssn`, card numbers, `tokens`, `refresh` and others).
 - The IDE server runs after the update unless you turn it off. Each client still needs your allow.
 - If you had Zenith Dark only because it was the beta.3 default, you now get Driftwood. Set `theme.dark` to `Zenith Dark` to keep the old look.
 - From beta.4 on, releases are published as normal releases, not marked pre-release.
@@ -111,5 +113,6 @@ This release merges recent work from Zed, including faster editor drawing, sever
 | Masked dots, title-bar line, toasts | commits baa45bc3f7, 29e9f5841b, fd8b8de23a, 43b541a6ca |
 | Driftwood default | commit db42f3419a; `assets/settings/default.json` |
 | Betas offered to beta builds; `true` forces them | commit 642b8a8119; `crates/zenith_about/src/check.rs:53` `effective_beta` |
+| Deployment passwords, HTTP history | `project-docs/docs/guides/release-compliance.md` pending lines, added 2026-11-29 (fd763334c9); on no earlier release page |
 | Normal releases, not pre-release | commit 0f730b22be |
 | Upstream items | merges ce71de1007, d0c9fa5b27; upstream #67202, #67920, #67815, #67824 |
