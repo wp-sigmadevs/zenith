@@ -807,7 +807,7 @@ impl ToolbarItemView for QuickActionBar {
     }
 }
 
-// Zenith: the buttons the rails hide (search, inline assist, code actions, selection controls)
+// Zenith: the buttons the rails hide (search, Add to Agent Thread, code actions, selection controls)
 // as the head of the ⋮ menu. The selection list repeats `editor_selections_dropdown` so that
 // code stays untouched upstream.
 fn zenith_more_menu_head(

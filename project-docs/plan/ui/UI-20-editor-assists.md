@@ -34,7 +34,7 @@ Verified against the fork `~/GithubRepos/zed`, branch `develop` @ `e18075c028`. 
 | Parameter info, overloads | BUILT (upstream) | `crates/editor/src/signature_help.rs` (`current_signature` :281-288, multi-signature arrows :346) | Restyle only; footer text. §10 Q4. |
 | Quick documentation / hover card | BUILT | hover card `crates/zenith_look/src/hover_card.rs` + adapter `crates/editor/src/hover_popover/zenith_card.rs` (one card: diagnostic + docs) | Footer `⌘B Source / F1 External docs`: §10 Q4. |
 | WordPress hook hover card | PARTIAL (data only) | `WordPressIndex::hover` `crates/zenith_wordpress/src/zenith_wordpress.rs:473` → `HookHoverInfo` :60; `find_listeners` :410 | Not shown anywhere: a non-LSP hover source needs a new editor hover path. Plan 16/19 put it in the wp-hooks language server. OUT (§10 Q1). |
-| Bulb + quick-fix menu | BUILT | `crates/zenith_look/src/bulb.rs` (AI Actions… entry), suppress actions `crates/zenith_inspections/src/suppress.rs:129-130` | Item icons and "›" submenus: §10 Q5 (OUT). |
+| Bulb + quick-fix menu | BUILT | `crates/zenith_look/src/bulb.rs` (Add to Agent Thread entry), suppress actions `crates/zenith_inspections/src/suppress.rs:129-130` | Item icons and "›" submenus: §10 Q5 (OUT). |
 | Parameter hints, import folding, fold chip | BUILT | `zenith_look/src/hints.rs`, `crates/zenith_folds`, `zenith_fold_chip` `editor.rs:13491` | none |
 | Find bar count | PARTIAL | `format!("{}/{}")` `crates/search/src/buffer_search.rs:202`, "0/0" `:208` | "3 of 12". |
 | Regex error line | BUILT (upstream) | `query_error_line` `buffer_search.rs:437-443`, red border `:213-217` | none |
