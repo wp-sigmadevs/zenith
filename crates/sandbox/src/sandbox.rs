@@ -171,13 +171,14 @@ pub enum SandboxFsPolicy {
 
 /// A file name whose writes are denied wherever it appears on the filesystem.
 ///
-/// Matching is on the final path component only, anywhere on the filesystem,
+/// Matching is on a whole path component, anywhere on the filesystem,
 /// including in directories that do not exist yet when the sandbox is built.
 /// The match is ASCII case-insensitive, because the default macOS filesystem
 /// is case-insensitive and would otherwise let `.ENVRC` stand in for `.envrc`.
 /// Files of that name stay readable; the sandbox denies creating, writing,
 /// truncating, deleting, renaming onto, and linking (hard or symbolic) to a
-/// path whose final component is the name.
+/// path whose final component is the name. When the name is a folder, everything
+/// inside it is read-only too.
 ///
 /// This complements path-based protected paths for files whose consumers look
 /// them up by name, such as direnv's `.envrc`, which is read from the working

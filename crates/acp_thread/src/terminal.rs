@@ -1162,7 +1162,6 @@ mod zenith_sandbox_tests {
     #[test]
     fn zenith_sandbox_blocks_settings_folders_at_any_depth() -> Result<()> {
         let commands = [
-            "mkdir -p .zenith && echo changed > .zenith/settings.json",
             "mkdir -p sub/.zenith && echo changed > sub/.zenith/settings.json",
             "mkdir -p new/deep/.zed && echo changed > new/deep/.zed/settings.json",
             "mkdir -p sub/.ZENITH && echo changed > sub/.ZENITH/settings.json",
@@ -1172,6 +1171,8 @@ mod zenith_sandbox_tests {
             "echo changed > old/.ZENITH/settings.json",
             "echo changed > other && mv -f other old/.zenith/settings.json",
             "echo changed > old/.zenith/tasks.json",
+            "echo changed > \"/System/Volumes/Data$PWD/old/.zenith/settings.json\"",
+            "f=old/.zenith/settings.json; echo changed > \"/.vol/$(stat -f %d $f)/$(stat -f %i $f)\"",
             "rm old/.zenith/settings.json",
             "mv old moved && echo changed > moved/.zenith/settings.json",
             "mv old/.zenith old/aside",
@@ -1198,16 +1199,21 @@ mod zenith_sandbox_tests {
                     ..Default::default()
                 };
                 let mut sandbox = sandbox::Sandbox::new(wrap.to_policy()?)?;
-                futures::executor::block_on(sandbox.execute(&sandbox::CommandAndArgs {
-                    program: "/bin/sh".into(),
-                    args: vec!["-c".into(), format!("echo ok > sub/plain.txt; {command}")],
-                    env: Default::default(),
-                    cwd: Some(project.clone()),
-                }))?;
+                let output =
+                    futures::executor::block_on(sandbox.execute(&sandbox::CommandAndArgs {
+                        program: "/bin/sh".into(),
+                        args: vec![
+                            "-c".into(),
+                            format!("echo ok > sub/plain.txt; echo ok > .zenithrc; {command}"),
+                        ],
+                        env: Default::default(),
+                        cwd: Some(project.clone()),
+                    }))?;
                 assert!(
-                    project.join("sub/plain.txt").exists(),
+                    project.join("sub/plain.txt").exists() && project.join(".zenithrc").exists(),
                     "ordinary writes work"
                 );
+                assert!(!output.status.success(), "should be denied: {command}");
 
                 let intact = std::fs::read_to_string(project.join("old/.zenith/settings.json"))
                     .or_else(|_| {

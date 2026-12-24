@@ -72,9 +72,30 @@ pub fn sandbox_protected_paths(project: &Project, cx: &App) -> Vec<PathBuf> {
                 .join(AGENTS_DIR_NAME)
                 .join(SKILLS_DIR_NAME),
         );
+        protected_paths.extend(zenith_linked_settings(worktree.read(cx)));
     }
 
     protected_paths
+}
+
+/// Where the project's settings folders and files lead when they are symlinks: the app reads the
+/// target, so it stays read-only too.
+fn zenith_linked_settings(worktree: &project::Worktree) -> Vec<PathBuf> {
+    // ponytail: scans every entry per command; keep a list in the worktree if that ever shows up.
+    worktree
+        .entries(true, 0)
+        .filter_map(|entry| {
+            let target = entry.canonical_path.as_ref()?;
+            entry
+                .path
+                .components()
+                .any(|name| {
+                    name == paths::local_settings_folder_name()
+                        || name == paths::legacy_local_settings_folder_name()
+                })
+                .then(|| target.to_path_buf())
+        })
+        .collect()
 }
 
 /// The candidate `.git` paths the sandbox protects for a project. Locating these
@@ -1378,5 +1399,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    async fn zenith_sandbox_protects_what_linked_settings_lead_to(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+        });
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            path!("/root"),
+            json!({
+                "shared": { "settings.json": "{}" },
+                "config": { "x.json": "{}" },
+                "docs": { "a.md": "" },
+                "pkg": {},
+                ".zed": {},
+            }),
+        )
+        .await;
+        for (link, target) in [
+            (path!("/root/pkg/.zenith"), path!("/root/shared")),
+            (
+                path!("/root/.zed/settings.json"),
+                path!("/root/config/x.json"),
+            ),
+            (path!("/root/manual"), path!("/root/docs")),
+        ] {
+            fs::Fs::create_symlink(fs.as_ref(), link.as_ref(), target.into())
+                .await
+                .unwrap();
+        }
+        let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+        cx.run_until_parked();
+
+        let protected = project.read_with(cx, |project, cx| sandbox_protected_paths(project, cx));
+        for target in [path!("/root/shared"), path!("/root/config/x.json")] {
+            assert!(
+                protected.contains(&PathBuf::from(target)),
+                "{target}: {protected:?}"
+            );
+        }
+        assert!(!protected.contains(&PathBuf::from(path!("/root/docs"))));
     }
 }
