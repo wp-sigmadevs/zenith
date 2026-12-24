@@ -160,7 +160,7 @@ Keep `bar_items.rs:101-148`, with two changes:
 | Minimize ⌘M; Zoom | upstream | have |
 | Editor Tabs › Select Next Tab, Select Previous Tab | `pane::ActivateNextItem`, `ActivatePreviousItem` *verify* | add |
 | Editor Tabs › Pin Tab | `pane::TogglePinTab` | add |
-| Editor Tabs › Close Tab ⌘W | `pane::CloseActiveItem` (upstream "Close Editor", args kept; `workspace::` is only a glob re-export) | move |
+| Editor Tabs › Close Tab ⌘W | `pane::CloseActiveItem` (replaces upstream's "Close Editor"; built without its `close_pinned: true` since 2026-12-24, so it shows ⌘W and leaves a pinned tab open; `workspace::` is only a glob re-export) | move |
 | Editor Tabs › Close Other Tabs, Close All Tabs, Close Unmodified Tabs | `pane::CloseOtherItems`, `CloseAllItems`, `CloseCleanItems` | add |
 | Editor Tabs › Reopen Closed Tab ⇧⌘T | `pane::ReopenClosedItem` | add |
 | Editor Tabs › Split Right/Down/Left/Up | upstream Editor Layout items | move |

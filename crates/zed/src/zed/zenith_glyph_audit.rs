@@ -430,3 +430,34 @@ fn replace_row_shows_the_replace_shortcut_under_jetbrains(cx: &mut TestAppContex
         );
     });
 }
+
+#[gpui::test]
+fn close_tab_row_shows_cmd_w(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        let menus = bar(cx);
+        let (_, action) = rows(&menus)
+            .into_iter()
+            .find(|(label, _)| label == "Window > Editor Tabs > Close Tab")
+            .expect("Close Tab is in the bar");
+        let glyph = glyph_context();
+        for (scenario, base) in SCENARIOS {
+            let keymap = keymap(*base, cx);
+            let shown = keymap
+                .bindings_for_action(action.as_ref())
+                .find_or_first(|binding| {
+                    binding
+                        .predicate()
+                        .is_none_or(|predicate| predicate.eval(std::slice::from_ref(&glyph)))
+                })
+                .map(|binding| {
+                    binding
+                        .keystrokes()
+                        .iter()
+                        .map(|key| key.inner().unparse(gpui::OperatingSystem::Mac))
+                        .join(" ")
+                });
+            assert_eq!(shown.as_deref(), Some("cmd-w"), "{scenario}");
+        }
+    });
+}

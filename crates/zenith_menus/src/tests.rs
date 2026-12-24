@@ -1833,8 +1833,8 @@ fn window_claims_every_upstream_row_once() {
     assert!(!view.contains(&"[Editor Layout]".to_string()), "{view:?}");
 }
 
-/// Upstream's arguments survive the claim: Close Tab keeps `close_pinned: true`, the splits keep
-/// their `mode`.
+/// Upstream's arguments survive the claim: the splits keep their `mode`. Close Tab is the
+/// exception: it drops upstream's `close_pinned: true` so that it is the cmd-w action.
 #[test]
 fn window_claims_keep_upstream_args() {
     let upstream = vec![
@@ -1858,7 +1858,6 @@ fn window_claims_keep_upstream_args() {
     let window = find(&arranged, "Window");
     let tabs = submenu(window, "Editor Tabs");
     for (menu, name, value) in [
-        (tabs, "pane::CloseActiveItem", 7),
         (tabs, "pane::SplitUp", 9),
         (window, "workspace::CloseWindow", 8),
     ] {
@@ -1868,6 +1867,16 @@ fn window_claims_keep_upstream_args() {
         });
         assert!(found, "{name} lost its upstream value");
     }
+    let close_tab = tabs.items.iter().find_map(|item| match item {
+        MenuItem::Action { name, action, .. } if name.as_ref() == "Close Tab" => Some(action),
+        _ => None,
+    });
+    let close_tab = close_tab.expect("Close Tab is in Editor Tabs");
+    assert_eq!(close_tab.name(), "pane::CloseActiveItem");
+    assert!(
+        !close_tab.partial_eq(&Valued("pane::CloseActiveItem", 7)),
+        "Close Tab took upstream's args, which have no shortcut"
+    );
 }
 
 /// With no Zenith actions at all the upstream rows stay where upstream put them.
@@ -1913,8 +1922,8 @@ const RUN_SHAPE: [&str; 15] = [
     "task::Spawn",
     "debugger::Start",
     "-",
-    "zenith_run::StopRun",
     "zenith_run::RerunLast",
+    "zenith_run::StopRun",
     "-",
     "[Edit Configurations]",
     "[Debugging Actions]",
@@ -1946,8 +1955,8 @@ fn run_menu_shape_and_labels() {
             "Debug Selected Configuration",
             "Run…",
             "Debug…",
-            "Stop",
             "Rerun Last",
+            "Stop",
             "Run Scratch File",
             "Run HTTP Request",
             "Run All HTTP Requests",

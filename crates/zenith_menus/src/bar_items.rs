@@ -299,8 +299,8 @@ fn run() -> Vec<Spec> {
         Item("Run…", "task::Spawn"),
         Item("Debug…", "debugger::Start"),
         Separator,
-        Item("Stop", "zenith_run::StopRun"),
         Item("Rerun Last", "zenith_run::RerunLast"),
+        Item("Stop", "zenith_run::StopRun"),
         Separator,
         Menu(
             "Edit Configurations",

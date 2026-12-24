@@ -121,9 +121,14 @@ pub(crate) fn arrange(mut upstream: Vec<Menu>, tools: Menu, mut extras: Extras) 
     arranged
 }
 
+/// Upstream's Close Editor passes `close_pinned: true`, which no key is bound to, so macOS drew no
+/// shortcut. Built without args the row is the cmd-w action, and leaves a pinned tab open.
+const KEEPS_OWN_ARGS: &str = "pane::CloseActiveItem";
+
 /// Replaces each extra action with the first upstream item of the same action name (menus in
 /// order, submenus included), relabelled, so the extra keeps the upstream args and OS action. An
-/// upstream submenu left with only separators is removed.
+/// upstream submenu left with only separators is removed. `KEEPS_OWN_ARGS` rows only remove
+/// the upstream item and stay as built.
 fn claim(upstream: &mut [Menu], extras: &mut Extras) {
     for (_, items) in extras.iter_mut() {
         claim_items(upstream, items);
@@ -150,7 +155,9 @@ fn claim_items(upstream: &mut [Menu], items: &mut [MenuItem]) {
             .iter_mut()
             .find_map(|menu| take(&mut menu.items, key))
         {
-            *item = relabel(taken, &own);
+            if key != KEEPS_OWN_ARGS {
+                *item = relabel(taken, &own);
+            }
         }
     }
 }
