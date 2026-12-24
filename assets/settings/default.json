@@ -2045,6 +2045,9 @@
       "**/.zed/settings.json", // zed project settings
       "/**/zed/settings.json", // zed user settings
       "/**/zed/keymap.json",
+      "**/.zenith/settings.json", // Zenith project settings
+      "/**/{zenith,Zenith}/settings.json", // Zenith user settings
+      "/**/{zenith,Zenith}/keymap.json",
     ],
     // When to show edit predictions previews in buffer.
     // This setting takes two possible values:
@@ -2425,8 +2428,9 @@
   "file_types": {
     "JSONC": [
       "**/.zed/*.json",
+      "**/.zenith/*.json",
       "**/.vscode/**/*.json",
-      "**/{zed,Zed}/{settings,keymap,tasks,debug}.json",
+      "**/{zed,Zed,zenith,Zenith}/{settings,keymap,tasks,debug}.json",
       "tsconfig*.json",
     ],
     "Markdown": [".rules", ".cursorrules", ".windsurfrules", ".clinerules"],

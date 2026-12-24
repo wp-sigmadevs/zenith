@@ -1244,6 +1244,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_default_settings_cover_zenith_settings_files(cx: &mut App) {
+        let mut store = SettingsStore::new(cx, &settings::default_settings());
+        store.register_setting::<AllLanguageSettings>();
+        let settings = store.get::<AllLanguageSettings>(None);
+        let (jsonc, _) = settings.file_types.get("JSONC").expect("JSONC file types");
+        let root = if cfg!(windows) { "C:/" } else { "/" };
+
+        for (path, local_root, enabled) in [
+            (".zenith/settings.json", "project", false),
+            (".zed/settings.json", "project", false),
+            ("zenith/settings.json", "home/.config", false),
+            ("zenith/keymap.json", "home/.config", false),
+            ("Zenith/settings.json", "home/AppData", false),
+            ("Zenith/keymap.json", "home/AppData", false),
+            ("src/main.rs", "project", true),
+        ] {
+            let file: Arc<dyn File> = Arc::new(crate::TestFile {
+                path: rel_path(path).into(),
+                root_name: "project".to_string(),
+                local_root: Some(format!("{root}{local_root}").into()),
+            });
+            assert_eq!(
+                settings.edit_predictions.enabled_for_file(&file, cx),
+                enabled,
+                "edit predictions: {path}"
+            );
+            assert_eq!(jsonc.is_match(path), !enabled, "JSONC: {path}");
+        }
+    }
+
+    #[gpui::test]
     fn test_edit_predictions_disabled_globs_replace_and_clear(cx: &mut App) {
         let mut store = SettingsStore::new(cx, &settings::default_settings());
         store.register_setting::<AllLanguageSettings>();
