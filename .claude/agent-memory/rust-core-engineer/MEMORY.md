@@ -36,3 +36,4 @@
 - [a8 palette action facts](a8-change-passphrase-action-facts.md) — ChangePassphrase action design, S1/C1-C3 already shipped, disk drop during sabotage
 - [ext plan 56.7a](ext-plan-56-7a-facts.md) — plan_extensions design, run() extra param, redundant terms dropped, drive/PassJob test harness, disk stop
 - [ext host 56.7b](ext-host-56-7b-facts.md) — uncompiled seam/design, real run events G,G,P, pending naming, rustfmt-only check
+- [review 1 fix facts](review1-fix-facts.md) — overflow tab stop, rail icon untestable, hanging-close test, clippy/disk
