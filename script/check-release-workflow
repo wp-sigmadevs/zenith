@@ -65,6 +65,8 @@ want=$(cat <<'STEP'
 STEP
 printf x)
 [[ -n "$next" && "$(sed -n "$next,$((next + 5))p" "$wf"; printf x)" = "$want" ]] || bad "What's New notes check step missing, changed or not right after the release-notes check"
+# YAML lets a step go on after a blank line, so the next line must start another step
+[[ -n "$next" && "$(sed -n "$((next + 6))p" "$wf")" == '      - '* ]] || bad "What's New notes check step goes on after its blank line"
 grep -q 'continue-on-error' "$wf" && bad "continue-on-error present" || true
 for p in .github/release-notes-template.md project-docs/docs/release-notes/ script/zenith-release-notes; do
   grep -qxF "            $p" "$wf" || bad "release sparse-checkout lacks $p"

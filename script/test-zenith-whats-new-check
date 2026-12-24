@@ -66,6 +66,8 @@ row "upper-case html image" "$date" '### New\n\n<IMG src="b">' "has an image"
 row "CRLF" "$date\r" '### New\r\n\r\n- a\r'
 
 run 9.9.9; reject "missing file" "zenith-v9.9.9.md"
+notes 3.0.0-beta.1 "$date" "$good"
+run 3.0.0-BETA.1; reject "wrong letter case" "zenith-v3.0.0-BETA.1.md"
 notes 2.0.0 "$date" '### New\n\n```\nopen'
 run 2.0.0; reject "unclosed fence" "unclosed code fence"
 # the file a bad VERSION would reach exists, so only the version check can reject it

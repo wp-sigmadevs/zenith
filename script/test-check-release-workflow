@@ -48,4 +48,5 @@ neg newif        "s.replace('$new','$new'.replace('if: github.event_name == \\'p
 neg newortrue    "s.replace('whats-new-check \"\$VERSION\"','whats-new-check \"\$VERSION\" || true',1)"
 neg newenv       "s.replace('$new','$new'.replace('steps.version.outputs.version','github.ref_name'),1)"
 neg newshell     "s.replace('$new','$new'.rstrip('\\n')+'\\n        shell: true {0}\\n\\n',1)"
+neg newshellgap  "s.replace('$new','$new'+'        shell: true {0}\\n\\n',1)"
 echo "test-check-release-workflow: OK ($n negative cases rejected)"
