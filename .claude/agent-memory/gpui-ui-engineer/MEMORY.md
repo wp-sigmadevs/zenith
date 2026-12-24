@@ -58,3 +58,4 @@
 - [Rekey step facts](gpui-rekey-step-facts.md) — disabled ZButton label suffix, StepKind reuse, closed-step notices, flag-before-status trap (zenith_settings_sync 56.6e-6b)
 - [Sync D1 facts](gpui-sync-d1-facts.md) — focus_ring overrides earlier margin, had_account pill signal, store_state fixture, screenshot blocker (zenith_settings_sync D1)
 - [Mask font facts](gpui-mask-font-facts.md) — fontTools determinism, zenith_ui test needs -p sibling (chrono), assets pickup (M1)
+- [Settings unset bool facts](gpui-settings-unset-bool-facts.md) — debug "NO DEFAULT" gate hides switch for default-less keys; test via SettingsPageItem::render
