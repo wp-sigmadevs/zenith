@@ -17,6 +17,7 @@ anyhow.workspace = true
 clock.workspace = true
 collections.workspace = true
 futures.workspace = true
+git.workspace = true
 gpui.workspace = true
 language.workspace = true
 log.workspace = true
@@ -41,5 +42,6 @@ pretty_assertions.workspace = true
 project = {workspace= true, features = ["test-support"]}
 serde_json.workspace = true
 settings = {workspace= true, features = ["test-support"]}
+tempfile.workspace = true
 text = { workspace = true, features = ["test-support"] }
 util = { workspace = true, features = ["test-support"] }

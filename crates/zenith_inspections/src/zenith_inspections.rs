@@ -678,14 +678,7 @@ where
 async fn git_changes(root: &Path) -> Result<(PathBuf, String), String> {
     let git = |args: &'static [&'static str]| {
         let root = root.to_path_buf();
-        async move {
-            util::command::new_command("git")
-                .args(since_branch::GIT_HARDENING)
-                .args(args)
-                .current_dir(&root)
-                .output()
-                .await
-        }
+        async move { since_branch::git_command(&root).args(args).output().await }
     };
     let toplevel = match git(&["rev-parse", "--show-toplevel"]).await {
         Ok(output) if output.status.success() => {

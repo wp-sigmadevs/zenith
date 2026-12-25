@@ -8,7 +8,8 @@
 //! `changed_php_files`/`collect_*` in `zenith_inspections.rs` do. The flags in
 //! `GIT_HARDENING` are defence in depth only: they do NOT disable
 //! `filter.<name>.clean` / `filter.<name>.process` (run when git reads a changed
-//! file), so the trust gate is the only guard against those.
+//! file). On macOS those run in a sandbox that can't write or connect; elsewhere
+//! the trust gate is the only guard against them.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -59,11 +60,23 @@ pub(crate) const GIT_HARDENING: &[&str] = &[
     "--literal-pathspecs",
 ];
 
+/// Git for a project folder: hardened, and on macOS unable to write or connect.
+pub(crate) fn git_command(root: &Path) -> util::command::Command {
+    #[cfg(test)]
+    GIT_RAN.lock().unwrap().push(root.to_path_buf());
+    let mut command = git::zenith_containment::zenith_read_only_git(root);
+    command.args(GIT_HARDENING);
+    command
+}
+
+/// The folders git was started in: a program of the repository can't leave a trace of it.
+#[cfg(test)]
+pub(crate) static GIT_RAN: std::sync::Mutex<Vec<std::path::PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
+
 async fn git(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    util::command::new_command("git")
-        .args(GIT_HARDENING)
+    git_command(root)
         .args(args)
-        .current_dir(root)
         .kill_on_drop(true)
         .output()
         .await
@@ -260,6 +273,32 @@ index de98044..a7bc997 100644
             lines(root, "main", "f.php"),
             (NewLines::Ranges(vec![2..3, 4..6]), None)
         );
+    }
+
+    /// Git runs a filter on a changed file to compare it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_no_filter_of_the_repository_runs() {
+        let repo = repo();
+        let root = repo.path();
+        let outside = tempfile::tempdir().expect("tempdir");
+        let marker = outside.path().join("marker");
+        let filter = format!("echo ran > '{}'; cat", marker.display());
+        run_git(root, &["config", "filter.x.clean", &filter]);
+        fs::write(root.join(".git/info/attributes"), "*.php filter=x\n").expect("write");
+        fs::write(root.join("f.php"), "a\nB\nc\n").expect("write");
+
+        assert_eq!(
+            lines(root, "main", "f.php"),
+            (NewLines::Ranges(vec![2..3]), None)
+        );
+        assert!(!marker.exists(), "new_lines");
+        let files = futures::executor::block_on(branch_php_files(root, "main"));
+        assert_eq!(files, Ok(vec![root.join("f.php")]));
+        assert!(!marker.exists(), "branch_php_files");
+        let (_, status) = futures::executor::block_on(crate::git_changes(root)).expect("status");
+        assert_eq!(status, " M f.php\0");
+        assert!(!marker.exists(), "git_changes");
     }
 
     #[test]

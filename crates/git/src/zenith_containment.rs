@@ -71,6 +71,31 @@ pub(crate) fn zenith_git_command(
     new_command(git_binary_path)
 }
 
+/// Git for background work that only reads, in any project folder: always read-only and without
+/// network on macOS, so what the repository's config names can do nothing.
+#[allow(clippy::disallowed_methods)]
+pub fn zenith_read_only_git(directory: &Path) -> Command {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let search_path = std::env::var_os("PATH").unwrap_or_default();
+        sandboxed_command(
+            sandbox::zenith_read_only_profile(),
+            absolute_program(Path::new("git"), &search_path, directory),
+        )
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut command = new_command("git");
+    command.current_dir(directory);
+    command.args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "log.showSignature=false",
+    ]);
+    command.args(["--no-optional-locks", "--no-pager"]);
+    command
+}
+
 /// Extra arguments that go directly after the subcommand, ahead of any `--`.
 pub(crate) fn zenith_git_flags(
     subcommand: &OsStr,
@@ -400,6 +425,40 @@ mod tests {
             let status = succeeded(app_git(repository, &["status", "--porcelain=v1"], cx).await);
             assert_eq!(status, " M a.txt\n", "{key} from {attributes}");
             assert!(!fixture.take_marker(), "{key} from {attributes}");
+        }
+    }
+
+    #[gpui::test]
+    async fn an_unattended_fetch_runs_no_hook(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let fixture = Fixture::new();
+        let repository = &fixture.repository;
+        let origin = fixture.root.path().join("origin");
+        init(&origin);
+        let url = origin.to_str().unwrap();
+        plain_git(repository, &["remote", "add", "origin", url]);
+        let real = RealGitRepository::new(
+            &repository.join(".git"),
+            None,
+            Some("git".into()),
+            cx.executor(),
+        )
+        .unwrap();
+        real.set_trusted(true);
+        for attended in [false, true] {
+            fixture.planted_hook("reference-transaction");
+            commit_all(&origin);
+            let askpass =
+                attended.then(|| askpass::AskPassDelegate::new(&mut cx.to_async(), |_, _, _| {}));
+            real.fetch(
+                crate::repository::FetchOptions::All,
+                askpass,
+                Arc::default(),
+                cx.to_async(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(fixture.take_marker(), attended);
         }
     }
 

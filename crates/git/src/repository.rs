@@ -3983,6 +3983,7 @@ impl GitBinary {
             // that work on the user's behalf.
             config.push(("gc.auto", "0"));
             config.push(("core.askPass", ""));
+            config.push(("core.hooksPath", "/dev/null")); // Zenith: nobody asked for this fetch
         }
 
         let mut command = self.build_command_with_config(&config, args);

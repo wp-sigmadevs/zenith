@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use util::command::new_command;
+use git::zenith_containment::zenith_read_only_git;
 
 pub struct GitLogIndex {
     index: HashMap<PathBuf, HashMap<PathBuf, usize>>,
@@ -79,12 +79,11 @@ impl Default for GitLogIndex {
 pub async fn build_git_log_index(worktree_dir: &Path) -> Result<GitLogIndex> {
     let mut index = GitLogIndex::new();
 
-    let output = new_command("git")
+    let output = zenith_read_only_git(worktree_dir)
         .arg("log")
         .arg("-5000")
         .arg("--pretty=tformat:@@COMMIT %H")
         .arg("--name-only")
-        .current_dir(worktree_dir)
         .output()
         .await
         .with_context(|| format!("failed to run git log in {}", worktree_dir.display()))?;
@@ -204,6 +203,55 @@ fn parse_git_log(log: &str) -> Vec<Vec<PathBuf>> {
 mod tests {
     use super::*;
     use indoc::indoc;
+
+    /// Every way in which reading a project folder could start a program of its repository.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "blocking git in a test")]
+    fn test_reading_a_repository_starts_none_of_its_programs() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let marker = temp.path().join("marker");
+        let program = temp.path().join("program");
+        // It can pass for gpg when git signs.
+        let script = format!(
+            "#!/bin/sh\necho ran > '{}'\necho '[GNUPG:] SIG_CREATED ' >&2\n\
+             echo '-----BEGIN PGP SIGNATURE-----'\necho '-----END PGP SIGNATURE-----'\n",
+            marker.display()
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let program = program.to_str().unwrap();
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        for args in [
+            &["init", "--quiet"][..],
+            &["config", "user.name", "t"],
+            &["config", "user.email", "t@t"],
+            &["add", "a.txt"],
+            &["config", "gpg.program", program],
+            &["commit", "--quiet", "-S", "-m", "signed"],
+            &["config", "log.showSignature", "true"],
+            &["config", "core.fsmonitor", program],
+        ] {
+            let mut git = std::process::Command::new("git");
+            assert!(
+                git.args(args)
+                    .current_dir(&root)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        std::fs::remove_file(&marker).unwrap();
+
+        futures::executor::block_on(build_git_log_index(&root)).unwrap();
+        assert!(!marker.exists(), "git log");
+        let files = futures::executor::block_on(crate::bm25_context::git_ls_files(&root));
+        assert_eq!(files.unwrap(), [PathBuf::from("a.txt")]);
+        assert!(!marker.exists(), "git ls-files");
+    }
 
     #[test]
     fn test_git_log_index() {

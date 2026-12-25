@@ -202,25 +202,47 @@ pub fn show_git_error(
 
 /// Names everything that an approval of `repository` covers.
 fn read_only_message(repository: &RepositoryPaths) -> String {
-    let work_directory = quoted(&repository.work_directory);
-    let mut elsewhere = repository.approved.iter().rev();
-    match elsewhere.find(|path| !path.starts_with(&repository.work_directory)) {
-        Some(git_directory) => format!(
-            "{work_directory} is read-only until you approve it and its Git folder, {}.",
-            quoted(git_directory)
-        ),
-        None => format!("{work_directory} is read-only until you approve it."),
+    let own = repository.work_directory.join(".git");
+    let mut elsewhere: Vec<&PathBuf> = Vec::new();
+    // The common directory first: a worktree's git directory is inside it.
+    for path in repository.approved.iter().rev() {
+        if *path != own && !elsewhere.iter().any(|named| path.starts_with(named)) {
+            elsewhere.push(path);
+        }
     }
+    let work_directory = quoted(&repository.work_directory);
+    if elsewhere.is_empty() {
+        return format!("{work_directory} is read-only until you approve it.");
+    }
+    let elsewhere: Vec<_> = elsewhere.into_iter().map(|path| quoted(path)).collect();
+    format!(
+        "{work_directory} is read-only until you approve it and its Git folder, {}.",
+        elsewhere.join(" and ")
+    )
 }
 
 /// The agent may have chosen the name: nothing in it may end the quotes, break the line, hide or turn
 /// the text around. Letters of every script stay as they are.
 fn quoted(path: &std::path::Path) -> String {
     let mut quoted = String::from("\"");
-    for character in path.display().to_string().chars() {
+    let name = path.display().to_string();
+    let mut characters = name.chars().peekable();
+    let mut previous = '"';
+    while let Some(character) = characters.next() {
+        // Bangla and others need the joiners between letters. Next to ASCII they only hide.
+        let hidden_joiner = matches!(character, '\u{200c}' | '\u{200d}')
+            && (previous.is_ascii() || characters.peek().is_none_or(char::is_ascii));
+        previous = character;
         match character {
+            _ if hidden_joiner => quoted.extend(character.escape_unicode()),
             '"' | '\\' => quoted.extend(['\\', character]),
             '\u{ad}'
+            | '\u{34f}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{3164}'
+            | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e0fff}'
             | '\u{61c}'
             | '\u{180e}'
             | '\u{200b}'
@@ -522,9 +544,32 @@ mod tests {
     }
 
     #[test]
+    fn the_message_names_a_git_directory_on_the_way_and_inside() {
+        assert_eq!(
+            message(
+                "/shop/lib",
+                &["/shop/lib/.git", "/shop/evil/.git", "/b/.git"]
+            ),
+            r#""/shop/lib" is read-only until you approve it and its Git folder, "/b/.git" and "/shop/evil/.git"."#
+        );
+        assert_eq!(
+            message("/shop/lib", &["/shop/lib/.git", "/shop/lib/sub/.git"]),
+            r#""/shop/lib" is read-only until you approve it and its Git folder, "/shop/lib/sub/.git"."#
+        );
+        let worktree = ["/tree/.git", "/main/.git/worktrees/tree", "/main/.git"];
+        assert_eq!(
+            message("/tree", &worktree),
+            r#""/tree" is read-only until you approve it and its Git folder, "/main/.git"."#
+        );
+    }
+
+    #[test]
     fn a_name_cannot_pose_as_the_apps_own_words() {
         let quoted = |name: &str| quoted(std::path::Path::new(name));
         assert_eq!(quoted("দোকান কি"), "\"দোকান কি\"");
+        assert_eq!(quoted("র\u{200d}্যাব"), "\"র\u{200d}্যাব\"");
+        assert_eq!(quoted("lib\u{200d}"), r#""lib\u{200d}""#);
+        assert_eq!(quoted("lib\u{3164}"), r#""lib\u{3164}""#);
         assert_eq!(quoted("a\" b"), r#""a\" b""#);
         assert_eq!(quoted("a\nb\u{202e}c"), r#""a\u{a}b\u{202e}c""#);
     }

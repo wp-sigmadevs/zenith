@@ -458,6 +458,12 @@ fn ensure_agent_cannot_change(paths: &[PathBuf], identities: &Identities) -> Res
     };
     let mut ways = paths.iter().flat_map(|path| path.ancestors());
     if let Some(link) = ways.find(|path| can_change(path)) {
+        anyhow::ensure!(
+            paths.iter().any(|path| path == link),
+            "{} is a link, so the agent could change what it leads to. Open the folder it leads \
+             to, then approve the repository there.",
+            link.display()
+        );
         anyhow::bail!(
             "{} is a link, so the agent could change what it leads to. Replace it with a copy of \
              what it leads to, then approve again.",

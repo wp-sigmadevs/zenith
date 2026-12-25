@@ -1,5 +1,6 @@
 use crate::editable_context::EditHistoryContextEntry;
 use anyhow::{Context as _, Result, bail};
+use git::zenith_containment::zenith_read_only_git;
 use gpui::{AppContext as _, AsyncApp, Entity};
 use language::{Buffer, Point, ToPoint as _};
 use project::Project;
@@ -12,7 +13,6 @@ use std::{
     time::Instant,
 };
 use text::Anchor;
-use util::command::new_command;
 
 const BM25_CONTEXT_QUERY_LINE_COUNT: u32 = 20;
 const BM25_CONTEXT_EDIT_HISTORY_QUERY_ENTRY_COUNT: usize = 8;
@@ -360,11 +360,10 @@ impl Bm25Index {
     }
 }
 
-async fn git_ls_files(worktree_abs_path: &Path) -> Result<Vec<PathBuf>> {
-    let output = new_command("git")
+pub(crate) async fn git_ls_files(worktree_abs_path: &Path) -> Result<Vec<PathBuf>> {
+    let output = zenith_read_only_git(worktree_abs_path)
         .arg("ls-files")
         .arg("-z")
-        .current_dir(worktree_abs_path)
         .output()
         .await
         .with_context(|| {

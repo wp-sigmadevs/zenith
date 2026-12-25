@@ -1231,8 +1231,8 @@ async fn test_inspections_off_register_no_actions(cx: &mut TestAppContext) {
 // "New since branch" (B2). A real git repo holds `a.php` on `main`; branch `feat`
 // changes line 4 and leaves an uncommitted line 5, and adds `b.php`. The fake
 // PHPCS reports lines 2 (old) and 4 (new) of `a.php` and logs the file it is
-// asked about. A clean filter on `*.php` touches `git_marker` whenever git
-// reads a PHP file, so "git ran" is observable.
+// asked about. A clean filter on `*.php` touches `git_marker` whenever plain git
+// reads a PHP file; `git_ran` tells whether the app started git.
 const BASE_PHP: &str = "<?php\nfunction one() {}\nfunction two() {}\nfunction three() {}\n";
 
 struct BranchEnv {
@@ -1241,6 +1241,12 @@ struct BranchEnv {
     worktree_id: WorktreeId,
     git_marker: PathBuf,
     phpcs_log: PathBuf,
+}
+
+/// Whether the app started git in the project. Its filter must never leave its marker on macOS.
+fn git_ran(env: &BranchEnv) -> bool {
+    assert!(!(cfg!(target_os = "macos") && env.git_marker.exists()));
+    since_branch::GIT_RAN.lock().unwrap().contains(&env.root)
 }
 
 #[allow(clippy::disallowed_methods, reason = "blocking git in a test helper")]
@@ -1420,7 +1426,7 @@ async fn test_new_since_branch_shows_only_findings_on_new_lines(cx: &mut TestApp
     // Line 2 (row 1) is old, line 4 (row 3) was changed on the branch.
     assert_eq!(inspect_a(cx, &env).await, (vec![3], Vec::new(), Vec::new()));
     // Control for the untrusted test: here git really read the file.
-    assert!(env.git_marker.exists());
+    assert!(git_ran(&env));
 }
 
 #[gpui::test]
@@ -1430,7 +1436,7 @@ async fn test_new_since_branch_off_shows_all_findings(cx: &mut TestAppContext) {
         inspect_a(cx, &env).await,
         (vec![1, 3], Vec::new(), Vec::new())
     );
-    assert!(!env.git_marker.exists());
+    assert!(!git_ran(&env));
 }
 
 #[gpui::test]
@@ -1462,7 +1468,7 @@ async fn test_new_since_branch_never_runs_git_in_an_untrusted_project(cx: &mut T
         .update(|cx| new_since_branch::base_branch(&env.project, env.worktree_id, cx))
         .await;
     assert_eq!(base, Err("The project is not trusted.".to_string()));
-    assert!(!env.git_marker.exists());
+    assert!(!git_ran(&env));
     // Once trusted, the same project does get a base and git runs.
     cx.update(|cx| {
         let trusted_worktrees =
@@ -1485,7 +1491,7 @@ async fn test_new_since_branch_never_runs_git_in_an_untrusted_project(cx: &mut T
         .await;
     assert_eq!(base, Ok("main".to_string()));
     assert_eq!(inspect_a(cx, &env).await, (vec![3], Vec::new(), Vec::new()));
-    assert!(env.git_marker.exists());
+    assert!(git_ran(&env));
 }
 
 #[gpui::test]
@@ -1651,10 +1657,9 @@ async fn test_files_to_rerun_include_files_whose_findings_were_all_hidden(cx: &m
 
 #[gpui::test]
 async fn test_clean_filter_marker_is_created_by_plain_git(cx: &mut TestAppContext) {
-    // Positive control for the untrusted test. GIT_HARDENING does not stop
-    // `filter.<name>.clean`, so plain git (and ours) running in a project folder
-    // runs the repo's filter: the trust gate is the only guard, and this marker
-    // shows git running at all.
+    // GIT_HARDENING does not stop `filter.<name>.clean`, so plain git in a project
+    // folder runs the repo's filter. What stops ours is the trust gate, and on
+    // macOS the sandbox.
     let env = branch_env(cx, true, true).await;
     assert!(!env.git_marker.exists());
     #[allow(clippy::disallowed_methods, reason = "blocking git in a test")]
@@ -1727,7 +1732,7 @@ async fn test_inspect_path_uses_the_base_it_is_given(cx: &mut TestAppContext) {
         ["New since branch: Given. Showing all findings."]
     );
     assert_eq!(diagnostic_rows(&buffer, cx), vec![1, 3]);
-    assert!(!env.git_marker.exists());
+    assert!(!git_ran(&env));
 }
 
 #[gpui::test]
@@ -2913,8 +2918,11 @@ async fn test_a_scratch_folder_swapped_for_a_link_is_not_followed(cx: &mut TestA
     };
     run_once(cx).await.unwrap();
     let scratch = tool_process::scratch_dir(&root);
-    // The premise: the swap worked, so the second run starts from a link.
-    assert!(fs::symlink_metadata(&scratch).unwrap().is_symlink());
+    // The sandbox keeps the folder in its place. If a swap ever worked, the next run would start
+    // from a link.
+    assert!(fs::symlink_metadata(&scratch).unwrap().is_dir());
+    fs::remove_dir_all(&scratch).unwrap();
+    std::os::unix::fs::symlink(&outside, &scratch).unwrap();
     run_once(cx).await.unwrap();
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
 }
