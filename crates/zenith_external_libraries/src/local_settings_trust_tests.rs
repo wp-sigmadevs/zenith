@@ -1,7 +1,7 @@
 //! Project-level proof that local settings and tasks inside library folders are never loaded
 //! (hook in `project::SettingsObserver::update_local_worktree_settings`).
 
-use fs::FakeFs;
+use fs::{FakeFs, Fs as _};
 use gpui::TestAppContext;
 use project::Project;
 use serde_json::json;
@@ -34,8 +34,14 @@ async fn library_folders_never_load_local_files(cx: &mut TestAppContext) {
         }),
     )
     .await;
+    fs.create_symlink("/root/tools".as_ref(), "vendor/acme".into())
+        .await
+        .expect("symlink");
+    fs.create_symlink("/root/fine".as_ref(), "src/vendor_x".into())
+        .await
+        .expect("symlink");
 
-    let project = Project::test(fs, ["/root".as_ref()], cx).await;
+    let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
     cx.run_until_parked();
 
     let (worktree_id, inventory) = project.read_with(cx, |project, cx| {
@@ -53,13 +59,15 @@ async fn library_folders_never_load_local_files(cx: &mut TestAppContext) {
         (worktree_id, inventory)
     });
 
-    let loaded: Vec<String> = cx.read(|cx| {
-        cx.global::<SettingsStore>()
-            .local_settings(worktree_id)
-            .map(|(path, _)| path.as_unix_str().to_string())
-            .collect()
-    });
-    assert_eq!(loaded, ["", "src/vendor_x"]);
+    let loaded = |cx: &TestAppContext| -> Vec<String> {
+        cx.read(|cx| {
+            cx.global::<SettingsStore>()
+                .local_settings(worktree_id)
+                .map(|(path, _)| path.as_unix_str().to_string())
+                .collect()
+        })
+    };
+    assert_eq!(loaded(cx), ["", "fine", "src/vendor_x"]);
 
     let mut labels: Vec<String> = inventory
         .update(cx, |inventory, cx| {
@@ -71,4 +79,14 @@ async fn library_folders_never_load_local_files(cx: &mut TestAppContext) {
         .collect();
     labels.sort();
     assert_eq!(labels, ["root task"]);
+
+    // A link that leads into a library folder later takes its settings along.
+    fs.remove_file("/root/fine".as_ref(), Default::default())
+        .await
+        .expect("remove the link");
+    fs.create_symlink("/root/fine".as_ref(), "vendor/acme".into())
+        .await
+        .expect("symlink");
+    cx.run_until_parked();
+    assert_eq!(loaded(cx), ["", "src/vendor_x"]);
 }

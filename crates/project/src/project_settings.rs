@@ -1266,6 +1266,8 @@ impl SettingsObserver {
         };
 
         let mut settings_contents = Vec::new();
+        let libraries =
+            zenith_local_settings_trust::Libraries::new(worktree.read(cx).abs_path(), cx);
         for (path, _, change) in zenith_local_settings_trust::gate(worktree, changes, cx) {
             let (settings_dir, kind) = if path.ends_with(local_settings_file_relative_path())
                 || path.ends_with(legacy_local_settings_file_relative_path())
@@ -1357,6 +1359,7 @@ impl SettingsObserver {
             let removed = change == &PathChange::Removed;
             let fs = fs.clone();
             let executor = cx.background_executor().clone();
+            let libraries = libraries.clone();
             let abs_path = worktree.read(cx).absolutize(path);
             // Zenith: `.zenith/settings.json` and legacy `.zed/settings.json` share one
             // settings dir, so always load both and merge (`.zenith` wins).
@@ -1364,8 +1367,13 @@ impl SettingsObserver {
                 let dir_abs_path = worktree.read(cx).absolutize(&settings_dir);
                 settings_contents.push(
                     async move {
-                        let content =
-                            load_merged_local_settings(fs.as_ref(), &executor, &dir_abs_path).await;
+                        let content = load_merged_local_settings(
+                            fs.as_ref(),
+                            &executor,
+                            &libraries,
+                            &dir_abs_path,
+                        )
+                        .await;
                         (settings_dir, kind, content.transpose())
                     }
                     .boxed(),
@@ -1385,7 +1393,7 @@ impl SettingsObserver {
                                     fs.is_file(&abs_path).await,
                                     "{abs_path:?} is not a file"
                                 );
-                                let content = zenith_load_settings_file(fs.as_ref(), &executor, &abs_path).await?;
+                                let content = zenith_load_settings_file(fs.as_ref(), &executor, &libraries, &abs_path).await?;
                                 if abs_path.ends_with(local_vscode_tasks_file_relative_path().as_std_path()) {
                                     let vscode_tasks =
                                         parse_json_with_comments::<VsCodeTaskFile>(&content)
@@ -1789,13 +1797,14 @@ pub enum DapBinary {
 async fn load_merged_local_settings(
     fs: &dyn Fs,
     executor: &gpui::BackgroundExecutor,
+    libraries: &zenith_local_settings_trust::Libraries,
     dir_abs_path: &std::path::Path,
 ) -> anyhow::Result<Option<String>> {
     let load = async |relative: &RelPath| -> anyhow::Result<Option<String>> {
         let abs_path = dir_abs_path.join(relative.as_std_path());
         if fs.is_file(&abs_path).await {
             Ok(Some(
-                zenith_load_settings_file(fs, executor, &abs_path).await?,
+                zenith_load_settings_file(fs, executor, libraries, &abs_path).await?,
             ))
         } else {
             Ok(None)
@@ -1809,16 +1818,26 @@ async fn load_merged_local_settings(
     load(legacy_local_settings_file_relative_path()).await
 }
 
-/// A project settings file that is really an ordinary file somewhere else.
+/// A project settings file that is really an ordinary file, or a library's, somewhere else.
 #[derive(Debug)]
-struct ZenithLinkedSettings(PathBuf);
+struct ZenithLinkedSettings {
+    path: PathBuf,
+    in_library: bool,
+}
 
 impl std::fmt::Display for ZenithLinkedSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.in_library {
+            return write!(
+                f,
+                "{} was ignored, because it links to a file in a library folder",
+                self.path.display(),
+            );
+        }
         write!(
             f,
             "{} was ignored, because it links to a file that is not in a {} or {} folder",
-            self.0.display(),
+            self.path.display(),
             paths::local_settings_folder_name(),
             paths::legacy_local_settings_folder_name(),
         )
@@ -1833,6 +1852,7 @@ impl std::error::Error for ZenithLinkedSettings {}
 async fn zenith_load_settings_file(
     fs: &dyn Fs,
     _executor: &gpui::BackgroundExecutor,
+    libraries: &zenith_local_settings_trust::Libraries,
     abs_path: &std::path::Path,
 ) -> anyhow::Result<String> {
     let is_settings_folder = |name: &std::ffi::OsStr| {
@@ -1840,16 +1860,19 @@ async fn zenith_load_settings_file(
             || name.eq_ignore_ascii_case(paths::legacy_local_settings_folder_name())
     };
     let parent = abs_path.parent().and_then(|parent| parent.file_name());
-    if !parent.is_some_and(is_settings_folder) {
-        // `.vscode`: an ordinary folder.
-        return fs.load(abs_path).await;
-    }
     let real_path = fs.canonicalize(abs_path).await?;
-    if !real_path
-        .parent()
-        .is_some_and(|parent| parent.iter().any(is_settings_folder))
-    {
-        return Err(ZenithLinkedSettings(abs_path.to_path_buf()).into());
+    let in_library = libraries.contain(fs, &real_path).await;
+    // `.vscode` and `.editorconfig` may lie in an ordinary folder.
+    let in_ordinary_folder = parent.is_some_and(is_settings_folder)
+        && !real_path
+            .parent()
+            .is_some_and(|parent| parent.iter().any(is_settings_folder));
+    if in_library || in_ordinary_folder {
+        return Err(ZenithLinkedSettings {
+            path: abs_path.to_path_buf(),
+            in_library,
+        }
+        .into());
     }
     // A folder on the way may have been swapped for a link since.
     #[cfg(target_os = "macos")]
@@ -1861,8 +1884,9 @@ async fn zenith_load_settings_file(
                 std::fs::OpenOptions::new()
                     .read(true)
                     .custom_flags(libc::O_NOFOLLOW_ANY)
-                    .open(real_path)?
-                    .read_to_string(&mut text)?;
+                    .open(&real_path)
+                    .and_then(|mut file| file.read_to_string(&mut text))
+                    .with_context(|| format!("Failed to read file {}", real_path.display()))?;
                 Ok(text)
             })
             .await;
@@ -1925,6 +1949,8 @@ mod zenith_linked_settings_tests {
             std::fs::create_dir_all(link.parent().unwrap()).unwrap();
             std::os::unix::fs::symlink(target, link).unwrap();
         };
+        let libraries =
+            cx.update(|cx| zenith_local_settings_trust::Libraries::new(top.join("p").into(), cx));
         link("../shared", "p/c/.zenith");
         link("../../shared/settings.json", "p/d/.zenith/settings.json");
         link("shared", "p/mid");
@@ -1946,11 +1972,103 @@ mod zenith_linked_settings_tests {
             ("p/h/.zenith", Some("p/a/.zenith")),
         ] {
             let path = top.join(folder).join("settings.json");
-            let loaded = zenith_load_settings_file(fs.as_ref(), &cx.executor(), &path).await;
+            let loaded =
+                zenith_load_settings_file(fs.as_ref(), &cx.executor(), &libraries, &path).await;
             match (loaded, expected) {
                 (Ok(text), Some(expected)) => assert_eq!(text, expected, "{folder}"),
                 (Err(error), None) => assert!(error.is::<ZenithLinkedSettings>(), "{error:#}"),
                 (loaded, _) => panic!("{folder}: {loaded:?}"),
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn nothing_loads_through_a_link_into_a_library_folder(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let fs = fs::RealFs::new(None, cx.executor());
+        let temp_dir = tempfile::tempdir().unwrap();
+        let top = temp_dir.path().canonicalize().unwrap();
+        for file in [
+            "p/vendor/x/.zed/settings.json",
+            "p/vendor/x/.vscode/tasks.json",
+            "p/vendor/x/.editorconfig",
+            "p/node_modules/y/.zenith/settings.json",
+            "p/packages/a/.zed/settings.json",
+            "p/src/Vendor/.zed/settings.json",
+            "else/vendor/z/.zed/settings.json",
+            "marked/lib/.zed/settings.json",
+            "marked/lib/own/.zed/settings.json",
+            "marked/other/.zed/settings.json",
+        ] {
+            let file = top.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "text").unwrap();
+        }
+        for (target, link) in [
+            ("vendor/x", "p/tools"),
+            ("tools", "p/twice"),
+            ("node_modules/y/.zenith", "p/.zenith"),
+            ("../else/vendor/z", "p/out"),
+            ("../marked/lib", "p/marked"),
+            ("marked", "marked-link"),
+            ("../other", "marked/lib/side"),
+            ("own", "marked/lib/own-link"),
+            ("packages/a", "p/fine"),
+            ("p/vendor/x", "package"),
+        ] {
+            std::os::unix::fs::symlink(target, top.join(link)).unwrap();
+        }
+        // Only a disk that ignores letter case follows this one.
+        std::os::unix::fs::symlink("VENDOR/x", top.join("p/upper")).unwrap();
+        let upper = top.join("p/upper").exists();
+        #[cfg(target_os = "macos")]
+        for (target, link) in [("marked/lib", "p/alias"), ("p/packages/a", "p/fine-alias")] {
+            let target = format!("/System/Volumes/Data{}/{target}", top.display());
+            assert!(std::path::Path::new(&target).exists(), "{target}");
+            std::os::unix::fs::symlink(target, top.join(link)).unwrap();
+        }
+        let marked: Arc<std::path::Path> = top.join("marked-link").into();
+        for (root, file, loads) in [
+            ("p", "p/tools/.zed/settings.json", false),
+            ("p", "p/tools/.vscode/tasks.json", false),
+            ("p", "p/tools/.editorconfig", false),
+            ("p", "p/twice/.zed/settings.json", false),
+            ("p", "p/.zenith/settings.json", false),
+            ("p", "p/out/.zed/settings.json", false),
+            ("p", "p/marked/.zed/settings.json", false),
+            ("p", "p/upper/.zed/settings.json", false),
+            #[cfg(target_os = "macos")]
+            ("p", "p/alias/.zed/settings.json", false),
+            #[cfg(target_os = "macos")]
+            ("p", "p/fine-alias/.zed/settings.json", true),
+            ("marked/lib", "marked/lib/.zed/settings.json", true),
+            ("marked/lib", "marked/lib/own-link/.zed/settings.json", true),
+            ("marked/lib", "marked/lib/side/.zed/settings.json", false),
+            ("p", "p/fine/.zed/settings.json", true),
+            ("p", "p/src/Vendor/.zed/settings.json", true),
+            ("p/vendor/x", "p/vendor/x/.zed/settings.json", true),
+            ("package", "package/.zed/settings.json", true),
+            ("package", "package/.editorconfig", true),
+        ] {
+            if file.contains("upper") && !upper {
+                continue;
+            }
+            let libraries = cx.update(|cx| {
+                zenith_local_settings_trust::add_library_root(marked.clone(), cx);
+                zenith_local_settings_trust::Libraries::new(top.join(root).into(), cx)
+            });
+            let path = top.join(file);
+            let loaded =
+                zenith_load_settings_file(fs.as_ref(), &cx.executor(), &libraries, &path).await;
+            match (&loaded, loads) {
+                (Ok(text), true) => assert_eq!(text, "text"),
+                (Err(error), false) => assert!(
+                    error
+                        .downcast_ref::<ZenithLinkedSettings>()
+                        .is_some_and(|error| error.in_library),
+                    "{root} {file}: {error:#}"
+                ),
+                _ => panic!("{root} {file}: {loaded:?}"),
             }
         }
     }

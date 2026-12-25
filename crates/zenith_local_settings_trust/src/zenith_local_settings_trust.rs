@@ -5,6 +5,7 @@
 pub mod containment;
 pub mod links;
 
+use fs::Fs;
 use gpui::{App, Entity, Global};
 use settings::{RegisterSetting, Settings, SettingsContent};
 use std::{
@@ -103,6 +104,65 @@ pub fn gate<'a>(
                 .iter()
                 .any(|root| path.as_std_path().starts_with(root))
     })
+}
+
+/// The library folders of a worktree, for work that runs without `cx`.
+#[derive(Clone)]
+pub struct Libraries {
+    worktree_root: Arc<Path>,
+    roots: Vec<PathBuf>,
+}
+
+impl Libraries {
+    pub fn new(worktree_root: Arc<Path>, cx: &App) -> Self {
+        Self {
+            worktree_root,
+            roots: library_roots(cx),
+        }
+    }
+
+    /// Whether `real_path`, with every link followed, is in a library folder. [`gate`] only sees
+    /// the path in the worktree, which says nothing about a link that leads into one.
+    pub async fn contain(&self, fs: &dyn Fs, real_path: &Path) -> bool {
+        let real = async |path: &Path| {
+            let path = fs
+                .canonicalize(path)
+                .await
+                .unwrap_or_else(|_| path.to_path_buf());
+            without_data_volume(&path)
+        };
+        let real_path = without_data_volume(real_path);
+        // A package that the user opened by itself lies in `vendor`, and is no library then.
+        let worktree_root = real(&self.worktree_root).await;
+        let in_library_folder = real_path
+            .strip_prefix(&worktree_root)
+            .unwrap_or(&real_path)
+            .iter()
+            .any(|name| LIBRARY_FOLDERS.iter().any(|library| name == *library));
+        if in_library_folder {
+            return true;
+        }
+        for root in &self.roots {
+            let root = real(root).await;
+            // The user may have opened a library, or a part of it, by itself under its real name.
+            // Its own files are no library's then, but the ones next to it still are.
+            let opened_by_itself =
+                worktree_root.starts_with(&root) && real_path.starts_with(&worktree_root);
+            if real_path.starts_with(&root) && !opened_by_itself {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// macOS has a second name for every path on the data volume, and resolving links keeps it. Only
+/// for comparing paths.
+fn without_data_volume(path: &Path) -> PathBuf {
+    match path.strip_prefix("/System/Volumes/Data") {
+        Ok(rest) if cfg!(target_os = "macos") => Path::new("/").join(rest),
+        _ => path.to_path_buf(),
+    }
 }
 
 #[cfg(test)]
