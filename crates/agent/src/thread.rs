@@ -1584,7 +1584,9 @@ impl Thread {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Result<PathBuf> {
-        if let Some(temp_dir) = &self.sandboxed_terminal_temp_dir {
+        if let Some(temp_dir) = &self.sandboxed_terminal_temp_dir
+            && !temp_dir.is_symlink()
+        {
             std::fs::create_dir_all(temp_dir).with_context(|| {
                 format!(
                     "failed to recreate sandboxed terminal temp directory {}",

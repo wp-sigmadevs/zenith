@@ -611,6 +611,9 @@ async fn run_terminal_tool(
                         .to_string(),
                 );
             }
+            // Repositories the scan hasn't found yet would not be protected.
+            cx.update(|cx| project.read(cx).wait_for_initial_scan(cx))
+                .await;
             let (writable_paths, protected_paths) = cx.update(|cx| {
                 (
                     sandbox_worktree_writable_paths(project.read(cx), cx),

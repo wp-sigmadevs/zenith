@@ -938,7 +938,7 @@ impl LocalRepositoryState {
         is_trusted: bool,
         cx: &mut AsyncApp,
     ) -> anyhow::Result<Self> {
-        let environment = project_environment
+        let mut environment = project_environment
                 .update(cx, |project_environment, cx| {
                     project_environment.local_directory_environment(&Shell::System, work_directory_abs_path.clone(), cx)
                 })?
@@ -947,6 +947,14 @@ impl LocalRepositoryState {
                     log::error!("failed to get working directory environment for repository {work_directory_abs_path:?}");
                     HashMap::default()
                 });
+        let containment = cx.update(zenith_local_settings_trust::containment::handle);
+        zenith_safe_search_path(
+            &mut environment,
+            containment.clone(),
+            work_directory_abs_path.clone(),
+            cx,
+        )
+        .await;
         let search_paths = environment.get("PATH").map(|val| val.to_owned());
         let backend = cx
             .background_spawn({
@@ -960,6 +968,14 @@ impl LocalRepositoryState {
                         .or_else(|| which::which("git").ok());
                     fs.open_repo(&dot_git_abs_path, system_git_binary_path.as_deref())
                         .with_context(|| format!("opening repository at {dot_git_abs_path:?}"))
+                        .inspect(|backend| {
+                            zenith_local_settings_trust::containment::mark(
+                                containment.as_ref(),
+                                &work_directory_abs_path,
+                                &dot_git_abs_path,
+                                backend.as_ref(),
+                            )
+                        })
                 }
             })
             .await?;
@@ -3446,8 +3462,9 @@ impl GitStore {
         match &self.state {
             GitStoreState::Local { fs, .. } => {
                 let fs = fs.clone();
-                cx.background_executor()
-                    .spawn(async move { fs.git_init(&path, fallback_branch_name).await })
+                zenith_approve_created(path.to_path_buf(), cx, async move {
+                    fs.git_init(&path, fallback_branch_name).await
+                })
             }
             GitStoreState::Remote {
                 upstream_client,
@@ -3480,8 +3497,11 @@ impl GitStore {
         match &self.state {
             GitStoreState::Local { fs, .. } => {
                 let fs = fs.clone();
-                cx.background_executor()
-                    .spawn(async move { fs.git_clone(&path, &repo).await })
+                let name = repo.trim_end_matches('/').trim_end_matches(".git");
+                let name = name.rsplit(['/', ':']).next().unwrap_or(name);
+                zenith_approve_created(path.join(name), cx, async move {
+                    fs.git_clone(&path, &repo).await
+                })
             }
             GitStoreState::Remote {
                 upstream_client,
@@ -9548,10 +9568,15 @@ impl Repository {
         self.send_job(
             "create_worktree",
             Some(job_description.into()),
-            move |repo, _cx| async move {
+            move |repo, cx| async move {
                 match repo {
                     RepositoryState::Local(LocalRepositoryState { backend, .. }) => {
-                        backend.create_worktree(target, path).await
+                        cx.update(|cx| {
+                            zenith_approve_created(path.clone(), cx, async move {
+                                backend.create_worktree(target, path).await
+                            })
+                        })
+                        .await
                     }
                     RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
                         let (name, commit, use_existing_branch) = match target {
@@ -12027,6 +12052,62 @@ fn blame_entry_for_rows(
         original_line_number: entry.original_line_number + (rows.start - entry.range.start),
         range: rows,
         ..entry.clone()
+    }
+}
+
+/// See `containment::safe_search_path`.
+async fn zenith_safe_search_path(
+    environment: &mut HashMap<String, String>,
+    containment: Option<zenith_local_settings_trust::containment::Containment>,
+    work_directory: Arc<Path>,
+    cx: &AsyncApp,
+) {
+    let (Some(search_path), Some(containment)) = (environment.get("PATH").cloned(), containment)
+    else {
+        return;
+    };
+    let safe = cx
+        .background_spawn(async move {
+            zenith_local_settings_trust::containment::safe_search_path(
+                &containment,
+                &search_path,
+                &work_directory,
+                paths::home_dir(),
+            )
+        })
+        .await;
+    if let Some(safe) = safe.log_err() {
+        environment.insert("PATH".into(), safe);
+    }
+}
+
+/// Runs `create`, and then lets the app write to the repository it made in `work_directory`.
+pub fn zenith_approve_created(
+    work_directory: PathBuf,
+    cx: &App,
+    create: impl Future<Output = Result<()>> + Send + 'static,
+) -> Task<Result<()>> {
+    use zenith_local_settings_trust::containment;
+    cx.spawn(async move |cx| {
+        let containment = cx.update(containment::handle);
+        cx.background_spawn(async move {
+            containment::approve_created(containment, &work_directory, create).await
+        })
+        .await
+    })
+}
+
+impl GitStore {
+    /// Repositories found but not opened yet, which the agent sandbox protects like the others.
+    pub fn zenith_parked_git_dirs(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.parked_repositories.iter().flat_map(|parked| {
+            [
+                &parked.dot_git_abs_path,
+                &parked.repository_dir_abs_path,
+                &parked.common_dir_abs_path,
+            ]
+            .map(|path| path.to_path_buf())
+        })
     }
 }
 

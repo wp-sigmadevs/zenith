@@ -14,17 +14,20 @@ doctest = false
 
 [dependencies]
 collections.workspace = true
+git.workspace = true
 gpui.workspace = true
 log.workspace = true
 menu.workspace = true
 project.workspace = true
 ui.workspace = true
 workspace.workspace = true
+zenith_local_settings_trust.workspace = true
 zenith_ui.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
 assets.workspace = true
+db = { workspace = true, features = ["test-support"] }
 debugger_ui = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
@@ -36,6 +39,7 @@ theme.workspace = true
 settings = { workspace = true, features = ["test-support"] }
 task.workspace = true
 tasks_ui.workspace = true
+tempfile.workspace = true
 theme_settings.workspace = true
 util = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }

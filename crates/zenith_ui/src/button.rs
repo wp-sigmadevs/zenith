@@ -133,6 +133,7 @@ pub struct ZButton {
     tab_index: isize,
     focus: Option<FocusHandle>,
     on_click: Option<OnClick>,
+    wash: Option<Hsla>,
 }
 
 impl ZButton {
@@ -158,7 +159,14 @@ impl ZButton {
             tab_index: 0,
             focus: None,
             on_click: None,
+            wash: None,
         }
+    }
+
+    /// The colour a link is drawn on when that isn't the page, to keep it readable there.
+    pub fn on_wash(mut self, wash: Hsla) -> Self {
+        self.wash = Some(wash);
+        self
     }
 
     pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
@@ -322,6 +330,13 @@ impl RenderOnce for ZButton {
         // A link is plain accent text: no box, padding, fill or border in any state.
         let link = self.variant == ZButtonVariant::Link;
         let link_hover = link_hover(cx.theme());
+        let (fg, link_hover) = match self.wash {
+            Some(wash) if link => (
+                tokens::readable_on(fg, wash),
+                tokens::readable_on(link_hover, wash),
+            ),
+            _ => (fg, link_hover),
+        };
         let muted = cx.theme().colors().text_muted;
 
         // A hidden hint keeps its space and is drawn at no opacity.

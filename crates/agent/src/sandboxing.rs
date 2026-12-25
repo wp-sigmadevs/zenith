@@ -109,6 +109,7 @@ pub fn sandbox_git_dirs(project: &Project, cx: &App) -> Vec<PathBuf> {
         git_dirs.push(repository.repository_dir_abs_path.to_path_buf());
         git_dirs.push(repository.common_dir_abs_path.to_path_buf());
     }
+    git_dirs.extend(project.git_store().read(cx).zenith_parked_git_dirs());
 
     git_dirs.sort();
     git_dirs.dedup();
@@ -1378,5 +1379,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    async fn protected_paths_include_repositories_not_opened_yet(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+        });
+
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/root"), json!({ "a": { "b": { ".git": {} } } }))
+            .await;
+        let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+        cx.run_until_parked();
+
+        let (opened, protected_paths) = project.read_with(cx, |project, cx| {
+            (
+                project.git_store().read(cx).repositories().len(),
+                sandbox_protected_paths(project, cx),
+            )
+        });
+        assert_eq!(opened, 0, "the repository is parked");
+        let parked = Path::new(path!("/root/a/b/.git"));
+        assert!(
+            protected_paths.iter().any(|path| path == parked),
+            "{protected_paths:?}"
+        );
     }
 }

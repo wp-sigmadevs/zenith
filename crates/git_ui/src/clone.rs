@@ -38,7 +38,8 @@ pub fn clone_and_open(
                     let fs = workspace.app_state().fs.clone();
                     let destination_dir = destination_dir.clone();
                     let repo_url = repo_url.clone();
-                    cx.spawn(async move |_workspace, _cx| {
+                    let created = destination_dir.join(&repo_name);
+                    project::git_store::zenith_approve_created(created, cx, async move {
                         fs.git_clone(destination_dir.as_path(), &repo_url).await
                     })
                 })

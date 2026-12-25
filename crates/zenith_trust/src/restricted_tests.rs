@@ -21,7 +21,7 @@ use crate::{
     banner::{DismissedBanners, RestrictedBanner, banner_colours},
 };
 
-fn init_app(cx: &mut TestAppContext) -> std::sync::Arc<workspace::AppState> {
+pub(crate) fn init_app(cx: &mut TestAppContext) -> std::sync::Arc<workspace::AppState> {
     cx.update(|cx| {
         let app_state = workspace::AppState::test(cx);
         theme_settings::init(theme::LoadThemes::All(Box::new(assets::Assets)), cx);
@@ -34,7 +34,7 @@ fn init_app(cx: &mut TestAppContext) -> std::sync::Arc<workspace::AppState> {
     })
 }
 
-async fn open_project<'a>(
+pub(crate) async fn open_project<'a>(
     app_state: &std::sync::Arc<workspace::AppState>,
     roots: &[&str],
     cx: &'a mut TestAppContext,
@@ -77,7 +77,7 @@ async fn open<'a>(
     open_project(&app_state, roots, cx).await
 }
 
-fn draw(cx: &mut VisualTestContext) {
+pub(crate) fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
@@ -124,7 +124,7 @@ async fn add_worktree(project: &Entity<Project>, path: &str, cx: &mut VisualTest
     cx.run_until_parked();
 }
 
-fn click(selector: &'static str, cx: &mut VisualTestContext) {
+pub(crate) fn click(selector: &'static str, cx: &mut VisualTestContext) {
     draw(cx);
     let bounds = cx
         .debug_bounds(selector)

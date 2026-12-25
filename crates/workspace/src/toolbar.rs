@@ -159,6 +159,14 @@ impl Render for Toolbar {
     }
 }
 
+impl Toolbar {
+    /// Whether one secondary item is all there is, so that it can cover the padding around it.
+    pub fn zenith_has_single_row(&self) -> bool {
+        let has_primary = self.left_items().chain(self.right_items()).next().is_some();
+        !has_primary && self.secondary_items().count() == 1
+    }
+}
+
 impl Default for Toolbar {
     fn default() -> Self {
         Self::new()

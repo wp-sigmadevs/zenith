@@ -151,6 +151,23 @@ impl SeatbeltConfigFile {
     }
 }
 
+/// A command that replaces a writable folder with a link would have the next command, whose paths
+/// are resolved again, write to where the link leads. Files stay replaceable, for atomic saves.
+fn zenith_pin_writable_directories(directories: &[&Path]) -> Result<String> {
+    let mut config = String::new();
+    for directory in directories.iter().filter(|path| path.is_dir()) {
+        let escaped_path = escape_sandbox_path(directory)?;
+        config.push_str(&format!(
+            r#"
+; Block renaming or removing a writable directory itself
+(deny file-write-unlink
+    (literal "{escaped_path}"))
+"#
+        ));
+    }
+    Ok(config)
+}
+
 /// Wrap a process invocation so it runs under macOS's `sandbox-exec(1)`
 /// with a Seatbelt config built from `permissions`.
 ///
@@ -369,6 +386,7 @@ fn generate_seatbelt_config(
     (regex #"^/dev/ttys[0-9]+$"))
 "#
     .to_string();
+    config.push_str(crate::zenith_agent_process::MARKER_RULE);
 
     // Seatbelt applies the last matching rule, so each allow must follow the
     // denies for allowing to win.
@@ -515,6 +533,7 @@ fn generate_seatbelt_config(
 "#
         ));
     }
+    config.push_str(&zenith_pin_writable_directories(writable_directories)?);
     // Where a directory above a protected path is missing, the command could
     // supply it as a symlink, or as a directory prepared elsewhere and renamed
     // into place, with content of its own choosing already at the protected
@@ -815,6 +834,32 @@ fn case_folded_regex(text: &str) -> String {
 fn zenith_protected_name_subtree(name: &ProtectedFileName) -> String {
     let regex = escape_sandbox_string(&format!("/{}/", case_folded_regex(name.as_str())));
     format!("(deny file-write* (regex \"{regex}\"))\n")
+}
+
+/// The profile for git in a contained repository: it can read, but not write anywhere or use the
+/// network or a socket. It goes to `sandbox-exec -p`, so there is no file on disk to swap.
+pub fn zenith_read_only_profile() -> Result<String> {
+    let mut profile = generate_seatbelt_config(
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        SandboxPermissions::default(),
+    )?;
+    // It runs unattended and has no terminal of its own, so it gets less than the agent's
+    // commands: no typing into terminals, no signals to the app or other programs.
+    profile.push_str(
+        r##"
+(deny file-ioctl (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))
+(deny pseudo-tty)
+(deny signal)
+(allow signal (target same-sandbox))
+"##,
+    );
+    Ok(profile)
 }
 
 #[cfg(test)]

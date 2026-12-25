@@ -4521,6 +4521,8 @@ mod internal_tests {
         init_test(cx);
         cx.executor().allow_parking();
         cx.update(|cx| {
+            // Sandboxed commands start only once their folders are saved.
+            cx.set_global(::db::AppDatabase::test_new());
             cx.update_flags(true, vec!["sandboxing".to_string()]);
             let mut settings = agent_settings::AgentSettings::get_global(cx).clone();
             settings.tool_permissions.default = settings::ToolPermissionMode::Confirm;

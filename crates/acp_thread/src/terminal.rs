@@ -997,6 +997,31 @@ pub(crate) fn disable_pagers_through_env(env: &mut collections::HashMap<String, 
     env.insert("GIT_PAGER".into(), "cat".into());
 }
 
+/// Saves the command's writable folders before it can start, and keeps it from writing the
+/// approved repositories.
+pub(crate) fn zenith_record_agent_folders(
+    wrap: Option<SandboxWrap>,
+    cx: &mut App,
+) -> Task<Result<Option<SandboxWrap>>> {
+    let Some(mut wrap) = wrap else {
+        return Task::ready(Ok(None));
+    };
+    let granted = wrap.extra_write_paths.iter();
+    let writable = granted
+        .map(|grant| grant.resolved.as_ref().unwrap_or(&grant.requested).clone())
+        .chain(wrap.writable_paths.iter().cloned())
+        .collect();
+    let record = zenith_local_settings_trust::containment::record_command(
+        writable,
+        wrap.protected_paths.clone(),
+        cx,
+    );
+    cx.background_spawn(async move {
+        wrap.protected_paths.extend(record.await?);
+        Ok(Some(wrap))
+    })
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod linux_tests {
     use super::*;

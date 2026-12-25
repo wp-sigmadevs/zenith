@@ -2746,10 +2746,12 @@ impl GitRepository for RealGitRepository {
                     args.extend_from_slice(&["--message", message]);
                 }
                 args.push("--");
+                let submodules = crate::zenith_containment::zenith_submodules(&git).await?;
                 let output = git
                     .build_command(&args)
                     .envs(env.iter())
                     .args(paths.iter().map(|p| p.as_unix_str()))
+                    .args(crate::zenith_containment::zenith_exclude(&submodules))
                     .output()
                     .await?;
 
@@ -2774,6 +2776,8 @@ impl GitRepository for RealGitRepository {
                 let git = git?;
                 // `--staged` cannot be expressed as a pathspec: a partially staged
                 // file would otherwise have its unstaged hunks stashed too.
+                crate::zenith_containment::zenith_ensure_staged(&git, "HEAD", "MERGE_HEAD").await?;
+                let env = crate::zenith_containment::zenith_ignore_submodules(&git, &env).await?;
                 let mut args = vec!["stash", "push", "--quiet", "--staged"];
                 if let Some(message) = message.as_deref() {
                     args.extend_from_slice(&["--message", message]);
@@ -2799,7 +2803,7 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git = git?;
-                let mut args = vec!["stash".to_string(), "pop".to_string()];
+                let mut args = vec!["stash".to_string(), "pop".to_string(), "--quiet".into()];
                 if let Some(index) = index {
                     args.push(format!("stash@{{{}}}", index));
                 }
@@ -2824,7 +2828,7 @@ impl GitRepository for RealGitRepository {
         self.executor
             .spawn(async move {
                 let git = git?;
-                let mut args = vec!["stash".to_string(), "apply".to_string()];
+                let mut args = vec!["stash".to_string(), "apply".to_string(), "--quiet".into()];
                 if let Some(index) = index {
                     args.push(format!("stash@{{{}}}", index));
                 }
@@ -2878,6 +2882,14 @@ impl GitRepository for RealGitRepository {
         // which we want to block on.
         async move {
             let git = git?;
+            if !options.allow_empty {
+                let (parent, merge) = if options.amend {
+                    ("HEAD^", "HEAD^2")
+                } else {
+                    ("HEAD", "MERGE_HEAD")
+                };
+                crate::zenith_containment::zenith_ensure_staged(&git, parent, merge).await?;
+            }
             git.run_remote_command(Some(askpass), &env, &["commit", "--quiet", "-m"], |cmd| {
                 cmd.arg(message.as_str())
                     .arg("--cleanup=strip")
@@ -3002,6 +3014,7 @@ impl GitRepository for RealGitRepository {
                 executor,
                 is_trusted,
             );
+            let env = crate::zenith_containment::zenith_ignore_submodules(&git, &env).await?;
             git.run_remote_command(Some(askpass), &env, &["pull"], |command| {
                 if rebase {
                     command.arg("--rebase");
@@ -3207,7 +3220,7 @@ impl GitRepository for RealGitRepository {
                 // a temporary index so we don't disturb the real one.
                 let unstaged_sha = git
                     .with_temp_index(async |git| {
-                        git.run(&["add", "--all"]).await?;
+                        crate::zenith_containment::zenith_add_all(git).await?;
                         let full_tree = git.run(&["write-tree"]).await?;
                         let sha = git
                             .run(&[
@@ -3894,7 +3907,11 @@ impl GitBinary {
     where
         S: AsRef<OsStr>,
     {
-        let mut command = new_command(&self.git_binary_path);
+        let mut command = crate::zenith_containment::zenith_git_command(
+            &self.git_binary_path,
+            &self.git_directory,
+            &self.working_directory,
+        );
         command.current_dir(&self.working_directory);
         // Disabled to stop malicious actors from running arbitrary commands via fsmonitor hooks
         command.args(["-c", "core.fsmonitor=false"]);
@@ -3924,6 +3941,11 @@ impl GitBinary {
         if let Some(subcommand) = args.next() {
             let is_diff = subcommand.as_ref() == "diff";
             command.arg(subcommand);
+            command.args(crate::zenith_containment::zenith_git_flags(
+                subcommand.as_ref(),
+                &self.git_directory,
+                &self.working_directory,
+            ));
             if !self.is_trusted && is_diff {
                 command.arg("--no-ext-diff");
             }
@@ -4038,13 +4060,14 @@ impl GitBinary {
             .env("SSH_ASKPASS", ask_pass.script_path())
             .env("SSH_ASKPASS_REQUIRE", "force");
 
-        if !env.contains_key("GIT_CONFIG_COUNT")
+        if !env.values().any(|value| value == "gpg.program")
             && let Some(gpg_wrapper) = ask_pass.gpg_wrapper_path()
         {
+            let index = crate::zenith_containment::zenith_config_count(env);
             command
-                .env("GIT_CONFIG_COUNT", "1")
-                .env("GIT_CONFIG_KEY_0", "gpg.program")
-                .env("GIT_CONFIG_VALUE_0", gpg_wrapper);
+                .env("GIT_CONFIG_COUNT", (index + 1).to_string())
+                .env(format!("GIT_CONFIG_KEY_{index}"), "gpg.program")
+                .env(format!("GIT_CONFIG_VALUE_{index}"), gpg_wrapper);
         }
 
         #[cfg(target_os = "windows")]

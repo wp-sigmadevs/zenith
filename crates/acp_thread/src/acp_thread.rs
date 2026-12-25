@@ -13,6 +13,8 @@ pub mod prompt_capabilities;
 pub mod subagents;
 mod submission;
 mod terminal;
+#[cfg(all(test, target_os = "macos"))]
+mod zenith_containment_tests;
 pub use ::terminal::HeadlessTerminal;
 use action_log::{ActionLog, ActionLogTelemetry};
 use agent_client_protocol::{
@@ -8770,6 +8772,9 @@ impl AcpThread {
             let terminal_id = terminal_id.clone();
             async move |_this, cx| {
                 let env = env.await;
+                let sandbox_wrap = cx
+                    .update(|cx| terminal::zenith_record_agent_folders(sandbox_wrap, cx))
+                    .await?;
 
                 let mut builder = ShellBuilder::new(&Shell::Program(shell), is_windows);
                 if headless

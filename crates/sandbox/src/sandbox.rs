@@ -30,6 +30,10 @@ mod windows_psec;
 
 mod util;
 
+#[cfg(target_os = "macos")]
+pub use macos_seatbelt::zenith_read_only_profile;
+#[cfg(target_os = "macos")]
+mod zenith_agent_process;
 #[cfg(target_os = "windows")]
 use util::CanonicalPathBuf;
 #[cfg(target_os = "macos")]
@@ -40,6 +44,8 @@ pub use util::{
     HostFilesystemLocation, HostFilesystemLocationDisplay, normalize_host_filesystem_locations,
     resolve_canonical,
 };
+#[cfg(target_os = "macos")]
+pub use zenith_agent_process::zenith_agent_can_write;
 
 /// Filesystem access set by a matching ordered rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

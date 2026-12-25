@@ -318,6 +318,7 @@ pub enum IconName {
     ZenithColumns,
     ZenithLightbulb,
     ZenithResizeGrip,
+    ZenithShield,
     ZenithShieldCheck,
     ZenithBookCopy,
 }

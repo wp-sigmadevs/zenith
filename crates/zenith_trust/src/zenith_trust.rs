@@ -2,6 +2,9 @@
 //! Zenith kit. The modal's state and every trust decision stay in `workspace`; this crate
 //! only reads it and calls `zenith_trust` / `zenith_stay`.
 mod banner;
+mod git_banner;
+#[cfg(all(test, target_os = "macos"))]
+mod git_banner_tests;
 mod modal;
 #[cfg(test)]
 mod restricted_tests;
@@ -18,5 +21,6 @@ pub fn init(cx: &mut gpui::App) {
     ));
     run_gate::init(cx);
     banner::init(cx);
+    git_banner::init(cx);
     status::init(cx);
 }

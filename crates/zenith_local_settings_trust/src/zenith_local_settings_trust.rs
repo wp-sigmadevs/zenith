@@ -2,6 +2,8 @@
 //! live inside library folders from ever being loaded. Upstream worktree trust is all-or-nothing,
 //! so `vendor/.zed/settings.json` inside a trusted project would otherwise still apply.
 
+pub mod containment;
+
 use gpui::{App, Entity, Global};
 use settings::{RegisterSetting, Settings, SettingsContent};
 use std::{

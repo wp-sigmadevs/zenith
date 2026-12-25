@@ -57,9 +57,14 @@ util.workspace = true
 uuid.workspace = true
 watch.workspace = true
 urlencoding.workspace = true
+zenith_local_settings_trust.workspace = true
 
 [dev-dependencies]
+askpass.workspace = true
+db = { workspace = true, features = ["test-support"] }
 env_logger.workspace = true
+fs = { workspace = true, features = ["test-support"] }
+git = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, "features" = ["test-support"] }
 indoc.workspace = true
 markdown = { workspace = true, features = ["test-support"] }
