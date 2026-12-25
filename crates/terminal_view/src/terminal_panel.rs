@@ -269,6 +269,7 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) -> Option<Task<Result<WeakEntity<Terminal>>>> {
         self.restoring = false;
+        crate::zenith_restore::start_visible_tabs(&self.center.panes(), window, cx);
         let has_terminals = self
             .center
             .panes()

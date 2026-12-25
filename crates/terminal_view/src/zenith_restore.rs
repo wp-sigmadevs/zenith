@@ -2,11 +2,13 @@
 //!
 //! Zed restores every saved terminal at launch, so every shell starts at once even with the
 //! terminal panel closed. Zenith defaults to `when_opened`: the tabs and splits come back at
-//! once but each shell starts only when its tab is first focused or first drawn; `off` restores nothing;
-//! `at_startup` is Zed's behaviour. Two one-line hooks call in here: `restore_panel` from
-//! `TerminalPanel::restore_serialized_state` and `deserialize` from `TerminalView::deserialize`.
-//! A third, `start_when_visible` at the top of `TerminalView::render`, starts the shell of a
-//! placeholder that is drawn (active tab of an open panel) even though focus is elsewhere.
+//! once, the shell of the tab each pane shows starts at launch, and the other shells start only
+//! when their tab is first focused or first drawn; `off` restores nothing; `at_startup` is Zed's
+//! behaviour. One-line hooks call in here: `restore_panel` from
+//! `TerminalPanel::restore_serialized_state`, `deserialize` from `TerminalView::deserialize`,
+//! `start_visible_tabs` from `TerminalPanel::finish_restoration`, and `start_when_visible` at the
+//! top of `TerminalView::render`, which starts the shell of a placeholder that is drawn (a tab
+//! you switch to) even though focus is elsewhere.
 
 use std::{collections::HashMap, path::PathBuf};
 
@@ -14,11 +16,11 @@ use anyhow::anyhow;
 use gpui::{
     App, AppContext as _, Entity, EntityId, Global, Task, TaskExt as _, WeakEntity, Window,
 };
-use project::Project;
+use project::{Project, trusted_worktrees::TrustedWorktrees};
 use settings::{Settings, SettingsStore, ZenithTerminalRestore};
 use terminal::{TerminalBuilder, terminal_settings::TerminalSettings};
 use util::ResultExt;
-use workspace::{Workspace, WorkspaceId};
+use workspace::{Pane, Workspace, WorkspaceId};
 
 use crate::{TerminalView, default_working_directory, persistence::TerminalDb};
 
@@ -139,6 +141,45 @@ pub(crate) fn start_when_visible(window: &mut Window, cx: &mut gpui::Context<Ter
     });
 }
 
+/// Called once the panel's layout is back, also when the panel is closed: starts the shell of the
+/// tab each pane would show, so it is ready when the panel opens. The other tabs wait, and so do
+/// all tabs of a project with a folder that is not trusted: a shell there can run the folder's code.
+pub(crate) fn start_visible_tabs(panes: &[&Entity<Pane>], window: &mut Window, cx: &mut App) {
+    for pane in panes {
+        let active = pane.read(cx).active_item();
+        let Some(view) = active.and_then(|item| item.downcast::<TerminalView>()) else {
+            continue;
+        };
+        if !is_trusted(&view, cx) {
+            continue;
+        }
+        if let Some(cwd) = cx
+            .default_global::<PendingShells>()
+            .0
+            .remove(&view.entity_id())
+        {
+            view.update(cx, |view, cx| view.start_shell(cwd, window, cx));
+        }
+    }
+}
+
+/// Asks about each folder: the list of restricted ones may not be filled yet at launch.
+fn is_trusted(view: &Entity<TerminalView>, cx: &mut App) -> bool {
+    let Some(project) = view.read(cx).project.upgrade() else {
+        return false;
+    };
+    let Some(trusted) = TrustedWorktrees::try_get_global(cx) else {
+        return true;
+    };
+    let store = project.read(cx).worktree_store();
+    let folders: Vec<_> = store.read(cx).worktrees().collect();
+    trusted.update(cx, |trusted, cx| {
+        folders
+            .iter()
+            .all(|folder| trusted.can_trust(&store, folder.read(cx).id(), cx))
+    })
+}
+
 /// A display-only terminal showing one dim line; the shell starts on the first focus or the
 /// first time the tab is drawn.
 fn placeholder(
@@ -245,7 +286,8 @@ mod tests {
 
     use super::*;
     use crate::persistence::{
-        SerializedItems, SerializedPane, SerializedPaneGroup, SerializedTerminalPanel,
+        SerializedAxis, SerializedItems, SerializedPane, SerializedPaneGroup,
+        SerializedTerminalPanel,
     };
     use crate::terminal_panel::TerminalPanel;
     use db::kvp::KeyValueStore;
@@ -294,6 +336,14 @@ mod tests {
         cx: &mut TestAppContext,
         mode: Option<ZenithTerminalRestore>,
     ) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>, WorkspaceId) {
+        init(cx, mode);
+        let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
+        open_window(cx, project)
+    }
+
+    fn init(cx: &mut TestAppContext, mode: Option<ZenithTerminalRestore>) {
+        // Its own database: tests that run at the same time lock each other out of the shared one.
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
         cx.executor().allow_parking();
         cx.update(|cx| {
             let store = SettingsStore::test(cx);
@@ -303,8 +353,12 @@ mod tests {
             crate::init(cx);
         });
         set_mode(cx, mode);
-        let fs = FakeFs::new(cx.executor());
-        let project = Project::test(fs, [], cx).await;
+    }
+
+    fn open_window(
+        cx: &mut TestAppContext,
+        project: Entity<Project>,
+    ) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>, WorkspaceId) {
         let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
         let (workspace, id) = window
             .update(cx, |multi_workspace, _, cx| {
@@ -403,10 +457,12 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn when_opened_restores_both_tabs_with_no_shell(cx: &mut TestAppContext) {
+    async fn when_opened_restores_both_tabs_and_starts_only_the_active_one(
+        cx: &mut TestAppContext,
+    ) {
         assert_eq!(
             restored_terminals(cx, Some(ZenithTerminalRestore::WhenOpened)).await,
-            (2, 0)
+            (2, 1)
         );
     }
 
@@ -548,6 +604,11 @@ mod tests {
     async fn when_opened_panel_opened_at_launch_starts_only_the_active_tab(
         cx: &mut TestAppContext,
     ) {
+        let created = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = created.clone();
+        std::mem::forget(cx.update(|cx| {
+            cx.observe_new(move |_: &mut terminal::Terminal, _, _| counter.set(counter.get() + 1))
+        }));
         let panel = loaded_panel(
             cx,
             Some(ZenithTerminalRestore::WhenOpened),
@@ -556,6 +617,8 @@ mod tests {
         )
         .await;
         assert_eq!(panel_counts(&panel, cx), (2, 1));
+        // Two placeholders and one shell: the draw, the focus and the launch start it once.
+        assert_eq!(created.get(), 3);
     }
 
     #[gpui::test]
@@ -630,7 +693,9 @@ mod tests {
             })
             .unwrap();
         settle(cx).await;
-        assert_eq!(tab_shells(&panel, cx), vec![false; saved.len()]);
+        // Its shell is ready before the panel is opened.
+        let active = active_tab(&panel, cx);
+        assert_eq!(tab_shells(&panel, cx), only(saved.len(), &[active]));
         let created = std::rc::Rc::new(std::cell::Cell::new(0));
         let counter = created.clone();
         std::mem::forget(cx.update(|cx| {
@@ -671,14 +736,13 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn when_opened_visible_active_tab_starts_without_focus(cx: &mut TestAppContext) {
+    async fn when_opened_showing_the_panel_starts_no_second_shell(cx: &mut TestAppContext) {
         let shown = shown_without_focus(cx, &[101, 102, 103], false).await;
         settle(cx).await;
         assert!(!panel_has_focus(&shown, cx), "focus stays in the editor");
-        // The active tab is drawn, so its shell starts; the hidden tabs do not.
         let active = active_tab(&shown.panel, cx);
         assert_eq!(tab_shells(&shown.panel, cx), only(3, &[active]));
-        assert_eq!(shown.created.get(), 1);
+        assert_eq!(shown.created.get(), 0);
     }
 
     #[gpui::test]
@@ -702,7 +766,7 @@ mod tests {
         settle(cx).await;
         assert!(!panel_has_focus(&shown, cx));
         assert_eq!(tab_shells(&shown.panel, cx), only(3, &[first, next]));
-        assert_eq!(shown.created.get(), 2);
+        assert_eq!(shown.created.get(), 1);
     }
 
     #[gpui::test]
@@ -731,7 +795,7 @@ mod tests {
             .unwrap();
         settle(cx).await;
         assert_eq!(tab_shells(&shown.panel, cx), only(3, &[active]));
-        assert_eq!(shown.created.get(), 1);
+        assert_eq!(shown.created.get(), 0);
     }
 
     #[gpui::test]
@@ -739,8 +803,19 @@ mod tests {
         let shown = shown_without_focus(cx, &[101, 102], true).await;
         settle(cx).await;
         assert!(panel_has_focus(&shown, cx));
-        let active = active_tab(&shown.panel, cx);
-        assert_eq!(tab_shells(&shown.panel, cx), only(2, &[active]));
+        let first = active_tab(&shown.panel, cx);
+        let next = (first + 1) % 2;
+        shown
+            .window
+            .update(cx, |_, window, cx| {
+                let pane = shown.panel.read(cx).center.panes()[0].clone();
+                pane.update(cx, |pane, cx| {
+                    pane.activate_item(next, true, true, window, cx)
+                });
+            })
+            .unwrap();
+        settle(cx).await;
+        assert_eq!(tab_shells(&shown.panel, cx), only(2, &[first, next]));
         assert_eq!(shown.created.get(), 1, "focus and draw share one start");
         // Focus away and back, more draws: still the one shell.
         shown
@@ -757,7 +832,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn when_opened_closed_panel_has_the_tabs_and_no_shell(cx: &mut TestAppContext) {
+    async fn when_opened_closed_panel_starts_only_the_active_tab(cx: &mut TestAppContext) {
         let panel = loaded_panel(
             cx,
             Some(ZenithTerminalRestore::WhenOpened),
@@ -765,7 +840,99 @@ mod tests {
             Activate::Never,
         )
         .await;
-        assert_eq!(panel_counts(&panel, cx), (3, 0));
+        assert_eq!(panel_counts(&panel, cx), (3, 1));
+    }
+
+    #[gpui::test]
+    async fn when_opened_closed_panel_starts_no_shell_in_an_untrusted_folder(
+        cx: &mut TestAppContext,
+    ) {
+        init(cx, Some(ZenithTerminalRestore::WhenOpened));
+        cx.update(|cx| project::trusted_worktrees::init(Default::default(), cx));
+        // A folder that also exists on the disk: the shell is a real one.
+        let root = std::path::Path::new("/usr");
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(root, serde_json::json!({ "a.txt": "" }))
+            .await;
+        for trust in [false, true] {
+            let project = Project::test_with_worktree_trust(fs.clone(), [root], cx).await;
+            if trust {
+                cx.update(|cx| {
+                    let store = project.read(cx).worktree_store();
+                    let id = store.read(cx).worktrees().next().unwrap().read(cx).id();
+                    let paths = [project::trusted_worktrees::PathTrust::Worktree(id)];
+                    TrustedWorktrees::try_get_global(cx)
+                        .unwrap()
+                        .update(cx, |trusted, cx| {
+                            trusted.trust(&store, paths.into_iter().collect(), cx)
+                        });
+                });
+            }
+            let (window, workspace, id) = open_window(cx, project);
+            save_layout(cx, id, &[101, 102]).await;
+            let panel = window
+                .update(cx, |_, window, cx| {
+                    let workspace = workspace.downgrade();
+                    window.spawn(cx, async move |cx| {
+                        TerminalPanel::load(workspace, cx.clone()).await
+                    })
+                })
+                .unwrap()
+                .await
+                .unwrap();
+            settle(cx).await;
+            assert_eq!(panel_counts(&panel, cx), (2, usize::from(trust)));
+        }
+    }
+
+    #[gpui::test]
+    async fn when_opened_closed_panel_starts_the_shown_tab_of_each_split(cx: &mut TestAppContext) {
+        let (window, workspace, id) = setup(cx, Some(ZenithTerminalRestore::WhenOpened)).await;
+        let pane = |active, children: Vec<u64>| {
+            SerializedPaneGroup::Pane(SerializedPane {
+                active,
+                active_item: children.last().copied(),
+                children,
+                pinned_count: 0,
+            })
+        };
+        let layout = SerializedTerminalPanel {
+            items: SerializedItems::WithSplits(SerializedPaneGroup::Group {
+                axis: SerializedAxis(gpui::Axis::Horizontal),
+                flexes: None,
+                children: vec![pane(true, vec![101, 102]), pane(false, vec![103, 104, 105])],
+            }),
+            active_item_id: None,
+        };
+        let key = format!("{:?}-{:?}", "TerminalPanel", i64::from(id).to_string());
+        cx.update(|cx| KeyValueStore::global(cx))
+            .write_kvp(key, serde_json::to_string(&layout).unwrap())
+            .await
+            .unwrap();
+        let panel = window
+            .update(cx, |_, window, cx| {
+                let workspace = workspace.downgrade();
+                window.spawn(cx, async move |cx| {
+                    TerminalPanel::load(workspace, cx.clone()).await
+                })
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        settle(cx).await;
+        let shells: Vec<Vec<bool>> = panel.read_with(cx, |panel, cx| {
+            let panes = panel.center.panes().into_iter();
+            panes
+                .map(|pane| {
+                    let items = pane.read(cx).items();
+                    items
+                        .filter_map(|item| item.downcast::<TerminalView>())
+                        .map(|view| view.read(cx).terminal().read(cx).pid().is_some())
+                        .collect()
+                })
+                .collect()
+        });
+        assert_eq!(shells, [only(2, &[1]), only(3, &[2])]);
     }
 
     #[gpui::test]
