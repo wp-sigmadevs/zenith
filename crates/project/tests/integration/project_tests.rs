@@ -25331,3 +25331,118 @@ fn lsp_edit(start: (u32, u32), end: (u32, u32), new_text: &str) -> lsp::TextEdit
         new_text: String::from(new_text),
     }
 }
+
+/// Zenith: the agent may write to `shared`, so what a settings folder links to there is not
+/// loaded. The user is told, and the message stays for as long as that is so.
+#[cfg(unix)]
+#[gpui::test]
+async fn zenith_settings_linked_to_an_ordinary_folder_are_ignored(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        project::trusted_worktrees::init(HashMap::default(), cx);
+    });
+    let files = |tab_size: u32| {
+        json!({
+            "settings.json": format!(r#"{{ "tab_size": {tab_size} }}"#),
+            "tasks.json": format!(r#"[{{ "label": "task {tab_size}", "command": "true" }}]"#),
+        })
+    };
+    let dir = TempTree::new(json!({ "shared": files(2), "b": { ".zenith": files(3) } }));
+    let other = TempTree::new(json!({ ".zenith": files(4) }));
+    let link = dir.path().join(".zenith");
+    std::os::unix::fs::symlink("shared", &link).unwrap();
+
+    let fs = RealFs::new(None, cx.executor());
+    let project = Project::test_with_worktree_trust(fs, [dir.path()], cx).await;
+    let messages = std::rc::Rc::new(std::cell::RefCell::new(std::collections::BTreeMap::<
+        String,
+        String,
+    >::new()));
+    let _subscription = cx.update(|cx| {
+        let messages = messages.clone();
+        cx.subscribe(&project, move |_, event, _| match event {
+            project::Event::Toast {
+                notification_id,
+                message,
+                ..
+            } => {
+                messages
+                    .borrow_mut()
+                    .insert(notification_id.to_string(), message.clone());
+            }
+            project::Event::HideToast { notification_id } => {
+                messages.borrow_mut().remove(notification_id.as_ref());
+            }
+            _ => {}
+        })
+    });
+    let assert_both_shown = |when: &str| {
+        let messages = messages.borrow();
+        let ignored = messages
+            .values()
+            .filter(|message| message.contains("was ignored, because it links to"))
+            .count();
+        assert_eq!((ignored, messages.len()), (2, 2), "{when}: {messages:?}");
+    };
+    cx.run_until_parked();
+    assert_both_shown("before the project is trusted");
+
+    let worktree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
+    let worktree_id = worktree.read_with(cx, |worktree, _| worktree.id());
+    let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+    cx.update(|cx| {
+        project::trusted_worktrees::TrustedWorktrees::try_get_global(cx)
+            .unwrap()
+            .update(cx, |trusted_worktrees, cx| {
+                trusted_worktrees.trust(
+                    &worktree_store,
+                    HashSet::from_iter([project::trusted_worktrees::PathTrust::Worktree(
+                        worktree_id,
+                    )]),
+                    cx,
+                );
+            });
+    });
+    cx.run_until_parked();
+    assert_both_shown("after the project is trusted");
+    let tab_sizes = cx.read(|cx| {
+        cx.global::<SettingsStore>()
+            .local_settings(worktree_id)
+            .filter_map(|(_, content)| content.all_languages.defaults.tab_size)
+            .map(|size| size.get())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(tab_sizes, [3]);
+    let tasks = project
+        .update(cx, |project, cx| {
+            let inventory = project.task_store().read(cx).task_inventory().unwrap();
+            inventory
+                .read(cx)
+                .list_tasks(None, None, Some(worktree_id), cx)
+        })
+        .await;
+    let labels = tasks
+        .iter()
+        .map(|(_, task)| task.label.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["task 3"]);
+
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(other.path(), true, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_both_shown("after another folder's files loaded");
+
+    std::fs::remove_file(&link).unwrap();
+    std::fs::create_dir(&link).unwrap();
+    for name in ["settings.json", "tasks.json"] {
+        std::fs::copy(dir.path().join("shared").join(name), link.join(name)).unwrap();
+    }
+    worktree.flush_fs_events(cx).await;
+    cx.run_until_parked();
+    assert!(messages.borrow().is_empty(), "{:?}", messages.borrow());
+}

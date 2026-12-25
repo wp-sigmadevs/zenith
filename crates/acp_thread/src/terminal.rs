@@ -254,6 +254,7 @@ impl SandboxWrap {
         let protected_paths = self
             .protected_paths
             .iter()
+            .filter(|path| !zenith_protected_by_name(path))
             .filter_map(|path| sandbox::HostFilesystemLocation::capture(path).ok())
             .collect::<Vec<_>>();
         let fs = if self.allow_fs_write {
@@ -1153,9 +1154,49 @@ fn zenith_protected_names() -> Vec<sandbox::ProtectedFileName> {
     .collect()
 }
 
+/// Whether [`zenith_protected_names`] covers `path`. Following it as well would stop every
+/// command, or every write, in a project whose settings folder links to the project itself.
+fn zenith_protected_by_name(path: &std::path::Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        zenith_protected_names()
+            .iter()
+            .any(|protected| name == protected.as_str())
+    })
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod zenith_sandbox_tests {
     use super::*;
+
+    #[test]
+    fn zenith_settings_folder_linked_to_the_project_leaves_commands_working() -> Result<()> {
+        for allow_fs_write in [false, true] {
+            let temp_dir = tempfile::tempdir()?;
+            let project = temp_dir.path().canonicalize()?.join("project");
+            std::fs::create_dir_all(&project)?;
+            std::os::unix::fs::symlink(".", project.join(".zenith"))?;
+            let wrap = SandboxWrap {
+                writable_paths: vec![project.clone()],
+                protected_paths: vec![project.join(".zenith"), project.join(".zed")],
+                allow_fs_write,
+                ..Default::default()
+            };
+            let mut sandbox = sandbox::Sandbox::new(wrap.to_policy()?)?;
+            futures::executor::block_on(sandbox.execute(&sandbox::CommandAndArgs {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    "echo ok > plain.txt; rm .zenith; mkdir .zed".into(),
+                ],
+                env: Default::default(),
+                cwd: Some(project.clone()),
+            }))?;
+            assert!(project.join("plain.txt").exists(), "ordinary writes work");
+            assert!(project.join(".zenith").is_symlink(), "the link stays");
+            assert!(!project.join(".zed").exists());
+        }
+        Ok(())
+    }
 
     /// Settings folders apply at any depth, so the sandbox must keep every one of them
     /// read-only, not only those at the project root.

@@ -4037,6 +4037,17 @@ impl Project {
                 }),
                 Err(_) => {}
             },
+            SettingsObserverEvent::ZenithSettingsFileRead(path, message) => {
+                let notification_id = format!("zenith-linked-settings-{}", path.display()).into();
+                cx.emit(match message.clone() {
+                    Some(message) => Event::Toast {
+                        notification_id,
+                        link: None,
+                        message,
+                    },
+                    None => Event::HideToast { notification_id },
+                });
+            }
             SettingsObserverEvent::LocalTasksUpdated(result) => match result {
                 Err(InvalidSettingsError::Tasks { message, path }) => {
                     let message = format!("Failed to set local tasks in {path:?}:\n{message}");

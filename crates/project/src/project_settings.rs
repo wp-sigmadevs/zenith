@@ -911,6 +911,8 @@ pub enum SettingsObserverEvent {
     LocalDebugScenariosUpdated(Result<PathBuf, InvalidSettingsError>),
     GlobalTasksUpdated(Result<PathBuf, InvalidSettingsError>),
     GlobalDebugScenariosUpdated(Result<PathBuf, InvalidSettingsError>),
+    /// Zenith: a settings file was read again; the message says why it was ignored, if it was.
+    ZenithSettingsFileRead(PathBuf, Option<String>),
 }
 
 impl EventEmitter<SettingsObserverEvent> for SettingsObserver {}
@@ -1354,6 +1356,7 @@ impl SettingsObserver {
 
             let removed = change == &PathChange::Removed;
             let fs = fs.clone();
+            let executor = cx.background_executor().clone();
             let abs_path = worktree.read(cx).absolutize(path);
             // Zenith: `.zenith/settings.json` and legacy `.zed/settings.json` share one
             // settings dir, so always load both and merge (`.zenith` wins).
@@ -1361,7 +1364,8 @@ impl SettingsObserver {
                 let dir_abs_path = worktree.read(cx).absolutize(&settings_dir);
                 settings_contents.push(
                     async move {
-                        let content = load_merged_local_settings(fs.as_ref(), &dir_abs_path).await;
+                        let content =
+                            load_merged_local_settings(fs.as_ref(), &executor, &dir_abs_path).await;
                         (settings_dir, kind, content.transpose())
                     }
                     .boxed(),
@@ -1381,7 +1385,7 @@ impl SettingsObserver {
                                     fs.is_file(&abs_path).await,
                                     "{abs_path:?} is not a file"
                                 );
-                                let content = fs.load(&abs_path).await?;
+                                let content = zenith_load_settings_file(fs.as_ref(), &executor, &abs_path).await?;
                                 if abs_path.ends_with(local_vscode_tasks_file_relative_path().as_std_path()) {
                                     let vscode_tasks =
                                         parse_json_with_comments::<VsCodeTaskFile>(&content)
@@ -1438,6 +1442,7 @@ impl SettingsObserver {
                 futures::future::join_all(settings_contents).await;
             cx.update(|cx| {
                 this.update(cx, |this, cx| {
+                    zenith_report_linked_settings(&worktree, &settings_contents, cx);
                     this.update_settings(
                         worktree,
                         settings_contents.into_iter().map(|(path, kind, content)| {
@@ -1783,12 +1788,15 @@ pub enum DapBinary {
 /// legacy `.zed/settings.json` when there is no `.zenith` file. `Ok(None)` when neither exists.
 async fn load_merged_local_settings(
     fs: &dyn Fs,
+    executor: &gpui::BackgroundExecutor,
     dir_abs_path: &std::path::Path,
 ) -> anyhow::Result<Option<String>> {
     let load = async |relative: &RelPath| -> anyhow::Result<Option<String>> {
         let abs_path = dir_abs_path.join(relative.as_std_path());
         if fs.is_file(&abs_path).await {
-            Ok(Some(fs.load(&abs_path).await?))
+            Ok(Some(
+                zenith_load_settings_file(fs, executor, &abs_path).await?,
+            ))
         } else {
             Ok(None)
         }
@@ -1799,4 +1807,151 @@ async fn load_merged_local_settings(
         return Ok(Some(zenith));
     }
     load(legacy_local_settings_file_relative_path()).await
+}
+
+/// A project settings file that is really an ordinary file somewhere else.
+#[derive(Debug)]
+struct ZenithLinkedSettings(PathBuf);
+
+impl std::fmt::Display for ZenithLinkedSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} was ignored, because it links to a file that is not in a {} or {} folder",
+            self.0.display(),
+            paths::local_settings_folder_name(),
+            paths::legacy_local_settings_folder_name(),
+        )
+    }
+}
+
+impl std::error::Error for ZenithLinkedSettings {}
+
+/// Zenith: loads a project's settings, tasks or debug file, which decide what the app runs.
+/// The agent's sandbox keeps every folder with a settings folder's name read-only, and only
+/// those, so the file must really lie in one, whatever links lead to it.
+async fn zenith_load_settings_file(
+    fs: &dyn Fs,
+    _executor: &gpui::BackgroundExecutor,
+    abs_path: &std::path::Path,
+) -> anyhow::Result<String> {
+    let is_settings_folder = |name: &std::ffi::OsStr| {
+        name.eq_ignore_ascii_case(paths::local_settings_folder_name())
+            || name.eq_ignore_ascii_case(paths::legacy_local_settings_folder_name())
+    };
+    let parent = abs_path.parent().and_then(|parent| parent.file_name());
+    if !parent.is_some_and(is_settings_folder) {
+        // `.vscode`: an ordinary folder.
+        return fs.load(abs_path).await;
+    }
+    let real_path = fs.canonicalize(abs_path).await?;
+    if !real_path
+        .parent()
+        .is_some_and(|parent| parent.iter().any(is_settings_folder))
+    {
+        return Err(ZenithLinkedSettings(abs_path.to_path_buf()).into());
+    }
+    // A folder on the way may have been swapped for a link since.
+    #[cfg(target_os = "macos")]
+    if !fs.is_fake() {
+        return _executor
+            .spawn(async move {
+                use std::{io::Read as _, os::unix::fs::OpenOptionsExt as _};
+                let mut text = String::new();
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW_ANY)
+                    .open(real_path)?
+                    .read_to_string(&mut text)?;
+                Ok(text)
+            })
+            .await;
+    }
+    fs.load(&real_path).await
+}
+
+/// Not one of the `Local…Updated` events: those also follow when the project is trusted, or
+/// another folder's file loads, and would hide the message of a file that is still ignored.
+fn zenith_report_linked_settings(
+    worktree: &Entity<Worktree>,
+    contents: &[(
+        Arc<RelPath>,
+        LocalSettingsKind,
+        Option<anyhow::Result<String>>,
+    )],
+    cx: &mut Context<SettingsObserver>,
+) {
+    for (directory, kind, content) in contents {
+        let name = match kind {
+            LocalSettingsKind::Settings => local_settings_file_relative_path().as_std_path(),
+            LocalSettingsKind::Tasks => std::path::Path::new(task_file_name()),
+            LocalSettingsKind::Debug => std::path::Path::new(debug_task_file_name()),
+            LocalSettingsKind::Editorconfig => continue,
+        };
+        let path = worktree.read(cx).absolutize(directory).join(name);
+        let message = match content {
+            Some(Err(error)) => error
+                .downcast_ref::<ZenithLinkedSettings>()
+                .map(ToString::to_string),
+            _ => None,
+        };
+        cx.emit(SettingsObserverEvent::ZenithSettingsFileRead(path, message));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod zenith_linked_settings_tests {
+    use super::*;
+
+    #[gpui::test]
+    async fn settings_load_only_from_a_real_settings_folder(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let fs = fs::RealFs::new(None, cx.executor());
+        let temp_dir = tempfile::tempdir().unwrap();
+        let top = temp_dir.path().canonicalize().unwrap();
+        for folder in [
+            "p/shared",
+            "p/a/.zenith",
+            "p/b/.zed",
+            "p/.vscode",
+            "dotfiles/.zenith",
+            "plain",
+        ] {
+            std::fs::create_dir_all(top.join(folder)).unwrap();
+            std::fs::write(top.join(folder).join("settings.json"), folder).unwrap();
+        }
+        let link = |target: &str, link: &str| {
+            let link = top.join(link);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(target, link).unwrap();
+        };
+        link("../shared", "p/c/.zenith");
+        link("../../shared/settings.json", "p/d/.zenith/settings.json");
+        link("shared", "p/mid");
+        link("../mid", "p/e/.zenith");
+        link("../../dotfiles/.zenith", "p/f/.zenith");
+        link("../a/.zenith", "p/g/.zed");
+        link("a", "p/h");
+        link("../../plain", "p/i/.zenith");
+        for (folder, expected) in [
+            ("p/a/.zenith", Some("p/a/.zenith")),
+            ("p/b/.zed", Some("p/b/.zed")),
+            ("p/.vscode", Some("p/.vscode")),
+            ("p/c/.zenith", None),
+            ("p/d/.zenith", None),
+            ("p/e/.zenith", None),
+            ("p/f/.zenith", Some("dotfiles/.zenith")),
+            ("p/i/.zenith", None),
+            ("p/g/.zed", Some("p/a/.zenith")),
+            ("p/h/.zenith", Some("p/a/.zenith")),
+        ] {
+            let path = top.join(folder).join("settings.json");
+            let loaded = zenith_load_settings_file(fs.as_ref(), &cx.executor(), &path).await;
+            match (loaded, expected) {
+                (Ok(text), Some(expected)) => assert_eq!(text, expected, "{folder}"),
+                (Err(error), None) => assert!(error.is::<ZenithLinkedSettings>(), "{error:#}"),
+                (loaded, _) => panic!("{folder}: {loaded:?}"),
+            }
+        }
+    }
 }
