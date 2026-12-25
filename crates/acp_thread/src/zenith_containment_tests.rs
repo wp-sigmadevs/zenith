@@ -366,8 +366,17 @@ async fn no_approval_while_a_detached_command_can_still_write(cx: &mut TestAppCo
     assert!(error.contains("still running"), "{error}");
     assert!(containment.is_contained(root, &dot_git[0], &dot_git[0], &dot_git[0]));
 
-    std::thread::sleep(Duration::from_millis(200));
-    containment.approve(&dot_git).await.unwrap();
+    // Commands of other tests that may write everywhere count too, so wait for a moment without
+    // any. The one above would run for a minute if it was still there.
+    let mut approved = containment.approve(&dot_git).await;
+    for _ in 0..200 {
+        if approved.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        approved = containment.approve(&dot_git).await;
+    }
+    approved.unwrap();
     assert!(!containment.is_contained(root, &dot_git[0], &dot_git[0], &dot_git[0]));
 }
 

@@ -250,12 +250,14 @@ impl SandboxWrap {
     /// uncapturable) `.git` would only break legitimate cases — non-git
     /// projects, single-file worktrees whose synthesized `settings.json/.git`
     /// routes through a file — without closing the hole. So we drop and move on.
-    fn to_policy(&self) -> Result<sandbox::SandboxPolicy> {
+    pub(crate) fn to_policy(&self) -> Result<sandbox::SandboxPolicy> {
+        let settings = crate::zenith_global_settings::protected(self);
         let protected_paths = self
             .protected_paths
             .iter()
             .filter(|path| !zenith_protected_by_name(path))
             .filter_map(|path| sandbox::HostFilesystemLocation::capture(path).ok())
+            .chain(settings.iter().cloned())
             .collect::<Vec<_>>();
         let fs = if self.allow_fs_write {
             sandbox::SandboxFsPolicy::Unrestricted {
@@ -277,7 +279,10 @@ impl SandboxWrap {
                         path.display()
                     ))
                 })?;
-                locations.push(location);
+                // Zenith: a settings file opened by itself would refuse every command.
+                if !settings.iter().any(|path| location.is_within(path)) {
+                    locations.push(location);
+                }
             }
             for granted in &self.extra_write_paths {
                 let location = granted_write_path_to_location(granted).map_err(|error| {

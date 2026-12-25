@@ -15,6 +15,7 @@ mod submission;
 mod terminal;
 #[cfg(all(test, target_os = "macos"))]
 mod zenith_containment_tests;
+mod zenith_global_settings;
 pub use ::terminal::HeadlessTerminal;
 use action_log::{ActionLog, ActionLogTelemetry};
 use agent_client_protocol::{
@@ -65,6 +66,7 @@ use util::markdown::{MarkdownCodeBlock, MarkdownEscaped};
 use util::path_list::PathList;
 use util::{ResultExt, paths::PathStyle};
 use uuid::Uuid;
+pub use zenith_global_settings::zenith_leads_to_global_settings;
 
 pub(crate) enum MetadataUpdate {
     V1(MaybeUndefined<acp_v2::Meta>),

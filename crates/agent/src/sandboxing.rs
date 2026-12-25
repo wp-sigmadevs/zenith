@@ -36,9 +36,9 @@ use settings::{GrantedWritePath, Settings};
 use std::path::PathBuf;
 
 pub const SANDBOX_WRITE_EXCEPTIONS: &str = if cfg!(target_os = "macos") {
-    "protected Git metadata, any .zenith or .zed folder and project .agents/skills folders"
+    "protected Git metadata, any .zenith or .zed folder, the app's own settings files and project .agents/skills folders"
 } else {
-    "protected Git metadata and existing project .zenith, .zed and .agents/skills folders"
+    "protected Git metadata, the app's own settings files and existing project .zenith, .zed and .agents/skills folders"
 };
 
 /// The directory subtrees the sandbox always grants write access to for a

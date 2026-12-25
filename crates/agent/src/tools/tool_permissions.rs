@@ -13,7 +13,7 @@ use project::{Project, ProjectPath};
 use settings::Settings;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use util::paths::component_matches_ignore_ascii_case;
+use util::paths::{component_matches_ignore_ascii_case, normalize_lexically};
 
 pub enum SensitiveSettingsKind {
     Local,
@@ -132,7 +132,7 @@ pub async fn sensitive_settings_kind(
         return Some(SensitiveSettingsKind::AgentSkills);
     }
 
-    if let Some(canonical_path) = canonicalize_with_ancestors(path, fs).await {
+    for canonical_path in zenith_canonical_paths(path, canonical_worktree_roots, fs).await {
         // Re-check the local protections against the canonical path,
         // restricted to within the project's worktrees, to catch `..`
         // and intra-project-symlink bypasses (see doc comment above).
@@ -169,9 +169,40 @@ pub async fn sensitive_settings_kind(
                 return Some(SensitiveSettingsKind::Global);
             }
         }
+        if acp_thread::zenith_leads_to_global_settings(&canonical_path) {
+            return Some(SensitiveSettingsKind::Global);
+        }
     }
 
     None
+}
+
+/// Every place that a tool's `path` can mean: a relative one starts with the name of a project
+/// folder, or in one. The project drops `..` without looking at the disk, so this does too.
+async fn zenith_canonical_paths(path: &Path, roots: &[PathBuf], fs: &dyn Fs) -> Vec<PathBuf> {
+    let normalize = |path: PathBuf| normalize_lexically(&path).unwrap_or(path);
+    let mut candidates = Vec::new();
+    if path.is_absolute() {
+        candidates.push(normalize(path.to_path_buf()));
+    } else {
+        for root in roots {
+            let joined = normalize(root.join(path));
+            if let Ok(relative) = joined.strip_prefix(root) {
+                let inside = relative.components().skip(1).collect::<PathBuf>();
+                // A single name is the project itself only if it has that name, or if the project
+                // is a file, which can be open under another name.
+                if inside != Path::new("") || root.ends_with(relative) || fs.is_file(root).await {
+                    candidates.push(root.join(inside));
+                }
+            }
+            candidates.push(joined);
+        }
+    }
+    let mut canonical = Vec::new();
+    for candidate in candidates {
+        canonical.extend(canonicalize_with_ancestors(&candidate, fs).await);
+    }
+    canonical
 }
 
 /// Resolves a path within the project, checking for symlink escapes.
@@ -736,6 +767,109 @@ mod tests {
             }
         }
         roots
+    }
+
+    #[gpui::test]
+    async fn test_zenith_folder_of_the_global_settings_is_sensitive(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let config = std::fs::canonicalize(paths::config_dir())
+            .unwrap_or_else(|_| paths::config_dir().clone());
+        fs.insert_tree(&config, json!({ "settings.json": "{}" }))
+            .await;
+        let folder = config.parent().unwrap();
+        fs.insert_tree(folder.join("elsewhere"), json!({})).await;
+
+        let kind = sensitive_settings_kind(folder, &[], fs.as_ref()).await;
+        assert!(matches!(kind, Some(SensitiveSettingsKind::Global)));
+        let kind = sensitive_settings_kind(&folder.join("elsewhere"), &[], fs.as_ref()).await;
+        assert!(kind.is_none());
+
+        // The tools name a path by its project folder, or from inside it.
+        let roots = [
+            Path::new(path!("/other")).to_path_buf(),
+            folder.to_path_buf(),
+        ];
+        let name = Path::new(folder.file_name().unwrap());
+        let config_name = Path::new(config.file_name().unwrap());
+        for (path, expected) in [
+            (name.join(config_name).join("tasks.json"), true),
+            (config_name.join("tasks.json"), true),
+            (name.join("elsewhere/tasks.json"), false),
+            // The project itself, which can also be a single file.
+            (name.to_path_buf(), true),
+            // Not the project folder itself, which holds the settings here.
+            ("notes.txt".into(), false),
+        ] {
+            let kind = sensitive_settings_kind(&path, &roots, fs.as_ref()).await;
+            let global = matches!(kind, Some(SensitiveSettingsKind::Global));
+            assert_eq!(global, expected, "{path:?}");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_zenith_relative_path_through_a_link_is_sensitive(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/.zed/root"), json!({ ".zed": {}, "src": {} }))
+            .await;
+        let root = PathBuf::from(path!("/.zed/root"));
+        fs.create_symlink(&root.join("safe"), ".zed".into())
+            .await
+            .unwrap();
+        for (path, expected) in [
+            ("root/safe/settings.json", true),
+            ("safe/settings.json", true),
+            ("root/src/settings.json", false),
+        ] {
+            let roots = std::slice::from_ref(&root);
+            let kind = sensitive_settings_kind(Path::new(path), roots, fs.as_ref()).await;
+            let local = matches!(kind, Some(SensitiveSettingsKind::Local));
+            assert_eq!(local, expected, "{path}");
+        }
+    }
+
+    // On the real disk: `FakeFs` drops `..` itself.
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_zenith_parent_folders_do_not_hide_a_sensitive_path(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.executor().allow_parking();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("project");
+        std::fs::create_dir_all(root.join(".zed")).unwrap();
+        std::fs::create_dir_all(root.join(".agents/skills")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::os::unix::fs::symlink(".zed", root.join("safe")).unwrap();
+        std::os::unix::fs::symlink("/", root.join("away")).unwrap();
+        let fs = fs::RealFs::new(None, cx.executor());
+
+        for (path, expected) in [
+            ("safe/settings.json", true),
+            ("nope/../safe/settings.json", true),
+            ("away/../safe/settings.json", true),
+            (".agents/nope/../skills/new/SKILL.md", true),
+            ("nope/../src/settings.json", false),
+        ] {
+            for path in [
+                Path::new("project").join(path),
+                Path::new("nope/../project").join(path),
+                Path::new("./project").join(path),
+                PathBuf::from(path),
+                root.join(path),
+            ] {
+                let roots = std::slice::from_ref(&root);
+                let kind = sensitive_settings_kind(&path, roots, fs.as_ref()).await;
+                assert_eq!(kind.is_some(), expected, "{path:?}");
+            }
+        }
+
+        // A single file, opened through a link that has another name.
+        let file = root.join("src/my-settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        let roots = std::slice::from_ref(&file);
+        let paths = zenith_canonical_paths(Path::new("settings.json"), roots, fs.as_ref()).await;
+        assert!(paths.contains(&file), "{paths:?}");
     }
 
     #[gpui::test]
