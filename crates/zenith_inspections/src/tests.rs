@@ -140,7 +140,14 @@ fn test_php_scripts_run_through_php() {
     fs::write(&script, "#!/usr/bin/env php\n<?php\n").unwrap();
     assert_eq!(
         launch(php, &script),
-        (php.to_path_buf(), vec![script.clone().into()])
+        (
+            php.to_path_buf(),
+            vec![
+                "-d".into(),
+                "opcache.enable_cli=0".into(),
+                script.clone().into()
+            ]
+        )
     );
     let native = dir.path().join("native");
     fs::write(&native, "#!/bin/sh\n").unwrap();
@@ -153,12 +160,10 @@ async fn test_run_reads_the_report_from_the_project_tool(cx: &mut TestAppContext
     let bin = root.path().join("vendor/bin");
     fs::create_dir_all(&bin).unwrap();
     let tool = bin.join("phpcs");
-    // Prints the real report and exits 2, as phpcs does when it finds errors.
-    fs::write(
-        &tool,
-        format!("#!/bin/sh\ncat <<'REPORT'\n{PHPCS}\nREPORT\nexit 2\n"),
-    )
-    .unwrap();
+    // Prints the real report and exits 2, as phpcs does when it finds errors. From a
+    // file: `sh` puts a here document in /tmp, which the sandbox denies.
+    fs::write(root.path().join("report"), PHPCS).unwrap();
+    fs::write(&tool, "#!/bin/sh\ncat report\nexit 2\n").unwrap();
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
     let file = root.path().join("a.php");
     cx.executor().allow_parking();
@@ -398,7 +403,7 @@ async fn saved_php_diagnostics(
         );
     let phpcs = bin.join("phpcs");
     // Leaves a marker, so a test can tell "not run" from "ran and found nothing".
-    let marker = root.path().join("phpcs-ran");
+    let marker = made_scratch_dir(root.path()).join("phpcs-ran");
     fs::write(
         &phpcs,
         format!(
@@ -566,7 +571,7 @@ async fn test_run_fix_rewrites_the_file_through_the_project_phpcbf(cx: &mut Test
     // Rewrites the file it is given (the last argument) and exits 1, as phpcbf does.
     fs::write(
         &phpcbf,
-        "#!/bin/sh\nfor last; do :; done\nprintf 'fixed\\n' > \"$last\"\necho \"$@\" > \"$last.args\"\nexit 1\n",
+        "#!/bin/sh\nfor last; do :; done\nprintf 'fixed\\n%s\\n' \"$*\" > \"$last\"\nexit 1\n",
     )
     .unwrap();
     fs::set_permissions(&phpcbf, fs::Permissions::from_mode(0o755)).unwrap();
@@ -582,8 +587,8 @@ async fn test_run_fix_rewrites_the_file_through_the_project_phpcbf(cx: &mut Test
         .unwrap()
         .unwrap();
     assert_eq!(outcome, FixOutcome::Fixed);
-    assert_eq!(fs::read_to_string(&file).unwrap(), "fixed\n");
-    let args = fs::read_to_string(root.path().join("a.php.args")).unwrap();
+    let fixed = fs::read_to_string(&file).unwrap();
+    let args = fixed.strip_prefix("fixed\n").unwrap();
     assert!(args.contains("--standard=PSR12"), "{args}");
     let other = tempfile::tempdir().unwrap();
     let (path, file) = (other.path().to_path_buf(), file.clone());
@@ -607,7 +612,7 @@ async fn test_run_fix_names_the_root_ruleset_and_never_a_parent_one(cx: &mut Tes
     let phpcbf = bin.join("phpcbf");
     fs::write(
         &phpcbf,
-        "#!/bin/sh\nfor last; do :; done\necho \"$@\" > \"$last.args\"\nexit 0\n",
+        "#!/bin/sh\nfor last; do :; done\necho \"$@\" > \"$last\"\nexit 0\n",
     )
     .unwrap();
     fs::set_permissions(&phpcbf, fs::Permissions::from_mode(0o755)).unwrap();
@@ -621,12 +626,12 @@ async fn test_run_fix_names_the_root_ruleset_and_never_a_parent_one(cx: &mut Tes
         )
     };
     fix(cx).await.unwrap().unwrap();
-    let args = fs::read_to_string(root.join("a.php.args")).unwrap();
+    let args = fs::read_to_string(&file).unwrap();
     assert!(args.contains("--standard=PSR12"), "{args}");
     assert!(!args.contains("phpcs.xml"), "{args}");
     fs::write(root.join("phpcs.xml"), "<ruleset/>").unwrap();
     fix(cx).await.unwrap().unwrap();
-    let args = fs::read_to_string(root.join("a.php.args")).unwrap();
+    let args = fs::read_to_string(&file).unwrap();
     assert!(
         args.split_whitespace()
             .any(|arg| arg == "--standard=phpcs.xml"),
@@ -690,8 +695,7 @@ async fn test_ruleset_goes_by_file_name_when_the_root_has_a_comma(cx: &mut TestA
         fs::write(
             &path,
             format!(
-                "#!/bin/sh\necho \"$@\" > '{0}/{tool}.args'\npwd > '{0}/{tool}.cwd'\necho '{{\"totals\":{{\"errors\":0,\"warnings\":0,\"fixable\":0}},\"files\":{{}}}}'\nexit 0\n",
-                root.display()
+                "#!/bin/sh\necho \"$@\" > \"$TMPDIR/{tool}.args\"\npwd > \"$TMPDIR/{tool}.cwd\"\necho '{{\"totals\":{{\"errors\":0,\"warnings\":0,\"fixable\":0}},\"files\":{{}}}}'\nexit 0\n"
             ),
         )
         .unwrap();
@@ -700,6 +704,7 @@ async fn test_ruleset_goes_by_file_name_when_the_root_has_a_comma(cx: &mut TestA
     let file = root.join("a.php");
     fs::write(&file, "<?php\n").unwrap();
     cx.executor().allow_parking();
+    let scratch = tool_process::scratch_dir(&root);
     let (r, f) = (root.clone(), file.clone());
     cx.background_spawn(async move {
         run(Analyzer::Phpcs, &r, &f, Path::new("/no/php"), None, &[]).await;
@@ -707,13 +712,13 @@ async fn test_ruleset_goes_by_file_name_when_the_root_has_a_comma(cx: &mut TestA
     })
     .await;
     for tool in ["phpcs", "phpcbf"] {
-        let args = fs::read_to_string(root.join(format!("{tool}.args"))).unwrap();
+        let args = fs::read_to_string(scratch.join(format!("{tool}.args"))).unwrap();
         let standards: Vec<_> = args
             .split_whitespace()
             .filter(|arg| arg.starts_with("--standard"))
             .collect();
         assert_eq!(standards, ["--standard=phpcs.xml"], "{tool}: {args}");
-        let cwd = fs::read_to_string(root.join(format!("{tool}.cwd"))).unwrap();
+        let cwd = fs::read_to_string(scratch.join(format!("{tool}.cwd"))).unwrap();
         assert_eq!(Path::new(cwd.trim()), root, "{tool}");
     }
 }
@@ -1103,7 +1108,7 @@ async fn dispatched_inspection(
     fs::create_dir_all(&bin).unwrap();
     let report = r#"{"totals":{"errors":1,"warnings":0,"fixable":0},"files":{"ROOT/a.php":{"errors":1,"warnings":0,"messages":[{"message":"Missing doc comment","source":"Squiz.Commenting.FunctionComment.Missing","severity":5,"fixable":false,"type":"ERROR","line":2,"column":1}]}}}"#
         .replace("ROOT", &root_path);
-    let marker = root.join("phpcs-ran");
+    let marker = made_scratch_dir(&root).join("phpcs-ran");
     fs::write(
         bin.join("phpcs"),
         format!(
@@ -1269,7 +1274,7 @@ async fn branch_env(cx: &mut TestAppContext, repo: bool, trusted: bool) -> Branc
     let root = fs::canonicalize(root.keep()).unwrap();
     let root_path = root.to_str().unwrap().to_string();
     let git_marker = root.join("git-ran");
-    let phpcs_log = root.join("phpcs-log");
+    let phpcs_log = made_scratch_dir(&root).join("phpcs-log");
     let bin = root.join("vendor/bin");
     fs::create_dir_all(&bin).unwrap();
     let report = r#"{"totals":{"errors":2,"warnings":0,"fixable":0},"files":{"ROOT/a.php":{"errors":2,"warnings":0,"messages":[{"message":"old","source":"S.Old","severity":5,"fixable":false,"type":"ERROR","line":2,"column":1},{"message":"new","source":"S.New","severity":5,"fixable":false,"type":"ERROR","line":4,"column":1}]}}}"#
@@ -1790,7 +1795,7 @@ async fn test_a_single_save_looks_up_the_base_beside_the_tools(cx: &mut TestAppC
 }
 
 /// A trusted folder and an unrelated one, each with a `vendor/bin/phpcs` that
-/// leaves a `ran` file in its own folder when it runs.
+/// leaves a `ran` file in that folder's scratch folder when it runs.
 struct ToolTrustEnv {
     project: Entity<Project>,
     trusted_id: WorktreeId,
@@ -1801,7 +1806,7 @@ struct ToolTrustEnv {
 impl ToolTrustEnv {
     fn ran(file: &Path) -> bool {
         file.parent()
-            .is_some_and(|folder| folder.join("ran").exists())
+            .is_some_and(|folder| tool_process::scratch_dir(folder).join("ran").exists())
     }
 
     /// Upstream trust for a worktree, which is what `can_trust` says.
@@ -1868,7 +1873,7 @@ async fn tool_trust_env(cx: &mut TestAppContext) -> ToolTrustEnv {
             &phpcs,
             format!(
                 "#!/bin/sh\n: > '{}'\necho '{{\"totals\":{{\"errors\":0,\"warnings\":0,\"fixable\":0}},\"files\":{{}}}}'\n",
-                dir.join("ran").display()
+                made_scratch_dir(&dir).join("ran").display()
             ),
         )
         .unwrap();
@@ -2169,7 +2174,7 @@ async fn phpcbf_env(
     let root_path = root.to_str().unwrap().to_string();
     let bin = root.join("vendor/bin");
     fs::create_dir_all(&bin).unwrap();
-    let ran = root.join("phpcbf-ran");
+    let ran = made_scratch_dir(&root).join("phpcbf-ran");
     fs::write(
         bin.join("phpcbf"),
         format!(
@@ -2756,4 +2761,335 @@ async fn test_applying_an_action_that_is_not_the_phpcbf_one_runs_nothing(cx: &mu
     assert!(!env.ran.exists());
     assert_eq!(env.notices(), Vec::<String>::new());
     assert_eq!(fs::read_to_string(&env.file).unwrap(), BROKEN_PHP);
+}
+
+// The tools are project code: they read the project and write nothing but their
+// own scratch folder (and, for PHPCBF, the one file being fixed).
+
+/// A stub `tool` in `root` that runs `body`, then exits with `code`.
+fn write_stub_tool(root: &Path, tool: &str, body: &str, code: i32) {
+    let path = root.join("vendor/bin").join(tool);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, format!("#!/bin/sh\n{body}\nexit {code}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The tools' scratch folder, made up front: a tool started without the sandbox must
+/// leave its marker there as well, or "did not run" would prove nothing.
+fn made_scratch_dir(root: &Path) -> PathBuf {
+    let scratch = tool_process::scratch_dir(root);
+    fs::create_dir_all(&scratch).unwrap();
+    scratch
+}
+
+const EMPTY_REPORT: &str =
+    r#"echo '{"totals":{"errors":0,"warnings":0,"fixable":0},"files":{},"errors":[]}'"#;
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+#[allow(clippy::disallowed_methods)]
+async fn test_project_tools_write_nothing_in_the_project_or_outside_it(cx: &mut TestAppContext) {
+    let root = fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();
+    let outside = fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();
+    fs::write(root.join("phpstan.neon"), "parameters:\n").unwrap();
+    let file = root.join("a.php");
+    fs::write(&file, "<?php\n").unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Positive control: outside the sandbox `nc` gets through.
+    let port_text = port.to_string();
+    let nc = std::process::Command::new("/usr/bin/nc")
+        .args(["-z", "-w", "2", "127.0.0.1", &port_text])
+        .status()
+        .unwrap();
+    assert!(nc.success() && listener.accept().is_ok());
+    cx.executor().allow_parking();
+    for tool in ["phpcs", "phpstan", "phpcbf"] {
+        write_stub_tool(
+            &root,
+            tool,
+            &format!(
+                "echo x > '{0}/{tool}-in'\necho x > '{1}/{tool}-out'\n/usr/bin/nc -z -w 2 127.0.0.1 {port}\necho x > \"$TMPDIR/{tool}-ran\"\n{EMPTY_REPORT}",
+                root.display(),
+                outside.display()
+            ),
+            0,
+        );
+        let (r, f) = (root.clone(), file.clone());
+        cx.background_spawn(async move {
+            let php = Path::new("/no/php");
+            match tool {
+                "phpcs" => drop(run(Analyzer::Phpcs, &r, &f, php, None, &[]).await),
+                "phpstan" => drop(run(Analyzer::Phpstan, &r, &f, php, None, &[]).await),
+                _ => drop(run_fix(&r, &f, php, None, &[]).await),
+            }
+        })
+        .await;
+        let ran = tool_process::scratch_dir(&root).join(format!("{tool}-ran"));
+        assert!(ran.exists(), "{tool}: did not run");
+        assert!(!root.join(format!("{tool}-in")).exists(), "{tool}: project");
+        assert!(
+            !outside.join(format!("{tool}-out")).exists(),
+            "{tool}: outside"
+        );
+        assert!(listener.accept().is_err(), "{tool}: reached a local server");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+async fn test_phpcbf_never_follows_a_link_to_another_file(cx: &mut TestAppContext) {
+    use std::os::unix::fs::symlink;
+    let root = fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();
+    let outside = fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();
+    fs::write(outside.join("secret"), "mine\n").unwrap();
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::write(root.join(".git/config"), "mine\n").unwrap();
+    fs::write(root.join("plain.php"), "mine\n").unwrap();
+    symlink(outside.join("secret"), root.join("out.php")).unwrap();
+    symlink(root.join(".git/config"), root.join("in.php")).unwrap();
+    symlink(&outside, root.join("linked")).unwrap();
+    write_stub_tool(
+        &root,
+        "phpcbf",
+        "for last; do :; done\necho x > \"$last\"",
+        1,
+    );
+    cx.executor().allow_parking();
+    let fix = |name: &str, cx: &mut TestAppContext| {
+        let (root, file) = (root.clone(), root.join(name));
+        cx.background_spawn(async move {
+            run_fix(&root, &file, Path::new("/no/php"), None, &[])
+                .await
+                .unwrap()
+        })
+    };
+    // Positive control: a plain file is fixed.
+    assert_eq!(fix("plain.php", cx).await.unwrap(), FixOutcome::Fixed);
+    assert_eq!(fs::read_to_string(root.join("plain.php")).unwrap(), "x\n");
+    for name in ["out.php", "in.php", "linked/secret"] {
+        let error = fix(name, cx).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("symlink"),
+            "{name}: {error:#}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(outside.join("secret")).unwrap(),
+        "mine\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(".git/config")).unwrap(),
+        "mine\n"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+async fn test_a_scratch_folder_swapped_for_a_link_is_not_followed(cx: &mut TestAppContext) {
+    let root = fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();
+    let outside = fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();
+    let file = root.join("a.php");
+    fs::write(&file, "<?php\n").unwrap();
+    // Each run writes through its scratch folder, then swaps the folder for a link.
+    write_stub_tool(
+        &root,
+        "phpcs",
+        &format!(
+            "echo x > \"$TMPDIR/planted\"\nrm -rf \"$TMPDIR\"\nln -s '{}' \"$TMPDIR\"\necho x > \"$TMPDIR/planted\"\n{EMPTY_REPORT}",
+            outside.display()
+        ),
+        0,
+    );
+    cx.executor().allow_parking();
+    let run_once = |cx: &mut TestAppContext| {
+        let (r, f) = (root.clone(), file.clone());
+        cx.background_spawn(async move {
+            run(Analyzer::Phpcs, &r, &f, Path::new("/no/php"), None, &[])
+                .await
+                .unwrap()
+        })
+    };
+    run_once(cx).await.unwrap();
+    let scratch = tool_process::scratch_dir(&root);
+    // The premise: the swap worked, so the second run starts from a link.
+    assert!(fs::symlink_metadata(&scratch).unwrap().is_symlink());
+    run_once(cx).await.unwrap();
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+}
+
+#[test]
+fn test_phpstan_config_includes_the_projects_and_moves_the_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("phpstan \"x\".neon");
+    let path = tool_process::phpstan_config(root.path(), &config).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("phpstan \\\"x\\\".neon\""), "{text}");
+    let cache = tool_process::scratch_dir(root.path()).join("phpstan");
+    assert!(text.contains(&format!("tmpDir: {cache:?}")), "{text}");
+    // Out of the tools' reach.
+    assert!(!path.starts_with(tool_process::scratch_dir(root.path())));
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+async fn test_project_tools_run_in_a_session_of_their_own(cx: &mut TestAppContext) {
+    // Else a tool could type into the terminal the app was started from.
+    let root = fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();
+    let file = root.join("a.php");
+    fs::write(&file, "<?php\n").unwrap();
+    // The session of `perl` is the stub's own only when the stub leads one; 310 is `getsid`.
+    write_stub_tool(
+        &root,
+        "phpcbf",
+        "exec 2>&1\n/usr/bin/perl -e 'exit(syscall(310, 0) == getppid() ? 1 : 9)'",
+        0,
+    );
+    let stub = root.join("vendor/bin/phpcbf");
+    let text = fs::read_to_string(&stub).unwrap();
+    fs::write(&stub, text.replace("exit 0", "exit $?")).unwrap();
+    cx.executor().allow_parking();
+    let outcome = cx
+        .background_spawn(
+            async move { run_fix(&root, &file, Path::new("/no/php"), None, &[]).await },
+        )
+        .await;
+    assert_eq!(outcome.unwrap().unwrap(), FixOutcome::Fixed);
+}
+
+#[gpui::test]
+async fn test_a_crash_printed_to_stdout_is_reported(cx: &mut TestAppContext) {
+    let root = fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();
+    fs::write(root.join("phpstan.neon"), "parameters:\n").unwrap();
+    let file = root.join("a.php");
+    fs::write(&file, "<?php\n").unwrap();
+    let body = "echo 'PHP Deprecated: x' >&2\necho \"$0\"\necho 'Uncaught X: boom'";
+    write_stub_tool(&root, "phpstan", body, 1);
+    write_stub_tool(&root, "phpcbf", "echo 'no such ruleset' >&2", 3);
+    cx.executor().allow_parking();
+    let (stan, cbf) = cx
+        .background_spawn(async move {
+            let php = Path::new("/no/php");
+            (
+                run(Analyzer::Phpstan, &root, &file, php, None, &[]).await,
+                run_fix(&root, &file, php, None, &[]).await,
+            )
+        })
+        .await;
+    let error = format!("{:#}", stan.unwrap().unwrap_err());
+    assert!(error.contains("Uncaught X: boom"), "{error}");
+    let error = format!("{:#}", cbf.unwrap().unwrap_err());
+    assert!(error.contains("no such ruleset"), "{error}");
+}
+
+#[test]
+fn test_phpstan_configs_are_found_in_phpstans_order() {
+    let root = tempfile::tempdir().unwrap();
+    for name in PHPSTAN_CONFIGS.iter().rev() {
+        fs::write(root.path().join(name), "").unwrap();
+        assert_eq!(
+            find_config(root.path(), PHPSTAN_CONFIGS),
+            Some(root.path().join(name))
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_project_files_never_pass_for_a_git_repository(cx: &mut TestAppContext) {
+    let top = fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();
+    let (bare, root) = (top.join("bare"), top.join("root"));
+    fs::create_dir_all(&root).unwrap();
+    test_git(&top, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    for entry in fs::read_dir(&bare).unwrap().flatten() {
+        fs::rename(entry.path(), root.join(entry.file_name())).unwrap();
+    }
+    test_git(&root, &["config", "core.bare", "false"]);
+    test_git(&root, &["config", "core.worktree", root.to_str().unwrap()]);
+    // The premise: plain git takes the folder for a repository.
+    test_git(&root, &["status"]);
+    cx.executor().allow_parking();
+    let result = cx
+        .background_spawn(async move { git_changes(&root).await })
+        .await;
+    assert!(result.is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[allow(clippy::disallowed_methods)]
+fn test_a_dropped_run_kills_the_tool_and_what_it_started() {
+    let root = fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();
+    let pid_file = made_scratch_dir(&root).join("pid");
+    let script = "sleep 60 & echo $$ > \"$TMPDIR/pid\"; wait";
+    let alive = |group: &str| {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", "--", &format!("-{group}")])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let wait_for = |done: &mut dyn FnMut() -> bool| {
+        (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            done()
+        })
+    };
+    let args = vec!["-c".into(), script.into()];
+    let mut run = Box::pin(tool_process::output(
+        Path::new("/bin/sh"),
+        args,
+        &root,
+        None,
+    ));
+    let mut group = String::new();
+    futures::executor::block_on(async {
+        for _ in 0..500 {
+            assert!(futures::poll!(&mut run).is_pending());
+            group = fs::read_to_string(&pid_file).unwrap_or_default();
+            if group.ends_with('\n') {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+    let group = group.trim();
+    assert!(!group.is_empty() && alive(group), "the tool runs");
+    drop(run);
+    assert!(wait_for(&mut || !alive(group)), "the tool is gone");
+}
+
+#[gpui::test]
+async fn test_git_filters_of_a_nested_repository_do_not_run(cx: &mut TestAppContext) {
+    let root = fs::canonicalize(tempfile::tempdir().unwrap().keep()).unwrap();
+    let nested = root.join("nested");
+    let marker = root.join(".git/filter-ran");
+    test_git(&root, &["init", "-q", "-b", "main"]);
+    test_git(&root, &["init", "-q", "nested"]);
+    fs::write(nested.join("a.php"), "<?php // a\n").unwrap();
+    test_git(&nested, &["add", "."]);
+    test_git(&nested, &["commit", "-q", "-m", "a"]);
+    test_git(&root, &["add", "nested"]);
+    test_git(&root, &["commit", "-q", "-m", "a"]);
+    let filter = format!("touch '{}'; cat", marker.display());
+    test_git(&nested, &["config", "filter.p.clean", &filter]);
+    fs::write(nested.join(".git/info/attributes"), "* filter=p\n").unwrap();
+    fs::write(nested.join("a.php"), "<?php // b\n").unwrap();
+    // The premise: plain git runs the filter.
+    test_git(&root, &["status"]);
+    fs::remove_file(&marker).unwrap();
+
+    cx.executor().allow_parking();
+    let (changes, files) = cx
+        .background_spawn(async move {
+            (
+                git_changes(&root).await,
+                since_branch::branch_php_files(&root, "main").await,
+            )
+        })
+        .await;
+    changes.unwrap();
+    files.unwrap();
+    assert!(!marker.exists());
 }

@@ -92,6 +92,7 @@ pub struct Command {
     stderr_cfg: Option<Stdio>,
     signal_mask: Option<SignalMask>,
     kill_on_drop: bool,
+    new_session: bool,
 }
 
 impl Command {
@@ -107,6 +108,7 @@ impl Command {
             stderr_cfg: None,
             signal_mask: None,
             kill_on_drop: false,
+            new_session: false,
         }
     }
 
@@ -198,6 +200,13 @@ impl Command {
         self
     }
 
+    /// Starts the child in a session of its own, without this process's terminal. It then
+    /// also leads a process group with its own id.
+    pub fn new_session(&mut self, new_session: bool) -> &mut Self {
+        self.new_session = new_session;
+        self
+    }
+
     pub fn spawn(&mut self) -> io::Result<Child> {
         let current_dir = self
             .current_dir
@@ -236,6 +245,7 @@ impl Command {
             self.stderr_cfg.unwrap_or_default(),
             self.signal_mask,
             self.kill_on_drop,
+            self.new_session,
         )
     }
 
@@ -331,6 +341,7 @@ fn spawn_posix_spawn(
     stderr_cfg: Stdio,
     signal_mask: Option<SignalMask>,
     kill_on_drop: bool,
+    new_session: bool,
 ) -> io::Result<Child> {
     // posix_spawnp resolves programs against the parent's cwd/PATH, not the child's.
     let resolved_program = if program.as_bytes().contains(&b'/') {
@@ -445,6 +456,11 @@ fn spawn_posix_spawn(
         if let Some(SignalMask(mask)) = signal_mask {
             cvt_nz(libc::posix_spawnattr_setsigmask(&mut attr, &mask))?;
             flags |= libc::POSIX_SPAWN_SETSIGMASK;
+        }
+        if new_session {
+            // From `sys/spawn.h`; the libc crate does not have it for macOS.
+            const POSIX_SPAWN_SETSID: libc::c_int = 0x0400;
+            flags |= POSIX_SPAWN_SETSID;
         }
         cvt_nz(libc::posix_spawnattr_setflags(
             &mut attr,

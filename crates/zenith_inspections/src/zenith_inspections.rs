@@ -24,6 +24,7 @@ mod new_since_branch;
 mod phpcbf_action;
 pub mod since_branch;
 mod suppress;
+mod tool_process;
 pub use phpcbf_action::PhpcbfProvider;
 pub use suppress::{SuppressProvider, suppression_edit};
 
@@ -87,21 +88,30 @@ impl Analyzer {
     pub fn args(self, root: &Path, kind: ProjectKind, file: &Path) -> Option<Vec<OsString>> {
         let mut args: Vec<OsString> = match self {
             Analyzer::Phpcs => {
-                let mut args = vec!["-q".into(), "--report=json".into(), "--no-colors".into()];
+                // No cache: a ruleset may put it in the project, where the tool can't write.
+                let mut args = vec![
+                    "-q".into(),
+                    "--report=json".into(),
+                    "--no-colors".into(),
+                    "--no-cache".into(),
+                    // A ruleset's basepath would shorten the paths in the report.
+                    "--basepath=".into(),
+                ];
                 args.push(phpcs_standard(root, kind));
                 args
             }
             // Without the project's config PHPStan reports every WordPress or
             // framework function as unknown, so it only runs where one exists.
             Analyzer::Phpstan => {
-                if !has_any(root, PHPSTAN_CONFIGS) {
-                    return None;
-                }
+                find_config(root, PHPSTAN_CONFIGS)?;
                 vec![
                     "analyse".into(),
                     "--error-format=json".into(),
                     "--no-progress".into(),
                     "--no-interaction".into(),
+                    // Analyses in this one process: PHPStan's workers need a local
+                    // server, and the sandbox has no network.
+                    "--debug".into(),
                 ]
             }
         };
@@ -160,14 +170,26 @@ pub async fn run_fix(
     args.extend(["-q".into(), "--no-colors".into()]);
     args.push(phpcs_standard(root, kind));
     args.push(file.into());
-    let output = util::command::new_command(&program)
-        .args(args)
-        .current_dir(root)
-        .kill_on_drop(true)
-        .output()
+    let output = tool_process::output(&program, args, root, Some(file))
         .await
         .context("running phpcbf");
-    Some(output.and_then(|output| fix_outcome(output.status.code())))
+    Some(output.and_then(|output| {
+        fix_outcome(output.status.code()).with_context(|| failure_text(&output))
+    }))
+}
+
+/// What a failed tool said. PHPCS and PHPStan's `--debug` print their own errors to stdout,
+/// PHP its warnings to stderr.
+fn failure_text(output: &std::process::Output) -> String {
+    const MAX_CHARS: usize = 1000;
+    [&output.stderr, &output.stdout]
+        .map(|text| {
+            let text = String::from_utf8_lossy(text);
+            text.trim().chars().take(MAX_CHARS).collect::<String>()
+        })
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 const PHPCS_CONFIGS: &[&str] = &[
@@ -176,19 +198,27 @@ const PHPCS_CONFIGS: &[&str] = &[
     ".phpcs.xml.dist",
     "phpcs.xml.dist",
 ];
-const PHPSTAN_CONFIGS: &[&str] = &["phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon"];
+/// In PHPStan's own order.
+const PHPSTAN_CONFIGS: &[&str] = &[
+    ".phpstan.neon",
+    "phpstan.neon",
+    ".phpstan.neon.dist",
+    "phpstan.neon.dist",
+    ".phpstan.dist.neon",
+    "phpstan.dist.neon",
+];
 
-fn has_any(root: &Path, names: &[&str]) -> bool {
-    names.iter().any(|name| root.join(name).is_file())
+fn find_config(root: &Path, names: &[&str]) -> Option<PathBuf> {
+    names
+        .iter()
+        .map(|name| root.join(name))
+        .find(|path| path.is_file())
 }
 
 /// The ruleset in the worktree root, in PHPCS's own order. Parents are not
 /// searched: a ruleset can load PHP code, and a parent is not the trusted root.
 fn find_phpcs_ruleset(root: &Path) -> Option<PathBuf> {
-    PHPCS_CONFIGS
-        .iter()
-        .map(|name| root.join(name))
-        .find(|path| path.is_file())
+    find_config(root, PHPCS_CONFIGS)
 }
 
 /// PHP prints deprecation notices and PHPStan its config note to stdout ahead of
@@ -505,7 +535,9 @@ pub fn launch(php: &Path, tool: &Path) -> (PathBuf, Vec<OsString>) {
     if (first_line.starts_with("#!") && first_line.contains("php"))
         || first_line.starts_with("<?php")
     {
-        (php.to_path_buf(), vec![tool.into()])
+        // OPcache makes a lock file in /tmp, where the sandbox stops it.
+        let args = vec!["-d".into(), "opcache.enable_cli=0".into(), tool.into()];
+        (php.to_path_buf(), args)
     } else {
         (tool.to_path_buf(), Vec::new())
     }
@@ -525,18 +557,20 @@ pub async fn run(
     let tool = zenith_php_tools::resolve(root, analyzer.tool(), managed_bin, path_dirs)?;
     let (program, mut full_args) = launch(php, &tool.path);
     full_args.extend(args);
-    let result = util::command::new_command(&program)
-        .args(full_args)
-        .current_dir(root)
-        .kill_on_drop(true)
-        .output()
+    if analyzer == Analyzer::Phpstan {
+        match tool_process::phpstan_config(root, &find_config(root, PHPSTAN_CONFIGS)?) {
+            Ok(config) => full_args.extend(["--configuration".into(), config.into()]),
+            Err(error) => return Some(Err(error.context("writing the phpstan config"))),
+        }
+    }
+    let result = tool_process::output(&program, full_args, root, None)
         .await
         .with_context(|| format!("running {}", analyzer.name()));
     Some(result.and_then(|output| {
         // Both tools exit non-zero when they find something; the JSON says what.
         let mut problems = analyzer
             .parse(&String::from_utf8_lossy(&output.stdout))
-            .with_context(|| String::from_utf8_lossy(&output.stderr).trim().to_string())?;
+            .with_context(|| failure_text(&output))?;
         if analyzer == Analyzer::Phpcs
             && let Some(text) = zenith_php_tools::read_regular(file, PHP_FILE_MAX + 1)
                 .filter(|bytes| bytes.len() as u64 <= PHP_FILE_MAX)
@@ -660,7 +694,15 @@ async fn git_changes(root: &Path) -> Result<(PathBuf, String), String> {
         Ok(_) => return Err("This folder is not a git repository.".into()),
         Err(error) => return Err(format!("Could not run git: {error}")),
     };
-    match git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]).await {
+    match git(&[
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=all",
+    ])
+    .await
+    {
         Ok(output) if output.status.success() => Ok((
             toplevel,
             String::from_utf8_lossy(&output.stdout).into_owned(),

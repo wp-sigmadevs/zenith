@@ -51,6 +51,9 @@ pub(crate) const GIT_HARDENING: &[&str] = &[
     "protocol.ext.allow=never",
     "-c",
     "core.hooksPath=/dev/null",
+    // The project folder's own files must not pass for a repository.
+    "-c",
+    "safe.bareRepository=explicit",
     "--no-optional-locks",
     "--no-pager",
     "--literal-pathspecs",
@@ -105,6 +108,7 @@ async fn new_lines_inner(root: &Path, base: &str, file: &Path) -> Result<NewLine
         &[
             "diff",
             "-U0",
+            "--ignore-submodules=all",
             "--text",
             "--no-color",
             "--no-ext-diff",
@@ -137,6 +141,7 @@ pub async fn branch_php_files(root: &Path, base: &str) -> Result<Vec<PathBuf>, S
             "diff",
             "--name-only",
             "-z",
+            "--ignore-submodules=all",
             "--diff-filter=d",
             "--relative",
             "--merge-base",
