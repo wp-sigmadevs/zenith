@@ -1,10 +1,10 @@
-## Handoff — Zenith — 2026-12-24 late night, home
+## Handoff — Zenith — 2026-12-26, home
 
 The only brief. It replaces `handoff-bd6e13d8-…` (`git show ff8f4c5888:.claude/handoff-bd6e13d8-49d6-4c56-8a6d-4b866d3eb9d9.md`).
 
 ### Resume With
 
-> Read this file and the private memory `sandbox-nested-settings-gap`. We are on `ui/00-design-tokens` at home; the upstream merge is in and pushed. Continue at "In Flight". Do not push without my word.
+> Read this file and the private memory `next-steps-2026-12-26`. We are on `ui/00-design-tokens` at home. Start with In Flight.
 
 ### Start With
 
@@ -12,10 +12,12 @@ The only brief. It replaces `handoff-bd6e13d8-…` (`git show ff8f4c5888:.claude
 
 ### In Flight
 
-1. The merge is in `ui/00-design-tokens` (`b4d0c714e3`, pushed 2026-12-25); the sync branch is deleted here and on GitHub.
-2. The agent sandbox work is committed locally and in an Opus security review. **Do not push `ui/00-design-tokens` before the owner decides**: read Claude's private memory `sandbox-nested-settings-gap`.
-3. One manual CI run with `release-dmg-test` (cold, about 2 hours): ask the owner first.
-4. Beta.5 is on hold (owner, 2026-12-25).
+1. Terminal start is in (`91af4d27a3`): the shown tab's shell starts at launch, other tabs wait, and so do all tabs of a project with an untrusted folder. 259 passed, 0 failed (`terminal_view`, `settings_content`); clippy and `cargo check -p zenith -p zed` rc 0. Not seen in the app.
+2. Terminal step 2, showing the old text after a restart: a mockup waits for the owner. No code before the owner approves it.
+3. Next small fix: the active terminal tab is not restored, the last one is shown (`crates/terminal_view/src/persistence.rs:184`). From code reading.
+4. A new dev build for the owner: message after a failed stage (`8bcd7d8252`), terminal start, first prompt in a narrow split.
+5. One manual CI run with `release-dmg-test` (cold, about 2 hours): ask the owner first.
+6. Beta.5 is on hold (owner, 2026-12-25). After items 1 to 4, go on with section 4.
 
 ### Done: reviews (step 3)
 
@@ -45,7 +47,7 @@ Dev binary (`cargo build --locked -p zed`), throwaway `--user-data-dir`, at `6f1
 
 ### Blockers
 
-- Push of the sandbox work: needs the owner's decision (In Flight, item 2).
+- The owner's answer on the terminal mockup (In Flight, item 2).
 
 ### Worktrees
 
@@ -91,7 +93,7 @@ Reviews: rate limit T1 two rounds, menus T1 one round, release check T2 two Opus
 
 Plans are in `project-docs/plan/ui/feedback/`. All are approved. Their line numbers are from before the merge: re-check each one.
 
-0. First the sandbox work (see In Flight), then the **small beta.5 fixes**: hide the "Welcome to Zed AI" card (`crates/ai_onboarding`), lighten the README icon on dark themes, credit gpui in the licence list, make the bulb row respect a project's `disable_ai`, and one Opus security pass on `dev_container`, the remote command socket and dependency advisories.
+0. The items in In Flight, then the **small beta.5 fixes**: hide the "Welcome to Zed AI" card (`crates/ai_onboarding`), lighten the README icon on dark themes, credit gpui in the licence list, make the bulb row respect a project's `disable_ai`, and one Opus security pass on `dev_container`, the remote command socket and dependency advisories.
 1. **What's New** (`2026-12-24-whats-new-plan.md`): Rust half of W1 (`notes.rs`), then W2 page, W3 notice, W4 menu and About links. `notes.rs` must accept exactly what `script/zenith-whats-new-check` accepts: one `Released: YYYY-MM-DD` outside code fences above `## Release body`; headings with no leading space.
 2. **Shared look** S1 → S3 → S4 (`2026-12-24-shared-look-plan.md`), one at a time.
 3. **One test app for the owner**, then ux-reviewer (Opus) on screenshots. It also shows everything marked "no" in section 2; check Close Tab on a pinned tab, and that one ⌘W closes only one tab.
