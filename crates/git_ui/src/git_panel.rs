@@ -3559,6 +3559,7 @@ impl GitPanel {
             return;
         };
 
+        let zenith_repository = active_repository.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let tasks: Vec<_> = workspace.update(cx, |workspace, cx| {
                 workspace.project().update(cx, |project, cx| {
@@ -3628,7 +3629,7 @@ impl GitPanel {
             this.update_in(cx, |this, window, cx| {
                 if let Err(err) = result {
                     this.update_visible_entries(window, cx);
-                    this.show_error_toast("checkout", err, cx);
+                    this.zenith_show_error_toast(&zenith_repository, "checkout", err, cx);
                 }
             })
             .ok();
@@ -3794,7 +3795,12 @@ impl GitPanel {
 
                 this.update(cx, |this, cx| {
                     if let Err(err) = result {
-                        this.show_error_toast(if stage { "add" } else { "reset" }, err, cx);
+                        this.zenith_show_error_toast(
+                            &active_repository,
+                            if stage { "add" } else { "reset" },
+                            err,
+                            cx,
+                        );
                     }
                     this.update_counts(active_repository.read(cx));
                     cx.notify()
@@ -4016,7 +4022,12 @@ impl GitPanel {
 
                 this.update(cx, |this, cx| {
                     if let Err(err) = result {
-                        this.show_error_toast(if stage { "add" } else { "reset" }, err, cx);
+                        this.zenith_show_error_toast(
+                            &active_repository,
+                            if stage { "add" } else { "reset" },
+                            err,
+                            cx,
+                        );
                         this.update_counts(active_repository.read(cx));
                     }
                     cx.notify();
@@ -4043,7 +4054,7 @@ impl GitPanel {
                 this.update(cx, |this, cx| {
                     stash_task
                         .map_err(|e| {
-                            this.show_error_toast("stash pop", e, cx);
+                            this.zenith_show_error_toast(&active_repository, "stash pop", e, cx);
                         })
                         .ok();
                     cx.notify();
@@ -4066,7 +4077,7 @@ impl GitPanel {
                 this.update(cx, |this, cx| {
                     stash_task
                         .map_err(|e| {
-                            this.show_error_toast("stash apply", e, cx);
+                            this.zenith_show_error_toast(&active_repository, "stash apply", e, cx);
                         })
                         .ok();
                     cx.notify();
@@ -4128,7 +4139,12 @@ impl GitPanel {
                 this.update(cx, |this, cx| {
                     stash_task
                         .map_err(|e| {
-                            this.show_error_toast(kind.error_action(), e, cx);
+                            this.zenith_show_error_toast(
+                                &active_repository,
+                                kind.error_action(),
+                                e,
+                                cx,
+                            );
                         })
                         .ok();
                     cx.notify();
@@ -4455,6 +4471,7 @@ impl GitPanel {
             self.fill_co_authors(&mut message, cx);
         }
 
+        let zenith_repository = active_repository.clone();
         let task = if self.has_staged_changes() {
             // Repository serializes all git operations, so we can just send a commit immediately
             let commit_task = active_repository.update(cx, |repo, cx| {
@@ -4501,7 +4518,7 @@ impl GitPanel {
                             this.serialize(cx);
                         }
                     }
-                    Err(e) => this.show_error_toast("commit", e, cx),
+                    Err(e) => this.zenith_show_error_toast(&zenith_repository, "commit", e, cx),
                 }
             })
             .ok();
@@ -4545,7 +4562,7 @@ impl GitPanel {
                             editor.set_text(prior_commit.message, window, cx)
                         });
                     }
-                    Err(e) => this.show_error_toast("reset", e, cx),
+                    Err(e) => this.zenith_show_error_toast(&repo, "reset", e, cx),
                 }
             })
             .ok();
@@ -5136,7 +5153,7 @@ impl GitPanel {
                         Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
                         Err(e) => {
                             log::error!("Error while fetching {:?}", e);
-                            this.show_error_toast(action.name(), e, cx)
+                            this.zenith_show_error_toast(&repo, action.name(), e, cx)
                         }
                     }
 
@@ -5297,7 +5314,7 @@ impl GitPanel {
                 Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
                 Err(e) => {
                     log::error!("Error while pulling {:?}", e);
-                    this.show_error_toast(action.name(), e, cx)
+                    this.zenith_show_error_toast(&repo, action.name(), e, cx)
                 }
             })
             .ok();
@@ -5398,7 +5415,7 @@ impl GitPanel {
                 Ok(remote_message) => this.show_remote_output(action, remote_message, cx),
                 Err(e) => {
                     log::error!("Error while pushing {:?}", e);
-                    this.show_error_toast(action.name(), e, cx)
+                    this.zenith_show_error_toast(&repo, action.name(), e, cx)
                 }
             })?;
 
@@ -6703,6 +6720,36 @@ impl GitPanel {
             return;
         };
         show_error_toast(workspace, action, e, cx)
+    }
+
+    /// For a repository that git may only read, says so and offers to approve it.
+    fn zenith_show_error_toast(
+        &self,
+        repository: &Entity<Repository>,
+        action: impl Into<SharedString>,
+        e: anyhow::Error,
+        cx: &mut App,
+    ) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let log = e.to_string();
+        if log.contains(git::repository::REMOTE_CANCELLED_BY_USER)
+            || !zenith_trust::needs_approval(&self.project, repository, cx)
+        {
+            return self.show_error_toast(action, e, cx);
+        }
+        let action = action.into();
+        let operation = action.clone();
+        zenith_trust::show_git_error(
+            workspace,
+            repository,
+            &action,
+            move |workspace, window, cx| {
+                open_output(operation.clone(), workspace, log.trim(), window, cx)
+            },
+            cx,
+        );
     }
 
     fn show_git_job_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -20531,5 +20578,63 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(created_toasts.get(), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    async fn test_zenith_error_names_the_repository_that_failed(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+        let (_, project, workspace, panel, mut cx) = setup_git_panel_with_changes(
+            cx,
+            json!({
+                "zenith-failed": { ".git": {}, "a.txt": "" },
+                "zenith-other": { ".git": {}, "b.txt": "" },
+            }),
+            &[],
+        )
+        .await;
+        cx.run_until_parked();
+        let repository = |name: &str, cx: &mut VisualTestContext| {
+            project.read_with(cx, |project, cx| {
+                let repositories = project.repositories(cx).values();
+                repositories
+                    .into_iter()
+                    .find(|it| it.read(cx).work_directory_abs_path.ends_with(name))
+                    .unwrap()
+                    .clone()
+            })
+        };
+        let failed = repository("zenith-failed", &mut cx);
+        let other = repository("zenith-other", &mut cx);
+        for repository in [&failed, &other] {
+            repository.read_with(&cx, |repository, _| {
+                git::zenith_containment::zenith_set_contained(
+                    &repository.work_directory_abs_path,
+                    true,
+                )
+            });
+        }
+
+        failed.update(&mut cx, |repository, cx| {
+            repository.set_as_active_repository(cx)
+        });
+        cx.run_until_parked();
+        // It fails: the fake repository has no commit to undo.
+        panel.update_in(&mut cx, |panel, window, cx| panel.uncommit(window, cx));
+        other.update(&mut cx, |repository, cx| {
+            repository.set_as_active_repository(cx)
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            panel.read_with(&cx, |panel, _| panel.active_repository.clone()),
+            Some(other)
+        );
+        let messages = workspace.read_with(&cx, |workspace, _| {
+            format!("{:?}", workspace.notification_ids())
+        });
+        assert!(messages.contains("zenith-failed"), "{messages}");
+        assert!(!messages.contains("zenith-other"), "{messages}");
     }
 }

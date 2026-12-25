@@ -7223,6 +7223,7 @@ dependencies = [
  "workspace",
  "zed_actions",
  "zenith_todo",
+ "zenith_trust",
  "zlog",
  "ztracing",
 ]

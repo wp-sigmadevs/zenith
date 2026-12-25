@@ -13,6 +13,7 @@ mod run_gate;
 mod run_gate_tests;
 mod status;
 
+pub use git_banner::{needs_approval, show_git_error};
 pub use status::RestrictedStatus;
 
 pub fn init(cx: &mut gpui::App) {

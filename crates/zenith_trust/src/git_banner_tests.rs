@@ -174,6 +174,148 @@ async fn the_command_palette_can_dismiss_the_strip(cx: &mut TestAppContext) {
     assert!(is_contained(&fixture));
 }
 
+/// Clicks a button of the only message, which sits in the bottom right corner of the window, and
+/// closes it. The buttons are drawn by `workspace` and have no name here.
+fn click_message_button(leftmost: bool, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    cx.simulate_resize(size(px(900.), px(600.)));
+    let mut columns: Vec<_> = (0..50).map(|step| 480. + 8. * step as f32).collect();
+    if !leftmost {
+        columns.reverse();
+    }
+    for y in (0..15).map(|step| 590. - 10. * step as f32) {
+        for x in &columns {
+            draw(cx);
+            cx.simulate_click(gpui::point(px(*x), px(y)), gpui::Modifiers::none());
+            cx.run_until_parked();
+            if workspace.read_with(cx, |workspace, _| workspace.notification_ids().is_empty()) {
+                return;
+            }
+        }
+    }
+    panic!("no button was found");
+}
+
+/// Another read-only repository next to the active one, with the message that git failed there.
+fn fail_elsewhere(
+    fixture: &Fixture,
+    logged: &std::rc::Rc<std::cell::Cell<bool>>,
+    cx: &mut VisualTestContext,
+) {
+    let project = fixture
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    let nested = fixture.root.join("nested");
+    let (active, failed) = cx.update(|_, cx| {
+        let project = project.read(cx);
+        let repositories = project.repositories(cx);
+        let failed = repositories
+            .values()
+            .find(|repository| *repository.read(cx).work_directory_abs_path == *nested)
+            .unwrap()
+            .clone();
+        (project.active_repository(cx).unwrap(), failed)
+    });
+    assert_ne!(active, failed);
+    let logged = logged.clone();
+    cx.update(|_, cx| {
+        assert!(crate::needs_approval(&project, &failed, cx));
+        crate::show_git_error(
+            fixture.workspace.clone(),
+            &failed,
+            "commit",
+            move |_, _, _| logged.set(true),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+}
+
+async fn open_with_nested(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+    let (fixture, cx) = open(cx).await;
+    let nested = fixture.root.join("nested");
+    fs::create_dir_all(nested.join(".git")).unwrap();
+    fs::write(nested.join(".git/config"), "").unwrap();
+    let fs = fixture.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    fs.as_fake()
+        .insert_tree(&nested, serde_json::json!({ ".git": {} }))
+        .await;
+    cx.run_until_parked();
+    (fixture, cx)
+}
+
+#[gpui::test]
+async fn the_error_message_approves_the_repository_that_failed(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with_nested(cx).await;
+    let logged = Default::default();
+    fail_elsewhere(&fixture, &logged, cx);
+
+    click_message_button(true, &fixture.workspace, cx);
+    let nested = fixture.root.join("nested");
+    let approved = (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.run_until_parked();
+        !git::zenith_containment::is_contained(&nested.join(".git"), &nested)
+    });
+    assert!(approved);
+    assert!(is_contained(&fixture), "the active repository was approved");
+    assert!(!logged.get());
+}
+
+#[gpui::test]
+async fn a_renamed_repository_is_not_approved_in_place_of_the_named_one(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with_nested(cx).await;
+    let logged = Default::default();
+    fail_elsewhere(&fixture, &logged, cx);
+
+    // The agent moves the repository away and puts a harmless one in its place.
+    let nested = fixture.root.join("nested");
+    let moved = fixture.root.join("moved");
+    fs::rename(&nested, &moved).unwrap();
+    fs::create_dir_all(nested.join(".git")).unwrap();
+    let project = fixture
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    let fs = project.read_with(cx, |project, _| project.fs().clone());
+    fs.rename(&nested, &moved, Default::default())
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let followed = project.read_with(cx, |project, cx| {
+        project
+            .repositories(cx)
+            .values()
+            .any(|repository| *repository.read(cx).work_directory_abs_path == *moved)
+    });
+    assert!(followed, "the open repository follows its folder");
+    let is_contained =
+        |path: &PathBuf| git::zenith_containment::is_contained(&path.join(".git"), path);
+    assert!(is_contained(&moved));
+
+    click_message_button(true, &fixture.workspace, cx);
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+    assert!(is_contained(&moved));
+}
+
+#[gpui::test]
+async fn the_error_message_still_opens_the_log(cx: &mut TestAppContext) {
+    let (fixture, cx) = open_with_nested(cx).await;
+    let logged = Default::default();
+    fail_elsewhere(&fixture, &logged, cx);
+
+    click_message_button(false, &fixture.workspace, cx);
+    assert!(logged.get());
+    let nested = fixture.root.join("nested");
+    assert!(git::zenith_containment::is_contained(
+        &nested.join(".git"),
+        &nested
+    ));
+}
+
 /// A row like the search bar.
 struct OtherRow(&'static str);
 

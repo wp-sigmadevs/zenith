@@ -447,7 +447,39 @@ fn ensure_agent_cannot_change(paths: &[PathBuf], identities: &Identities) -> Res
         "An agent command that can change this repository is still running. \
          Stop it, then approve again."
     );
+    // The sandbox doesn't protect a link, and git reads a relative target from the folder of a linked
+    // `.git`, not from the real one.
+    let can_change = |link: &Path| {
+        is_symlink(link)
+            && (paths.iter().any(|path| path == link)
+                || link
+                    .parent()
+                    .is_some_and(|parent| identities.within(parent)))
+    };
+    let mut ways = paths.iter().flat_map(|path| path.ancestors());
+    if let Some(link) = ways.find(|path| can_change(path)) {
+        anyhow::bail!(
+            "{} is a link, so the agent could change what it leads to. Replace it with a copy of \
+             what it leads to, then approve again.",
+            link.display()
+        );
+    }
     let covered: Vec<_> = paths.iter().map(|path| real(path)).collect();
+    // The paths are from when the repository was opened or named to the user. Each has to be where git
+    // goes from the first one now: `.git`, the git directory, the common directory.
+    let mut used: Vec<_> = covered.first().cloned().into_iter().collect();
+    while used.len() < 3
+        && let Some(path) = used.last()
+        && let Some(target) = pointer_target(path)?
+    {
+        used.push(real(&target));
+    }
+    if let Some(unused) = covered.iter().find(|path| !used.contains(path)) {
+        anyhow::bail!(
+            "This repository no longer uses {}. Restart Zenith, then approve again.",
+            unused.display()
+        );
+    }
     for path in &covered {
         // Where git goes on from here may have changed since the repository was opened.
         if let Some(target) = pointer_target(path)? {
@@ -973,6 +1005,90 @@ mod tests {
             .unwrap();
         fixture.containment.approve(&dot_git).await.unwrap();
         assert!(!fixture.contained(&planted));
+    }
+
+    #[gpui::test]
+    async fn a_linked_git_file_or_folder_is_not_approved(cx: &mut TestAppContext) {
+        let fixture = Fixture::new(cx);
+        fixture.command(&[]).await;
+        let planted = fixture.project.join("planted");
+        // What git uses, and what the target would be from the real place of the file.
+        for repository in ["evil", "sub/evil"] {
+            fs::create_dir_all(planted.join(repository)).unwrap();
+        }
+        fs::write(planted.join("sub/pointer"), "gitdir: evil\n").unwrap();
+        let dot_git = planted.join(".git");
+        for (target, git_directory) in [("sub/pointer", "sub/evil"), ("evil", ".git")] {
+            std::os::unix::fs::symlink(target, &dot_git).unwrap();
+            let paths = [dot_git.clone(), planted.join(git_directory)];
+            assert!(
+                fixture.containment.approve(&paths).await.is_err(),
+                "{target}"
+            );
+            assert!(fixture.contained(&planted), "{target}");
+            fs::remove_file(&dot_git).unwrap();
+        }
+    }
+
+    #[gpui::test]
+    async fn a_git_directory_that_is_no_longer_used_is_not_approved(cx: &mut TestAppContext) {
+        let fixture = Fixture::new(cx);
+        fixture.command(&[]).await;
+        let evil = fixture.repository("project/evil");
+        let git_directory = evil.join(".git");
+        let named = fixture.project.join("named");
+        fs::create_dir(&named).unwrap();
+        let dot_git = named.join(".git");
+        fs::write(&dot_git, "gitdir: ../evil/.git\n").unwrap();
+        let paths = [dot_git.clone(), git_directory.clone(), git_directory];
+
+        // What the user looks at before the click is another, harmless repository.
+        fs::remove_file(&dot_git).unwrap();
+        fs::create_dir(&dot_git).unwrap();
+        assert!(fixture.containment.approve(&paths).await.is_err());
+        assert!(fixture.contained(&evil));
+
+        fs::remove_dir(&dot_git).unwrap();
+        fs::write(&dot_git, "gitdir: ../evil/.git\n").unwrap();
+        fixture.containment.approve(&paths).await.unwrap();
+    }
+
+    #[gpui::test]
+    async fn a_linked_worktree_can_be_approved(cx: &mut TestAppContext) {
+        let fixture = Fixture::new(cx);
+        fixture.command(&[]).await;
+        let common = fixture.repository("project/main").join(".git");
+        let git_directory = common.join("worktrees/tree");
+        fs::create_dir_all(&git_directory).unwrap();
+        fs::write(git_directory.join("commondir"), "../..\n").unwrap();
+        let tree = fixture.project.join("tree");
+        fs::create_dir(&tree).unwrap();
+        let dot_git = tree.join(".git");
+        fs::write(&dot_git, format!("gitdir: {}\n", git_directory.display())).unwrap();
+        let paths = [dot_git, git_directory, common];
+        fixture.containment.approve(&paths).await.unwrap();
+    }
+
+    #[gpui::test]
+    async fn a_repository_behind_a_link_the_agent_can_change_is_not_approved(
+        cx: &mut TestAppContext,
+    ) {
+        use std::os::unix::fs::symlink;
+        let fixture = Fixture::new(cx);
+        fixture.command(&[]).await;
+        let planted = fixture.repository("project/planted");
+        let inside = fixture.project.join("link");
+        symlink(&planted, &inside).unwrap();
+        let outside = fixture.root.join("link");
+        symlink(&planted, &outside).unwrap();
+
+        let approve = |work_directory: &Path| {
+            let paths = [work_directory.join(".git")];
+            let containment = &fixture.containment;
+            async move { containment.approve(&paths).await }
+        };
+        assert!(approve(&inside).await.is_err());
+        approve(&outside).await.unwrap();
     }
 
     /// Opens a repository the way the project does: paths as spelled, links kept.

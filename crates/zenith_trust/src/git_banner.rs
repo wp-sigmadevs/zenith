@@ -106,30 +106,151 @@ fn dismiss(work_directory: Arc<std::path::Path>, cx: &mut App) {
 }
 
 fn approve(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    if let Some(repository) = local_repository(workspace.project(), cx) {
+        approve_repository(RepositoryPaths::of(repository.read(cx)), cx);
+    }
+}
+
+/// Where a repository was at one moment. An open `Repository` follows its folder when that is
+/// renamed, so a message that named it has to keep what it named.
+#[derive(Clone)]
+struct RepositoryPaths {
+    work_directory: Arc<std::path::Path>,
+    git_directory: PathBuf,
+    approved: Vec<PathBuf>,
+}
+
+impl RepositoryPaths {
+    fn of(repository: &Repository) -> Self {
+        Self {
+            work_directory: repository.work_directory_abs_path.clone(),
+            git_directory: repository.repository_dir_abs_path.to_path_buf(),
+            approved: [
+                &repository.dot_git_abs_path,
+                &repository.repository_dir_abs_path,
+                &repository.common_dir_abs_path,
+            ]
+            .map(|path| path.to_path_buf())
+            .into(),
+        }
+    }
+}
+
+/// Whether git is read-only in `repository` until the user approves it. Reads the disk.
+pub fn needs_approval(
+    project: &Entity<Project>,
+    repository: &Entity<Repository>,
+    cx: &mut App,
+) -> bool {
+    let repository = repository.read(cx);
+    project.read(cx).is_local()
+        && git::zenith_containment::is_contained(
+            &repository.repository_dir_abs_path,
+            &repository.work_directory_abs_path,
+        )
+        && containment::handle(cx).is_some_and(|containment| !containment.is_unreadable())
+}
+
+/// Says that `git {action}` failed in a read-only repository, with a button that approves that
+/// repository: it is named, and which one is active doesn't matter. The error toast of board 20.
+pub fn show_git_error(
+    workspace: Entity<Workspace>,
+    repository: &Entity<Repository>,
+    action: &str,
+    view_log: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    cx: &mut App,
+) {
+    struct GitFailed;
+
+    let title = format!("git {action} failed");
+    let repository = RepositoryPaths::of(repository.read(cx));
+    let name = repository.work_directory.display().to_string();
+    let message = read_only_message(&repository);
+    // The caller may be in the middle of an update of the workspace.
+    cx.defer(move |cx| {
+        workspace.update(cx, |workspace, cx| {
+            let this = cx.weak_entity();
+            let approver = this.clone();
+            let id = NotificationId::composite::<GitFailed>(SharedString::from(name));
+            workspace.show_notification(id, cx, |cx| {
+                cx.new(|cx| {
+                    MessageNotification::zenith(
+                        title,
+                        Some(message.into()),
+                        IconName::XCircle,
+                        Color::Error,
+                        cx,
+                    )
+                    .primary_message(APPROVE)
+                    .primary_on_click(move |_, cx| {
+                        approver
+                            .update(cx, |_, cx| approve_repository(repository.clone(), cx))
+                            .ok();
+                    })
+                    // Suppressing it would hide every later failure in this repository.
+                    .show_suppress_button(false)
+                    .secondary_message("View Log")
+                    .secondary_on_click(move |window, cx| {
+                        this.update(cx, |workspace, cx| view_log(workspace, window, cx))
+                            .ok();
+                    })
+                })
+            });
+        });
+    });
+}
+
+/// Names everything that an approval of `repository` covers.
+fn read_only_message(repository: &RepositoryPaths) -> String {
+    let work_directory = quoted(&repository.work_directory);
+    let mut elsewhere = repository.approved.iter().rev();
+    match elsewhere.find(|path| !path.starts_with(&repository.work_directory)) {
+        Some(git_directory) => format!(
+            "{work_directory} is read-only until you approve it and its Git folder, {}.",
+            quoted(git_directory)
+        ),
+        None => format!("{work_directory} is read-only until you approve it."),
+    }
+}
+
+/// The agent may have chosen the name: nothing in it may end the quotes, break the line, hide or turn
+/// the text around. Letters of every script stay as they are.
+fn quoted(path: &std::path::Path) -> String {
+    let mut quoted = String::from("\"");
+    for character in path.display().to_string().chars() {
+        match character {
+            '"' | '\\' => quoted.extend(['\\', character]),
+            '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}' => quoted.extend(character.escape_unicode()),
+            _ if character.is_control() => quoted.extend(character.escape_unicode()),
+            _ => quoted.push(character),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn approve_repository(repository: RepositoryPaths, cx: &mut Context<Workspace>) {
     struct ApprovalFailed;
 
-    let Some(repository) = local_repository(workspace.project(), cx) else {
-        return;
-    };
     let Some(containment) = containment::handle(cx) else {
         return;
     };
-    let (work_directory, paths) = {
-        let repository = repository.read(cx);
-        let paths: Vec<PathBuf> = [
-            &repository.dot_git_abs_path,
-            &repository.repository_dir_abs_path,
-            &repository.common_dir_abs_path,
-        ]
-        .map(|path| path.to_path_buf())
-        .into();
-        (repository.work_directory_abs_path.clone(), paths)
-    };
     let approval = cx.background_spawn(async move {
-        if !git::zenith_containment::is_contained(&paths[1], &work_directory) {
+        if !git::zenith_containment::is_contained(
+            &repository.git_directory,
+            &repository.work_directory,
+        ) {
             return Ok(());
         }
-        containment.approve(&paths).await
+        containment.approve(&repository.approved).await
     });
     cx.spawn(async move |workspace, cx| {
         let result = approval.await;
@@ -154,6 +275,8 @@ fn approve(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
                                         .child(Label::new(message.clone()))
                                         .into_any_element()
                                 })
+                                // Suppressing it would hide why later approvals fail.
+                                .show_suppress_button(false)
                             })
                         });
                     }
@@ -371,5 +494,38 @@ impl Render for ReadOnlyBanner {
             .is_some_and(|toolbar| toolbar.read(cx).zenith_has_single_row());
         let padding = || div().when(alone, |this| this.mt(-ui::DynamicSpacing::Base06.px(cx)));
         v_flex().child(padding()).child(strip).child(padding())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(work_directory: &str, approved: &[&str]) -> String {
+        read_only_message(&RepositoryPaths {
+            work_directory: std::path::Path::new(work_directory).into(),
+            git_directory: approved[0].into(),
+            approved: approved.iter().map(PathBuf::from).collect(),
+        })
+    }
+
+    #[test]
+    fn the_message_names_all_that_is_approved() {
+        assert_eq!(
+            message("/shop/lib", &["/shop/lib/.git"]),
+            r#""/shop/lib" is read-only until you approve it."#
+        );
+        assert_eq!(
+            message("/shop/lib", &["/shop/lib/.git", "/shop/evil/.git"]),
+            r#""/shop/lib" is read-only until you approve it and its Git folder, "/shop/evil/.git"."#
+        );
+    }
+
+    #[test]
+    fn a_name_cannot_pose_as_the_apps_own_words() {
+        let quoted = |name: &str| quoted(std::path::Path::new(name));
+        assert_eq!(quoted("দোকান কি"), "\"দোকান কি\"");
+        assert_eq!(quoted("a\" b"), r#""a\" b""#);
+        assert_eq!(quoted("a\nb\u{202e}c"), r#""a\u{a}b\u{202e}c""#);
     }
 }
