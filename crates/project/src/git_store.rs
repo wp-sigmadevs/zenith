@@ -1046,7 +1046,8 @@ pub enum GitStoreEvent {
     RepositoryUpdated(RepositoryId, RepositoryEvent, bool),
     RepositoryAdded,
     RepositoryRemoved(RepositoryId),
-    IndexWriteError(anyhow::Error),
+    /// The repository and the git command of the action that failed, `add` or `reset`.
+    IndexWriteError(anyhow::Error, Entity<Repository>, &'static str),
     JobsUpdated,
     ConflictsUpdated,
     GlobalConfigurationUpdated,
@@ -1729,7 +1730,7 @@ impl GitStore {
             diff.set_pending_hunks(&unstaged_pending, &buffer_snapshot, cx);
         });
 
-        self.write_optimistic_index(buffer_id, cx);
+        self.write_optimistic_index(buffer_id, "add", cx);
         Ok(())
     }
 
@@ -1789,7 +1790,7 @@ impl GitStore {
             diff.set_pending_hunks(&pending, &buffer_snapshot, cx);
         });
 
-        self.write_optimistic_index(buffer_id, cx);
+        self.write_optimistic_index(buffer_id, "reset", cx);
         Ok(())
     }
 
@@ -1845,13 +1846,18 @@ impl GitStore {
             diff.set_pending_hunks(&pending, &index_snapshot, cx);
         });
 
-        self.write_optimistic_index(buffer_id, cx);
+        self.write_optimistic_index(buffer_id, "reset", cx);
         Ok(())
     }
 
     /// Derives the desired index text from the buffer's optimistic patch and
     /// schedules the write.
-    fn write_optimistic_index(&mut self, buffer_id: BufferId, cx: &mut Context<Self>) {
+    fn write_optimistic_index(
+        &mut self,
+        buffer_id: BufferId,
+        action: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         let Some(diff_state) = self.diffs.get(&buffer_id) else {
             return;
         };
@@ -1859,7 +1865,7 @@ impl GitStore {
             .read(cx)
             .pending_index_text(cx)
             .map(|rope| rope.to_string());
-        self.write_index_text_for_buffer_id(buffer_id, new_index_text, cx);
+        self.write_index_text_for_buffer_id(buffer_id, new_index_text, action, cx);
     }
 
     pub fn open_diff_since(
@@ -3305,6 +3311,7 @@ impl GitStore {
         &mut self,
         buffer_id: BufferId,
         new_index_text: Option<String>,
+        action: &'static str,
         cx: &mut Context<Self>,
     ) {
         let Some(diff_state) = self.diffs.get(&buffer_id) else {
@@ -3337,6 +3344,8 @@ impl GitStore {
                 cx,
             )
         });
+        // Weak: a removed repository must not live on until its write ends.
+        let repo = repo.downgrade();
         cx.spawn(async move |this, cx| {
             if let Ok(Err(error)) = cx.background_spawn(recv).await {
                 this.update(cx, |this, cx| {
@@ -3345,7 +3354,9 @@ impl GitStore {
                             diff_state.clear_pending_index_edits_and_hunks(cx);
                         });
                     }
-                    cx.emit(GitStoreEvent::IndexWriteError(error));
+                    if let Some(repo) = repo.upgrade() {
+                        cx.emit(GitStoreEvent::IndexWriteError(error, repo, action));
+                    }
                 })
                 .ok();
             }
@@ -13404,7 +13415,7 @@ mod tests {
             let (index_error_sender, index_error_receiver) = std::sync::mpsc::channel();
             let _subscription = cx.update(|cx| {
                 cx.subscribe(&git_store, move |_, event, _| {
-                    if let GitStoreEvent::IndexWriteError(error) = event {
+                    if let GitStoreEvent::IndexWriteError(error, ..) = event {
                         index_error_sender
                             .send(error.to_string())
                             .expect("record index error");
@@ -13438,6 +13449,7 @@ mod tests {
                     git_store.write_index_text_for_buffer_id(
                         buffer.read(cx).remote_id(),
                         Some("latest\nextra\nthird\n".to_owned()),
+                        "add",
                         cx,
                     );
                 });

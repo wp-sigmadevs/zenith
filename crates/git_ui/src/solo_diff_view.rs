@@ -480,8 +480,9 @@ impl SoloDiffView {
         let repository = self.repository.clone();
         let repo_path = self.repo_path.clone();
         let workspace = self.workspace.clone();
+        let zenith_workspace = workspace.clone();
         let task = cx.spawn(async move |_, cx| {
-            repository
+            let result = repository
                 .update(cx, |repository, cx| {
                     if stage {
                         repository.stage_entries(vec![repo_path], cx)
@@ -489,14 +490,31 @@ impl SoloDiffView {
                         repository.unstage_entries(vec![repo_path], cx)
                     }
                 })
-                .await
-                .with_context(|| {
-                    if stage {
-                        "failed to stage file"
-                    } else {
-                        "failed to unstage file"
-                    }
+                .await;
+            if let Err(error) = &result
+                && let Some(workspace) = zenith_workspace.upgrade()
+                && cx.update(|cx| {
+                    let project = workspace.read(cx).project().clone();
+                    let action = if stage { "add" } else { "reset" };
+                    crate::git_panel::zenith_show_read_only_error(
+                        workspace,
+                        &project,
+                        &repository,
+                        action,
+                        error,
+                        cx,
+                    )
                 })
+            {
+                return Ok(());
+            }
+            result.with_context(|| {
+                if stage {
+                    "failed to stage file"
+                } else {
+                    "failed to unstage file"
+                }
+            })
         });
         task.detach_and_notify_err(workspace, window, cx);
     }
@@ -1078,6 +1096,110 @@ mod tests {
             editor::init(cx);
             crate::init(cx);
         });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    async fn test_zenith_stage_file_error_offers_approval(cx: &mut TestAppContext) {
+        use fs::Fs as _;
+        use git::repository::repo_path;
+        use git::status::{StageStatus, StatusCode};
+        use std::path::Path;
+        use workspace::MultiWorkspace;
+
+        init_test(cx);
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+        // The mark is global and by path: this folder is this test's own.
+        let project_root = Path::new("/zenith-stage-file");
+        let root = &project_root.join("failed");
+        let active_root = &project_root.join("active");
+        let fs = project::FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            project_root,
+            serde_json::json!({
+                "failed": { ".git": {}, "a.txt": "new\n" },
+                "active": { ".git": {}, "b.txt": "" },
+            }),
+        )
+        .await;
+        let dot_git = root.join(".git");
+        fs.set_head_and_index_for_repo(&dot_git, &[("a.txt", "old\n".into())]);
+        let project = Project::test(fs.clone(), [project_root], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        project
+            .update(cx, |project, cx| project.git_scans_complete(cx))
+            .await;
+        cx.run_until_parked();
+        let repository = |root: &Path, cx: &mut gpui::VisualTestContext| {
+            project.read_with(cx, |project, cx| {
+                let mut repositories = project.repositories(cx).values();
+                repositories
+                    .find(|it| *it.read(cx).work_directory_abs_path == *root)
+                    .unwrap()
+                    .clone()
+            })
+        };
+        let failed = repository(root, cx);
+        let active = repository(active_root, cx);
+        let view = cx
+            .update(|window, cx| {
+                SoloDiffView::open_or_focus(
+                    GitStatusEntry {
+                        repo_path: repo_path("a.txt"),
+                        status: StatusCode::Modified.worktree(),
+                        staging: StageStatus::Unstaged,
+                        diff_stat: None,
+                    },
+                    failed,
+                    DiffBase::Index,
+                    workspace.downgrade(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+
+        active.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+        cx.run_until_parked();
+
+        // Git fails without its folder, and the project doesn't notice that it is gone.
+        fs.pause_events();
+        fs.remove_dir(
+            &dot_git,
+            fs::RemoveOptions {
+                recursive: true,
+                ignore_if_not_exists: false,
+            },
+        )
+        .await
+        .unwrap();
+        for (contained, stage) in [(false, true), (true, true), (true, false)] {
+            for repository in [root, active_root] {
+                git::zenith_containment::zenith_set_contained(repository, contained);
+            }
+            workspace.update(cx, |workspace, cx| {
+                for id in workspace.notification_ids() {
+                    workspace.dismiss_notification(&id, cx);
+                }
+            });
+            view.update_in(cx, |view, window, cx| {
+                view.change_file_stage(stage, window, cx)
+            });
+            cx.run_until_parked();
+            let messages = workspace.read_with(cx, |workspace, _| workspace.notification_ids());
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            // Only the message that offers the approval names the repository.
+            assert_eq!(
+                format!("{messages:?}").contains("zenith-stage-file/failed"),
+                contained,
+                "{messages:?}"
+            );
+            assert!(!format!("{messages:?}").contains("zenith-stage-file/active"));
+        }
     }
 
     #[gpui::test]

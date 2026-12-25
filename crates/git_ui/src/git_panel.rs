@@ -1692,7 +1692,10 @@ impl GitPanel {
                         this.reset_git_access();
                         this.schedule_update(window, cx);
                     }
-                    GitStoreEvent::IndexWriteError(error) => {
+                    GitStoreEvent::IndexWriteError(error, repository, action) => {
+                        if this.zenith_show_read_only_error(repository, *action, error, cx) {
+                            return;
+                        }
                         this.workspace
                             .update(cx, |workspace, cx| {
                                 workspace.show_error(format!("{error}"), cx);
@@ -6730,26 +6733,22 @@ impl GitPanel {
         e: anyhow::Error,
         cx: &mut App,
     ) {
-        let Some(workspace) = self.workspace.upgrade() else {
-            return;
-        };
-        let log = e.to_string();
-        if log.contains(git::repository::REMOTE_CANCELLED_BY_USER)
-            || !zenith_trust::needs_approval(&self.project, repository, cx)
-        {
-            return self.show_error_toast(action, e, cx);
-        }
         let action = action.into();
-        let operation = action.clone();
-        zenith_trust::show_git_error(
-            workspace,
-            repository,
-            &action,
-            move |workspace, window, cx| {
-                open_output(operation.clone(), workspace, log.trim(), window, cx)
-            },
-            cx,
-        );
+        if !self.zenith_show_read_only_error(repository, action.clone(), &e, cx) {
+            self.show_error_toast(action, e, cx);
+        }
+    }
+
+    fn zenith_show_read_only_error(
+        &self,
+        repository: &Entity<Repository>,
+        action: impl Into<SharedString>,
+        e: &anyhow::Error,
+        cx: &mut App,
+    ) -> bool {
+        self.workspace.upgrade().is_some_and(|workspace| {
+            zenith_show_read_only_error(workspace, &self.project, repository, action, e, cx)
+        })
     }
 
     fn show_git_job_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -11038,6 +11037,35 @@ impl Component for PanelRepoFooter {
 
 pub(crate) fn commit_title_exceeds_limit(title: &str, max_length: usize) -> bool {
     max_length > 0 && title.chars().count() > max_length
+}
+
+/// If git may only read `repository`, says so, offers to approve it, and returns true.
+pub(crate) fn zenith_show_read_only_error(
+    workspace: Entity<Workspace>,
+    project: &Entity<Project>,
+    repository: &Entity<Repository>,
+    action: impl Into<SharedString>,
+    e: &anyhow::Error,
+    cx: &mut App,
+) -> bool {
+    let log = e.to_string();
+    if log.contains(git::repository::REMOTE_CANCELLED_BY_USER)
+        || !zenith_trust::needs_approval(project, repository, cx)
+    {
+        return false;
+    }
+    let action = action.into();
+    let operation = action.clone();
+    zenith_trust::show_git_error(
+        workspace,
+        repository,
+        &action,
+        move |workspace, window, cx| {
+            open_output(operation.clone(), workspace, log.trim(), window, cx)
+        },
+        cx,
+    );
+    true
 }
 
 #[cfg(test)]
@@ -20636,5 +20664,119 @@ mod tests {
         });
         assert!(messages.contains("zenith-failed"), "{messages}");
         assert!(!messages.contains("zenith-other"), "{messages}");
+    }
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    async fn test_zenith_hunk_staging_error_offers_approval(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+        // The mark is global and by path: this folder is this test's own.
+        let root = Path::new(path!("/project/zenith-hunks"));
+        let (fs, project, workspace, _panel, mut cx) = setup_git_panel_with_changes(
+            cx,
+            json!({
+                "zenith-hunks": { ".git": {}, "unstaged.txt": "new\n", "staged.txt": "new\n" },
+                "zenith-active": { ".git": {}, "b.txt": "" }
+            }),
+            &[],
+        )
+        .await;
+        // The message is about the repository that failed, not about the active one.
+        let active_root = Path::new(path!("/project/zenith-active"));
+        let active = project.read_with(&cx, |project, cx| {
+            let mut repositories = project.repositories(cx).values();
+            repositories
+                .find(|it| *it.read(cx).work_directory_abs_path == *active_root)
+                .unwrap()
+                .clone()
+        });
+        let dot_git = root.join(".git");
+        fs.set_head_for_repo(
+            &dot_git,
+            &[
+                ("unstaged.txt", "old\n".into()),
+                ("staged.txt", "old\n".into()),
+            ],
+            "abc",
+        );
+        fs.set_index_for_repo(
+            &dot_git,
+            &[
+                ("unstaged.txt", "old\n".into()),
+                ("staged.txt", "new\n".into()),
+            ],
+        );
+        fs.set_error_message_for_index_write(&dot_git, Some("index write failed".into()));
+        cx.run_until_parked();
+
+        let git_store = project.read_with(&cx, |project, _| project.git_store().clone());
+        let failures = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|_, cx| {
+            let failures = failures.clone();
+            cx.subscribe(&git_store, move |_, event, _| {
+                if let GitStoreEvent::IndexWriteError(_, _, action) = event {
+                    failures.borrow_mut().push(*action);
+                }
+            })
+        });
+
+        for (contained, file, stage, action) in [
+            (false, "unstaged.txt", true, "add"),
+            (true, "unstaged.txt", true, "add"),
+            (true, "staged.txt", false, "reset"),
+        ] {
+            for repository in [root, active_root] {
+                git::zenith_containment::zenith_set_contained(repository, contained);
+            }
+            workspace.update(&mut cx, |workspace, cx| {
+                for id in workspace.notification_ids() {
+                    workspace.dismiss_notification(&id, cx);
+                }
+            });
+            let buffer = project
+                .update(&mut cx, |project, cx| {
+                    project.open_local_buffer(root.join(file), cx)
+                })
+                .await
+                .unwrap();
+            let diff = git_store
+                .update(&mut cx, |git_store, cx| {
+                    git_store.open_uncommitted_diff(buffer.clone(), cx)
+                })
+                .await
+                .unwrap();
+            active.update(&mut cx, |repository, cx| {
+                repository.set_as_active_repository(cx)
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let range = language::Anchor::min_max_range_for_buffer(buffer.read(cx).remote_id());
+                let operations = diff.read(cx).operations().unwrap();
+                if stage {
+                    operations.stage(diff.clone(), Some(buffer.clone()), vec![range], cx);
+                } else {
+                    operations.unstage(diff.clone(), Some(buffer.clone()), vec![range], cx);
+                }
+            });
+            cx.run_until_parked();
+
+            assert_eq!(
+                failures.borrow_mut().drain(..).collect::<Vec<_>>(),
+                [action]
+            );
+            let messages = workspace.read_with(&cx, |workspace, _| workspace.notification_ids());
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            // Only the message that offers the approval names the repository.
+            assert_eq!(
+                format!("{messages:?}").contains("zenith-hunks"),
+                contained,
+                "{messages:?}"
+            );
+            assert!(!format!("{messages:?}").contains("zenith-active"));
+            assert_eq!(
+                project.read_with(&cx, |project, cx| project.active_repository(cx)),
+                Some(active.clone())
+            );
+        }
     }
 }
