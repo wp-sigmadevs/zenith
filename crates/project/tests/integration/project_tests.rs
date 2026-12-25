@@ -25362,10 +25362,9 @@ async fn zenith_settings_linked_to_an_ordinary_folder_are_ignored(cx: &mut gpui:
     let _subscription = cx.update(|cx| {
         let messages = messages.clone();
         cx.subscribe(&project, move |_, event, _| match event {
-            project::Event::Toast {
+            project::Event::ZenithSettingsIgnored {
                 notification_id,
                 message,
-                ..
             } => {
                 messages
                     .borrow_mut()

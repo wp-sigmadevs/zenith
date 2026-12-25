@@ -2808,9 +2808,61 @@ impl simple_message_notification::MessageNotification {
     }
 }
 
+impl Workspace {
+    /// A project settings file was not loaded because of where it links to.
+    pub(crate) fn zenith_show_settings_ignored(
+        &mut self,
+        id: &SharedString,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let message = SharedString::from(message.to_string());
+        self.show_notification(NotificationId::named(id.clone()), cx, |cx| {
+            cx.new(|cx| {
+                simple_message_notification::MessageNotification::zenith(
+                    "Project settings ignored",
+                    Some(message),
+                    IconName::Warning,
+                    Color::Warning,
+                    cx,
+                )
+                .show_suppress_button(false)
+            })
+        });
+    }
+}
+
 #[cfg(test)]
 mod zenith_toast_tests {
     use super::*;
+
+    #[gpui::test]
+    async fn ignored_project_settings_are_shown_once_and_hidden(cx: &mut gpui::TestAppContext) {
+        crate::tests::init_test(cx);
+        let project = project::Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let id = SharedString::from("ignored");
+        for _ in 0..2 {
+            project.update(cx, |_, cx| {
+                cx.emit(project::Event::ZenithSettingsIgnored {
+                    notification_id: id.clone(),
+                    message: "message".into(),
+                })
+            });
+            cx.run_until_parked();
+            let shown = workspace.read_with(cx, |workspace, _| workspace.notification_ids());
+            assert_eq!(shown, [NotificationId::named(id.clone())]);
+        }
+        project.update(cx, |_, cx| {
+            cx.emit(project::Event::HideToast {
+                notification_id: id.clone(),
+            })
+        });
+        cx.run_until_parked();
+        let shown = workspace.read_with(cx, |workspace, _| workspace.notification_ids());
+        assert_eq!(shown, []);
+    }
 
     #[test]
     fn test_zenith_toast_announcement() {

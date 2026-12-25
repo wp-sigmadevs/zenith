@@ -378,6 +378,10 @@ pub enum Event {
     HideToast {
         notification_id: SharedString,
     },
+    ZenithSettingsIgnored {
+        notification_id: SharedString,
+        message: String,
+    },
     LanguageServerPrompt(LanguageServerPromptRequest),
     ResourceApproval(ResourceApprovalRequest),
     LanguageServerShowDocument(LanguageServerShowDocumentRequest),
@@ -4040,9 +4044,8 @@ impl Project {
             SettingsObserverEvent::ZenithSettingsFileRead(path, message) => {
                 let notification_id = format!("zenith-linked-settings-{}", path.display()).into();
                 cx.emit(match message.clone() {
-                    Some(message) => Event::Toast {
+                    Some(message) => Event::ZenithSettingsIgnored {
                         notification_id,
-                        link: None,
                         message,
                     },
                     None => Event::HideToast { notification_id },

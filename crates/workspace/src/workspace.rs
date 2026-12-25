@@ -1967,6 +1967,11 @@ impl Workspace {
                     },
                 ),
 
+                project::Event::ZenithSettingsIgnored {
+                    notification_id: id,
+                    message,
+                } => this.zenith_show_settings_ignored(id, message, cx),
+
                 project::Event::HideToast { notification_id } => {
                     this.dismiss_notification(&NotificationId::named(notification_id.clone()), cx)
                 }
