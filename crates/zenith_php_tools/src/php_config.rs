@@ -73,15 +73,23 @@ pub struct PhpInterpreter {
 
 /// The version `candidate -v` reports, or `None` when it is not a PHP that runs.
 pub(crate) async fn probe_php(candidate: &Path) -> Option<String> {
-    if !candidate.is_file() {
+    if !candidate.is_absolute() || !candidate.is_file() {
         return None;
     }
-    let output = util::command::new_command(candidate)
-        .arg("-v")
-        .kill_on_drop(true)
-        .output()
+    // A `PATH` folder may be in a project, and the PHP there anyone's. OPcache makes a lock
+    // file in /tmp, where the sandbox stops it.
+    let args = ["-d", "opcache.enable_cli=0", "-v"].map(Into::into).into();
+    // ponytail: a launcher script that writes a temporary file (bash does for `<<<`) gives no
+    // version; the user can choose the PHP it starts. A private `TMPDIR` doesn't help: macOS's
+    // bash ignores it, and the shared folders must stay closed.
+    #[cfg(not(test))]
+    let writable = Vec::new();
+    // The tests' PHPs are scripts that leave marks next to themselves.
+    #[cfg(test)]
+    let writable = vec![sandbox::HostFilesystemLocation::capture(candidate.parent()?).ok()?];
+    let output = crate::sandboxed::output(candidate, args, Vec::new(), Path::new("/"), writable)
         .await
-        .ok()?;
+        .log_err()?;
     crate::parse_php_version(&String::from_utf8_lossy(&output.stdout))
 }
 

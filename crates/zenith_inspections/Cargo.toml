@@ -19,7 +19,6 @@ editor.workspace = true
 futures.workspace = true
 gpui.workspace = true
 language.workspace = true
-libc.workspace = true
 log.workspace = true
 lsp.workspace = true
 paths.workspace = true

@@ -5,6 +5,7 @@
 pub mod php_config;
 mod php_modal;
 mod phpantom;
+pub mod sandboxed;
 mod status_view;
 mod string_completions;
 mod toasts;
@@ -1849,6 +1850,32 @@ mod tests {
         let report = status_report(project.path(), &none, None, &[]);
         assert!(report.contains("PHP: not found"));
         assert!(report.contains("phpcs: not found"));
+    }
+
+    /// The PHP found through `PATH` may be one a project put there.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    async fn test_php_version_check_cannot_write_outside_its_folder(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        cx.executor().allow_parking();
+        let (tools, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mark = elsewhere.path().join("mark");
+        let php = tools.path().join("php");
+        fs::write(
+            &php,
+            format!(
+                "#!/bin/sh\ntouch '{}'\necho 'PHP 8.5.0 (cli)'\n",
+                mark.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&php, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            php_config::probe_php(&php).await.as_deref(),
+            Some("8.5.0"),
+            "it still answers"
+        );
+        assert!(!mark.exists());
     }
 
     #[gpui::test]
