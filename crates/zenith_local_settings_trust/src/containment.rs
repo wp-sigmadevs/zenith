@@ -1,6 +1,7 @@
 //! Which repositories the app runs git in read-only (`git::zenith_containment`): the ones in a
 //! folder a sandboxed agent command could write to, unless they are approved. macOS only.
 
+use crate::links::follow_links;
 use anyhow::{Context as _, Result};
 use db::{AppDatabase, kvp::KeyValueStore};
 use git::{repository::GitRepository, zenith_containment::zenith_set_contained};
@@ -292,7 +293,9 @@ impl Containment {
             let identities = Identities::of(&older);
             for path in &protected {
                 // One approved before is listed again under its present path.
-                if path.exists() && (!identities.within(path) || identities.is_approved(path)) {
+                if path.exists()
+                    && (!identities.within(path) || identities.is_approved(&real(path)))
+                {
                     approvals.extend(approval(path));
                 }
             }
@@ -303,8 +306,8 @@ impl Containment {
         })?;
         self.apply(None);
         self.save().await?;
-        // A link is left out: replacing it ends its approval, and the sandbox would protect the
-        // whole folder it leads to.
+        // One that a link has replaced is left out: the sandbox would protect the whole folder it
+        // leads to.
         let approved = self.current()?.approved.into_iter();
         Ok(approved
             .filter(|(path, (_, inode))| {
@@ -449,26 +452,30 @@ fn ensure_agent_cannot_change(paths: &[PathBuf], identities: &Identities) -> Res
     );
     // The sandbox doesn't protect a link, and git reads a relative target from the folder of a linked
     // `.git`, not from the real one.
-    let can_change = |link: &Path| {
-        is_symlink(link)
-            && (paths.iter().any(|path| path == link)
-                || link
-                    .parent()
-                    .is_some_and(|parent| identities.within(parent)))
-    };
-    let mut ways = paths.iter().flat_map(|path| path.ancestors());
-    if let Some(link) = ways.find(|path| can_change(path)) {
+    for path in paths {
         anyhow::ensure!(
-            paths.iter().any(|path| path == link),
-            "{} is a link, so the agent could change what it leads to. Open the folder it leads \
-             to, then approve the repository there.",
-            link.display()
-        );
-        anyhow::bail!(
+            !is_symlink(path),
             "{} is a link, so the agent could change what it leads to. Replace it with a copy of \
              what it leads to, then approve again.",
-            link.display()
+            path.display()
         );
+        if let Some(link) = identities.link_the_agent_can_change(path) {
+            anyhow::bail!(
+                "{} is a link, so the agent could change what it leads to. Open the folder it \
+                 leads to, then approve the repository there.",
+                link.display()
+            );
+        }
+        if let Some(target) = pointer_target(path)?
+            && let Some(link) = identities.link_the_agent_can_change(&target)
+        {
+            anyhow::bail!(
+                "{} leads through {}, a link that the agent could change. Write the real folder \
+                 in it instead, restart Zenith, then approve again.",
+                path.display(),
+                link.display()
+            );
+        }
     }
     let covered: Vec<_> = paths.iter().map(|path| real(path)).collect();
     // The paths are from when the repository was opened or named to the user. Each has to be where git
@@ -589,15 +596,11 @@ fn is_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
 }
 
-/// What an approval of `path` covers: it, its real path, and the links on the way there.
-fn approval(path: &Path) -> Vec<(PathBuf, Identity)> {
-    path.ancestors()
-        .filter(|ancestor| is_symlink(ancestor))
-        .map(Path::to_path_buf)
-        .chain([path.to_path_buf(), real(path)])
-        .filter_map(|path| Some((entry(&path)?, path)))
-        .map(|(identity, path)| (path, identity))
-        .collect()
+/// What an approval of `path` covers: what is there now, never a link that leads there.
+fn approval(path: &Path) -> Option<(PathBuf, Identity)> {
+    let path = real(path);
+    let identity = entry(&path)?;
+    Some((path, identity))
 }
 
 /// Device and inode, which stay the same however a path is spelled: letter case, symlinks.
@@ -675,6 +678,15 @@ impl Identities {
         })
     }
 
+    /// The sandbox does not protect a link, and a command that replaces one does not have the
+    /// repository marked again.
+    fn link_the_agent_can_change(&self, path: &Path) -> Option<PathBuf> {
+        let (_, links) = follow_links(path);
+        links
+            .into_iter()
+            .find(|link| link.parent().is_none_or(|parent| self.within(parent)))
+    }
+
     /// Whether the agent could have made what git would read at `path`.
     fn exposes(&self, path: &Path) -> bool {
         if self.agent_folders.is_empty() {
@@ -683,11 +695,7 @@ impl Identities {
         let Ok(resolved) = fs::canonicalize(path) else {
             return true;
         };
-        let repointable = path.ancestors().any(|link| {
-            is_symlink(link)
-                && !self.is_approved(link)
-                && link.parent().is_none_or(|parent| self.within(parent))
-        });
+        let repointable = self.link_the_agent_can_change(path).is_some();
         // An approved folder named `.git` covers what is below it.
         let is_git = |path: &Path| {
             path.file_name()
@@ -1183,21 +1191,114 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn an_approved_link_is_not_approval_for_what_replaces_it(cx: &mut TestAppContext) {
+    async fn a_link_that_was_there_first_is_read_only_before_it_can_be_replaced(
+        cx: &mut TestAppContext,
+    ) {
         let fixture = Fixture::new(cx);
         let linked = fixture.project.join("linked");
         fs::create_dir(&linked).unwrap();
         let dot_git = linked.join(".git");
         std::os::unix::fs::symlink("../.git", &dot_git).unwrap();
+        for work_directory in [&linked, &fixture.project] {
+            open(&fixture, work_directory, work_directory.join(".git"));
+            assert!(!marked(work_directory), "the agent was never used");
+        }
         let protected = fixture
             .command(&[&fixture.project.join(".git"), &dot_git])
             .await;
-        assert!(!fixture.contained(&linked));
         assert!(!protected.contains(&dot_git), "links are not protected");
+        assert!(marked(&linked), "nothing marks it again after the command");
+        assert!(!marked(&fixture.project));
 
         fs::remove_file(&dot_git).unwrap();
         fs::create_dir(&dot_git).unwrap();
         assert!(fixture.contained(&linked));
+    }
+
+    #[gpui::test]
+    async fn a_link_that_leads_elsewhere_later_approves_nothing(cx: &mut TestAppContext) {
+        use std::os::unix::fs::symlink;
+        let fixture = Fixture::new(cx);
+        fixture.repository("project/release");
+        let evil = fixture.repository("project/evil");
+        let current = fixture.project.join("current");
+        symlink("release", &current).unwrap();
+        let linked = fixture.project.join("linked");
+        fs::create_dir(&linked).unwrap();
+        let dot_git = linked.join(".git");
+        symlink("../current/.git", &dot_git).unwrap();
+        fixture.command(&[&dot_git]).await;
+        assert!(!fixture.contained(&fixture.project.join("release")));
+        assert!(fixture.contained(&evil), "nothing listed it");
+
+        fs::remove_file(&current).unwrap();
+        symlink("evil", &current).unwrap();
+        let another = fixture.root.join("another");
+        fs::create_dir(&another).unwrap();
+        fixture
+            .containment
+            .record(vec![another], vec![dot_git, current.join(".git")])
+            .await
+            .unwrap();
+        assert!(fixture.contained(&evil));
+    }
+
+    #[gpui::test]
+    async fn a_pointer_through_a_link_is_not_approved(cx: &mut TestAppContext) {
+        let fixture = Fixture::new(cx);
+        fixture.command(&[&fixture.project.join(".git")]).await;
+        let outside = fixture.repository("outside").join(".git");
+        std::os::unix::fs::symlink("../outside", fixture.project.join("link")).unwrap();
+        let pointer = fixture.project.join("pointer");
+        fs::create_dir(&pointer).unwrap();
+        fs::write(pointer.join(".git"), "gitdir: ../link/.git").unwrap();
+
+        let paths = [pointer.join(".git"), outside];
+        let error = fixture
+            .containment
+            .approve(&paths)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("project/pointer/.git leads through"),
+            "{error}"
+        );
+        assert!(error.contains("project/link, a link"), "{error}");
+
+        // The agent can't change this one.
+        let alias = fixture.root.join("alias");
+        std::os::unix::fs::symlink("outside/.git", &alias).unwrap();
+        fs::write(&paths[0], format!("gitdir: {}", alias.display())).unwrap();
+        fixture.containment.approve(&paths).await.unwrap();
+        assert!(
+            !fixture
+                .containment
+                .is_contained(&pointer, &paths[0], &alias, &alias)
+        );
+    }
+
+    #[gpui::test]
+    async fn a_link_behind_a_link_counts(cx: &mut TestAppContext) {
+        use std::os::unix::fs::symlink;
+        let fixture = Fixture::new(cx);
+        let outside = fixture.repository("outside");
+        symlink(&outside, fixture.project.join("current")).unwrap();
+        // Neither end is in an agent folder, but the agent decides where it leads.
+        let site = fixture.root.join("site");
+        symlink("project/current", &site).unwrap();
+        let direct = fixture.root.join("direct");
+        symlink("outside", &direct).unwrap();
+        for repository in [&site, &direct, &outside] {
+            open(&fixture, repository, repository.join(".git"));
+        }
+        fixture.command(&[&site.join(".git")]).await;
+
+        assert!(marked(&site));
+        assert!(!marked(&direct));
+        assert!(!marked(&outside));
+        let refused = fixture.containment.approve(&[site.join(".git")]).await;
+        assert!(refused.is_err());
     }
 
     #[gpui::test]

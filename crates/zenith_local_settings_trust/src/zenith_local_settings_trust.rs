@@ -3,6 +3,7 @@
 //! so `vendor/.zed/settings.json` inside a trusted project would otherwise still apply.
 
 pub mod containment;
+pub mod links;
 
 use gpui::{App, Entity, Global};
 use settings::{RegisterSetting, Settings, SettingsContent};
