@@ -563,6 +563,7 @@ dependencies = [
  "watch",
  "workspace",
  "zed_actions",
+ "zenith_ui",
 ]
 
 [[package]]

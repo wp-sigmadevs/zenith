@@ -734,7 +734,7 @@ impl RenderOnce for EmptyState {
             )
             .when_some(self.description, |d, desc| {
                 d.child(
-                    div().max_w(px(240.)).child(
+                    div().max_w(px(240.)).text_center().child(
                         Label::new(desc)
                             .size(LabelSize::Custom(tokens::FS_SMALL))
                             .color(Color::Muted),

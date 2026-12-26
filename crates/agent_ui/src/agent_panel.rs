@@ -1584,6 +1584,7 @@ impl AgentPanel {
 
         let base_view = BaseView::Uninitialized;
 
+        zenith_connect_provider::follow_providers(&user_store, cx);
         let weak_panel = cx.entity().downgrade();
         let onboarding = cx.new(|cx| {
             AgentPanelOnboarding::new(
@@ -6434,6 +6435,7 @@ impl AgentPanel {
         }
     }
 
+    #[allow(dead_code)] // Zenith shows `zenith_connect_provider` instead.
     fn render_new_user_onboarding(
         &mut self,
         _window: &mut Window,
@@ -6758,7 +6760,7 @@ impl Render for AgentPanel {
                 }
             }))
             .child(self.render_toolbar(window, cx))
-            .children(self.render_new_user_onboarding(window, cx))
+            .children(self.zenith_connect_provider(cx))
             .map(|parent| match self.visible_surface() {
                 VisibleSurface::Uninitialized if !self.has_open_project(cx) => {
                     parent.child(self.render_no_project_state(cx))
@@ -15289,4 +15291,73 @@ mod tests {
             );
         });
     }
+
+    #[gpui::test]
+    async fn zenith_provider_message_only_without_a_provider(cx: &mut TestAppContext) {
+        let (panel, provider, mut cx) = open_draft(cx).await;
+        let cx = &mut cx;
+        assert!(!panel.read_with(cx, |panel, cx| panel.zenith_needs_provider(cx)));
+
+        // Closing the old welcome card must not hide this message.
+        panel.update(cx, |panel, cx| panel.dismiss_ai_onboarding(cx));
+        cx.run_until_parked();
+        let draws = Rc::new(std::cell::Cell::new(0));
+        cx.update(|_, cx| {
+            let draws = draws.clone();
+            cx.observe(&panel, move |_, _| draws.set(draws.get() + 1))
+                .detach();
+            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
+                registry.unregister_provider(
+                    language_model::LanguageModelProvider::id(provider.as_ref()),
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        assert!(draws.get() > 0, "the panel is drawn again");
+        assert!(panel.read_with(cx, |panel, cx| panel.zenith_needs_provider(cx)));
+
+        // A Zed account counts, except on the free plan, which has no models.
+        cx.update(|_, cx| {
+            LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
+                let zed = language_model::fake_provider::FakeLanguageModelProvider::new(
+                    language_model::ZED_CLOUD_PROVIDER_ID,
+                    language_model::ZED_CLOUD_PROVIDER_NAME,
+                );
+                registry.register_provider(Arc::new(zed), cx);
+            })
+        });
+        let user_store = panel.read_with(cx, |panel, _| panel.user_store.clone());
+        user_store.update(cx, |store, cx| {
+            use cloud_api_types as cloud;
+            store.set_current_organization_configuration_for_test(
+                Arc::new(cloud::Organization {
+                    id: cloud::OrganizationId("org".into()),
+                    name: "Organization".into(),
+                    is_personal: true,
+                    ui_permissions: Default::default(),
+                }),
+                cloud::OrganizationConfiguration {
+                    is_zed_model_provider_enabled: true,
+                    is_agent_thread_feedback_enabled: true,
+                    is_collaboration_enabled: true,
+                    edit_prediction: cloud::OrganizationEditPredictionConfiguration {
+                        is_enabled: true,
+                        is_feedback_enabled: true,
+                    },
+                },
+                cx,
+            )
+        });
+        for (plan, needs_provider) in [(Plan::ZedPro, false), (Plan::ZedFree, true)] {
+            user_store.update(cx, |store, cx| {
+                store.set_current_organization_plan_for_test(plan, cx)
+            });
+            panel.read_with(cx, |panel, cx| {
+                assert_eq!(panel.zenith_needs_provider(cx), needs_provider, "{plan:?}")
+            });
+        }
+    }
 }
+
+mod zenith_connect_provider;

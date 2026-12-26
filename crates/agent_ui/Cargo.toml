@@ -112,6 +112,7 @@ watch.workspace = true
 workspace.workspace = true
 git_ui_core.workspace = true
 zed_actions.workspace = true
+zenith_ui.workspace = true
 image.workspace = true
 
 [dev-dependencies]
