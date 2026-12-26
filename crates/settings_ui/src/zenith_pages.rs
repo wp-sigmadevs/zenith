@@ -93,6 +93,9 @@ pub(crate) fn item_layout(
     });
     h_flex()
         .id(title)
+        .when(!sub_field, |this| {
+            this.debug_selector(|| "zenith-settings-row".into())
+        })
         .min_w_0()
         .when(!sub_field, |this| {
             // The bar stands in the gutter, so titles line up with the section headers.
@@ -513,6 +516,74 @@ mod tests {
                 "modified = {modified}"
             );
         }
+    }
+
+    /// One entry of a settings page, with a line under it to measure the space below.
+    struct MeasuredItemView {
+        window: Entity<SettingsWindow>,
+        item: SettingsPageItem,
+        last_in_section: bool,
+    }
+
+    impl Render for MeasuredItemView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (item, last) = (&self.item, self.last_in_section);
+            let row = self.window.update(cx, |settings_window, cx| {
+                item.render(settings_window, 0, false, last, window, cx)
+            });
+            v_flex()
+                .size_full()
+                .child(div().flex_none().child(row))
+                .child(div().debug_selector(|| "probe-end".into()).h(px(1.)))
+        }
+    }
+
+    /// The accent bar is the row's left border. The larger space under a section's last row
+    /// stands outside the row, and a row with fields under it has none.
+    #[gpui::test]
+    fn test_accent_bar_ends_with_the_row(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            init(cx);
+            crate::init_renderers(cx);
+            <dyn fs::Fs>::set_global(fs::FakeFs::new(cx.background_executor().clone()), cx);
+            cx.update_global(|store: &mut SettingsStore, cx| {
+                let _ = store.set_user_settings(r#"{"hard_tabs": true}"#, cx);
+            });
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| MeasuredItemView {
+            window: cx.new(|cx| SettingsWindow::test(window, cx)),
+            item: SettingsPageItem::SettingItem(hard_tabs_item()),
+            last_in_section: false,
+        });
+        cx.simulate_resize(size(px(900.), px(600.)));
+        let mut measure = |last: bool, item: Option<SettingsPageItem>| {
+            view.update(cx, |view, cx| {
+                view.last_in_section = last;
+                view.item = item.unwrap_or(SettingsPageItem::SettingItem(hard_tabs_item()));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let row = cx.debug_bounds("zenith-settings-row").unwrap();
+            let end = cx.debug_bounds("probe-end").unwrap();
+            (row.size.height, end.top() - row.bottom())
+        };
+        let (height, below) = measure(false, None);
+        assert_eq!(below, px(0.));
+        assert_eq!(measure(true, None), (height, px(29.)));
+
+        let with_fields = || {
+            Some(SettingsPageItem::DynamicItem(crate::DynamicItem {
+                discriminant: hard_tabs_item(),
+                pick_discriminant: |c| {
+                    let on = c.project.all_languages.defaults.hard_tabs?;
+                    Some(usize::from(on))
+                },
+                fields: vec![vec![], vec![hard_tabs_item()]],
+            }))
+        };
+        let (height, below) = measure(false, with_fields());
+        // Only the 32 px under the last field are added.
+        assert_eq!(measure(true, with_fields()), (height, below + px(32.)));
     }
 
     struct TabView {

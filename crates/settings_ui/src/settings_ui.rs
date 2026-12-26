@@ -1184,7 +1184,7 @@ impl SettingsPageItem {
         let apply_padding = |element: Stateful<Div>| -> Stateful<Div> {
             let element = element.pt(px(11.));
             if extra_bottom_padding {
-                element.pb_10()
+                element.pb(px(11.)).mb(px(29.))
             } else {
                 element.pb(px(11.))
             }
@@ -1361,12 +1361,9 @@ impl SettingsPageItem {
 
                 let mut content = v_flex()
                     .id("dynamic-item")
-                    .child(
-                        div()
-                            .group("setting-item")
-                            .px_8()
-                            .child(discriminant_element.when(has_sub_fields, |this| this.pb_4())),
-                    )
+                    .child(div().group("setting-item").px_8().child(
+                        discriminant_element.when(has_sub_fields, |this| this.pb_4().mb_0()),
+                    ))
                     .when(!has_sub_fields && bottom_border, |this| {
                         this.child(h_flex().px_8().child(Divider::horizontal()))
                     });
