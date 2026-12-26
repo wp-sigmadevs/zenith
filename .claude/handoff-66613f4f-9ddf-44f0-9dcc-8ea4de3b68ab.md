@@ -13,9 +13,9 @@ The only brief. It replaces `handoff-bd6e13d8-…` (`git show ff8f4c5888:.claude
 ### In Flight
 
 1. Terminal start is in (`91af4d27a3`): the shown tab's shell starts at launch, other tabs wait, and so do all tabs of a project with an untrusted folder. 259 passed, 0 failed (`terminal_view`, `settings_content`); clippy and `cargo check -p zenith -p zed` rc 0. Not seen in the app.
-2. Terminal step 2, showing the old text after a restart: a mockup waits for the owner. No code before the owner approves it.
-3. Next small fix: the active terminal tab is not restored, the last one is shown (`crates/terminal_view/src/persistence.rs:184`). From code reading.
-4. A new dev build for the owner: message after a failed stage (`8bcd7d8252`), terminal start, first prompt in a narrow split.
+2. Terminal step 2, the old text after a restart (mockup 36b, approved 2026-12-26), is in (`81e417031f`). 530 passed, 0 failed (`terminal`, `terminal_view`, `settings_ui`, `settings_content`, `zed_actions`); clippy and `cargo check -p zenith -p zed` rc 0. Seen in the app with sample text; a real type, quit, start round and the "Clear" row are for the owner.
+3. The active terminal tab comes back after a restart (`229f9cc621`). Not seen in the app. Next: a "Resume session" button for Claude Code tabs (mockup first).
+4. The owner has a dev build of 2026-12-26 to try. Still to check in it: message after a failed stage (`8bcd7d8252`), terminal start, first prompt in a narrow split.
 5. One manual CI run with `release-dmg-test` (cold, about 2 hours): ask the owner first.
 6. Beta.5 is on hold (owner, 2026-12-25). After items 1 to 4, go on with section 4.
 
@@ -47,7 +47,7 @@ Dev binary (`cargo build --locked -p zed`), throwaway `--user-data-dir`, at `6f1
 
 ### Blockers
 
-- The owner's answer on the terminal mockup (In Flight, item 2).
+- None.
 
 ### Worktrees
 
