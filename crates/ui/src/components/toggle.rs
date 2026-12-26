@@ -516,7 +516,7 @@ impl RenderOnce for Switch {
             .child(
                 h_flex()
                     .w(DynamicSpacing::Base32.rems(cx))
-                    .h(DynamicSpacing::Base20.rems(cx))
+                    .h(rems_from_px(18_f32))
                     .group(group_id.clone())
                     .child(
                         h_flex()

@@ -82,7 +82,7 @@ fn render(
         .bg(surface)
         .border_1()
         .border_color(border)
-        .rounded_lg()
+        .rounded(zenith_ui::tokens::R_POPOVER)
         .shadow(zenith_ui::tokens::shadow_popup())
         .when_some(diagnostic, |card, diagnostic| {
             card.child(render_diagnostic(&diagnostic, &editor, max_size, cx))
@@ -138,8 +138,16 @@ fn render_diagnostic(
         .child(
             h_flex()
                 .items_stretch()
-                // The bar and the icon's shape both carry the severity.
-                .child(div().w(px(2.)).flex_none().bg(color.color(cx)))
+                // The bar and the icon's shape both carry the severity. It stays clear of the
+                // card's rounded corners, which do not clip it.
+                .child(
+                    div()
+                        .debug_selector(|| "zenith-hover-bar".into())
+                        .w(px(2.))
+                        .my(px(8.))
+                        .flex_none()
+                        .bg(color.color(cx)),
+                )
                 .child(
                     h_flex()
                         .min_w_0()

@@ -316,6 +316,16 @@ mod hover_card_tests {
     }
 
     #[gpui::test]
+    async fn test_severity_bar_stays_clear_of_the_card_corners(cx: &mut gpui::TestAppContext) {
+        let mut cx = hovered_with_diagnostic_and_docs(cx).await;
+        let card = redraw(&mut cx).0.expect("the card was painted");
+        let bar = cx.debug_bounds("zenith-hover-bar").expect("bar");
+        // 1 px border, then the inset.
+        assert_eq!(bar.top() - card.top(), gpui::px(9.));
+        assert!(bar.size.height > gpui::px(8.), "{bar:?}");
+    }
+
+    #[gpui::test]
     async fn test_card_off_uses_upstream(cx: &mut gpui::TestAppContext) {
         let mut cx = hovered_with_diagnostic_and_docs(cx).await;
         cx.update(|_, cx| {

@@ -196,6 +196,11 @@ Context menu with a submenu; command palette; a file picker with preview; a hove
 ## Risk
 Square content painted right into a popup corner shows slightly more than before. Check pickers with a preview.
 
+## As built (2026-12-26)
+As planned, plus: the hover card's severity bar is inset 8 px, because gpui clips to rectangles and a square bar sticks out of a round corner. Found in review, not fixed:
+- Square or 4 px footers show 1-3 px more outside the 10 px corner, faintly: picker with preview, Git password prompt, Open URL, Git clone, Add SSH server.
+- The toggle is under 24 px high when `ui_font_size` is below 16 (22.9 px at 15), and no longer follows UI density. A minimum height is one more upstream line: owner decision.
+
 ---
 
 # S4. Breadcrumb row (T1, needs S1)
