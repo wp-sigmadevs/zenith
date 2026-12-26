@@ -14,7 +14,7 @@ The only brief. It replaces `handoff-bd6e13d8-…` (`git show ff8f4c5888:.claude
 
 1. Terminal start is in (`91af4d27a3`): the shown tab's shell starts at launch, other tabs wait, and so do all tabs of a project with an untrusted folder. 259 passed, 0 failed (`terminal_view`, `settings_content`); clippy and `cargo check -p zenith -p zed` rc 0. Not seen in the app.
 2. Terminal step 2, the old text after a restart (mockup 36b, approved 2026-12-26), is in (`81e417031f`). 530 passed, 0 failed (`terminal`, `terminal_view`, `settings_ui`, `settings_content`, `zed_actions`); clippy and `cargo check -p zenith -p zed` rc 0. Seen in the app with sample text; a real type, quit, start round and the "Clear" row are for the owner.
-3. The active terminal tab comes back after a restart (`229f9cc621`). Seen in the app. "Resume Session" for Claude Code tabs (mockup 36c, approved 2026-12-26) is in (`e5d9ab3e86`): 538 passed, 0 failed (same crates as item 2), clippy and `cargo check -p zenith -p zed` rc 0; the owner resumed a real session in the app. Not seen: the narrow split, no bar after `/exit`. No keyboard route to the bar's buttons yet, except the command.
+3. The active terminal tab comes back after a restart (`229f9cc621`). Seen in the app. "Resume Session" for Claude Code tabs (mockup 36c, approved 2026-12-26) is in (`e5d9ab3e86`): 538 passed, 0 failed (same crates as item 2), clippy and `cargo check -p zenith -p zed` rc 0; the owner resumed a real session in the app. No bar after `/exit`: seen in the app. `f24dac72ab` adds the command "dismiss session" and shows no bar for a session in which nothing was asked. Then: only the newest "Restored" line is kept, and a tab without a new command is not saved again. Not seen: the narrow split, the dismiss command. Tab does not reach the bar's buttons; the commands do.
 4. The owner has a dev build of 2026-12-26 to try. Still to check in it: message after a failed stage (`8bcd7d8252`), terminal start, first prompt in a narrow split.
 5. One manual CI run with `release-dmg-test` (cold, about 2 hours): ask the owner first.
 6. Beta.5 is on hold (owner, 2026-12-25). After items 1 to 4, go on with section 4.
@@ -93,7 +93,7 @@ Reviews: rate limit T1 two rounds, menus T1 one round, release check T2 two Opus
 
 Plans are in `project-docs/plan/ui/feedback/`. All are approved. Their line numbers are from before the merge: re-check each one.
 
-0. The items in In Flight, then the **small beta.5 fixes**: hide the "Welcome to Zed AI" card (`crates/ai_onboarding`), lighten the README icon on dark themes, credit gpui in the licence list, make the bulb row respect a project's `disable_ai`, and one Opus security pass on `dev_container`, the remote command socket and dependency advisories.
+0. The items in In Flight, then the **small beta.5 fixes**, done 2026-12-26: "Connect a model provider" (mockup 70) in place of the "Welcome to Zed AI" card, colour for the README, GitHub and justfile icons, gpui in the licence list. The bulb row needed nothing: Zed merges a project's `disable_ai` into the global value (`settings_store.rs`). The Opus read of `dev_container`, the remote code and dependency advisories is done.
 1. **What's New** (`2026-12-24-whats-new-plan.md`): Rust half of W1 (`notes.rs`), then W2 page, W3 notice, W4 menu and About links. `notes.rs` must accept exactly what `script/zenith-whats-new-check` accepts: one `Released: YYYY-MM-DD` outside code fences above `## Release body`; headings with no leading space.
 2. **Shared look** S1 → S3 → S4 (`2026-12-24-shared-look-plan.md`), one at a time.
 3. **One test app for the owner**, then ux-reviewer (Opus) on screenshots. It also shows everything marked "no" in section 2; check Close Tab on a pinned tab, and that one ⌘W closes only one tab.
@@ -187,17 +187,15 @@ gpui source: `~/.cargo/git/checkouts/gpui-*/ae35287/`.
 - **RISK:** a parent folder path longer than about 4 lines scrolls only by mouse or trackpad (`scope_row`, `crates/zenith_trust/src/modal.rs`). Fix: the keyboard scrolling and scrollbar that `scrolling_body` has. After the merge.
 - **RISK:** a fresh profile whose very first window is SSH (`crates/recent_projects/src/remote_connections.rs`) or a call (`join_in_room_project`) can still open at 640x400: both skip `zenith_first_window`.
 - **RISK:** a profile that already saved the tiny size keeps it until the window is resized. Line for the beta.5 notes.
-- **BROKEN:** the "Welcome to Zed AI" card (`crates/ai_onboarding`) breaks the naming rule. After the merge.
-- **RISK:** README file icon nearly black on dark themes (icon pack). After the merge.
+- **BROKEN:** the edit prediction dialog for Zed's own provider still says "Welcome to Zed AI" (`crates/edit_prediction/src/onboarding_modal.rs`). The agent panel's card is gone.
+- **RISK:** renaming a new thread before its first message hides "Connect a model provider" (`zenith_needs_provider`). Fix: use `active_thread_is_draft`, plus a test with a title.
+- **NOT DONE:** the three icon colours are fixed in this repo only, as theme version 0.1.3; the `archipelago` repo still has the old files.
 - **RISK:** trust dialog buttons fall outside a window under about 320 px high with 4 or more folders.
-- **RISK:** the bulb row ignores a project's own `disable_ai` (`crates/zenith_look/src/bulb.rs`); the right-click menu checks it.
 - **RISK:** no "Uploading…" text for mapped project files (`is_uploading` in `crates/zenith_deploy/src/panel.rs`).
 - **RISK:** with a custom data folder, settings files are not excluded from edit predictions (upstream too).
 - **RISK:** the font weight test can pass through an installed JetBrains Mono.
 - **UNKNOWN:** whether "Stay restricted" on a link from outside the project blocks tasks for the whole window.
-- **UNKNOWN:** reviewers did not read all upstream changes (`dev_container`, the remote command socket, dependency advisories).
 - **RISK:** `.claude/settings.local.json.bak` is untracked, not git-ignored, and the repo is public. Never `git add` it; the owner deletes it.
-- **RISK:** the licence list does not name gpui (Apache-2.0): `private = { ignore = true }` skips unpublished crates. Add a credit before the next release.
 - **RISK:** Codex loads only `AGENTS.md`, upstream's Rust guide, so it never sees the Zenith rules.
 - **RISK:** three rails tests no longer check the selected icon's colour in the painted item.
 - **RISK:** `a_huge_stash_log_without_newlines_does_not_hang_the_prompt` can fail on a busy Mac.
