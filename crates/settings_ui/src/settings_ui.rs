@@ -1183,11 +1183,11 @@ impl SettingsPageItem {
         let file = settings_window.current_file.clone();
 
         let apply_padding = |element: Stateful<Div>| -> Stateful<Div> {
-            let element = element.pt_4();
+            let element = element.pt(px(11.));
             if extra_bottom_padding {
                 element.pb_10()
             } else {
-                element.pb_4()
+                element.pb(px(11.))
             }
         };
 
@@ -3636,7 +3636,7 @@ impl SettingsWindow {
                         .when(settings_window.sub_page_stack.is_empty(), |element| {
                             element.when_some(root_nav_label, |element, title| {
                                 element
-                                    .child(Label::new(title).size(LabelSize::Large).mt_2().mb_3())
+                                    .child(zenith_pages::page_title(title))
                             })
                         })
                         .into_any_element();
@@ -3792,7 +3792,7 @@ impl SettingsWindow {
             page_content
                 .when(self.sub_page_stack.is_empty(), |this| {
                     this.when_some(root_nav_label, |this, title| {
-                        this.child(Label::new(title).size(LabelSize::Large).mt_2().mb_3())
+                        this.child(zenith_pages::page_title(title))
                     })
                 })
                 .children(items.iter().copied().enumerate().map(

@@ -31,10 +31,7 @@ impl SettingsSectionHeader {
 impl RenderOnce for SettingsSectionHeader {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let label_text = self.label.clone();
-        let label = Label::new(self.label)
-            .size(LabelSize::Small)
-            .color(Color::Muted)
-            .buffer_font(cx);
+        let label = crate::zenith_pages::section_label(self.label, cx);
 
         v_flex()
             .id(label_text.clone())
@@ -56,6 +53,6 @@ impl RenderOnce for SettingsSectionHeader {
                     this.child(label)
                 }
             })
-            .child(Divider::horizontal().color(DividerColor::BorderFaded))
+            .child(Divider::horizontal().color(DividerColor::BorderVariant))
     }
 }

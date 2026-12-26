@@ -1,14 +1,20 @@
 //! Zenith's own rows in the settings window. Each section is one function that `page_data.rs`
 //! lists in a single line, so upstream's file stays untouched apart from that line.
 
+mod row;
+
+pub(crate) use row::{page_title, section_label};
+
 use crate::{
     ActionLink, SettingField, SettingItem, SettingsFieldMetadata, SettingsPageItem, SettingsUiFile,
     SettingsWindow, USER, render_settings_item_link,
 };
-use gpui::{AnyElement, App, Context, Div, FontWeight, Stateful, transparent_black};
+use gpui::{AnyElement, App, Context, Div, Stateful, transparent_black};
 use std::sync::Arc;
 use ui::{Tooltip, prelude::*};
-use zenith_ui::{Badge, Tone, tokens};
+use zenith_ui::Tone;
+
+use row::SettingRow;
 
 /// The badges the board draws after a row's title, in order: "Modified" when the value differs
 /// from the default, "Project" when that value lives in the project file, "Using user value"
@@ -31,8 +37,8 @@ pub(crate) fn row_badges(
     badges
 }
 
-/// The board's setting row (v3 board 16): bold title with badges, description, the JSON key in
-/// mono, the control, then the reset arrow; a 2 px accent border on the left when modified.
+/// The boards' setting row (81 to 96): [`SettingRow`] with a 2 px accent bar on the left when
+/// modified and the copy-link button.
 /// `render_settings_item_layout` calls this with its own arguments.
 pub(crate) fn item_layout(
     settings_window: &SettingsWindow,
@@ -57,14 +63,35 @@ pub(crate) fn item_layout(
     // Each control names and describes itself (via the setting title and
     // description), so adding a group with the same label here would make
     // screen readers announce the setting name twice.
+    let reset_slot = (!sub_field).then(|| {
+        // The 24 px slot stays when there is no reset, so controls line up.
+        h_flex()
+            .debug_selector(|| "zenith-settings-reset".into())
+            .w(px(24.))
+            .flex_none()
+            .justify_center()
+            .when_some(reset_fn, |this, reset_to_default| {
+                this.child(
+                    IconButton::new("reset-to-default-btn", IconName::Undo)
+                        .icon_color(Color::Muted)
+                        .icon_size(IconSize::Small)
+                        .tab_index(0_isize)
+                        .aria_label(format!("Reset {title} to default"))
+                        .tooltip(Tooltip::text("Reset to Default"))
+                        .on_click(move |_, window, cx| {
+                            reset_to_default(window, cx);
+                        }),
+                )
+            })
+            .into_any_element()
+    });
     h_flex()
         .id(title)
         .min_w_0()
-        .gap(px(16.))
-        .justify_between()
         .when(!sub_field, |this| {
-            this.min_h(px(56.))
-                .pl(px(22.))
+            // The bar stands in the gutter, so titles line up with the section headers.
+            this.ml(px(-14.))
+                .pl(px(12.))
                 .border_l_2()
                 .border_color(if modified {
                     accent
@@ -72,86 +99,24 @@ pub(crate) fn item_layout(
                     transparent_black()
                 })
         })
-        .child(
-            v_flex()
-                .relative()
-                .w_full()
-                .max_w_2_3()
-                .min_w_0()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(
-                            Label::new(SharedString::new_static(title))
-                                .size(LabelSize::Custom(tokens::FS_BASE))
-                                .weight(FontWeight::SEMIBOLD),
-                        )
-                        .children(badges.into_iter().map(|(label, tone)| {
-                            div()
-                                .debug_selector(move || format!("zenith-settings-badge-{label}"))
-                                .child(Badge::new(label, tone))
-                        }))
-                        .when_some(modified_in, |this, modified_in| {
-                            this.child(
-                                Label::new(format!("\u{2014}  Modified in {modified_in}"))
-                                    .color(Color::Muted)
-                                    .size(LabelSize::Small),
-                            )
-                        }),
-                )
-                .child(
-                    Label::new(SharedString::new_static(description))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .render_code_spans(),
-                )
-                .when_some(show_key, |this, key| {
-                    this.child(
-                        Label::new(key)
-                            .buffer_font(cx)
-                            .size(LabelSize::Custom(tokens::FS_PILL))
-                            .color(tokens::SETTINGS_KEY_COLOR),
-                    )
-                }),
-        )
-        .child(
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(control)
-                .when(!sub_field, |this| {
-                    // The 24 px slot stays when there is no reset, so controls line up.
-                    this.child(
-                        h_flex()
-                            .debug_selector(|| "zenith-settings-reset".into())
-                            .w(px(24.))
-                            .flex_none()
-                            .justify_center()
-                            .when_some(reset_fn, |this, reset_to_default| {
-                                this.child(
-                                    IconButton::new("reset-to-default-btn", IconName::Undo)
-                                        .icon_color(Color::Muted)
-                                        .icon_size(IconSize::Small)
-                                        .tab_index(0_isize)
-                                        .aria_label(format!("Reset {title} to default"))
-                                        .tooltip(Tooltip::text("Reset to Default"))
-                                        .on_click(move |_, window, cx| {
-                                            reset_to_default(window, cx);
-                                        }),
-                                )
-                            }),
-                    )
-                }),
-        )
+        .child(SettingRow {
+            title,
+            description,
+            badges,
+            modified_in,
+            key: show_key,
+            control,
+            reset_slot,
+        })
         .when(settings_window.sub_page_stack.is_empty(), |this| {
-            this.child(render_settings_item_link(
-                description,
-                json_path,
-                sub_field,
-                settings_window,
-                cx,
-            ))
+            let link =
+                render_settings_item_link(description, json_path, sub_field, settings_window, cx);
+            if sub_field {
+                this.child(link)
+            } else {
+                // Level with the title, left of the accent bar.
+                this.child(div().absolute().top(px(-9.)).left(px(2.)).child(link))
+            }
         })
 }
 
@@ -607,6 +572,212 @@ mod tests {
         });
         cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
         assert_eq!(clicks.get(), 1);
+    }
+
+    /// A page title, a section header and one row in the page's 32 px gutters.
+    struct ProbeView {
+        title: &'static str,
+        modified: bool,
+        /// A tab stop before the row, where focus lands if the row does not pass it on.
+        decoy: FocusHandle,
+        window: Entity<SettingsWindow>,
+        control: FocusHandle,
+    }
+
+    impl Render for ProbeView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let control = div()
+                .id("probe-control")
+                .debug_selector(|| "probe-control".into())
+                .track_focus(&self.control)
+                .w(px(60.))
+                .h(px(20.))
+                .into_any_element();
+            let reset: Option<Box<dyn Fn(&mut Window, &mut App)>> = self
+                .modified
+                .then(|| Box::new(|_: &mut Window, _: &mut App| {}) as _);
+            let title = self.title;
+            let row = self.window.update(cx, |settings_window, cx| {
+                item_layout(
+                    settings_window,
+                    title,
+                    "Use tabs.",
+                    control,
+                    reset,
+                    None,
+                    Some("hard_tabs"),
+                    false,
+                    cx,
+                )
+            });
+            v_flex()
+                .size_full()
+                .px_8()
+                .child(div().id("probe-decoy").track_focus(&self.decoy))
+                .child(page_title("Editor"))
+                .child(
+                    crate::components::SettingsSectionHeader::new("Indentation").no_padding(true),
+                )
+                .child(row)
+        }
+    }
+
+    fn probe(cx: &mut TestAppContext) -> (FocusHandle, &mut VisualTestContext) {
+        probe_row(cx, "Hard Tabs", false)
+    }
+
+    fn probe_row<'a>(
+        cx: &'a mut TestAppContext,
+        title: &'static str,
+        modified: bool,
+    ) -> (FocusHandle, &'a mut VisualTestContext) {
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|window, cx| ProbeView {
+            title,
+            modified,
+            decoy: cx.focus_handle().tab_index(0).tab_stop(true),
+            window: cx.new(|cx| SettingsWindow::test(window, cx)),
+            control: cx.focus_handle().tab_index(0).tab_stop(true),
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_resize(size(px(900.), px(400.)));
+        cx.run_until_parked();
+        let control = view.read_with(cx, |view, _| view.control.clone());
+        (control, cx)
+    }
+
+    #[test]
+    fn test_key_visible() {
+        for (inside, keyboard, accessible, expect) in [
+            (false, false, false, false),
+            (true, false, false, false),
+            (false, true, false, false),
+            (true, true, false, true),
+            (false, false, true, true),
+        ] {
+            assert_eq!(row::key_visible(inside, keyboard, accessible), expect);
+        }
+    }
+
+    /// A screen reader gets the key although it is not drawn yet.
+    #[gpui::test]
+    fn test_key_is_named_while_hidden(cx: &mut TestAppContext) {
+        let (_, cx) = probe(cx);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        assert!(has_label(&a11y_tree(cx), "Setting key: hard_tabs"));
+        assert!(!has(cx, "zenith-settings-key-shown"));
+    }
+
+    #[gpui::test]
+    fn test_key_shows_for_the_keyboard_not_for_a_click(cx: &mut TestAppContext) {
+        let (control, cx) = probe(cx);
+        click(cx, "probe-control");
+        assert!(cx.update(|window, _| control.is_focused(window)));
+        assert!(!has(cx, "zenith-settings-key-shown"));
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert!(has(cx, "zenith-settings-key-shown"));
+    }
+
+    /// The row's own focus handle is no place to stop: a click on the text goes to the control.
+    #[gpui::test]
+    fn test_click_on_the_text_focuses_the_control(cx: &mut TestAppContext) {
+        let (control, cx) = probe(cx);
+        click(cx, "zenith-settings-text");
+        assert!(cx.update(|window, _| control.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn test_control_moves_below_in_a_narrow_window(cx: &mut TestAppContext) {
+        let (_, cx) = probe(cx);
+        for (width, beside) in [(900., true), (340., false)] {
+            cx.simulate_resize(size(px(width), px(400.)));
+            cx.run_until_parked();
+            let text = cx.debug_bounds("zenith-settings-text").unwrap();
+            let control = cx.debug_bounds("probe-control").unwrap();
+            assert_eq!(
+                control.left() >= text.right(),
+                beside,
+                "{width}: {text:?} {control:?}"
+            );
+            assert_eq!(control.top() >= text.bottom(), !beside, "{width}");
+            assert!(control.right() <= px(width), "{width}: {control:?}");
+        }
+    }
+
+    /// The longest title of the settings, modified, in the narrowest window: nothing leaves the
+    /// text column, and the key keeps a readable width.
+    #[gpui::test]
+    fn test_long_title_stays_clear_of_the_control(cx: &mut TestAppContext) {
+        let title = "Enable Preview Multibuffer From Code Navigation";
+        let (_, cx) = probe_row(cx, title, true);
+        cx.simulate_resize(size(px(400.), px(400.)));
+        cx.run_until_parked();
+        let text = cx.debug_bounds("zenith-settings-text").unwrap();
+        let control = cx.debug_bounds("probe-control").unwrap();
+        assert!(control.left() >= text.right(), "{text:?} {control:?}");
+        for selector in [
+            "zenith-settings-title",
+            "zenith-settings-badge-Modified",
+            "zenith-settings-key",
+        ] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert!(
+                bounds.right() <= text.right() && bounds.bottom() <= text.bottom(),
+                "{selector}: {bounds:?} in {text:?}"
+            );
+        }
+        let title = cx.debug_bounds("zenith-settings-title").unwrap();
+        let badge = cx.debug_bounds("zenith-settings-badge-Modified").unwrap();
+        assert!(badge.top() >= title.bottom(), "{title:?} {badge:?}");
+    }
+
+    /// A title that leaves the key too little room sends it to its own line.
+    #[gpui::test]
+    fn test_key_keeps_a_readable_width(cx: &mut TestAppContext) {
+        let (_, cx) = probe_row(cx, "Remove Trailing Whitespace", false);
+        cx.simulate_resize(size(px(400.), px(400.)));
+        cx.run_until_parked();
+        let key = cx.debug_bounds("zenith-settings-key").unwrap();
+        assert!(key.size.width >= px(120.), "{key:?}");
+    }
+
+    /// The title stands on the page's 32 px line, like the page title.
+    #[gpui::test]
+    fn test_titles_line_up(cx: &mut TestAppContext) {
+        let (_, cx) = probe(cx);
+        for selector in ["zenith-settings-page-title", "zenith-settings-text"] {
+            assert_eq!(
+                cx.debug_bounds(selector).unwrap().left(),
+                px(32.),
+                "{selector}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn test_heading_levels(cx: &mut TestAppContext) {
+        let (_, cx) = probe(cx);
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let tree = a11y_tree(cx);
+        fn level(node: &serde_json::Value, label: &str) -> Option<u64> {
+            match node {
+                serde_json::Value::Object(map) => {
+                    if map.get("label").and_then(|value| value.as_str()) == Some(label) {
+                        return map.get("level").and_then(|level| level.as_u64());
+                    }
+                    map.values().find_map(|value| level(value, label))
+                }
+                serde_json::Value::Array(values) => {
+                    values.iter().find_map(|value| level(value, label))
+                }
+                _ => None,
+            }
+        }
+        assert_eq!(level(&tree, "Editor"), Some(1), "{tree:#}");
+        assert_eq!(level(&tree, "Indentation"), Some(2), "{tree:#}");
     }
 
     /// One row of the "Software Update" section, drawn with the real switch and row chrome.

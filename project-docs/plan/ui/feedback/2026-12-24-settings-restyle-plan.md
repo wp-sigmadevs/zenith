@@ -158,6 +158,14 @@ Building `item_layout`:
 
 **Screenshots:** General and Appearance in dark and light; a modified row; a project row; key by mouse and by keyboard; the 650 px window.
 
+**As built (2026-12-26):**
+- `settings_ui.rs` has two page titles (list and plain pages), so this chunk took 4 lines there, not 3.
+- A long title wraps; badges and the key go below it when there is no room beside it (the key needs 120 px). The key has a tooltip.
+- The copy-link icon stands left of the accent bar. On rows that open a sub page it is about 5 px low, because upstream's `render_settings_item_link` assumes 16 px of padding.
+- In a narrow window the not yet drawn key can leave an empty line under a longer title, so that nothing moves when it shows.
+- Left for ST1a: a long "Modified in ..." label can still run under the control in a narrow window (`row.rs`; wrap it in `div().min_w_0()` like the title, and test it). At a UI font of 20 the copy-link icon is cut by about 3 px on the left.
+- To check with VoiceOver: that "Setting key: ..." is spoken, and that a stop on the not yet drawn key does not confuse.
+
 ### ST1a. Nav, search, footer (needs Q1)
 
 | `settings_ui.rs` | Change |
