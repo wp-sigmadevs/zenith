@@ -35,13 +35,13 @@ Code: `crates/terminal_view/src/zenith_restore.rs` (logic and tests), hooks in t
 
 ### Old text (2026-12-26, mockup `g5-panels/36b-restored-terminal-text`)
 
-`zenith.terminal.restore_text` (default true): each tab shows its last 1,000 rows, a "Restored · date" line, then the new shell. Commands never run again.
+`zenith.terminal.restore_text` (default true): each tab shows its last 1,000 rows, a "Restored · date" line, then the new shell. "Restored" lines of earlier restarts are dropped. Commands never run again.
 
 - **Files:** `<data dir>/terminal_text/<workspace>-<item id>.txt`, folder 0700, files 0600. Read back through `clean_saved_text`: only text, line breaks and colours reach the terminal.
-- **Saved:** 5 s after a change, when the window closes, at quit. Not saved: a shell nobody typed in since it started (its old file stays), tasks, agent panel terminals, the prompt line at the end, a full-screen program (the text from before it stays).
+- **Saved:** 5 s after a change, when the window closes, at quit. Not saved: a shell that got no command since it started (its old file stays, so restarts without work add nothing), tasks, agent panel terminals, the prompt line at the end, a full-screen program (the text from before it stays).
 - **Deleted:** closing or clearing the tab; "Clear saved terminal text" (all projects; tabs open at that moment stay out until they are cleared); turning the setting or `restore` off; files older than 30 days, at launch.
 - **How:** `Terminal::put_text_above` rewrites the new shell's few rows below the old text, so Zed's way of starting shells is unchanged.
-- **Known limits:** clearing while a full-screen program is open leaves the text under it, which is saved again after the program ends; a prompt of several lines leaves its first lines in the text; a Python environment that is activated at start clears the screen, and the old text with it.
+- **Known limits:** clearing while a full-screen program is open leaves the text under it, which is saved again after the program ends; a prompt of several lines leaves its first lines in the text; a Python environment that is activated at start clears the screen, and the old text with it; a command run by the shell's own key binding, without Enter, is not noticed.
 
 Code: `crates/terminal/src/zenith_saved_text.rs`, `crates/terminal_view/src/{zenith_restore_text,zenith_restored_line}.rs`.
 

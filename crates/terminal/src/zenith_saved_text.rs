@@ -24,6 +24,14 @@ use crate::{
 /// that line and draw it with its rules. It is saved with the text, like any other character.
 pub const RESTORED_MARK: char = '\u{2063}';
 
+/// `text` without the "Restored" lines of earlier restarts: only the newest one says something.
+pub fn without_restored_lines(text: &str) -> String {
+    // As `restored_line` writes it, and `rows_to_text` saves it.
+    let start = format!("\x1b[0;2mR{RESTORED_MARK}estored · ");
+    let lines = text.split('\n').filter(|line| !line.starts_with(&start));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 /// The "Restored · …" line, ready to be written into a terminal.
 pub fn restored_line(when: &str) -> String {
     format!("\x1b[0;2mR{RESTORED_MARK}estored · {when}\x1b[0m")
@@ -34,6 +42,8 @@ pub fn restored_line(when: &str) -> String {
 #[derive(Default)]
 pub(crate) struct TypedLine {
     typed: bool,
+    /// The cursor may not be at the end of the line.
+    moved: bool,
     sent: bool,
 }
 
@@ -46,9 +56,17 @@ impl TypedLine {
         }
         for byte in input {
             match byte {
-                b'\r' | b'\n' => self.sent |= std::mem::take(&mut self.typed),
-                // Ctrl+C and Ctrl+U drop the line.
-                0x03 | 0x15 => self.typed = false,
+                // Ctrl+O runs the line too, in bash and zsh.
+                b'\r' | b'\n' | 0x0f => {
+                    self.sent |= std::mem::take(&mut self.typed);
+                    self.moved = false;
+                }
+                // Ctrl+C drops the line.
+                0x03 => (self.typed, self.moved) = (false, false),
+                // So does Ctrl+U, but bash and fish keep what is after the cursor.
+                0x15 => self.typed &= self.moved,
+                // Ctrl+A, Ctrl+B, and the arrow and Alt keys.
+                0x01 | 0x02 | 0x1b => (self.typed, self.moved) = (true, true),
                 // Ctrl+L only clears the screen.
                 0x0c => {}
                 _ => self.typed = true,
@@ -59,8 +77,8 @@ impl TypedLine {
 
 impl Terminal {
     /// Reads the text to save, away from the main thread. `None` when there is nothing new to
-    /// save: a task, a terminal without a shell, or a shell nobody typed in since it started (its
-    /// saved text is still right). The reader gives `None` while a full-screen program covers the
+    /// save: a task, a terminal without a shell, or a shell that got no command since it started
+    /// (its saved text is still right). The reader gives `None` while a full-screen program covers the
     /// text, and an empty string when the terminal was cleared. With the shell in front (and
     /// not a program it runs), the cursor's line is its prompt.
     pub fn saved_text_reader(
@@ -71,7 +89,7 @@ impl Terminal {
         let TerminalType::Pty { info, .. } = &self.terminal_type else {
             return None;
         };
-        if self.task.is_some() || !self.keyboard_input_sent {
+        if self.task.is_some() || !self.command_was_sent() {
             return None;
         }
         // Now, and not in the reader: at quit the shell is gone before the reader runs.
@@ -408,7 +426,21 @@ mod tests {
 
 #[cfg(test)]
 mod typed_line_tests {
-    use super::TypedLine;
+    use super::{TypedLine, restored_line, without_restored_lines};
+
+    #[test]
+    fn restored_lines_of_earlier_restarts_go_away() {
+        let old = restored_line("Dec 25, 10:43 PM");
+        let text = format!("a\n{old}\nLast login\n\x1b[0;1mb\x1b[0m\n{old}\nRestored · by hand");
+        assert_eq!(
+            without_restored_lines(&text),
+            "a\nLast login\n\x1b[0;1mb\x1b[0m\nRestored · by hand"
+        );
+        for before in ["$ grep ", "\x1b[0;35mfile\x1b[0m:"] {
+            let printed = format!("{before}{old}");
+            assert_eq!(without_restored_lines(&printed), printed);
+        }
+    }
 
     #[test]
     fn only_a_line_with_something_in_it_is_a_command() {
@@ -416,6 +448,9 @@ mod typed_line_tests {
             (&["\r", "\r", "\r"][..], false),
             (&["l", "s", "\x03", "\r"], false),
             (&["l", "s", "\x15", "\r"], false),
+            (&["sudo ls", "\x1bb", "\x15", "\r"], true),
+            (&["ls", "\x01", "\x03", "l", "\x15", "\r"], false),
+            (&["ls", "\x0f"], true),
             (&["\x0c", "\r"], false),
             (&["l", "\x0c", "\r"], true),
             (&["\x1b[200~ls\nls\x1b[201~"], false),

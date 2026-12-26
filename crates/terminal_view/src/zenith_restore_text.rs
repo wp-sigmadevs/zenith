@@ -21,7 +21,7 @@ use futures::{
 };
 use gpui::{App, AppContext as _, Context, EntityId, Global, Task, WeakEntity};
 use settings::SettingsStore;
-use terminal::{Event, clean_saved_text, restored_line};
+use terminal::{Event, clean_saved_text, restored_line, without_restored_lines};
 use util::ResultExt as _;
 use workspace::{ItemId, Workspace, WorkspaceId};
 use zed_actions::zenith_terminal::ClearSavedText;
@@ -323,7 +323,12 @@ pub(crate) fn restored(
 ) -> Arc<str> {
     let id = cx.entity_id();
     let when = chrono::Local::now().format("%b %-d, %-I:%M %p").to_string();
-    let above: Arc<str> = format!("{text}\n{}", restored_line(&when)).into();
+    let above: Arc<str> = format!(
+        "{}\n{}",
+        without_restored_lines(&text),
+        restored_line(&when)
+    )
+    .into();
     let saved = cx.global_mut::<SavedText>();
     saved.views.entry(id).or_default().above = Some(above.clone());
     if let Some((workspace_id, file)) = view.workspace_id.zip(file_name(view, id)) {

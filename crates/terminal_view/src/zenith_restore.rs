@@ -1584,6 +1584,39 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn restarts_leave_one_restored_line_and_nothing_when_no_command_ran(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, _window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        let terminal = views[0].read_with(cx, |view, _| view.terminal().clone());
+        for _ in 0..2 {
+            terminal.update(cx, |terminal, _| terminal.input(&b"\r"[..]));
+            settle(cx).await;
+        }
+        cx.update(zenith_restore_text::finish).await;
+        assert_eq!(
+            saved_for(&views[0], &dir).as_deref(),
+            Some("first old\n\x1b[31mred\x1b[0m")
+        );
+
+        type_command(&views[0], cx).await;
+        cx.update(zenith_restore_text::finish).await;
+        let saved = saved_for(&views[0], &dir).unwrap();
+        let lines = |text: &str| text.matches("\u{2063}estored").count();
+        assert_eq!(lines(&saved), 1, "{saved:?}");
+        // The next restart.
+        let above = views[0].update(cx, |view, cx| {
+            zenith_restore_text::restored(view, 900, saved, cx)
+        });
+        assert_eq!(lines(&above), 1, "{above:?}");
+        assert!(
+            above.contains("first old") && above.contains("new"),
+            "{above:?}"
+        );
+        assert!(above.lines().last().unwrap().contains("estored · "));
+    }
+
+    #[gpui::test]
     async fn a_claude_session_in_front_is_saved_and_forgotten_when_it_ends(
         cx: &mut TestAppContext,
     ) {
