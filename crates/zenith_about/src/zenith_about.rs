@@ -2,6 +2,7 @@
 //! 13.3 adds the update check (`check`), its schedule (`schedule`) and the settings.
 
 mod check;
+mod fallback;
 mod install;
 mod schedule;
 mod updated;

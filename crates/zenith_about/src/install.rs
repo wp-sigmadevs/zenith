@@ -31,6 +31,7 @@ use futures::{
 use gpui::BackgroundExecutor;
 use http_client::{
     AsyncBody, HttpClient, HttpRequestExt as _, Method, RedirectPolicy, Request, Response,
+    StatusCode,
     http::{
         Uri,
         header::{CONTENT_LENGTH, LOCATION},
@@ -430,55 +431,8 @@ impl Job {
         self.progress.unbounded_send(step).ok();
     }
 
-    /// `GET url`: https on every hop and no automatic redirects. GitHub answers an asset with
-    /// one redirect to its CDN; that hop is followed here, by hand, to an https
-    /// `CDN_HOSTS` host only.
     async fn get(&self, url: &str) -> Result<Response<AsyncBody>, Reason> {
-        let mut url = url.to_string();
-        for hop in 0..2 {
-            let uri: Uri = url.parse().map_err(|error| {
-                log::warn!("update install: bad address: {error}");
-                Reason::Unexpected
-            })?;
-            let host_ok = hop == 0 || uri.host().is_some_and(|host| CDN_HOSTS.contains(&host));
-            if uri.scheme_str() != Some("https") || !host_ok {
-                log::warn!("update install: refusing {uri}");
-                return Err(Reason::Unexpected);
-            }
-            let request = Request::builder()
-                .method(Method::GET)
-                .uri(uri)
-                .header("User-Agent", format!("Zenith/{}", self.version))
-                .header("Accept", "application/octet-stream")
-                .follow_redirects(RedirectPolicy::NoFollow)
-                .body(AsyncBody::empty())
-                .map_err(|error| {
-                    log::warn!("update install: bad request: {error}");
-                    Reason::Unexpected
-                })?;
-            let response = self.http.send(request).await.map_err(|error| {
-                log::warn!("update install: request failed: {error:#}");
-                Reason::Offline
-            })?;
-            let status = response.status();
-            if status == http_client::StatusCode::OK {
-                return Ok(response);
-            }
-            let location = response
-                .headers()
-                .get(LOCATION)
-                .and_then(|value| value.to_str().ok());
-            match location {
-                Some(location) if hop == 0 && status.is_redirection() => {
-                    url = location.to_string();
-                }
-                _ => {
-                    log::warn!("update install: GitHub answered {status}");
-                    return Err(Reason::Unexpected);
-                }
-            }
-        }
-        Err(Reason::Unexpected)
+        Ok(get_asset(&self.http, url, self.version).await?)
     }
 
     /// The `.sha256`, in its own request, capped at `MAX_SUM + 1` bytes, 15 s in all.
@@ -718,6 +672,85 @@ fn sha256(path: &Path) -> std::io::Result<[u8; 32]> {
         }
         hasher.update(&buffer[..read]);
     }
+}
+
+/// Why an asset request gave no answer to read.
+#[derive(Debug)]
+pub(crate) enum AssetError {
+    Offline,
+    /// An address, host or answer that is not accepted.
+    Refused,
+    /// GitHub itself answered with this status. One from the CDN is `Refused`: GitHub's redirect
+    /// already said that the asset exists.
+    Status(StatusCode),
+}
+
+impl From<AssetError> for Reason {
+    fn from(error: AssetError) -> Self {
+        match error {
+            AssetError::Offline => Reason::Offline,
+            AssetError::Refused | AssetError::Status(_) => Reason::Unexpected,
+        }
+    }
+}
+
+/// `GET url`: https on every hop and no automatic redirects. GitHub answers an asset with
+/// one redirect to its CDN; that hop is followed here, by hand, to an https
+/// `CDN_HOSTS` host only.
+pub(crate) async fn get_asset(
+    http: &Arc<dyn HttpClient>,
+    url: &str,
+    version: &str,
+) -> Result<Response<AsyncBody>, AssetError> {
+    let mut url = url.to_string();
+    for hop in 0..2 {
+        let uri: Uri = url.parse().map_err(|error| {
+            log::warn!("update install: bad address: {error}");
+            AssetError::Refused
+        })?;
+        let host_ok = hop == 0 || uri.host().is_some_and(|host| CDN_HOSTS.contains(&host));
+        if uri.scheme_str() != Some("https") || !host_ok {
+            log::warn!("update install: refusing {uri}");
+            return Err(AssetError::Refused);
+        }
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .header("User-Agent", format!("Zenith/{version}"))
+            .header("Accept", "application/octet-stream")
+            .follow_redirects(RedirectPolicy::NoFollow)
+            .body(AsyncBody::empty())
+            .map_err(|error| {
+                log::warn!("update install: bad request: {error}");
+                AssetError::Refused
+            })?;
+        let response = http.send(request).await.map_err(|error| {
+            log::warn!("update install: request failed: {error:#}");
+            AssetError::Offline
+        })?;
+        let status = response.status();
+        if status == StatusCode::OK {
+            return Ok(response);
+        }
+        let location = response
+            .headers()
+            .get(LOCATION)
+            .and_then(|value| value.to_str().ok());
+        match location {
+            Some(location) if hop == 0 && status.is_redirection() => {
+                url = location.to_string();
+            }
+            _ => {
+                log::warn!("update install: GitHub answered {status}");
+                return Err(if hop == 0 {
+                    AssetError::Status(status)
+                } else {
+                    AssetError::Refused
+                });
+            }
+        }
+    }
+    Err(AssetError::Refused)
 }
 
 #[cfg(test)]

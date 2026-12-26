@@ -1,6 +1,7 @@
 //! UI-13 chunk 13.3: the update check. One `Updater` per app owns the state the About window
 //! draws, the cached pick, the schedule and the "toast once per version" memory. The only
-//! network call is `GET FEED_URL`; every byte that comes back is untrusted (plan §6b).
+//! network call is `GET FEED_URL`; every byte that comes back is untrusted (plan §6b). When
+//! GitHub limits a check the user started, `fallback` asks the public release pages instead.
 
 use std::{
     collections::HashSet,
@@ -27,6 +28,7 @@ use workspace::notifications::{
     simple_message_notification::MessageNotification,
 };
 
+use crate::fallback;
 use crate::feed::{self, Release};
 use crate::install::{self, Job, Reason, Runner, Step};
 use crate::schedule;
@@ -436,13 +438,13 @@ impl Updater {
         if self.state.is_install() {
             return;
         }
-        if self.current.is_none() {
+        let Some(current) = self.current.clone() else {
             if manual {
                 self.state = UpdateState::DevBuild;
                 cx.notify();
             }
             return;
-        }
+        };
         if manual {
             if self.state == UpdateState::Checking {
                 return;
@@ -456,16 +458,34 @@ impl Updater {
             .clone()
             .unwrap_or_else(|| Client::global(cx).http_client());
         let (version, etag, executor) = (self.version, self.etag.clone(), self.executor.clone());
+        // A changed beta setting drops this task, so the value cannot go stale.
+        let beta = self.beta;
         self.last_attempt = Some(self.now());
         self.task = Some(cx.spawn(async move |this, cx| {
-            let result = fetch(http, version, etag.as_deref(), &executor).await;
-            this.update(cx, |this, cx| this.finish(manual, result, cx))
+            let result = fetch(http.clone(), version, etag.as_deref(), &executor).await;
+            let found = match &result {
+                Ok(Fetched::RateLimited { reset, retry_after }) if manual => {
+                    // Before the search, so that a cancelled one keeps the limit.
+                    this.update(cx, |this, cx| this.limited(*reset, *retry_after, cx))
+                        .ok();
+                    fallback::find(&http, version, beta, &current, &executor).await
+                }
+                _ => None,
+            };
+            this.update(cx, |this, cx| this.finish(manual, result, found, cx))
                 .ok();
         }));
         cx.notify();
     }
 
-    fn finish(&mut self, manual: bool, result: Result<Fetched, Failed>, cx: &mut Context<Self>) {
+    /// `found`: what the release pages said, when the API is limited and they were asked.
+    fn finish(
+        &mut self,
+        manual: bool,
+        result: Result<Fetched, Failed>,
+        found: Option<feed::Outcome>,
+        cx: &mut Context<Self>,
+    ) {
         self.task = None;
         let now = self.now();
         match result {
@@ -491,27 +511,44 @@ impl Updater {
                 self.failed(manual, Failed::Unexpected, cx);
             }
             Ok(Fetched::RateLimited { reset, retry_after }) => {
-                self.rate_limited_until = schedule::limited_until(now, reset, retry_after);
-                // An open Limited card shows this time, whoever asked.
-                cx.notify();
-                self.failed(manual, Failed::Limited, cx);
+                // A manual check stored it before it searched.
+                if !manual {
+                    self.limited(reset, retry_after, cx);
+                }
+                match found {
+                    // Not cached: the stored pick and ETag belong to the API's own answers.
+                    Some(outcome) => self.show(manual, now, outcome, cx),
+                    None => self.failed(manual, Failed::Limited, cx),
+                }
             }
             Err(failed) => self.failed(manual, failed, cx),
         }
     }
 
+    /// GitHub's limit, as soon as it answers. An open Limited card shows the time, whoever asked.
+    fn limited(&mut self, reset: Option<u64>, retry_after: Option<u64>, cx: &mut Context<Self>) {
+        self.rate_limited_until = schedule::limited_until(self.now(), reset, retry_after);
+        cx.notify();
+    }
+
     fn succeeded(&mut self, manual: bool, now: u64, cx: &mut Context<Self>) {
-        self.last_check = Some(now);
         self.rate_limited_until = None;
-        self.persist(KEY_LAST_CHECK, Some(now.to_string()), cx);
         // Always through `outcome`: a pick says nothing about the running version.
-        let Some(current) = self.current.clone() else {
+        let Some(current) = &self.current else {
             return;
         };
+        let outcome = feed::outcome(self.cached.clone(), current);
+        self.show(manual, now, outcome, cx);
+    }
+
+    /// A check got its answer: remembers when, and puts it on the card.
+    fn show(&mut self, manual: bool, now: u64, outcome: feed::Outcome, cx: &mut Context<Self>) {
+        self.last_check = Some(now);
+        self.persist(KEY_LAST_CHECK, Some(now.to_string()), cx);
         if self.state.is_install() {
             return;
         }
-        self.state = match feed::outcome(self.cached.clone(), &current) {
+        self.state = match outcome {
             feed::Outcome::UpToDate => UpdateState::UpToDate { at: now },
             feed::Outcome::Available(release) => {
                 // Only a background check toasts: a manual one is watched in About.
@@ -888,6 +925,11 @@ pub(crate) mod tests {
         Pending,
         /// A body of `b'x'` that never stops, counting the bytes asked of it.
         Counting(Arc<AtomicUsize>),
+        /// The same body behind this `content-length`.
+        Sized {
+            length: String,
+            asked: Arc<AtomicUsize>,
+        },
     }
 
     pub(crate) fn ok(body: Vec<u8>) -> Reply {
@@ -997,6 +1039,11 @@ pub(crate) mod tests {
                         .status(200)
                         .body(AsyncBody::from_reader(Counting(asked)))
                         .unwrap()),
+                    Reply::Sized { length, asked } => Ok(Response::builder()
+                        .status(200)
+                        .header("content-length", length)
+                        .body(AsyncBody::from_reader(Counting(asked)))
+                        .unwrap()),
                     Reply::EndlessBody => Ok(Response::builder()
                         .status(200)
                         .body(AsyncBody::from_reader(futures::io::repeat(b' ')))
@@ -1018,7 +1065,7 @@ pub(crate) mod tests {
         (http, net)
     }
 
-    fn set_updates(cx: &mut TestAppContext, auto: bool, beta: bool) {
+    pub(crate) fn set_updates(cx: &mut TestAppContext, auto: bool, beta: bool) {
         set_updates_opt(cx, auto, Some(beta));
     }
 
@@ -1062,12 +1109,12 @@ pub(crate) mod tests {
         (updater, net)
     }
 
-    fn manual(updater: &Entity<Updater>, cx: &mut TestAppContext) {
+    pub(crate) fn manual(updater: &Entity<Updater>, cx: &mut TestAppContext) {
         updater.update(cx, |u, cx| u.check_manual(cx));
         cx.run_until_parked();
     }
 
-    fn state(updater: &Entity<Updater>, cx: &TestAppContext) -> UpdateState {
+    pub(crate) fn state(updater: &Entity<Updater>, cx: &TestAppContext) -> UpdateState {
         updater.read_with(cx, |u, _| u.state.clone())
     }
 
@@ -1078,7 +1125,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn read_kvp(cx: &mut TestAppContext, key: &str) -> Option<String> {
+    pub(crate) fn read_kvp(cx: &mut TestAppContext, key: &str) -> Option<String> {
         cx.update(|cx| KeyValueStore::global(cx).read_kvp(key).unwrap())
     }
 
@@ -1294,7 +1341,7 @@ pub(crate) mod tests {
                 reset: None,
                 retry_after: Some(3600),
             };
-            u.finish(false, Ok(limited), cx)
+            u.finish(false, Ok(limited), None, cx)
         });
         cx.run_until_parked();
         assert_eq!(repaints.get(), 1);
