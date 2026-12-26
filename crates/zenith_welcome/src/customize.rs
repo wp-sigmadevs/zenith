@@ -8,7 +8,7 @@ use gpui::{Anchor, App, FontWeight, IntoElement, SharedString};
 use onboarding::{ImportCursorSettings, ImportVsCodeSettings, basics_page::FEATURED_AGENT_IDS};
 use project::{agent_server_store::AllAgentServersSettings, project_settings::ProjectSettings};
 use settings::{BaseKeymap, Settings as _, SettingsStore, update_settings_file};
-use ui::{ContextMenu, IconPosition, PopoverMenu, Switch, SwitchColor, ToggleState, prelude::*};
+use ui::{ContextMenu, IconPosition, PopoverMenu, Switch, ToggleState, prelude::*};
 use vim_mode_setting::VimModeSetting;
 use zenith_ui::{Badge, Select, Tone, ZButton, tokens};
 
@@ -220,7 +220,6 @@ fn toggle(
 ) -> impl IntoElement {
     div().debug_selector(move || id.into()).child(
         Switch::new(id, ToggleState::from(on))
-            .color(SwitchColor::Custom(tokens::rgb(tokens::PRIMARY)))
             .tab_index(tab_index)
             .aria_label(label)
             .when_some(description, |s, d| s.aria_description(d))

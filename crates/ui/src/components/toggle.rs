@@ -455,8 +455,8 @@ impl RenderOnce for Switch {
         let adjust_ratio = if is_light(cx) { 1.5 } else { 1.0 };
 
         let base_color = cx.theme().colors().text;
-        let thumb_color = base_color;
-        let (bg_color, border_color) = self.color.get_colors(is_on, cx);
+        let thumb_color = zenith_thumb(&self.color, is_on, cx);
+        let (bg_color, border_color) = zenith_track(&self.color, is_on, self.disabled, cx);
 
         let bg_hover_color = if is_on {
             bg_color.blend(base_color.opacity(0.16 * adjust_ratio))
@@ -465,9 +465,9 @@ impl RenderOnce for Switch {
         };
 
         let thumb_opacity = match (is_on, self.disabled) {
-            (_, true) => 0.2,
+            (_, true) => ZENITH_KNOB_DISABLED,
             (true, false) => 1.0,
-            (false, false) => 0.5,
+            (false, false) => 1.0,
         };
 
         let group_id = format!("switch_group_{:?}", self.id);
@@ -1096,5 +1096,99 @@ impl Component for Switch {
                 ),
             ])
             .into_any_element()
+    }
+}
+
+// ---- Zenith: the switch colours of the design boards (ST2a) ----
+
+/// The "on" track, the boards' primary blue (`zenith_ui::tokens::PRIMARY`).
+pub const ZENITH_SWITCH_ON: u32 = 0x2f6be0;
+/// The "on" border in a dark theme: the fill alone is under 3:1 against a dark page.
+pub const ZENITH_SWITCH_ON_BORDER_DARK: u32 = 0x538af9;
+/// Dimmed, but its place still tells on from off.
+pub const ZENITH_KNOB_DISABLED: f32 = 0.6;
+
+/// The first of `wanted` that reads at 3:1 on every surface, else the text colour: the boards'
+/// colour, unless a theme is too dim or too pale for it.
+fn zenith_visible(wanted: &[Hsla], surfaces: &[Hsla], cx: &App) -> Hsla {
+    let visible = |color: &Hsla| {
+        // As painted: a theme's colour may be translucent.
+        let ratio = |surface: &Hsla| {
+            crate::utils::calculate_contrast_ratio(surface.blend(*color), *surface)
+        };
+        surfaces.iter().all(|surface| ratio(surface) >= 3.)
+    };
+    wanted
+        .iter()
+        .copied()
+        .find(visible)
+        .unwrap_or(cx.theme().colors().text)
+}
+
+/// The empty track, and what it looks like on the two pages a switch sits on. A theme that names
+/// no `hint.background` gets an opaque bright blue there, which would read as "on": text must be
+/// readable on the fill, else it is the plain disabled one.
+fn zenith_off_track(cx: &App) -> (Hsla, [Hsla; 2]) {
+    let colors = cx.theme().colors();
+    let page = colors.background;
+    let hint = page.blend(cx.theme().status().hint_background);
+    let is_empty = crate::utils::calculate_contrast_ratio(colors.text, hint) >= 4.5;
+    let fill = if cx.theme().appearance().is_light() || !is_empty {
+        page.blend(colors.element_disabled)
+    } else {
+        hint
+    };
+    (
+        fill,
+        [page, colors.editor_background].map(|page| page.blend(fill)),
+    )
+}
+
+/// The track's fill and border. A custom colour keeps upstream's track.
+pub fn zenith_track(color: &SwitchColor, is_on: bool, disabled: bool, cx: &App) -> (Hsla, Hsla) {
+    if matches!(color, SwitchColor::Custom(_)) {
+        return color.get_colors(is_on, cx);
+    }
+    let colors = cx.theme().colors();
+    let pages = [colors.background, colors.editor_background];
+    let light = cx.theme().appearance().is_light();
+    let (fill, border) = if is_on {
+        let fill = Hsla::from(gpui::rgb(ZENITH_SWITCH_ON));
+        let border = if light {
+            fill
+        } else {
+            gpui::rgb(ZENITH_SWITCH_ON_BORDER_DARK).into()
+        };
+        (fill, zenith_visible(&[border], &pages, cx))
+    } else {
+        let (fill, [on_page, on_editor]) = zenith_off_track(cx);
+        let border = if light {
+            colors.text_muted
+        } else {
+            colors.text_placeholder
+        };
+        let surfaces = [pages[0], pages[1], on_page, on_editor];
+        (
+            fill,
+            zenith_visible(&[border, colors.text_muted], &surfaces, cx),
+        )
+    };
+    if disabled {
+        (fill.opacity(0.5), border.opacity(0.5))
+    } else {
+        (fill, border)
+    }
+}
+
+/// The knob: white on the blue track, else a text colour that stands out from the empty one.
+pub fn zenith_thumb(color: &SwitchColor, is_on: bool, cx: &App) -> Hsla {
+    let colors = cx.theme().colors();
+    match (color, is_on) {
+        (SwitchColor::Custom(_), _) => colors.text,
+        (SwitchColor::Accent, true) => gpui::white(),
+        (SwitchColor::Accent, false) if cx.theme().appearance().is_light() => {
+            zenith_visible(&[colors.text_muted], &zenith_off_track(cx).1, cx)
+        }
+        (SwitchColor::Accent, false) => colors.text,
     }
 }

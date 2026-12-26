@@ -122,6 +122,14 @@ All chunks are **T1**: one review round, two at most. Reviewers for each are cod
 
 **Screenshots:** Settings and Extensions with on, off, disabled and focused switches, dark and light; Welcome > Customize.
 
+**As built (2026-12-26):**
+- A colour under 3:1 on its surfaces falls back to a stronger one of the theme, last its text colour (`zenith_visible`). The planned colours missed 3:1 in One Dark, Archipelago Classic, Ayu Light, Ayu Mirage and Gruvbox.
+- "Off" uses `hint.background` only when text reads on it at 4.5:1: a theme that does not name it gets an opaque bright blue there. Otherwise `element_disabled`.
+- Fourth upstream line: the disabled knob is 0.6 instead of 0.2, so its side still shows on a light page.
+- The tests are in `crates/zenith_ui/src/theme_tests.rs` and cover every bundled theme.
+- Known limit: in a user theme with a fully transparent `background`, the "off" fill and its hover are invisible; border and knob still show the state.
+- Not seen in the app yet.
+
 ### ST2b. Row, key, title, section header
 
 | File | Change |

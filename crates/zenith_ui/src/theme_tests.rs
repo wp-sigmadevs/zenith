@@ -468,3 +468,127 @@ fn test_driftwood_shipped_text_is_readable(cx: &mut TestAppContext) {
         }
     });
 }
+
+// ---- Switch colours (ST2a) ----
+
+/// What is under 3:1 on the active theme, or looks alike when "on" and "off".
+fn switch_failures(cx: &gpui::App) -> Vec<String> {
+    use ui::{SwitchColor, zenith_thumb, zenith_track};
+    let (colors, name) = (cx.theme().colors(), cx.theme().name.clone());
+    let accent = SwitchColor::Accent;
+    let (on, on_border) = zenith_track(&accent, true, false, cx);
+    let (off, off_border) = zenith_track(&accent, false, false, cx);
+    let painted = |colour, surface| contrast(composite(colour, surface), surface);
+    let mut failures = Vec::new();
+    for (page_name, page) in [
+        ("page", colors.background),
+        ("editor page", colors.editor_background),
+    ] {
+        let off = composite(off, page);
+        let on_page = painted(on, page).max(painted(on_border, page));
+        for (what, ratio) in [
+            ("on knob", painted(zenith_thumb(&accent, true, cx), on)),
+            ("off knob", painted(zenith_thumb(&accent, false, cx), off)),
+            ("on track", on_page),
+            ("off border", painted(off_border, page)),
+            ("off border on its track", painted(off_border, off)),
+        ] {
+            if ratio < 3. {
+                failures.push(format!("{name}: {what} on the {page_name} is {ratio:.2}:1"));
+            }
+        }
+    }
+    if on == off || on_border == off_border {
+        failures.push(format!("{name}: on and off look alike"));
+    }
+    failures
+}
+
+#[gpui::test]
+fn test_switch_stands_out_in_every_bundled_theme(cx: &mut TestAppContext) {
+    init(cx);
+    let names = cx.update(|cx| ThemeRegistry::global(cx).list_names());
+    assert!(names.len() > 10, "{names:?}");
+    let mut failures = Vec::new();
+    for name in &names {
+        cx.update(|cx| {
+            activate(cx, name);
+            failures.extend(switch_failures(cx));
+        });
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[gpui::test]
+fn test_switch_colours_in_shipped_driftwood(cx: &mut TestAppContext) {
+    shipped_driftwood(cx);
+    cx.update(|cx| {
+        assert_eq!(switch_failures(cx), Vec::<String>::new());
+        let accent = ui::SwitchColor::Accent;
+        let (on, border) = ui::zenith_track(&accent, true, false, cx);
+        assert_eq!(on, c(crate::tokens::PRIMARY));
+        assert_eq!(border, c(0x538af9));
+        let (off, off_border) = ui::zenith_track(&accent, false, false, cx);
+        assert_color_eq(off, c(0x363c44));
+        assert_color_eq(off_border, c(0x9a9da4));
+        let dimmed = ui::zenith_track(&accent, true, true, cx);
+        assert_eq!(dimmed, (on.opacity(0.5), border.opacity(0.5)));
+    });
+}
+
+/// A theme file with little in it, as an importer writes it: "off" is not the default blue, and
+/// a translucent colour counts as it is painted.
+#[gpui::test]
+fn test_switch_in_a_sparse_theme(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        let registry = ThemeRegistry::global(cx);
+        theme_settings::load_user_theme(
+            &registry,
+            br##"{"name": "Sparse", "author": "test", "themes": [{
+                "name": "Sparse", "appearance": "dark", "style": {
+                    "background": "#1e1e1e", "editor.background": "#1e1e1e",
+                    "text": "#dfe1e5", "text.muted": "#b4b7be",
+                    "text.placeholder": "#ffffff40"
+                }}]}"##,
+        )
+        .expect("a valid theme");
+        activate(cx, "Sparse");
+        assert_eq!(switch_failures(cx), Vec::<String>::new());
+        let (off, _) = ui::zenith_track(&ui::SwitchColor::Accent, false, false, cx);
+        assert!(off.s < 0.2, "off is no bright colour: {off:?}");
+    });
+}
+
+/// The disabled knob still shows which side it is on.
+#[gpui::test]
+fn test_disabled_switch_shows_its_knob(cx: &mut TestAppContext) {
+    init(cx);
+    for name in ["One Light", "Zenith Dark"] {
+        cx.update(|cx| {
+            activate(cx, name);
+            let page = cx.theme().colors().background;
+            for on in [true, false] {
+                let accent = ui::SwitchColor::Accent;
+                let track = composite(ui::zenith_track(&accent, on, true, cx).0, page);
+                let knob = ui::zenith_thumb(&accent, on, cx).opacity(ui::ZENITH_KNOB_DISABLED);
+                let ratio = contrast(composite(knob, track), track);
+                assert!(ratio >= 1.5, "{name}, on = {on}: {ratio:.2}:1");
+            }
+        });
+    }
+}
+
+/// Tests cannot read painted colours, so this pins that the switch uses the two functions.
+#[test]
+fn test_the_switch_draws_with_these_colours() {
+    let source = include_str!("../../ui/src/components/toggle.rs");
+    for call in [
+        "let thumb_color = zenith_thumb(&self.color, is_on, cx);",
+        "= zenith_track(&self.color, is_on, self.disabled, cx);",
+        "(_, true) => ZENITH_KNOB_DISABLED,",
+        "(false, false) => 1.0,",
+    ] {
+        assert!(source.contains(call), "{call}");
+    }
+}
