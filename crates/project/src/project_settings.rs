@@ -1491,6 +1491,10 @@ impl SettingsObserver {
         } else {
             OnceCell::new()
         };
+        // Zenith: a hidden folder needs no trust, and nothing starts its context servers.
+        let drop_context_servers = is_via_collab
+            || (matches!(self.mode, SettingsObserverMode::Remote { .. })
+                && !worktree.read(cx).is_visible());
         for (directory_path, kind, file_content) in settings_contents {
             if kind != LocalSettingsKind::Editorconfig
                 && !*can_trust_worktree.get_or_init(|| {
@@ -1521,7 +1525,7 @@ impl SettingsObserver {
                         LocalSettingsPath::InWorktree(directory.clone()),
                         kind,
                         &file_content,
-                        is_via_collab,
+                        drop_context_servers,
                         cx,
                     )
                 }

@@ -5857,7 +5857,14 @@ impl Project {
                 cx.update_global::<SettingsStore, _>(|store, cx| {
                     for worktree_metadata in &envelope.payload.worktrees {
                         let worktree_id = WorktreeId::from_proto(worktree_metadata.id);
-                        if host_reconnected || this.worktree_for_id(worktree_id, cx).is_none() {
+                        // Zenith: another project may own the id.
+                        let own_id = this
+                            .worktree_store
+                            .read(cx)
+                            .check_worktree_id(worktree_metadata.id);
+                        if own_id.is_ok()
+                            && (host_reconnected || this.worktree_for_id(worktree_id, cx).is_none())
+                        {
                             store.clear_local_settings(worktree_id, cx).log_err();
                         }
                     }
@@ -6101,15 +6108,17 @@ impl Project {
             .update(|cx| TrustedWorktrees::try_get_global(cx))
             .context("missing trusted worktrees")?;
         trusted_worktrees.update(&mut cx, |trusted_worktrees, cx| {
-            let worktree_store = this.read(cx).worktree_store().downgrade();
+            let worktree_store = this.read(cx).worktree_store();
             let restricted_paths = envelope
                 .payload
                 .worktree_ids
                 .into_iter()
+                // Zenith: the event reaches every project, and another one may own the id.
+                .filter(|id| worktree_store.read(cx).check_worktree_id(*id).is_ok())
                 .map(WorktreeId::from_proto)
                 .map(PathTrust::Worktree)
                 .collect::<HashSet<_>>();
-            trusted_worktrees.restrict(worktree_store, restricted_paths, cx);
+            trusted_worktrees.restrict(worktree_store.downgrade(), restricted_paths, cx);
         });
         Ok(proto::Ack {})
     }

@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use fs::{Fs, copy_recursive};
 use futures::{FutureExt, future::Shared};
 use gpui::{
@@ -280,6 +280,8 @@ pub struct LargestWorktreeDiagnostics {
 pub struct WorktreeStore {
     next_entry_id: Arc<AtomicUsize>,
     next_worktree_id: WorktreeIdCounter,
+    /// Zenith: the ids given to the remote server. Ids are shared by all projects of the app.
+    allocated_worktree_ids: HashSet<u64>,
     downstream_client: Option<(AnyProtoClient, u64)>,
     retain_worktrees: bool,
     worktrees: Vec<WorktreeHandle>,
@@ -328,6 +330,7 @@ impl WorktreeStore {
         Self {
             next_entry_id: Default::default(),
             next_worktree_id,
+            allocated_worktree_ids: Default::default(),
             loading_worktrees: Default::default(),
             downstream_client: None,
             worktrees: Vec::new(),
@@ -348,6 +351,7 @@ impl WorktreeStore {
         Self {
             next_entry_id: Default::default(),
             next_worktree_id,
+            allocated_worktree_ids: Default::default(),
             loading_worktrees: Default::default(),
             downstream_client: None,
             worktrees: Vec::new(),
@@ -962,6 +966,7 @@ impl WorktreeStore {
             }) {
                 return Ok(existing_worktree);
             }
+            this.read_with(cx, |this, _| this.check_worktree_id(response.worktree_id))?;
 
             let root_path_buf = PathBuf::from(response.canonicalized_path.clone());
             let root_name = root_path_buf
@@ -1190,7 +1195,7 @@ impl WorktreeStore {
                     WorktreeHandle::Weak(old_worktree.downgrade())
                 };
                 self.worktrees.push(handle);
-            } else {
+            } else if self.check_worktree_id(worktree.id).log_err().is_some() {
                 self.add(
                     &Worktree::remote(
                         project_id,
@@ -1561,12 +1566,24 @@ impl WorktreeStore {
     }
 
     pub async fn handle_allocate_worktree_id(
-        _this: Entity<Self>,
+        this: Entity<Self>,
         _envelope: TypedEnvelope<proto::AllocateWorktreeId>,
-        cx: AsyncApp,
+        mut cx: AsyncApp,
     ) -> Result<proto::AllocateWorktreeIdResponse> {
         let worktree_id = cx.update(|cx| WorktreeIdCounter::get(cx).next());
+        this.update(&mut cx, |this, _| {
+            this.allocated_worktree_ids.insert(worktree_id)
+        });
         Ok(proto::AllocateWorktreeIdResponse { worktree_id })
+    }
+
+    /// Zenith: a remote server may only use the ids it was given. A collab host uses its own.
+    pub(crate) fn check_worktree_id(&self, worktree_id: u64) -> Result<()> {
+        anyhow::ensure!(
+            self.is_via_collab() || self.allocated_worktree_ids.contains(&worktree_id),
+            "unknown worktree id {worktree_id}"
+        );
+        Ok(())
     }
 
     pub fn fs(&self) -> Option<Arc<dyn Fs>> {
