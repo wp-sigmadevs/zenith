@@ -380,13 +380,14 @@ pub(crate) const INSPECTOR: &str = "dev::ToggleInspector";
 
 /// Find Action…, Welcome Screen, Diagnostic Tools › and Licenses claim upstream's Command Palette,
 /// Show Welcome, View Telemetry, View Dependency Licenses and (dev builds) GPUI Inspector rows.
-/// Show Log has no upstream row. No Keyboard Shortcuts row: Keymap lives in the app menu's
+/// Show Log and What's New have no upstream row. No Keyboard Shortcuts row: Keymap lives in the app menu's
 /// Settings Files ›, and an action appears once (D6).
 fn help() -> Vec<Spec> {
     use Spec::{Item, Menu, Separator};
     vec![
         Item("Find Action…", "command_palette::Toggle"),
         Item("Welcome Screen", "zed::ShowWelcome"),
+        Item("What’s New", "zenith_about::WhatsNew"),
         Separator,
         Menu(
             "Diagnostic Tools",

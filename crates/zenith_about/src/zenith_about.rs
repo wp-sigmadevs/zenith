@@ -4,10 +4,14 @@
 mod check;
 mod install;
 mod schedule;
+mod updated;
+mod whats_new;
 mod window;
 
 pub mod feed;
+pub mod notes;
 
+pub use whats_new::WhatsNew;
 pub use window::AboutWindow;
 
 use gpui::App;
@@ -87,6 +91,8 @@ pub fn init(cx: &mut App) {
         updater.update(cx, |updater, cx| updater.install_available(cx));
     });
     cx.on_action(|_: &RestartToUpdate, cx| check::restart_now(cx));
+    cx.on_action(|_: &WhatsNew, cx| whats_new::show(cx));
+    updated::init(ZENITH_VERSION, updated::ran_before(cx), cx);
 }
 
 #[cfg(test)]

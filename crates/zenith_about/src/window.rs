@@ -146,7 +146,8 @@ impl AboutWindow {
             reset_copied: None,
             sha_copied: false,
             reset_sha_copied: None,
-            card_focus: cx.focus_handle(),
+            // Not a stop itself: it holds the place of its button, so Tab goes on from there.
+            card_focus: cx.focus_handle().tab_index(1),
             last_kind,
             focus_steps: Some(focus_steps),
             body_scroll: ScrollHandle::new(),
@@ -169,10 +170,10 @@ impl AboutWindow {
         }
     }
 
-    /// Tab stops from the root to the card's main button: Close, the build-hash copy button when
-    /// there is one, then the button. A disabled one is no tab stop, so a dev build stops on Close.
+    /// Tab stops from the root to the card's main button: Close, What's New, the build-hash copy
+    /// button when there is one, then the button. A disabled one is no tab stop, so a dev build stops on Close.
     fn steps_to_card(dev: bool, has_sha: bool) -> usize {
-        if dev { 1 } else { 2 + usize::from(has_sha) }
+        if dev { 1 } else { 3 + usize::from(has_sha) }
     }
 
     /// The card's first line.
@@ -361,10 +362,22 @@ impl Render for AboutWindow {
         let (next, prev) = (self.focus.clone(), self.focus.clone());
 
         let state = self.state(cx).clone();
+        let whats_new = ZButton::link("zenith-about-whats-new", "What’s New")
+            .tab_index(1)
+            .on_click(|_, window, cx| {
+                // In this order: a closed window cannot send the action.
+                window.dispatch_action(Box::new(crate::WhatsNew), cx);
+                window.defer(cx, |window, _| window.remove_window());
+            });
         let version_line = match (&state, release_tag_label(self.version)) {
-            (UpdateState::DevBuild, _) => Label::new("Development build")
-                .size(LabelSize::Custom(T::FS_BASE))
-                .color(Color::Muted)
+            (UpdateState::DevBuild, _) => h_flex()
+                .gap(px(8.))
+                .child(
+                    Label::new("Development build")
+                        .size(LabelSize::Custom(T::FS_BASE))
+                        .color(Color::Muted),
+                )
+                .child(whats_new)
                 .into_any_element(),
             (_, label) => h_flex()
                 .gap(px(8.))
@@ -374,6 +387,7 @@ impl Render for AboutWindow {
                         .color(Color::Muted),
                 )
                 .when_some(label, |row, label| row.child(Badge::new(label, Tone::Warn)))
+                .child(whats_new)
                 .into_any_element(),
         };
 
@@ -1052,18 +1066,25 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> &'static str {
         let licences = Rc::new(Cell::new(0));
+        let whats_new = Rc::new(Cell::new(0));
         // The Check button asks the updater itself; a request names it.
         let (_, net) = start(cx, version, |_| Reply::Pending);
         cx.update(|cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
             let l = licences.clone();
             cx.on_action(move |_: &zed_actions::OpenLicenses, _| l.set(l.get() + 1));
+            let w = whats_new.clone();
+            cx.on_action(move |_: &crate::WhatsNew, _| w.set(w.get() + 1));
         });
         let app = cx.clone();
         let mut cx = open_about(version, cx);
         let keys = "tab ".repeat(tabs) + "enter";
         cx.simulate_keystrokes(&keys);
         cx.run_until_parked();
+        if whats_new.get() == 1 {
+            assert!(app.windows().is_empty(), "the link closes About");
+            return "whats-new";
+        }
         if app.windows().is_empty() {
             return "close";
         }
@@ -1116,10 +1137,10 @@ mod tests {
     #[gpui::test]
     fn test_tab_order(cx: &mut TestAppContext) {
         setup(cx);
-        // Focus starts on Check; Tab walks licences, Copy, then wraps to Close.
+        // Focus starts on Check; Tab walks licences, Copy, then wraps to Close and What's New.
         assert_eq!(
-            controls_by_tab_count(RELEASE, 4, cx),
-            ["check", "licences", "copy", "close"]
+            controls_by_tab_count(RELEASE, 5, cx),
+            ["check", "licences", "copy", "close", "whats-new"]
         );
     }
 
@@ -1129,8 +1150,8 @@ mod tests {
         set_build_hash(cx);
         // The hash button (tab index 1) sits between Close and Check, so it comes last here.
         assert_eq!(
-            controls_by_tab_count(RELEASE, 5, cx),
-            ["check", "licences", "copy", "close", "hash"]
+            controls_by_tab_count(RELEASE, 6, cx),
+            ["check", "licences", "copy", "close", "whats-new", "hash"]
         );
     }
 
@@ -1801,8 +1822,8 @@ mod tests {
         let label =
             |vcx: &VisualTestContext| window.read_with(vcx, |a, _| a.hash_aria_label()).unwrap();
         assert_eq!(label(&vcx), "Copy build hash");
-        // The hash button comes last: Check, licences, Copy, Close, then it.
-        vcx.simulate_keystrokes("tab tab tab tab enter");
+        // The hash button comes last: Check, licences, Copy, Close, What's New, then it.
+        vcx.simulate_keystrokes("tab tab tab tab tab enter");
         assert_eq!(
             vcx.read_from_clipboard().and_then(|item| item.text()),
             Some(SHA_SHORT.to_string())
@@ -1962,6 +1983,23 @@ mod tests {
             0 => ok(sum_for(DMG, "0.1.1")),
             _ => Reply::BodyNeverEnds,
         }
+    }
+
+    #[gpui::test]
+    fn test_tab_after_a_click_on_the_card_reaches_its_button(cx: &mut TestAppContext) {
+        setup(cx);
+        let (_, net) = start(cx, RELEASE, |_| Reply::Pending);
+        let window = open_now(RELEASE, cx);
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.run_until_parked();
+        window
+            .update(&mut vcx, |about, window, cx| {
+                about.card_focus.focus(window, cx)
+            })
+            .unwrap();
+        vcx.simulate_keystrokes("tab enter");
+        vcx.run_until_parked();
+        assert_eq!(net.requests(), 1, "Check for Updates");
     }
 
     #[gpui::test]

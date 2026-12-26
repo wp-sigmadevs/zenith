@@ -56,8 +56,13 @@ impl Release {
     }
 
     pub fn notes_url(&self) -> String {
-        format!("{RELEASES_PAGE}/tag/{}", self.tag())
+        notes_url(&self.version)
     }
+}
+
+/// The GitHub page of a version.
+pub fn notes_url(version: &semver::Version) -> String {
+    format!("{RELEASES_PAGE}/tag/{TAG_PREFIX}{version}")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

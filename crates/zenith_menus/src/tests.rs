@@ -2286,9 +2286,10 @@ fn app_menu_falls_back_without_zenith_actions() {
     );
 }
 
-const HELP_SHAPE: [&str; 6] = [
+const HELP_SHAPE: [&str; 7] = [
     "command_palette::Toggle",
     "zed::ShowWelcome",
+    "zenith_about::WhatsNew",
     "-",
     "[Diagnostic Tools]",
     "-",
@@ -2328,7 +2329,7 @@ fn help_menu_shape_and_labels() {
     assert_eq!(shape(&help), HELP_SHAPE);
     assert_eq!(
         labels(&help),
-        ["Find Action…", "Welcome Screen", "Licenses"]
+        ["Find Action…", "Welcome Screen", "What’s New", "Licenses"]
     );
     let tools = submenu(&help, "Diagnostic Tools");
     assert_eq!(shape(tools), DIAGNOSTIC_TOOLS_SHAPE);
@@ -2438,12 +2439,14 @@ fn help_claims_keep_upstream_args() {
     assert_eq!(count_of(&arranged, "dev::ToggleInspector"), 1);
 }
 
-/// Without the Zenith crates Help is unchanged (its rows are all upstream's); with no Zenith rows
+/// Without the Zenith crates Help only loses What's New (its other rows are all upstream's); with no Zenith rows
 /// at all upstream's three rows stay, led by the relabelled Command Palette.
 #[test]
 fn help_falls_back_without_zenith_actions() {
     let help = help_of(extras_where(|name| !name.starts_with("zenith"), false));
-    assert_eq!(shape(&help), HELP_SHAPE);
+    let upstream = HELP_SHAPE.map(String::from);
+    let upstream = upstream.iter().filter(|name| !name.starts_with("zenith"));
+    assert!(shape(&help).iter().eq(upstream), "{:?}", shape(&help));
     let bare = help_of(Vec::new());
     assert_eq!(
         shape(&bare),

@@ -338,6 +338,26 @@
     },
   },
   {
+    // The What's New page. The base keymap sends Page Up and Page Down to the ends.
+    "context": "ZenithWhatsNew",
+    "bindings": {
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
+      "pageup": "zenith_about::ScrollPageUp",
+      "pagedown": "zenith_about::ScrollPageDown",
+    },
+  },
+  {
+    // After a click in the notes' text: there the base keymap's own keys would win again.
+    "context": "ZenithWhatsNew > Markdown",
+    "bindings": {
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
+      "pageup": "zenith_about::ScrollPageUp",
+      "pagedown": "zenith_about::ScrollPageDown",
+    },
+  },
+  {
     // The search field: its own "Picker > Editor" tab is picker::ConfirmCompletion.
     "context": "ZenithWelcome > Editor",
     "bindings": {
