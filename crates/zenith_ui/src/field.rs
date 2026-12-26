@@ -6,7 +6,7 @@ use gpui::{
 use ui::{Clickable, Toggleable, prelude::*};
 use ui_input::{ERASED_EDITOR_FACTORY, ErasedEditor};
 
-use crate::{FocusRingExt as _, Tone, tokens};
+use crate::{FocusRingExt as _, Tone, focus::ring_accent, tokens};
 
 /// Board 52 `.inp`: 26 px, `bg-field`, focus border + halo. An Entity (owns its editor).
 pub struct TextField {
@@ -288,7 +288,7 @@ impl RenderOnce for Select {
             .bg(tokens::bg_field(cx))
             .border_1()
             .border_color(if self.open {
-                c.border_focused
+                ring_accent(c)
             } else {
                 c.border_variant
             })
@@ -313,8 +313,6 @@ impl RenderOnce for Select {
                 .color(Color::Muted),
             );
 
-        let on_click: Option<std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>> =
-            self.on_click.map(std::rc::Rc::from);
         div()
             .id(self.id)
             .role(Role::ComboBox)
@@ -332,14 +330,14 @@ impl RenderOnce for Select {
                     .tab_index(self.tab_index)
                     .focus_ring(tokens::R_CTL, cx)
                     .cursor_pointer()
-                    .when_some(on_click.clone(), |d, f| {
-                        d.on_click(move |e, w, cx| f(e, w, cx))
+                    // Enter and Space click on release. A key still held after it chose an entry
+                    // in the menu must not count as a new press here, or the menu opens again.
+                    .capture_key_down(|event, window, _| {
+                        if event.is_held {
+                            window.prevent_default();
+                        }
                     })
-                    .when_some(on_click, |d, f| {
-                        d.on_action(move |_: &menu::Confirm, w, cx| {
-                            f(&ClickEvent::default(), w, cx)
-                        })
-                    })
+                    .when_some(self.on_click, |d, f| d.on_click(f))
             })
             .child(visual)
     }

@@ -272,18 +272,79 @@ mod tests {
         assert_eq!(*chosen.borrow(), [1]);
     }
 
-    #[gpui::test]
-    fn test_enter_opens_the_menu(cx: &mut TestAppContext) {
-        let (chosen, cx) = probe(cx, false);
+    fn key_down(cx: &mut VisualTestContext, key: &'static str, is_held: bool) {
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held,
+            prefer_character_input: false,
+        });
+        cx.run_until_parked();
+    }
+
+    fn key_up(cx: &mut VisualTestContext, key: &'static str) {
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+        cx.run_until_parked();
+    }
+
+    fn menu_is_open(cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("MENU_ITEM-None").is_some()
+    }
+
+    /// Enter carries the base keymap's `menu::Confirm`, Space no action.
+    fn focus_dropdown(cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             cx.bind_keys([gpui::KeyBinding::new("enter", menu::Confirm, None)]);
+            window.activate_window();
             window.focus_next(cx);
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("MENU_ITEM-None").is_some(), "an open menu");
+    }
+
+    #[gpui::test]
+    fn test_enter_opens_the_menu(cx: &mut TestAppContext) {
+        opens_on_release(cx, "enter");
+    }
+
+    #[gpui::test]
+    fn test_space_opens_the_menu(cx: &mut TestAppContext) {
+        opens_on_release(cx, "space");
+    }
+
+    fn opens_on_release(cx: &mut TestAppContext, key: &'static str) {
+        let (chosen, cx) = probe(cx, false);
+        focus_dropdown(cx);
+        key_down(cx, key, false);
+        key_down(cx, key, true);
+        assert!(!menu_is_open(cx), "a held key would go on into the menu");
+        key_up(cx, key);
+        assert!(menu_is_open(cx));
         assert!(chosen.borrow().is_empty());
+    }
+
+    /// The key that chooses an entry is still down when the focus is back on the dropdown.
+    #[gpui::test]
+    fn test_a_held_enter_chooses_once(cx: &mut TestAppContext) {
+        let (chosen, cx) = probe(cx, false);
+        focus_dropdown(cx);
+        key_down(cx, "enter", false);
+        key_up(cx, "enter");
+        assert!(menu_is_open(cx));
+        // The menu takes the focus two frames after it opens.
+        for _ in 0..2 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        key_down(cx, "enter", false);
+        assert_eq!(*chosen.borrow(), [0]);
+        for _ in 0..3 {
+            key_down(cx, "enter", true);
+        }
+        key_up(cx, "enter");
+        assert!(!menu_is_open(cx));
+        assert_eq!(*chosen.borrow(), [0]);
     }
 
     #[gpui::test]

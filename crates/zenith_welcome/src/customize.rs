@@ -22,7 +22,7 @@ type Choice = (SharedString, bool, Rc<dyn Fn(&mut App)>);
 
 pub fn render_customize(cx: &mut App) -> impl IntoElement {
     // Page controls start after the nav (1 to 5), as on Plugins and Learn. The two dropdowns
-    // are `zenith_ui::Select`, which fixes its own tab index.
+    // are `zenith_ui::Select` in a tab group each.
     let theme_name = cx.theme().name.clone();
     let themes: Vec<Choice> = theme::ThemeRegistry::global(cx)
         .list_names()
@@ -168,8 +168,7 @@ fn dropdown(
     tab_index: isize,
     choices: Vec<Choice>,
 ) -> impl IntoElement {
-    // `Select` fixes its own tab index at 0, which would put it before the nav. A tab group
-    // gives it a place in the page order (`tab_index`) without touching the kit.
+    // A tab group gives the dropdown its place in the page order (`tab_index`).
     div()
         .id(SharedString::from(format!("{id}-tab-group")))
         .tab_group()
