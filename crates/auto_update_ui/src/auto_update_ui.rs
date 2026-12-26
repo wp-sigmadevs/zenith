@@ -33,7 +33,7 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
-    notify_if_app_was_updated(cx);
+    // Zenith: `zenith_about::updated` shows this instead of `notify_if_app_was_updated`.
     cx.observe_new(|workspace: &mut Workspace, _window, cx| {
         workspace.register_action(|workspace, _: &ViewReleaseNotesLocally, window, cx| {
             view_release_notes_locally(workspace, window, cx);
