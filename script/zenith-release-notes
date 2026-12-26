@@ -18,7 +18,7 @@ f="$dir/zenith-v$v.md"
 [[ -f "$tpl" ]] || die "missing template: $tpl"
 
 # Code fences (``` or ~~~) are tracked so a `## ` line inside one neither starts nor ends the section; an unclosed fence exits 1.
-body=$(awk '/^ *(```|~~~)/{c=!c; if(f)print; next} !f&&!c&&/^## Release body[[:space:]]*$/{f=1;next} f&&!c&&/^ *##([ \t]|$)/{exit} f{print} END{exit c}' "$f") || die "unclosed code fence in $f"
+body=$(awk '/^ *(```|~~~)/{c=!c; if(f)print; next} !f&&!c&&/^## Release body[[:space:]]*$/{f=1;next} f&&!c&&/^ *##([ \t\r]|$)/{exit} f{print} END{exit c}' "$f") || die "unclosed code fence in $f"
 grep -q '[^[:space:]]' <<<"$body" || die "empty release body in $f"
 [[ $(printf '%s' "$body" | wc -c) -lt 100000 ]] || die "release body too large in $f"
 if grep -q 'UNVERIFIED' <<<"$body"; then die "release body in $f still contains UNVERIFIED"; fi
