@@ -37,7 +37,9 @@ Xcode notes from the work machine:
 
 ## 2. State
 
-**Update 2026-12-24 (home, night):** the brief is `.claude/handoff-66613f4f-9ddf-44f0-9dcc-8ea4de3b68ab.md`. The Zed merge to `61d40031a8` is finished on `sync/upstream-61d4003`: reviews have no open MUST, and the app check of a dev build found nothing broken by the merge (it covered Search Everywhere, Recent Files, menus, terminal glyphs, Bangla and the trust dialog). It is not in `ui/00-design-tokens` until the owner says so.
+**Update 2026-12-26 (home, evening):** Settings follows the design boards (last commit `99f5fc9cd2`), and What's New, the update fallback, the shared look and Resume Session for terminal tabs are in; all pushed to `ui/00-design-tokens`. The current brief is named in the next line. Beta.5 is on hold.
+
+**Update 2026-12-24 (home, night):** the brief is `.claude/handoff-8f266f42-c9a1-49bb-aa3e-5b54d4cb7ecc.md`. The Zed merge to `61d40031a8` is finished on `sync/upstream-61d4003`: reviews have no open MUST, and the app check of a dev build found nothing broken by the merge (it covered Search Everywhere, Recent Files, menus, terminal glyphs, Bangla and the trust dialog). It is not in `ui/00-design-tokens` until the owner says so.
 
 **Update 2026-12-24 (office):** `zenith-v0.2.0-beta.4` is published (`7317626055` on `main`, PRs #33 and #34). One colleague updated from beta.3 inside the app; another got the GitHub rate-limit message. Next: the beta.5 list in §4.
 
@@ -124,7 +126,7 @@ Full list with shas: archive §4. Open items:
 
 ```
 cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
-> Read HANDOFF.md, CLAUDE.md and .claude/handoff-66613f4f-9ddf-44f0-9dcc-8ea4de3b68ab.md (the current brief). Never build/bundle unless the owner says so in that message; ask about §4 step 0.
+> Read HANDOFF.md, CLAUDE.md and .claude/handoff-8f266f42-c9a1-49bb-aa3e-5b54d4cb7ecc.md (the current brief). Never build/bundle unless the owner says so in that message; ask about §4 step 0.
 ```
 
 ## 2026-12-12 status (home machine): Trust 9.2-9.3 built

@@ -1,4 +1,4 @@
-<!-- Working notes of the merge agent (Sonnet), 2026-12-24. The summary and next steps are in .claude/handoff-66613f4f-9ddf-44f0-9dcc-8ea4de3b68ab.md. -->
+<!-- Working notes of the merge agent (Sonnet), 2026-12-24. The summary and next steps are in .claude/handoff-8f266f42-c9a1-49bb-aa3e-5b54d4cb7ecc.md. -->
 
 # Upstream merge 61d40031a8: state (branch sync/upstream-61d4003)
 
