@@ -229,8 +229,16 @@ fn save_job(
         .session
         .is_none()
         .then(|| zenith_resume::running(view, cx));
+    let config = zenith_resume::config_dir(cx);
     cx.global_mut::<SavedText>().views.get_mut(&id)?.changed = false;
     Some(move |dir: &Path| {
+        let session = session.map(|running| {
+            running.filter(|session| {
+                !config
+                    .as_deref()
+                    .is_some_and(|config| session.is_unused(config))
+            })
+        });
         match session {
             None => {}
             Some(None) => remove(&dir.join(session_file(&file))),

@@ -1172,6 +1172,19 @@ mod tests {
             std::fs::write(file, text).unwrap();
         }
         if let Some(session) = cx.update(|cx| cx.try_global::<OldSession>().map(|old| old.0)) {
+            // These tests resume: the shell must not find the real Claude Code.
+            cx.update(|cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        let terminal = settings.terminal.get_or_insert_default();
+                        terminal.project.shell = Some(settings::Shell::WithArguments {
+                            program: "/bin/sh".into(),
+                            args: vec!["-c".into(), "PATH=/nowhere exec /bin/sh".into()],
+                            title_override: None,
+                        });
+                    });
+                });
+            });
             for tab in [101, 102] {
                 let file = text_dir.join(format!("{}-{tab}.session", i64::from(id)));
                 std::fs::write(file, session).unwrap();
@@ -1584,13 +1597,13 @@ mod tests {
             |cx: &mut TestAppContext| terminal.read_with(cx, |terminal, _| terminal.pid().unwrap());
         let shell = front(cx);
         let id = "3f2a91c4-0b1d-4e2f-8a3b-5c6d7e8f9a0b";
-        let write_record = |pid| {
-            let record = format!(r#"{{"pid":{pid},"sessionId":"{id}","name":"orders-n+1"}}"#);
+        let write_record = |pid, more: &str| {
+            let record = format!(r#"{{"pid":{pid},"sessionId":"{id}","name":"orders-n+1"{more}}}"#);
             let file = config.path().join("sessions").join(format!("{pid}.json"));
             std::fs::write(file, record).unwrap();
         };
         // Left over from a crash, and the shell got the same number.
-        write_record(shell);
+        write_record(shell, "");
         type_command(&views[0], cx).await;
         assert_eq!(front(cx), shell);
         cx.update(zenith_restore_text::finish).await;
@@ -1612,7 +1625,23 @@ mod tests {
         cx.update(zenith_restore_text::finish).await;
         assert_eq!(sessions(&dir), Vec::<String>::new());
 
-        write_record(pid);
+        write_record(pid, "");
+        // Nothing was asked yet: Claude Code could not resume it.
+        let conversations = config.path().join("projects/demo");
+        std::fs::create_dir_all(&conversations).unwrap();
+        terminal.update(cx, |terminal, _| terminal.input(&b"x"[..]));
+        settle(cx).await;
+        cx.update(zenith_restore_text::finish).await;
+        assert_eq!(sessions(&dir), Vec::<String>::new());
+        // Asked, by Claude Code's own record.
+        write_record(pid, r#","promptedAt":1"#);
+        terminal.update(cx, |terminal, _| terminal.input(&b"x"[..]));
+        settle(cx).await;
+        cx.update(zenith_restore_text::finish).await;
+        assert_eq!(sessions(&dir), [SESSION]);
+        // Asked, by its conversation file.
+        write_record(pid, "");
+        std::fs::write(conversations.join(format!("{id}.jsonl")), "{}").unwrap();
         terminal.update(cx, |terminal, _| terminal.input(&b"x"[..]));
         settle(cx).await;
         cx.update(zenith_restore_text::finish).await;
@@ -1706,6 +1735,19 @@ mod tests {
                 zenith_restore_text::offer_session(view, 900, session, cx);
             })
         };
+        let tab_updates = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = tab_updates.clone();
+        cx.update(|cx| {
+            cx.subscribe(
+                &views[1],
+                move |_, event: &workspace::item::ItemEvent, _| {
+                    if matches!(event, workspace::item::ItemEvent::UpdateTab) {
+                        count.set(count.get() + 1);
+                    }
+                },
+            )
+            .detach();
+        });
         std::fs::write(&old, SESSION).unwrap();
         // A folder in the place of the new file makes the write fail.
         let new = text.join(format!("{id}-{}.session", views[1].entity_id().as_u64()));
@@ -1713,6 +1755,7 @@ mod tests {
         offer(cx);
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&old).unwrap(), SESSION);
+        assert_eq!(tab_updates.get(), 1);
 
         std::fs::remove_dir(&new).unwrap();
         offer(cx);
@@ -1726,28 +1769,80 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn the_bar_is_drawn_and_its_close_button_ends_the_offer(cx: &mut TestAppContext) {
+    async fn the_bar_is_drawn_and_each_way_to_answer_it_works(cx: &mut TestAppContext) {
+        use workspace::item::ItemEvent;
+
         cx.update(|cx| cx.set_global(OldSession(SESSION)));
-        let (_dir, window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
-        window
-            .update(cx, |multi_workspace, window, cx| {
-                let workspace = multi_workspace.workspace().clone();
-                workspace.update(cx, |workspace, cx| {
-                    workspace.focus_panel::<TerminalPanel>(window, cx)
-                });
+        let tab = |view: &Entity<TerminalView>, cx: &mut TestAppContext| {
+            view.read_with(cx, |view, cx| {
+                let (icon, color) = (ui::IconName::Terminal, ui::Color::Muted);
+                crate::zenith_agent_tab::label(view, "zsh".into(), icon, color, cx).0
             })
-            .unwrap();
-        settle(cx).await;
-        let mut visual = VisualTestContext::from_window(window.into(), cx);
-        visual.run_until_parked();
-        let bar = visual.debug_bounds("terminal-resume-bar").unwrap();
-        assert_eq!(bar.size.height, gpui::px(44.));
-        // Inside the button: 24 px wide, 10 px from the edge.
-        let close = gpui::point(bar.right() - gpui::px(22.), bar.center().y);
-        visual.simulate_click(close, gpui::Modifiers::default());
-        visual.run_until_parked();
-        assert!(visual.debug_bounds("terminal-resume-bar").is_none());
-        assert_eq!(offered(&views[0], cx), None);
-        assert!(offered(&views[1], cx).is_some());
+        };
+        for way in ["close button", "resume button", "dismiss command"] {
+            let (_dir, window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+            window
+                .update(cx, |multi_workspace, window, cx| {
+                    let workspace = multi_workspace.workspace().clone();
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.focus_panel::<TerminalPanel>(window, cx)
+                    });
+                })
+                .unwrap();
+            settle(cx).await;
+            assert_eq!(tab(&views[0], cx), "claude · orders-n+1");
+            let tab_updates = std::rc::Rc::new(std::cell::Cell::new(0));
+            let count = tab_updates.clone();
+            cx.update(|cx| {
+                cx.subscribe(&views[1], move |_, event: &ItemEvent, _| {
+                    if matches!(event, ItemEvent::UpdateTab) {
+                        count.set(count.get() + 1);
+                    }
+                })
+                .detach();
+            });
+            let terminal = views[0].read_with(cx, |view, _| view.terminal().clone());
+            terminal.update(cx, |terminal, _| terminal.take_pty_write_log());
+
+            let mut visual = VisualTestContext::from_window(window.into(), cx);
+            visual.run_until_parked();
+            let bar = visual.debug_bounds("terminal-resume-bar").unwrap();
+            assert_eq!(bar.size.height, gpui::px(44.));
+            // From the edge: 10 px, the close button of 24 px, 10 px, the resume button.
+            let from_edge = |x| gpui::point(bar.right() - gpui::px(x), bar.center().y);
+            match way {
+                "close button" => visual.simulate_click(from_edge(22.), Default::default()),
+                "resume button" => visual.simulate_click(from_edge(70.), Default::default()),
+                _ => visual.dispatch_action(zed_actions::zenith_terminal::DismissSession),
+            }
+            assert!(
+                visual.debug_bounds("terminal-resume-bar").is_none(),
+                "{way}"
+            );
+            let sent = terminal.update(cx, |terminal, _| terminal.take_pty_write_log());
+            let sent = String::from_utf8(sent.concat()).unwrap();
+            assert_eq!(sent.contains("claude --resume"), way == "resume button");
+            assert_eq!(offered(&views[0], cx), None, "{way}");
+            assert_eq!(tab(&views[0], cx), "zsh");
+            assert!(offered(&views[1], cx).is_some());
+
+            if way == "resume button" {
+                for _ in 0..20 {
+                    settle(cx).await;
+                    if shown_text(&views[0], cx).contains("not found") {
+                        break;
+                    }
+                }
+                let text = shown_text(&views[0], cx);
+                assert!(text.contains("not found"), "ran the real one? {text:?}");
+            }
+
+            // The tab behind it is not redrawn by anything else.
+            assert_eq!(tab_updates.get(), 0);
+            views[1].update(cx, |view, cx| {
+                zenith_restore_text::take_session(view, cx);
+            });
+            assert_eq!(tab_updates.get(), 1);
+        }
     }
 }

@@ -1031,6 +1031,8 @@ pub mod zenith_terminal {
             ClearSavedText,
             /// Continues the Claude Code session that was open in this terminal tab before the restart.
             ResumeSession,
+            /// Hides the offer to continue the Claude Code session of this terminal tab.
+            DismissSession,
         ]
     );
 }

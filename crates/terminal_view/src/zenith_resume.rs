@@ -5,12 +5,15 @@
 //! documented: without it, or when it looks different, the button opens Claude Code's own list.
 //! The session is saved next to the tab's old text, see `zenith_restore_text`.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use gpui::{AnyElement, App, Context, Entity, Focusable as _, Role, Stateful, Window};
 use serde::{Deserialize, Serialize};
 use ui::prelude::*;
-use zed_actions::zenith_terminal::ResumeSession;
+use zed_actions::zenith_terminal::{DismissSession, ResumeSession};
 use zenith_ui::{ZButton, ZButtonVariant, tokens};
 
 use crate::{TerminalView, zenith_agent_tab, zenith_restore_text};
@@ -23,6 +26,9 @@ pub(crate) struct Session {
     pub id: Option<String>,
     #[serde(default)]
     pub name: String,
+    /// Something was asked in it, by Claude Code's own record.
+    #[serde(skip)]
+    pub prompted: bool,
 }
 
 impl Session {
@@ -32,6 +38,7 @@ impl Session {
         Some(Self {
             id: session.id.filter(|id| is_uuid(id)),
             name: zenith_agent_tab::sanitize(&session.name),
+            prompted: true,
         })
     }
 
@@ -41,6 +48,22 @@ impl Session {
         } else {
             format!("claude · {}", self.name)
         }
+    }
+
+    /// Nothing was asked in this session yet. Claude Code then has no conversation file
+    /// (`<config>/projects/<folder>/<id>.jsonl`) and cannot resume it. Both signs must agree: if
+    /// Claude Code changes one of them, the offer stays.
+    pub(crate) fn is_unused(&self, config: &Path) -> bool {
+        if self.prompted {
+            return false;
+        }
+        let (Some(id), Ok(folders)) = (&self.id, fs::read_dir(config.join("projects"))) else {
+            return false;
+        };
+        let file = format!("{id}.jsonl");
+        !folders
+            .flatten()
+            .any(|folder| folder.path().join(&file).exists())
     }
 
     fn command(&self) -> String {
@@ -67,6 +90,7 @@ struct Record {
     session_id: String,
     #[serde(default)]
     name: String,
+    prompted_at: Option<serde::de::IgnoredAny>,
 }
 
 #[cfg(test)]
@@ -75,7 +99,7 @@ pub(crate) struct TestConfigDir(pub PathBuf);
 #[cfg(test)]
 impl gpui::Global for TestConfigDir {}
 
-fn config_dir(_cx: &App) -> Option<PathBuf> {
+pub(crate) fn config_dir(_cx: &App) -> Option<PathBuf> {
     #[cfg(test)]
     return Some(_cx.try_global::<TestConfigDir>()?.0.clone());
     #[cfg(not(test))]
@@ -85,7 +109,7 @@ fn config_dir(_cx: &App) -> Option<PathBuf> {
         .or_else(|| Some(dirs::home_dir()?.join(".claude")))
 }
 
-fn read_record(path: &std::path::Path, pid: u32) -> Option<Record> {
+fn read_record(path: &Path, pid: u32) -> Option<Record> {
     let metadata = fs::symlink_metadata(path).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES {
         return None;
@@ -109,11 +133,16 @@ pub(crate) fn running(view: &TerminalView, cx: &App) -> Option<Session> {
     match record {
         Some(record) => Some(Session {
             id: Some(record.session_id),
+            prompted: record.prompted_at.is_some(),
             name: shown
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| zenith_agent_tab::sanitize(&record.name)),
         }),
-        None => shown.map(|name| Session { id: None, name }),
+        None => shown.map(|name| Session {
+            id: None,
+            name,
+            prompted: true,
+        }),
     }
 }
 
@@ -126,6 +155,11 @@ pub(crate) fn resume(view: &mut TerminalView, window: &mut Window, cx: &mut Cont
     let input = format!("{clear}{}\r", session.command());
     view.terminal
         .update(cx, |terminal, _| terminal.input(input.into_bytes()));
+    window.focus(&view.focus_handle(cx), cx);
+}
+
+fn dismiss(view: &mut TerminalView, window: &mut Window, cx: &mut Context<TerminalView>) {
+    zenith_restore_text::take_session(view, cx);
     window.focus(&view.focus_handle(cx), cx);
 }
 
@@ -148,6 +182,9 @@ impl WithResumeBar for Stateful<gpui::Div> {
         v_flex()
             .size_full()
             .on_action(cx.listener(|view, _: &ResumeSession, window, cx| resume(view, window, cx)))
+            .on_action(
+                cx.listener(|view, _: &DismissSession, window, cx| dismiss(view, window, cx)),
+            )
             .child(div().flex_1().min_h_0().w_full().child(self))
             .child(bar(&session, cx.entity(), cx))
             .into_any_element()
@@ -165,7 +202,7 @@ fn bar(session: &Session, view: Entity<TerminalView>, cx: &App) -> impl IntoElem
     } else {
         " was open in this tab".into()
     };
-    let dismiss = view.clone();
+    let dismissed = view.clone();
     h_flex()
         .id("terminal-resume-bar")
         .debug_selector(|| "terminal-resume-bar".into())
@@ -218,10 +255,7 @@ fn bar(session: &Session, view: Entity<TerminalView>, cx: &App) -> impl IntoElem
                 ZButtonVariant::Ghost,
             )
             .on_click(move |_, window, cx| {
-                dismiss.update(cx, |view, cx| {
-                    zenith_restore_text::take_session(view, cx);
-                    window.focus(&view.focus_handle(cx), cx);
-                })
+                dismissed.update(cx, |view, cx| dismiss(view, window, cx))
             }),
         )
 }
@@ -248,6 +282,32 @@ mod tests {
             assert_eq!(read(id).command(), "claude --resume");
         }
         assert_eq!(Session::from_json("no json"), None);
+    }
+
+    #[test]
+    fn a_session_is_unused_only_when_both_signs_agree() {
+        let config = tempfile::tempdir().unwrap();
+        let session = |id: Option<&str>, prompted| Session {
+            id: id.map(Into::into),
+            name: String::new(),
+            prompted,
+        };
+        let unused = |id, prompted| session(id, prompted).is_unused(config.path());
+        assert!(!unused(Some(ID), false), "no projects folder");
+        let folder = config.path().join("projects/demo");
+        fs::create_dir_all(&folder).unwrap();
+        assert!(unused(Some(ID), false));
+        assert!(!unused(Some(ID), true));
+        assert!(!unused(None, false));
+        fs::write(folder.join(format!("{ID}.jsonl")), "").unwrap();
+        assert!(!unused(Some(ID), false));
+
+        let path = config.path().join("7.json");
+        for (field, prompted) in [("", false), (r#","promptedAt":1798270470478"#, true)] {
+            fs::write(&path, format!(r#"{{"pid":7,"sessionId":"{ID}"{field}}}"#)).unwrap();
+            let record = read_record(&path, 7).unwrap();
+            assert_eq!(record.prompted_at.is_some(), prompted);
+        }
     }
 
     #[test]
