@@ -942,7 +942,12 @@ pub struct SettingsObserver {
 impl SettingsObserver {
     pub fn init(client: &AnyProtoClient) {
         client.add_entity_message_handler(Self::handle_update_worktree_settings);
-        client.add_entity_message_handler(Self::handle_update_user_settings);
+    }
+
+    /// Zenith: user settings only go from the client to the headless server.
+    pub fn init_headless(session: &AnyProtoClient) {
+        Self::init(session);
+        session.add_entity_message_handler(Self::handle_update_user_settings);
     }
 
     pub fn new_local(
