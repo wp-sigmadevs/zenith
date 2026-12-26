@@ -888,10 +888,10 @@ mod tests {
     #[gpui::test]
     async fn when_opened_closed_panel_starts_the_shown_tab_of_each_split(cx: &mut TestAppContext) {
         let (window, workspace, id) = setup(cx, Some(ZenithTerminalRestore::WhenOpened)).await;
-        let pane = |active, children: Vec<u64>| {
+        let pane = |active, active_item, children: Vec<u64>| {
             SerializedPaneGroup::Pane(SerializedPane {
                 active,
-                active_item: children.last().copied(),
+                active_item: Some(active_item),
                 children,
                 pinned_count: 0,
             })
@@ -900,7 +900,10 @@ mod tests {
             items: SerializedItems::WithSplits(SerializedPaneGroup::Group {
                 axis: SerializedAxis(gpui::Axis::Horizontal),
                 flexes: None,
-                children: vec![pane(true, vec![101, 102]), pane(false, vec![103, 104, 105])],
+                children: vec![
+                    pane(true, 101, vec![101, 102]),
+                    pane(false, 104, vec![103, 104, 105]),
+                ],
             }),
             active_item_id: None,
         };
@@ -932,7 +935,8 @@ mod tests {
                 })
                 .collect()
         });
-        assert_eq!(shells, [only(2, &[1]), only(3, &[2])]);
+        // The tab that was active, not the last one.
+        assert_eq!(shells, [only(2, &[0]), only(3, &[1])]);
     }
 
     #[gpui::test]

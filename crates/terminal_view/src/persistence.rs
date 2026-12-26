@@ -15,8 +15,8 @@ use db::{
     sqlez_macros::sql,
 };
 use workspace::{
-    ItemHandle, ItemId, Member, Pane, PaneAxis, PaneGroup, SerializableItem as _, SplitDirection,
-    Workspace, WorkspaceDb, WorkspaceId,
+    ItemId, Member, Pane, PaneAxis, PaneGroup, SerializableItem as _, SplitDirection, Workspace,
+    WorkspaceDb, WorkspaceId,
 };
 
 use crate::{
@@ -173,15 +173,15 @@ pub(crate) fn deserialize_terminal_panel(
 
 fn populate_pane_items(
     pane: &mut Pane,
-    items: Vec<Entity<TerminalView>>,
+    items: Vec<(u64, Entity<TerminalView>)>,
     active_item: Option<u64>,
     window: &mut Window,
     cx: &mut Context<Pane>,
 ) {
     let interim_active_item = (pane.items_len() > 0).then(|| pane.active_item()).flatten();
     let mut active_item_index = None;
-    for (item_index, item) in (pane.items_len()..).zip(items) {
-        if Some(item.item_id().as_u64()) == active_item {
+    for (item_index, (saved_id, item)) in (pane.items_len()..).zip(items) {
+        if Some(saved_id) == active_item {
             active_item_index = Some(item_index);
         }
         pane.add_item(Box::new(item), false, false, None, window, cx);
@@ -318,19 +318,21 @@ fn deserialize_terminal_views(
     workspace: WeakEntity<Workspace>,
     item_ids: &[u64],
     cx: &mut AsyncWindowContext,
-) -> impl Future<Output = Vec<Entity<TerminalView>>> + use<> {
-    let deserialized_items = join_all(item_ids.iter().filter_map(|item_id| {
-        cx.update(|window, cx| {
+) -> impl Future<Output = Vec<(u64, Entity<TerminalView>)>> + use<> {
+    // Zenith: a restored tab gets a new id, so its saved id comes along to find the active one.
+    let deserialized_items = join_all(item_ids.iter().copied().filter_map(|item_id| {
+        let task = cx.update(|window, cx| {
             TerminalView::deserialize(
                 project.clone(),
                 workspace.clone(),
                 workspace_id,
-                *item_id,
+                item_id,
                 window,
                 cx,
             )
-        })
-        .ok()
+        });
+        let task = task.ok()?;
+        Some(async move { anyhow::Ok((item_id, task.await?)) })
     }));
     async move {
         deserialized_items
