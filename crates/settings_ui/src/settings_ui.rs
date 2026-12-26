@@ -2850,13 +2850,12 @@ impl SettingsWindow {
 
         let file_button =
             |ix, file: &SettingsUiFile, focus_handle, cx: &mut Context<SettingsWindow>| {
-                Button::new(
+                zenith_pages::Segment::new(
                     ix,
                     self.display_name(&file)
                         .expect("Files should always have a name"),
                 )
                 .toggle_state(file == &self.current_file)
-                .selected_style(ButtonStyle::Tinted(ui::TintColor::Accent))
                 .track_focus(focus_handle)
                 .on_click(cx.listener({
                     let focus_handle = focus_handle.clone();
@@ -2896,7 +2895,7 @@ impl SettingsWindow {
             .tab_index(HEADER_GROUP_TAB_INDEX)
             .child(
                 h_flex()
-                    .gap_1()
+                    .map(|row| zenith_pages::file_trough(row, cx))
                     .children(
                         self.files.iter().enumerate().take(OVERFLOW_LIMIT).map(
                             |(ix, (file, focus_handle))| file_button(ix, file, focus_handle, cx),
@@ -4133,7 +4132,7 @@ impl SettingsWindow {
             .gap_4()
             .flex_1()
             .min_w_0()
-            .bg(cx.theme().colors().editor_background)
+            .map(|page| zenith_pages::page_frame(page, cx))
             .child(
                 v_flex()
                     .px_8()

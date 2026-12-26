@@ -1,9 +1,11 @@
 //! Zenith's own rows in the settings window. Each section is one function that `page_data.rs`
 //! lists in a single line, so upstream's file stays untouched apart from that line.
 
+mod header;
 mod nav;
 mod row;
 
+pub(crate) use header::{Segment, file_trough, page_frame};
 pub(crate) use nav::{NavRow, nav_footer, nav_frame, search_box};
 pub(crate) use row::{page_title, section_label};
 

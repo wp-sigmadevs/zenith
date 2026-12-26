@@ -219,6 +219,12 @@ Building `item_layout`:
 
 **Screenshots:** no project, one project, four folders with the menu open, a long name at 650 px.
 
+**As built (2026-12-26):**
+- Names over 10 characters get a tooltip and shrink in a narrow window.
+- In high contrast the selected segment has a stronger border (`text_muted`). No test covers it.
+- `pb_10()` is still upstream's. The accent bar of a section's last modified row therefore runs through the space below it. Changing it to padding plus margin breaks rows with sub-fields (`pb_4` no longer replaces it all), so a fix needs two places.
+- Not measured: the place of "Edit in settings.json" at the 650 px minimum width.
+
 ### ST2c. Dropdown and pickers (needs Q1)
 
 | File | Change |
