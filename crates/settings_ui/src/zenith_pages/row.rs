@@ -91,9 +91,14 @@ impl RenderOnce for SettingRow {
             }))
             .when_some(self.modified_in, |this, modified_in| {
                 this.child(
-                    Label::new(format!("\u{2014}  Modified in {modified_in}"))
-                        .color(Color::Muted)
-                        .size(LabelSize::Small),
+                    div()
+                        .min_w_0()
+                        .debug_selector(|| "zenith-settings-modified-in".into())
+                        .child(
+                            Label::new(format!("\u{2014}  Modified in {modified_in}"))
+                                .color(Color::Muted)
+                                .size(LabelSize::Small),
+                        ),
                 )
             })
             .when_some(self.key, |this, key| {

@@ -38,8 +38,7 @@ use std::{
 use theme_settings::ThemeSettings;
 use ui::{
     Banner, ContextMenu, Divider, DropdownMenu, DropdownStyle, IconButtonShape, KeyBinding,
-    KeybindingHint, PopoverMenu, Scrollbars, Switch, Tooltip, TreeViewItem, WithScrollbar,
-    prelude::*,
+    KeybindingHint, PopoverMenu, Scrollbars, Switch, Tooltip, WithScrollbar, prelude::*,
 };
 
 use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
@@ -71,7 +70,7 @@ const HEADER_GROUP_TAB_INDEX: isize = 3;
 const CONTENT_CONTAINER_TAB_INDEX: isize = 4;
 const CONTENT_GROUP_TAB_INDEX: isize = 5;
 
-const SIDEBAR_WIDTH: Pixels = px(226.);
+const SIDEBAR_WIDTH: Pixels = px(250.);
 const CONTENT_MIN_WIDTH: Pixels = px(400.);
 
 actions!(
@@ -3220,8 +3219,8 @@ impl SettingsWindow {
             .flex_none()
             .border_r_1()
             .border_color(cx.theme().colors().border)
-            .bg(cx.theme().colors().panel_background)
-            .child(self.render_search(window, cx))
+            .map(|nav| zenith_pages::nav_frame(nav, cx))
+            .child(zenith_pages::search_box(self.render_search(window, cx), cx))
             .child(
                 v_flex()
                     .id("settings-ui-nav")
@@ -3241,7 +3240,7 @@ impl SettingsWindow {
                                     .skip(range.start.saturating_sub(1))
                                     .take(range.len())
                                     .map(|(entry_index, entry)| {
-                                        TreeViewItem::new(
+                                        zenith_pages::NavRow::new(
                                             ("settings-ui-navbar-entry", entry_index),
                                             entry.title,
                                         )
@@ -3302,6 +3301,7 @@ impl SettingsWindow {
             )
             .child(
                 h_flex()
+                    .map(|footer| zenith_pages::nav_footer(footer, window, cx))
                     .w_full()
                     .h_8()
                     .p_2()
@@ -3635,8 +3635,7 @@ impl SettingsWindow {
                         .px_8()
                         .when(settings_window.sub_page_stack.is_empty(), |element| {
                             element.when_some(root_nav_label, |element, title| {
-                                element
-                                    .child(zenith_pages::page_title(title))
+                                element.child(zenith_pages::page_title(title))
                             })
                         })
                         .into_any_element();

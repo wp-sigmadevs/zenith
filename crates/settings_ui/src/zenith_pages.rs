@@ -1,8 +1,10 @@
 //! Zenith's own rows in the settings window. Each section is one function that `page_data.rs`
 //! lists in a single line, so upstream's file stays untouched apart from that line.
 
+mod nav;
 mod row;
 
+pub(crate) use nav::{NavRow, nav_footer, nav_frame, search_box};
 pub(crate) use row::{page_title, section_label};
 
 use crate::{
@@ -596,7 +598,7 @@ mod tests {
             let reset: Option<Box<dyn Fn(&mut Window, &mut App)>> = self
                 .modified
                 .then(|| Box::new(|_: &mut Window, _: &mut App| {}) as _);
-            let title = self.title;
+            let (title, modified) = (self.title, self.modified);
             let row = self.window.update(cx, |settings_window, cx| {
                 item_layout(
                     settings_window,
@@ -604,7 +606,7 @@ mod tests {
                     "Use tabs.",
                     control,
                     reset,
-                    None,
+                    modified.then(|| "apps/storefront/packages/checkout/settings".into()),
                     Some("hard_tabs"),
                     false,
                     cx,
@@ -720,6 +722,7 @@ mod tests {
         for selector in [
             "zenith-settings-title",
             "zenith-settings-badge-Modified",
+            "zenith-settings-modified-in",
             "zenith-settings-key",
         ] {
             let bounds = cx.debug_bounds(selector).unwrap();

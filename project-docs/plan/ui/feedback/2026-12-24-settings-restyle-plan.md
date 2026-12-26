@@ -191,6 +191,12 @@ Building `item_layout`:
 
 **Screenshots:** nav in dark, light and One Dark; a selected child; keyboard focus on a row; search focused.
 
+**As built (2026-12-26):**
+- `nav_footer` keeps the footer's space and only fades it, so the hint never covers the last row. It also shows in accessible mode.
+- The search border uses `focus::ring_accent`: the plain `border_focused` is about 1:1 on the sidebar in Gruvbox Dark.
+- The long "Modified in ..." label left over from ST2b wraps now.
+- Seen in the app in Driftwood; not in a light theme.
+
 ### ST1b. File switch and page frame (needs Q1)
 
 | `settings_ui.rs` | Change |

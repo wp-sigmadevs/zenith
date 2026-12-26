@@ -108,6 +108,21 @@ pub fn bg_field(cx: &App) -> Hsla {
     bg_field_for(cx.theme())
 }
 
+/// The deepest chrome (`bg-ring` on the boards): the border colour, where a dark theme has one
+/// darker than its background, else the panel background.
+pub fn bg_ring_for(theme: &Theme) -> Hsla {
+    let colors = theme.colors();
+    let ring = colors.border;
+    if theme.appearance().is_light()
+        || ring.a < 1.
+        || luminance(ring) >= luminance(colors.background)
+    {
+        colors.panel_background
+    } else {
+        ring
+    }
+}
+
 /// Warning text drawn on a panel or modal background.
 pub fn warn_soft(cx: &App) -> Hsla {
     if cx.theme().appearance().is_light() {

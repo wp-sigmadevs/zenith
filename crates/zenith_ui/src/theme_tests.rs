@@ -536,6 +536,21 @@ fn test_switch_colours_in_shipped_driftwood(cx: &mut TestAppContext) {
     });
 }
 
+/// The settings sidebar: the boards' ring colour in Driftwood, the panel's in a theme whose
+/// border is lighter than its page, and in a light one.
+#[gpui::test]
+fn test_ring_background(cx: &mut TestAppContext) {
+    shipped_driftwood(cx);
+    cx.update(|cx| {
+        assert_color_eq(crate::tokens::bg_ring_for(cx.theme()), c(0x1e1f22));
+        for name in ["One Dark", "One Light"] {
+            activate(cx, name);
+            let panel = cx.theme().colors().panel_background;
+            assert_eq!(crate::tokens::bg_ring_for(cx.theme()), panel, "{name}");
+        }
+    });
+}
+
 /// A theme file with little in it, as an importer writes it: "off" is not the default blue, and
 /// a translucent colour counts as it is painted.
 #[gpui::test]
