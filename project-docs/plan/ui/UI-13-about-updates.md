@@ -364,3 +364,11 @@ Why: the updater calls `api.github.com` without signing in, which GitHub limits 
    - the DMG size, which today comes from the API (`dmg_size`) and caps the download;
    - the existing rules stay: URLs built from constants, exact hosts, capped bodies, SHA-256, version and signature checks.
 3. **To check with 1:** the "limiting requests" message may also show when a proxy or firewall answers 403. If so, give that case its own words.
+
+## What's New as built (2026-12-26; plan: [feedback/2026-12-24-whats-new-plan.md](feedback/2026-12-24-whats-new-plan.md))
+
+- `zenith_about::notes` reads `project-docs/docs/release-notes` and accepts exactly what `script/zenith-whats-new-check` accepts (a test runs both on the same files). `whats_new.rs` is the page (board 61b), `updated.rs` the notice on the first start after an update, stored under `zenith-whats-new-seen`.
+- Open it from the notice, Help > What's New, the link in About, or the command palette.
+- `ZenithWhatsNew > Markdown` in the keymap repeats the page keys: after a click in the text the base keymap's context-less keys would win.
+- Seen in the app: the notice (dark), the page (dark and light, top part, 790 px and wider). Not seen: 420 px, the lower part of the page, the beta.3 table, the menu row and the About link.
+- Known limits: code fences nested in longer fences are misread, by the scripts too. A long code line scrolls by mouse only.
