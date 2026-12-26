@@ -321,6 +321,8 @@ pub enum IconName {
     ZenithShield,
     ZenithShieldCheck,
     ZenithBookCopy,
+    ZenithKey,
+    ZenithCloudSync,
 }
 
 impl IconName {
