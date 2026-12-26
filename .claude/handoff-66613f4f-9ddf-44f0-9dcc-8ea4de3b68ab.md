@@ -95,7 +95,7 @@ Plans are in `project-docs/plan/ui/feedback/`. All are approved. Their line numb
 
 0. The items in In Flight, then the **small beta.5 fixes**, done 2026-12-26: "Connect a model provider" (mockup 70) in place of the "Welcome to Zed AI" card, colour for the README, GitHub and justfile icons, gpui in the licence list. The bulb row needed nothing: Zed merges a project's `disable_ai` into the global value (`settings_store.rs`). The Opus read of `dev_container`, the remote code and dependency advisories is done.
 1. **What's New**: done 2026-12-26 (`70b5a4f72a`, `1faa7aeacb`, `ba17f2f194`; facts and what was not seen: end of `UI-13-about-updates.md`). Board 61b was drawn from the approved plan; the owner has not seen it yet. Left: W5 pictures (later).
-2. **Shared look** S1 → S3 → S4 (`2026-12-24-shared-look-plan.md`), one at a time.
+2. **Shared look** S1, S3, S4 (`2026-12-24-shared-look-plan.md`): done 2026-12-26, not pushed. Still to look at in the app: menus, toggles, tooltips, hover card, One Light, narrow split.
 3. **One test app for the owner**, then ux-reviewer (Opus) on screenshots. It also shows everything marked "no" in section 2; check Close Tab on a pinned tab, and that one ⌘W closes only one tab.
 4. **Update fallback** B5-2, then B5-3 (`2026-12-24-updater-rate-limit-plan.md`), T2 with Opus security reviews. The B5-3 review re-reads `refusal()` in `crates/zenith_about/src/check.rs`.
 5. **Settings restyle** ST2a, ST2b, ST1a, ST1b, ST2c (`2026-12-24-settings-restyle-plan.md`).

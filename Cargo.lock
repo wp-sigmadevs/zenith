@@ -24130,6 +24130,7 @@ dependencies = [
 name = "zenith_navbar"
 version = "0.1.0"
 dependencies = [
+ "breadcrumbs",
  "editor",
  "file_icons",
  "gpui",
@@ -24141,6 +24142,8 @@ dependencies = [
  "ui",
  "util",
  "workspace",
+ "zed_actions",
+ "zenith_ui",
 ]
 
 [[package]]

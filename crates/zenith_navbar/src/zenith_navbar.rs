@@ -3,6 +3,7 @@
 //! its children (a folder drills in, a file opens), the file lists its sibling files, a symbol
 //! lists its sibling symbols and jumps to the chosen one.
 
+mod crumbs;
 mod segments;
 #[cfg(test)]
 mod tests;
@@ -66,6 +67,7 @@ impl settings::Settings for NavbarSettings {
 }
 
 pub fn init(cx: &mut App) {
+    crumbs::init(cx);
     if !NavbarSettings::get_global(cx).enabled {
         return;
     }

@@ -110,6 +110,9 @@ impl Render for Toolbar {
         if !self.has_any_visible_items() {
             return div();
         }
+        if let Some(row) = self.zenith_crumb_row(cx) {
+            return row;
+        }
 
         let secondary_items = self.secondary_items().map(|item| item.to_any());
 
@@ -284,5 +287,51 @@ impl<T: ToolbarItemView> ToolbarItemViewHandle for Entity<T> {
 
     fn contribute_context(&self, context: &mut KeyContext, cx: &App) {
         self.read(cx).contribute_context(context, cx)
+    }
+}
+
+impl Toolbar {
+    /// Zenith: the boards' low breadcrumb row, with any search bar or banner below it. `None` keeps
+    /// the stock toolbar, which has room for buttons beside the path.
+    fn zenith_crumb_row(&self, cx: &App) -> Option<Div> {
+        let mut left = self.left_items();
+        let crumbs = left.next()?;
+        let is_path = self
+            .active_item
+            .as_ref()
+            .is_some_and(|item| item.breadcrumb_location(cx) == ToolbarItemLocation::PrimaryLeft);
+        if !cx.has_global::<crate::IslandsActive>()
+            || !is_path
+            || left.next().is_some()
+            || self.right_items().next().is_some()
+        {
+            return None;
+        }
+        let row = h_flex()
+            .debug_selector(|| "zenith-breadcrumb-row".into())
+            .h(zenith_ui::tokens::H_CRUMB)
+            .flex_none()
+            .px(px(12.))
+            .overflow_x_hidden()
+            .child(crumbs.to_any());
+        let mut below = self.secondary_items().peekable();
+        Some(
+            v_flex()
+                .group("toolbar")
+                .relative()
+                .bg(cx.theme().colors().toolbar_background)
+                .child(row)
+                .when(below.peek().is_some(), |this| {
+                    this.child(
+                        v_flex()
+                            .py(DynamicSpacing::Base06.rems(cx))
+                            .px(DynamicSpacing::Base08.rems(cx))
+                            .gap(DynamicSpacing::Base06.rems(cx))
+                            .border_b_1()
+                            .border_color(cx.theme().colors().border_variant)
+                            .children(below.map(|item| item.to_any())),
+                    )
+                }),
+        )
     }
 }

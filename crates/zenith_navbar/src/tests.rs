@@ -11,13 +11,13 @@ use workspace::{AppState, MultiWorkspace, Workspace};
 
 use crate::{JumpToNavigationBar, NavBar, SelectNextSegment, SelectPreviousSegment, children};
 
-async fn setup(
+pub(crate) async fn setup(
     cx: &mut TestAppContext,
 ) -> (Entity<Project>, Entity<Workspace>, &mut VisualTestContext) {
     setup_with(cx, true).await
 }
 
-async fn setup_with(
+pub(crate) async fn setup_with(
     cx: &mut TestAppContext,
     enabled: bool,
 ) -> (Entity<Project>, Entity<Workspace>, &mut VisualTestContext) {

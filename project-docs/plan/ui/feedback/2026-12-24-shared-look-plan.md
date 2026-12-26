@@ -1,7 +1,7 @@
 <!-- Written by the lead-engineer agent (Opus), 2026-12-24; saved by the main session without the short summary that came before S1. -->
 # Shared look: chunks S1, S3 and S4
 
-> Status 2026-12-24: planned, not built. Owner, 2026-12-24: question 1 yes, show class and method in the breadcrumb row; question 2 not now, the board's toggle colours come with the Settings restyle (ST2).
+> Status 2026-12-26: S1 (`dd75e2151b`), S3 (`e1233c3e52`) and S4 are built; see "As built" in each part. Planned 2026-12-24. Owner, 2026-12-24: question 1 yes, show class and method in the breadcrumb row; question 2 not now, the board's toggle colours come with the Settings restyle (ST2).
 > Order: land the update switches first, then S1, S3, S4 one after another (S4 needs S1); one release build at the end.
 
 # S1. Theme values (T1)
@@ -284,6 +284,19 @@ A PHP file with the caret in a method; the same with Find open; a split pane abo
 - The code area loses 28 px.
 - The row grows by about 17 px when agent review starts on a file.
 - Labels include outline keywords ("class Assets"), as the bottom bar does; the boards show bare names.
+
+## As built (2026-12-26)
+`zenith_navbar/src/crumbs.rs` and `zenith_crumb_row` in `toolbar.rs`. Seen in the app (dark): `a.php › class CartService › function addItem`. Changes to the plan:
+- Diff tabs, and a file while its agent edits are under review, keep upstream's text: the check is `all_diff_hunks_expanded` on the buffer.
+- A file outside the project starts with `/`.
+- The width estimate follows the UI font size. The button's description says "Show symbol outline".
+
+Known limits:
+- The path is fitted to the editor's width of the frame before. In a narrow split the end can be cut until the next redraw.
+- Other buttons on the right of the toolbar are not subtracted from that width.
+- A terminal with `terminal.toolbar.breadcrumbs` on also gets the 28 px row.
+
+From the accessibility review, not done: pairs on the caret line under 4.5:1 (inlay hints 3.23, active line number 3.79, `property` syntax 2.69, hand-calculated); the "off" toggle track is almost invisible in Driftwood (ST2 outlines it); upstream buttons without an outline show keyboard focus only as a hover fill (1.28:1).
 
 ---
 

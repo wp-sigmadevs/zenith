@@ -245,6 +245,8 @@ cargo clippy -p <crates of the chunk> --tests -- -D warnings
 
 ### Chunk 4.4 (gated: only if the owner answers Q1 "board"): Breadcrumb row instead of the status-bar navbar
 
+> Replaced 2026-12-26 by S4 in `feedback/2026-12-24-shared-look-plan.md` (built). Do not run the steps below.
+
 - Files: EDIT `assets/settings/default.json` (2 lines), `crates/workspace/src/toolbar.rs` (1 line + appended block).
 - Steps:
   1. `default.json` anchor `    // Whether to show breadcrumbs. Off by default in Zenith: the path lives in the bottom navigation bar.` → `    // Whether to show breadcrumbs (Zenith: the row under the tabs, as the design board).`; next line `    "breadcrumbs": false,` → `    "breadcrumbs": true,`. In the `"navbar": {` block of `"zenith"` (`default.json:3072`): `      "enabled": true,` → `      "enabled": false,` (the navbar stays available in settings and the Tools menu).
