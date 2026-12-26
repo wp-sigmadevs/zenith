@@ -222,7 +222,7 @@ Building `item_layout`:
 **As built (2026-12-26):**
 - Names over 10 characters get a tooltip and shrink in a narrow window.
 - In high contrast the selected segment has a stronger border (`text_muted`). No test covers it.
-- `pb_10()` is still upstream's. The accent bar of a section's last modified row therefore runs through the space below it. Changing it to padding plus margin breaks rows with sub-fields (`pb_4` no longer replaces it all), so a fix needs two places.
+- The accent bar of a section's last modified row ran through the space below it. Fixed in `15902b3523`: the space stands outside the row, two more upstream places.
 - Not measured: the place of "Edit in settings.json" at the 650 px minimum width.
 
 ### ST2c. Dropdown and pickers (needs Q1)
@@ -254,7 +254,7 @@ Building `item_layout`:
 - `dropdown.rs` stays under `#[expect(dead_code)]`: clippy accepts it.
 - Expand and Collapse are only checked as offered: no test outside gpui can send them. Try them with VoiceOver.
 - Seen in the app in Driftwood (Appearance, Theme). Not seen: an open menu, a disabled row, a long value at 650 px, light themes.
-- Left: holding Enter on a picker opens, confirms and reopens its menu, because `Select` acts on `menu::Confirm` at key down. The font and theme pickers may then write the current value into settings.
+- Holding Enter on a picker opened, confirmed and reopened its menu. Fixed in `2f5a8e5fa4` (opens on key release) and `1125c3d4fc` (the font, theme and icon theme pickers close after a choice).
 - Left: the open border uses the raw `border_focused` (invisible in Gruvbox Dark), and a cut value has no tooltip.
 - Left: still upstream's look in `audio_input_output_setup.rs`, `edit_prediction_provider_setup.rs`, `llm_providers_page.rs`, the "+N" files menu and the sub-page scope picker.
 

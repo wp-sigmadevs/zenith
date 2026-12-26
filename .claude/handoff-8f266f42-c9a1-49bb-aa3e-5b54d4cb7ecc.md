@@ -1,48 +1,39 @@
-## Handoff — Zenith — 2026-12-26, home, evening
+## Handoff — Zenith — 2026-12-27, home, night, for the office session
 
-The only brief. It replaces `handoff-66613f4f-…`. For the Zed merge, its reviews and its measurements: `git show 99f5fc9cd2:.claude/handoff-66613f4f-9ddf-44f0-9dcc-8ea4de3b68ab.md`.
+The only brief. The task list is `.claude/office-tasks-2026-12-27.md`. The version before this one (Settings restyle, its measurements): `git show c5b923d41a:.claude/handoff-8f266f42-c9a1-49bb-aa3e-5b54d4cb7ecc.md`.
 
 ### Resume With
 
-> Read this file and the private memory `next-steps-2026-12-26`. We are on `ui/00-design-tokens` at home; `99f5fc9cd2` is pushed and the tree is clean. The recommendations below wait for the owner's yes: ask, then work down the list.
+> Read `.claude/office-tasks-2026-12-27.md`, then this file. We are on `ui/00-design-tokens`; the code is at `29bd34c8cd`, pushed, tree clean. Nothing is half-built. Do section 1 of the task list, then ask the owner which tasks of section 2 to start.
 
 ### Start With
 
-`/sc-status`, then `git status -sb`, `git log --oneline -8` and `df -g ~` (never build under 30 GiB).
+`git pull --ff-only origin ui/00-design-tokens`, `/sc-status`, then section 1 of the task list. Never build under 30 GiB free.
 
 ### Done
 
-- **Settings restyle**, all five parts: `33565b0516` switches, `9433771ede` rows and titles, `c6130e0320` sidebar and search, `d237d8937c` file switch and page, `99f5fc9cd2` dropdowns and pickers. Each part had an Opus review that ended in SHIP. Facts and leftovers: "As built" notes in `project-docs/plan/ui/feedback/2026-12-24-settings-restyle-plan.md`.
-- **Update fallback** when GitHub's limit is reached: `2884bfe7be`, `efc2edd64f`.
-- **Shared look** S1, S3, S4: `dd75e2151b`, `e1233c3e52`, `0288de35cb`.
-- **What's New** page and notice: `70b5a4f72a`, `1faa7aeacb`, `ba17f2f194`. Board 61b was drawn from the approved plan; the owner has not seen it.
-- **Small beta.5 fixes**: `2956cfec2f` to `307f9a32e9`, icon fix `cb123e20c8`.
-- **Terminal**: start `91af4d27a3`, old text `81e417031f`, active tab `229f9cc621`, Resume Session `e5d9ab3e86`, dismiss command `f24dac72ab`.
-- 21 commits pushed on the owner's word: `f24dac72ab..99f5fc9cd2`.
+Six commits, pushed on the owner's word (`c5b923d41a..29bd34c8cd`); the messages say what each does:
+
+- `a28104b7bf`, `29bd34c8cd`: remote projects. Opus reviews ended in SHIP.
+- `651b176eb2`: library updates, lock file only.
+- `2f5a8e5fa4`, `1125c3d4fc`: dropdowns open on key release; the font, theme and icon theme pickers close after a choice.
+- `15902b3523`: the accent bar ends with its row.
+- The private report is sent (2026-12-26).
 
 ### In Flight
 
 Nothing half-built. No uncommitted code.
 
-### Recommendations, in order (noted 2026-12-26; the owner has not said yes)
+### Next
 
-1. **Private item first:** see the private memories `next-steps-2026-12-26` and `remote-host-gap`. Keep its content out of this repo.
-2. **Library updates** listed in the same memory. They download new code: owner's OK needed.
-3. **Dropdown bugs** in `crates/zenith_ui/src/field.rs` (`Select`), small, one chunk:
-   - Holding Enter opens, confirms and reopens the menu, because `Select` acts on `menu::Confirm` at key down. The font and theme pickers may then write the current value into settings. Removing the handler alone is not enough to check: Welcome uses `Select` too, and a parent dialog may take Enter.
-   - The open border uses the raw `border_focused`, about invisible in Gruvbox Dark. Use `focus::ring_accent`.
-4. **Long accent bar** on a section's last modified row (`apply_padding` in `settings_ui.rs`). Needs two more upstream places: owner's OK. See Rejected below for the one-place version.
-5. **Old dropdown look** left in `pages/audio_input_output_setup.rs`, `pages/edit_prediction_provider_setup.rs`, `pages/llm_providers_page.rs`, the "+N" files menu and the sub-page scope picker.
-6. **One test app for the owner**, then ux-reviewer (Opus) on screenshots: light themes, high contrast, an open menu, several project folders, 650 px width, tooltips, hover card, Find, diff, terminal colours, narrow split, What's New, and Close Tab on a pinned tab.
-7. Then P1-P5 and the panels (`2026-12-24-mockup-gap-audit.md`).
-8. Beta.5: **on hold**, the owner says when.
+In `.claude/office-tasks-2026-12-27.md`, in order. Beta.5 stays **on hold** until the owner says when.
 
 ### Only the owner can do
 
-- Send the private report (path in the private memory).
 - VoiceOver on the Settings rows and dropdowns (Expand and Collapse), What's New and the breadcrumb row.
 - Still to try by hand: the message after a failed stage (`8bcd7d8252`), the first terminal prompt in a narrow split, the "Clear" row and switch colour in Settings, a manual update check under a real GitHub limit (section G of `2026-12-24-updater-rate-limit-plan.md`).
 - One manual CI run with `release-dmg-test` (cold, about 2 hours): ask first.
+- Answer questions about the private report (GitHub notification or email). Keep its content out of this repo.
 
 ### Decisions Made
 
@@ -54,6 +45,8 @@ Nothing half-built. No uncommitted code.
 - What's New: notice once per version plus a page; only New, Improved and Fixed in the app; old notes stay under New; the release check; Zed's own "updated" notice off with one upstream line; no repeat if the notice was not closed.
 - Mockups: keep Driftwood and code size 17; the rest is in the gap audit.
 - Three Settings texts that name Zed's own server and prediction service (`page_data.rs`: Server URL, Zeta, data collection) stay as they are. `docs/src/ai/sandboxing.md` stays upstream's text.
+- 2026-12-26: two more upstream places for the accent bar and one line in each of three pickers: approved.
+- 2026-12-26: the pickers close after a choice. The cost, accepted by the reviewer and told to the owner: comparing several fonts or themes means opening the picker again each time.
 
 ### What Failed
 
@@ -62,10 +55,12 @@ Nothing half-built. No uncommitted code.
 - A dropdown test that sent keys right after the click: a popover takes focus two frames later. Click `MENU_ITEM-<label>` instead.
 - The test step of a gate was skipped for lack of disk while the last line still said "no-failures". Read the `test rc=` line.
 - Reading `border_focused` as a focus colour: too weak in Gruvbox Dark and One Dark. Use `focus::ring_accent`.
+- A gate that skipped every step still ended with exit code 0 (disk at 29 GiB). Read the `rc=` line of every step, and count the test lines.
+- `grep -E` on a cargo test log found nothing, because the log holds bytes that make it binary: use `grep -a`.
 
 ### Blockers
 
-- Recommendations 1, 2 and 4 wait for the owner.
+- Section 2 of the task list needs the owner's yes. Nothing else blocks.
 
 ### Worktrees
 
@@ -73,7 +68,7 @@ none (main checkout only).
 
 ### Files Touched
 
-`git diff --stat f24dac72ab..99f5fc9cd2`. The Settings look lives in `crates/settings_ui/src/zenith_pages/` (`row.rs`, `nav.rs`, `header.rs`, `select.rs`).
+`git diff --stat c5b923d41a..29bd34c8cd`. Settings look: `crates/settings_ui/src/zenith_pages/`. Remote project tests: `crates/remote_server/src/zenith_client_state_tests.rs`.
 
 ### Working rules
 
@@ -88,22 +83,24 @@ none (main checkout only).
 - After proving a test by breaking the code, restore the file and `touch` it, or cargo tests the old build.
 - Test font is 14 px: set `ui_font_size` 16 in tests that compare board sizes.
 - `cargo fmt -p ui` reformats upstream's `context_menu.rs`: use `rustfmt --edition 2024 --config skip_children=true <files>` there.
+- After a pull that changes `Cargo.lock`, run `cargo fetch --locked` once online; `--offline` builds fail before that.
+- Private notes stay on the Mac where they were written (`~/.claude/projects/…/memory/`). The office has no copy of the home ones. The owner has the private items on GitHub.
 
 ### Measurements
 
 | What | Result | How |
 |---|---|---|
-| Final tests | 116 + 103 + 86 passed, then 157 passed and 1 ignored; 0 failed | `cargo test --locked --offline -p settings_ui -p zenith_ui -p zenith_welcome`, then `-p zed`, on the code of `99f5fc9cd2` |
-| clippy, `cargo check -p zenith -p zed`, build | rc 0 | clippy on `settings_ui` again after the last test was added; check and build just before it |
-| Tests proven by removal | sidebar 8 + 3, file switch 5, dropdowns 5; each failed a test | the rule was taken out, `settings_ui` tests run, file restored. `test_enter_opens_the_menu` itself was not proven this way |
-| Dropdown and picker trigger | 170 x 26 px; 320 px for a long value | `test_triggers_have_the_boards_size` |
-| Seen in the app | Driftwood only, 900 x 750 and full screen | dev binary with a throwaway profile |
+| Final gate on the code of `29bd34c8cd` | clippy, check, app build rc 0; tests rc 101 | `cargo clippy --locked -p remote_server -p project -p settings_ui -p collab --all-targets -- -D warnings`; `cargo check --locked -p zenith -p zed`; `cargo build --locked -p zed`; `cargo test --locked --no-fail-fast` with the same four crates |
+| Tests by crate | remote_server 104 + 17, project 126 (1 ignored) and 473 (3 ignored), settings_ui 120: 0 failed. collab 205 passed, 19 failed | all 19 are `*_postgres`: `Connection refused`, no Postgres on the home Mac |
+| Tests proven by removal | remote: 3 tests failed without the fix, then 2 more assertions failed before the second fix; pickers: 1 test failed | fix taken out or not yet written, test run, fix put back |
+| Disk use | 35 GiB free at the end; one gate run took about 8 GiB at its lowest | `df -g ~` |
 
 ### Rejected — do not rebuild
 
 - One-place fix for the accent bar: see What Failed.
 - Taking the picker fix from upstream: their `picker.rs` was the same as at `61d40031a8`.
 - A test that the rail icon is painted in the selected colour: needs gpui's `bench-support`, and `HeadlessAppContext` does not work with `Project::test`.
+- A trust prompt for hidden remote folders: it could bring up the banner for a folder the user never sees.
 
 ### Dead ends
 
@@ -116,14 +113,17 @@ none (main checkout only).
 - Do the provider page's dividers now stop 8 px short of the edge? A screenshot settles it.
 - Does "Stay restricted" on a link from outside the project block tasks for the whole window? From code reading only (`trusted_worktrees.rs`, `run_gate.rs`). One test settles it.
 - The release check on GitHub's own macOS and Linux runners: never run.
+- Do the remote changes behave on a real SSH, WSL or dev container host? Open, close and reopen a remote folder with its own settings.
+- Does a held Enter on a theme leave the picker closed in the running app? Covered by tests in two halves, not end to end.
 
 ### Reproduce
 
 ```sh
-unset DEVELOPER_DIR; export CARGO_INCREMENTAL=0     # home only; the office needs DEVELOPER_DIR
+export CARGO_INCREMENTAL=0
+export DEVELOPER_DIR=/Applications/Xcode-27.2.0.app/Contents/Developer   # OFFICE only; check the path. At home: unset it
+cargo test --locked --offline -p remote_server zenith_client_state
+cargo test --locked --offline -p settings_ui select::
 cargo test --locked --offline -p settings_ui -p zenith_ui -p zenith_welcome
-cargo test --locked --offline -p zed
-./script/clippy -p settings_ui -p zenith_ui
 cargo build --locked -p zed
 target/debug/zed --user-data-dir <empty folder> <project> zenith://settings/theme   # opens Settings without keystrokes; start it twice, the first start may show no window
 ```
@@ -132,8 +132,6 @@ gpui source: `~/.cargo/git/checkouts/gpui-*/ae35287/`.
 
 ### Issues
 
-- **BROKEN:** holding Enter on a Settings dropdown (recommendation 3). Caused by `99f5fc9cd2`.
-- **BROKEN:** long accent bar, cosmetic (recommendation 4). Caused by `9433771ede`.
 - **RISK:** no test for the high-contrast border of the file switch.
 - **RISK:** `code_lens` tests and one `extensions_ui` test fail for known reasons: end of `fork-findings.md`.
 - **RISK:** our runs of that `extensions_ui` test left 5 empty `.tmp*` folders in the owner's real `Zenith/extensions/staging`. Safe to delete; ask first.
@@ -158,3 +156,10 @@ gpui source: `~/.cargo/git/checkouts/gpui-*/ae35287/`.
 - **RISK:** the `Released:` date in the beta.4 notes is fixed text; write beta.5's when tagging.
 - **RISK:** a limit time 24 hours away shows only the time of day. Needs a junk header from the server.
 - **NOT DONE:** the menu boards are out of date in places: `2026-12-24-menu-board-diff.md`.
+- **RISK:** the tool permission menus in Settings probably open again once after a held Enter (`tool_permissions_setup.rs:1093`, `:1147`; from reading the code). They use `ui::Button`, not `Select`.
+- **RISK:** no test holds Enter on a font or theme picker inside its real menu.
+- **RISK:** `ZButton` (`crates/zenith_ui/src/button.rs:500`) and the Welcome list act on Enter at key down, so a held Enter repeats the action.
+- **RISK:** on Linux X11 gpui never reports a held key, so the held-Enter guards do nothing there.
+- **UNKNOWN:** the remote changes on a real remote host.
+- **NOT DONE:** the private item: section 2, task 1 of the task list.
+- **RISK:** library advisories without a small update: h2 0.3, libsqlite3-sys, quick-xml, rsa, zstd. Not judged one by one.

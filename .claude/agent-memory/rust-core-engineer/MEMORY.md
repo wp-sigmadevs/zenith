@@ -37,3 +37,4 @@
 - [ext plan 56.7a](ext-plan-56-7a-facts.md) — plan_extensions design, run() extra param, redundant terms dropped, drive/PassJob test harness, disk stop
 - [ext host 56.7b](ext-host-56-7b-facts.md) — uncompiled seam/design, real run events G,G,P, pending naming, rustfmt-only check
 - [review 1 fix facts](review1-fix-facts.md) — overflow tab stop, rail icon untestable, hanging-close test, clippy/disk
+- [Remote worktree id facts](remote-worktree-id-facts.md) — app-wide ids, check_worktree_id, mock server traps (project, remote_server)

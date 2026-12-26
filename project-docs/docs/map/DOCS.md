@@ -5,7 +5,7 @@ Open the row for your task, then only the file it links.
 | Task | Where | Notes |
 |---|---|---|
 | What's built, what's next, machine setup | [HANDOFF.md](../../HANDOFF.md) | §2 short state + machine facts, §4 open next steps; old state rows, §2b rebrand keep-as-"Zed" list and dated statuses are in [HANDOFF-archive.md](../../HANDOFF-archive.md) |
-| Resume the last session | [.claude/handoff-*.md](../../../.claude) | Exactly one brief; newest session's state, failures, reproduce commands |
+| Resume the last session | [.claude/handoff-*.md](../../../.claude) | Exactly one brief; newest session's state, failures, reproduce commands. Task list for the office: `.claude/office-tasks-2026-12-27.md` |
 | Roadmap, phases, plan status | [plan/README.md](../../plan/README.md) | Index of the 44 plan docs; status ⬜ 🟨 🔨 ⏸ ✅ (legend in the file) |
 | Plan status vs code, audit (2026-11-22) | [plan/status-2026-11-22.md](../../plan/status-2026-11-22.md), [plan/audit-2026-11-22.md](../../plan/audit-2026-11-22.md) | Snapshot: what's left per plan; security/code audit |
 | UI build plans (UI-00 to UI-56), build status, owner feedback | [plan/ui/README.md](../../plan/ui/README.md) | Also in that folder: [HANDOFF.md](../../plan/ui/HANDOFF.md) (Wave 1 history), [ID-MAP.md](../../plan/ui/ID-MAP.md) (board to plan), [PLAN-GUIDE.md](../../plan/ui/PLAN-GUIDE.md) (template), [feedback/](../../plan/ui/feedback/) (owner app checks and batches) |
