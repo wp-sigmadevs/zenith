@@ -249,6 +249,15 @@ Building `item_layout`:
 
 **Screenshots:** Appearance with Theme Mode, Theme Name and Font Family together; an open menu; a disabled row; a long font name.
 
+**As built (2026-12-26):**
+- `Select` got the setters above, a 320 px cap with an ellipsis and `aria_disabled`. Welcome's use of it keeps 150 px.
+- `dropdown.rs` stays under `#[expect(dead_code)]`: clippy accepts it.
+- Expand and Collapse are only checked as offered: no test outside gpui can send them. Try them with VoiceOver.
+- Seen in the app in Driftwood (Appearance, Theme). Not seen: an open menu, a disabled row, a long value at 650 px, light themes.
+- Left: holding Enter on a picker opens, confirms and reopens its menu, because `Select` acts on `menu::Confirm` at key down. The font and theme pickers may then write the current value into settings.
+- Left: the open border uses the raw `border_focused` (invisible in Gruvbox Dark), and a cut value has no tooltip.
+- Left: still upstream's look in `audio_input_output_setup.rs`, `edit_prediction_provider_setup.rs`, `llm_providers_page.rs`, the "+N" files menu and the sub-page scope picker.
+
 ## 3. Gates for every chunk
 
 ```

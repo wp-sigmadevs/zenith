@@ -1,0 +1,315 @@
+//! The dropdowns of the settings window, as on the design boards (81 to 96).
+
+use std::rc::Rc;
+
+use gpui::{App, ElementId, SharedString, Window, accesskit::Action};
+use heck::ToTitleCase as _;
+use ui::{ContextMenu, IconPosition, PopoverMenu, PopoverMenuHandle, prelude::*};
+use zenith_ui::Select;
+
+const MIN_WIDTH: Pixels = px(170.);
+
+/// The trigger of the font, theme, icon theme and model pickers.
+pub(crate) fn picker_trigger(id: SharedString, value: SharedString) -> Select {
+    Select::new(id, value.clone(), value).min_width(MIN_WIDTH)
+}
+
+/// Takes the place of upstream's type of the same name in `components/dropdown.rs`, with the
+/// same methods and menu; only the trigger differs.
+#[derive(IntoElement)]
+pub struct EnumVariantDropdown {
+    id: ElementId,
+    selected_index: usize,
+    labels: &'static [&'static str],
+    should_do_title_case: bool,
+    tab_index: Option<isize>,
+    disabled: bool,
+    aria_label: Option<SharedString>,
+    aria_description: Option<SharedString>,
+    on_change: Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>,
+}
+
+impl EnumVariantDropdown {
+    pub fn new<T>(
+        id: impl Into<ElementId>,
+        current_value: T,
+        variants: &'static [T],
+        labels: &'static [&'static str],
+        on_change: impl Fn(T, &mut Window, &mut App) + 'static,
+    ) -> Self
+    where
+        T: strum::VariantArray + strum::VariantNames + Copy + PartialEq + Send + Sync + 'static,
+    {
+        let selected_index = variants
+            .iter()
+            .position(|v| *v == current_value)
+            .unwrap_or(0);
+        Self::new_indexed(id, selected_index, labels, move |index, window, cx| {
+            on_change(variants[index], window, cx)
+        })
+    }
+
+    pub fn new_indexed(
+        id: impl Into<ElementId>,
+        selected_index: usize,
+        labels: &'static [&'static str],
+        on_change: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            selected_index,
+            labels,
+            should_do_title_case: true,
+            tab_index: None,
+            disabled: false,
+            aria_label: None,
+            aria_description: None,
+            on_change: Rc::new(on_change),
+        }
+    }
+
+    pub fn title_case(mut self, title_case: bool) -> Self {
+        self.should_do_title_case = title_case;
+        self
+    }
+
+    pub fn tab_index(mut self, tab_index: isize) -> Self {
+        self.tab_index = Some(tab_index);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Sets the label announced by assistive technology.
+    /// Defaults to the currently selected value's label.
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    /// Sets the supplementary description announced by assistive technology
+    /// after the combobox's name, role, and value (e.g. a setting subtitle).
+    pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.aria_description = Some(description.into());
+        self
+    }
+}
+
+impl RenderOnce for EnumVariantDropdown {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let current_value_label = self.labels[self.selected_index];
+
+        let context_menu = window.use_keyed_state(current_value_label, cx, |window, cx| {
+            ContextMenu::new(window, cx, move |mut menu, _, _| {
+                for (index, &label) in self.labels.iter().enumerate() {
+                    let on_change = self.on_change.clone();
+                    menu = menu.toggleable_entry(
+                        if self.should_do_title_case {
+                            label.to_title_case()
+                        } else {
+                            label.to_string()
+                        },
+                        index == self.selected_index,
+                        IconPosition::End,
+                        None,
+                        move |window, cx| {
+                            on_change(index, window, cx);
+                        },
+                    );
+                }
+                menu
+            })
+        });
+
+        let value: SharedString = if self.should_do_title_case {
+            current_value_label.to_title_case().into()
+        } else {
+            current_value_label.into()
+        };
+        let handle = PopoverMenuHandle::default();
+        let trigger = Select::new(
+            self.id.clone(),
+            self.aria_label.unwrap_or_else(|| value.clone()),
+            value,
+        )
+        .min_width(MIN_WIDTH)
+        .disabled(self.disabled)
+        .when_some(self.aria_description, |this, description| {
+            this.aria_description(description)
+        })
+        .when_some(self.tab_index, |this, tab_index| this.tab_index(tab_index))
+        .on_a11y_action(Action::Expand, {
+            let handle = handle.clone();
+            move |_, window, cx| handle.show(window, cx)
+        })
+        .on_a11y_action(Action::Collapse, {
+            let handle = handle.clone();
+            move |_, _, cx| handle.hide(cx)
+        });
+
+        let menu = context_menu.clone();
+        PopoverMenu::new((self.id, "popover"))
+            .with_handle(handle)
+            // A screen reader hears the current value first, not just "menu".
+            .on_open(Rc::new(move |window, cx| {
+                menu.update(cx, |menu, cx| menu.select_toggled_or_first(window, cx));
+            }))
+            .menu(move |_, _| Some(context_menu.clone()))
+            .trigger(trigger)
+            .anchor(gpui::Anchor::TopRight)
+            .attach(gpui::Anchor::BottomRight)
+            .offset(gpui::Point {
+                x: px(0.),
+                y: px(2.),
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Modifiers, TestAppContext, VisualTestContext};
+    use settings::SettingsStore;
+    use std::cell::RefCell;
+
+    const LABELS: &[&str] = &["last_session", "None"];
+    const LONG: &str = "A very long font family name that no control in this window can hold";
+
+    struct Probe {
+        disabled: bool,
+        chosen: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let chosen = self.chosen.clone();
+            let item = |name: &'static str| div().debug_selector(move || name.into()).flex_none();
+            v_flex()
+                .items_start()
+                .pl(px(200.))
+                .gap(px(20.))
+                .child(
+                    item("dropdown").child(
+                        EnumVariantDropdown::new_indexed("dropdown", 0, LABELS, move |ix, _, _| {
+                            chosen.borrow_mut().push(ix)
+                        })
+                        .aria_label("Restore On Startup")
+                        .aria_description("What to restore")
+                        .tab_index(0)
+                        .disabled(self.disabled),
+                    ),
+                )
+                .child(item("picker").child(picker_trigger("picker".into(), "Inter".into())))
+                .child(item("long").child(picker_trigger("long".into(), LONG.into())))
+        }
+    }
+
+    fn probe(
+        cx: &mut TestAppContext,
+        disabled: bool,
+    ) -> (Rc<RefCell<Vec<usize>>>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            cx.update_global(|store: &mut SettingsStore, cx| {
+                let _ = store.set_user_settings(r#"{"ui_font_size": 16}"#, cx);
+            });
+        });
+        let chosen = Rc::new(RefCell::new(Vec::new()));
+        let log = chosen.clone();
+        let (_, cx) = cx.add_window_view(|_, _| Probe { disabled, chosen });
+        cx.run_until_parked();
+        (log, cx)
+    }
+
+    fn combo(cx: &mut VisualTestContext) -> serde_json::Value {
+        fn find(node: &serde_json::Value) -> Option<serde_json::Value> {
+            match node {
+                serde_json::Value::Object(map) => {
+                    if map.get("label").and_then(|l| l.as_str()) == Some("Restore On Startup") {
+                        return Some(node.clone());
+                    }
+                    map.values().find_map(find)
+                }
+                serde_json::Value::Array(values) => values.iter().find_map(find),
+                _ => None,
+            }
+        }
+        cx.simulate_accessibility_activation();
+        let json = cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json()
+        });
+        let tree: serde_json::Value = serde_json::from_str(&json.unwrap()).unwrap();
+        find(&tree).unwrap_or_else(|| panic!("no dropdown: {tree:#}"))
+    }
+
+    #[gpui::test]
+    fn test_triggers_have_the_boards_size(cx: &mut TestAppContext) {
+        let (_, cx) = probe(cx, false);
+        for name in ["dropdown", "picker"] {
+            let size = cx.debug_bounds(name).unwrap().size;
+            assert_eq!(size, gpui::size(px(170.), px(26.)), "{name}");
+        }
+        let long = cx.debug_bounds("long").unwrap().size;
+        assert_eq!(long, gpui::size(px(320.), px(26.)), "cut, on one line");
+    }
+
+    #[gpui::test]
+    fn test_a_choice_is_reported_once(cx: &mut TestAppContext) {
+        let (chosen, cx) = probe(cx, false);
+        let trigger = cx.debug_bounds("dropdown").unwrap().center();
+        cx.simulate_click(trigger, Modifiers::none());
+        cx.run_until_parked();
+        let entry = cx.debug_bounds("MENU_ITEM-None").expect("an open menu");
+        cx.simulate_click(entry.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*chosen.borrow(), [1]);
+    }
+
+    #[gpui::test]
+    fn test_enter_opens_the_menu(cx: &mut TestAppContext) {
+        let (chosen, cx) = probe(cx, false);
+        cx.update(|window, cx| {
+            cx.bind_keys([gpui::KeyBinding::new("enter", menu::Confirm, None)]);
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("MENU_ITEM-None").is_some(), "an open menu");
+        assert!(chosen.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn test_disabled_does_not_open(cx: &mut TestAppContext) {
+        let (chosen, cx) = probe(cx, true);
+        let trigger = cx.debug_bounds("dropdown").unwrap().center();
+        cx.simulate_click(trigger, Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("MENU_ITEM-None").is_none(), "no menu");
+        assert!(chosen.borrow().is_empty());
+        let node = combo(cx).to_string();
+        assert!(!node.contains("Expand"), "{node}");
+    }
+
+    #[gpui::test]
+    fn test_what_a_screen_reader_gets(cx: &mut TestAppContext) {
+        let (_, cx) = probe(cx, false);
+        let node = combo(cx).to_string();
+        for text in [
+            "ComboBox",
+            "What to restore",
+            "Last Session",
+            "Expand",
+            "Collapse",
+        ] {
+            assert!(node.contains(text), "{text}: {node}");
+        }
+    }
+}

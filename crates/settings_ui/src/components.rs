@@ -1,3 +1,4 @@
+#[expect(dead_code)]
 mod dropdown;
 mod font_picker;
 mod icon_theme_picker;
@@ -7,7 +8,7 @@ mod ollama_model_picker;
 mod section_items;
 mod theme_picker;
 
-pub use dropdown::*;
+pub use crate::zenith_pages::select::EnumVariantDropdown;
 pub use font_picker::font_picker;
 pub use icon_theme_picker::icon_theme_picker;
 pub use input_field::*;

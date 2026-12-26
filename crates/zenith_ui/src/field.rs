@@ -184,8 +184,18 @@ pub struct Select {
     label: SharedString,
     open: bool,
     disabled: bool,
+    description: Option<SharedString>,
+    tab_index: isize,
+    min_width: Pixels,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    a11y_actions: Vec<(gpui::accesskit::Action, A11yListener)>,
 }
+
+type A11yListener =
+    Box<dyn FnMut(Option<&gpui::accesskit::ActionData>, &mut Window, &mut App) + 'static>;
+
+/// A longer value is cut with an ellipsis.
+const SELECT_MAX_WIDTH: Pixels = px(320.);
 
 impl Select {
     pub fn new(
@@ -199,12 +209,47 @@ impl Select {
             label: label.into(),
             open: false,
             disabled: false,
+            description: None,
+            tab_index: 0,
+            min_width: px(150.),
             on_click: None,
+            a11y_actions: Vec::new(),
         }
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    /// Spoken after the name and the value.
+    pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    pub fn tab_index(mut self, tab_index: isize) -> Self {
+        self.tab_index = tab_index;
+        self
+    }
+
+    pub fn min_width(mut self, min_width: Pixels) -> Self {
+        self.min_width = min_width;
+        self
+    }
+
+    /// For Expand and Collapse sent by assistive technology. Ignored while disabled.
+    pub fn on_a11y_action(
+        mut self,
+        action: gpui::accesskit::Action,
+        listener: impl FnMut(Option<&gpui::accesskit::ActionData>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.a11y_actions.push((action, Box::new(listener)));
         self
     }
 }
@@ -234,7 +279,8 @@ impl RenderOnce for Select {
         let visual = h_flex()
             .id((self.id.clone(), "visual"))
             .h(tokens::H_INPUT)
-            .min_w(px(150.))
+            .min_w(self.min_width)
+            .max_w(SELECT_MAX_WIDTH)
             .px(px(8.))
             .gap(px(8.))
             .justify_between()
@@ -250,9 +296,12 @@ impl RenderOnce for Select {
                 d.hover(move |st| st.border_color(hover_border))
             })
             .child(
-                Label::new(self.value.clone())
-                    .size(LabelSize::Custom(tokens::FS_BASE))
-                    .color(Color::Default),
+                div().min_w_0().child(
+                    Label::new(self.value.clone())
+                        .size(LabelSize::Custom(tokens::FS_BASE))
+                        .color(Color::Default)
+                        .truncate(),
+                ),
             )
             .child(
                 Icon::new(if self.open {
@@ -272,9 +321,15 @@ impl RenderOnce for Select {
             .aria_label(self.label)
             .aria_expanded(self.open)
             .aria_value(self.value)
-            .when(self.disabled, |d| d.opacity(0.4))
+            .when_some(self.description, |d, text| d.aria_description(text))
+            .when(self.disabled, |d| d.opacity(0.4).aria_disabled(true))
             .when(!self.disabled, |d| {
-                d.tab_index(0)
+                self.a11y_actions
+                    .into_iter()
+                    .fold(d, |d, (action, listener)| {
+                        d.on_a11y_action(action, listener)
+                    })
+                    .tab_index(self.tab_index)
                     .focus_ring(tokens::R_CTL, cx)
                     .cursor_pointer()
                     .when_some(on_click.clone(), |d, f| {

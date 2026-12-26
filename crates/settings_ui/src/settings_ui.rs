@@ -5194,26 +5194,17 @@ where
     .into_any_element()
 }
 
-fn render_picker_trigger_button(id: SharedString, label: SharedString) -> Button {
-    Button::new(id, label)
-        .aria_role(Role::ComboBox)
-        .tab_index(0_isize)
-        .style(ButtonStyle::Outlined)
-        .size(ButtonSize::Medium)
-        .end_icon(
-            Icon::new(IconName::ChevronUpDown)
-                .size(IconSize::Small)
-                .color(Color::Muted),
-        )
+fn render_picker_trigger_button(id: SharedString, label: SharedString) -> zenith_ui::Select {
+    zenith_pages::picker_trigger(id, label)
 }
 
 /// Wires the Expand/Collapse accessibility actions on a picker trigger button to
 /// the popover handle, so assistive technology can open and close the picker
 /// (used by UIA on Windows and AX on macOS; Linux/AT-SPI uses the click action).
 fn wire_picker_trigger_a11y<M: gpui::ManagedView>(
-    button: Button,
+    button: zenith_ui::Select,
     handle: ui::PopoverMenuHandle<M>,
-) -> Button {
+) -> zenith_ui::Select {
     let show_handle = handle.clone();
     let hide_handle = handle;
     button
