@@ -1434,11 +1434,11 @@ impl SettingsPageItem {
                                 action_link.button_text.clone(),
                             )
                             .tab_index(0_isize)
-                            .end_icon(
+                            .end_icon(zenith_pages::opens_elsewhere(action_link).then(|| {
                                 Icon::new(IconName::ArrowUpRight)
                                     .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
+                                    .color(Color::Muted)
+                            }))
                             .style(ButtonStyle::OutlinedGhost)
                             .size(ButtonSize::Medium)
                             .on_click({

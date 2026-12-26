@@ -46,6 +46,7 @@ pub struct LayoutState {
     hyperlink_tooltip: Option<AnyElement>,
     base_text_style: TextStyle,
     content_mode: ContentMode,
+    zenith_restored_lines: Vec<crate::zenith_restored_line::RestoredLine>,
 }
 
 /// Helper struct for converting terminal cursor points to displayed cursor points.
@@ -79,7 +80,7 @@ pub struct LayoutPoint {
 }
 
 impl LayoutPoint {
-    fn new(line: i32, column: i32) -> Self {
+    pub(crate) fn new(line: i32, column: i32) -> Self {
         Self { line, column }
     }
 
@@ -1435,6 +1436,9 @@ impl Element for TerminalElement {
                     )
                 };
 
+                let (batched_text_runs, zenith_restored_lines) =
+                    crate::zenith_restored_line::split(batched_text_runs);
+
                 // Layout cursor. Rectangle is used for IME, so we should lay it out even
                 // if we don't end up showing it.
                 let cursor_point = DisplayCursor::from(cursor.point, display_offset);
@@ -1510,6 +1514,7 @@ impl Element for TerminalElement {
                     hyperlink_tooltip,
                     base_text_style: text_style,
                     content_mode,
+                    zenith_restored_lines,
                 }
             },
         )
@@ -1623,6 +1628,14 @@ impl Element for TerminalElement {
                     for batch in &layout.batched_text_runs {
                         batch.paint(origin, &layout.dimensions, window, cx);
                     }
+                    crate::zenith_restored_line::paint(
+                        &layout.zenith_restored_lines,
+                        origin,
+                        &layout.dimensions,
+                        window,
+                        cx,
+                    );
+
                     for block_element_rect in &layout.block_element_rects {
                         block_element_rect.paint(origin, &layout.dimensions, window);
                     }

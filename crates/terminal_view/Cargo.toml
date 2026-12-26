@@ -20,6 +20,7 @@ agent_settings.workspace = true
 anyhow.workspace = true
 async-recursion.workspace = true
 breadcrumbs.workspace = true
+chrono = { workspace = true, features = ["clock"] }
 collections.workspace = true
 db.workspace = true
 dirs.workspace = true
@@ -30,6 +31,7 @@ itertools.workspace = true
 language.workspace = true
 log.workspace = true
 menu.workspace = true
+paths.workspace = true
 project.workspace = true
 regex.workspace = true
 schemars.workspace = true
@@ -59,5 +61,6 @@ remote = { workspace = true, features = ["test-support"] }
 release_channel.workspace = true
 rpc = { workspace = true, features = ["test-support"] }
 semver.workspace = true
+tempfile.workspace = true
 terminal = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }

@@ -22,6 +22,9 @@ Assumptions: Revert Hunk (milestone 2) is not drawn; the All/Labeled/External se
 Bottom-dock Terminal: session tabs, split (2 panes), prompt with directory, git branch (changed and ahead as text) and PHP version segments, profile menu with AI sessions, AI session tab. States: AI session waiting for approval, Agents status menu (waiting, running, done, error), tab states, exited process.
 Assumptions: plan 43 is ON HOLD and plan 38 not started, so this is a target design. Prompt segments need a Nerd Font or the shipped glyph fallback (drawn with SVG icons here). "Guards on" and "IDE linked" chips are proposals from plan 43 decisions 3, 4 and M1. No split or new-terminal shortcut shown (upstream default is not confirmed).
 
+## 36b Restored terminal text (plan 38; approved 2026-12-26)
+What a terminal tab shows after a restart: old text, "Restored" line, new shell; a tab whose shell is starting; a tab with nothing saved; the two rows in Settings, Terminal.
+
 ## Tokens added to ../tokens.css (block "g5-panels")
 --g5-syn-comment, --g5-lang-php/js/sh/http/ts (scratch language marks), --g5-tl-red/yellow/green (window lights), --g5-term-bg (terminal surface), --g5-on-primary (text on --primary, 4.3:1 vs 3.3:1 for --text). Reused from g6/g4: --syn-*, --diff-*, --scrim, --shadow-pop, --g4-warn-text, --g4-hl-line.
 

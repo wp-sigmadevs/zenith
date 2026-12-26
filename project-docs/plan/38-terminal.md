@@ -33,6 +33,18 @@ Zed restores every saved terminal at launch, so every shell starts at once even 
 
 Code: `crates/terminal_view/src/zenith_restore.rs` (logic and tests), hooks in the plan 02 table. Unset means `when_opened`, except under `cfg(test)` or the `test-support` feature, where it means `at_startup` so Zed's restore tests run unchanged (`mode_or`). Known limits: after a failed spawn, focusing the tab again never retries (close and reopen the tab); with `when_opened` the active editor-area terminal still starts at launch because it is focused (so does the active panel tab when the panel is open). Not built: chunk C. Rendered result unchecked until the owner runs the table in the handoff.
 
+### Old text (2026-12-26, mockup `g5-panels/36b-restored-terminal-text`)
+
+`zenith.terminal.restore_text` (default true): each tab shows its last 1,000 rows, a "Restored · date" line, then the new shell. Commands never run again.
+
+- **Files:** `<data dir>/terminal_text/<workspace>-<item id>.txt`, folder 0700, files 0600. Read back through `clean_saved_text`: only text, line breaks and colours reach the terminal.
+- **Saved:** 5 s after a change, when the window closes, at quit. Not saved: a shell nobody typed in since it started (its old file stays), tasks, agent panel terminals, the prompt line at the end, a full-screen program (the text from before it stays).
+- **Deleted:** closing or clearing the tab; "Clear saved terminal text" (all projects; tabs open at that moment stay out until they are cleared); turning the setting or `restore` off; files older than 30 days, at launch.
+- **How:** `Terminal::put_text_above` rewrites the new shell's few rows below the old text, so Zed's way of starting shells is unchanged.
+- **Known limits:** clearing while a full-screen program is open leaves the text under it, which is saved again after the program ends; a prompt of several lines leaves its first lines in the text; a Python environment that is activated at start clears the screen, and the old text with it.
+
+Code: `crates/terminal/src/zenith_saved_text.rs`, `crates/terminal_view/src/{zenith_restore_text,zenith_restored_line}.rs`.
+
 ## Upstream PR (human-owned, uncertain)
 
 Command blocks and jump-to-prompt: alacritty `osc_dispatch` → `TerminalBackendEvent::PromptMark` → `ScrollToPrevPrompt` / `ScrollToNextPrompt`. Listed in plan 16 A2.

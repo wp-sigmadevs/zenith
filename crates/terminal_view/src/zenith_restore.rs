@@ -22,7 +22,9 @@ use terminal::{TerminalBuilder, terminal_settings::TerminalSettings};
 use util::ResultExt;
 use workspace::{Pane, Workspace, WorkspaceId};
 
-use crate::{TerminalView, default_working_directory, persistence::TerminalDb};
+use crate::{
+    TerminalView, default_working_directory, persistence::TerminalDb, zenith_restore_text,
+};
 
 /// The configured mode. Unset means `WhenOpened` (since 2026-12-08), except under tests (own or
 /// `test-support` of a dependent crate), where it is `AtStartup` so Zed's restore tests run
@@ -89,6 +91,11 @@ pub(crate) fn deserialize(
                         }
                     })
                     .await;
+                let text = cx
+                    .update(|_window, cx| {
+                        zenith_restore_text::load(&workspace, workspace_id, item_id, cx)
+                    })?
+                    .await;
                 cx.update(|window, cx| {
                     let cwd = saved_cwd.or_else(|| {
                         workspace
@@ -100,7 +107,12 @@ pub(crate) fn deserialize(
                     // Persist under the new item id, so a tab never opened keeps its folder
                     // and title across the next restart (Zed's cleanup drops the old row).
                     let new_id = view.entity_id().as_u64();
-                    view.update(cx, |view, _| view.custom_title = custom_title.clone());
+                    view.update(cx, |view, cx| {
+                        view.custom_title = custom_title.clone();
+                        if let Some(text) = text {
+                            show_old_text(view, item_id, text, cx);
+                        }
+                    });
                     cx.background_spawn(async move {
                         if let Some(cwd) = cwd {
                             db.save_working_directory(new_id, workspace_id, cwd).await?;
@@ -237,6 +249,23 @@ fn placeholder(
     })
 }
 
+/// The tab's old text, the "Restored" line and "Starting shell…" (mockup 36b, tab 2).
+fn show_old_text(
+    view: &TerminalView,
+    item_id: workspace::ItemId,
+    text: String,
+    cx: &mut gpui::Context<TerminalView>,
+) {
+    let above = zenith_restore_text::restored(view, item_id, text, cx);
+    view.terminal.update(cx, |terminal, cx| {
+        // Without a cursor: nothing can be typed yet.
+        let output = format!("{above}\n\x1b[2mStarting shell…\x1b[0m\x1b[?25l");
+        terminal
+            .replace_display_output(output.as_bytes(), cx)
+            .log_err();
+    });
+}
+
 impl TerminalView {
     /// Replaces the placeholder's terminal with a live shell (the task-rerun pattern), or
     /// writes the error into the placeholder. Closing the tab drops the weak handle, so a
@@ -255,6 +284,7 @@ impl TerminalView {
             Ok(terminal) => {
                 this.update_in(cx, |view, window, cx| {
                     view.set_terminal(terminal, window, cx);
+                    zenith_restore_text::show_above(view, cx);
                     // Focus may have moved on while the shell was starting.
                     if view.focus_handle.is_focused(window) {
                         view.focus_in(window, cx);
@@ -267,7 +297,7 @@ impl TerminalView {
             }
             Err(error) => {
                 this.update(cx, |view, cx| {
-                    let line = format!("\x1b[31mCould not start the shell: {error}\x1b[0m");
+                    let line = format!("\n\x1b[31mCould not start the shell: {error}\x1b[0m");
                     view.terminal.update(cx, |terminal, cx| {
                         terminal.write_output(line.as_bytes(), cx)
                     });
@@ -1117,5 +1147,397 @@ mod tests {
             second.read_with(cx, |view, _| view.custom_title().map(str::to_string)),
             Some("build".into())
         );
+    }
+
+    /// The panel over two saved tabs with old text, in a folder of its own: 101 is active, 102 is
+    /// not. Returns the views in that order.
+    async fn with_old_text(
+        cx: &mut TestAppContext,
+        mode: ZenithTerminalRestore,
+    ) -> (
+        tempfile::TempDir,
+        WindowHandle<MultiWorkspace>,
+        Vec<Entity<TerminalView>>,
+    ) {
+        let (window, workspace, id) = setup(cx, Some(mode)).await;
+        set_restore_text(cx, Some(true));
+        let dir = tempfile::tempdir().unwrap();
+        let text_dir = dir.path().join("text");
+        std::fs::create_dir(&text_dir).unwrap();
+        for (tab, text) in [(101, "first old\n\x1b[31mred\x1b[0m"), (102, "second old")] {
+            let file = text_dir.join(format!("{}-{tab}.txt", i64::from(id)));
+            std::fs::write(file, text).unwrap();
+        }
+        cx.update(|cx| zenith_restore_text::init_in(text_dir, cx));
+        save_layout(cx, id, &[101, 102]).await;
+        let panel = window
+            .update(cx, |_, window, cx| {
+                let weak = workspace.downgrade();
+                window.spawn(cx, async move |cx| {
+                    TerminalPanel::load(weak, cx.clone()).await
+                })
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.add_panel(panel.clone(), window, cx)
+                })
+            })
+            .unwrap();
+        settle(cx).await;
+        let views = panel.read_with(cx, |panel, cx| {
+            let pane = panel.center.panes()[0].read(cx);
+            pane.items()
+                .filter_map(|item| item.downcast::<TerminalView>())
+                .collect()
+        });
+        (dir, window, views)
+    }
+
+    fn set_restore_text(cx: &mut TestAppContext, on: Option<bool>) {
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    let zenith = settings.zenith.get_or_insert_default();
+                    zenith.terminal.get_or_insert_default().restore_text = on;
+                });
+            });
+        });
+    }
+
+    fn shown_text(view: &Entity<TerminalView>, cx: &mut TestAppContext) -> String {
+        view.read_with(cx, |view, cx| view.terminal().read(cx).get_content())
+    }
+
+    /// File contents by tab, for the tabs that have a file.
+    fn files(dir: &tempfile::TempDir) -> HashMap<String, String> {
+        std::fs::read_dir(dir.path().join("text"))
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .map(|entry| {
+                let name = entry.file_name().into_string().unwrap();
+                (name, std::fs::read_to_string(entry.path()).unwrap())
+            })
+            .collect()
+    }
+
+    fn saved_for(view: &Entity<TerminalView>, dir: &tempfile::TempDir) -> Option<String> {
+        let end = format!("-{}.txt", view.entity_id().as_u64());
+        let mut found = files(dir)
+            .into_iter()
+            .filter(|(name, _)| name.ends_with(&end));
+        found.next().map(|(_, text)| text)
+    }
+
+    /// Types a command and waits for its output.
+    async fn type_command(view: &Entity<TerminalView>, cx: &mut TestAppContext) {
+        let terminal = view.read_with(cx, |view, _| view.terminal().clone());
+        terminal.update(cx, |terminal, _| terminal.input(&b"echo n''ew\r"[..]));
+        for _ in 0..100 {
+            settle(cx).await;
+            if shown_text(view, cx).contains("new") {
+                return;
+            }
+        }
+        panic!("no output: {:?}", shown_text(view, cx));
+    }
+
+    #[gpui::test]
+    async fn old_text_comes_back_above_the_shell_and_is_saved_again(cx: &mut TestAppContext) {
+        for mode in [
+            ZenithTerminalRestore::WhenOpened,
+            ZenithTerminalRestore::AtStartup,
+        ] {
+            let (dir, _window, views) = with_old_text(cx, mode).await;
+            let active = shown_text(&views[0], cx);
+            assert!(
+                active.starts_with("first old\nred\nR\u{2063}estored · "),
+                "{active:?}"
+            );
+            assert!(!active.contains("Starting shell"), "{active:?}");
+            let waiting = shown_text(&views[1], cx);
+            assert!(
+                waiting.starts_with("second old\nR\u{2063}estored · "),
+                "{waiting:?}"
+            );
+            assert_eq!(
+                waiting.contains("Starting shell…"),
+                mode == ZenithTerminalRestore::WhenOpened
+            );
+            // Under the new ids, without the "Restored" line, and nothing left of the old files.
+            assert_eq!(files(&dir).len(), 2);
+            assert_eq!(
+                saved_for(&views[0], &dir).as_deref(),
+                Some("first old\n\x1b[31mred\x1b[0m")
+            );
+            assert_eq!(saved_for(&views[1], &dir).as_deref(), Some("second old"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                for entry in std::fs::read_dir(dir.path().join("text")).unwrap() {
+                    let mode = entry.unwrap().metadata().unwrap().permissions().mode();
+                    assert_eq!(mode & 0o777, 0o600);
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn quitting_saves_only_a_tab_that_was_used(cx: &mut TestAppContext) {
+        let (dir, _window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        cx.update(zenith_restore_text::finish).await;
+        assert_eq!(
+            saved_for(&views[0], &dir).as_deref(),
+            Some("first old\n\x1b[31mred\x1b[0m")
+        );
+        type_command(&views[0], cx).await;
+        settle(cx).await;
+        cx.update(zenith_restore_text::finish).await;
+        let saved = saved_for(&views[0], &dir).unwrap();
+        assert!(saved.starts_with("first old\n"), "{saved:?}");
+        assert!(saved.contains("estored · "), "{saved:?}");
+        assert!(saved.contains("new"), "{saved:?}");
+        // The prompt under the output is left out. Its text depends on the user's own shell setup,
+        // so compare with what the tab shows.
+        let shown = shown_text(&views[0], cx);
+        let prompt = shown.trim_end().lines().last().unwrap().trim();
+        assert_ne!(prompt, "new");
+        assert!(!saved.trim_end().ends_with(prompt), "{saved:?}");
+        assert!(saved.lines().last().unwrap().contains("new"), "{saved:?}");
+        assert_eq!(saved_for(&views[1], &dir).as_deref(), Some("second old"));
+    }
+
+    #[gpui::test]
+    async fn clearing_a_tab_deletes_its_saved_text(cx: &mut TestAppContext) {
+        let (dir, window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        window
+            .update(cx, |_, window, cx| {
+                views[0].update(cx, |view, cx| view.clear(&crate::Clear, window, cx))
+            })
+            .unwrap();
+        settle(cx).await;
+        assert_eq!(saved_for(&views[0], &dir), None);
+        assert_eq!(saved_for(&views[1], &dir).as_deref(), Some("second old"));
+    }
+
+    #[gpui::test]
+    async fn clear_in_settings_deletes_everything_and_open_tabs_stay_out(cx: &mut TestAppContext) {
+        let (dir, _window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        cx.update(|cx| cx.dispatch_action(&zed_actions::zenith_terminal::ClearSavedText));
+        settle(cx).await;
+        assert_eq!(files(&dir), HashMap::new());
+        type_command(&views[0], cx).await;
+        cx.update(zenith_restore_text::finish).await;
+        assert_eq!(files(&dir), HashMap::new());
+    }
+
+    #[gpui::test]
+    async fn turning_the_setting_off_deletes_everything_and_stops_saving(cx: &mut TestAppContext) {
+        let (dir, _window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        set_restore_text(cx, Some(false));
+        settle(cx).await;
+        assert_eq!(files(&dir), HashMap::new());
+        type_command(&views[0], cx).await;
+        cx.update(zenith_restore_text::finish).await;
+        assert_eq!(files(&dir), HashMap::new());
+    }
+
+    #[gpui::test]
+    async fn closing_a_tab_deletes_its_text_and_closing_the_window_keeps_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, window, mut views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        let (kept, closed) = (views[0].downgrade(), views.remove(1));
+        let kept_id = kept.entity_id().as_u64();
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                let panel = workspace.read(cx).panel::<TerminalPanel>(cx).unwrap();
+                let pane = panel.read(cx).center.panes()[0].clone();
+                pane.update(cx, |pane, cx| {
+                    pane.remove_item(closed.entity_id(), false, false, window, cx)
+                });
+            })
+            .unwrap();
+        drop(closed);
+        settle(cx).await;
+        settle(cx).await;
+        assert_eq!(files(&dir).len(), 1);
+
+        drop(views);
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        settle(cx).await;
+        settle(cx).await;
+        assert!(kept.upgrade().is_none());
+        let names: Vec<_> = files(&dir).into_keys().collect();
+        assert_eq!(names.len(), 1);
+        assert!(names[0].ends_with(&format!("-{kept_id}.txt")), "{names:?}");
+    }
+
+    /// Closes the tab the way its close button does.
+    fn close_tab(
+        window: &WindowHandle<MultiWorkspace>,
+        view: Entity<TerminalView>,
+        cx: &mut TestAppContext,
+    ) {
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                let panel = workspace.read(cx).panel::<TerminalPanel>(cx).unwrap();
+                let pane = panel.read(cx).center.panes()[0].clone();
+                pane.update(cx, |pane, cx| {
+                    pane.remove_item(view.entity_id(), false, false, window, cx)
+                });
+            })
+            .unwrap();
+        drop(view);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn quitting_right_after_closing_a_tab_still_deletes_its_text(cx: &mut TestAppContext) {
+        let (dir, window, mut views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        let closed = views.remove(1);
+        let id = closed.entity_id();
+        close_tab(&window, closed, cx);
+        cx.update(zenith_restore_text::finish).await;
+        let names: Vec<_> = files(&dir).into_keys().collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert!(
+            !names[0].ends_with(&format!("-{}.txt", id.as_u64())),
+            "{names:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn closing_the_window_saves_what_changed(cx: &mut TestAppContext) {
+        let (dir, window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        let id = views[0].entity_id().as_u64();
+        type_command(&views[0], cx).await;
+        drop(views);
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(zenith_restore_text::finish).await;
+        let files = files(&dir);
+        let (_, text) = files
+            .iter()
+            .find(|(name, _)| name.ends_with(&format!("-{id}.txt")))
+            .unwrap();
+        assert!(text.contains("new"), "{text:?}");
+    }
+
+    #[gpui::test]
+    async fn text_of_a_full_screen_program_is_not_saved(cx: &mut TestAppContext) {
+        let (dir, _window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        type_command(&views[0], cx).await;
+        cx.update(zenith_restore_text::finish).await;
+        let before = saved_for(&views[0], &dir).unwrap();
+        let terminal = views[0].read_with(cx, |view, _| view.terminal().clone());
+        terminal.update(cx, |terminal, _| {
+            terminal.input(&b"printf '\\033[?1049hfull''screen'; sleep 60\r"[..])
+        });
+        for _ in 0..100 {
+            settle(cx).await;
+            if shown_text(&views[0], cx).contains("fullscreen") {
+                break;
+            }
+        }
+        assert!(shown_text(&views[0], cx).contains("fullscreen"));
+        cx.update(zenith_restore_text::finish).await;
+        let after = saved_for(&views[0], &dir).unwrap();
+        assert!(!after.contains("fullscreen"), "{after:?}");
+        assert!(after.starts_with(&before), "{before:?} {after:?}");
+    }
+
+    #[gpui::test]
+    async fn an_agent_panel_terminal_is_not_saved(cx: &mut TestAppContext) {
+        let (dir, _window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        cx.update(|cx| cx.dispatch_action(&zed_actions::zenith_terminal::ClearSavedText));
+        views[0].update(cx, |view, cx| {
+            zenith_restore_text::cleared(view, cx);
+            view.show_workspace_actions = Some(false);
+        });
+        type_command(&views[0], cx).await;
+        cx.update(zenith_restore_text::finish).await;
+        assert_eq!(files(&dir), HashMap::new());
+        // The same tab in the terminal panel is saved, so the check above means something.
+        views[0].update(cx, |view, _| view.show_workspace_actions = None);
+        type_command(&views[0], cx).await;
+        settle(cx).await;
+        cx.update(zenith_restore_text::finish).await;
+        assert_eq!(files(&dir).len(), 1);
+    }
+
+    #[gpui::test]
+    async fn moving_a_tab_keeps_its_text(cx: &mut TestAppContext) {
+        let (dir, window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                let panel = workspace.read(cx).panel::<TerminalPanel>(cx).unwrap();
+                let from = panel.read(cx).center.panes()[0].clone();
+                let to = workspace.read(cx).active_pane().clone();
+                workspace::move_item(&from, &to, views[1].entity_id(), 0, true, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(zenith_restore_text::finish).await;
+        assert_eq!(saved_for(&views[1], &dir).as_deref(), Some("second old"));
+    }
+
+    #[gpui::test]
+    async fn the_prompt_is_left_out_although_the_shell_is_gone_when_the_text_is_read(
+        cx: &mut TestAppContext,
+    ) {
+        let (_dir, window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        type_command(&views[0], cx).await;
+        settle(cx).await;
+        let read = views[0].read_with(cx, |view, cx| {
+            let terminal = view.terminal().read(cx);
+            terminal
+                .saved_text_reader(1000, crate::zenith_agent_tab::is_shell)
+                .unwrap()
+        });
+        drop(views);
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        settle(cx).await;
+        settle(cx).await;
+        let text = read().unwrap();
+        assert!(text.lines().last().unwrap().contains("new"), "{text:?}");
+    }
+
+    #[gpui::test]
+    async fn moving_text_to_a_new_id_respects_clear_and_a_failed_write(cx: &mut TestAppContext) {
+        let (dir, _window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        let id = views[1].read_with(cx, |view, _| i64::from(view.workspace_id.unwrap()));
+        let old = dir.path().join("text").join(format!("{id}-900.prev"));
+        let restored = |cx: &mut TestAppContext| {
+            views[1].update(cx, |view, cx| {
+                zenith_restore_text::restored(view, 900, "secret".into(), cx);
+            })
+        };
+
+        std::fs::write(&old, "secret").unwrap();
+        cx.update(|cx| cx.dispatch_action(&zed_actions::zenith_terminal::ClearSavedText));
+        restored(cx);
+        cx.run_until_parked();
+        assert_eq!(files(&dir), HashMap::new());
+
+        // A folder in the place of the new file makes the write fail.
+        std::fs::write(&old, "secret").unwrap();
+        let new = format!("{id}-{}.txt", views[1].entity_id().as_u64());
+        std::fs::create_dir(dir.path().join("text").join(new)).unwrap();
+        restored(cx);
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "secret");
     }
 }

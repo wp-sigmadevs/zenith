@@ -4,6 +4,8 @@ mod alacritty;
 mod pty_info;
 pub mod terminal_settings;
 mod zenith_prompt;
+mod zenith_saved_text;
+pub use zenith_saved_text::{RESTORED_MARK, clean_saved_text, restored_line};
 
 #[cfg(not(windows))]
 use anyhow::Context as _;

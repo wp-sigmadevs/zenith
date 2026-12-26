@@ -8235,6 +8235,7 @@ fn terminal_page() -> SettingsPage {
         title: "Terminal",
         items: concat_sections![
             environment_section(),
+            crate::zenith_pages::terminal_section(),
             font_section(),
             display_settings_section(),
             behavior_settings_section(),

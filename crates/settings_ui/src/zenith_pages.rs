@@ -2,10 +2,11 @@
 //! lists in a single line, so upstream's file stays untouched apart from that line.
 
 use crate::{
-    SettingField, SettingItem, SettingsFieldMetadata, SettingsPageItem, SettingsUiFile,
+    ActionLink, SettingField, SettingItem, SettingsFieldMetadata, SettingsPageItem, SettingsUiFile,
     SettingsWindow, USER, render_settings_item_link,
 };
 use gpui::{AnyElement, App, Context, Div, FontWeight, Stateful, transparent_black};
+use std::sync::Arc;
 use ui::{Tooltip, prelude::*};
 use zenith_ui::{Badge, Tone, tokens};
 
@@ -186,6 +187,59 @@ pub(crate) fn rails_section() -> [SettingsPageItem; 2] {
             files: USER,
         }),
     ]
+}
+
+const CLEAR_SAVED_TEXT: &str = "Clear saved terminal text";
+
+/// Terminal: the old text of each tab after a restart (mockup 36b, card 4).
+pub(crate) fn terminal_section() -> [SettingsPageItem; 3] {
+    [
+        SettingsPageItem::SectionHeader("Restore"),
+        SettingsPageItem::SettingItem(SettingItem {
+            title: "Restore terminal text",
+            description: "Shows the last 1,000 lines of each terminal tab after a restart. The text is saved on this computer, in a file that only your account can read. It can contain passwords or keys that were shown in the terminal.",
+            field: Box::new(SettingField {
+                organization_override: None,
+                json_path: Some("zenith.terminal.restore_text"),
+                pick: |settings_content| {
+                    settings_content
+                        .zenith
+                        .as_ref()?
+                        .terminal
+                        .as_ref()?
+                        .restore_text
+                        .as_ref()
+                },
+                write: |settings_content, value, _| {
+                    settings_content
+                        .zenith
+                        .get_or_insert_default()
+                        .terminal
+                        .get_or_insert_default()
+                        .restore_text = value;
+                },
+            }),
+            metadata: Some(Box::new(SettingsFieldMetadata {
+                unset_shows: Some(true),
+                ..Default::default()
+            })),
+            files: USER,
+        }),
+        SettingsPageItem::ActionLink(ActionLink {
+            title: CLEAR_SAVED_TEXT.into(),
+            description: Some("Deletes the saved text of all projects.".into()),
+            button_text: "Clear".into(),
+            on_click: Arc::new(|_, _, cx| {
+                cx.dispatch_action(&zed_actions::zenith_terminal::ClearSavedText)
+            }),
+            files: USER,
+        }),
+    ]
+}
+
+/// The arrow on an action row's button says that it opens another place; "Clear" acts here.
+pub(crate) fn opens_elsewhere(action: &ActionLink) -> bool {
+    action.title != CLEAR_SAVED_TEXT
 }
 
 /// General: Zenith's own updater (`zenith.updates`), in place of upstream's `auto_update` row.
@@ -919,5 +973,31 @@ mod tests {
             })
             .collect();
         assert!(bad.is_empty(), "settings text names zed: {bad:#?}");
+    }
+
+    /// Mockup 36b, card 4: on when unset, saved for the user only, and "Clear" without an arrow.
+    #[gpui::test]
+    fn test_terminal_text_rows(cx: &mut gpui::TestAppContext) {
+        let [_, setting, clear] = terminal_section();
+        let SettingsPageItem::SettingItem(item) = setting else {
+            panic!("the second row is the setting")
+        };
+        assert_eq!(item.title, "Restore terminal text");
+        assert_eq!(item.files, USER);
+        assert_eq!(item.metadata.as_ref().unwrap().unset_shows, Some(true));
+        let field = item.field.as_any().downcast_ref::<SettingField<bool>>();
+        let field = field.expect("a bool field");
+        cx.update(|cx| {
+            let mut content = settings::SettingsContent::default();
+            (field.write)(&mut content, Some(false), cx);
+            assert_eq!((field.pick)(&content), Some(&false));
+            let terminal = content.zenith.unwrap().terminal.unwrap();
+            assert_eq!(terminal.restore_text, Some(false));
+        });
+        let SettingsPageItem::ActionLink(clear) = clear else {
+            panic!("the third row is the button")
+        };
+        assert_eq!(clear.button_text, "Clear");
+        assert!(!opens_elsewhere(&clear));
     }
 }

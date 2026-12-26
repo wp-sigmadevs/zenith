@@ -243,6 +243,16 @@ impl PtyProcessInfo {
     }
 }
 
+impl PtyProcessInfo {
+    /// Zenith: the program in front as it was started, read now. `current` can be older, and is
+    /// left alone because the title change event compares with it.
+    pub(crate) fn zenith_foreground_program(&self) -> Option<String> {
+        let process = self.refresh()?;
+        let program = process.cmd().first()?;
+        Some(program.to_string_lossy().into())
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

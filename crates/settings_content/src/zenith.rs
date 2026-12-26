@@ -84,6 +84,13 @@ pub struct ZenithTerminalSettingsContent {
     ///
     /// Default: when_opened
     pub restore: Option<ZenithTerminalRestore>,
+    /// Whether each terminal tab shows its last 1,000 lines again after a restart. The text is
+    /// saved on this computer, in a file that only your account can read; it can contain
+    /// passwords or keys that were shown in the terminal. Turning this off deletes the saved
+    /// text. Has no effect when `restore` is "off".
+    ///
+    /// Default: true
+    pub restore_text: Option<bool>,
     /// Whether quitting, restarting or closing a window asks first when a terminal is busy: an
     /// agent that is working, or a program such as `npm` that is running (an idle shell, an
     /// agent that waits for you, `tmux`, `less` and `top` never ask).

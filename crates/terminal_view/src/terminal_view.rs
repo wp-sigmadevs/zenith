@@ -5,6 +5,8 @@ mod terminal_path_like_target;
 pub mod terminal_scrollbar;
 pub mod zenith_agent_tab;
 mod zenith_restore;
+mod zenith_restore_text;
+mod zenith_restored_line;
 
 use agent_settings::AgentSettings;
 use editor::{
@@ -100,6 +102,7 @@ pub fn init(cx: &mut App) {
     terminal_panel::init(cx);
 
     register_serializable_item::<TerminalView>(cx);
+    zenith_restore_text::init(cx);
 
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         workspace.register_action(TerminalView::deploy);
@@ -707,6 +710,7 @@ impl TerminalView {
             return;
         }
         self.terminal.update(cx, |term, _| term.clear());
+        zenith_restore_text::cleared(self, cx);
         cx.notify();
     }
 
@@ -1891,12 +1895,17 @@ impl Item for TerminalView {
         ))
     }
 
+    fn on_removed(&self, cx: &mut Context<Self>) {
+        zenith_restore_text::set_closed(true, cx);
+    }
+
     fn added_to_workspace(
         &mut self,
         workspace: &mut Workspace,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        zenith_restore_text::set_closed(false, cx);
         if self.terminal().read(cx).task().is_none() {
             if let Some((new_id, old_id)) = workspace.database_id().zip(self.workspace_id) {
                 log::debug!(
@@ -2027,6 +2036,7 @@ impl SerializableItem for TerminalView {
                     if custom_title.is_some() {
                         view.custom_title = custom_title;
                     }
+                    zenith_restore_text::restore_into(&view, item_id, cx);
                     view
                 })
             })

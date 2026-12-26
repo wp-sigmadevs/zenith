@@ -1,0 +1,123 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Zenith · 36b · Restored terminal text</title><link rel="stylesheet" href="../tokens.css"><style>
+html{background:var(--bg-canvas)}
+body{width:1640px;padding-bottom:36px}
+.i{flex:none;display:block}
+.hdr{height:54px;display:flex;align-items:center;gap:14px;padding:0 36px}
+.hdr .nm{font-weight:600;font-size:var(--fs-base)}
+.hdr .ds{color:var(--text-2);font-size:var(--fs-base)}
+.a11y{margin:10px 36px 0;color:var(--text-2);font-size:var(--fs-small);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.a11y b{color:var(--text);font-weight:600}
+.win{width:1568px;height:930px;margin:0 36px;border-radius:var(--r-window);background:var(--bg-window);box-shadow:var(--shadow-window);display:flex;flex-direction:column;overflow:hidden;position:relative;font-size:var(--fs-base);color:var(--text)}
+.win.dim::after{content:"";position:absolute;inset:0;background:var(--scrim);z-index:5}
+.tbar{height:var(--h-titlebar);flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;padding:0 8px 0 14px;gap:10px}
+.tl{display:flex;align-items:center;gap:6px}.tr{display:flex;align-items:center;justify-content:flex-end;gap:2px}
+.dots{display:flex;gap:8px}.dots span{width:11px;height:11px;border-radius:50%;display:block}
+.tbtn{height:28px;display:inline-flex;align-items:center;gap:6px;padding:0 6px;border-radius:var(--r-ctl);color:var(--text-2);font-size:var(--fs-base);white-space:nowrap}
+.tbtn b{color:var(--text);font-weight:600}
+.badge{width:20px;height:20px;border-radius:var(--r-badge);background:var(--sel);color:var(--text);font-size:var(--fs-pill);font-weight:700;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+.sbox{width:340px;height:28px;border-radius:var(--r-search);background:var(--bg-field);display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;color:var(--text-2);font-size:var(--fs-base)}
+.sbox span.g{flex:1}
+.kbd{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:var(--r-key);border:1px solid var(--border);background:var(--bg-window);color:var(--text-2);font-size:var(--fs-pill);white-space:nowrap}
+.chip-agent{height:26px;border-radius:var(--r-pill);background:var(--agent-bg);color:var(--agent);display:inline-flex;align-items:center;gap:6px;padding:0 6px 0 8px;font-size:var(--fs-small);font-weight:500;white-space:nowrap}
+.chip-agent .n{height:16px;min-width:16px;padding:0 4px;border-radius:var(--r-pill);background:var(--agent);color:var(--bg-ring);font-size:var(--fs-pill);font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.wbody{flex:1;min-height:0;display:flex;gap:var(--gap-island)}
+.rail{width:var(--w-rail);flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding:4px 0 6px}
+.rb{position:relative;width:var(--rail-btn);height:var(--rail-btn);border-radius:var(--r-rail);display:flex;align-items:center;justify-content:center;color:var(--text-2);flex:none}
+.rb.on{background:var(--sel);color:var(--text)}
+.rb .dot{position:absolute;top:4px;right:4px;width:7px;height:7px;border-radius:50%;background:var(--agent);box-shadow:var(--ring-gap)}
+.rsep{width:18px;height:1px;background:var(--border);margin:4px 0}
+.col{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--gap-island)}
+.isl{background:var(--bg-window);border-radius:var(--r-island);box-shadow:var(--ring-island);overflow:hidden;display:flex;flex-direction:column;min-height:0;position:relative}
+.isl.ed{background:var(--bg-editor)}
+.ph{height:var(--h-panel-head);flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 8px 0 12px}
+.ph .t{font-size:var(--fs-head);font-weight:600}
+.ph .r{display:flex;align-items:center;gap:2px}
+.ib{width:24px;height:24px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;justify-content:center;color:var(--text-2);flex:none}
+.ib.on{background:var(--sel);color:var(--text)}
+.tabs{height:var(--h-tab);flex:none;display:flex;align-items:stretch;background:var(--bg-editor);box-shadow:inset 0 -1px 0 var(--indent-guide)}
+.tab{height:var(--h-tab);display:flex;align-items:center;gap:6px;padding:0 6px 0 12px;color:var(--text-2);flex:none;font-size:var(--fs-base)}
+.tab.on{background:var(--tab-active);box-shadow:inset 0 -2px 0 var(--accent);color:var(--text)}
+.tab .ib{width:24px;height:24px}
+.crumb{height:var(--h-crumb);flex:none;display:flex;align-items:center;gap:4px;padding:0 14px;font-size:var(--fs-small);background:var(--bg-editor);color:var(--text-2)}
+.crumb b{color:var(--text);font-weight:500}
+.code{flex:1;min-height:0;overflow:hidden;padding-top:6px;font-family:var(--mono);font-size:var(--fs-code);color:var(--syn-text);background:var(--bg-editor)}
+.ln{display:flex;height:var(--lh-code);line-height:var(--lh-code);position:relative}
+.ln .gn{width:50px;flex:none;text-align:right;padding-right:8px;color:var(--linenum);font-size:var(--fs-base);font-variant-numeric:tabular-nums}
+.ln .gt{width:24px;flex:none;display:flex;align-items:center;justify-content:center}
+.ln .tx{white-space:pre;padding-left:4px}
+.ln.cur{background:var(--hl-line)}
+.k{color:var(--syn-kw);font-style:italic}.s{color:var(--syn-str)}.n{color:var(--syn-num)}.f{color:var(--syn-fn)}.v{color:var(--syn-var)}.c{color:var(--syn-cls)}.m{color:var(--syn-com);font-style:italic}
+.sq-e{text-decoration:underline wavy var(--err);text-underline-offset:3px}
+.sq-w{text-decoration:underline wavy var(--warn);text-underline-offset:3px}
+.status{height:var(--h-status);flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-size:var(--fs-small);color:var(--text-2)}
+.status .g{display:flex;align-items:center;gap:16px}.status .g>span{display:inline-flex;align-items:center;gap:4px}
+.tnum{font-variant-numeric:tabular-nums}
+/* dock */
+.dock{flex:none;display:flex;flex-direction:column}
+.dtabs{height:34px;flex:none;display:flex;align-items:center;gap:2px;padding:0 6px 0 8px}
+.dt{height:26px;display:flex;align-items:center;gap:6px;padding:0 10px;border-radius:var(--r-ctl);font-size:var(--fs-base);color:var(--text-2)}
+.dt.on{background:var(--sel);color:var(--text)}
+.cnt{height:16px;min-width:16px;padding:0 6px;border-radius:var(--r-pill);background:var(--bg-field);color:var(--text);font-size:var(--fs-pill);font-weight:600;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+.tool{height:34px;flex:none;display:flex;align-items:center;gap:6px;padding:0 10px;border-top:1px solid var(--bg-ring);border-bottom:1px solid var(--bg-ring)}
+.btn{height:var(--h-btn);padding:0 10px;border-radius:var(--r-ctl);border:1px solid var(--border);background:transparent;color:var(--text);display:inline-flex;align-items:center;gap:6px;font:500 var(--fs-base) var(--font);white-space:nowrap}
+.btn.pri{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+.btn.dis{opacity:.5}
+.btn.ghost{border-color:transparent;color:var(--text-2)}
+.btn.sm{height:var(--h-btn);padding:0 8px;font-size:var(--fs-small)}
+.fr{outline:2px solid var(--accent);outline-offset:1px}
+.fld{height:26px;border-radius:var(--r-ctl);background:var(--bg-field);border:1px solid var(--border);display:inline-flex;align-items:center;gap:6px;padding:0 8px;color:var(--text-2);font-size:var(--fs-base)}
+.seg{display:inline-flex;gap:2px;padding:2px;border-radius:var(--r-card);background:var(--bg-ring)}
+.seg span{height:22px;padding:0 10px;border-radius:var(--r-ctl);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-small);font-weight:500;color:var(--text-2)}
+.seg span.on{background:var(--bg-window);color:var(--text);box-shadow:var(--ring-border)}
+.pill{height:var(--h-pill);padding:0 8px;border-radius:var(--r-pill);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:600;white-space:nowrap}
+.tag{height:18px;padding:0 6px;border-radius:var(--r-badge);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-pill);font-weight:600;white-space:nowrap;flex:none}
+.sp{flex:1}
+.row{height:var(--h-row);display:flex;align-items:center;gap:6px;padding:0 10px;white-space:nowrap}
+.row.sel{background:var(--sel);border-radius:var(--r-ctl);margin:0 6px;padding:0 4px}
+.caps{font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2)}
+.t2{color:var(--text-2)}.mono{font-family:var(--mono)}
+.menu{background:var(--bg-window);border:1px solid var(--border);border-radius:var(--r-popover);box-shadow:var(--shadow-pop);padding:4px;font-size:var(--fs-base);z-index:4}
+.mi{height:26px;display:flex;align-items:center;gap:8px;padding:0 8px;border-radius:var(--r-ctl);white-space:nowrap;color:var(--text)}
+.mi.on{background:var(--sel)}.mi .sp{flex:1}
+.mi .ck{width:16px;flex:none}
+.msep{height:1px;background:var(--border);margin:4px 2px}
+.mcap{padding:6px 8px 2px;font-size:var(--fs-caps);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2)}
+.ban{display:flex;align-items:center;gap:10px;padding:8px 12px;font-size:var(--fs-base);flex:none}
+.ban.info{background:var(--tab-active);box-shadow:inset 3px 0 0 var(--accent)}
+.ban.warn{background:var(--warn-bg);box-shadow:inset 3px 0 0 var(--warn)}
+.ban.err{background:color-mix(in srgb,var(--err) 16%,var(--bg-window));box-shadow:inset 3px 0 0 var(--err)}
+.ban .bt{flex:1;min-width:0;line-height:1.35}
+.ban .bt b{font-weight:600}
+.ban .bt small{display:block;color:var(--text-2);font-size:var(--fs-small)}
+.scroll{position:absolute;right:3px;top:0;bottom:0;width:6px;border-radius:var(--r-key)}
+.scroll i{position:absolute;right:0;width:6px;border-radius:var(--r-key);background:var(--border)}
+/* state cards */
+.states{margin:22px 36px 0}
+.states h2{margin:0 0 10px;font-size:var(--fs-pill);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2)}
+.grid{display:grid;gap:16px}
+.card{background:var(--bg-window);border-radius:var(--r-island);box-shadow:var(--ring-island);overflow:hidden;display:flex;flex-direction:column;position:relative;min-width:0}
+.card>.lab{height:30px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;font-size:var(--fs-pill);font-weight:600;letter-spacing:var(--track-caps);text-transform:uppercase;color:var(--text-2);background:var(--bg-ring)}
+.card>.lab em{font-style:normal;color:var(--text);margin-left:auto;text-transform:none;letter-spacing:0;font-weight:500}
+.card .bd{flex:1;min-height:0;position:relative}
+.scrim{background:var(--scrim)}
+.prog{height:4px;border-radius:var(--r-hair);background:var(--bg-ring);overflow:hidden}.prog i{display:block;height:100%;background:var(--accent)}
+.av{width:18px;height:18px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:var(--fs-pill);font-weight:700;color:var(--bg-ring);flex:none}
+.toast{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:var(--r-card);background:var(--bg-field);border:1px solid var(--border);box-shadow:var(--shadow-pop);font-size:var(--fs-base)}
+@keyframes sp{to{transform:rotate(360deg)}}
+.spin{animation:sp var(--dur-spin) linear infinite}
+
+body{width:1400px}.grid{grid-template-columns:1fr 1fr}
+.tm{font-family:var(--mono);font-size:var(--fs-code);line-height:20px;padding:12px 14px 16px;min-height:256px;background:var(--bg-ring);color:var(--text);white-space:pre}
+.p{padding:1px 8px;border-radius:4px;font-weight:700}.p.a{background:var(--sel);color:var(--accent-text)}.p.b{background:color-mix(in srgb,var(--syn-str) 18%,var(--bg-ring));color:var(--syn-str);margin-left:2px}
+.ch{color:var(--text-2)}.g{color:var(--syn-str)}.w{color:var(--syn-num)}
+.rs{display:flex;align-items:center;gap:10px;margin:8px 0;color:var(--text-3);font:var(--fs-small) var(--font)}.rs::before,.rs::after{content:"";height:1px;background:var(--border);flex:1}
+.cu{display:inline-block;width:8px;height:16px;background:var(--text);vertical-align:-3px}.dm{color:var(--text-3)}
+.st{display:flex;gap:24px;align-items:center;justify-content:space-between;padding:16px;border-bottom:1px solid var(--bg-ring)}.st p{margin:4px 0 0;color:var(--text-2);line-height:1.45;max-width:480px}
+.tg{width:32px;height:18px;border-radius:9px;background:var(--primary);position:relative;flex:none}.tg i{position:absolute;right:2px;top:2px;width:14px;height:14px;border-radius:50%;background:var(--on-primary)}
+</style></head><body><div class="hdr"><span class="nm">Zenith · 36b · Restored terminal text</span><span class="ds">Adds to board 36. After a restart, each tab shows its old text, a line, then a new shell.</span></div>
+<div class="states"><div class="grid">
+<div class="card"><div class="lab">1 · Tab in front<em>its shell started at launch</em></div><div class="bd"><div class="tabs"><div class="tab on"><svg class="i" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4l4 4-4 4M8.5 12H13"/></svg><span>zsh</span><span class="ib"><svg class="i" width="12" height="12" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></span></div><div class="tab"><svg class="i" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4l4 4-4 4M8.5 12H13"/></svg><span>npm run dev</span><span class="ib"><svg class="i" width="12" height="12" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></span></div><div class="tab"><svg class="i" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4l4 4-4 4M8.5 12H13"/></svg><span>deploy</span><span class="ib"><svg class="i" width="12" height="12" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></span></div></div><div class="tm"><div><span class="p a">lumen-gallery</span><span class="p b">feat/column-override</span> <span class="ch">❯</span> git status -sb</div><div>## feat/column-override [ahead 1]</div><div class="w"> M includes/Core/Assets.php</div><div class="g">?? tests/ColumnOverrideTest.php</div><div><span class="p a">lumen-gallery</span><span class="p b">feat/column-override</span> <span class="ch">❯</span> composer test</div><div>PHPUnit 11.5.2 by Sebastian Bergmann and contributors.</div><div class="g">OK (14 tests, 31 assertions)</div><div class="rs"><span>Restored · Dec 25, 10:43 PM</span></div><div><span class="p a">lumen-gallery</span><span class="p b">feat/column-override</span> <span class="ch">❯</span> <span class="cu"></span></div></div></div></div>
+<div class="card"><div class="lab">2 · Another tab, just opened<em>its shell is starting</em></div><div class="bd"><div class="tabs"><div class="tab"><svg class="i" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4l4 4-4 4M8.5 12H13"/></svg><span>zsh</span><span class="ib"><svg class="i" width="12" height="12" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></span></div><div class="tab on"><svg class="i" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4l4 4-4 4M8.5 12H13"/></svg><span>npm run dev</span><span class="ib"><svg class="i" width="12" height="12" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></span></div><div class="tab"><svg class="i" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4l4 4-4 4M8.5 12H13"/></svg><span>deploy</span><span class="ib"><svg class="i" width="12" height="12" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></span></div></div><div class="tm"><div><span class="p a">lumen-gallery</span><span class="p b">feat/column-override</span> <span class="ch">❯</span> npm run dev</div><div>&gt; vite</div><div class="g">  VITE v6.0.3  ready in 412 ms</div><div>  ➜  Local:   http://localhost:5173/</div><div class="rs"><span>Restored · Dec 25, 10:43 PM</span></div><div class="dm">Starting shell…</div></div></div></div>
+<div class="card"><div class="lab">3 · Nothing saved<em>as today, no line</em></div><div class="bd"><div class="tabs"><div class="tab"><svg class="i" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4l4 4-4 4M8.5 12H13"/></svg><span>zsh</span><span class="ib"><svg class="i" width="12" height="12" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></span></div><div class="tab"><svg class="i" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4l4 4-4 4M8.5 12H13"/></svg><span>npm run dev</span><span class="ib"><svg class="i" width="12" height="12" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></span></div><div class="tab on"><svg class="i" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4l4 4-4 4M8.5 12H13"/></svg><span>deploy</span><span class="ib"><svg class="i" width="12" height="12" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></span></div></div><div class="tm"><div><span class="p a">lumen-gallery</span><span class="p b">feat/column-override</span> <span class="ch">❯</span> <span class="cu"></span></div></div></div></div>
+<div class="card"><div class="lab">4 · Settings · Terminal<em>on by default</em></div><div class="bd"><div class="st"><div><b>Restore terminal text</b><p>Shows the last 1,000 lines of each terminal tab after a restart. The text is saved on this computer, in a file that only your account can read. It can contain passwords or keys that were shown in the terminal.</p></div><span class="tg"><i></i></span></div><div class="st"><div><b>Clear saved terminal text</b><p>Deletes the saved text of all projects.</p></div><span class="btn">Clear</span></div></div></div>
+</div></div><div class="a11y"><b>Rules</b> Commands never run again by themselves. Old text keeps its colours and can be selected and searched. “Clear” in the terminal also clears the saved text.</div></body></html>

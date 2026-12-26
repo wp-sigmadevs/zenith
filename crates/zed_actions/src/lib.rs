@@ -1021,6 +1021,18 @@ pub mod zenith_local_history {
     );
 }
 
+pub mod zenith_terminal {
+    use gpui::actions;
+
+    actions!(
+        zenith_terminal,
+        [
+            /// Deletes the terminal text that was saved to show after a restart, in all projects.
+            ClearSavedText,
+        ]
+    );
+}
+
 pub mod zenith_search {
     use gpui::{Action, actions};
 
