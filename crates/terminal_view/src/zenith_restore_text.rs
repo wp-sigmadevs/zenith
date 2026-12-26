@@ -26,7 +26,7 @@ use util::ResultExt as _;
 use workspace::{ItemId, Workspace, WorkspaceId};
 use zed_actions::zenith_terminal::ClearSavedText;
 
-use crate::TerminalView;
+use crate::{TerminalView, zenith_resume, zenith_resume::Session};
 
 const MAX_ROWS: usize = 1000;
 const SAVE_EVERY: Duration = Duration::from_secs(5);
@@ -61,6 +61,8 @@ struct View {
     paused: bool,
     /// The old text and the "Restored" line, until the shell is there to show them above.
     above: Option<Arc<str>>,
+    /// The Claude Code session of last time, while the tab offers to resume it.
+    session: Option<Session>,
 }
 
 fn enabled(cx: &App) -> bool {
@@ -133,8 +135,12 @@ fn watch(cx: &mut Context<TerminalView>) {
         .entry(id)
         .or_default()
         .view = Some(view);
-    cx.subscribe_self(|_, event: &Event, cx| {
+    cx.subscribe_self(|view, event: &Event, cx| {
         if matches!(event, Event::Wakeup) {
+            // Running another command answers the offer.
+            if view.terminal.read(cx).command_was_sent() {
+                take_session(view, cx);
+            }
             changed(cx);
         }
     })
@@ -162,7 +168,10 @@ fn save_or_delete(view: &TerminalView, id: EntityId, cx: &mut App) {
     if !entry.is_some_and(|entry| entry.closed) {
         save(view, id, cx);
     } else if let Some(file) = file_name(view, id) {
-        run(cx, move |dir| remove(&dir.join(file)));
+        run(cx, move |dir| {
+            remove(&dir.join(session_file(&file)));
+            remove(&dir.join(file));
+        });
     }
 }
 
@@ -215,12 +224,26 @@ fn save_job(
     }
     let terminal = view.terminal.read(cx);
     let read = terminal.saved_text_reader(MAX_ROWS, crate::zenith_agent_tab::is_shell)?;
+    // An offer that was not answered yet stays as it is.
+    let session = entry
+        .session
+        .is_none()
+        .then(|| zenith_resume::running(view, cx));
     cx.global_mut::<SavedText>().views.get_mut(&id)?.changed = false;
-    Some(move |dir: &Path| match read() {
-        None => {}
-        Some(text) if text.is_empty() => remove(&dir.join(file)),
-        Some(text) => {
-            write(dir, &file, &text);
+    Some(move |dir: &Path| {
+        match session {
+            None => {}
+            Some(None) => remove(&dir.join(session_file(&file))),
+            Some(Some(session)) => {
+                write_session(dir, &file, &session);
+            }
+        }
+        match read() {
+            None => {}
+            Some(text) if text.is_empty() => remove(&dir.join(file)),
+            Some(text) => {
+                write(dir, &file, &text);
+            }
         }
     })
 }
@@ -254,15 +277,15 @@ pub(crate) fn finish(cx: &mut App) -> impl Future<Output = ()> + use<> {
     }
 }
 
-/// The text saved for a tab of the last session.
+/// The text, and the Claude Code session, saved for a tab of the last launch.
 pub(crate) fn load(
     workspace: &WeakEntity<Workspace>,
     workspace_id: WorkspaceId,
     item_id: ItemId,
     cx: &mut App,
-) -> Task<Option<String>> {
+) -> Task<(Option<String>, Option<Session>)> {
     if !cx.try_global::<SavedText>().is_some_and(|saved| saved.on) {
-        return Task::ready(None);
+        return Task::ready((None, None));
     }
     if cx.global_mut::<SavedText>().restoring.insert(workspace_id) {
         run(cx, move |dir| set_aside(dir, workspace_id));
@@ -276,9 +299,10 @@ pub(crate) fn load(
     let (sender, receiver) = oneshot::channel();
     run(cx, move |dir| {
         let path = dir.join(name(workspace_id, item_id)).with_extension("prev");
-        sender.send(read(&path)).ok();
+        let session = read_session(&path.with_extension(SESSION_PREV));
+        sender.send((read(&path), session)).ok();
     });
-    cx.background_spawn(async move { receiver.await.ok().flatten() })
+    cx.background_spawn(async move { receiver.await.unwrap_or_default() })
 }
 
 /// Moves the text saved for `item_id` to the tab's new id and keeps `text`, with the "Restored" line, for `show_above`.
@@ -306,6 +330,55 @@ pub(crate) fn restored(
         });
     }
     above
+}
+
+/// Offers to resume `session` in this tab, and moves its file to the tab's new id.
+pub(crate) fn offer_session(
+    view: &TerminalView,
+    item_id: ItemId,
+    session: Session,
+    cx: &mut Context<TerminalView>,
+) {
+    let id = cx.entity_id();
+    let saved = cx.global_mut::<SavedText>();
+    // Turned off while the file was read.
+    if !saved.on {
+        return;
+    }
+    saved.views.entry(id).or_default().session = Some(session);
+    if let Some((workspace_id, file)) = view.workspace_id.zip(file_name(view, id)) {
+        run(cx, move |dir| {
+            let path = dir
+                .join(name(workspace_id, item_id))
+                .with_extension(SESSION_PREV);
+            if let Some(session) = read_session(&path)
+                && write_session(dir, &file, &session)
+            {
+                remove(&path);
+            }
+        });
+    }
+    cx.emit(workspace::item::ItemEvent::UpdateTab);
+    cx.notify();
+}
+
+pub(crate) fn session(id: EntityId, cx: &App) -> Option<&Session> {
+    let saved = cx.try_global::<SavedText>()?;
+    saved.views.get(&id)?.session.as_ref()
+}
+
+/// The offer was answered, one way or the other.
+pub(crate) fn take_session(view: &TerminalView, cx: &mut Context<TerminalView>) -> Option<Session> {
+    let id = cx.entity_id();
+    session(id, cx)?;
+    let entry = cx.global_mut::<SavedText>().views.get_mut(&id)?;
+    let session = entry.session.take();
+    if let Some(file) = file_name(view, id) {
+        run(cx, move |dir| remove(&dir.join(session_file(&file))));
+    }
+    cx.emit(workspace::item::ItemEvent::UpdateTab);
+    cx.notify();
+    session
 }
 
 /// Puts the old text above the output of the shell that just started.
@@ -336,13 +409,17 @@ pub(crate) fn restore_into(view: &TerminalView, item_id: ItemId, cx: &mut Contex
     };
     let text = load(&view.workspace, workspace_id, item_id, cx);
     cx.spawn(async move |view, cx| {
-        if let Some(text) = text.await {
-            view.update(cx, |view, cx| {
+        let (text, session) = text.await;
+        view.update(cx, |view, cx| {
+            if let Some(text) = text {
                 restored(view, item_id, text, cx);
                 show_above(view, cx);
-            })
-            .ok();
-        }
+            }
+            if let Some(session) = session {
+                offer_session(view, item_id, session, cx);
+            }
+        })
+        .ok();
     })
     .detach();
 }
@@ -369,7 +446,18 @@ fn clear_all(cx: &mut App) {
     remove_all(cx);
 }
 
-fn remove_all(cx: &App) {
+fn remove_all(cx: &mut App) {
+    let entries = cx.global_mut::<SavedText>().views.values_mut();
+    let offers: Vec<_> = entries
+        .filter_map(|entry| entry.session.take().and(entry.view.clone()))
+        .collect();
+    for view in offers {
+        view.update(cx, |_, cx| {
+            cx.emit(workspace::item::ItemEvent::UpdateTab);
+            cx.notify();
+        })
+        .ok();
+    }
     run(cx, |dir| remove_files(dir, |_| true));
 }
 
@@ -410,11 +498,18 @@ fn set_aside(dir: &Path, workspace_id: WorkspaceId) {
             path.file_name()
                 .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
         })
-        .partition(|path| path.extension().is_some_and(|extension| extension == "txt"));
+        .partition(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "txt" || extension == SESSION)
+        });
     // Left by a tab that never came back. Its id may now belong to another tab.
     rest.iter().for_each(|path| remove(path));
     for path in text {
-        fs::rename(&path, path.with_extension("prev")).log_err();
+        let session = path
+            .extension()
+            .is_some_and(|extension| extension == SESSION);
+        let aside = path.with_extension(if session { SESSION_PREV } else { "prev" });
+        fs::rename(&path, aside).log_err();
     }
 }
 
@@ -427,6 +522,23 @@ fn read(path: &Path) -> Option<String> {
     let bytes = fs::read(path).log_err()?;
     let text = clean_saved_text(&String::from_utf8_lossy(&bytes));
     (!text.trim().is_empty()).then_some(text)
+}
+
+const SESSION: &str = "session";
+const SESSION_PREV: &str = "session-prev";
+
+/// Next to the tab's text, so that everything that deletes the text deletes it too.
+fn session_file(file: &str) -> PathBuf {
+    Path::new(file).with_extension(SESSION)
+}
+
+fn read_session(path: &Path) -> Option<Session> {
+    Session::from_json(&read(path)?)
+}
+
+fn write_session(dir: &Path, file: &str, session: &Session) -> bool {
+    let json = serde_json::to_string(session).log_err();
+    json.is_some_and(|json| write(dir, &session_file(file).to_string_lossy(), &json))
 }
 
 /// A folder that is there already keeps its own access rights otherwise.
@@ -459,7 +571,7 @@ fn write_private(dir: &Path, file: &str, text: &str) -> io::Result<()> {
     }
     folder.create(dir)?;
     let path = dir.join(file);
-    let new = path.with_extension("new");
+    let new = dir.join(format!("{file}.new"));
     remove(&new);
     io::Write::write_all(&mut options.open(&new)?, text.as_bytes())?;
     fs::rename(&new, &path)
@@ -504,7 +616,7 @@ mod tests {
         let path = dir.path().join("1-7.txt");
         fs::write(&path, "secret").unwrap();
         let load = cx.update(|cx| load(&WeakEntity::new_invalid(), workspace_id, 7, cx));
-        assert_eq!(load.await.as_deref(), Some("secret"));
+        assert_eq!(load.await.0.as_deref(), Some("secret"));
         // Still there under its old name, so clearing finds it.
         assert_eq!(files(dir.path()), [path.with_extension("prev")]);
         cx.update(clear_all);

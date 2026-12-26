@@ -25,6 +25,9 @@ Assumptions: plan 43 is ON HOLD and plan 38 not started, so this is a target des
 ## 36b Restored terminal text (plan 38; approved 2026-12-26)
 What a terminal tab shows after a restart: old text, "Restored" line, new shell; a tab whose shell is starting; a tab with nothing saved; the two rows in Settings, Terminal.
 
+## 36c Resume session (plan 38; approved 2026-12-26)
+A bar at the bottom of a terminal tab where Claude Code was running at the last quit: resume that session, choose one when it is not known, the tab after resuming, a narrow split.
+
 ## Tokens added to ../tokens.css (block "g5-panels")
 --g5-syn-comment, --g5-lang-php/js/sh/http/ts (scratch language marks), --g5-tl-red/yellow/green (window lights), --g5-term-bg (terminal surface), --g5-on-primary (text on --primary, 4.3:1 vs 3.3:1 for --text). Reused from g6/g4: --syn-*, --diff-*, --scrim, --shadow-pop, --g4-warn-text, --g4-hl-line.
 

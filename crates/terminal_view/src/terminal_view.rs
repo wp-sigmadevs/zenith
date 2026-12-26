@@ -7,6 +7,7 @@ pub mod zenith_agent_tab;
 mod zenith_restore;
 mod zenith_restore_text;
 mod zenith_restored_line;
+mod zenith_resume;
 
 use agent_settings::AgentSettings;
 use editor::{
@@ -1376,6 +1377,8 @@ impl TerminalView {
     }
 }
 
+use zenith_resume::WithResumeBar as _;
+
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         zenith_restore::start_when_visible(window, cx);
@@ -1508,6 +1511,7 @@ impl Render for TerminalView {
                 )
                 .with_priority(1)
             }))
+            .with_resume_bar(self, cx)
     }
 }
 

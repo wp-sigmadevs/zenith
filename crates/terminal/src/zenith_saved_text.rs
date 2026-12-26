@@ -29,6 +29,34 @@ pub fn restored_line(when: &str) -> String {
     format!("\x1b[0;2mR{RESTORED_MARK}estored · {when}\x1b[0m")
 }
 
+/// What was typed at the prompt, as far as it can be told from the keys alone: text that was
+/// typed and then erased still counts.
+#[derive(Default)]
+pub(crate) struct TypedLine {
+    typed: bool,
+    sent: bool,
+}
+
+impl TypedLine {
+    pub(crate) fn input(&mut self, input: &[u8]) {
+        // A bracketed paste stays at the prompt, also with line ends in it.
+        if input.starts_with(b"\x1b[200~") {
+            self.typed = true;
+            return;
+        }
+        for byte in input {
+            match byte {
+                b'\r' | b'\n' => self.sent |= std::mem::take(&mut self.typed),
+                // Ctrl+C and Ctrl+U drop the line.
+                0x03 | 0x15 => self.typed = false,
+                // Ctrl+L only clears the screen.
+                0x0c => {}
+                _ => self.typed = true,
+            }
+        }
+    }
+}
+
 impl Terminal {
     /// Reads the text to save, away from the main thread. `None` when there is nothing new to
     /// save: a task, a terminal without a shell, or a shell nobody typed in since it started (its
@@ -56,6 +84,20 @@ impl Terminal {
             (!term.mode().contains(TermMode::ALT_SCREEN))
                 .then(|| saved_text(&term, max_rows, at_prompt))
         })
+    }
+
+    /// Whether a command was given to the shell since it started: typed, pasted or sent by a key
+    /// binding. Enter on an empty prompt is none.
+    pub fn command_was_sent(&self) -> bool {
+        self.is_pty() && self.zenith_typed.sent
+    }
+
+    /// The program in front as it was started, read now.
+    pub fn foreground_program(&self) -> Option<String> {
+        match &self.terminal_type {
+            TerminalType::Pty { info, .. } => info.zenith_foreground_program(),
+            TerminalType::DisplayOnly => None,
+        }
     }
 
     /// Puts `text` above everything this terminal shows, also when the shell already printed
@@ -361,5 +403,32 @@ mod tests {
         assert_eq!(clean_saved_text("x\x1b[31"), "x[31");
         let line = restored_line("Dec 25, 10:43 PM");
         assert_eq!(clean_saved_text(&line), line);
+    }
+}
+
+#[cfg(test)]
+mod typed_line_tests {
+    use super::TypedLine;
+
+    #[test]
+    fn only_a_line_with_something_in_it_is_a_command() {
+        for (keys, sent) in [
+            (&["\r", "\r", "\r"][..], false),
+            (&["l", "s", "\x03", "\r"], false),
+            (&["l", "s", "\x15", "\r"], false),
+            (&["\x0c", "\r"], false),
+            (&["l", "\x0c", "\r"], true),
+            (&["\x1b[200~ls\nls\x1b[201~"], false),
+            (&["\x1b[200~ls\x1b[201~", "\r"], true),
+            (&["\r", "l", "\r"], true),
+            (&["\x1b[A", "\r"], true),
+            (&["claude\r"], true),
+        ] {
+            let mut line = TypedLine::default();
+            for key in keys {
+                line.input(key.as_bytes());
+            }
+            assert_eq!(line.sent, sent, "{keys:?}");
+        }
     }
 }

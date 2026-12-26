@@ -1070,6 +1070,7 @@ impl TerminalBuilder {
             child_exited: None,
             exit_guard: None,
             keyboard_input_sent: false,
+            zenith_typed: Default::default(),
             init_command_startup_marker: None,
             init_command_startup_tx: None,
             event_loop_task: Task::ready(Ok(())),
@@ -1369,6 +1370,7 @@ impl TerminalBuilder {
                 child_exited: None,
                 exit_guard: None,
                 keyboard_input_sent: false,
+                zenith_typed: Default::default(),
                 init_command_startup_marker: None,
                 init_command_startup_tx: None,
                 event_loop_task: Task::ready(Ok(())),
@@ -1567,6 +1569,7 @@ pub struct Terminal {
     child_exited: Option<ExitStatus>,
     exit_guard: Option<Box<dyn Any + Send>>,
     keyboard_input_sent: bool,
+    zenith_typed: zenith_saved_text::TypedLine,
     init_command_startup_marker: Option<String>,
     init_command_startup_tx: Option<Sender<()>>,
     event_loop_task: Task<Result<(), anyhow::Error>>,
@@ -2230,6 +2233,8 @@ impl Terminal {
     pub fn input(&mut self, input: impl Into<Cow<'static, [u8]>>) {
         self.keyboard_input_sent = true;
         self.complete_init_command_startup_handshake();
+        let input = input.into();
+        self.zenith_typed.input(&input);
         self.write_input(input);
     }
 

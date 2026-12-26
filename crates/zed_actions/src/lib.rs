@@ -1029,6 +1029,8 @@ pub mod zenith_terminal {
         [
             /// Deletes the terminal text that was saved to show after a restart, in all projects.
             ClearSavedText,
+            /// Continues the Claude Code session that was open in this terminal tab before the restart.
+            ResumeSession,
         ]
     );
 }

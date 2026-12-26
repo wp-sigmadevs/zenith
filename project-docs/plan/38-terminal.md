@@ -45,6 +45,17 @@ Code: `crates/terminal_view/src/zenith_restore.rs` (logic and tests), hooks in t
 
 Code: `crates/terminal/src/zenith_saved_text.rs`, `crates/terminal_view/src/{zenith_restore_text,zenith_restored_line}.rs`.
 
+### Resume session (2026-12-26, mockup `g5-panels/36c-resume-session`)
+
+A tab where Claude Code was in front at the last quit offers to continue that session. Nothing resumes by itself, and options from last time are not repeated. Follows `restore_text`.
+
+- **Button:** "Resume Session" runs `claude --resume <id>` in the tab; without an id, "Choose Session…" runs `claude --resume`, which shows Claude Code's list. Action: `zenith_terminal::ResumeSession`.
+- **The id** comes from `<Claude config>/sessions/<pid>.json` of the process in front. That file is not documented; if it is missing or different, the id is unknown. Only a UUID gets into the command.
+- **Saved** as `<workspace>-<item id>.session` next to the old text, with the same rules and permissions. Deleted when the offer is answered: resumed, dismissed, or another command run in the tab.
+- **Known limits:** text that was typed and then erased counts as a command; Codex and Gemini are not covered; the buttons cannot be reached with Tab, which goes to the shell.
+
+Code: `crates/terminal_view/src/zenith_resume.rs`, `TypedLine` in `crates/terminal/src/zenith_saved_text.rs`.
+
 ## Upstream PR (human-owned, uncertain)
 
 Command blocks and jump-to-prompt: alacritty `osc_dispatch` → `TerminalBackendEvent::PromptMark` → `ScrollToPrevPrompt` / `ScrollToNextPrompt`. Listed in plan 16 A2.

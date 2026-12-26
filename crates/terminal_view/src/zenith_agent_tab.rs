@@ -662,6 +662,18 @@ fn snapshot(view: &TerminalView, cx: &App) -> Option<Snapshot> {
     ))
 }
 
+/// Claude Code runs as `claude`, `node`, `bun` or a version-named binary (`2.1.34`). Anything
+/// else with the same kind of title, such as `ssh`, is not a session on this computer.
+pub(crate) fn runs_claude(command: &str) -> bool {
+    command_is(command, &["claude", "claude-code", "node", "bun"])
+        || command_name(command).starts_with(|first: char| first.is_ascii_digit())
+}
+
+/// The name of the agent session in front, by its title.
+pub(crate) fn session_name(view: &TerminalView, cx: &App) -> Option<String> {
+    Some(snapshot(view, cx)?.name)
+}
+
 /// Tab title, icon and icon colour: an agent tab gets the orange bot and `claude · <name>`
 /// (a user's custom title still wins the text); anything else comes back unchanged.
 pub fn label(
@@ -671,14 +683,17 @@ pub fn label(
     icon_color: Color,
     cx: &App,
 ) -> (SharedString, IconName, Color) {
-    let Some(agent) = snapshot(view, cx) else {
+    let agent = snapshot(view, cx).map(|agent| agent.label());
+    // Or the one that ran here before the restart (mockup 36c).
+    let resumable = || crate::zenith_restore_text::session(view.self_handle.entity_id(), cx);
+    let Some(agent) = agent.or_else(|| Some(resumable()?.tab_label())) else {
         return (title.into(), icon, icon_color);
     };
     let custom = view
         .custom_title
         .as_ref()
         .is_some_and(|title| !title.trim().is_empty());
-    let title = if custom { title } else { agent.label() };
+    let title = if custom { title } else { agent };
     (
         title.into(),
         IconName::ZenithBot,
@@ -728,6 +743,16 @@ mod tests {
 
     fn title(raw: &str) -> AgentTitle {
         parse_title(raw).expect("expected an agent title")
+    }
+
+    #[test]
+    fn only_names_claude_code_runs_under_count_as_claude() {
+        for command in ["claude", "/opt/bin/node", "bun", "2.1.34"] {
+            assert!(runs_claude(command), "{command}");
+        }
+        for command in ["ssh", "codex", "gemini", "tmux", ""] {
+            assert!(!runs_claude(command), "{command}");
+        }
     }
 
     #[test]

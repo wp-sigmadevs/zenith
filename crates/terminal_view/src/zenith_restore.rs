@@ -91,7 +91,7 @@ pub(crate) fn deserialize(
                         }
                     })
                     .await;
-                let text = cx
+                let (text, session) = cx
                     .update(|_window, cx| {
                         zenith_restore_text::load(&workspace, workspace_id, item_id, cx)
                     })?
@@ -111,6 +111,9 @@ pub(crate) fn deserialize(
                         view.custom_title = custom_title.clone();
                         if let Some(text) = text {
                             show_old_text(view, item_id, text, cx);
+                        }
+                        if let Some(session) = session {
+                            zenith_restore_text::offer_session(view, item_id, session, cx);
                         }
                     });
                     cx.background_spawn(async move {
@@ -1168,6 +1171,12 @@ mod tests {
             let file = text_dir.join(format!("{}-{tab}.txt", i64::from(id)));
             std::fs::write(file, text).unwrap();
         }
+        if let Some(session) = cx.update(|cx| cx.try_global::<OldSession>().map(|old| old.0)) {
+            for tab in [101, 102] {
+                let file = text_dir.join(format!("{}-{tab}.session", i64::from(id)));
+                std::fs::write(file, session).unwrap();
+            }
+        }
         cx.update(|cx| zenith_restore_text::init_in(text_dir, cx));
         save_layout(cx, id, &[101, 102]).await;
         let panel = window
@@ -1539,5 +1548,206 @@ mod tests {
         restored(cx);
         cx.run_until_parked();
         assert_eq!(std::fs::read_to_string(&old).unwrap(), "secret");
+    }
+
+    /// Saved for both tabs by `with_old_text`.
+    struct OldSession(&'static str);
+    impl gpui::Global for OldSession {}
+
+    const SESSION: &str = r#"{"id":"3f2a91c4-0b1d-4e2f-8a3b-5c6d7e8f9a0b","name":"orders-n+1"}"#;
+
+    fn offered(view: &Entity<TerminalView>, cx: &mut TestAppContext) -> Option<String> {
+        cx.update(|cx| {
+            zenith_restore_text::session(view.entity_id(), cx).map(|session| session.tab_label())
+        })
+    }
+
+    fn sessions(dir: &tempfile::TempDir) -> Vec<String> {
+        let files = files(dir).into_iter();
+        files
+            .filter(|(name, _)| name.contains(".session"))
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    #[gpui::test]
+    async fn a_claude_session_in_front_is_saved_and_forgotten_when_it_ends(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, _window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        let config = tempfile::tempdir().unwrap();
+        std::fs::create_dir(config.path().join("sessions")).unwrap();
+        let path = config.path().to_path_buf();
+        cx.update(|cx| cx.set_global(crate::zenith_resume::TestConfigDir(path)));
+        let terminal = views[0].read_with(cx, |view, _| view.terminal().clone());
+        let front =
+            |cx: &mut TestAppContext| terminal.read_with(cx, |terminal, _| terminal.pid().unwrap());
+        let shell = front(cx);
+        let id = "3f2a91c4-0b1d-4e2f-8a3b-5c6d7e8f9a0b";
+        let write_record = |pid| {
+            let record = format!(r#"{{"pid":{pid},"sessionId":"{id}","name":"orders-n+1"}}"#);
+            let file = config.path().join("sessions").join(format!("{pid}.json"));
+            std::fs::write(file, record).unwrap();
+        };
+        // Left over from a crash, and the shell got the same number.
+        write_record(shell);
+        type_command(&views[0], cx).await;
+        assert_eq!(front(cx), shell);
+        cx.update(zenith_restore_text::finish).await;
+        assert_eq!(sessions(&dir), Vec::<String>::new());
+
+        // Stands in for Claude Code: what counts is its name and its record.
+        let claude = config.path().join("claude");
+        std::os::unix::fs::symlink("/bin/sleep", &claude).unwrap();
+        let command = format!("{} 60\r", claude.display());
+        terminal.update(cx, |terminal, _| terminal.input(command.into_bytes()));
+        for _ in 0..100 {
+            settle(cx).await;
+            if front(cx) != shell {
+                break;
+            }
+        }
+        let pid = front(cx);
+        assert_ne!(pid, shell);
+        cx.update(zenith_restore_text::finish).await;
+        assert_eq!(sessions(&dir), Vec::<String>::new());
+
+        write_record(pid);
+        terminal.update(cx, |terminal, _| terminal.input(&b"x"[..]));
+        settle(cx).await;
+        cx.update(zenith_restore_text::finish).await;
+        assert_eq!(sessions(&dir), [SESSION]);
+
+        terminal.update(cx, |terminal, _| terminal.input(&b"\x03"[..]));
+        for _ in 0..100 {
+            settle(cx).await;
+            if front(cx) == shell {
+                break;
+            }
+        }
+        assert_eq!(front(cx), shell);
+        settle(cx).await;
+        cx.update(zenith_restore_text::finish).await;
+        assert_eq!(sessions(&dir), Vec::<String>::new());
+    }
+
+    #[gpui::test]
+    async fn a_saved_session_is_offered_until_it_is_answered(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(OldSession(SESSION)));
+        for mode in [
+            ZenithTerminalRestore::WhenOpened,
+            ZenithTerminalRestore::AtStartup,
+        ] {
+            let (dir, window, mut views) = with_old_text(cx, mode).await;
+            assert_eq!(
+                offered(&views[0], cx).as_deref(),
+                Some("claude · orders-n+1")
+            );
+            assert!(offered(&views[1], cx).is_some());
+            // Not answered: still there for the next restart, also when Enter was pressed on the
+            // empty prompt.
+            let press = |key: &'static str, cx: &mut TestAppContext| {
+                let key = gpui::Keystroke::parse(key).unwrap();
+                views[0].update(cx, |view, cx| view.process_keystroke(&key, cx));
+            };
+            for _ in 0..3 {
+                press("enter", cx);
+                settle(cx).await;
+            }
+            cx.update(zenith_restore_text::finish).await;
+            assert!(offered(&views[0], cx).is_some());
+            assert_eq!(sessions(&dir), [SESSION, SESSION]);
+
+            if mode == ZenithTerminalRestore::WhenOpened {
+                type_command(&views[0], cx).await;
+            } else {
+                window
+                    .update(cx, |_, window, cx| {
+                        views[0].update(cx, |view, cx| {
+                            crate::zenith_resume::resume(view, window, cx)
+                        });
+                    })
+                    .unwrap();
+                let terminal = views[0].read_with(cx, |view, _| view.terminal().clone());
+                let sent = terminal.update(cx, |terminal, _| terminal.take_pty_write_log());
+                let sent = String::from_utf8(sent.concat()).unwrap();
+                let id = "3f2a91c4-0b1d-4e2f-8a3b-5c6d7e8f9a0b";
+                assert!(
+                    sent.ends_with(&format!("\x05\x15claude --resume {id}\r")),
+                    "{sent:?}"
+                );
+            }
+            assert_eq!(offered(&views[0], cx), None);
+            settle(cx).await;
+            assert_eq!(sessions(&dir), [SESSION]);
+            if mode == ZenithTerminalRestore::WhenOpened {
+                // Released, as in the app.
+                close_tab(&window, views.remove(1), cx);
+            } else {
+                set_restore_text(cx, Some(false));
+                assert_eq!(offered(&views[1], cx), None);
+            }
+            settle(cx).await;
+            assert_eq!(sessions(&dir), Vec::<String>::new());
+        }
+    }
+
+    #[gpui::test]
+    async fn an_offer_outlives_a_failed_write_and_none_comes_with_the_setting_off(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, _window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        let id = views[1].read_with(cx, |view, _| i64::from(view.workspace_id.unwrap()));
+        let text = dir.path().join("text");
+        let old = text.join(format!("{id}-900.session-prev"));
+        let offer = |cx: &mut TestAppContext| {
+            let session = crate::zenith_resume::Session::from_json(SESSION).unwrap();
+            views[1].update(cx, |view, cx| {
+                zenith_restore_text::offer_session(view, 900, session, cx);
+            })
+        };
+        std::fs::write(&old, SESSION).unwrap();
+        // A folder in the place of the new file makes the write fail.
+        let new = text.join(format!("{id}-{}.session", views[1].entity_id().as_u64()));
+        std::fs::create_dir(&new).unwrap();
+        offer(cx);
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), SESSION);
+
+        std::fs::remove_dir(&new).unwrap();
+        offer(cx);
+        cx.run_until_parked();
+        assert!(!old.exists());
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), SESSION);
+
+        set_restore_text(cx, Some(false));
+        offer(cx);
+        assert_eq!(offered(&views[1], cx), None);
+    }
+
+    #[gpui::test]
+    async fn the_bar_is_drawn_and_its_close_button_ends_the_offer(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(OldSession(SESSION)));
+        let (_dir, window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        window
+            .update(cx, |multi_workspace, window, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                workspace.update(cx, |workspace, cx| {
+                    workspace.focus_panel::<TerminalPanel>(window, cx)
+                });
+            })
+            .unwrap();
+        settle(cx).await;
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let bar = visual.debug_bounds("terminal-resume-bar").unwrap();
+        assert_eq!(bar.size.height, gpui::px(44.));
+        // Inside the button: 24 px wide, 10 px from the edge.
+        let close = gpui::point(bar.right() - gpui::px(22.), bar.center().y);
+        visual.simulate_click(close, gpui::Modifiers::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("terminal-resume-bar").is_none());
+        assert_eq!(offered(&views[0], cx), None);
+        assert!(offered(&views[1], cx).is_some());
     }
 }
