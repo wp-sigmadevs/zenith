@@ -6,12 +6,19 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 pub const FEED_URL: &str = "https://api.github.com/repos/wp-sigmadevs/zenith/releases?per_page=20";
+/// The public feed of the release pages: versions only, and not counted by the API's limit.
+pub const ATOM_URL: &str = "https://github.com/wp-sigmadevs/zenith/releases.atom";
 pub const RELEASES_PAGE: &str = "https://github.com/wp-sigmadevs/zenith/releases";
 pub const MAX_BODY: usize = 2 * 1024 * 1024;
 pub const MAX_DMG: u64 = 1024 * 1024 * 1024;
 pub const MAX_SUM: usize = 256;
 
 const TAG_PREFIX: &str = "zenith-v";
+/// The start of a release's id in the feed. Text in the feed escapes `<`, and the number is our
+/// repository's, so release notes and other repositories cannot forge one.
+const ATOM_ID: &str = "<id>tag:github.com,2008:Repository/1458554794/zenith-v";
+/// The longest version read from the feed, in bytes.
+const MAX_VERSION: usize = 64;
 
 #[derive(Deserialize)]
 struct RawAsset {
@@ -129,7 +136,7 @@ fn eligible(version: &semver::Version, beta: bool) -> bool {
     version.build.is_empty() && (beta || version.pre.is_empty())
 }
 
-fn size_ok(size: u64) -> bool {
+pub(crate) fn size_ok(size: u64) -> bool {
     (1..=MAX_DMG).contains(&size)
 }
 
@@ -139,6 +146,44 @@ pub fn outcome(best: Option<Release>, current: &semver::Version) -> Outcome {
         Some(release) if release.version > *current => Outcome::Available(release),
         _ => Outcome::UpToDate,
     }
+}
+
+/// The release versions the public feed names, in its order. `body` is untrusted: anything that
+/// is not a strict semver version is skipped.
+pub fn atom_versions(body: &[u8]) -> Result<Vec<semver::Version>> {
+    if body.len() > MAX_BODY {
+        bail!("release feed is larger than {MAX_BODY} bytes");
+    }
+    Ok(std::str::from_utf8(body)?
+        .split(ATOM_ID)
+        .skip(1)
+        .filter_map(|rest| {
+            let (version, _) = rest.split_once("</id>")?;
+            (version.len() <= MAX_VERSION).then(|| semver::Version::parse(version).ok())?
+        })
+        .collect())
+}
+
+/// The listed versions `current` may update to, highest first, each once.
+pub fn newer(
+    listed: &[semver::Version],
+    current: &semver::Version,
+    beta: bool,
+) -> Vec<semver::Version> {
+    let mut newer: Vec<_> = listed
+        .iter()
+        .filter(|version| *version > current && eligible(version, beta))
+        .cloned()
+        .collect();
+    newer.sort_unstable_by(|a, b| b.cmp(a));
+    newer.dedup();
+    newer
+}
+
+/// Whether the list goes back to `current` or before it. The feed is newest first, so nothing
+/// newer is missing then, as long as versions are published in ascending order (no backports).
+pub fn reaches(listed: &[semver::Version], current: &semver::Version) -> bool {
+    listed.iter().any(|version| version <= current)
 }
 
 /// Parses `shasum -a 256` output for exactly `expected_name`: `<64 lowercase hex>  <name>` with
@@ -725,5 +770,145 @@ mod tests {
     #[test]
     fn test_h12_outcome_none_is_up_to_date() {
         assert_eq!(outcome(None, &v("0.1.0")), Outcome::UpToDate);
+    }
+
+    // ---- The public feed (B5-2) ----
+
+    fn entry(version: &str) -> String {
+        // Written out, not from `ATOM_ID`: the constant itself is under test.
+        format!(
+            "<entry><id>tag:github.com,2008:Repository/1458554794/zenith-v{version}</id></entry>"
+        )
+    }
+
+    fn versions(list: &[&str]) -> Vec<semver::Version> {
+        list.iter()
+            .map(|version| semver::Version::parse(version).expect("a version"))
+            .collect()
+    }
+
+    fn atom(body: &str) -> Vec<String> {
+        atom_versions(body.as_bytes())
+            .expect("a feed")
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn test_a1_atom_versions_in_feed_order() {
+        let listed = [
+            "0.2.0-beta.4",
+            "0.2.0-beta.3",
+            "0.2.0-beta.2",
+            "0.2.0-beta.1",
+            "0.1.0-alpha.1",
+        ];
+        let body = format!(
+            "<feed><id>tag:github.com,2008:{RELEASES_PAGE}</id>{}<entry><id>tag:github.com,2008:\
+             Repository/1458554794/docs-final</id><content>&lt;id&gt;tag:github.com,2008:\
+             Repository/1458554794/zenith-v9.9.9&lt;/id&gt;</content></entry></feed>",
+            listed.map(entry).concat()
+        );
+        assert_eq!(atom(&body), listed);
+    }
+
+    #[test]
+    fn test_a2_atom_ignores_another_repository() {
+        let body = "<id>tag:github.com,2008:Repository/340547520/zenith-v9.9.9</id>";
+        assert!(atom(body).is_empty());
+    }
+
+    #[test]
+    fn test_a3_atom_skips_versions_that_are_not_strict_semver() {
+        for bad in [
+            "../x",
+            "0.1.1/../x",
+            "9.9.9%2Fx",
+            " 0.1.1",
+            "0.1.1 ",
+            "v1",
+            "",
+        ] {
+            assert!(atom(&entry(bad)).is_empty(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn test_a4_atom_needs_the_closing_tag() {
+        assert!(atom(&format!("{ATOM_ID}9.9.9")).is_empty());
+    }
+
+    #[test]
+    fn test_a5_atom_version_length_cap_is_inclusive() {
+        let version = |count| format!("1.0.0-{}", "a".repeat(count));
+        assert_eq!(atom(&entry(&version(58))), [version(58)]);
+        assert!(atom(&entry(&version(59))).is_empty());
+    }
+
+    #[test]
+    fn test_a6_atom_body_cap_is_inclusive() {
+        assert!(atom_versions(&vec![b' '; MAX_BODY]).is_ok_and(|list| list.is_empty()));
+        assert!(atom_versions(&vec![b' '; MAX_BODY + 1]).is_err());
+    }
+
+    #[test]
+    fn test_a7_atom_must_be_utf8() {
+        assert!(atom_versions(&[0xff, 0xfe]).is_err());
+    }
+
+    #[test]
+    fn test_a8_atom_other_bodies_name_no_version() {
+        for body in [
+            "<html>login</html>",
+            "",
+            r#"{"message":"API rate limit exceeded"}"#,
+        ] {
+            assert!(atom(body).is_empty(), "{body:?}");
+        }
+    }
+
+    #[test]
+    fn test_a9_atom_repeated_prefix_ends() {
+        assert!(atom(&ATOM_ID.repeat(MAX_BODY / ATOM_ID.len())).is_empty());
+    }
+
+    #[test]
+    fn test_a10_newer_is_sorted_unique_and_above_current() {
+        let listed = versions(&[
+            "0.2.0-beta.4",
+            "0.2.0-beta.3",
+            "0.1.0",
+            "0.2.0-beta.5",
+            "0.2.0-beta.5",
+        ]);
+        let current = &versions(&["0.2.0-beta.3"])[0];
+        assert_eq!(
+            newer(&listed, current, true),
+            versions(&["0.2.0-beta.5", "0.2.0-beta.4"])
+        );
+    }
+
+    #[test]
+    fn test_a11_newer_without_beta_is_stable_only() {
+        let listed = versions(&["0.3.0-beta.1", "0.2.0", "0.1.0"]);
+        let current = &versions(&["0.1.0"])[0];
+        assert_eq!(newer(&listed, current, false), versions(&["0.2.0"]));
+    }
+
+    #[test]
+    fn test_a12_newer_rejects_build_metadata() {
+        let current = &versions(&["0.1.0"])[0];
+        assert!(newer(&versions(&["0.2.0+x"]), current, true).is_empty());
+    }
+
+    #[test]
+    fn test_a13_reaches_the_running_version() {
+        let current = &versions(&["0.2.0"])[0];
+        let betas = ["0.3.0-beta.2", "0.3.0-beta.1"];
+        assert!(!reaches(&versions(&betas), current));
+        assert!(reaches(&versions(&[betas[0], betas[1], "0.2.0"]), current));
+        assert!(reaches(&versions(&[betas[0], betas[1], "0.1.0"]), current));
+        assert!(!reaches(&[], current));
     }
 }
