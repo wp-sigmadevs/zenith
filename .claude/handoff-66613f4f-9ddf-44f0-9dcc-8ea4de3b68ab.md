@@ -97,7 +97,7 @@ Plans are in `project-docs/plan/ui/feedback/`. All are approved. Their line numb
 1. **What's New**: done 2026-12-26 (`70b5a4f72a`, `1faa7aeacb`, `ba17f2f194`; facts and what was not seen: end of `UI-13-about-updates.md`). Board 61b was drawn from the approved plan; the owner has not seen it yet. Left: W5 pictures (later).
 2. **Shared look** S1, S3, S4 (`2026-12-24-shared-look-plan.md`): done 2026-12-26, not pushed. Still to look at in the app: menus, toggles, tooltips, hover card, One Light, narrow split.
 3. **One test app for the owner**, then ux-reviewer (Opus) on screenshots. It also shows everything marked "no" in section 2; check Close Tab on a pinned tab, and that one ⌘W closes only one tab.
-4. **Update fallback** B5-2, then B5-3 (`2026-12-24-updater-rate-limit-plan.md`), T2 with Opus security reviews. The B5-3 review re-reads `refusal()` in `crates/zenith_about/src/check.rs`.
+4. **Update fallback**: done 2026-12-26 (`2884bfe7be`, `efc2edd64f`), not pushed. Reviews: Opus security and Opus code, SHIP. Not tried against a real GitHub limit: owner check in section G of `2026-12-24-updater-rate-limit-plan.md`. Beta.5 release notes: a manual check that is limited contacts github.com and its download host before the user agrees to install.
 5. **Settings restyle** ST2a, ST2b, ST1a, ST1b, ST2c (`2026-12-24-settings-restyle-plan.md`).
 6. Then P1-P5 and the panels (`2026-12-24-mockup-gap-audit.md`).
 7. Beta.5: **on hold**, the owner says when.
