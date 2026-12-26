@@ -1,4 +1,4 @@
-use gpui::{Hsla, TestAppContext, rgb, rgba};
+use gpui::{Hsla, TestAppContext, UpdateGlobal as _, rgb, rgba};
 use settings::SettingsStore;
 use theme::{ActiveTheme as _, ThemeRegistry};
 
@@ -296,6 +296,175 @@ fn test_settings_key_colour_reads_in_light_and_dark(cx: &mut TestAppContext) {
                 let ratio = contrast(key, bg);
                 assert!(ratio >= 4.5, "{name}: key on {surface} is {ratio:.2}:1");
             }
+        }
+    });
+}
+
+// ---- Driftwood as shipped: the stock theme plus the overrides in `default.json` ----
+
+fn shipped_driftwood(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store
+                .set_user_settings(r#"{"theme": "Driftwood"}"#, cx)
+                .result()
+                .expect("valid settings");
+        });
+    });
+    // The theme reloads in the settings observer, after the update above.
+    cx.update(|cx| assert_eq!(cx.theme().name, "Driftwood"));
+}
+
+#[gpui::test]
+fn test_driftwood_shipped_overrides(cx: &mut TestAppContext) {
+    shipped_driftwood(cx);
+    cx.update(|cx| {
+        let (k, s) = (cx.theme().colors(), cx.theme().status());
+        for (name, actual, expected) in [
+            ("warning", s.warning, 0xe2b13cff),
+            ("warning.background", s.warning_background, 0x3d3420ff),
+            ("warning.border", s.warning_border, 0x6b5a28ff),
+            ("indent_guide", k.editor_indent_guide, 0x373b43ff),
+            (
+                "indent_guide_active",
+                k.editor_indent_guide_active,
+                0x4b505aff,
+            ),
+            ("border.focused", k.border_focused, 0x538af9ff),
+            (
+                "elevated_surface",
+                k.elevated_surface_background,
+                0x2b2d30ff,
+            ),
+            ("element.hover", k.element_hover, 0xffffff14),
+            ("ghost_element.hover", k.ghost_element_hover, 0xffffff14),
+            ("panel.overlay_hover", k.panel_overlay_hover, 0x3c3d40ff),
+            ("text.placeholder", k.text_placeholder, 0x9a9da4ff),
+            ("text.disabled", k.text_disabled, 0x6b6e75ff),
+            ("icon.disabled", k.icon_disabled, 0x6b6e75ff),
+            ("text.accent", k.text_accent, 0x8fb6ffff),
+            ("link_text.hover", k.link_text_hover, 0xa9c4ffff),
+            ("active_line", k.editor_active_line_background, 0xffffff0f),
+            (
+                "highlighted_line",
+                k.editor_highlighted_line_background,
+                0xffffff0f,
+            ),
+            ("search.match", k.search_match_background, 0x538af942),
+            (
+                "search.active_match",
+                k.search_active_match_background,
+                0x457dff66,
+            ),
+            ("terminal.background", k.terminal_background, 0x1e1f22ff),
+            ("error", s.error, 0xff7b72ff),
+            ("error.background", s.error_background, 0xf4474724),
+            ("error.border", s.error_border, 0xf44747ff),
+            ("info", s.info, 0x8fb6ffff),
+            ("info.background", s.info_background, 0x538af924),
+            ("info.border", s.info_border, 0x538af9ff),
+            ("success", s.success, 0x7cbf92ff),
+            ("success.background", s.success_background, 0x6db08324),
+            (
+                "diff added",
+                k.editor_diff_hunk_added_background,
+                0x6db0832b,
+            ),
+            (
+                "diff deleted",
+                k.editor_diff_hunk_deleted_background,
+                0xf4474726,
+            ),
+        ] {
+            let expected = ca(expected);
+            let close = (actual.h - expected.h).abs() < 1e-5
+                && (actual.s - expected.s).abs() < 1e-5
+                && (actual.l - expected.l).abs() < 1e-5
+                && (actual.a - expected.a).abs() < 1e-5;
+            assert!(close, "{name}: {actual:?} is not {expected:?}");
+        }
+        // Syntax colours stay Driftwood's own.
+        let syntax = cx.theme().syntax();
+        let colour = |name: &str| syntax.style_for_name(name).and_then(|h| h.color).unwrap();
+        assert_color_eq(colour("function"), c(0x4fb3be));
+        assert_color_eq(colour("comment"), c(0x6b7280));
+    });
+}
+
+#[gpui::test]
+fn test_driftwood_shipped_text_is_readable(cx: &mut TestAppContext) {
+    shipped_driftwood(cx);
+    cx.update(|cx| {
+        let (k, s) = (cx.theme().colors(), cx.theme().status());
+        let (window, popup, editor) = (
+            k.background,
+            k.elevated_surface_background,
+            k.editor_background,
+        );
+        let code = k.editor_foreground;
+        for (name, text, surface, least) in [
+            ("text on popup", k.text, popup, 4.5),
+            ("text on window", k.text, window, 4.5),
+            ("muted text on popup", k.text_muted, popup, 4.5),
+            ("placeholder on popup", k.text_placeholder, popup, 4.5),
+            ("placeholder on window", k.text_placeholder, window, 4.5),
+            ("accent on window", k.text_accent, window, 4.5),
+            ("error on window", s.error, window, 4.5),
+            (
+                "error badge",
+                s.error,
+                window.blend(s.error_background),
+                4.5,
+            ),
+            ("info on window", s.info, window, 4.5),
+            ("info badge", s.info, window.blend(s.info_background), 4.5),
+            ("success on window", s.success, window, 4.5),
+            (
+                "success badge",
+                s.success,
+                window.blend(s.success_background),
+                4.5,
+            ),
+            ("warning on popup", s.warning, popup, 4.5),
+            ("warning badge", s.warning, s.warning_background, 4.5),
+            (
+                "terminal text",
+                k.terminal_foreground,
+                k.terminal_background,
+                4.5,
+            ),
+            (
+                "caret line",
+                code,
+                editor.blend(k.editor_active_line_background),
+                4.5,
+            ),
+            (
+                "search match",
+                code,
+                editor.blend(k.search_match_background),
+                4.5,
+            ),
+            (
+                "added line",
+                code,
+                editor.blend(k.editor_diff_hunk_added_background),
+                4.5,
+            ),
+            (
+                "deleted line",
+                code,
+                editor.blend(k.editor_diff_hunk_deleted_background),
+                4.5,
+            ),
+            ("focus ring on window", k.border_focused, window, 3.0),
+            ("focus ring on editor", k.border_focused, editor, 3.0),
+            ("focus ring on popup", k.border_focused, popup, 3.0),
+            ("error border", s.error_border, window, 3.0),
+        ] {
+            let ratio = contrast(text, surface);
+            assert!(ratio >= least, "{name}: {ratio:.2}:1, needs {least}:1");
         }
     });
 }

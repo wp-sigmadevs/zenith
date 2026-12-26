@@ -30,6 +30,33 @@
       "editor.indent_guide_active": "#4b505a",
       // Focus ring: the stock #2e4d89 is about 1.6:1 on the page; this is 3:1 or better.
       "border.focused": "#538af9",
+      // Design boards (mockups tokens.css): interface and status colours. Syntax stays Driftwood's.
+      "elevated_surface.background": "#2b2d30",
+      "element.hover": "#ffffff14",
+      "ghost_element.hover": "#ffffff14",
+      "panel.overlay_hover": "#3c3d40",
+      "text.placeholder": "#9a9da4",
+      "text.disabled": "#6b6e75",
+      "icon.disabled": "#6b6e75",
+      "text.accent": "#8fb6ff",
+      "link_text.hover": "#a9c4ff",
+      "editor.active_line.background": "#ffffff0f",
+      "editor.highlighted_line.background": "#ffffff0f",
+      // The board's 30% leaves code text at 4.25:1; 26% is 4.5:1.
+      "search.match_background": "#538af942",
+      // Keep: without it the active match takes the colour above.
+      "search.active_match_background": "#457dff66",
+      "terminal.background": "#1e1f22",
+      "error": "#ff7b72",
+      "error.background": "#f4474724",
+      "error.border": "#f44747",
+      "info": "#8fb6ff",
+      "info.background": "#538af924",
+      "info.border": "#538af9",
+      "success": "#7cbf92",
+      "success.background": "#6db08324",
+      "editor.diff_hunk.added.background": "#6db0832b",
+      "editor.diff_hunk.deleted.background": "#f4474726",
     },
     "One Light": {
       "border.focused": "#4f56c9",

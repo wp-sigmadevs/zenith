@@ -145,6 +145,15 @@ Right-click menu over the Project panel; Find with several matches; a scrolled t
 
 **Hooks:** 1 inline line, plus the settings block.
 
+## As built (2026-12-26)
+Values as planned. Found in review, not fixed:
+- Debug Console: text after a "default background" code (`\x1b[49m`) gets a darker box, because it is painted with `terminal.background` on the editor colour (`crates/debugger_ui/src/session/running/console.rs:798`). Zenith Dark had this already. A fix is one more line in an upstream file: owner decision.
+- A fourth see-through "no key" badge: `crates/editor/src/edit_prediction.rs:2325`.
+- A search match on the caret line is about 3.9:1 (it was 3.50).
+- Popups are now the colour of `background`: inline-code chips in LSP hover docs and the filled buttons of the "disconnected" dialog lose their visible fill.
+- Zenith Dark's terminal scrollbar track changes too (`#1e1f22`), which removes the same lighter strip.
+- Release note: a user's own `search.match_background` for Driftwood no longer changes the active match.
+
 ---
 
 # S3. Popup corners and toggle (T1)

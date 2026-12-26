@@ -1494,7 +1494,7 @@ impl Render for TerminalView {
                                 .show_along(ScrollAxes::Vertical)
                                 .with_stable_track_along(
                                     ScrollAxes::Vertical,
-                                    colors.editor_background,
+                                    colors.terminal_background,
                                 )
                                 .tracked_scroll_handle(&self.scroll_handle),
                             window,
