@@ -140,6 +140,7 @@ impl PickerDelegate for FontPickerDelegate {
         if let Some(font_match) = self.filtered_fonts.get(self.selected_index) {
             let font = font_match.string.clone();
             (self.on_font_changed)(font.into(), window, cx);
+            cx.emit(DismissEvent);
         }
     }
 

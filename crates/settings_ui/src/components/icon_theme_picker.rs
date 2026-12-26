@@ -153,6 +153,7 @@ impl PickerDelegate for IconThemePickerDelegate {
         if let Some(theme_match) = self.filtered_themes.get(self.selected_index) {
             let theme = theme_match.string.clone();
             (self.on_theme_changed)(theme.into(), window, cx);
+            cx.emit(DismissEvent);
         }
     }
 

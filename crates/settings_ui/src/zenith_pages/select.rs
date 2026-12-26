@@ -373,4 +373,51 @@ mod tests {
             assert!(node.contains(text), "{text}: {node}");
         }
     }
+
+    /// Confirms the current entry of a picker: how often it reported a value and closed.
+    fn confirm_once<D: picker::PickerDelegate>(
+        cx: &mut TestAppContext,
+        build: impl FnOnce(
+            Rc<RefCell<Vec<SharedString>>>,
+            &mut Window,
+            &mut Context<picker::Picker<D>>,
+        ) -> picker::Picker<D>,
+    ) -> (usize, usize) {
+        let chosen = Rc::new(RefCell::new(Vec::new()));
+        let log = chosen.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| build(log, window, cx));
+        let closed = Rc::new(RefCell::new(0));
+        let count = closed.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, _: &gpui::DismissEvent, _| {
+                *count.borrow_mut() += 1
+            })
+        });
+        view.update_in(cx, |picker, window, cx| {
+            picker.delegate.confirm(false, window, cx)
+        });
+        cx.run_until_parked();
+        (chosen.borrow().len(), *closed.borrow())
+    }
+
+    /// An open picker would take every repeat of a held Enter and write the setting again.
+    #[gpui::test]
+    fn test_pickers_close_after_a_choice(cx: &mut TestAppContext) {
+        use crate::components::{font_picker, icon_theme_picker, theme_picker};
+        probe(cx, false);
+        cx.update(editor::init);
+        let font = confirm_once(cx, |log, window, cx| {
+            let pick = move |value, _: &mut Window, _: &mut App| log.borrow_mut().push(value);
+            font_picker("Inter".into(), pick, window, cx)
+        });
+        let theme = confirm_once(cx, |log, window, cx| {
+            let pick = move |value, _: &mut Window, _: &mut App| log.borrow_mut().push(value);
+            theme_picker("One Dark".into(), pick, window, cx)
+        });
+        let icons = confirm_once(cx, |log, window, cx| {
+            let pick = move |value, _: &mut Window, _: &mut App| log.borrow_mut().push(value);
+            icon_theme_picker("Zed (Default)".into(), pick, window, cx)
+        });
+        assert_eq!([font, theme, icons], [(1, 1); 3], "font, theme, icon theme");
+    }
 }
