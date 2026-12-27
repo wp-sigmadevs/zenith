@@ -41,6 +41,8 @@ Open Project dialog, builder's last report: the failing test was corrected (it c
 
 **Update 18:21, replaces the older test states above:** with the switcher fixes and the corrected dialog test, `cargo test` passed: zenith_ui 104, zenith_title_bar 139, zenith_welcome 108, zenith_trust 90, 0 failed. Still open for the switcher: clippy, review of the fix diff, screenshots. Still open for the dialog: the app check (`cargo check -p zenith -p zed`), proof that its tests fail without their guards, reviews. Recover, nav bar and the last settings_ui import are still not compiled.
 
+**Update 18:23:** clippy (`--all-targets -D warnings`) is clean for all 16 crates of the batch, so Recover, nav bar and settings_ui compile too; only their test runs are missing. `zed.rs` and `zenith.rs` are not in that set and still need `cargo check -p zenith -p zed`.
+
 ### Next
 
 1. `git status --short`, then one combined test and clippy run over the crates above, then `cargo check --locked -p zenith -p zed`.
