@@ -366,6 +366,17 @@ impl Clone for ToolWindow {
     }
 }
 
+/// The boards' `--text-3` (the theme's placeholder colour), darkened on a light theme so small
+/// text still reads.
+fn text_3(cx: &App) -> Color {
+    Color::Custom(readable_in_popup(
+        cx.theme().colors().text_placeholder,
+        MIN_TEXT_CONTRAST,
+        false,
+        cx,
+    ))
+}
+
 /// On a light theme, `color` darkened until it reads at `min`:1 on the popup, on a hovered row
 /// and (when `picked`) on the picked row, as `ListItem` paints them. A dark theme keeps the hue.
 fn readable_in_popup(color: Hsla, min: f32, picked: bool, cx: &App) -> Hsla {
@@ -8349,9 +8360,9 @@ mod tests {
             )
         });
         cx.run_until_parked();
-        assert_eq!(preview_height_of(cx), room - px(3. * 26.));
+        assert_eq!(preview_height_of(cx), room - px(3. * 24.));
         let list = cx.debug_bounds("zenith-find-results").unwrap().size.height;
-        assert!(list >= px(3. * 26.) - px(0.5), "{list:?}");
+        assert!(list >= px(3. * 24.) - px(0.5), "{list:?}");
         // Shrinking the popup afterwards still leaves the list its rows.
         let grip = cx.debug_bounds("zenith-popup-resize").unwrap().center();
         modal.update_in(cx, |m, window, cx| {
@@ -8359,7 +8370,7 @@ mod tests {
         });
         cx.run_until_parked();
         let list = cx.debug_bounds("zenith-find-results").unwrap().size.height;
-        assert!(list >= px(3. * 26.) - px(0.5), "{list:?}");
+        assert!(list >= px(3. * 24.) - px(0.5), "{list:?}");
     }
 
     #[gpui::test]
@@ -8512,7 +8523,7 @@ mod tests {
         cx.run_until_parked();
         // Hit 10 (row 21) at the top edge, its file's header just above the viewport.
         modal.update(cx, |m, cx| {
-            m.set_list_offset(px(-21. * 26.));
+            m.set_list_offset(px(-21. * 24.));
             cx.notify();
         });
         cx.run_until_parked();
@@ -8619,6 +8630,114 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(modal.read_with(cx, |m, _| m.preview_title()), "");
         assert!(cx.debug_bounds("zenith-find-editable").is_none());
+    }
+
+    /// The board sizes are at a 16 px rem; the test font is 14.
+    fn ui_font_16(cx: &mut VisualTestContext) {
+        use gpui::BorrowAppContext as _;
+        cx.update(|window, cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_font_size = Some(16.0.into())
+                })
+            });
+            window.refresh();
+        });
+        cx.run_until_parked();
+    }
+
+    /// Where `selector` was painted; all zero when it was not.
+    fn painted(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Bounds<Pixels> {
+        cx.debug_bounds(selector).unwrap_or_default()
+    }
+
+    /// Board 17 (Find in Files).
+    #[gpui::test]
+    async fn test_find_in_files_matches_board_17_sizes(cx: &mut TestAppContext) {
+        let (_, _, cx) = open_with_hit(cx).await;
+        ui_font_16(cx);
+        let header = painted(cx, "zenith-popup-header");
+        let footer = painted(cx, "zenith-popup-footer");
+        let query = painted(cx, "zenith-find-query");
+        let mask = painted(cx, "zenith-find-mask-field");
+        let file = painted(cx, "zenith-find-file-0");
+        let hit = painted(cx, "zenith-find-hit-0");
+        let line = painted(cx, "zenith-find-line-0");
+        let bar = painted(cx, "zenith-find-splitter");
+        let area = painted(cx, "zenith-find-splitter-hit");
+        let grip = painted(cx, "zenith-find-splitter-grip");
+        let chevron = painted(cx, "zenith-find-file-chevron-0");
+        let icon = painted(cx, "zenith-find-file-icon-0");
+        let count = painted(cx, "zenith-find-file-count-0");
+        let funnel = painted(cx, "zenith-find-scope-funnel");
+        let history = painted(cx, "zenith-find-mask-history-icon");
+        let history_chevron = painted(cx, "zenith-find-mask-history-chevron");
+        let found = painted(cx, "zenith-find-count");
+        let found_text = painted(cx, "zenith-find-count-text");
+        let dot = painted(cx, "zenith-find-footer-dot");
+        let measured = [
+            ("header height", header.size.height),
+            ("footer height", footer.size.height),
+            ("file row height", file.size.height),
+            ("hit row height", hit.size.height),
+            ("find field height", query.size.height),
+            ("include field height", mask.size.height),
+            ("header to find field", query.top() - header.bottom()),
+            ("find to include field", mask.top() - query.bottom()),
+            ("include field to first row", file.top() - mask.bottom()),
+            ("splitter height", bar.size.height),
+            ("splitter hit height", area.size.height),
+            ("grip below splitter top", grip.top() - bar.top()),
+            ("line number inset", line.left() - hit.left()),
+            ("file chevron", chevron.size.width),
+            ("file icon", icon.size.width),
+            ("count pill height", count.size.height),
+            ("count pill width", count.size.width),
+            ("scope funnel", funnel.size.width),
+            ("mask history icon", history.size.width),
+            ("mask history chevron", history_chevron.size.width),
+            ("count right padding", found.right() - found_text.right()),
+            ("footer has a dot", dot.size.width.min(px(1.))),
+        ];
+        assert_eq!(
+            measured,
+            [
+                ("header height", px(44.)),
+                ("footer height", px(34.)),
+                ("file row height", px(24.)),
+                ("hit row height", px(24.)),
+                ("find field height", px(34.)),
+                ("include field height", px(32.)),
+                ("header to find field", px(5.)),
+                ("find to include field", px(9.)),
+                ("include field to first row", px(7.)),
+                ("splitter height", px(12.)),
+                ("splitter hit height", px(24.)),
+                ("grip below splitter top", px(4.5)),
+                ("line number inset", px(46.)),
+                ("file chevron", px(11.)),
+                ("file icon", px(16.)),
+                ("count pill height", px(16.)),
+                ("count pill width", px(20.)),
+                ("scope funnel", px(14.)),
+                ("mask history icon", px(15.)),
+                ("mask history chevron", px(11.)),
+                ("count right padding", px(8.)),
+                ("footer has a dot", px(1.)),
+            ]
+        );
+    }
+
+    /// Board 17: the query is typed in the code font at 13.5 px, the mask at 13 px.
+    #[gpui::test]
+    async fn test_find_in_files_types_in_the_code_font(cx: &mut TestAppContext) {
+        let (_, modal, cx) = open_with_hit(cx).await;
+        let (fonts, code) = modal.update_in(cx, |m, _, cx| {
+            let code = theme::theme_settings(cx).buffer_font(cx).family.clone();
+            (m.field_fonts(cx), code)
+        });
+        let size = |px_at_16: f32| gpui::AbsoluteLength::Rems(gpui::rems(px_at_16 / 16.));
+        assert_eq!(fonts, [(code.clone(), size(13.5)), (code, size(13.))]);
     }
 
     #[test]
@@ -8795,7 +8914,7 @@ mod tests {
         let tallest = preview_height_of(cx);
         assert!(tallest > default, "{tallest:?}");
         let list = cx.debug_bounds("zenith-find-results").unwrap().size.height;
-        assert!(list >= px(3. * 26.) - px(0.5), "{list:?}");
+        assert!(list >= px(3. * 24.) - px(0.5), "{list:?}");
         assert_eq!(modal.read_with(cx, |m, _| m.selected_index()), 0);
     }
 
@@ -8838,7 +8957,7 @@ mod tests {
             assert!(footer.bottom() <= window.height, "{footer:?} in {window:?}");
             assert!(grip.bottom() <= window.height, "{grip:?} in {window:?}");
             let list = cx.debug_bounds("zenith-find-results").unwrap().size.height;
-            assert!(list >= px(3. * 26.) - px(0.5), "{list:?} in {window:?}");
+            assert!(list >= px(3. * 24.) - px(0.5), "{list:?} in {window:?}");
         };
         check(cx);
         cx.simulate_resize(gpui::size(px(1400.), px(800.)));
@@ -9351,7 +9470,7 @@ mod tests {
     ) {
         let (_, modal, cx) = open_find_in_files(serde_json::json!({ "a.php": "x\n" }), cx).await;
         let query = cx.debug_bounds("zenith-find-query").expect("query");
-        assert_eq!(query.size.height, px(32.));
+        assert_eq!(query.size.height, px(34.));
         let mask = cx.debug_bounds("zenith-find-mask-field").expect("mask");
         assert_eq!(mask.size.height, px(32.));
         assert!(mask.top() >= query.bottom(), "{mask:?} under {query:?}");
@@ -10000,7 +10119,7 @@ mod tests {
         });
         cx.run_until_parked();
         let list = cx.debug_bounds("zenith-find-results").unwrap().size.height;
-        assert!(list >= px(3. * 26.) - px(0.5), "{list:?}");
+        assert!(list >= px(3. * 24.) - px(0.5), "{list:?}");
     }
 }
 

@@ -14,25 +14,34 @@ pub(crate) fn popup_surface(cx: &App) -> Hsla {
     cx.theme().colors().elevated_surface_background
 }
 
-/// Header and footer heights.
+/// Find in Files' header (44 px) and the footer it shares with Usages (34 px).
 pub(crate) const HEADER_HEIGHT: Rems = rems(2.75);
-pub(crate) const FOOTER_HEIGHT: Rems = rems(3.);
-/// The side padding of every band and row, and the gap between header controls.
+pub(crate) const FOOTER_HEIGHT: Rems = rems(2.125);
+/// The side padding of every band and row.
 pub(crate) const PADDING: Rems = rems(1.);
-pub(crate) const HEADER_GAP: Rems = rems(0.75);
 
 /// A result row, and how many the list shows before it scrolls.
-pub(crate) const ROW_HEIGHT: f32 = 26.;
+pub(crate) const ROW_HEIGHT: f32 = 24.;
 pub(crate) const VISIBLE_ROWS: f32 = 7.;
 /// About nine lines of the preview's code. The splitter changes it, within the
 /// least the preview keeps and the result rows the list keeps.
 pub(crate) const PREVIEW_HEIGHT: f32 = 210.;
 pub(crate) const MIN_PREVIEW_HEIGHT: f32 = 80.;
 pub(crate) const MIN_LIST_ROWS: f32 = 3.;
-/// The splitter's hit area, a thin line between the list and the preview.
-pub(crate) const SPLITTER_HEIGHT: f32 = 5.;
+/// The splitter bar between the list and the preview, and the taller area that drags it.
+pub(crate) const SPLITTER_HEIGHT: f32 = 12.;
+pub(crate) const SPLITTER_HIT_HEIGHT: f32 = 24.;
 
-/// Find in Files' rows (UI-15): every field is 32 px; the label column is 74 px.
+/// The Usages popup (boards 67, 72): its header, rows and side padding.
+pub(crate) const USAGES_HEADER_HEIGHT: Rems = rems(2.5);
+pub(crate) const USAGES_ROW_HEIGHT: f32 = 28.;
+pub(crate) const USAGES_PADDING: Rems = rems(0.75);
+
+/// Find in Files' rows (board 17): the Find field is 34 px in a 44 px row, every other field
+/// 32 px in a 40 px row; the label column is 74 px.
+pub(crate) const FIND_QUERY_HEIGHT: Pixels = px(34.);
+pub(crate) const FIND_QUERY_ROW_HEIGHT: Pixels = px(44.);
+pub(crate) const FIND_ROW_HEIGHT: Pixels = px(40.);
 pub(crate) const FIND_FIELD_HEIGHT: Pixels = px(32.);
 pub(crate) const FIND_LABEL_WIDTH: Pixels = px(74.);
 

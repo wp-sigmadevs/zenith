@@ -34,6 +34,15 @@ pub(crate) enum PopupKind {
 }
 
 impl PopupKind {
+    /// Boards 17, 67 and 72 round Find in Files and Usages by the popover radius;
+    /// Search Everywhere keeps the dialog radius of UI-14.
+    pub(crate) fn radius(self) -> Pixels {
+        match self {
+            Self::Find | Self::Usages => zenith_ui::tokens::R_POPOVER,
+            Self::Search | Self::Recent => zenith_ui::tokens::R_MODAL,
+        }
+    }
+
     fn default_width(self) -> Rems {
         match self {
             Self::Search => rems(40.),
@@ -77,8 +86,8 @@ impl PopupKind {
     }
 }
 
-/// A Replace or Directory row: a 32 px field and the 6 px gap above it.
-const EXTRA_ROW: f32 = 32. + 6.;
+/// A Replace or Directory row: a 32 px field in a 40 px row.
+const EXTRA_ROW: f32 = 40.;
 
 /// What the user dragged each popup to this session: the card width and the
 /// height of everything under the header, and the Find in Files preview's height.
@@ -387,7 +396,7 @@ impl Frame {
             ))
             .w(width)
             .bg(popup_surface(cx))
-            .rounded(zenith_ui::tokens::R_MODAL)
+            .rounded(kind.radius())
             .border_1()
             .border_color(cx.theme().colors().border_variant)
             .shadow(zenith_ui::tokens::shadow_popup())
@@ -408,6 +417,15 @@ mod tests {
         assert_eq!(
             PopupKind::Search.default_width().to_pixels(px(16.)),
             px(640.)
+        );
+    }
+
+    /// Boards 17, 67 and 72 round these two cards by `--r-popover`.
+    #[test]
+    fn test_find_and_usages_cards_take_the_popover_radius() {
+        assert_eq!(
+            [PopupKind::Find, PopupKind::Usages, PopupKind::Search].map(PopupKind::radius),
+            [px(10.), px(10.), px(12.)]
         );
     }
 

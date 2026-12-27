@@ -20,8 +20,8 @@ use gpui::{
     AccessibleAction, App, Bounds, BoxShadow, ClickEvent, Context, DismissEvent, Div,
     DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle, IntoElement,
     MouseButton, MouseDownEvent, MouseUpEvent, Orientation, ParentElement, Pixels, Render, Role,
-    ScrollStrategy, SharedString, Styled, StyledText, Subscription, Task, UniformListScrollHandle,
-    WeakEntity, Window, canvas, div, prelude::*, px, uniform_list,
+    ScrollStrategy, SharedString, Styled, StyledText, Subscription, Task, TextStyleRefinement,
+    UniformListScrollHandle, WeakEntity, Window, canvas, div, prelude::*, px, uniform_list,
 };
 use language::{BufferEvent, BufferSnapshot, HighlightId, LanguageAwareStyling};
 use open_path_prompt::file_finder_settings::FileFinderSettings;
@@ -41,9 +41,7 @@ use workspace::{
     DismissDecision, ModalView, Workspace, pane::DeploySearch, searchable::SearchableItem,
 };
 
-use zenith_ui::{
-    Badge, Count, InlineMessage, KeyCaps, Pill, Tone, ZButton, ZButtonVariant, tokens as T,
-};
+use zenith_ui::{InlineMessage, KeyCaps, Pill, Tone, ZButton, ZButtonVariant, tokens as T};
 
 use super::{
     CycleFindContext, CycleFindScope, FocusPreviousField, ToggleFileMaskHistory, ToggleFindCase,
@@ -55,9 +53,11 @@ use super::{
     mask_history,
     popup::{Frame, NoDragPreview, PopupKind, preview_height, set_preview_height},
     style::{
-        FIND_FIELD_HEIGHT, FOOTER_HEIGHT, HEADER_HEIGHT, MIN_LIST_ROWS, MIN_PREVIEW_HEIGHT,
-        PADDING, PREVIEW_HEIGHT, ROW_HEIGHT, SPLITTER_HEIGHT, VISIBLE_ROWS, popup_band,
+        FIND_FIELD_HEIGHT, FIND_QUERY_HEIGHT, FIND_QUERY_ROW_HEIGHT, FIND_ROW_HEIGHT,
+        FOOTER_HEIGHT, HEADER_HEIGHT, MIN_LIST_ROWS, MIN_PREVIEW_HEIGHT, PADDING, PREVIEW_HEIGHT,
+        ROW_HEIGHT, SPLITTER_HEIGHT, SPLITTER_HIT_HEIGHT, VISIBLE_ROWS, popup_band,
     },
+    text_3,
 };
 
 /// Ties the splitter's hover line and grip to its hover.
@@ -426,6 +426,18 @@ impl FindInFilesModal {
         };
         let query = field("Search all files…", window, cx);
         let mask = field("File mask, e.g. *.php, !vendor/**", window, cx);
+        // Board 17 types the query and the mask in the code font.
+        let buffer_font = theme::theme_settings(cx).buffer_font(cx).clone();
+        for (editor, size) in [(&query, T::FS_CODE), (&mask, T::FS_BASE)] {
+            editor.update(cx, |editor, _| {
+                editor.set_text_style_refinement(TextStyleRefinement {
+                    font_family: Some(buffer_font.family.clone()),
+                    font_features: Some(buffer_font.features.clone()),
+                    font_size: Some(size.into()),
+                    ..Default::default()
+                })
+            });
+        }
         let directory = field("Directory, relative to the project", window, cx);
         let replace_field = replace.then(|| field("Replace with", window, cx));
 
@@ -1692,6 +1704,17 @@ impl FindInFilesModal {
         self.searched_in
     }
 
+    /// The family and size the Find and Include boxes type in.
+    #[cfg(test)]
+    pub(crate) fn field_fonts(&self, cx: &mut App) -> [(SharedString, gpui::AbsoluteLength); 2] {
+        [&self.query, &self.mask].map(|editor| {
+            editor.update(cx, |editor, cx| {
+                let text = &editor.style(cx).text;
+                (text.font_family.clone(), text.font_size)
+            })
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn case_sensitive(&self) -> bool {
         self.case_sensitive
@@ -1811,6 +1834,8 @@ impl FindInFilesModal {
         let open_with_enter = handle.clone();
         div()
             .debug_selector(|| "zenith-find-scope".into())
+            .rounded_sm()
+            .bg(T::bg_field(cx))
             .key_context(CONTROL_CONTEXT)
             // Enter would otherwise open the picked result.
             .on_action(move |_: &menu::Confirm, window, cx| open_with_enter.toggle(window, cx))
@@ -1828,11 +1853,16 @@ impl FindInFilesModal {
                             .aria_label(format!("Search in: {}", current.short_label()))
                             .child(
                                 h_flex()
+                                    .px(px(4.))
                                     .gap(px(6.))
                                     .child(
-                                        Icon::new(IconName::Filter)
-                                            .size(IconSize::XSmall)
-                                            .color(Color::Muted),
+                                        div()
+                                            .debug_selector(|| "zenith-find-scope-funnel".into())
+                                            .child(
+                                                Icon::new(IconName::Filter)
+                                                    .size(IconSize::Small)
+                                                    .color(Color::Muted),
+                                            ),
                                     )
                                     .child(
                                         Label::new(current.short_label())
@@ -1916,14 +1946,26 @@ impl FindInFilesModal {
                                 h_flex()
                                     .gap(px(2.))
                                     .child(
-                                        Icon::new(IconName::HistoryRerun)
-                                            .size(IconSize::XSmall)
-                                            .color(Color::Muted),
+                                        div()
+                                            .debug_selector(|| {
+                                                "zenith-find-mask-history-icon".into()
+                                            })
+                                            .child(
+                                                Icon::new(IconName::HistoryRerun)
+                                                    .size(IconSize::Custom(rems_from_px(15_f32)))
+                                                    .color(Color::Muted),
+                                            ),
                                     )
                                     .child(
-                                        Icon::new(IconName::ChevronDown)
-                                            .size(IconSize::XSmall)
-                                            .color(Color::Muted),
+                                        div()
+                                            .debug_selector(|| {
+                                                "zenith-find-mask-history-chevron".into()
+                                            })
+                                            .child(
+                                                Icon::new(IconName::ChevronDown)
+                                                    .size(IconSize::Custom(rems_from_px(11_f32)))
+                                                    .color(Color::Muted),
+                                            ),
                                     ),
                             ),
                     )
@@ -2093,90 +2135,97 @@ impl FindInFilesModal {
         let has_query = !self.query.read(cx).text(cx).is_empty();
         let count = self.count_text(cx);
         let summary = self.summary(cx);
-        let row = || h_flex().px(PADDING).gap(px(8.));
+        let row = |height: Pixels| h_flex().h(height).px(PADDING).gap(px(8.));
         v_flex()
-            .gap(px(6.))
             .child(
-                row().child(row_label("Find")).child(
-                    self.field_with(&self.query, self.pattern_error.is_some(), window, cx)
-                        .debug_selector(|| "zenith-find-query".into())
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            Icon::new(IconName::MagnifyingGlass)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .child(div().flex_1().min_w_0().child(self.query.clone()))
-                        .when(has_query, |this| {
-                            this.child(
-                                IconButton::new("zenith-find-clear", IconName::Close)
-                                    .icon_size(IconSize::XSmall)
-                                    .tooltip(Tooltip::text("Clear"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.query.update(cx, |editor, cx| {
-                                            editor.set_text("", window, cx)
-                                        });
-                                        window.focus(&this.query.read(cx).focus_handle(cx), cx);
-                                    })),
+                row(FIND_QUERY_ROW_HEIGHT)
+                    .child(row_label("Find", cx))
+                    .child(
+                        self.field_with(&self.query, self.pattern_error.is_some(), window, cx)
+                            .h(FIND_QUERY_HEIGHT)
+                            .debug_selector(|| "zenith-find-query".into())
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Icon::new(IconName::MagnifyingGlass)
+                                    .size(IconSize::Small)
+                                    .color(text_3(cx)),
                             )
-                        })
-                        .when_some(count, |this, count| {
-                            this.child(
-                                div()
-                                    .id("zenith-find-count")
-                                    .debug_selector(|| "zenith-find-count".into())
-                                    .role(Role::Status)
-                                    .aria_label(summary)
-                                    .flex_none()
-                                    .child(
-                                        Label::new(count)
-                                            .size(LabelSize::Custom(T::FS_PILL))
-                                            .color(Color::Muted),
-                                    ),
-                            )
-                        })
-                        .child(chip(
-                            Chip {
-                                id: "zenith-find-case",
-                                face: ChipFace::Text("Aa"),
-                                tip: "Match Case",
-                                action: &ToggleFindCase,
-                                on: self.case_sensitive,
-                                focus: &self.case_focus,
-                                query_focus: &query_focus,
-                            },
-                            Self::toggle_case,
-                        ))
-                        .child(chip(
-                            Chip {
-                                id: "zenith-find-word",
-                                face: ChipFace::Underlined("ab"),
-                                tip: "Words",
-                                action: &ToggleFindWord,
-                                on: self.whole_word,
-                                focus: &self.word_focus,
-                                query_focus: &query_focus,
-                            },
-                            Self::toggle_word,
-                        ))
-                        .child(chip(
-                            Chip {
-                                id: "zenith-find-regex",
-                                face: ChipFace::Text(".*"),
-                                tip: "Regex",
-                                action: &ToggleFindRegex,
-                                on: self.regex,
-                                focus: &self.regex_focus,
-                                query_focus: &query_focus,
-                            },
-                            Self::toggle_regex,
-                        ))
-                        .child(self.render_context_menu(cx)),
-                ),
+                            .child(div().flex_1().min_w_0().child(self.query.clone()))
+                            .when(has_query, |this| {
+                                this.child(
+                                    IconButton::new("zenith-find-clear", IconName::Close)
+                                        .icon_size(IconSize::XSmall)
+                                        .tooltip(Tooltip::text("Clear"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.query.update(cx, |editor, cx| {
+                                                editor.set_text("", window, cx)
+                                            });
+                                            window.focus(&this.query.read(cx).focus_handle(cx), cx);
+                                        })),
+                                )
+                            })
+                            .when_some(count, |this, count| {
+                                this.child(
+                                    div()
+                                        .id("zenith-find-count")
+                                        .debug_selector(|| "zenith-find-count".into())
+                                        .role(Role::Status)
+                                        .aria_label(summary)
+                                        .flex_none()
+                                        .px(px(8.))
+                                        .child(
+                                            div()
+                                                .debug_selector(|| "zenith-find-count-text".into())
+                                                .child(
+                                                    Label::new(count)
+                                                        .size(LabelSize::Custom(T::FS_PILL))
+                                                        .color(text_3(cx)),
+                                                ),
+                                        ),
+                                )
+                            })
+                            .child(chip(
+                                Chip {
+                                    id: "zenith-find-case",
+                                    face: ChipFace::Text("Aa"),
+                                    tip: "Match Case",
+                                    action: &ToggleFindCase,
+                                    on: self.case_sensitive,
+                                    focus: &self.case_focus,
+                                    query_focus: &query_focus,
+                                },
+                                Self::toggle_case,
+                            ))
+                            .child(chip(
+                                Chip {
+                                    id: "zenith-find-word",
+                                    face: ChipFace::Underlined("ab"),
+                                    tip: "Words",
+                                    action: &ToggleFindWord,
+                                    on: self.whole_word,
+                                    focus: &self.word_focus,
+                                    query_focus: &query_focus,
+                                },
+                                Self::toggle_word,
+                            ))
+                            .child(chip(
+                                Chip {
+                                    id: "zenith-find-regex",
+                                    face: ChipFace::Text(".*"),
+                                    tip: "Regex",
+                                    action: &ToggleFindRegex,
+                                    on: self.regex,
+                                    focus: &self.regex_focus,
+                                    query_focus: &query_focus,
+                                },
+                                Self::toggle_regex,
+                            ))
+                            .child(self.render_context_menu(cx)),
+                    ),
             )
             .children(self.replace.as_ref().map(|replace| {
-                row().child(row_label("Replace")).child(
+                row(FIND_ROW_HEIGHT).child(row_label("Replace", cx)).child(
                     self.field(replace, window, cx)
                         .flex_1()
                         .min_w_0()
@@ -2212,9 +2261,10 @@ impl FindInFilesModal {
             cx,
         );
         h_flex()
+            .h(FIND_ROW_HEIGHT)
             .px(PADDING)
             .gap(px(8.))
-            .child(row_label("Include"))
+            .child(row_label("Include", cx))
             .child(
                 self.field(&self.mask, window, cx)
                     .debug_selector(|| "zenith-find-mask-field".into())
@@ -2236,9 +2286,10 @@ impl FindInFilesModal {
     /// The Directory row, under the Include row while that scope is picked.
     fn render_directory_row(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
         h_flex()
+            .h(FIND_ROW_HEIGHT)
             .px(PADDING)
             .gap(px(8.))
-            .child(row_label("Directory"))
+            .child(row_label("Directory", cx))
             .child(
                 self.field(&self.directory, window, cx)
                     .debug_selector(|| "zenith-find-directory".into())
@@ -2275,33 +2326,39 @@ impl FindInFilesModal {
             )
             .when(sized, |list| list.flex_1().min_h_0())
             .when(!sized, |list| list.h(px(ROW_HEIGHT * VISIBLE_ROWS)));
+        let frame = v_flex()
+            .py(px(2.))
+            .border_t_1()
+            .border_color(cx.theme().colors().border_variant)
+            .when(sized, |frame| frame.flex_1().min_h_0());
         if self.hits.is_empty() {
-            return list.child(self.render_empty(window, cx)).into_any_element();
+            return frame.child(list.child(self.render_empty(window, cx)));
         }
-        list.child(
-            uniform_list(
-                "zenith-find-hits",
-                self.rows.len(),
-                cx.processor(|this, range: Range<usize>, _, cx| {
-                    range
-                        .map(|row_ix| match this.rows[row_ix] {
-                            Row::File { first_hit, count } => this
-                                .render_file_row(row_ix, first_hit, count, cx)
-                                .into_any_element(),
-                            Row::Hit(ix) => this.render_hit(ix, cx).into_any_element(),
-                        })
-                        .collect::<Vec<_>>()
-                }),
+        let list = list
+            .child(
+                uniform_list(
+                    "zenith-find-hits",
+                    self.rows.len(),
+                    cx.processor(|this, range: Range<usize>, _, cx| {
+                        range
+                            .map(|row_ix| match this.rows[row_ix] {
+                                Row::File { first_hit, count } => this
+                                    .render_file_row(row_ix, first_hit, count, cx)
+                                    .into_any_element(),
+                                Row::Hit(ix) => this.render_hit(ix, cx).into_any_element(),
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .size_full(),
             )
-            .track_scroll(&self.scroll)
-            .size_full(),
-        )
-        .custom_scrollbars(
-            Scrollbars::new(ScrollAxes::Vertical).tracked_scroll_handle(&self.scroll),
-            window,
-            cx,
-        )
-        .into_any_element()
+            .custom_scrollbars(
+                Scrollbars::new(ScrollAxes::Vertical).tracked_scroll_handle(&self.scroll),
+                window,
+                cx,
+            );
+        frame.child(list)
     }
 
     /// The list while it has no rows, centred in it, like the preview's "No results to preview".
@@ -2523,9 +2580,14 @@ impl FindInFilesModal {
             .then(|| FileIcons::get_icon(Path::new(hit.file_name.as_ref()), cx))
             .flatten()
             .map(|icon| {
-                Icon::from_path(icon)
-                    .size(IconSize::Small)
-                    .color(Color::Muted)
+                div()
+                    .debug_selector(move || format!("zenith-find-file-icon-{row_ix}"))
+                    .flex_none()
+                    .child(
+                        Icon::from_path(icon)
+                            .size(IconSize::Medium)
+                            .color(Color::Muted),
+                    )
             });
         h_flex()
             .id(("zenith-find-file", row_ix))
@@ -2543,9 +2605,14 @@ impl FindInFilesModal {
             .pr(PADDING)
             .gap(px(6.))
             .child(
-                Icon::new(IconName::ChevronDown)
-                    .size(IconSize::XSmall)
-                    .color(Color::Muted),
+                div()
+                    .debug_selector(move || format!("zenith-find-file-chevron-{row_ix}"))
+                    .flex_none()
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(IconSize::Custom(rems_from_px(11_f32)))
+                            .color(text_3(cx)),
+                    ),
             )
             .children(icon)
             // A long name shortens before it pushes the count out.
@@ -2564,7 +2631,7 @@ impl FindInFilesModal {
                 div().flex_1().min_w_0().child(
                     Label::new(hit.directory.clone())
                         .size(LabelSize::Custom(T::FS_SMALL))
-                        .color(Color::Placeholder)
+                        .color(text_3(cx))
                         .truncate(),
                 ),
             )
@@ -2572,7 +2639,7 @@ impl FindInFilesModal {
                 div()
                     .debug_selector(move || format!("zenith-find-file-count-{row_ix}"))
                     .flex_none()
-                    .child(Count::new(count)),
+                    .child(match_count_pill(count, cx)),
             )
     }
 
@@ -2619,7 +2686,7 @@ impl FindInFilesModal {
             .child(
                 h_flex()
                     .size_full()
-                    .pl(px(34.))
+                    .pl(px(40.))
                     .pr(PADDING)
                     .gap(px(10.))
                     .rounded(T::R_CTL)
@@ -2660,9 +2727,92 @@ impl FindInFilesModal {
         let max = self.list.get().map_or(height, |list| {
             list.size.height + height - px(ROW_HEIGHT * MIN_LIST_ROWS)
         });
+        // The area that takes the pointer and the focus is taller than the bar, which alone
+        // takes room in the layout.
+        let overhang = px((SPLITTER_HIT_HEIGHT - SPLITTER_HEIGHT) / 2.);
+        let bar = div()
+            .debug_selector(|| "zenith-find-splitter".into())
+            .absolute()
+            .top(overhang)
+            .left_0()
+            .right_0()
+            .h(px(SPLITTER_HEIGHT))
+            .border_t_1()
+            .border_color(colors.border_variant)
+            .when(focused, |bar| bar.bg(colors.ghost_element_hover))
+            .group_hover(SPLITTER_GROUP, |bar| bar.bg(colors.ghost_element_hover))
+            // Hover and focus: a 2 px accent line over the border; the layout does not move.
+            .child(
+                div()
+                    .absolute()
+                    .top(px(-1.))
+                    .left_0()
+                    .right_0()
+                    .h(px(2.))
+                    .when(focused, |line| line.bg(colors.border_focused))
+                    .group_hover(SPLITTER_GROUP, |line| line.bg(colors.border_focused)),
+            )
+            // The grip: 36 x 4, centred.
+            .child(
+                div()
+                    .debug_selector(|| "zenith-find-splitter-grip".into())
+                    .absolute()
+                    // Centred in the 11 px under the 1 px line.
+                    .top(px((SPLITTER_HEIGHT - 1. - 4.) / 2.))
+                    .left_1_2()
+                    .ml(px(-18.))
+                    .w(px(36.))
+                    .h(px(4.))
+                    .rounded(T::R_HAIR)
+                    .bg(if focused {
+                        colors.text_accent
+                    } else {
+                        colors.text_disabled
+                    })
+                    .group_hover(SPLITTER_GROUP, |grip| grip.bg(colors.text_accent)),
+            )
+            // While dragging: the height, or the floor it stopped at.
+            .when(self.split_drag.is_some(), |bar| {
+                let status = cx.theme().status();
+                let (selector, text, fill, line, color) = if height <= px(MIN_PREVIEW_HEIGHT) {
+                    (
+                        "zenith-find-split-min",
+                        format!("min {MIN_PREVIEW_HEIGHT} px"),
+                        status.warning_background,
+                        status.warning,
+                        Color::Warning,
+                    )
+                } else {
+                    (
+                        "zenith-find-split-readout",
+                        format!("↕ {} px", f64::from(height).round()),
+                        status.hint_background,
+                        colors.border_variant,
+                        Color::Default,
+                    )
+                };
+                bar.child(
+                    div()
+                        .debug_selector(move || selector.into())
+                        .absolute()
+                        .top(px(-9.))
+                        .right(px(14.))
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(T::R_KEY)
+                        .border_1()
+                        .border_color(line)
+                        .bg(fill)
+                        .child(
+                            Label::new(text)
+                                .size(LabelSize::Custom(T::FS_PILL))
+                                .color(color),
+                        ),
+                )
+            });
         div()
             .id("zenith-find-splitter")
-            .debug_selector(|| "zenith-find-splitter".into())
+            .debug_selector(|| "zenith-find-splitter-hit".into())
             .role(Role::Splitter)
             .aria_label(splitter_label(height))
             .aria_orientation(Orientation::Horizontal)
@@ -2691,70 +2841,13 @@ impl FindInFilesModal {
             .track_focus(&self.splitter_focus)
             .group(SPLITTER_GROUP)
             .relative()
-            .h(px(SPLITTER_HEIGHT))
+            .h(px(SPLITTER_HIT_HEIGHT))
+            .my(-overhang)
             .w_full()
             .flex_none()
-            .border_t_1()
-            .border_color(colors.border_variant)
+            .occlude()
             .cursor_row_resize()
-            .hover(|splitter| splitter.bg(colors.ghost_element_hover))
-            .focus_visible(|splitter| splitter.bg(colors.ghost_element_hover))
-            // Hover and focus: a 2 px accent line over the border; the layout does not move.
-            .child(
-                div()
-                    .absolute()
-                    .top(px(-1.))
-                    .left_0()
-                    .right_0()
-                    .h(px(2.))
-                    .when(focused, |bar| bar.bg(colors.border_focused))
-                    .group_hover(SPLITTER_GROUP, |bar| bar.bg(colors.border_focused)),
-            )
-            // The grip: 36 x 4, centred.
-            .child(
-                div()
-                    .debug_selector(|| "zenith-find-splitter-grip".into())
-                    .absolute()
-                    .top_0()
-                    .left_1_2()
-                    .ml(px(-18.))
-                    .w(px(36.))
-                    .h(px(4.))
-                    .rounded(T::R_HAIR)
-                    .bg(if focused {
-                        colors.text_accent
-                    } else {
-                        colors.text_disabled
-                    })
-                    .group_hover(SPLITTER_GROUP, |grip| grip.bg(colors.text_accent)),
-            )
-            // While dragging: the height, or the floor it stopped at.
-            .when(self.split_drag.is_some(), |splitter| {
-                splitter.child(
-                    div()
-                        .absolute()
-                        .bottom(px(10.))
-                        .right(px(14.))
-                        .when(height <= px(MIN_PREVIEW_HEIGHT), |tag| {
-                            tag.debug_selector(|| "zenith-find-split-min".into())
-                                .child(Badge::new(
-                                    format!("min {MIN_PREVIEW_HEIGHT} px"),
-                                    Tone::Warn,
-                                ))
-                        })
-                        .when(height > px(MIN_PREVIEW_HEIGHT), |tag| {
-                            tag.debug_selector(|| "zenith-find-split-readout".into())
-                                .px(px(6.))
-                                .rounded(T::R_BADGE)
-                                .bg(colors.element_selected)
-                                .child(
-                                    Label::new(format!("↕ {} px", f64::from(height).round()))
-                                        .size(LabelSize::Custom(T::FS_PILL))
-                                        .color(Color::Accent),
-                                )
-                        }),
-                )
-            })
+            .child(bar)
             .tooltip(Tooltip::text(
                 "Drag or use Up/Down to resize the preview. Double-click or Enter to reset",
             ))
@@ -2826,7 +2919,7 @@ impl FindInFilesModal {
                                 div().flex_1().min_w_0().child(
                                     Label::new(title)
                                         .size(LabelSize::Custom(T::FS_SMALL))
-                                        .color(Color::Placeholder)
+                                        .color(text_3(cx))
                                         .truncate(),
                                 ),
                             )
@@ -2901,12 +2994,23 @@ impl FindInFilesModal {
                                     .weight(gpui::FontWeight::MEDIUM),
                             ),
                     )
+                    .child(
+                        div()
+                            .debug_selector(|| "zenith-find-footer-dot".into())
+                            .flex_none()
+                            .child(
+                                Label::new("\u{b7}")
+                                    .size(LabelSize::Small)
+                                    .color(text_3(cx)),
+                            ),
+                    )
                     .child(footer_hint(
                         KeyCaps::new(vec!["\u{2191}".into(), "\u{2193}".into()]),
                         "navigate",
+                        cx,
                     ))
-                    .child(footer_hint(open, "open"))
-                    .child(footer_hint(close, "close")),
+                    .child(footer_hint(open, "open", cx))
+                    .child(footer_hint(close, "close", cx)),
             )
             .child(
                 h_flex()
@@ -2917,7 +3021,7 @@ impl FindInFilesModal {
                             div().debug_selector(|| "zenith-find-timing".into()).child(
                                 Label::new(format!("{} ms", took.as_millis()))
                                     .size(LabelSize::Small)
-                                    .color(Color::Muted),
+                                    .color(text_3(cx)),
                             ),
                         )
                     })
@@ -2971,9 +3075,7 @@ impl Render for FindInFilesModal {
             .child(
                 v_flex()
                     .flex_none()
-                    // 82 px in all: the body's least height (`PopupKind::min_body_height`) fits it.
-                    .py(px(6.))
-                    .gap(px(6.))
+                    // 84 px in all: the body's least height (`PopupKind::min_body_height`) fits it.
                     .child(search)
                     .child(include)
                     .children(directory),
@@ -3021,6 +3123,24 @@ impl Render for FindInFilesModal {
             cx,
         )
     }
+}
+
+/// The match count of a file row (board `.cnt`): neutral, 16 px high, at least 20 px wide.
+// `zenith_ui::Count` only has the error and primary colours.
+fn match_count_pill(count: usize, cx: &App) -> Div {
+    h_flex()
+        .h(rems_from_px(16_f32))
+        .min_w(rems_from_px(20_f32))
+        .px(px(6.))
+        .justify_center()
+        .rounded(T::R_PILL)
+        .bg(cx.theme().status().hint_background)
+        .child(
+            Label::new(count.to_string())
+                .size(LabelSize::Custom(T::FS_PILL))
+                .weight(gpui::FontWeight::SEMIBOLD)
+                .color(Color::Muted),
+        )
 }
 
 /// One matching line.

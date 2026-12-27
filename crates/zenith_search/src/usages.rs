@@ -7,6 +7,7 @@
 use std::ops::Range;
 
 use editor::{CodeLensOpenInTab, Editor, actions::FindAllReferences};
+use file_icons::FileIcons;
 use gpui::{
     App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     HighlightStyle, IntoElement, ParentElement, Render, Role, ScrollStrategy, SharedString, Styled,
@@ -14,14 +15,16 @@ use gpui::{
     px, uniform_list,
 };
 use language::CharKind;
+use open_path_prompt::file_finder_settings::FileFinderSettings;
 use project::{CodeAction, Location};
-use settings::SeedQuerySetting;
+use settings::{SeedQuerySetting, Settings as _};
 use text::{PointUtf16, ToOffset as _, ToPoint as _, Unclipped};
 use ui::{
     Button, ButtonSize, ButtonStyle, Label, ScrollAxes, Scrollbars, Tooltip, WithScrollbar,
     prelude::*,
 };
 use workspace::{ModalView, Workspace, searchable::SearchableItem};
+use zenith_ui::{Skeleton, Spinner, tokens as T};
 
 use super::{
     OpenUsagesInTab,
@@ -30,7 +33,8 @@ use super::{
     },
     popup::{Frame, PopupKind},
     style::{
-        FOOTER_HEIGHT, HEADER_GAP, HEADER_HEIGHT, PADDING, ROW_HEIGHT, VISIBLE_ROWS, popup_band,
+        FOOTER_HEIGHT, USAGES_HEADER_HEIGHT, USAGES_PADDING, USAGES_ROW_HEIGHT, VISIBLE_ROWS,
+        popup_band,
     },
 };
 
@@ -345,27 +349,109 @@ impl UsagesModal {
     }
 
     fn render_header(&self, cx: &App) -> impl IntoElement + use<> {
+        let title: SharedString = if self.symbol.is_empty() {
+            self.kind.title().into()
+        } else {
+            format!("{} of {}", self.kind.title(), self.symbol).into()
+        };
         h_flex()
             .debug_selector(|| "zenith-popup-header".into())
-            .h(HEADER_HEIGHT)
-            .px(PADDING)
-            .gap(HEADER_GAP)
+            .h(USAGES_HEADER_HEIGHT)
+            .flex_none()
+            .px(USAGES_PADDING)
+            .gap_2()
             .bg(popup_band(cx))
+            .border_b_1()
+            .border_color(cx.theme().colors().border_variant)
             .child(
-                Label::new(if self.symbol.is_empty() {
-                    SharedString::from(self.kind.title())
-                } else {
-                    format!("{} of {}", self.kind.title(), self.symbol).into()
-                })
-                .weight(gpui::FontWeight::SEMIBOLD),
+                div()
+                    .debug_selector(|| "zenith-usages-title".into())
+                    .min_w_0()
+                    .line_height(relative(1.4))
+                    .child(
+                        Label::new(title)
+                            .size(LabelSize::Custom(T::FS_BASE))
+                            .weight(gpui::FontWeight::BOLD)
+                            .truncate(),
+                    ),
             )
             .when(!self.rows.is_empty(), |header| {
                 header.child(
-                    Label::new(summary(self.kind, self.rows.len(), self.capped))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
+                    div()
+                        .debug_selector(|| "zenith-usages-count".into())
+                        .ml_auto()
+                        .flex_none()
+                        .child(
+                            Label::new(summary(self.kind, self.rows.len(), self.capped))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
                 )
             })
+            .when(self.state == State::Searching, |header| {
+                header.child(
+                    div()
+                        .debug_selector(|| "zenith-usages-spinner".into())
+                        .ml_auto()
+                        .flex_none()
+                        .child(Spinner::new("Searching")),
+                )
+            })
+    }
+
+    /// The body while there is no row: bars while searching, or the message.
+    fn render_empty(&self, sized: bool) -> gpui::Stateful<gpui::Div> {
+        let body = div()
+            .id("zenith-usages-list")
+            .role(Role::List)
+            .aria_label(self.kind.title())
+            .when(sized, |body| body.flex_1().min_h_0());
+        match self.state {
+            State::Searching => body.child(
+                v_flex()
+                    .debug_selector(|| "zenith-usages-searching".into())
+                    .p(USAGES_PADDING)
+                    .gap(rems_from_px(10_f32))
+                    .children(
+                        [0.8, 0.62, 0.71]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(ix, width)| {
+                                div()
+                                    .debug_selector(move || format!("zenith-usages-bar-{ix}"))
+                                    .w(relative(width))
+                                    .child(Skeleton::new(
+                                        ("zenith-usages-skeleton", ix),
+                                        relative(1.),
+                                        px(12.),
+                                    ))
+                            }),
+                    ),
+            ),
+            State::Done => body.child(
+                v_flex()
+                    .debug_selector(|| "zenith-usages-none".into())
+                    .h(rems_from_px(120_f32))
+                    .pt(rems_from_px(34_f32))
+                    .px(USAGES_PADDING)
+                    .items_center()
+                    .child(
+                        div()
+                            .debug_selector(|| "zenith-usages-none-text".into())
+                            .line_height(relative(1.4))
+                            .child(
+                                Label::new(self.empty_text())
+                                    .size(LabelSize::Custom(T::FS_BASE))
+                                    .weight(gpui::FontWeight::SEMIBOLD),
+                            ),
+                    ),
+            ),
+            State::Failed(_) => body
+                .when(!sized, |body| body.h(px(USAGES_ROW_HEIGHT * VISIBLE_ROWS)))
+                .px_4()
+                .py_1()
+                .child(Label::new(self.empty_text()).color(Color::Muted)),
+        }
     }
 
     fn render_body(
@@ -374,40 +460,38 @@ impl UsagesModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let list = div()
+        if self.rows.is_empty() {
+            return self.render_empty(sized).into_any_element();
+        }
+        // Until the popup is resized it is as tall as its rows, up to the usual number.
+        let rows = (self.rows.len() as f32).min(VISIBLE_ROWS);
+        div()
             .id("zenith-usages-list")
             .role(Role::List)
             .aria_label(self.kind.title())
             .relative()
             .when(sized, |list| list.flex_1().min_h_0())
-            .when(!sized, |list| list.h(px(ROW_HEIGHT * VISIBLE_ROWS)));
-        if self.rows.is_empty() {
-            return list
-                .px_4()
-                .py_1()
-                .child(Label::new(self.empty_text()).color(Color::Muted))
-                .into_any_element();
-        }
-        list.child(
-            uniform_list(
-                "zenith-usages",
-                self.rows.len(),
-                cx.processor(|this, range: Range<usize>, _, cx| {
-                    range.map(|ix| this.render_row(ix, cx)).collect::<Vec<_>>()
-                }),
+            .when(!sized, |list| list.h(px(USAGES_ROW_HEIGHT * rows)))
+            .child(
+                uniform_list(
+                    "zenith-usages",
+                    self.rows.len(),
+                    cx.processor(|this, range: Range<usize>, _, cx| {
+                        range.map(|ix| this.render_row(ix, cx)).collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .size_full(),
             )
-            .track_scroll(&self.scroll)
-            .size_full(),
-        )
-        .custom_scrollbars(
-            Scrollbars::new(ScrollAxes::Vertical).tracked_scroll_handle(&self.scroll),
-            window,
-            cx,
-        )
-        .into_any_element()
+            .custom_scrollbars(
+                Scrollbars::new(ScrollAxes::Vertical).tracked_scroll_handle(&self.scroll),
+                window,
+                cx,
+            )
+            .into_any_element()
     }
 
-    /// One usage: the code with the symbol in a chip, the file and line on the right.
+    /// One usage (board 67): the file, its line, then the code with the symbol in a chip.
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let row = &self.rows[ix];
         let colors = cx.theme().colors();
@@ -423,7 +507,14 @@ impl UsagesModal {
         } else {
             colors.text
         };
-        let place = format!("{}:{}", row.file_name, row.point.row + 1);
+        let icon =
+            FileFinderSettings::get_global(cx).file_icons.then(|| {
+                match FileIcons::get_icon(std::path::Path::new(row.file_name.as_ref()), cx) {
+                    Some(path) => Icon::from_path(path),
+                    None => Icon::new(IconName::File),
+                }
+            });
+        let code_font = theme::theme_settings(cx).buffer_font(cx).clone();
         let path = if row.directory.is_empty() {
             row.file_name.to_string()
         } else {
@@ -439,14 +530,11 @@ impl UsagesModal {
             .aria_position_in_set(ix + 1)
             .aria_size_of_set(self.rows.len())
             .w_full()
-            .h(px(ROW_HEIGHT))
-            .px_4()
-            .gap_3()
+            .h(px(USAGES_ROW_HEIGHT))
+            .px(USAGES_PADDING)
+            .gap_2()
             .flex_none()
-            .justify_between()
-            .when(ix == self.selected, |row| {
-                row.bg(colors.element_selection_background)
-            })
+            .when(ix == self.selected, |row| row.bg(colors.element_selected))
             .hover(|row| row.bg(colors.ghost_element_hover))
             .tooltip(Tooltip::text(path))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -455,17 +543,43 @@ impl UsagesModal {
                     this.confirm(&menu::Confirm, window, cx);
                 }
             }))
+            .children(icon.map(|icon| {
+                div()
+                    .debug_selector(move || format!("zenith-usage-icon-{ix}"))
+                    .flex_none()
+                    .child(icon.size(IconSize::Small))
+            }))
             .child(
                 div()
+                    .debug_selector(move || format!("zenith-usage-file-{ix}"))
+                    .flex_none()
+                    .child(Label::new(row.file_name.clone()).size(LabelSize::Small)),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("zenith-usage-line-{ix}"))
+                    .flex_none()
+                    .child(
+                        Label::new((row.point.row + 1).to_string())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("zenith-usage-code-{ix}"))
                     .flex_1()
                     .min_w_0()
+                    .ml_2()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_ui_sm(cx)
+                    .font(code_font)
+                    // No zenith token for the board's 12.5 / 20 px code line.
+                    .text_size(rems_from_px(12.5_f32))
+                    .line_height(rems_from_px(20_f32))
                     .text_color(text_color)
                     .child(StyledText::new(row.line.clone()).with_highlights(highlights)),
             )
-            .child(Label::new(place).size(LabelSize::Small).color(Color::Muted))
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -473,12 +587,26 @@ impl UsagesModal {
         h_flex()
             .debug_selector(|| "zenith-popup-footer".into())
             .h(FOOTER_HEIGHT)
-            .px(PADDING)
-            .gap_2()
-            .justify_end()
+            .flex_none()
+            .px(USAGES_PADDING)
+            .gap(px(14.))
             .bg(popup_band(cx))
             .border_t_1()
             .border_color(cx.theme().colors().border_variant)
+            .child(
+                h_flex()
+                    .debug_selector(|| "zenith-usages-hints".into())
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .gap(px(14.))
+                    .children(
+                        ["⏎ Open", "↑↓ Move", "esc Close"].map(|hint| {
+                            Label::new(hint).size(LabelSize::Small).color(Color::Muted)
+                        }),
+                    ),
+            )
+            .child(div().flex_1())
             .child(
                 Label::new(if cfg!(target_os = "macos") {
                     "⌘↵"
@@ -510,10 +638,14 @@ impl Render for UsagesModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (_, height) = self.frame.size(PopupKind::Usages, window, cx);
         let header = self.render_header(cx);
+        // Boards 67 and 72 show no footer while there is nothing to open.
+        let footer = !self.rows.is_empty() || matches!(self.state, State::Failed(_));
         let body = v_flex()
             .size_full()
             .child(self.render_body(height.is_some(), window, cx))
-            .child(v_flex().flex_none().child(self.render_footer(cx)));
+            .when(footer, |body| {
+                body.child(v_flex().flex_none().child(self.render_footer(cx)))
+            });
         let root = v_flex()
             .key_context("Usages")
             .track_focus(&self.focus)
@@ -611,6 +743,7 @@ mod tests {
     use super::*;
     use editor::test::editor_lsp_test_context::EditorLspTestContext;
     use futures::StreamExt as _;
+    use gpui::Pixels;
     use gpui::TestAppContext;
     use settings::KeymapFile;
 
@@ -681,6 +814,126 @@ mod tests {
                 }
             });
         cx
+    }
+
+    /// The board sizes are at a 16 px rem; the test font is 14.
+    fn ui_font_16(cx: &mut EditorLspTestContext) {
+        use gpui::BorrowAppContext as _;
+        cx.update(|window, cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_font_size = Some(16.0.into())
+                })
+            });
+            window.refresh();
+        });
+        cx.run_until_parked();
+    }
+
+    /// Where `selector` was painted; all zero when it was not.
+    fn painted(cx: &mut EditorLspTestContext, selector: &'static str) -> gpui::Bounds<Pixels> {
+        cx.debug_bounds(selector).unwrap_or_default()
+    }
+
+    /// Boards 67 and 72 (Show Usages): a 40 px header, 28 px rows that read icon, file,
+    /// line, code, and a 34 px footer, with nothing left over under four rows.
+    #[gpui::test]
+    async fn test_usages_popup_matches_board_67_sizes(cx: &mut TestAppContext) {
+        let mut cx = usages_cx(SOURCE, FOUR.to_vec(), cx).await;
+        ui_font_16(&mut cx);
+        open(&mut cx);
+        let card = painted(&mut cx, "zenith-popup-drag");
+        let header = painted(&mut cx, "zenith-popup-header");
+        let title = painted(&mut cx, "zenith-usages-title");
+        let count = painted(&mut cx, "zenith-usages-count");
+        let first = painted(&mut cx, "zenith-usage-0");
+        let last = painted(&mut cx, "zenith-usage-3");
+        let icon = painted(&mut cx, "zenith-usage-icon-0");
+        let file = painted(&mut cx, "zenith-usage-file-0");
+        let line = painted(&mut cx, "zenith-usage-line-0");
+        let code = painted(&mut cx, "zenith-usage-code-0");
+        let footer = painted(&mut cx, "zenith-popup-footer");
+        let hints = painted(&mut cx, "zenith-usages-hints");
+        let measured = [
+            // The card is 640 wide with a 1 px border on each side.
+            ("card inner width", card.size.width),
+            ("header height", header.size.height),
+            ("title left padding", title.left() - header.left()),
+            ("title height", title.size.height),
+            ("count right padding", header.right() - count.right()),
+            ("row height", first.size.height),
+            ("last row to footer", footer.top() - last.bottom()),
+            ("row left padding", icon.left() - first.left()),
+            ("row icon", icon.size.width),
+            ("icon to file", file.left() - icon.right()),
+            ("file to line", line.left() - file.right()),
+            ("line to code", code.left() - line.right()),
+            ("code line height", code.size.height),
+            ("footer height", footer.size.height),
+            ("footer left padding", hints.left() - footer.left()),
+        ];
+        assert_eq!(
+            measured,
+            [
+                ("card inner width", px(638.)),
+                ("header height", px(40.)),
+                ("title left padding", px(12.)),
+                ("title height", px(18.)),
+                ("count right padding", px(12.)),
+                ("row height", px(28.)),
+                ("last row to footer", px(0.)),
+                ("row left padding", px(12.)),
+                ("row icon", px(14.)),
+                ("icon to file", px(8.)),
+                ("file to line", px(8.)),
+                ("line to code", px(16.)),
+                ("code line height", px(20.)),
+                ("footer height", px(34.)),
+                ("footer left padding", px(12.)),
+            ]
+        );
+    }
+
+    /// Board 67, "Searching": a spinner in the header and three bars where the rows go.
+    #[gpui::test]
+    async fn test_usages_popup_draws_bars_while_searching(cx: &mut TestAppContext) {
+        let mut cx = usages_cx(SOURCE, Vec::new(), cx).await;
+        cx.lsp
+            .set_request_handler::<lsp::request::References, _, _>(|_, _| {
+                futures::future::pending()
+            });
+        ui_font_16(&mut cx);
+        open(&mut cx);
+        let header = painted(&mut cx, "zenith-popup-header");
+        let spinner = painted(&mut cx, "zenith-usages-spinner");
+        let area = painted(&mut cx, "zenith-usages-searching");
+        let bars = [
+            painted(&mut cx, "zenith-usages-bar-0"),
+            painted(&mut cx, "zenith-usages-bar-1"),
+            painted(&mut cx, "zenith-usages-bar-2"),
+        ];
+        assert_eq!(spinner.size.width, px(14.));
+        assert_eq!(header.right() - spinner.right(), px(12.));
+        assert_eq!(bars.map(|bar| bar.size.height), [px(12.); 3]);
+        assert_eq!(bars[0].top() - area.top(), px(12.));
+        assert_eq!(bars[1].top() - bars[0].bottom(), px(10.));
+        assert_eq!(bars[0].left() - area.left(), px(12.));
+        assert!(cx.debug_bounds("zenith-popup-footer").is_none());
+    }
+
+    /// Board 67, "None": the message centred in a 120 px area, with no footer.
+    #[gpui::test]
+    async fn test_usages_popup_centres_no_usages_found(cx: &mut TestAppContext) {
+        let mut cx = usages_cx(SOURCE, Vec::new(), cx).await;
+        ui_font_16(&mut cx);
+        open(&mut cx);
+        let area = painted(&mut cx, "zenith-usages-none");
+        let text = painted(&mut cx, "zenith-usages-none-text");
+        assert_eq!(area.size.height, px(120.));
+        assert_eq!(text.top() - area.top(), px(34.));
+        let off_centre = (text.center().x - area.center().x).abs();
+        assert!(off_centre <= gpui::px(0.5), "{text:?} in {area:?}");
+        assert!(cx.debug_bounds("zenith-popup-footer").is_none());
     }
 
     fn open(cx: &mut EditorLspTestContext) {

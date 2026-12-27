@@ -10,7 +10,7 @@ use gpui::{
 use ui::{IconName, Tooltip, prelude::*};
 use zenith_ui::{FocusRingExt as _, KeyCaps, Pill, tokens as T};
 
-use crate::style::FIND_LABEL_WIDTH;
+use crate::{style::FIND_LABEL_WIDTH, text_3};
 
 /// Key context of the controls that are not editors (toggle chips, the scope and history
 /// buttons). Tab and Shift-Tab have a block for it in `assets/keymaps/zenith.json`: the base
@@ -71,12 +71,12 @@ pub(crate) fn splitter_label(height: Pixels) -> String {
     format!("Resize preview, {} pixels", f64::from(height).round())
 }
 
-/// The label column of a row ("Find", "Include"): 74 px, small, muted.
-pub(crate) fn row_label(text: &'static str) -> Div {
+/// The label column of a row ("Find", "Include"): 74 px, small, `--text-3`.
+pub(crate) fn row_label(text: &'static str, cx: &App) -> Div {
     div().w(FIND_LABEL_WIDTH).flex_none().child(
         Label::new(text)
             .size(LabelSize::Custom(T::FS_SMALL))
-            .color(Color::Muted),
+            .color(text_3(cx)),
     )
 }
 
@@ -253,11 +253,11 @@ pub(crate) fn state_card(
 }
 
 /// A footer hint: the key and what it does.
-pub(crate) fn footer_hint(keys: KeyCaps, label: &'static str) -> Div {
+pub(crate) fn footer_hint(keys: KeyCaps, label: &'static str, cx: &App) -> Div {
     h_flex().flex_none().gap(px(6.)).child(keys).child(
         Label::new(label)
             .size(LabelSize::Custom(T::FS_SMALL))
-            .color(Color::Muted),
+            .color(text_3(cx)),
     )
 }
 

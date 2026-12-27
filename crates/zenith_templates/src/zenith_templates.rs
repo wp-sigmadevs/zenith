@@ -14,11 +14,11 @@ use editor::Editor;
 use file_icons::FileIcons;
 use fuzzy_nucleo::{StringMatch, StringMatchCandidate, StringMatchOptions, match_strings};
 use gpui::{
-    Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
-    Task, WeakEntity, Window, actions, rems,
+    Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Role,
+    SharedString, Task, WeakEntity, Window, actions, rems,
 };
 pub use php_class::{NewPhpClassDialog, PhpClassSpec, PhpKind};
-use picker::{Picker, PickerDelegate};
+use picker::{ErasedEditor, Picker, PickerDelegate};
 use project::{Project, ProjectPath, WorktreeId, trusted_worktrees::TrustedWorktrees};
 use project_panel::{NewDirectory, NewFile, ProjectPanel};
 use std::{
@@ -28,9 +28,10 @@ use std::{
 };
 use template::{Rendered, Template};
 use text::Point;
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
+use ui::{HighlightedLabel, prelude::*};
 use util::rel_path::RelPath;
 use workspace::{ModalView, Workspace, notifications::NotifyTaskExt as _};
+use zenith_ui::tokens as T;
 
 actions!(
     zenith_templates,
@@ -383,6 +384,7 @@ impl Render for NewPopup {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .key_context("ZenithNewPopup")
+            .debug_selector(|| "zenith-new-popup".into())
             .child(self.picker.clone())
     }
 }
@@ -408,9 +410,12 @@ impl NewPopup {
                 dir,
                 entries(&template::builtin(), agent, scratch),
             );
+            // A picker never gets narrower than its opening width, so a narrow window caps
+            // it. 338 px and the card's two 1 px borders are the board's 340.
+            let room = window.viewport_size().width * 0.95 / window.rem_size();
             let picker = cx.new(|cx| {
                 Picker::uniform_list(delegate, window, cx)
-                    .initial_width(rems(20.))
+                    .initial_width(rems(room.min(21.125)))
                     .show_scrollbar(false)
             });
             // The user's and the project's templates come from disk: rows for them
@@ -446,6 +451,8 @@ pub struct NewDelegate {
     /// one answer per prompt of the template.
     naming: Option<(Entry, Arc<Template>)>,
     name: String,
+    /// Why the typed name can't be created; shown under the box instead of a row.
+    name_error: Option<&'static str>,
     answers: Vec<String>,
     answer: String,
 }
@@ -469,6 +476,7 @@ impl NewDelegate {
             selected: 0,
             naming: None,
             name: String::new(),
+            name_error: None,
             answers: Vec::new(),
             answer: String::new(),
         }
@@ -601,14 +609,79 @@ fn entry_icon(entry: &Entry, cx: &App) -> Icon {
         ),
     };
     match themed {
-        Some(path) => Icon::from_path(path).color(Color::Muted),
-        None => Icon::new(fallback).color(Color::Muted),
+        Some(path) => Icon::from_path(path),
+        None => Icon::new(fallback),
     }
-    .size(IconSize::Small)
+    .color(icon_color(&entry.kind, cx))
+    .size(IconSize::Medium)
+}
+
+/// The boards' icon colours: PHP, TypeScript and the agent have their own, the rest are text.
+fn icon_color(kind: &Kind, cx: &App) -> Color {
+    let language = |hex: u32| {
+        let color = gpui::rgb(hex).into();
+        Color::Custom(if cx.theme().appearance().is_light() {
+            T::readable_on_min(color, cx.theme().colors().elevated_surface_background, 3.)
+        } else {
+            color
+        })
+    };
+    match kind {
+        Kind::AgentSession => Color::Custom(T::agent_for(cx.theme())),
+        Kind::PhpClass => language(T::LANG_PHP),
+        Kind::Template(template) => match template.extension.as_str() {
+            "php" => language(T::LANG_PHP),
+            "ts" => language(T::LANG_TS),
+            _ => Color::Default,
+        },
+        _ => Color::Default,
+    }
+}
+
+/// A 28 px row of the popup: icon and label, edge to edge.
+fn new_row(
+    ix: usize,
+    selected: bool,
+    icon: Icon,
+    text: SharedString,
+    label: impl IntoElement,
+    cx: &App,
+) -> gpui::Div {
+    let colors = cx.theme().colors();
+    let hover = colors.ghost_element_hover;
+    div().child(
+        h_flex()
+            .id(("zenith-new-row", ix))
+            .debug_selector(move || format!("zenith-new-row-{ix}"))
+            .role(Role::ListItem)
+            .aria_label(text)
+            .aria_selected(selected)
+            .when(selected, |row| {
+                row.aria_active_descendant().bg(colors.element_selected)
+            })
+            .when(!selected, |row| row.hover(|row| row.bg(hover)))
+            .w_full()
+            .h(rems(1.75))
+            .px(rems_from_px(12_f32))
+            .gap(rems_from_px(8_f32))
+            .line_height(relative(1.4))
+            .child(
+                div()
+                    .debug_selector(move || format!("zenith-new-icon-{ix}"))
+                    .flex_none()
+                    .child(icon),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("zenith-new-label-{ix}"))
+                    .min_w_0()
+                    .child(label),
+            ),
+    )
 }
 
 impl PickerDelegate for NewDelegate {
-    type ListItem = ListItem;
+    type ListItem = gpui::Div;
 
     fn name() -> &'static str {
         "zenith new popup"
@@ -624,7 +697,7 @@ impl PickerDelegate for NewDelegate {
 
     fn match_count(&self) -> usize {
         if self.naming.is_some() {
-            1
+            usize::from(self.name_error.is_none())
         } else {
             self.matches.len()
         }
@@ -642,11 +715,23 @@ impl PickerDelegate for NewDelegate {
         &mut self,
         query: String,
         _: &mut Window,
-        _: &mut Context<Picker<Self>>,
+        cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
         self.selected = 0;
-        if self.naming.is_some() {
+        self.name_error = None;
+        if let Some((_, template)) = &self.naming {
             if self.answers.is_empty() {
+                // Nothing typed yet is a hint in the row, not a refusal.
+                if !query.trim().is_empty() {
+                    self.name_error = resolve(
+                        self.project.read(cx),
+                        &self.dir,
+                        &query,
+                        &template.extension,
+                        cx,
+                    )
+                    .err();
+                }
                 self.name = query;
             } else {
                 self.answer = query;
@@ -684,6 +769,7 @@ impl PickerDelegate for NewDelegate {
                     return;
                 }
                 self.answers.push(self.name.clone());
+                self.name_error = None;
             } else {
                 self.answers.push(std::mem::take(&mut self.answer));
             }
@@ -737,7 +823,72 @@ impl PickerDelegate for NewDelegate {
     }
 
     fn no_matches_text(&self, _: &mut Window, _: &mut App) -> Option<SharedString> {
-        Some("No matching file type".into())
+        // Drawn by `render_footer`, as the board has it.
+        None
+    }
+
+    /// The board's search field: the folder or the kind above a 40 px row.
+    fn render_editor(
+        &self,
+        editor: &Arc<dyn ErasedEditor>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<gpui::Div> {
+        let title = match &self.naming {
+            Some((entry, _)) => format!("New {}", entry.label),
+            None => {
+                let project = self.project.read(cx);
+                let dir = if self.dir.path.is_empty() {
+                    project
+                        .worktree_for_id(self.dir.worktree_id, cx)
+                        .map(|worktree| worktree.read(cx).root_name_str().to_string())
+                        .unwrap_or_default()
+                } else {
+                    self.dir.path.display(project.path_style(cx)).into_owned()
+                };
+                format!("New in {dir}")
+            }
+        };
+        Some(
+            v_flex()
+                .child(
+                    div()
+                        .debug_selector(|| "zenith-new-header".into())
+                        .px(rems_from_px(12_f32))
+                        .pt(rems_from_px(8_f32))
+                        .pb(rems_from_px(4_f32))
+                        .line_height(relative(1.4))
+                        .child(
+                            Label::new(title.to_uppercase())
+                                .size(LabelSize::Custom(T::FS_CAPS))
+                                .weight(gpui::FontWeight::SEMIBOLD)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .debug_selector(|| "zenith-new-search".into())
+                        .h(rems(2.5))
+                        .flex_none()
+                        .px(rems_from_px(12_f32))
+                        .gap(rems_from_px(8_f32))
+                        .overflow_hidden()
+                        .border_b_1()
+                        .border_color(cx.theme().colors().border_variant)
+                        .when(self.naming.is_none(), |row| {
+                            row.child(
+                                div()
+                                    .debug_selector(|| "zenith-new-magnifier".into())
+                                    .flex_none()
+                                    .child(
+                                        Icon::new(IconName::MagnifyingGlass).color(Color::Muted),
+                                    ),
+                            )
+                        })
+                        .child(div().flex_1().min_w_0().child(editor.render(window, cx))),
+                ),
+        )
     }
 
     fn render_match(
@@ -747,10 +898,6 @@ impl PickerDelegate for NewDelegate {
         _: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
-        let item = ListItem::new(ix)
-            .inset(true)
-            .spacing(ListItemSpacing::Sparse)
-            .toggle_state(selected);
         if let Some((entry, template)) = &self.naming {
             let (text, color) = if let Some(prompt) = self.current_prompt() {
                 (
@@ -761,26 +908,92 @@ impl PickerDelegate for NewDelegate {
                 let project = self.project.read(cx);
                 match resolve(project, &self.dir, &self.name, &template.extension, cx) {
                     Ok(path) => (
-                        path.path.display(project.path_style(cx)).into_owned(),
+                        format!("Creates {}", path.path.display(project.path_style(cx))),
                         Color::Default,
                     ),
                     Err(message) => (message.to_string(), Color::Muted),
                 }
             };
-            return Some(
-                item.start_slot(entry_icon(entry, cx))
-                    .child(Label::new(text).color(color)),
-            );
+            let text = SharedString::from(text);
+            let label = Label::new(text.clone())
+                .size(LabelSize::Custom(T::FS_BASE))
+                .color(color)
+                .truncate();
+            // The row says what Enter does; the boards do not paint it as picked.
+            return Some(new_row(ix, false, entry_icon(entry, cx), text, label, cx));
         }
         let found = self.matches.get(ix)?;
         let entry = self.entries.get(found.candidate_id)?;
-        Some(
-            item.start_slot(entry_icon(entry, cx))
-                .child(HighlightedLabel::new(
-                    entry.label.clone(),
-                    found.positions.clone(),
-                )),
-        )
+        let label = HighlightedLabel::new(entry.label.clone(), found.positions.clone())
+            .size(LabelSize::Custom(T::FS_BASE));
+        Some(new_row(
+            ix,
+            selected,
+            entry_icon(entry, cx),
+            entry.label.clone(),
+            label,
+            cx,
+        ))
+    }
+
+    fn render_footer(
+        &self,
+        _: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<gpui::AnyElement> {
+        if let Some(error) = self.name_error {
+            let color = T::readable_on(
+                cx.theme().status().error,
+                cx.theme().colors().elevated_surface_background,
+            );
+            return Some(
+                h_flex()
+                    .id("zenith-new-error")
+                    .debug_selector(|| "zenith-new-error".into())
+                    .role(Role::Alert)
+                    .aria_label(error)
+                    .px(rems_from_px(12_f32))
+                    .py(rems_from_px(10_f32))
+                    .gap(rems_from_px(4_f32))
+                    .child(
+                        div()
+                            .debug_selector(|| "zenith-new-error-icon".into())
+                            .flex_none()
+                            .child(
+                                Icon::new(IconName::XCircle)
+                                    .size(IconSize::Small)
+                                    .color(Color::Error),
+                            ),
+                    )
+                    .child(
+                        div().min_w_0().child(
+                            Label::new(error)
+                                .size(LabelSize::Custom(T::FS_SMALL))
+                                .color(Color::Custom(color)),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        (self.naming.is_none() && self.matches.is_empty()).then(|| {
+            v_flex()
+                .debug_selector(|| "zenith-new-empty".into())
+                .h(rems_from_px(90_f32))
+                .pt(rems_from_px(26_f32))
+                .px(rems_from_px(16_f32))
+                .items_center()
+                .child(
+                    div()
+                        .debug_selector(|| "zenith-new-empty-text".into())
+                        .line_height(relative(1.4))
+                        .child(
+                            Label::new("No matching file type")
+                                .size(LabelSize::Custom(T::FS_SMALL))
+                                .color(Color::Muted),
+                        ),
+                )
+                .into_any_element()
+        })
     }
 }
 
@@ -955,6 +1168,118 @@ mod tests {
 
     async fn read(setup: &Setup, path: &str) -> Option<String> {
         setup.fs.load(path.as_ref()).await.ok()
+    }
+
+    /// The board sizes are at a 16 px rem; the test font is 14.
+    fn ui_font_16(cx: &mut VisualTestContext) {
+        use gpui::BorrowAppContext as _;
+        cx.update(|window, cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_font_size = Some(16.0.into())
+                })
+            });
+            window.refresh();
+        });
+        cx.run_until_parked();
+    }
+
+    /// Where `selector` was painted; all zero when it was not.
+    fn painted(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Bounds<gpui::Pixels> {
+        cx.debug_bounds(selector).unwrap_or_default()
+    }
+
+    /// Boards 67 and 73 (New…): 340 wide, the folder named over a 40 px search row, 28 px
+    /// rows with a 16 px icon.
+    #[gpui::test]
+    async fn test_new_popup_matches_board_67_sizes(cx: &mut TestAppContext) {
+        let (setup, cx) = setup(cx).await;
+        ui_font_16(cx);
+        select(&setup, "src", cx);
+        open(&setup, cx);
+        let popup = painted(cx, "zenith-new-popup");
+        let header = painted(cx, "zenith-new-header");
+        let search = painted(cx, "zenith-new-search");
+        let magnifier = painted(cx, "zenith-new-magnifier");
+        let first = painted(cx, "zenith-new-row-0");
+        let second = painted(cx, "zenith-new-row-1");
+        let icon = painted(cx, "zenith-new-icon-0");
+        let label = painted(cx, "zenith-new-label-0");
+        let measured = [
+            ("popup width", popup.size.width),
+            ("header height", header.size.height),
+            ("search row height", search.size.height),
+            ("magnifier", magnifier.size.width),
+            ("search left padding", magnifier.left() - search.left()),
+            ("row height", first.size.height),
+            ("rows touch", second.top() - first.bottom()),
+            ("row left padding", icon.left() - first.left()),
+            ("row icon", icon.size.width),
+            ("icon to label", label.left() - icon.right()),
+            ("label height", label.size.height),
+        ];
+        assert_eq!(
+            measured,
+            [
+                ("popup width", px(340.)),
+                // 8 above, an 11 px line at 1.4 (to the half pixel), 4 below.
+                ("header height", px(27.5)),
+                ("search row height", px(40.)),
+                ("magnifier", px(16.)),
+                ("search left padding", px(12.)),
+                ("row height", px(28.)),
+                ("rows touch", px(0.)),
+                ("row left padding", px(12.)),
+                ("row icon", px(16.)),
+                ("icon to label", px(8.)),
+                ("label height", px(18.)),
+            ]
+        );
+    }
+
+    /// Boards 67 and 73: a name that would leave the folder is refused under the box, and a
+    /// search with no kind says so in a 90 px area.
+    #[gpui::test]
+    async fn test_new_popup_name_error_and_no_match_match_board_67(cx: &mut TestAppContext) {
+        let (setup, cx) = setup(cx).await;
+        ui_font_16(cx);
+        select(&setup, "src", cx);
+        open(&setup, cx);
+        cx.simulate_input("zzz");
+        cx.run_until_parked();
+        let empty = painted(cx, "zenith-new-empty");
+        let text = painted(cx, "zenith-new-empty-text");
+        assert_eq!(empty.size.height, px(90.), "no match area");
+        assert_eq!(text.top() - empty.top(), px(26.), "no match text");
+        cx.dispatch_action(menu::Cancel);
+        cx.run_until_parked();
+        open(&setup, cx);
+        cx.simulate_input("typescript");
+        cx.run_until_parked();
+        confirm(cx);
+        assert!(cx.debug_bounds("zenith-new-magnifier").is_none());
+        cx.simulate_input("tax");
+        cx.run_until_parked();
+        assert_eq!(painted(cx, "zenith-new-row-0").size.height, px(28.));
+        cx.simulate_input("/../..");
+        cx.run_until_parked();
+        let error = painted(cx, "zenith-new-error");
+        let mark = painted(cx, "zenith-new-error-icon");
+        assert_eq!(mark.size.width, px(14.), "error icon");
+        assert_eq!(mark.left() - error.left(), px(12.), "error padding");
+        assert!(cx.debug_bounds("zenith-new-row-0").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_new_popup_shrinks_with_a_narrow_window(cx: &mut TestAppContext) {
+        let (setup, cx) = setup(cx).await;
+        ui_font_16(cx);
+        select(&setup, "src", cx);
+        cx.simulate_resize(gpui::size(px(320.), px(700.)));
+        open(&setup, cx);
+        let popup = painted(cx, "zenith-new-popup");
+        assert!(popup.size.width <= px(320.), "{popup:?}");
+        assert!(popup.size.width > px(200.), "{popup:?}");
     }
 
     #[gpui::test]
