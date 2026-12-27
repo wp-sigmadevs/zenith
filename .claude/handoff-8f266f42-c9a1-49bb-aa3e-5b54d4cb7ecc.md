@@ -39,6 +39,8 @@ Panel rows, Opus review round 1 (read from code, not run). Laravel, Next.js, Age
 
 Open Project dialog, builder's last report: the failing test was corrected (it counted a workspace button) but not run again. The `zed.rs` and `zenith.rs` lines were never compiled. No test is proven to fail without its guard yet: `od_sab.py` in the backup folder breaks one guard per test and does NOT restore, so copy `open_dialog.rs`, `view.rs` and `model.rs` first. To see it: `"use_system_path_prompts": false`, then cmd-O. Keys (cmd-up, shift-cmd-., right) and keyboard use of folder rows come with chunk C.
 
+**Update 18:21, replaces the older test states above:** with the switcher fixes and the corrected dialog test, `cargo test` passed: zenith_ui 104, zenith_title_bar 139, zenith_welcome 108, zenith_trust 90, 0 failed. Still open for the switcher: clippy, review of the fix diff, screenshots. Still open for the dialog: the app check (`cargo check -p zenith -p zed`), proof that its tests fail without their guards, reviews. Recover, nav bar and the last settings_ui import are still not compiled.
+
 ### Next
 
 1. `git status --short`, then one combined test and clippy run over the crates above, then `cargo check --locked -p zenith -p zed`.
