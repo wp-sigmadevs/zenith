@@ -171,9 +171,13 @@ impl RenderOnce for EnumVariantDropdown {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, Modifiers, TestAppContext, VisualTestContext};
-    use settings::SettingsStore;
+    use crate::{SettingField, SettingsUiFile, SettingsWindow};
+    use gpui::{
+        AnyElement, Context, Entity, Modifiers, ScrollHandle, TestAppContext, VisualTestContext,
+    };
+    use settings::{SettingsStore, ToolPermissionMode};
     use std::cell::RefCell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     const LABELS: &[&str] = &["last_session", "None"];
     const LONG: &str = "A very long font family name that no control in this window can hold";
@@ -289,8 +293,20 @@ mod tests {
     }
 
     fn menu_is_open(cx: &mut VisualTestContext) -> bool {
+        shows(cx, "MENU_ITEM-None")
+    }
+
+    fn shows(cx: &mut VisualTestContext, selector: &'static str) -> bool {
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.debug_bounds("MENU_ITEM-None").is_some()
+        cx.debug_bounds(selector).is_some()
+    }
+
+    /// A menu takes the focus two frames after it opens.
+    fn settle(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
     }
 
     /// Enter carries the base keymap's `menu::Confirm`, Space no action.
@@ -332,11 +348,7 @@ mod tests {
         key_down(cx, "enter", false);
         key_up(cx, "enter");
         assert!(menu_is_open(cx));
-        // The menu takes the focus two frames after it opens.
-        for _ in 0..2 {
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
-        }
+        settle(cx);
         key_down(cx, "enter", false);
         assert_eq!(*chosen.borrow(), [0]);
         for _ in 0..3 {
@@ -419,5 +431,150 @@ mod tests {
             icon_theme_picker("Zed (Default)".into(), pick, window, cx)
         });
         assert_eq!([font, theme, icons], [(1, 1); 3], "font, theme, icon theme");
+    }
+
+    fn set_fake_fs(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            editor::init(cx);
+            let fs = fs::FakeFs::new(cx.background_executor().clone());
+            <dyn fs::Fs>::set_global(fs, cx);
+        });
+    }
+
+    type Page =
+        fn(&SettingsWindow, &ScrollHandle, &mut Window, &mut Context<SettingsWindow>) -> AnyElement;
+
+    struct PermissionPage {
+        window: Entity<SettingsWindow>,
+        scroll: ScrollHandle,
+        page: Page,
+    }
+
+    impl Render for PermissionPage {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.window.update(cx, |settings_window, cx| {
+                (self.page)(settings_window, &self.scroll, window, cx)
+            })
+        }
+    }
+
+    /// Chooses "Deny" from the dropdown at tab stop `stops` and goes on holding Enter.
+    /// Returns whether the menu came back, and the mode after one more press of Enter.
+    fn hold_enter_on_deny(
+        cx: &mut TestAppContext,
+        page: Page,
+        stops: usize,
+        mode: fn(&settings::SettingsContent) -> Option<ToolPermissionMode>,
+    ) -> (bool, Option<ToolPermissionMode>) {
+        probe(cx, false);
+        set_fake_fs(cx);
+        let (_, cx) = cx.add_window_view(|window, cx| PermissionPage {
+            window: cx.new(|cx| SettingsWindow::test(window, cx)),
+            scroll: ScrollHandle::new(),
+            page,
+        });
+        cx.run_until_parked();
+        let chosen = move |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let user = cx.global::<SettingsStore>().raw_user_settings();
+                user.and_then(|user| mode(&user.content))
+            })
+        };
+
+        focus_dropdown(cx);
+        for _ in 1..stops {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+        }
+        key_down(cx, "enter", false);
+        key_up(cx, "enter");
+        assert!(
+            shows(cx, "MENU_ITEM-Confirm"),
+            "tab stop {stops} opens the menu"
+        );
+        settle(cx);
+        cx.dispatch_action(menu::SelectLast);
+        key_down(cx, "enter", false);
+        assert_eq!(chosen(cx), Some(ToolPermissionMode::Deny));
+        for _ in 0..3 {
+            key_down(cx, "enter", true);
+        }
+        key_up(cx, "enter");
+        let reopened = shows(cx, "MENU_ITEM-Confirm");
+        settle(cx);
+        key_down(cx, "enter", false);
+        (reopened, chosen(cx))
+    }
+
+    #[gpui::test]
+    fn test_a_held_enter_sets_the_default_permission_once(cx: &mut TestAppContext) {
+        let after = hold_enter_on_deny(
+            cx,
+            crate::pages::render_tool_permissions_setup_page,
+            1,
+            |settings| settings.agent.as_ref()?.tool_permissions.as_ref()?.default,
+        );
+        assert_eq!(after, (false, Some(ToolPermissionMode::Deny)));
+    }
+
+    #[gpui::test]
+    fn test_a_held_enter_sets_a_tools_default_once(cx: &mut TestAppContext) {
+        let after = hold_enter_on_deny(
+            cx,
+            crate::pages::render_terminal_tool_config,
+            2,
+            |settings| {
+                let permissions = settings.agent.as_ref()?.tool_permissions.as_ref()?;
+                permissions.tools.get("terminal")?.default
+            },
+        );
+        assert_eq!(after, (false, Some(ToolPermissionMode::Deny)));
+    }
+
+    static FONT_WRITES: AtomicUsize = AtomicUsize::new(0);
+
+    struct FontRow;
+
+    impl Render for FontRow {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let field: SettingField<settings::FontFamilyName> = SettingField {
+                organization_override: None,
+                json_path: Some("ui_font_family"),
+                pick: |settings| settings.theme.ui_font_family.as_ref(),
+                write: |_, _, _| {
+                    FONT_WRITES.fetch_add(1, Ordering::SeqCst);
+                },
+            };
+            let file = SettingsUiFile::User;
+            crate::render_font_picker(field, file, None, "UI Font", "", window, cx)
+        }
+    }
+
+    /// The picker of the real row has to close, or every repeat of the key picks again.
+    #[gpui::test]
+    fn test_a_held_enter_picks_a_font_once(cx: &mut TestAppContext) {
+        probe(cx, false);
+        set_fake_fs(cx);
+        FONT_WRITES.store(0, Ordering::SeqCst);
+        let (_, cx) = cx.add_window_view(|_, _| FontRow);
+        cx.run_until_parked();
+
+        focus_dropdown(cx);
+        let trigger = cx.update(|window, cx| window.focused(cx));
+        assert!(trigger.is_some(), "the trigger is a tab stop");
+        key_down(cx, "enter", false);
+        key_up(cx, "enter");
+        settle(cx);
+        assert!(cx.update(|window, cx| window.focused(cx)) != trigger);
+
+        key_down(cx, "enter", false);
+        assert_eq!(FONT_WRITES.load(Ordering::SeqCst), 1);
+        for _ in 0..3 {
+            key_down(cx, "enter", true);
+        }
+        key_up(cx, "enter");
+        settle(cx);
+        assert_eq!(FONT_WRITES.load(Ordering::SeqCst), 1);
+        assert!(cx.update(|window, cx| window.focused(cx)) == trigger);
     }
 }

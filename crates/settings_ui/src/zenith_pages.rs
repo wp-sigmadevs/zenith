@@ -15,12 +15,20 @@ use crate::{
     ActionLink, SettingField, SettingItem, SettingsFieldMetadata, SettingsPageItem, SettingsUiFile,
     SettingsWindow, USER, render_settings_item_link,
 };
-use gpui::{AnyElement, App, Context, Div, Stateful, transparent_black};
+use gpui::{AnyElement, App, Context, Div, KeyDownEvent, Stateful, transparent_black};
 use std::sync::Arc;
 use ui::{Tooltip, prelude::*};
 use zenith_ui::Tone;
 
 use row::SettingRow;
+
+/// For `capture_key_down`. An Enter or Space still held after it chose a menu entry must not
+/// press the control that gets the focus back. Remove once gpui has zed-industries/gpui#759.
+pub(crate) fn ignore_held_key(event: &KeyDownEvent, window: &mut Window, _: &mut App) {
+    if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+        window.prevent_default();
+    }
+}
 
 /// The badges the board draws after a row's title, in order: "Modified" when the value differs
 /// from the default, "Project" when that value lives in the project file, "Using user value"

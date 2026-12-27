@@ -170,6 +170,7 @@ pub(crate) fn render_tool_permissions_setup_page(
 
     v_flex()
         .id("tool-permissions-page")
+        .capture_key_down(crate::zenith_pages::ignore_held_key)
         .on_action({
             let scroll_handle = scroll_handle.clone();
             move |_: &menu::SelectNext, window, cx| {
@@ -330,6 +331,7 @@ pub(crate) fn render_tool_config_page(
 
     v_flex()
         .id(format!("tool-config-page-{}", tool.id))
+        .capture_key_down(crate::zenith_pages::ignore_held_key)
         .on_action({
             let scroll_handle = scroll_handle.clone();
             move |_: &menu::SelectNext, window, cx| {
