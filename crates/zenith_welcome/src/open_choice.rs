@@ -168,7 +168,7 @@ pub fn open_with_choice(
     .detach();
 }
 
-async fn route(
+pub(crate) async fn route(
     paths: Vec<PathBuf>,
     mode: OpenPathPromptMode,
     workspace: WeakEntity<Workspace>,

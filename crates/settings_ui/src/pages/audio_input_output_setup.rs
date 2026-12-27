@@ -3,9 +3,10 @@ use cpal::DeviceId;
 use gpui::{AnyElement, App, ElementId, ReadGlobal, SharedString, Window};
 use settings::{AudioInputDeviceName, AudioOutputDeviceName, SettingsStore};
 use std::str::FromStr;
-use ui::{ContextMenu, DropdownMenu, DropdownStyle, FluentBuilder, IconPosition, IntoElement};
+use ui::{ContextMenu, DropdownStyle, FluentBuilder, IconPosition, IntoElement};
 use util::ResultExt;
 
+use crate::zenith_pages::DropdownMenu;
 use crate::{SettingField, SettingsFieldMetadata, SettingsUiFile, update_settings_file};
 
 pub(crate) const SYSTEM_DEFAULT: &str = "System Default";
@@ -48,7 +49,7 @@ where
             menu = menu.toggleable_entry(
                 SYSTEM_DEFAULT,
                 is_system_default,
-                IconPosition::Start,
+                IconPosition::End,
                 None,
                 {
                     let on_select = on_select.clone();
@@ -68,7 +69,7 @@ where
                 menu = menu.toggleable_entry(
                     device.to_string(),
                     is_current,
-                    IconPosition::Start,
+                    IconPosition::End,
                     None,
                     {
                         let on_select = on_select.clone();
@@ -90,7 +91,7 @@ where
         menu,
     )
     .style(DropdownStyle::Outlined)
-    .full_width(true)
+    .attach(gpui::Anchor::BottomRight)
     .when_some(aria_label, |this, label| this.aria_label(label))
     .when_some(aria_description, |this, description| {
         this.aria_description(description)

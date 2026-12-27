@@ -1,16 +1,17 @@
 use gpui::prelude::*;
 use gpui::{
-    Action, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString, Styled,
-    UniformListScrollHandle, WeakEntity, Window, px, uniform_list,
+    Action, AnyElement, App, Context, Div, ElementId, EventEmitter, FocusHandle, Focusable,
+    IntoElement, ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString, Stateful,
+    Styled, UniformListScrollHandle, WeakEntity, Window, px, uniform_list,
 };
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use ui::prelude::*;
-use ui::{ButtonStyle, Color, Icon, IconName, Label, LabelCommon, ListItem, ListItemSpacing};
+use ui::{ButtonStyle, Color, IconName, Label, LabelCommon};
 use workspace::dock::{DockPosition, Panel, PanelEvent};
 use workspace::{OpenOptions, Workspace};
+use zenith_ui::{ToolWindowHeader, tokens as T};
 
 use super::{AppRoute, AppRouterKind, NextJsIndex};
 
@@ -31,10 +32,6 @@ gpui::actions!(
         NextFilter
     ]
 );
-
-/// Every row of the list has this height, which is what lets `uniform_list` draw only what is
-/// on screen.
-const ROW_HEIGHT: f32 = 26.;
 
 /// Which kinds of file the panel lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,33 +261,54 @@ impl NextJsPanel {
         } else {
             format!(" [{}]", route.http_methods.join(", "))
         };
-        ListItem::new(self.row_id(ix))
-            .spacing(ListItemSpacing::Dense)
-            .height(px(ROW_HEIGHT))
-            .rounded()
-            .toggle_state(self.selected == Some(ix))
-            .aria_role(Role::ListItem)
+        tool_row(self.row_id(ix), self.selected == Some(ix), cx)
+            .pl(px(8.))
+            .pr(px(10.))
+            .role(Role::ListItem)
             .aria_label(self.row_label(ix))
             .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
-            .start_slot(
+            .child(
                 // The kind is spelled out; the colour only adds to it.
                 Label::new(badge_text)
-                    .size(LabelSize::XSmall)
-                    .weight(gpui::FontWeight::BOLD)
+                    .size(LabelSize::Custom(T::FS_PILL))
+                    .weight(gpui::FontWeight::SEMIBOLD)
                     .color(badge_color),
             )
             .child(
-                Label::new(format!("{}{methods}", route.url_path))
-                    .size(LabelSize::Small)
-                    .weight(gpui::FontWeight::MEDIUM),
+                div().min_w_0().child(
+                    Label::new(format!("{}{methods}", route.url_path))
+                        .size(LabelSize::Custom(T::FS_BASE))
+                        .buffer_font(cx)
+                        .truncate(),
+                ),
             )
-            .end_slot(
+            .child(div().flex_1())
+            .child(
                 Label::new(file_name(&route.file_path))
-                    .size(LabelSize::XSmall)
-                    .color(Color::Muted),
+                    .size(LabelSize::Custom(T::FS_SMALL))
+                    .color(Color::Muted)
+                    .buffer_font(cx),
             )
             .into_any_element()
     }
+}
+
+/// Board `.row`: 6 px radius with the hover and selection washes; its slot sets the height.
+// ponytail: one copy per panel until `zenith_ui` has a tool-window row.
+fn tool_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    let colors = cx.theme().colors();
+    let hover = colors.ghost_element_hover;
+    h_flex()
+        .id(id)
+        .size_full()
+        .gap(px(6.))
+        .rounded(T::R_CTL)
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .cursor_pointer()
+        .aria_selected(selected)
+        .when(selected, |row| row.bg(colors.ghost_element_selected))
+        .when(!selected, |row| row.hover(move |style| style.bg(hover)))
 }
 
 fn kind_name(kind: AppRouterKind) -> &'static str {
@@ -420,25 +438,19 @@ impl Render for NextJsPanel {
             .bg(cx.theme().colors().panel_background)
             .overflow_hidden()
             .child(
-                h_flex()
-                    .p_2()
-                    .justify_between()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border)
+                div()
+                    .debug_selector(|| "zenith-nextjs-header".into())
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(Icon::new(IconName::Code).color(Color::Accent))
-                            .child(
-                                Label::new("Next.js App Router").weight(gpui::FontWeight::SEMIBOLD),
-                            ),
-                    )
-                    .child(
-                        Label::new(format!("{} routes", self.rows.len()))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
+                        ToolWindowHeader::new("nextjs-header", "Next.js")
+                            // The board puts counts in tabs and footers, which are not built yet.
+                            .button(
+                                div().mr(px(6.)).child(
+                                    Label::new(format!("{} routes", self.rows.len()))
+                                        .size(LabelSize::Custom(T::FS_SMALL))
+                                        .color(Color::Muted),
+                                ),
+                            )
+                            .on_hide(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
                     ),
             )
             .child(
@@ -481,12 +493,21 @@ impl Render for NextJsPanel {
                     "nextjs-rows",
                     self.rows.len(),
                     cx.processor(|this, range: Range<usize>, _, cx| {
-                        range.map(|ix| this.render_row(ix, cx)).collect::<Vec<_>>()
+                        range
+                            .map(|ix| {
+                                div()
+                                    .w_full()
+                                    .h(T::H_ROW)
+                                    .px(px(6.))
+                                    .debug_selector(move || format!("zenith-nextjs-row-{ix}"))
+                                    .child(this.render_row(ix, cx))
+                            })
+                            .collect::<Vec<_>>()
                     }),
                 )
                 .track_scroll(&self.scroll_handle)
                 .flex_1()
-                .px_1(),
+                .py(px(4.)),
             )
     }
 }
@@ -856,5 +877,42 @@ mod tests {
         assert!(!TAKEN_BY_OTHERS.contains(&ACTIVATION_PRIORITY));
         assert_ne!(ACTIVATION_PRIORITY, 200);
         assert_eq!(ACTIVATION_PRIORITY, 13);
+    }
+
+    fn set_ui_font_16(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_font_size = Some(16.0.into())
+                });
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn height(cx: &mut VisualTestContext, selector: &'static str) -> Pixels {
+        cx.debug_bounds(selector).expect(selector).size.height
+    }
+
+    #[gpui::test]
+    async fn rows_are_24_px_and_the_header_36_px(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_panel_focus::<NextJsPanel>(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(height(cx, "zenith-nextjs-row-0"), px(24.));
+        assert_eq!(height(cx, "zenith-nextjs-header"), px(36.));
+        // The kit header's hide button closes the dock that holds the panel.
+        let hide = cx.debug_bounds("tool-window-hide").expect("hide button");
+        cx.simulate_click(hide.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!fixture.workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .dock_at_position(DockPosition::Right)
+                .read(cx)
+                .is_open()
+        }));
     }
 }

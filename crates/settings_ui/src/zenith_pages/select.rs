@@ -2,16 +2,175 @@
 
 use std::rc::Rc;
 
-use gpui::{App, ElementId, SharedString, Window, accesskit::Action};
+use gpui::{
+    Anchor, AnyView, App, Axis, ElementId, Entity, Point, SharedString, Window, accesskit::Action,
+};
 use heck::ToTitleCase as _;
-use ui::{ContextMenu, IconPosition, PopoverMenu, PopoverMenuHandle, prelude::*};
+use ui::{ContextMenu, DropdownStyle, IconPosition, PopoverMenu, PopoverMenuHandle, prelude::*};
 use zenith_ui::Select;
+
+use super::header::MenuSegment;
 
 const MIN_WIDTH: Pixels = px(170.);
 
 /// The trigger of the font, theme, icon theme and model pickers.
 pub(crate) fn picker_trigger(id: SharedString, value: SharedString) -> Select {
     Select::new(id, value.clone(), value).min_width(MIN_WIDTH)
+}
+
+/// Takes the place of `ui::DropdownMenu` in the settings window, with the methods used there.
+/// [`DropdownStyle::Subtle`] draws a segment of the file switch, every other style the boards'
+/// select. The trigger icon and tooltip are the segment's only.
+#[derive(IntoElement)]
+pub(crate) struct DropdownMenu {
+    id: ElementId,
+    value: SharedString,
+    menu: Entity<ContextMenu>,
+    style: DropdownStyle,
+    trigger_icon: IconName,
+    trigger_tooltip: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyView>>,
+    attach: Anchor,
+    offset: Point<Pixels>,
+    tab_index: isize,
+    disabled: bool,
+    aria_label: Option<SharedString>,
+    aria_description: Option<SharedString>,
+}
+
+impl DropdownMenu {
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        menu: Entity<ContextMenu>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            value: label.into(),
+            menu,
+            style: DropdownStyle::Outlined,
+            trigger_icon: IconName::ChevronDown,
+            trigger_tooltip: None,
+            attach: Anchor::BottomLeft,
+            offset: Point {
+                x: px(0.),
+                y: px(2.),
+            },
+            tab_index: 0,
+            disabled: false,
+            aria_label: None,
+            aria_description: None,
+        }
+    }
+
+    pub fn style(mut self, style: DropdownStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    pub fn trigger_icon(mut self, icon: IconName) -> Self {
+        self.trigger_icon = icon;
+        self
+    }
+
+    pub fn trigger_tooltip(
+        mut self,
+        tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+    ) -> Self {
+        self.trigger_tooltip = Some(Rc::new(tooltip));
+        self
+    }
+
+    /// The corner of the trigger that the menu lines up with.
+    pub fn attach(mut self, attach: Anchor) -> Self {
+        self.attach = attach;
+        self
+    }
+
+    pub fn offset(mut self, offset: Point<Pixels>) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    pub fn tab_index(mut self, tab_index: isize) -> Self {
+        self.tab_index = tab_index;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// The name a screen reader speaks; the current value when unset.
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    /// Spoken after the name and the value.
+    pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.aria_description = Some(description.into());
+        self
+    }
+}
+
+impl RenderOnce for DropdownMenu {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let subtle = self.style == DropdownStyle::Subtle;
+        let handle = PopoverMenuHandle::default();
+        let label = self.aria_label.unwrap_or_else(|| self.value.clone());
+        let on_open = self.menu.clone();
+        let menu = self.menu;
+        let popover = PopoverMenu::new((self.id.clone(), "popover"))
+            .with_handle(handle.clone())
+            // A screen reader hears the current value first, not just "menu".
+            .on_open(Rc::new(move |window, cx| {
+                on_open.update(cx, |menu, cx| menu.select_toggled_or_first(window, cx));
+            }))
+            .menu(move |_, _| Some(menu.clone()))
+            .attach(self.attach)
+            .anchor(self.attach.other_side_along(Axis::Vertical))
+            .offset(self.offset);
+        let popover = if subtle {
+            popover.trigger(MenuSegment {
+                id: self.id,
+                value: self.value,
+                label,
+                description: self.aria_description,
+                icon: self.trigger_icon,
+                tab_index: self.tab_index,
+                disabled: self.disabled,
+                tooltip: self.trigger_tooltip,
+                handle,
+                open: false,
+                on_click: None,
+            })
+        } else {
+            let select = Select::new(self.id, label, self.value)
+                .min_width(MIN_WIDTH)
+                .tab_index(self.tab_index)
+                .disabled(self.disabled)
+                .when_some(self.aria_description, |this, description| {
+                    this.aria_description(description)
+                })
+                .on_a11y_action(Action::Expand, {
+                    let handle = handle.clone();
+                    move |_, window, cx| handle.show(window, cx)
+                })
+                .on_a11y_action(Action::Collapse, move |_, _, cx| handle.hide(cx));
+            popover.trigger(select)
+        };
+        // In a column the trigger, and with it the focus ring, would take the whole width.
+        h_flex()
+            .map(|this| {
+                if subtle {
+                    this.flex_none()
+                } else {
+                    this.min_w_0()
+                }
+            })
+            .child(popover)
+    }
 }
 
 /// Takes the place of upstream's type of the same name in `components/dropdown.rs`, with the
@@ -129,47 +288,19 @@ impl RenderOnce for EnumVariantDropdown {
         } else {
             current_value_label.into()
         };
-        let handle = PopoverMenuHandle::default();
-        let trigger = Select::new(
-            self.id.clone(),
-            self.aria_label.unwrap_or_else(|| value.clone()),
-            value,
-        )
-        .min_width(MIN_WIDTH)
-        .disabled(self.disabled)
-        .when_some(self.aria_description, |this, description| {
-            this.aria_description(description)
-        })
-        .when_some(self.tab_index, |this, tab_index| this.tab_index(tab_index))
-        .on_a11y_action(Action::Expand, {
-            let handle = handle.clone();
-            move |_, window, cx| handle.show(window, cx)
-        })
-        .on_a11y_action(Action::Collapse, {
-            let handle = handle.clone();
-            move |_, _, cx| handle.hide(cx)
-        });
-
-        let menu = context_menu.clone();
-        PopoverMenu::new((self.id, "popover"))
-            .with_handle(handle)
-            // A screen reader hears the current value first, not just "menu".
-            .on_open(Rc::new(move |window, cx| {
-                menu.update(cx, |menu, cx| menu.select_toggled_or_first(window, cx));
-            }))
-            .menu(move |_, _| Some(context_menu.clone()))
-            .trigger(trigger)
-            .anchor(gpui::Anchor::TopRight)
-            .attach(gpui::Anchor::BottomRight)
-            .offset(gpui::Point {
-                x: px(0.),
-                y: px(2.),
+        DropdownMenu::new(self.id, value, context_menu)
+            .attach(Anchor::BottomRight)
+            .disabled(self.disabled)
+            .when_some(self.aria_label, |this, label| this.aria_label(label))
+            .when_some(self.aria_description, |this, description| {
+                this.aria_description(description)
             })
+            .when_some(self.tab_index, |this, tab_index| this.tab_index(tab_index))
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{SettingField, SettingsUiFile, SettingsWindow};
     use gpui::{
@@ -180,7 +311,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const LABELS: &[&str] = &["last_session", "None"];
-    const LONG: &str = "A very long font family name that no control in this window can hold";
+    pub(super) const LONG: &str =
+        "A very long font family name that no control in this window can hold";
 
     struct Probe {
         disabled: bool,
@@ -211,7 +343,7 @@ mod tests {
         }
     }
 
-    fn probe(
+    pub(super) fn probe(
         cx: &mut TestAppContext,
         disabled: bool,
     ) -> (Rc<RefCell<Vec<usize>>>, &mut VisualTestContext) {
@@ -276,7 +408,7 @@ mod tests {
         assert_eq!(*chosen.borrow(), [1]);
     }
 
-    fn key_down(cx: &mut VisualTestContext, key: &'static str, is_held: bool) {
+    pub(super) fn key_down(cx: &mut VisualTestContext, key: &'static str, is_held: bool) {
         cx.simulate_event(gpui::KeyDownEvent {
             keystroke: gpui::Keystroke::parse(key).unwrap(),
             is_held,
@@ -285,7 +417,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn key_up(cx: &mut VisualTestContext, key: &'static str) {
+    pub(super) fn key_up(cx: &mut VisualTestContext, key: &'static str) {
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse(key).unwrap(),
         });
@@ -296,13 +428,13 @@ mod tests {
         shows(cx, "MENU_ITEM-None")
     }
 
-    fn shows(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+    pub(super) fn shows(cx: &mut VisualTestContext, selector: &'static str) -> bool {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.debug_bounds(selector).is_some()
     }
 
     /// A menu takes the focus two frames after it opens.
-    fn settle(cx: &mut VisualTestContext) {
+    pub(super) fn settle(cx: &mut VisualTestContext) {
         for _ in 0..2 {
             cx.update(|window, cx| window.simulate_next_frame(cx));
             cx.run_until_parked();
@@ -310,7 +442,7 @@ mod tests {
     }
 
     /// Enter carries the base keymap's `menu::Confirm`, Space no action.
-    fn focus_dropdown(cx: &mut VisualTestContext) {
+    pub(super) fn focus_dropdown(cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             cx.bind_keys([gpui::KeyBinding::new("enter", menu::Confirm, None)]);
             window.activate_window();
@@ -433,7 +565,7 @@ mod tests {
         assert_eq!([font, theme, icons], [(1, 1); 3], "font, theme, icon theme");
     }
 
-    fn set_fake_fs(cx: &mut TestAppContext) {
+    pub(super) fn set_fake_fs(cx: &mut TestAppContext) {
         cx.update(|cx| {
             editor::init(cx);
             let fs = fs::FakeFs::new(cx.background_executor().clone());
@@ -576,5 +708,215 @@ mod tests {
         settle(cx);
         assert_eq!(FONT_WRITES.load(Ordering::SeqCst), 1);
         assert!(cx.update(|window, cx| window.focused(cx)) == trigger);
+    }
+}
+
+#[cfg(test)]
+mod dropdown_tests {
+    use super::tests::*;
+    use super::*;
+    use crate::{SettingField, SettingsUiFile, SettingsWindow};
+    use gpui::{Context, Entity, TestAppContext, VisualTestContext};
+    use settings::SettingsStore;
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static DEVICE_WRITES: AtomicUsize = AtomicUsize::new(0);
+
+    /// The input device row as the settings window draws it, with no hardware read.
+    struct AudioRow {
+        settings_window: Entity<SettingsWindow>,
+        /// Only the control, to measure it.
+        bare: bool,
+    }
+
+    fn device_field() -> SettingField<settings::AudioInputDeviceName> {
+        SettingField {
+            organization_override: None,
+            json_path: Some("audio.experimental.input_audio_device"),
+            pick: |settings| settings.audio.as_ref()?.input_audio_device.as_ref(),
+            write: |_, _, _| {
+                DEVICE_WRITES.fetch_add(1, Ordering::SeqCst);
+            },
+        }
+    }
+
+    impl Render for AudioRow {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let bare = self.bare;
+            self.settings_window.update(cx, |settings_window, cx| {
+                let control = crate::pages::render_input_audio_device_dropdown(
+                    device_field(),
+                    SettingsUiFile::User,
+                    None,
+                    "Input Audio Device",
+                    "",
+                    window,
+                    cx,
+                );
+                if bare {
+                    let control = div().flex_none().child(control);
+                    return v_flex()
+                        .items_start()
+                        .child(control.debug_selector(|| "audio".into()))
+                        .into_any_element();
+                }
+                let item = crate::SettingItem {
+                    title: "Input Audio Device",
+                    description: "Select input audio device",
+                    field: Box::new(device_field()),
+                    metadata: None,
+                    files: crate::USER,
+                };
+                let row = crate::render_settings_item(
+                    settings_window,
+                    &item,
+                    SettingsUiFile::User,
+                    control,
+                    false,
+                    cx,
+                );
+                let page = v_flex().size_full().child(div().px_8().child(row));
+                crate::zenith_pages::page_frame(page, cx).into_any_element()
+            })
+        }
+    }
+
+    /// Opens the row with one input device, chosen when `chosen` is set.
+    fn audio_row<'a>(
+        cx: &'a mut TestAppContext,
+        device: &str,
+        chosen: bool,
+        bare: bool,
+    ) -> &'a mut VisualTestContext {
+        probe(cx, false);
+        set_fake_fs(cx);
+        cx.update(|cx| {
+            workspace::AppState::set_global(workspace::AppState::test(cx), cx);
+            let id = cpal::DeviceId::new(cpal::default_host().id(), "test-device");
+            let desc = cpal::DeviceDescriptionBuilder::new(device)
+                .direction(cpal::DeviceDirection::Input)
+                .build();
+            if chosen {
+                let json = serde_json::json!({
+                    "ui_font_size": 16,
+                    "audio": { "experimental.input_audio_device": id.to_string() },
+                });
+                cx.update_global(|store: &mut SettingsStore, cx| {
+                    let _ = store.set_user_settings(&json.to_string(), cx);
+                });
+            }
+            let devices = vec![audio::AudioDeviceInfo { id, desc }];
+            cx.set_global(audio::AvailableAudioDevices(devices));
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| AudioRow {
+            settings_window: cx.new(|cx| SettingsWindow::test(window, cx)),
+            bare,
+        });
+        cx.run_until_parked();
+        cx
+    }
+
+    #[gpui::test]
+    fn test_the_audio_dropdown_has_the_boards_size(cx: &mut TestAppContext) {
+        let cx = audio_row(cx, "Desk Mic", false, true);
+        let size = cx.debug_bounds("audio").unwrap().size;
+        assert_eq!(size, gpui::size(px(170.), px(26.)));
+    }
+
+    #[gpui::test]
+    fn test_a_long_device_name_stays_inside_the_page(cx: &mut TestAppContext) {
+        let cx = audio_row(cx, LONG, true, false);
+        cx.simulate_resize(gpui::size(crate::CONTENT_MIN_WIDTH, px(400.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let value = cx.debug_bounds("zenith-select-value").expect("the value");
+        let chevron = cx
+            .debug_bounds("zenith-select-chevron")
+            .expect("the chevron");
+        // The trigger ends 9 px after the chevron; the page's content ends 40 px from the edge.
+        assert!(chevron.right() + px(9.) <= px(360.), "{chevron:?}");
+        assert!(value.left() >= px(49.), "{value:?}");
+    }
+
+    /// With the trigger focused: nothing opens before Enter is released, and the Enter that
+    /// chooses an entry, held on, neither opens the menu again nor chooses again.
+    fn open_and_choose_holding_enter(
+        cx: &mut VisualTestContext,
+        entry: &'static str,
+        chosen: impl Fn() -> usize,
+    ) {
+        key_down(cx, "enter", false);
+        key_down(cx, "enter", true);
+        assert!(!shows(cx, entry), "not before the release");
+        key_up(cx, "enter");
+        assert!(shows(cx, entry), "the menu");
+        settle(cx);
+        key_down(cx, "enter", false);
+        assert_eq!(chosen(), 1);
+        for _ in 0..3 {
+            key_down(cx, "enter", true);
+        }
+        key_up(cx, "enter");
+        assert!(!shows(cx, entry), "still closed");
+        assert_eq!(chosen(), 1);
+    }
+
+    #[gpui::test]
+    fn test_the_audio_dropdown_takes_a_held_enter_once(cx: &mut TestAppContext) {
+        let cx = audio_row(cx, "Desk Mic", false, true);
+        DEVICE_WRITES.store(0, Ordering::SeqCst);
+        // What Tab does.
+        focus_dropdown(cx);
+        open_and_choose_holding_enter(cx, "MENU_ITEM-System Default", || {
+            DEVICE_WRITES.load(Ordering::SeqCst)
+        });
+    }
+
+    // new type: begin
+    struct SubtleProbe(Rc<RefCell<usize>>);
+
+    impl Render for SubtleProbe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let chosen = self.0.clone();
+            let menu = ContextMenu::build(window, cx, move |menu, _, _| {
+                menu.entry("Only", None, move |_, _| *chosen.borrow_mut() += 1)
+            });
+            let trigger = DropdownMenu::new("subtle", "+1", menu)
+                .style(DropdownStyle::Subtle)
+                .trigger_tooltip(ui::Tooltip::text("More"));
+            v_flex().child(trigger)
+        }
+    }
+
+    #[gpui::test]
+    fn test_the_segment_takes_a_held_enter_once(cx: &mut TestAppContext) {
+        probe(cx, false);
+        let chosen = Rc::new(RefCell::new(0));
+        let count = chosen.clone();
+        let (_, cx) = cx.add_window_view(|_, _| SubtleProbe(count));
+        cx.run_until_parked();
+        focus_dropdown(cx);
+        open_and_choose_holding_enter(cx, "MENU_ITEM-Only", || *chosen.borrow());
+    }
+    // new type: end
+
+    #[test]
+    fn test_the_pages_use_the_forks_dropdown() {
+        let sources = [
+            include_str!("../settings_ui.rs"),
+            include_str!("../pages/audio_input_output_setup.rs"),
+            include_str!("../pages/edit_prediction_provider_setup.rs"),
+            include_str!("../pages/llm_providers_page.rs"),
+        ];
+        for (ix, source) in sources.iter().enumerate() {
+            let imports_it = source.split("use ui::").skip(1).any(|import| {
+                let names = import.split(';').next().unwrap_or_default();
+                names
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|name| name == "DropdownMenu")
+            });
+            assert!(!imports_it, "file {ix} imports ui::DropdownMenu");
+        }
     }
 }

@@ -16,14 +16,9 @@ pub fn display_path(path: &Path) -> String {
 
 /// One row of the switcher. `O` is what activating an open project needs.
 pub enum Entry<O> {
-    Open,
-    Clone,
     Header(&'static str),
     OpenProject(ProjectGroupKey, O),
     Recent(RecentWorkspace),
-    /// Footer rows; the switcher adds them after [`entries`].
-    OpenRemote,
-    More,
 }
 
 impl<O> Entry<O> {
@@ -32,20 +27,16 @@ impl<O> Entry<O> {
         use std::hash::{Hash as _, Hasher as _};
         let mut hasher = std::hash::DefaultHasher::new();
         match self {
-            Entry::Open => 0u8.hash(&mut hasher),
-            Entry::Clone => 1u8.hash(&mut hasher),
-            Entry::Header(title) => (2u8, title).hash(&mut hasher),
-            Entry::OpenProject(key, _) => (3u8, key).hash(&mut hasher),
-            Entry::Recent(project) => (4u8, project.project_group_key()).hash(&mut hasher),
-            Entry::OpenRemote => 5u8.hash(&mut hasher),
-            Entry::More => 6u8.hash(&mut hasher),
+            Entry::Header(title) => (0u8, title).hash(&mut hasher),
+            Entry::OpenProject(key, _) => (1u8, key).hash(&mut hasher),
+            Entry::Recent(project) => (2u8, project.project_group_key()).hash(&mut hasher),
         }
         hasher.finish()
     }
 }
 
-/// Open…, Clone…, then the open projects, then recent projects without the open ones
-/// (a section with no rows has no header).
+/// The open projects, then recent projects without the open ones (a section with no rows
+/// has no header).
 pub fn entries<O>(
     open: Vec<(ProjectGroupKey, O)>,
     mut recent: Vec<RecentWorkspace>,
@@ -55,13 +46,13 @@ pub fn entries<O>(
             .iter()
             .any(|(key, _)| *key == project.project_group_key())
     });
-    let mut entries = vec![Entry::Open, Entry::Clone];
+    let mut entries = Vec::new();
     if !open.is_empty() {
-        entries.push(Entry::Header("Open Projects"));
+        entries.push(Entry::Header("Windows"));
         entries.extend(open.into_iter().map(|(key, o)| Entry::OpenProject(key, o)));
     }
     if !recent.is_empty() {
-        entries.push(Entry::Header("Recent Projects"));
+        entries.push(Entry::Header("Recent projects"));
         entries.extend(recent.into_iter().map(Entry::Recent));
     }
     entries
@@ -120,14 +111,11 @@ mod tests {
         entries
             .iter()
             .map(|entry| match entry {
-                Entry::Open => "open".into(),
-                Entry::Clone => "clone".into(),
                 Entry::Header(title) => format!("# {title}"),
                 Entry::OpenProject(key, o) => {
                     format!("open {} {o}", key.path_list().paths()[0].display())
                 }
                 Entry::Recent(project) => format!("recent {}", project.paths.paths()[0].display()),
-                Entry::OpenRemote | Entry::More => "footer".into(),
             })
             .collect()
     }
@@ -141,11 +129,9 @@ mod tests {
         assert_eq!(
             shape(&rows),
             [
-                "open",
-                "clone",
-                "# Open Projects",
+                "# Windows",
                 "open /code/a 1",
-                "# Recent Projects",
+                "# Recent projects",
                 "recent /code/b"
             ]
         );
@@ -154,14 +140,8 @@ mod tests {
     #[test]
     fn test_entries_without_recent_or_open_have_no_empty_header() {
         let rows = entries::<u8>(vec![], vec![recent(1, "/code/a")]);
-        assert_eq!(
-            shape(&rows),
-            ["open", "clone", "# Recent Projects", "recent /code/a"]
-        );
+        assert_eq!(shape(&rows), ["# Recent projects", "recent /code/a"]);
         let rows = entries(vec![(key("/code/a"), 1)], vec![recent(1, "/code/a")]);
-        assert_eq!(
-            shape(&rows),
-            ["open", "clone", "# Open Projects", "open /code/a 1"]
-        );
+        assert_eq!(shape(&rows), ["# Windows", "open /code/a 1"]);
     }
 }

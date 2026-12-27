@@ -95,7 +95,7 @@ impl Global for PageRequest {}
 
 /// Muted text on one of the page's rows, resting, hovered or picked: the theme's muted colour,
 /// nudged until it reads at 4.5:1 on each.
-pub(crate) fn row_muted(cx: &App) -> Color {
+pub fn row_muted(cx: &App) -> Color {
     let colors = cx.theme().colors();
     let page = colors.background;
     let text = [

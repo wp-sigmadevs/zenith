@@ -37,8 +37,8 @@ use std::{
 };
 use theme_settings::ThemeSettings;
 use ui::{
-    Banner, ContextMenu, Divider, DropdownMenu, DropdownStyle, IconButtonShape, KeyBinding,
-    KeybindingHint, PopoverMenu, Scrollbars, Switch, Tooltip, WithScrollbar, prelude::*,
+    Banner, ContextMenu, Divider, DropdownStyle, IconButtonShape, KeyBinding, KeybindingHint,
+    PopoverMenu, Scrollbars, Switch, Tooltip, WithScrollbar, prelude::*,
 };
 
 use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
@@ -60,6 +60,7 @@ use crate::pages::{
     CustomAgentForm, LlmProviderForm, McpServerForm, render_input_audio_device_dropdown,
     render_output_audio_device_dropdown,
 };
+use crate::zenith_pages::DropdownMenu;
 
 const NAVBAR_CONTAINER_TAB_INDEX: isize = 0;
 const NAVBAR_GROUP_TAB_INDEX: isize = 1;
@@ -3471,6 +3472,7 @@ impl SettingsWindow {
             .filter(move |&(item_index, _)| self.filter_table[page_idx][item_index])
     }
 
+    #[expect(dead_code)]
     fn render_sub_page_breadcrumbs(
         &self,
         window: &mut Window,
@@ -3851,7 +3853,7 @@ impl SettingsWindow {
                                     this.pop_sub_page(window, cx);
                                 })),
                         )
-                        .child(self.render_sub_page_breadcrumbs(window, cx)),
+                        .child(zenith_pages::sub_page_switch(self, window, cx)),
                 )
                 .child(
                     div()
@@ -4135,6 +4137,7 @@ impl SettingsWindow {
                     .px_8()
                     .gap_2()
                     .child(page_header)
+                    .children(zenith_pages::sub_page_title(self))
                     .child(warning_banner)
                     .child(restricted_banner),
             )

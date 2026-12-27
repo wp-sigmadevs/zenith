@@ -1,9 +1,9 @@
 use editor::Editor;
 use gpui::prelude::*;
 use gpui::{
-    Action, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString, Styled,
-    UniformListScrollHandle, WeakEntity, Window, px, uniform_list,
+    Action, AnyElement, App, Context, Div, ElementId, EventEmitter, FocusHandle, Focusable,
+    IntoElement, ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString, Stateful,
+    Styled, UniformListScrollHandle, WeakEntity, Window, px, uniform_list,
 };
 use std::collections::HashSet;
 use std::ops::Range;
@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use text::Point;
 use ui::prelude::*;
-use ui::{ButtonStyle, Color, Icon, IconName, Label, LabelCommon, ListItem, ListItemSpacing};
+use ui::{ButtonStyle, Color, Icon, IconName, Label, LabelCommon};
 use workspace::dock::{DockPosition, Panel, PanelEvent};
 use workspace::{OpenOptions, Workspace};
+use zenith_ui::{ToolWindowHeader, tokens as T};
 
 use super::{CallbackTarget, HookKind, HookSummary, WordPressIndex};
 
@@ -30,11 +31,6 @@ gpui::actions!(
         FilterFilterHooks
     ]
 );
-
-/// Every row of the list has this height, which is what lets `uniform_list` draw only what is
-/// on screen.
-const ROW_HEIGHT: f32 = 26.;
-const ITEM_INDENT: f32 = 16.;
 
 /// A line's identity across rebuilds: its hook name and, for a definition (`true`) or listener
 /// (`false`) line, its ordinal.
@@ -334,12 +330,10 @@ impl WpHooksPanel {
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected == Some(ix);
         let item = |id: SharedString| {
-            ListItem::new(id)
-                .spacing(ListItemSpacing::Dense)
-                .height(px(ROW_HEIGHT))
-                .rounded()
-                .toggle_state(selected)
-                .aria_role(Role::TreeItem)
+            tool_row(id, selected, cx)
+                .pl(px(8.))
+                .pr(px(10.))
+                .role(Role::TreeItem)
                 .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
         };
         let location = |path: &Path, line: usize| {
@@ -350,13 +344,23 @@ impl WpHooksPanel {
                     .unwrap_or_default()
             )
         };
+        let small = |text: String| {
+            Label::new(text)
+                .size(LabelSize::Custom(T::FS_PILL))
+                .color(Color::Muted)
+        };
+        let place = |text: String| {
+            Label::new(text)
+                .size(LabelSize::Custom(T::FS_SMALL))
+                .color(Color::Muted)
+                .buffer_font(cx)
+        };
         match &self.rows[ix] {
             Row::Hook(hook) => {
                 let hook = &self.hooks[*hook];
                 let expanded = self.expanded_hooks.contains(&hook.name);
                 item(format!("hook-header-{}", hook.name).into())
-                    // ListItem reports `toggle` as a pressed state, not as expanded, so the
-                    // state is spelled out in the label.
+                    // The state is in the label as well as in `aria_expanded`.
                     .aria_label(format!(
                         "{}, {}, {} listeners, {} definitions",
                         hook.name,
@@ -364,13 +368,21 @@ impl WpHooksPanel {
                         hook.listeners,
                         hook.definitions
                     ))
-                    .toggle(Some(expanded))
-                    .child(Label::new(hook.name.clone()).weight(gpui::FontWeight::MEDIUM))
-                    .end_slot(
-                        Label::new(format!("{}L / {}D", hook.listeners, hook.definitions))
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted),
+                    .aria_expanded(expanded)
+                    .child(chevron(expanded))
+                    .child(
+                        div().min_w_0().child(
+                            Label::new(hook.name.clone())
+                                .size(LabelSize::Custom(T::FS_BASE))
+                                .buffer_font(cx)
+                                .truncate(),
+                        ),
                     )
+                    .child(div().flex_1())
+                    .child(small(format!(
+                        "{}L / {}D",
+                        hook.listeners, hook.definitions
+                    )))
                     .into_any_element()
             }
             Row::Definition {
@@ -382,15 +394,15 @@ impl WpHooksPanel {
                 let (name, line) = (&self.hooks[*hook].name, *line);
                 let text = location(path, line);
                 item(format!("def-{name}-{}-{line}-{ordinal}", path.display()).into())
-                    .indent_level(1)
-                    .indent_step_size(px(ITEM_INDENT))
+                    .pl(px(44.))
                     .aria_label(format!("Definition of {name} at {text}"))
-                    .start_slot(
+                    .child(
                         Label::new("[def]")
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Custom(T::FS_PILL))
                             .color(Color::Accent),
                     )
-                    .child(Label::new(text).size(LabelSize::Small))
+                    .child(div().flex_1())
+                    .child(place(text))
                     .into_any_element()
             }
             Row::Listener {
@@ -403,23 +415,63 @@ impl WpHooksPanel {
             } => {
                 let (name, line) = (&self.hooks[*hook].name, *line);
                 let text = location(path, line);
+                // Board `--syn-meth`: the theme's own method colour.
+                let method = cx
+                    .theme()
+                    .syntax()
+                    .style_for_name("function.method")
+                    .and_then(|style| style.color)
+                    .map_or(Color::Default, Color::Custom);
                 item(format!("listener-{name}-{}-{line}-{ordinal}", path.display()).into())
-                    .indent_level(1)
-                    .indent_step_size(px(ITEM_INDENT))
+                    .pl(px(44.))
                     .aria_label(format!(
                         "Listener {callback} of {name}, priority {priority}, at {text}"
                     ))
-                    .start_slot(
-                        Label::new(format!("[{priority}]"))
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted),
+                    .child(small(format!("[{priority}]")))
+                    .child(
+                        div().min_w_0().child(
+                            Label::new(callback.clone())
+                                .size(LabelSize::Custom(T::FS_BASE))
+                                .color(method)
+                                .buffer_font(cx)
+                                .truncate(),
+                        ),
                     )
-                    .child(Label::new(callback.clone()).size(LabelSize::Small))
-                    .end_slot(Label::new(text).size(LabelSize::XSmall).color(Color::Muted))
+                    .child(div().flex_1())
+                    .child(place(text))
                     .into_any_element()
             }
         }
     }
+}
+
+/// Board `.row`: 6 px radius with the hover and selection washes; its slot sets the height.
+// ponytail: one copy per panel until `zenith_ui` has a tool-window row.
+fn tool_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    let colors = cx.theme().colors();
+    let hover = colors.ghost_element_hover;
+    h_flex()
+        .id(id)
+        .size_full()
+        .gap(px(6.))
+        .rounded(T::R_CTL)
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .cursor_pointer()
+        .aria_selected(selected)
+        .when(selected, |row| row.bg(colors.ghost_element_selected))
+        .when(!selected, |row| row.hover(move |style| style.bg(hover)))
+}
+
+/// Board tree chevron, 12 px.
+fn chevron(expanded: bool) -> Icon {
+    Icon::new(if expanded {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    })
+    .size(IconSize::XSmall)
+    .color(Color::Muted)
 }
 
 /// How a listener's callback reads in the list.
@@ -545,26 +597,18 @@ impl Render for WpHooksPanel {
             .bg(cx.theme().colors().panel_background)
             .overflow_hidden()
             .child(
-                h_flex()
-                    .p_2()
-                    .justify_between()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(Icon::new(IconName::ZenithBookCopy).color(Color::Accent))
-                            .child(
-                                Label::new("WordPress Hooks").weight(gpui::FontWeight::SEMIBOLD),
+                div().debug_selector(|| "zenith-wp-header".into()).child(
+                    ToolWindowHeader::new("wp-hooks-header", "WordPress")
+                        // The board puts counts in tabs and footers, which are not built yet.
+                        .button(
+                            div().mr(px(6.)).child(
+                                Label::new(format!("{} hooks", self.shown_hooks))
+                                    .size(LabelSize::Custom(T::FS_SMALL))
+                                    .color(Color::Muted),
                             ),
-                    )
-                    .child(
-                        Label::new(format!("{} hooks", self.shown_hooks))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    ),
+                        )
+                        .on_hide(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
+                ),
             )
             .child(
                 h_flex()
@@ -592,12 +636,21 @@ impl Render for WpHooksPanel {
                     "wp-hook-rows",
                     self.rows.len(),
                     cx.processor(|this, range: Range<usize>, _, cx| {
-                        range.map(|ix| this.render_row(ix, cx)).collect::<Vec<_>>()
+                        range
+                            .map(|ix| {
+                                div()
+                                    .w_full()
+                                    .h(T::H_ROW)
+                                    .px(px(6.))
+                                    .debug_selector(move || format!("zenith-wp-row-{ix}"))
+                                    .child(this.render_row(ix, cx))
+                            })
+                            .collect::<Vec<_>>()
                     }),
                 )
                 .track_scroll(&self.scroll_handle)
                 .flex_1()
-                .px_1(),
+                .py(px(4.)),
             )
     }
 }
@@ -964,5 +1017,42 @@ mod tests {
         assert!(!TAKEN_BY_OTHERS.contains(&ACTIVATION_PRIORITY));
         assert_ne!(ACTIVATION_PRIORITY, 200);
         assert_eq!(ACTIVATION_PRIORITY, 11);
+    }
+
+    fn set_ui_font_16(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_font_size = Some(16.0.into())
+                });
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn height(cx: &mut VisualTestContext, selector: &'static str) -> Pixels {
+        cx.debug_bounds(selector).expect(selector).size.height
+    }
+
+    #[gpui::test]
+    async fn rows_are_24_px_and_the_header_36_px(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_panel_focus::<WpHooksPanel>(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(height(cx, "zenith-wp-row-0"), px(24.));
+        assert_eq!(height(cx, "zenith-wp-header"), px(36.));
+        // The kit header's hide button closes the dock that holds the panel.
+        let hide = cx.debug_bounds("tool-window-hide").expect("hide button");
+        cx.simulate_click(hide.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!fixture.workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .dock_at_position(DockPosition::Right)
+                .read(cx)
+                .is_open()
+        }));
     }
 }

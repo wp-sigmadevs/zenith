@@ -23975,6 +23975,7 @@ dependencies = [
  "workspace",
  "worktree",
  "zenith_php_tools",
+ "zenith_ui",
 ]
 
 [[package]]
@@ -24014,6 +24015,7 @@ dependencies = [
  "worktree",
  "zed_actions",
  "zed_env_vars",
+ "zenith_ui",
  "zstd",
 ]
 
@@ -24172,6 +24174,7 @@ dependencies = [
  "workspace",
  "worktree",
  "zenith_php_tools",
+ "zenith_ui",
 ]
 
 [[package]]
@@ -24253,6 +24256,7 @@ dependencies = [
  "util",
  "workspace",
  "zenith_rails",
+ "zenith_ui",
 ]
 
 [[package]]
@@ -24498,6 +24502,7 @@ dependencies = [
  "ui",
  "util",
  "workspace",
+ "zenith_ui",
 ]
 
 [[package]]
@@ -24609,6 +24614,7 @@ dependencies = [
  "workspace",
  "worktree",
  "zenith_php_tools",
+ "zenith_ui",
 ]
 
 [[package]]

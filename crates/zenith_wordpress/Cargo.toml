@@ -30,6 +30,7 @@ util.workspace = true
 workspace.workspace = true
 worktree.workspace = true
 zenith_php_tools.workspace = true
+zenith_ui.workspace = true
 
 [dev-dependencies]
 editor = { workspace = true, features = ["test-support"] }

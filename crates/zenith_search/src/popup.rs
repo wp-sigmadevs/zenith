@@ -79,7 +79,7 @@ impl PopupKind {
             // The 52 px header, three 32 px rows and the 34 px footer.
             Self::Recent => px(182.),
             // The query fields, three result rows, the default preview and the footer.
-            Self::Find => px(445.),
+            Self::Find => px(449.),
             // Three rows and the footer.
             Self::Usages => px(160.),
         }
@@ -452,7 +452,7 @@ mod tests {
             roomy_max,
             rem,
         );
-        assert_eq!(roomy, size(rems(36.).to_pixels(rem), px(445.)));
+        assert_eq!(roomy, size(rems(36.).to_pixels(rem), px(449.)));
         // A taller preview raises the floor by as much.
         let tall = clamp_size(
             PopupKind::Find,

@@ -2,6 +2,7 @@ mod customize;
 pub mod detect;
 mod learn;
 pub mod open_choice;
+pub mod open_dialog;
 mod plugins;
 mod projects;
 mod view;
@@ -26,7 +27,7 @@ use zed_actions::OpenOnboarding;
 pub use projects::open_mode;
 pub use view::{
     DetectCache, FinishSetup, FocusProjectSearch, NewProject, Page, RemoveRecentProject,
-    ShowCustomize, ShowLearn, ShowPlugins, ShowProjects, ZenithWelcome,
+    ShowCustomize, ShowLearn, ShowPlugins, ShowProjects, ZenithWelcome, row_muted,
 };
 
 #[derive(Debug, Clone, Copy, RegisterSetting)]

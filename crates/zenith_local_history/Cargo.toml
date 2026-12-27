@@ -42,6 +42,7 @@ workspace.workspace = true
 worktree.workspace = true
 zed_actions.workspace = true
 zed_env_vars.workspace = true
+zenith_ui.workspace = true
 zstd.workspace = true
 
 [target.'cfg(unix)'.dependencies]

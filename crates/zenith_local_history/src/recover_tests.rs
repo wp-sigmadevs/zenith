@@ -1,10 +1,14 @@
-use super::{RecoverDelegate, RecoverModal, Refusal, restore, row_detail, validate_rel, write_new};
+use super::{
+    RecoverDelegate, RecoverModal, Refusal, error_color, restore, row_detail, validate_rel,
+    write_new,
+};
 use crate::{
     Revision, Store, capture,
     tests::{configure, history_dir},
 };
 use fs::{FakeFs, Fs as _};
-use gpui::{BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
+use gpui::{BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px};
+use picker::PickerDelegate as _;
 use project::Project;
 use serde_json::json;
 use settings::{KeymapFile, KeymapFileLoadResult, SettingsStore};
@@ -12,6 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use theme::ActiveTheme as _;
 use util::rel_path::RelPath;
 use workspace::{AppState, MultiWorkspace, Workspace};
 use zed_actions::zenith_local_history::RecoverDeletedFiles;
@@ -622,6 +627,248 @@ async fn test_the_footer_says_what_the_list_is_doing(cx: &mut TestAppContext) {
         status(&modal, cx),
         "Enter restores the selected file. Escape closes."
     );
+}
+
+/// The board sizes are at a 16 px rem; the test font is 14.
+fn ui_font_16(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| content.theme.ui_font_size = Some(16.0.into()))
+        });
+        window.refresh();
+    });
+    cx.run_until_parked();
+}
+
+/// Where `selector` was painted; all zero when it was not.
+fn painted(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Bounds<gpui::Pixels> {
+    cx.debug_bounds(selector).unwrap_or_default()
+}
+
+/// Boards 67 and 73 (Recover Deleted Files): 640 wide, a 40 px search row, one 28 px line
+/// per file with its last revision at the right, and a 34 px footer.
+#[gpui::test]
+async fn test_recover_popup_matches_board_67_sizes(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(json!({}), true, cx).await;
+    ui_font_16(cx);
+    fixture.seed("app/Services/LegacyTotals.php", "a", 2);
+    fixture.seed("old.txt", "b", 1);
+    open_modal(&fixture, cx);
+    let popup = painted(cx, "zenith-recover-popup");
+    let search = painted(cx, "zenith-recover-search");
+    let magnifier = painted(cx, "zenith-recover-magnifier");
+    let first = painted(cx, "zenith-recover-row-0");
+    let second = painted(cx, "zenith-recover-row-1");
+    let icon = painted(cx, "zenith-recover-icon-0");
+    let path = painted(cx, "zenith-recover-path-0");
+    let detail = painted(cx, "zenith-recover-detail-0");
+    let footer = painted(cx, "zenith-recover-status");
+    let text = painted(cx, "zenith-recover-status-text");
+    let measured = [
+        ("popup width", popup.size.width),
+        ("search row height", search.size.height),
+        ("magnifier", magnifier.size.width),
+        ("row height", first.size.height),
+        ("rows touch", second.top() - first.bottom()),
+        ("row left padding", icon.left() - first.left()),
+        ("row icon", icon.size.width),
+        ("icon to path", path.left() - icon.right()),
+        ("detail right padding", first.right() - detail.right()),
+        (
+            "detail on the path's line",
+            detail.center().y - path.center().y,
+        ),
+        ("footer height", footer.size.height),
+        ("footer left padding", text.left() - footer.left()),
+    ];
+    assert_eq!(
+        measured,
+        [
+            ("popup width", px(640.)),
+            ("search row height", px(40.)),
+            ("magnifier", px(16.)),
+            ("row height", px(28.)),
+            ("rows touch", px(0.)),
+            ("row left padding", px(12.)),
+            ("row icon", px(16.)),
+            ("icon to path", px(8.)),
+            ("detail right padding", px(12.)),
+            ("detail on the path's line", px(0.)),
+            // 8 above and below a 12 px line at 1.4, and the 1 px rule.
+            ("footer height", px(34.)),
+            ("footer left padding", px(12.)),
+        ]
+    );
+}
+
+/// Board 67, "Looking", "Empty", "Restoring" and "Path taken".
+#[gpui::test]
+async fn test_recover_states_match_board_67(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(json!({}), true, cx).await;
+    ui_font_16(cx);
+    let modal = open_modal(&fixture, cx);
+    let empty = painted(cx, "zenith-recover-empty");
+    let text = painted(cx, "zenith-recover-empty-text");
+    assert_eq!(empty.size.height, px(100.), "empty area");
+    assert_eq!(text.top() - empty.top(), px(34.), "empty text");
+    // Still read out, not drawn a second time.
+    assert_eq!(painted(cx, "zenith-recover-status").size.height, px(0.));
+    let set = |cx: &mut VisualTestContext, loading: bool| {
+        modal.update(cx, |modal, cx| {
+            modal.picker.update(cx, |picker, cx| {
+                picker.delegate.loading = loading;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    };
+    set(cx, true);
+    let looking = painted(cx, "zenith-recover-looking");
+    assert_eq!(looking.size.height, px(28.), "looking row");
+    assert_eq!(painted(cx, "zenith-recover-spinner").size.width, px(14.));
+    assert_eq!(painted(cx, "zenith-recover-status").size.height, px(0.));
+
+    cx.simulate_keystrokes("escape");
+    fixture.seed("a.txt", "a", 1);
+    let modal = open_modal(&fixture, cx);
+    start_restore(&modal, cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(painted(cx, "zenith-recover-spinner").size.width, px(14.));
+    assert_eq!(painted(cx, "zenith-recover-status").size.height, px(0.));
+    cx.run_until_parked();
+
+    // The file came back since the list was made.
+    cx.simulate_keystrokes("escape");
+    fixture.seed("c.txt", "c", 1);
+    open_modal(&fixture, cx);
+    fixture
+        .fs
+        .write(Path::new("/dir/c.txt"), b"new work")
+        .await
+        .expect("write");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let footer = painted(cx, "zenith-recover-status");
+    let mark = painted(cx, "zenith-recover-error-icon");
+    assert_eq!(mark.size.width, px(14.), "error icon");
+    assert_eq!(mark.left() - footer.left(), px(12.), "error padding");
+}
+
+#[gpui::test]
+async fn test_recover_popup_shrinks_with_a_narrow_window(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(json!({}), true, cx).await;
+    ui_font_16(cx);
+    fixture.seed("app/Services/LegacyTotals.php", "a", 1);
+    cx.simulate_resize(gpui::size(px(440.), px(700.)));
+    open_modal(&fixture, cx);
+    let popup = painted(cx, "zenith-recover-popup");
+    assert!(popup.size.width <= px(440.), "{popup:?}");
+    assert!(popup.size.width > px(300.), "{popup:?}");
+    let row = painted(cx, "zenith-recover-row-0");
+    assert!(row.right() <= popup.right(), "{row:?} {popup:?}");
+}
+
+/// Enter on the picked row, without letting the write run.
+fn start_restore(modal: &Entity<RecoverModal>, cx: &mut VisualTestContext) {
+    modal.update_in(cx, |modal, window, cx| {
+        modal
+            .picker
+            .update(cx, |picker, cx| picker.delegate.confirm(false, window, cx))
+    });
+}
+
+#[gpui::test]
+async fn test_the_spinner_stays_on_the_file_being_restored(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(json!({}), true, cx).await;
+    ui_font_16(cx);
+    fixture.seed("a.txt", "a", 2);
+    fixture.seed("b.txt", "b", 1);
+    let modal = open_modal(&fixture, cx);
+    assert_eq!(listed_paths(&modal, cx), ["a.txt", "b.txt"]);
+    start_restore(&modal, cx);
+    // Down, while the write is still waiting.
+    modal.update(cx, |modal, cx| {
+        modal.picker.update(cx, |picker, cx| {
+            picker.delegate.selected = 1;
+            cx.notify();
+        })
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let restoring = painted(cx, "zenith-recover-row-0");
+    let spinner = painted(cx, "zenith-recover-spinner").center();
+    assert!(restoring.contains(&spinner), "{spinner:?} in {restoring:?}");
+    cx.run_until_parked();
+    assert_eq!(fixture.text("/dir/a.txt").await, "a");
+    assert!(!fixture.exists("/dir/b.txt"));
+}
+
+#[gpui::test]
+async fn test_a_search_that_hides_the_restoring_file_keeps_its_progress(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(json!({}), true, cx).await;
+    ui_font_16(cx);
+    fixture.seed("a.txt", "a", 2);
+    fixture.seed("b.txt", "b", 1);
+    let modal = open_modal(&fixture, cx);
+    start_restore(&modal, cx);
+    modal.update_in(cx, |modal, window, cx| {
+        modal.picker.update(cx, |picker, cx| {
+            drop(picker.delegate.update_matches("b".into(), window, cx));
+            cx.notify();
+        })
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(listed_paths(&modal, cx), ["b.txt"]);
+    assert_eq!(status(&modal, cx), "Restoring a.txt…");
+    assert_eq!(painted(cx, "zenith-recover-status").size.height, px(34.));
+    assert!(cx.debug_bounds("zenith-recover-spinner").is_none());
+    cx.run_until_parked();
+    assert_eq!(status(&modal, cx), "Restored a.txt.");
+}
+
+/// Board 67: in a narrow window the folder is cut, not the file's name.
+#[gpui::test]
+async fn test_a_long_folder_is_cut_before_the_file_name(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(json!({}), true, cx).await;
+    ui_font_16(cx);
+    fixture.seed(
+        "app/Http/Controllers/Admin/Reports/Quarterly/Exports/Legacy/Totals.php",
+        "a",
+        1,
+    );
+    open_modal(&fixture, cx);
+    let whole = painted(cx, "zenith-recover-name-0").size.width;
+    let folder = painted(cx, "zenith-recover-folder-0").size.width;
+    assert!(whole > px(0.), "the file name is drawn on its own");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_resize(gpui::size(px(440.), px(700.)));
+    open_modal(&fixture, cx);
+    let name = painted(cx, "zenith-recover-name-0");
+    let cut = painted(cx, "zenith-recover-folder-0");
+    let detail = painted(cx, "zenith-recover-detail-0");
+    let row = painted(cx, "zenith-recover-row-0");
+    assert_eq!(name.size.width, whole, "{name:?}");
+    assert!(cut.size.width < folder, "{cut:?}");
+    assert_eq!(cut.right(), name.left());
+    assert!(name.right() <= detail.left(), "{name:?} {detail:?}");
+    assert!(detail.right() <= row.right(), "{detail:?} {row:?}");
+}
+
+#[gpui::test]
+fn test_error_text_is_readable_on_a_light_popup(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        let mut light = (**cx.theme()).clone();
+        light.appearance = theme::Appearance::Light;
+        light.styles.colors.elevated_surface_background = gpui::hsla(0., 0., 0.98, 1.);
+        light.styles.status.error = gpui::hsla(0., 0.7, 0.65, 1.);
+        theme::GlobalTheme::update_theme(cx, Arc::new(light));
+        let popup = cx.theme().colors().elevated_surface_background;
+        let ratio = zenith_ui::tokens::contrast(error_color(cx).color(cx), popup);
+        assert!(ratio >= 4.5, "{ratio}");
+    });
 }
 
 #[test]

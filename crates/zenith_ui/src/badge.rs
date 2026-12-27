@@ -156,6 +156,7 @@ impl RenderOnce for Pill {
 pub struct Badge {
     label: SharedString,
     tone: Tone,
+    icon: Option<IconName>,
 }
 
 impl Badge {
@@ -163,7 +164,14 @@ impl Badge {
         Self {
             label: label.into(),
             tone,
+            icon: None,
         }
+    }
+
+    /// Leading 12 px icon in the badge's text colour.
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
     }
 }
 
@@ -175,6 +183,10 @@ impl RenderOnce for Badge {
             .px(px(6.))
             .rounded(tokens::R_BADGE)
             .bg(bg)
+            .gap(px(4.))
+            .when_some(self.icon, |d, i| {
+                d.child(Icon::new(i).size(IconSize::XSmall).color(Color::Custom(fg)))
+            })
             .child(
                 Label::new(self.label)
                     .size(LabelSize::Custom(tokens::FS_CAPS))

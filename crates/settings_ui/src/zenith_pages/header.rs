@@ -1,10 +1,16 @@
 //! The settings page's frame and the file switch above it, as on the design boards (81 to 96).
 
+use std::rc::Rc;
+
 use gpui::{
-    App, ClickEvent, Div, ElementId, FocusHandle, Hsla, Role, SharedString, Toggled, Window,
+    AnyView, App, ClickEvent, CursorStyle, Div, ElementId, FocusHandle, FontWeight, Hsla, Role,
+    SharedString, Toggled, Window, accesskit::Action,
 };
-use ui::{Tooltip, prelude::*};
+use ui::{Clickable, ContextMenu, PopoverMenuHandle, Toggleable, Tooltip, prelude::*};
 use zenith_ui::{FocusRingExt as _, tokens};
+
+use super::{ignore_held_key, page_title, select::DropdownMenu};
+use crate::{PROJECT, SERVER, SettingsWindow, USER};
 
 const MAX_NAME: Pixels = px(180.);
 /// Longer names may be cut, by [`MAX_NAME`] or in a narrow window, so they get a tooltip.
@@ -136,8 +142,195 @@ impl RenderOnce for Segment {
     }
 }
 
+/// The "+N" at the end of the file switch: a segment that opens a menu (board 52 `.seg`).
+#[derive(IntoElement)]
+pub(super) struct MenuSegment {
+    pub(super) id: ElementId,
+    pub(super) value: SharedString,
+    pub(super) label: SharedString,
+    pub(super) description: Option<SharedString>,
+    pub(super) icon: IconName,
+    pub(super) tab_index: isize,
+    pub(super) disabled: bool,
+    pub(super) tooltip: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyView>>,
+    pub(super) handle: PopoverMenuHandle<ContextMenu>,
+    pub(super) open: bool,
+    pub(super) on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+}
+
+impl Clickable for MenuSegment {
+    fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+
+    fn cursor_style(self, _: CursorStyle) -> Self {
+        self
+    }
+}
+
+impl Toggleable for MenuSegment {
+    fn toggle_state(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+}
+
+impl RenderOnce for MenuSegment {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let (hover, text, muted) = (colors.element_hover, colors.text, colors.text_muted);
+        let show = self.handle.clone();
+        let hide = self.handle;
+        let tooltip = self.tooltip.filter(|_| !self.open);
+        h_flex()
+            .id(self.id)
+            .debug_selector(|| "zenith-settings-more-files".into())
+            .role(Role::ComboBox)
+            .aria_label(self.label)
+            .aria_value(self.value.clone())
+            .aria_expanded(self.open)
+            .when_some(self.description, |this, description| {
+                this.aria_description(description)
+            })
+            .flex_none()
+            .h(rems_from_px(22_f32))
+            .gap(px(4.))
+            .px(px(10.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .text_size(tokens::FS_SMALL)
+            .font_weight(FontWeight::MEDIUM)
+            .map(|this| {
+                if self.open {
+                    this.bg(tokens::bg_field(cx)).text_color(text)
+                } else {
+                    this.text_color(muted)
+                        .hover(move |style| style.bg(hover).text_color(text))
+                }
+            })
+            .when(self.disabled, |this| this.opacity(0.4).aria_disabled(true))
+            .when(!self.disabled, |this| {
+                this.cursor_pointer()
+                    .tab_index(self.tab_index)
+                    .focus_ring_inset(cx)
+                    .capture_key_down(ignore_held_key)
+                    .on_a11y_action(Action::Expand, move |_, window, cx| show.show(window, cx))
+                    .on_a11y_action(Action::Collapse, move |_, _, cx| hide.hide(cx))
+                    .when_some(self.on_click, |this, on_click| this.on_click(on_click))
+            })
+            .when_some(tooltip, |this, tooltip| {
+                this.tooltip(move |window, cx| tooltip(window, cx))
+            })
+            .child(self.value)
+            .child(
+                Icon::new(self.icon)
+                    .size(IconSize::XSmall)
+                    .color(if self.open {
+                        Color::Default
+                    } else {
+                        Color::Muted
+                    }),
+            )
+    }
+}
+
+/// The file switch of a sub-page, laid out as the one above a page: the first file, the chosen
+/// or next one, and "+N" for the rest. Only the files that every open sub-page allows.
+pub(crate) fn sub_page_switch(
+    settings_window: &SettingsWindow,
+    window: &mut Window,
+    cx: &mut Context<SettingsWindow>,
+) -> impl IntoElement {
+    let allowed = settings_window
+        .sub_page_stack
+        .iter()
+        .fold(USER | PROJECT | SERVER, |mask, sub_page| {
+            mask & sub_page.link.files
+        });
+    let mut shown: Vec<usize> = settings_window
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, (file, _))| allowed.contains(file.mask()))
+        .map(|(ix, _)| ix)
+        .collect();
+    let mut rest = shown.split_off(shown.len().min(1));
+    if !rest.is_empty() {
+        let chosen = rest
+            .iter()
+            .position(|&ix| settings_window.files[ix].0 == settings_window.current_file)
+            .unwrap_or(0);
+        shown.push(rest.remove(chosen));
+    }
+
+    let name = |ix: usize| {
+        let (file, _) = &settings_window.files[ix];
+        settings_window.display_name(file).unwrap_or_default()
+    };
+    let segments: Vec<Segment> = shown
+        .into_iter()
+        .map(|ix| {
+            let (file, focus_handle) = &settings_window.files[ix];
+            Segment::new(ix, name(ix))
+                .toggle_state(*file == settings_window.current_file)
+                .track_focus(focus_handle)
+                .on_click(cx.listener({
+                    let focus_handle = focus_handle.clone();
+                    move |this, _: &ClickEvent, window, cx| {
+                        this.change_file_in_sub_page(ix, window, cx);
+                        focus_handle.focus(window, cx);
+                    }
+                }))
+        })
+        .collect();
+
+    let more = (!rest.is_empty()).then(|| {
+        let entries: Vec<(usize, String, FocusHandle)> = rest
+            .into_iter()
+            .map(|ix| (ix, name(ix), settings_window.files[ix].1.clone()))
+            .collect();
+        let count = format!("+{}", entries.len());
+        let this = cx.entity();
+        let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
+            for (ix, name, focus_handle) in entries {
+                let this = this.clone();
+                menu = menu.entry(name, None, move |window, cx| {
+                    this.update(cx, |this, cx| this.change_file_in_sub_page(ix, window, cx));
+                    focus_handle.focus(window, cx);
+                });
+            }
+            menu
+        });
+        DropdownMenu::new("more-sub-page-files", count, menu)
+            .style(ui::DropdownStyle::Subtle)
+            .trigger_tooltip(Tooltip::text("View Other Projects"))
+    });
+
+    file_trough(h_flex(), cx)
+        .id("settings-ui-sub-page-files")
+        .role(Role::Group)
+        .aria_label("Settings File")
+        .children(segments)
+        .children(more)
+}
+
+/// The heading of a sub-page, such as "Languages & Tools \u{203a} PHP".
+pub(crate) fn sub_page_title(settings_window: &SettingsWindow) -> Option<impl IntoElement> {
+    if settings_window.sub_page_stack.is_empty() {
+        return None;
+    }
+    let mut title = settings_window.current_page().title.to_string();
+    for sub_page in &settings_window.sub_page_stack {
+        title.push_str(" \u{203a} ");
+        title.push_str(&sub_page.link.title);
+    }
+    Some(page_title(title))
+}
+
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{SettingsUiFile, SettingsWindow};
     use gpui::{Context, Entity, Modifiers, TestAppContext, VisualTestContext};
@@ -162,7 +355,7 @@ mod tests {
     }
 
     /// The header with the user file and one file per project folder.
-    fn header<'a>(
+    pub(super) fn header<'a>(
         cx: &'a mut TestAppContext,
         folders: &[&str],
     ) -> (Entity<SettingsWindow>, &'a mut VisualTestContext) {
@@ -199,7 +392,7 @@ mod tests {
         (view.read_with(cx, |view, _| view.0.clone()), cx)
     }
 
-    fn tree(cx: &mut VisualTestContext) -> serde_json::Value {
+    pub(super) fn tree(cx: &mut VisualTestContext) -> serde_json::Value {
         cx.simulate_accessibility_activation();
         let json = cx.update(|window, cx| {
             window.refresh();
@@ -224,7 +417,7 @@ mod tests {
         }
     }
 
-    fn shown(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+    pub(super) fn shown(cx: &mut VisualTestContext, selector: &'static str) -> bool {
         cx.debug_bounds(selector).is_some()
     }
 
@@ -323,5 +516,226 @@ mod tests {
         let tree = tree(cx);
         assert_eq!(toggled(&tree, "User"), Some("True"), "{tree:#}");
         assert_eq!(toggled(&tree, "shop"), Some("False"), "{tree:#}");
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::tests::*;
+    use super::*;
+    use crate::{SettingsUiFile, SettingsWindow};
+    use gpui::{Context, Entity, Modifiers, TestAppContext, VisualTestContext};
+    use project::WorktreeId;
+    use settings::SettingsStore;
+    use util::rel_path::RelPath;
+
+    fn menu_shows(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        shown(cx, selector)
+    }
+
+    fn press(cx: &mut VisualTestContext, is_held: bool) {
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held,
+            prefer_character_input: false,
+        });
+        cx.run_until_parked();
+    }
+
+    fn release(cx: &mut VisualTestContext) {
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn test_the_rest_is_a_segment(cx: &mut TestAppContext) {
+        let (_, cx) = header(cx, &["shop", "blog"]);
+        cx.update(|window, cx| {
+            cx.update_global(|store: &mut SettingsStore, cx| {
+                let _ = store.set_user_settings(r#"{"ui_font_size": 16}"#, cx);
+            });
+            window.refresh();
+        });
+        cx.run_until_parked();
+        let more = cx.debug_bounds("zenith-settings-more-files").expect("+1");
+        let trough = cx.debug_bounds("zenith-settings-files").unwrap();
+        assert_eq!(more.size.height, px(22.));
+        assert_eq!(trough.right() - more.right(), px(2.));
+    }
+
+    #[gpui::test]
+    fn test_the_rest_opens_on_release(cx: &mut TestAppContext) {
+        let (settings_window, cx) = header(cx, &["shop", "blog"]);
+        let shop = settings_window.read_with(cx, |view, _| view.files[1].1.clone());
+        cx.update(|window, cx| {
+            cx.bind_keys([gpui::KeyBinding::new("enter", menu::Confirm, None)]);
+            window.activate_window();
+            shop.focus(window, cx);
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+        press(cx, false);
+        press(cx, true);
+        assert!(!menu_shows(cx, "MENU_ITEM-blog"), "not before the release");
+        release(cx);
+        assert!(menu_shows(cx, "MENU_ITEM-blog"), "the menu");
+        for _ in 0..2 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        press(cx, false);
+        for _ in 0..3 {
+            press(cx, true);
+        }
+        release(cx);
+        assert!(!menu_shows(cx, "MENU_ITEM-blog"), "closed");
+        settings_window.read_with(cx, |view, _| {
+            assert!(view.current_file == view.files[2].0);
+        });
+    }
+
+    struct SubPageView(Entity<SettingsWindow>);
+
+    impl Render for SubPageView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.update(cx, |settings_window, cx| {
+                settings_window.render_page(window, cx).into_any_element()
+            })
+        }
+    }
+
+    /// The Skills sub-page of an "AI" page that allows `allowed`, with one file per folder.
+    fn sub_page<'a>(
+        cx: &'a mut TestAppContext,
+        allowed: crate::FileMask,
+        folders: &[&str],
+    ) -> (Entity<SettingsWindow>, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            crate::test::register_settings(cx);
+            workspace::AppState::set_global(workspace::AppState::test(cx), cx);
+            cx.update_global(|store: &mut SettingsStore, cx| {
+                let _ = store.set_user_settings(r#"{"ui_font_size": 16}"#, cx);
+            });
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            SubPageView(cx.new(|cx| {
+                let mut settings_window = SettingsWindow::test(window, cx);
+                let link = crate::SubPageLink {
+                    title: "Skills".into(),
+                    r#type: Default::default(),
+                    description: None,
+                    search_aliases: &[],
+                    json_path: Some(zed_actions::AGENT_SKILLS_SETTINGS_PATH),
+                    in_json: false,
+                    files: allowed,
+                    render: |_, _, _, _| div().into_any_element(),
+                };
+                let items = vec![
+                    crate::SettingsPageItem::SectionHeader("Skills"),
+                    crate::SettingsPageItem::SubPageLink(link.clone()),
+                ];
+                settings_window.pages = vec![crate::SettingsPage {
+                    title: "AI",
+                    items: items.into_boxed_slice(),
+                }];
+                settings_window.build_filter_table();
+                settings_window.build_navbar(cx);
+                let mut add = |file, cx: &mut Context<SettingsWindow>| {
+                    let handle = cx.focus_handle().tab_index(0).tab_stop(true);
+                    settings_window.files.push((file, handle));
+                };
+                add(SettingsUiFile::User, cx);
+                for (ix, _) in folders.iter().enumerate() {
+                    let root = RelPath::empty().into();
+                    add(
+                        SettingsUiFile::Project((WorktreeId::from_usize(ix), root)),
+                        cx,
+                    );
+                }
+                settings_window.worktree_root_dirs = folders
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, name)| (WorktreeId::from_usize(ix), name.to_string()))
+                    .collect();
+                settings_window
+                    .sub_page_stack
+                    .push(crate::SubPage::new(link, "Skills".into()));
+                settings_window
+            }))
+        });
+        cx.run_until_parked();
+        (view.read_with(cx, |view, _| view.0.clone()), cx)
+    }
+
+    fn level(node: &serde_json::Value, label: &str) -> Option<u64> {
+        match node {
+            serde_json::Value::Object(map) => {
+                if map.get("label").and_then(|l| l.as_str()) == Some(label) {
+                    return map.get("level").and_then(|level| level.as_u64());
+                }
+                map.values().find_map(|value| level(value, label))
+            }
+            serde_json::Value::Array(values) => values.iter().find_map(|value| level(value, label)),
+            _ => None,
+        }
+    }
+
+    fn assert_open(
+        cx: &mut VisualTestContext,
+        settings_window: &Entity<SettingsWindow>,
+        ix: usize,
+    ) {
+        settings_window.read_with(cx, |view, _| {
+            assert_eq!(view.sub_page_stack.len(), 1, "the sub-page stays open");
+            assert!(view.current_file == view.files[ix].0, "file {ix}");
+        });
+    }
+
+    #[gpui::test]
+    fn test_a_sub_page_has_the_switch_and_its_title(cx: &mut TestAppContext) {
+        let (settings_window, cx) = sub_page(cx, crate::USER | crate::PROJECT, &["shop"]);
+        assert!(shown(cx, "zenith-settings-file-User"));
+        let shop = cx.debug_bounds("zenith-settings-file-shop").expect("shop");
+        let trough = cx.debug_bounds("zenith-settings-files").unwrap();
+        let title = cx
+            .debug_bounds("zenith-settings-page-title")
+            .expect("title");
+        assert_eq!(title.top() - trough.bottom(), px(16.));
+        let tree = tree(cx);
+        assert_eq!(level(&tree, "AI \u{203a} Skills"), Some(1), "{tree:#}");
+
+        cx.simulate_click(shop.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_open(cx, &settings_window, 1);
+        assert!(menu_shows(cx, "zenith-settings-page-title"));
+    }
+
+    #[gpui::test]
+    fn test_a_user_only_sub_page_offers_only_the_user_file(cx: &mut TestAppContext) {
+        let (_, cx) = sub_page(cx, crate::USER, &["shop"]);
+        assert!(shown(cx, "zenith-settings-file-User"));
+        assert!(!shown(cx, "zenith-settings-file-shop"));
+        assert!(!shown(cx, "zenith-settings-more-files"));
+    }
+
+    #[gpui::test]
+    fn test_a_sub_page_keeps_more_folders_behind_the_count(cx: &mut TestAppContext) {
+        let folders = ["shop", "blog", "docs"];
+        let (settings_window, cx) = sub_page(cx, crate::USER | crate::PROJECT, &folders);
+        assert!(shown(cx, "zenith-settings-file-shop"));
+        assert!(!shown(cx, "zenith-settings-file-blog"));
+        let more = cx.debug_bounds("zenith-settings-more-files").expect("+2");
+        cx.simulate_click(more.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(menu_shows(cx, "MENU_ITEM-docs"));
+        let docs = cx.debug_bounds("MENU_ITEM-docs").unwrap();
+        cx.simulate_click(docs.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_open(cx, &settings_window, 3);
+        assert!(menu_shows(cx, "zenith-settings-file-docs"));
+        assert!(!shown(cx, "zenith-settings-file-shop"));
     }
 }

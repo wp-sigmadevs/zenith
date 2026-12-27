@@ -13,13 +13,14 @@ use settings::{
     OpenAiCompatibleModelCapabilities, OpenAiCompatibleSettingsContent, OpenAiReasoningEffort,
 };
 use ui::{
-    ButtonLink, Checkbox, ConfiguredApiCard, ContextMenu, Divider, DividerColor, DropdownMenu,
-    DropdownStyle, IconPosition, PopoverMenu, ToggleState, prelude::*,
+    ButtonLink, Checkbox, ConfiguredApiCard, ContextMenu, Divider, DividerColor, DropdownStyle,
+    IconPosition, PopoverMenu, ToggleState, prelude::*,
 };
 use util::ResultExt as _;
 
 use crate::SettingsWindow;
 use crate::components::SettingsInputField;
+use crate::zenith_pages::DropdownMenu;
 
 pub(crate) fn render_llm_providers_page(
     settings_window: &SettingsWindow,
@@ -1004,8 +1005,6 @@ fn render_reasoning_effort_selector(
                 menu,
             )
             .style(DropdownStyle::Outlined)
-            .trigger_size(ButtonSize::Compact)
-            .full_width(true)
             .aria_label("Default reasoning effort"),
         )
 }

@@ -229,7 +229,8 @@ impl ZButton {
         }
     }
 
-    /// 32 px height (`tokens::H_BTN_LG`) for dialog footers and primary actions.
+    /// 32 px height (`tokens::H_BTN_LG`) for dialog footers and primary actions, with 13 px
+    /// text and 12 px side padding.
     pub fn large(mut self) -> Self {
         self.height = tokens::H_BTN_LG;
         self
@@ -320,6 +321,12 @@ impl RenderOnce for ZButton {
             icon: icon_fg,
         } = colours(self.variant, cx.theme());
         let height = self.height;
+        let large = height == tokens::H_BTN_LG;
+        let (label_size, side) = if large {
+            (tokens::FS_BASE, px(12.))
+        } else {
+            (tokens::FS_SMALL, px(10.))
+        };
         let (border, hover_border) = error_borders(
             self.error,
             border,
@@ -400,7 +407,7 @@ impl RenderOnce for ZButton {
                             })
                             .child(
                                 Label::new(label.clone())
-                                    .size(LabelSize::Custom(tokens::FS_SMALL))
+                                    .size(LabelSize::Custom(label_size))
                                     .weight(FontWeight::MEDIUM)
                                     .color(Color::Custom(fg)),
                             ),
@@ -440,7 +447,7 @@ impl RenderOnce for ZButton {
             .justify_center()
             .when(!link, |d| {
                 d.h(height)
-                    .px(px(10.))
+                    .px(side)
                     .rounded(tokens::R_CTL)
                     .border_1()
                     .bg(bg)

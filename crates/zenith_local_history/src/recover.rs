@@ -16,13 +16,14 @@ use fs::{CreateOptions, Fs, RemoveOptions};
 use fuzzy_nucleo::{StringMatch, StringMatchCandidate, StringMatchOptions, match_strings};
 use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ParentElement, Render, Role, SharedString, Styled, Task, WeakEntity, Window, rems,
+    InteractiveElement as _, IntoElement, ParentElement, Render, Role, SharedString, Styled, Task,
+    WeakEntity, Window, rems,
 };
-use picker::{Picker, PickerDelegate};
+use picker::{ErasedEditor, Picker, PickerDelegate};
 use project::Project;
 use settings::{Settings, SettingsLocation, WorktreeId};
 use std::{fmt, path::PathBuf, sync::Arc};
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
+use ui::{CommonAnimationExt as _, HighlightedLabel, prelude::*};
 use util::rel_path::RelPath;
 use workspace::{ModalView, Workspace};
 use worktree::{Worktree, WorktreeSettings};
@@ -388,9 +389,12 @@ fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
         let eligible = eligible_worktrees(&project, cx);
         let blocked = eligible.as_ref().err().cloned();
         let delegate = RecoverDelegate::new(cx.entity().downgrade(), project.clone(), blocked);
+        // A picker never gets narrower than its opening width, so a narrow window caps it.
+        // 638 px and the card's two 1 px borders are the board's 640.
+        let room = window.viewport_size().width * 0.95 / window.rem_size();
         let picker = cx.new(|cx| {
             Picker::uniform_list(delegate, window, cx)
-                .initial_width(rems(32.))
+                .initial_width(rems(room.min(39.875)))
                 .show_scrollbar(false)
         });
         let load = match eligible {
@@ -437,6 +441,7 @@ impl Render for RecoverModal {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .id("zenith-recover-modal")
+            .debug_selector(|| "zenith-recover-popup".into())
             .role(Role::Dialog)
             .aria_label("Recover deleted files")
             .child(self.picker.clone())
@@ -455,7 +460,11 @@ struct RecoverDelegate {
     blocked: Option<Refusal>,
     /// What the last restore did or why it did not; read out by screen readers.
     status: Option<SharedString>,
+    /// `status` says why nothing was restored.
+    failed: bool,
     busy: bool,
+    /// The folder and path of the file being written, for its row's spinner.
+    restoring: Option<(WorktreeId, String)>,
 }
 
 impl RecoverDelegate {
@@ -474,13 +483,30 @@ impl RecoverDelegate {
             several_folders: false,
             blocked,
             status: None,
+            failed: false,
             busy: false,
+            restoring: None,
         }
     }
 
     fn selected_file(&self) -> Option<&Deleted> {
         self.entries
             .get(self.matches.get(self.selected)?.candidate_id)
+    }
+
+    fn is_restoring(&self, file: &Deleted) -> bool {
+        self.restoring
+            .as_ref()
+            .is_some_and(|(id, path)| *id == file.worktree_id && *path == file.revision.rel_path)
+    }
+
+    /// The search has not hidden the row that shows the restore.
+    fn restoring_row_is_listed(&self) -> bool {
+        self.matches.iter().any(|found| {
+            self.entries
+                .get(found.candidate_id)
+                .is_some_and(|file| self.is_restoring(file))
+        })
     }
 
     fn footer_text(&self) -> SharedString {
@@ -497,7 +523,7 @@ impl RecoverDelegate {
 }
 
 impl PickerDelegate for RecoverDelegate {
-    type ListItem = ListItem;
+    type ListItem = gpui::Div;
 
     fn name() -> &'static str {
         "zenith recover deleted files"
@@ -550,19 +576,24 @@ impl PickerDelegate for RecoverDelegate {
 
     fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
         if self.busy {
+            self.failed = true;
             self.status = Some("Still restoring. Wait for it to finish.".into());
             return cx.notify();
         }
         if let Some(refusal) = &self.blocked {
+            self.failed = true;
             self.status = Some(refusal.to_string().into());
             return cx.notify();
         }
         let Some(file) = self.selected_file().cloned() else {
+            self.failed = true;
             self.status = Some("There is no file to restore.".into());
             return cx.notify();
         };
         let path = file.revision.rel_path.clone();
         self.busy = true;
+        self.restoring = Some((file.worktree_id, path.clone()));
+        self.failed = false;
         self.status = Some(format!("Restoring {path}…").into());
         cx.notify();
         let task = restore(&self.project, file.worktree_id, &file.revision, cx);
@@ -575,6 +606,8 @@ impl PickerDelegate for RecoverDelegate {
                     .update_in(cx, |picker, window, cx| {
                         let delegate = &mut picker.delegate;
                         delegate.busy = false;
+                        delegate.restoring = None;
+                        delegate.failed = result.is_err();
                         delegate.status = Some(match result {
                             Ok(()) => {
                                 delegate.entries.retain(|entry| {
@@ -597,11 +630,41 @@ impl PickerDelegate for RecoverDelegate {
     }
 
     fn no_matches_text(&self, _: &mut Window, _: &mut App) -> Option<SharedString> {
-        Some(match (&self.blocked, self.loading) {
-            (Some(refusal), _) => refusal.to_string().into(),
-            (None, true) => "Looking for deleted files…".into(),
-            (None, false) => "No deleted files have local history.".into(),
-        })
+        match &self.blocked {
+            Some(refusal) => Some(refusal.to_string().into()),
+            // Looking and empty are drawn by `render_footer`, as the board has them.
+            None if self.loading || self.entries.is_empty() => None,
+            None => Some("No deleted files have local history.".into()),
+        }
+    }
+
+    /// The board's 40 px search row.
+    fn render_editor(
+        &self,
+        editor: &Arc<dyn ErasedEditor>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<gpui::Div> {
+        Some(
+            v_flex().child(
+                h_flex()
+                    .debug_selector(|| "zenith-recover-search".into())
+                    .h(rems(2.5))
+                    .flex_none()
+                    .px(rems_from_px(12_f32))
+                    .gap(rems_from_px(8_f32))
+                    .overflow_hidden()
+                    .border_b_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .child(
+                        div()
+                            .debug_selector(|| "zenith-recover-magnifier".into())
+                            .flex_none()
+                            .child(Icon::new(IconName::MagnifyingGlass).color(Color::Muted)),
+                    )
+                    .child(div().flex_1().min_w_0().child(editor.render(window, cx))),
+            ),
+        )
     }
 
     fn render_match(
@@ -609,32 +672,89 @@ impl PickerDelegate for RecoverDelegate {
         ix: usize,
         selected: bool,
         _: &mut Window,
-        _: &mut Context<Picker<Self>>,
+        cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let found = self.matches.get(ix)?;
         let file = self.entries.get(found.candidate_id)?;
         let when = format_time(file.revision.ts);
         let path = file.revision.rel_path.clone();
         let detail = row_detail(&when, self.several_folders.then_some(&*file.folder));
+        let colors = cx.theme().colors();
+        let hover = colors.ghost_element_hover;
+        let row = h_flex()
+            .id(("zenith-recover-row", ix))
+            .debug_selector(move || format!("zenith-recover-row-{ix}"))
+            .role(Role::ListItem)
+            .aria_label(format!("{path}, {detail}"))
+            .aria_selected(selected)
+            .when(selected, |row| {
+                row.aria_active_descendant().bg(colors.element_selected)
+            })
+            .when(!selected, |row| row.hover(|row| row.bg(hover)))
+            .w_full()
+            .h(rems(1.75))
+            .px(rems_from_px(12_f32))
+            .gap(rems_from_px(8_f32))
+            .line_height(relative(1.4));
+        if self.is_restoring(file) {
+            return Some(
+                div().child(
+                    row.child(spinner()).child(
+                        div().min_w_0().child(
+                            Label::new(format!("Restoring {path}…"))
+                                .size(LabelSize::Custom(rems_from_px(13_f32)))
+                                .truncate(),
+                        ),
+                    ),
+                ),
+            );
+        }
+        let split = path.rfind('/').map_or(0, |slash| slash + 1);
+        let (folder, name) = path.split_at(split);
+        let (folder, name) = (folder.to_string(), name.to_string());
+        let (folder_positions, name_positions): (Vec<usize>, Vec<usize>) =
+            found.positions.iter().partition(|&&at| at < split);
+        let name_positions = name_positions.into_iter().map(|at| at - split).collect();
         Some(
-            ListItem::new(("zenith-recover-row", ix))
-                .inset(true)
-                .spacing(ListItemSpacing::Sparse)
-                .toggle_state(selected)
-                .aria_role(Role::ListItem)
-                .aria_label(format!("{path}, {detail}"))
-                .when(selected, |item| item.aria_active_descendant())
+            div().child(
+                row.child(
+                    div()
+                        .debug_selector(move || format!("zenith-recover-icon-{ix}"))
+                        .flex_none()
+                        .child(Icon::new(IconName::File)),
+                )
                 .child(
-                    v_flex()
-                        .w_full()
+                    h_flex()
+                        .debug_selector(move || format!("zenith-recover-path-{ix}"))
+                        .flex_1()
                         .min_w_0()
-                        .child(HighlightedLabel::new(path, found.positions.clone()).truncate())
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .debug_selector(move || format!("zenith-recover-folder-{ix}"))
+                                .min_w_0()
+                                .child(path_label(folder, folder_positions)),
+                        )
+                        // The folder gives up its room first.
+                        .child(
+                            div()
+                                .debug_selector(move || format!("zenith-recover-name-{ix}"))
+                                .flex_none()
+                                .max_w_full()
+                                .child(path_label(name, name_positions)),
+                        ),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || format!("zenith-recover-detail-{ix}"))
+                        .flex_none()
                         .child(
                             Label::new(detail)
                                 .color(Color::Muted)
                                 .size(LabelSize::Small),
                         ),
                 ),
+            ),
         )
     }
 
@@ -644,21 +764,130 @@ impl PickerDelegate for RecoverDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<gpui::AnyElement> {
         let text = self.footer_text();
-        Some(
-            h_flex()
-                .id("zenith-recover-status")
-                // Always present, so a screen reader sees the text change when it does.
-                .role(Role::Status)
-                .aria_label(text.clone())
-                .w_full()
-                .px_2()
-                .py_1()
+        let idle = self.blocked.is_none();
+        let looking = idle && self.loading;
+        let empty = idle && !self.loading && self.entries.is_empty();
+        // What the area above or the restoring row already shows is not drawn twice.
+        let shown_elsewhere = match self.status {
+            Some(_) => !self.failed && self.restoring_row_is_listed(),
+            None => looking || empty,
+        };
+        let status = div()
+            .id("zenith-recover-status")
+            .debug_selector(|| "zenith-recover-status".into())
+            // Always present, so a screen reader sees the text change when it does.
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .w_full()
+            .line_height(relative(1.4));
+        let status = if shown_elsewhere {
+            status
+        } else if self.failed {
+            status.child(
+                h_flex()
+                    .px(rems_from_px(12_f32))
+                    .py(rems_from_px(10_f32))
+                    .gap(rems_from_px(4_f32))
+                    .child(
+                        div()
+                            .debug_selector(|| "zenith-recover-error-icon".into())
+                            .flex_none()
+                            .child(
+                                Icon::new(IconName::XCircle)
+                                    .size(IconSize::Small)
+                                    .color(Color::Error),
+                            ),
+                    )
+                    .child(
+                        div().min_w_0().child(
+                            Label::new(text)
+                                .color(error_color(cx))
+                                .size(LabelSize::Small),
+                        ),
+                    ),
+            )
+        } else {
+            status
+                .px(rems_from_px(12_f32))
+                .py(rems_from_px(8_f32))
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)
-                .child(Label::new(text).color(Color::Muted).size(LabelSize::Small))
+                .child(
+                    div()
+                        .debug_selector(|| "zenith-recover-status-text".into())
+                        .child(Label::new(text).color(Color::Muted).size(LabelSize::Small)),
+                )
+        };
+        Some(
+            v_flex()
+                .when(looking, |footer| {
+                    footer.child(
+                        h_flex()
+                            .debug_selector(|| "zenith-recover-looking".into())
+                            .h(rems(1.75))
+                            .px(rems_from_px(12_f32))
+                            .gap(rems_from_px(8_f32))
+                            .child(spinner())
+                            .child(
+                                Label::new("Looking for deleted files…")
+                                    .size(LabelSize::Custom(rems_from_px(13_f32)))
+                                    .color(Color::Muted),
+                            ),
+                    )
+                })
+                .when(empty, |footer| {
+                    footer.child(
+                        v_flex()
+                            .debug_selector(|| "zenith-recover-empty".into())
+                            .h(rems_from_px(100_f32))
+                            .pt(rems_from_px(34_f32))
+                            .px(rems_from_px(16_f32))
+                            .items_center()
+                            .child(
+                                div()
+                                    .debug_selector(|| "zenith-recover-empty-text".into())
+                                    .line_height(relative(1.4))
+                                    .child(
+                                        Label::new("No deleted files to restore.")
+                                            .size(LabelSize::Custom(rems_from_px(13_f32)))
+                                            .weight(gpui::FontWeight::SEMIBOLD),
+                                    ),
+                            ),
+                    )
+                })
+                .child(status)
                 .into_any_element(),
         )
     }
+}
+
+/// The theme's error colour, adjusted until it reads on the popup.
+fn error_color(cx: &App) -> Color {
+    let theme = cx.theme();
+    Color::Custom(zenith_ui::tokens::readable_on(
+        theme.status().error,
+        theme.colors().elevated_surface_background,
+    ))
+}
+
+/// Part of a row's path, cut from its start when there is no room.
+fn path_label(text: String, positions: Vec<usize>) -> HighlightedLabel {
+    HighlightedLabel::new(text, positions)
+        .size(LabelSize::Custom(rems_from_px(13_f32)))
+        .truncate_start()
+}
+
+/// The 14 px turning circle of the looking and restoring states.
+fn spinner() -> impl IntoElement {
+    div()
+        .debug_selector(|| "zenith-recover-spinner".into())
+        .flex_none()
+        .child(
+            Icon::new(IconName::LoadCircle)
+                .size(IconSize::Small)
+                .color(Color::Accent)
+                .with_rotate_animation(2),
+        )
 }
 
 #[cfg(test)]

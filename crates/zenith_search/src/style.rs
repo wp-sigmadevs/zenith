@@ -25,7 +25,7 @@ pub(crate) const ROW_HEIGHT: f32 = 24.;
 pub(crate) const VISIBLE_ROWS: f32 = 7.;
 /// About nine lines of the preview's code. The splitter changes it, within the
 /// least the preview keeps and the result rows the list keeps.
-pub(crate) const PREVIEW_HEIGHT: f32 = 210.;
+pub(crate) const PREVIEW_HEIGHT: f32 = 214.;
 pub(crate) const MIN_PREVIEW_HEIGHT: f32 = 80.;
 pub(crate) const MIN_LIST_ROWS: f32 = 3.;
 /// The splitter bar between the list and the preview, and the taller area that drags it.

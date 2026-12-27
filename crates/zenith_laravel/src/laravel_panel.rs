@@ -1,18 +1,19 @@
 use editor::Editor;
 use gpui::prelude::*;
 use gpui::{
-    Action, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString, Styled,
-    UniformListScrollHandle, WeakEntity, Window, px, uniform_list,
+    Action, AnyElement, App, Context, Div, ElementId, EventEmitter, FocusHandle, Focusable,
+    IntoElement, ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString, Stateful,
+    Styled, UniformListScrollHandle, WeakEntity, Window, px, uniform_list,
 };
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use text::Point;
 use ui::prelude::*;
-use ui::{ButtonStyle, Color, Icon, IconName, Label, LabelCommon, ListItem, ListItemSpacing};
+use ui::{ButtonStyle, Color, Icon, IconName, Label, LabelCommon};
 use workspace::dock::{DockPosition, Panel, PanelEvent};
 use workspace::{OpenOptions, Workspace};
+use zenith_ui::{ToolWindowHeader, tokens as T};
 
 use super::{LaravelIndex, RouteDefinition, ViewDefinition};
 
@@ -31,10 +32,6 @@ gpui::actions!(
 /// Who a row is: a route's (name, file, line), a view's (dot name, file, 0). Two files can give
 /// the same name, so the name alone does not tell rows apart.
 type RowKey = (String, PathBuf, usize);
-
-/// Every row of the list has this height, which is what lets `uniform_list` draw only what is
-/// on screen.
-const ROW_HEIGHT: f32 = 26.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaravelPanelTab {
@@ -310,13 +307,23 @@ impl LaravelPanel {
         let row = self.rows[ix];
         let selected = self.selected == Some(ix);
         let item = |id: SharedString| {
-            ListItem::new(id)
-                .spacing(ListItemSpacing::Dense)
-                .height(px(ROW_HEIGHT))
-                .rounded()
-                .toggle_state(selected)
-                .aria_role(Role::ListItem)
+            tool_row(id, selected, cx)
+                .gap(px(8.))
+                .px(px(8.))
+                .role(Role::ListItem)
                 .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
+        };
+        let base = |text: String| {
+            Label::new(text)
+                .size(LabelSize::Custom(T::FS_BASE))
+                .buffer_font(cx)
+                .truncate()
+        };
+        let small = |text: String| {
+            Label::new(text)
+                .size(LabelSize::Custom(T::FS_SMALL))
+                .color(Color::Muted)
+                .buffer_font(cx)
         };
         match self.active_tab {
             LaravelPanelTab::Routes => {
@@ -324,54 +331,62 @@ impl LaravelPanel {
                 let place = format!("{}:{}", file_name(&route.file_path), route.line);
                 item(self.row_id(ix))
                     .aria_label(self.row_label(ix))
-                    .start_slot(
-                        // The method is spelled out; the colour only adds to it.
-                        Label::new(route.method.clone())
-                            .size(LabelSize::XSmall)
-                            .weight(gpui::FontWeight::BOLD)
-                            .color(match route.method.as_str() {
-                                "GET" => Color::Accent,
-                                "POST" => Color::Info,
-                                "DELETE" => Color::Error,
-                                _ => Color::Muted,
-                            }),
-                    )
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Label::new(route.uri.clone()).size(LabelSize::Small))
-                            .child(
-                                Label::new(route.name.clone())
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
-                            ),
+                        // The method is spelled out; the colour only adds to it.
+                        h_flex().flex_none().w(px(56.)).justify_center().child(
+                            Label::new(route.method.clone())
+                                .size(LabelSize::Custom(T::FS_PILL))
+                                .weight(gpui::FontWeight::SEMIBOLD)
+                                .color(match route.method.as_str() {
+                                    "GET" => Color::Accent,
+                                    "POST" => Color::Info,
+                                    "DELETE" => Color::Error,
+                                    _ => Color::Muted,
+                                }),
+                        ),
                     )
-                    .end_slot(
-                        Label::new(place)
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted),
-                    )
+                    .child(div().min_w_0().child(base(route.uri.clone())))
+                    .child(div().min_w_0().child(small(route.name.clone()).truncate()))
+                    .child(div().flex_1())
+                    .child(div().flex_none().child(small(place)))
                     .into_any_element()
             }
             LaravelPanelTab::Views => {
                 let view = &self.views[row];
                 item(self.row_id(ix))
                     .aria_label(self.row_label(ix))
-                    .start_slot(
+                    .child(
                         Icon::new(IconName::FileCode)
                             .size(IconSize::Small)
                             .color(Color::Muted),
                     )
-                    .child(Label::new(view.dot_name.clone()).size(LabelSize::Small))
-                    .end_slot(
-                        Label::new(if view.is_blade { ".blade.php" } else { ".php" })
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted),
-                    )
+                    .child(div().min_w_0().child(base(view.dot_name.clone())))
+                    .child(div().flex_1())
+                    .child(small(
+                        if view.is_blade { ".blade.php" } else { ".php" }.to_string(),
+                    ))
                     .into_any_element()
             }
         }
     }
+}
+
+/// Board `.row`: 6 px radius with the hover and selection washes; its slot sets the height.
+// ponytail: one copy per panel until `zenith_ui` has a tool-window row.
+fn tool_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    let colors = cx.theme().colors();
+    let hover = colors.ghost_element_hover;
+    h_flex()
+        .id(id)
+        .size_full()
+        .gap(px(6.))
+        .rounded(T::R_CTL)
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .cursor_pointer()
+        .aria_selected(selected)
+        .when(selected, |row| row.bg(colors.ghost_element_selected))
+        .when(!selected, |row| row.hover(move |style| style.bg(hover)))
 }
 
 fn file_name(path: &Path) -> String {
@@ -520,23 +535,19 @@ impl Render for LaravelPanel {
             .bg(cx.theme().colors().panel_background)
             .overflow_hidden()
             .child(
-                h_flex()
-                    .p_2()
-                    .justify_between()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border)
+                div()
+                    .debug_selector(|| "zenith-laravel-header".into())
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(Icon::new(IconName::Server).color(Color::Accent))
-                            .child(Label::new("Laravel").weight(gpui::FontWeight::SEMIBOLD)),
-                    )
-                    .child(
-                        Label::new(format!("{} {noun}", self.rows.len()))
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
+                        ToolWindowHeader::new("laravel-header", "Laravel")
+                            // The board puts counts in tabs and footers, which are not built yet.
+                            .button(
+                                div().mr(px(6.)).child(
+                                    Label::new(format!("{} {noun}", self.rows.len()))
+                                        .size(LabelSize::Custom(T::FS_SMALL))
+                                        .color(Color::Muted),
+                                ),
+                            )
+                            .on_hide(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
                     ),
             )
             .child(
@@ -571,12 +582,21 @@ impl Render for LaravelPanel {
                     "laravel-rows",
                     self.rows.len(),
                     cx.processor(|this, range: Range<usize>, _, cx| {
-                        range.map(|ix| this.render_row(ix, cx)).collect::<Vec<_>>()
+                        range
+                            .map(|ix| {
+                                div()
+                                    .w_full()
+                                    .h(T::H_ROW)
+                                    .px(px(6.))
+                                    .debug_selector(move || format!("zenith-laravel-row-{ix}"))
+                                    .child(this.render_row(ix, cx))
+                            })
+                            .collect::<Vec<_>>()
                     }),
                 )
                 .track_scroll(&self.scroll_handle)
                 .flex_1()
-                .px_1(),
+                .py(px(4.)),
             )
     }
 }
@@ -1025,5 +1045,47 @@ mod tests {
         assert!(!TAKEN_BY_OTHERS.contains(&ACTIVATION_PRIORITY));
         assert_ne!(ACTIVATION_PRIORITY, 200);
         assert_eq!(ACTIVATION_PRIORITY, 12);
+    }
+
+    fn set_ui_font_16(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_font_size = Some(16.0.into())
+                });
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn height(cx: &mut VisualTestContext, selector: &'static str) -> Pixels {
+        cx.debug_bounds(selector).expect(selector).size.height
+    }
+
+    #[gpui::test]
+    async fn rows_are_24_px_and_the_header_36_px(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_panel_focus::<LaravelPanel>(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(height(cx, "zenith-laravel-row-0"), px(24.));
+        assert_eq!(height(cx, "zenith-laravel-header"), px(36.));
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.set_tab(LaravelPanelTab::Views, cx));
+        cx.run_until_parked();
+        assert_eq!(height(cx, "zenith-laravel-row-0"), px(24.));
+        // The kit header's hide button closes the dock that holds the panel.
+        let hide = cx.debug_bounds("tool-window-hide").expect("hide button");
+        cx.simulate_click(hide.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!fixture.workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .dock_at_position(DockPosition::Right)
+                .read(cx)
+                .is_open()
+        }));
     }
 }

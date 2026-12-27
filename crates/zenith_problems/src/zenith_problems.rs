@@ -9,21 +9,22 @@ use std::{collections::HashSet, ops::Range};
 use editor::Editor;
 use file_icons::FileIcons;
 use gpui::{
-    Action, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, IntoElement, ParentElement, Pixels, Render, Role, ScrollStrategy,
-    SharedString, Styled, Task, UniformListScrollHandle, WeakEntity, Window, actions, px,
-    uniform_list,
+    Action, AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement, Pixels, Render, Role,
+    ScrollStrategy, SharedString, Stateful, Styled, Task, UniformListScrollHandle, WeakEntity,
+    Window, actions, px, uniform_list,
 };
 use language::BufferSnapshot;
 use project::{Project, ProjectItem as _, ProjectPath};
 use std::path::Path;
 use text::Point;
-use ui::{ButtonLike, ContextMenu, ListItem, ListItemSpacing, PopoverMenu, Tooltip, prelude::*};
+use ui::{ButtonLike, ContextMenu, PopoverMenu, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{DockPosition, Panel, PanelEvent, RailsActive},
 };
+use zenith_ui::tokens as T;
 
 actions!(
     zenith_problems,
@@ -41,9 +42,6 @@ actions!(
     ]
 );
 
-const HEADER_HEIGHT: f32 = 38.;
-const ROW_HEIGHT: f32 = 28.;
-const PROBLEM_INDENT: f32 = 24.;
 const STRIP_WIDTH: f32 = 36.;
 
 /// Project Errors opens one buffer per file with errors; this bounds that memory.
@@ -508,44 +506,62 @@ impl ProblemsPanel {
 
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let row = self.rows[ix];
-        let selected = self.selected == Some(ix);
-        let item = ListItem::new(("zenith-problems-row", ix))
-            .spacing(ListItemSpacing::Dense)
-            .height(px(ROW_HEIGHT))
-            .rounded()
-            .toggle_state(selected)
-            .aria_role(Role::TreeItem)
+        let item = tool_row(("zenith-problems-row", ix), self.selected == Some(ix), cx)
+            .pr(px(4.))
+            .role(Role::TreeItem)
             .aria_label(self.row_text(row))
             .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)));
+        let muted = |text: String| {
+            Label::new(text)
+                .size(LabelSize::Custom(T::FS_SMALL))
+                .color(Color::Muted)
+        };
         match row {
             Row::File(file_ix) => {
                 let file = &self.files()[file_ix];
+                let expanded = !self.collapsed.contains(&file.path);
                 let icon = FileIcons::get_icon(Path::new(file.name()), cx)
                     .map(|path| Icon::from_path(path).size(IconSize::Small));
-                item.start_slot::<Icon>(icon)
+                item.pl(px(4.))
+                    .aria_expanded(expanded)
+                    .child(chevron(expanded))
+                    .children(icon)
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Label::new(file.name().to_string()).weight(gpui::FontWeight::BOLD),
-                            )
-                            .child(Label::new(file.dir().to_string()).color(Color::Muted))
-                            .child(
-                                Label::new(problems_label(file.problems.len())).color(Color::Muted),
-                            ),
+                        Label::new(file.name().to_string())
+                            .size(LabelSize::Custom(T::FS_BASE))
+                            .weight(gpui::FontWeight::SEMIBOLD),
                     )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(muted(file.dir().to_string()).truncate()),
+                    )
+                    .child(muted(problems_label(file.problems.len())))
                     .into_any_element()
             }
             Row::Problem(file_ix, problem_ix) => {
                 let problem = &self.files()[file_ix].problems[problem_ix];
-                item.indent_level(1)
-                    .indent_step_size(px(PROBLEM_INDENT))
-                    .start_slot(problem.severity.icon())
+                item.pl(px(38.))
+                    .gap(px(8.))
+                    .child(
+                        problem
+                            .severity
+                            .icon()
+                            .size(IconSize::Custom(rems(15. / 16.))),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Label::new(problem.message.clone())
+                                .size(LabelSize::Custom(T::FS_BASE))
+                                .truncate(),
+                        ),
+                    )
                     .child(
                         h_flex()
-                            .gap_1()
-                            .child(Label::new(problem.message.clone()).truncate())
-                            .child(Label::new(problem.line_label()).color(Color::Muted)),
+                            .flex_none()
+                            .w(px(48.))
+                            .justify_end()
+                            .child(muted(problem.line_label()).buffer_font(cx)),
                     )
                     .into_any_element()
             }
@@ -561,7 +577,7 @@ impl ProblemsPanel {
         count: usize,
         tab: Tab,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let active = self.tab == tab;
         let border = if active {
             cx.theme().colors().border_focused
@@ -582,9 +598,13 @@ impl ProblemsPanel {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(Label::new(label))
+                        .child(Label::new(label).size(LabelSize::Custom(T::FS_BASE)))
                         .when(count > 0, |this| {
-                            this.child(Label::new(count.to_string()).color(Color::Muted))
+                            this.child(
+                                Label::new(count.to_string())
+                                    .size(LabelSize::Custom(T::FS_BASE))
+                                    .color(Color::Muted),
+                            )
                         }),
                 ),
         )
@@ -612,42 +632,56 @@ impl ProblemsPanel {
             })
     }
 
-    /// Title, tab chips, then ⋮ and hide at the right, like the Project tool window's header.
+    /// Board 32's 34 px toolbar. With the rails on, the dock's tab row above it already carries
+    /// the title, the menu and the hide button.
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let file_count = self.file.as_ref().map_or(0, |file| file.problems.len());
+        let standalone = !cx.has_global::<RailsActive>();
+        let file_chip = self.tab_chip("zenith-problems-file", "File", file_count, Tab::File, cx);
+        let project_chip = self.tab_chip(
+            "zenith-problems-project",
+            "Project Errors",
+            self.error_count,
+            Tab::Project,
+            cx,
+        );
         h_flex()
-            .h(px(HEADER_HEIGHT))
+            .debug_selector(|| "zenith-problems-header".into())
+            .h(rems(34. / 16.))
             .flex_none()
-            .px_3()
-            .gap_3()
+            .px(px(10.))
+            .gap(px(6.))
             .items_center()
+            .border_t_1()
             .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
-            .child(Label::new("Problems").weight(gpui::FontWeight::BOLD))
-            .child(self.tab_chip("zenith-problems-file", "File", file_count, Tab::File, cx))
-            .child(self.tab_chip(
-                "zenith-problems-project",
-                "Project Errors",
-                self.error_count,
-                Tab::Project,
-                cx,
-            ))
-            .child(div().flex_1())
-            .child(self.header_menu())
-            .child(
-                div()
-                    .debug_selector(|| "zenith-problems-hide".into())
-                    .child(
-                        IconButton::new("zenith-problems-hide", IconName::ZenithMinus)
-                            .icon_size(IconSize::Small)
-                            .icon_color(Color::Warning)
-                            .tooltip(Tooltip::text("Hide"))
-                            .on_click(|_, window, cx| {
-                                window
-                                    .dispatch_action(workspace::ToggleBottomDock.boxed_clone(), cx)
-                            }),
-                    ),
-            )
+            .border_color(T::bg_ring_for(cx.theme()))
+            .when(standalone, |this| {
+                this.child(
+                    Label::new("Problems")
+                        .size(LabelSize::Custom(T::FS_HEAD))
+                        .weight(gpui::FontWeight::SEMIBOLD),
+                )
+            })
+            .child(file_chip)
+            .child(project_chip)
+            .when(standalone, |this| {
+                this.child(div().flex_1()).child(self.header_menu()).child(
+                    div()
+                        .debug_selector(|| "zenith-problems-hide".into())
+                        .child(
+                            IconButton::new("zenith-problems-hide", IconName::ZenithMinus)
+                                .icon_size(IconSize::Small)
+                                .icon_color(Color::Warning)
+                                .tooltip(Tooltip::text("Hide"))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(
+                                        workspace::ToggleBottomDock.boxed_clone(),
+                                        cx,
+                                    )
+                                }),
+                        ),
+                )
+            })
     }
 
     /// The left icon strip; only controls that do something.
@@ -677,6 +711,35 @@ impl ProblemsPanel {
     }
 }
 
+/// Board `.row`: 6 px radius with the hover and selection washes; its slot sets the height.
+// ponytail: one copy per panel until `zenith_ui` has a tool-window row.
+fn tool_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    let colors = cx.theme().colors();
+    let hover = colors.ghost_element_hover;
+    h_flex()
+        .id(id)
+        .size_full()
+        .gap(px(6.))
+        .rounded(T::R_CTL)
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .cursor_pointer()
+        .aria_selected(selected)
+        .when(selected, |row| row.bg(colors.ghost_element_selected))
+        .when(!selected, |row| row.hover(move |style| style.bg(hover)))
+}
+
+/// Board tree chevron, 12 px.
+fn chevron(expanded: bool) -> Icon {
+    Icon::new(if expanded {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    })
+    .size(IconSize::XSmall)
+    .color(Color::Muted)
+}
+
 impl Render for ProblemsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if self.rows.is_empty() {
@@ -695,11 +758,21 @@ impl Render for ProblemsPanel {
                 "zenith-problems-rows",
                 self.rows.len(),
                 cx.processor(|this, range: Range<usize>, _, cx| {
-                    range.map(|ix| this.render_row(ix, cx)).collect::<Vec<_>>()
+                    range
+                        .map(|ix| {
+                            div()
+                                .w_full()
+                                .h(T::H_ROW)
+                                .px(px(6.))
+                                .debug_selector(move || format!("zenith-problems-row-{ix}"))
+                                .child(this.render_row(ix, cx))
+                        })
+                        .collect::<Vec<_>>()
                 }),
             )
             .track_scroll(&self.scroll_handle)
             .flex_1()
+            .pt(px(2.))
             .into_any_element()
         };
         v_flex()
@@ -1071,5 +1144,38 @@ mod tests {
             panel.expand_all(&ExpandAll, window, cx)
         });
         assert_eq!(texts(&fixture, cx), full);
+    }
+
+    fn set_ui_font_16(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_font_size = Some(16.0.into())
+                });
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn height(cx: &mut VisualTestContext, selector: &'static str) -> Pixels {
+        cx.debug_bounds(selector).expect(selector).size.height
+    }
+
+    #[gpui::test]
+    async fn rows_are_24_px_and_the_toolbar_34_px(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        cx.update(|_, cx| cx.set_global(workspace::dock::RailsActive));
+        open_panel(&fixture, cx);
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.set_tab(Tab::Project, cx));
+        cx.run_until_parked();
+        // A file row and a problem row.
+        assert_eq!(height(cx, "zenith-problems-row-0"), px(24.));
+        assert_eq!(height(cx, "zenith-problems-row-1"), px(24.));
+        assert_eq!(height(cx, "zenith-problems-header"), px(34.));
+        // The dock's tab row carries the title, the menu and the hide button.
+        assert!(cx.debug_bounds("zenith-problems-hide").is_none());
     }
 }

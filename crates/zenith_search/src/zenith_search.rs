@@ -8338,7 +8338,7 @@ mod tests {
     async fn test_splitter_drag_resizes_the_preview_within_limits(cx: &mut TestAppContext) {
         let (_, modal, cx) = open_with_hit(cx).await;
         let default = preview_height_of(cx);
-        assert_eq!(default, px(210.));
+        assert_eq!(default, px(214.));
         // Up grows the preview, down shrinks it.
         drag_splitter(cx, px(-40.));
         assert_eq!(preview_height_of(cx), default + px(40.));
@@ -8396,7 +8396,7 @@ mod tests {
         cx.run_until_parked();
         let handle = cx.debug_bounds("zenith-find-splitter").unwrap().center();
         let preview = preview_height_of(cx);
-        assert!(preview < px(210.), "{preview:?}");
+        assert!(preview < px(214.), "{preview:?}");
         let none = gpui::Modifiers::none();
         cx.simulate_mouse_down(handle, gpui::MouseButton::Left, none);
         cx.run_until_parked();
@@ -8445,7 +8445,7 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1400.), px(1200.)));
         modal.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        assert_eq!(preview_height_of(cx), px(210.));
+        assert_eq!(preview_height_of(cx), px(214.));
     }
 
     #[gpui::test]
@@ -9004,7 +9004,7 @@ mod tests {
                 click_count: 2,
             });
         }
-        assert_eq!(preview_height_of(cx), px(210.));
+        assert_eq!(preview_height_of(cx), px(214.));
     }
 
     // zenith.json binds actions from sibling crates this test binary doesn't link.

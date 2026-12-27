@@ -11,10 +11,13 @@ pub use onboarding::show_onboarding_view;
 pub use zenith_welcome::show_onboarding_view;
 
 #[cfg(not(feature = "welcome"))]
-pub use workspace::prompt_for_open_path_and_open;
+pub use workspace::{prompt_for_open_path_and_open, prompt_for_open_path_and_open as open_project};
 /// File > Open, its palette action and its keymap: asks which window a folder opens in.
 #[cfg(feature = "welcome")]
 pub use zenith_welcome::open_choice::prompt_for_open_path_and_open;
+/// File > Open with the in-app Open Project dialog, when the system panel is turned off.
+#[cfg(feature = "welcome")]
+pub use zenith_welcome::open_dialog::open_project;
 
 /// Shows the startup card unless `zenith.splash.enabled` is false; call right after
 /// `release_channel::init`.

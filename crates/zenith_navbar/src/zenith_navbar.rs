@@ -13,18 +13,19 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 use editor::{Editor, EditorEvent, SelectionEffects, scroll::Autoscroll};
 use file_icons::FileIcons;
 use gpui::{
-    Anchor, Bounds, DismissEvent, Entity, FocusHandle, Focusable, Subscription, Task, WeakEntity,
-    actions, anchored, deferred,
+    Anchor, Bounds, DismissEvent, Entity, FocusHandle, Focusable, MouseButton, Role, Subscription,
+    Task, Toggled, WeakEntity, actions, anchored, deferred,
 };
 use language::ToOffset as _;
 use project::{Project, ProjectPath, WorktreeId};
 use settings::Settings as _;
-use ui::{ButtonLike, ContextMenu, ContextMenuEntry, prelude::*};
+use ui::{ContextMenu, ContextMenuEntry, prelude::*};
 use util::rel_path::RelPath;
 use workspace::{
     HideStatusItem, StatusItemView, Workspace,
     item::{ItemHandle, WeakItemHandle},
 };
+use zenith_ui::tokens as T;
 
 pub use segments::{
     Segment, SegmentKind, fit, path_segments, sibling_symbols, sort_children, symbol_path,
@@ -447,11 +448,16 @@ fn drill_entry(
 impl Render for NavBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let segments = self.segments(cx);
-        // shortcut: ~8 px per default-label character and half the window for the bar; measure
-        // the labels if long paths cut too early or too late.
-        let budget = (f32::from(window.viewport_size().width) / 2. / 8.) as usize;
-        let lens: Vec<_> = segments.iter().map(|s| s.label.chars().count()).collect();
-        let slots = fit(&lens, budget.max(24));
+        // shortcut: ~7 px per 12 px character at a 16 px rem, five characters' worth of icon,
+        // padding and separator per part, and half the window for the bar; measure the parts if
+        // long paths cut too early or too late.
+        let char_width = f32::from(window.rem_size()) * 7. / 16.;
+        let budget = (f32::from(window.viewport_size().width) / 2. / char_width) as usize;
+        let lens: Vec<_> = segments
+            .iter()
+            .map(|s| s.label.chars().count() + 5)
+            .collect();
+        let slots = fit(&lens, budget.max(44));
         let open = self.open_segment();
         let anchor_slot = open.and_then(|open| {
             slots
@@ -466,31 +472,69 @@ impl Render for NavBar {
             .find(|segment| segment.kind == SegmentKind::File)
             .and_then(|segment| FileIcons::get_icon(segment.path.as_std_path(), cx));
 
+        let selected = cx.theme().colors().element_selected;
+        let hover = cx.theme().colors().ghost_element_hover;
+        let small = || LabelSize::Custom(T::FS_SMALL);
         let slot_elements = slots.into_iter().enumerate().map(|(slot, shown)| {
             let content = match shown {
                 None => Label::new("…")
-                    .size(LabelSize::Default)
+                    .size(small())
                     .color(Color::Muted)
                     .into_any_element(),
                 Some(ix) => {
                     let segment = &segments[ix];
-                    let icon = (segment.kind == SegmentKind::File)
-                        .then(|| file_icon.clone())
-                        .flatten();
-                    ButtonLike::new(("zenith-navbar-segment", ix))
-                        .toggle_state(open == Some(ix))
+                    let (themed, fallback) = match segment.kind {
+                        SegmentKind::Dir => (
+                            FileIcons::get_folder_icon(false, segment.path.as_std_path(), cx),
+                            IconName::Folder,
+                        ),
+                        SegmentKind::File => (file_icon.clone(), IconName::File),
+                        SegmentKind::Symbol(_) => (None, IconName::Box),
+                    };
+                    let is_open = open == Some(ix);
+                    let color = if is_open {
+                        Color::Default
+                    } else {
+                        Color::Muted
+                    };
+                    let icon = match themed {
+                        Some(path) => Icon::from_path(path),
+                        None => Icon::new(fallback),
+                    }
+                    .size(IconSize::XSmall)
+                    .color(color);
+                    h_flex()
+                        .id(("zenith-navbar-segment", ix))
+                        .debug_selector(move || format!("zenith-navbar-segment-{ix}"))
+                        .role(Role::Button)
                         .aria_label(segment.label.clone())
+                        .aria_toggled(if is_open {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
+                        .cursor_pointer()
+                        // Or the status bar takes the focus that Escape gives back.
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .gap(px(4.))
+                        .px(px(5.))
+                        .py(px(2.))
+                        .rounded(T::R_KEY)
+                        .line_height(relative(1.4))
+                        .when(is_open, |part| part.bg(selected))
+                        .when(!is_open, |part| part.hover(|part| part.bg(hover)))
                         .child(
-                            h_flex()
-                                .gap_1()
-                                .when_some(icon, |this, icon| {
-                                    this.child(
-                                        Icon::from_path(icon)
-                                            .size(IconSize::Small)
-                                            .color(Color::Muted),
-                                    )
-                                })
-                                .child(Label::new(segment.label.clone()).size(LabelSize::Default)),
+                            div()
+                                .debug_selector(move || format!("zenith-navbar-icon-{ix}"))
+                                .flex_none()
+                                .child(icon),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(move || format!("zenith-navbar-label-{ix}"))
+                                .child(
+                                    Label::new(segment.label.clone()).size(small()).color(color),
+                                ),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_menu(ix, None, window, cx)
@@ -499,9 +543,13 @@ impl Render for NavBar {
                 }
             };
             h_flex()
-                .gap_1()
+                .gap(px(6.))
                 .when(slot > 0, |this| {
-                    this.child(Label::new("›").size(LabelSize::Default).color(Color::Muted))
+                    this.child(
+                        div()
+                            .debug_selector(move || format!("zenith-navbar-sep-{slot}"))
+                            .child(Label::new("›").size(small()).color(Color::Muted)),
+                    )
                 })
                 .child(content)
         });
@@ -511,7 +559,7 @@ impl Render for NavBar {
             .key_context("NavigationBar")
             .debug_selector(|| "zenith-navbar".into())
             .min_w_0()
-            .gap_1()
+            .gap(px(6.))
             .on_action(cx.listener(|this, _: &SelectPreviousSegment, window, cx| {
                 this.step(false, window, cx)
             }))

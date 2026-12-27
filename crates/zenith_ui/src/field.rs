@@ -282,7 +282,7 @@ impl RenderOnce for Select {
             .min_w(self.min_width)
             .max_w(SELECT_MAX_WIDTH)
             .px(px(8.))
-            .gap(px(8.))
+            .gap(px(10.))
             .justify_between()
             .rounded(tokens::R_CTL)
             .bg(tokens::bg_field(cx))
@@ -296,21 +296,29 @@ impl RenderOnce for Select {
                 d.hover(move |st| st.border_color(hover_border))
             })
             .child(
-                div().min_w_0().child(
-                    Label::new(self.value.clone())
-                        .size(LabelSize::Custom(tokens::FS_BASE))
-                        .color(Color::Default)
-                        .truncate(),
-                ),
+                div()
+                    .min_w_0()
+                    .debug_selector(|| "zenith-select-value".into())
+                    .child(
+                        Label::new(self.value.clone())
+                            .size(LabelSize::Custom(tokens::FS_BASE))
+                            .color(Color::Default)
+                            .truncate(),
+                    ),
             )
             .child(
-                Icon::new(if self.open {
-                    IconName::ChevronUp
-                } else {
-                    IconName::ChevronDown
-                })
-                .size(IconSize::Small)
-                .color(Color::Muted),
+                div()
+                    .flex_none()
+                    .debug_selector(|| "zenith-select-chevron".into())
+                    .child(
+                        Icon::new(if self.open {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(IconSize::XSmall)
+                        .color(Color::Default),
+                    ),
             );
 
         div()
@@ -452,6 +460,34 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().child(self.field.clone())
         }
+    }
+
+    struct SelectHost;
+
+    impl Render for SelectHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let long = "a value that is far too long for the widest select there can be";
+            div().child(Select::new("select", "Font", long))
+        }
+    }
+
+    /// The board's `.drop`: a 12 px chevron, 10 px after the value.
+    #[gpui::test]
+    fn test_select_chevron_is_the_boards(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            cx.update_global(|store: &mut settings::SettingsStore, cx| {
+                let _ = store.set_user_settings(r#"{"ui_font_size": 16}"#, cx);
+            });
+        });
+        let (_, cx) = cx.add_window_view(|_, _| SelectHost);
+        cx.run_until_parked();
+        let value = cx.debug_bounds("zenith-select-value").expect("the value");
+        let chevron = cx
+            .debug_bounds("zenith-select-chevron")
+            .expect("the chevron");
+        assert_eq!(chevron.size, gpui::size(px(12.), px(12.)));
+        assert_eq!(chevron.left() - value.right(), px(10.));
     }
 
     #[gpui::test]

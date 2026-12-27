@@ -30,6 +30,7 @@ util.workspace = true
 workspace.workspace = true
 worktree.workspace = true
 zenith_php_tools.workspace = true
+zenith_ui.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true

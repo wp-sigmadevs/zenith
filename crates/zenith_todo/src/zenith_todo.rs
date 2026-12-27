@@ -13,10 +13,10 @@ use file_icons::FileIcons;
 use fs::Fs;
 use git::{blame::BlameEntry, repository::DiffType};
 use gpui::{
-    Action, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, FontWeight, Global, HighlightStyle, IntoElement, ParentElement, Pixels,
-    PromptLevel, Render, Role, ScrollStrategy, Styled, Task, UniformListScrollHandle, WeakEntity,
-    Window, actions, px, uniform_list,
+    Action, AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity,
+    EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Global, HighlightStyle,
+    IntoElement, ParentElement, Pixels, PromptLevel, Render, Role, ScrollStrategy, Stateful,
+    Styled, Task, UniformListScrollHandle, WeakEntity, Window, actions, px, uniform_list,
 };
 use language::{Buffer, BufferEvent, BufferSnapshot};
 use project::{
@@ -28,15 +28,13 @@ use project::{
 use regex::{Regex, RegexBuilder};
 use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore, ZenithTodoScope};
 use text::{Anchor, Point, ToOffset as _, ToPoint as _};
-use ui::{
-    ButtonLike, ContextMenu, DropdownMenu, DropdownStyle, IconPosition, ListItem, ListItemSpacing,
-    Tooltip, prelude::*,
-};
+use ui::{ButtonLike, ContextMenu, DropdownMenu, DropdownStyle, IconPosition, Tooltip, prelude::*};
 use util::{ResultExt as _, paths::PathMatcher};
 use workspace::{
     Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::{DockPosition, Panel, PanelEvent, RailsActive},
 };
+use zenith_ui::tokens as T;
 
 actions!(
     zenith_todo,
@@ -380,8 +378,10 @@ enum Row {
     Item(usize),
 }
 
-const HEADER_HEIGHT: f32 = 38.;
-const ROW_HEIGHT: f32 = 26.;
+/// Content inset of a top-level row inside its slot: board `.row` 10 px less the slot's 6 px.
+const ROW_PADDING: f32 = 4.;
+/// Board 33: a marker line starts 34 px right of its file row.
+const ITEM_STEP: f32 = 34.;
 const STRIP_WIDTH: f32 = 36.;
 const ITEM_INDENT: f32 = 20.;
 
@@ -1123,7 +1123,11 @@ impl TodoPanel {
                     .aria_role(role)
                     .aria_label(label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx)))
-                    .child(Label::new(label)),
+                    .child(
+                        Label::new(label)
+                            .size(LabelSize::Custom(T::FS_SMALL))
+                            .weight(FontWeight::MEDIUM),
+                    ),
             )
             .into_any_element()
     }
@@ -1251,49 +1255,42 @@ impl TodoPanel {
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let row = self.rows[ix].clone();
         let status = cx.theme().status();
-        let item = ListItem::new(("zenith-todo-row", ix))
-            .spacing(ListItemSpacing::Dense)
-            .height(px(ROW_HEIGHT))
-            .rounded()
-            .toggle_state(self.selected == Some(ix))
-            .aria_role(Role::TreeItem)
+        let item = tool_row(("zenith-todo-row", ix), self.selected == Some(ix), cx)
+            .pr(px(4.))
+            .role(Role::TreeItem)
             .aria_label(self.row_text(&row, cx))
-            .indent_step_size(px(ITEM_INDENT))
             .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)));
-        let bold = |text: String| Label::new(text).weight(FontWeight::BOLD);
+        let base = |text: String| Label::new(text).size(LabelSize::Custom(T::FS_BASE));
+        let bold = |text: String| base(text).weight(FontWeight::SEMIBOLD);
+        let muted = |text: String| {
+            Label::new(text)
+                .size(LabelSize::Custom(T::FS_SMALL))
+                .color(Color::Muted)
+        };
+        let branch = |item: Stateful<Div>, level: f32, node: Node| {
+            let expanded = !self.collapsed.contains(&node);
+            item.pl(px(ROW_PADDING + level * ITEM_INDENT))
+                .aria_expanded(expanded)
+                .child(chevron(expanded))
+        };
         match row {
-            Row::Summary => item
-                .toggle(Some(!self.collapsed.contains(&Node::Summary)))
-                .child(Label::new(self.summary()))
+            Row::Summary => branch(item, 0., Node::Summary)
+                .child(base(self.summary()))
                 .into_any_element(),
-            Row::Project => item
-                .indent_level(1)
-                .toggle(Some(!self.collapsed.contains(&Node::Project)))
-                .start_slot(Icon::new(IconName::Folder).size(IconSize::Small))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(bold(self.project_name(cx).to_string()))
-                        .child(
-                            Label::new(format!("- {}", items_label(self.visible().len())))
-                                .color(Color::Muted),
-                        ),
-                )
+            Row::Project => branch(item, 1., Node::Project)
+                .child(Icon::new(IconName::Folder).size(IconSize::Small))
+                .child(bold(self.project_name(cx).to_string()))
+                .child(muted(format!("- {}", items_label(self.visible().len()))))
                 .into_any_element(),
             Row::Group(key, count) => {
                 let icon = (self.group_by == GroupBy::File)
                     .then(|| FileIcons::get_icon(Path::new(key.as_ref()), cx))
                     .flatten()
                     .map(|path| Icon::from_path(path).size(IconSize::Small));
-                item.indent_level(2)
-                    .toggle(Some(!self.collapsed.contains(&Node::Group(key.clone()))))
-                    .start_slot::<Icon>(icon)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Label::new(group_name(&key, self.group_by)))
-                            .child(Label::new(items_label(count)).color(Color::Muted)),
-                    )
+                branch(item, 2., Node::Group(key.clone()))
+                    .children(icon)
+                    .child(bold(group_name(&key, self.group_by)))
+                    .child(muted(items_label(count)))
                     .into_any_element()
             }
             Row::Item(item_ix) => {
@@ -1305,20 +1302,25 @@ impl TodoPanel {
                     _ => status.hint,
                 };
                 let location = if self.group_by == GroupBy::Pattern {
-                    format!("{}:{}", todo.path, todo.row + 1)
+                    muted(format!("{}:{}", todo.path, todo.row + 1))
                 } else {
-                    (todo.row + 1).to_string()
+                    muted(format!("L{}", todo.row + 1))
                 };
-                item.indent_level(3)
+                item.pl(px(ROW_PADDING + 2. * ITEM_INDENT + ITEM_STEP))
+                    .gap(px(8.))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            base(todo.text.to_string())
+                                .color(Color::Custom(colour))
+                                .truncate(),
+                        ),
+                    )
                     .child(
                         h_flex()
-                            .gap_2()
-                            .child(Label::new(location).color(Color::Muted))
-                            .child(
-                                Label::new(todo.text.clone())
-                                    .color(Color::Custom(colour))
-                                    .truncate(),
-                            ),
+                            .flex_none()
+                            .min_w(px(56.))
+                            .justify_end()
+                            .child(location.buffer_font(cx)),
                     )
                     .into_any_element()
             }
@@ -1326,17 +1328,55 @@ impl TodoPanel {
     }
 }
 
+/// Board `.row`: 6 px radius with the hover and selection washes; its slot sets the height.
+// ponytail: one copy per panel until `zenith_ui` has a tool-window row.
+fn tool_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    let colors = cx.theme().colors();
+    let hover = colors.ghost_element_hover;
+    h_flex()
+        .id(id)
+        .size_full()
+        .gap(px(6.))
+        .rounded(T::R_CTL)
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .cursor_pointer()
+        .aria_selected(selected)
+        .when(selected, |row| row.bg(colors.ghost_element_selected))
+        .when(!selected, |row| row.hover(move |style| style.bg(hover)))
+}
+
+/// Board tree chevron, 12 px.
+fn chevron(expanded: bool) -> Icon {
+    Icon::new(if expanded {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    })
+    .size(IconSize::XSmall)
+    .color(Color::Muted)
+}
+
 impl Render for TodoPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Board 33's 34 px toolbar. With the rails on, the dock's tab row carries the title.
         let header = h_flex()
-            .h(px(HEADER_HEIGHT))
+            .debug_selector(|| "zenith-todo-header".into())
+            .h(rems(34. / 16.))
             .flex_none()
-            .px_3()
-            .gap_3()
+            .px(px(10.))
+            .gap(px(6.))
             .items_center()
+            .border_t_1()
             .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
-            .child(Label::new("TODO").weight(FontWeight::BOLD))
+            .border_color(T::bg_ring_for(cx.theme()))
+            .when(!cx.has_global::<RailsActive>(), |this| {
+                this.child(
+                    Label::new("TODO")
+                        .size(LabelSize::Custom(T::FS_HEAD))
+                        .weight(FontWeight::SEMIBOLD),
+                )
+            })
             .child(self.scope_chip("zenith-todo-project", "Project", Scope::Project, cx))
             .child(self.scope_chip(
                 "zenith-todo-current",
@@ -1356,11 +1396,21 @@ impl Render for TodoPanel {
             "zenith-todo-rows",
             self.rows.len(),
             cx.processor(|this, range: Range<usize>, _, cx| {
-                range.map(|ix| this.render_row(ix, cx)).collect::<Vec<_>>()
+                range
+                    .map(|ix| {
+                        div()
+                            .w_full()
+                            .h(T::H_ROW)
+                            .px(px(6.))
+                            .debug_selector(move || format!("zenith-todo-row-{ix}"))
+                            .child(this.render_row(ix, cx))
+                    })
+                    .collect::<Vec<_>>()
             }),
         )
         .track_scroll(&self.scroll_handle)
-        .flex_1();
+        .flex_1()
+        .pt(px(2.));
         v_flex()
             .key_context("TodoPanel")
             .track_focus(&self.focus_handle)
@@ -2002,5 +2052,27 @@ mod tests {
                     .is_none()
             );
         });
+    }
+
+    #[gpui::test]
+    async fn rows_are_24_px_and_the_toolbar_34_px(cx: &mut gpui::TestAppContext) {
+        let (_, _, cx) = panel_fixture(cx).await;
+        cx.update(|_, cx| {
+            cx.set_global(workspace::dock::RailsActive);
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_font_size = Some(16.0.into())
+                });
+            });
+        });
+        cx.run_until_parked();
+        let height = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            cx.debug_bounds(selector).expect(selector).size.height
+        };
+        // The summary row, a file row and a marker row.
+        assert_eq!(height(cx, "zenith-todo-row-0"), px(24.));
+        assert_eq!(height(cx, "zenith-todo-row-2"), px(24.));
+        assert_eq!(height(cx, "zenith-todo-row-3"), px(24.));
+        assert_eq!(height(cx, "zenith-todo-header"), px(34.));
     }
 }

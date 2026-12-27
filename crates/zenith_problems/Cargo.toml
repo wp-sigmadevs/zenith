@@ -27,6 +27,7 @@ ui.workspace = true
 util.workspace = true
 workspace.workspace = true
 zenith_rails.workspace = true
+zenith_ui.workspace = true
 
 [dev-dependencies]
 editor = { workspace = true, features = ["test-support"] }

@@ -1082,7 +1082,7 @@ fn register_actions(
         })
         .register_action(|workspace, action: &workspace::Open, window, cx| {
             telemetry::event!("Project Opened");
-            zenith::prompt_for_open_path_and_open(
+            zenith::open_project(
                 workspace,
                 workspace.app_state().clone(),
                 PathPromptOptions {

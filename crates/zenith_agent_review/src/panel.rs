@@ -7,13 +7,13 @@ use acp_thread::AcpThread;
 use action_log::DiffStats;
 use agent_ui::{Keep, KeepAll, Reject, RejectAll};
 use gpui::{
-    Action, AnyElement, Entity, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    Pixels, PromptLevel, Role, ScrollStrategy, Subscription, UniformListScrollHandle, WeakEntity,
-    uniform_list,
+    Action, AnyElement, Div, ElementId, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    FontWeight, Hsla, Pixels, PromptLevel, Role, ScrollStrategy, Stateful, Subscription,
+    UniformListScrollHandle, WeakEntity, uniform_list,
 };
 use language::Buffer;
 use settings::Settings as _;
-use ui::{ListItem, Tooltip, prelude::*};
+use ui::{Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Workspace,
@@ -21,7 +21,7 @@ use workspace::{
     notifications::DetachAndPromptErr as _,
 };
 use zenith_title_bar::agent_text;
-use zenith_ui::tokens::AGENT;
+use zenith_ui::{ToolWindowHeader, tokens as T, tokens::AGENT};
 
 use crate::{
     AgentReview, AgentReviewSettings, RevertTurn, ReviewStatus, ToggleFocus, keep_all, keep_file,
@@ -31,7 +31,6 @@ use crate::{
 const ROW_HEIGHT: f32 = 28.;
 
 type Handler = fn(&mut AgentReviewPanel, &mut Window, &mut Context<AgentReviewPanel>);
-const FILE_INDENT: f32 = 20.;
 const REVERT_WHILE_RUNNING: &str =
     "Revert Turn is available once the turn has ended: the agent may still edit these files.";
 // Unique among dock panels (debug builds panic on a duplicate); 8-13 are other Zenith panels.
@@ -545,11 +544,10 @@ impl AgentReviewPanel {
         let thread_id = row.thread().entity_id();
         let key = row.key();
         let item = |id: String| {
-            ListItem::new(SharedString::from(id))
-                .height(px(ROW_HEIGHT))
-                .rounded()
-                .toggle_state(self.selected == Some(key))
-                .aria_role(Role::TreeItem)
+            tool_row(SharedString::from(id), self.selected == Some(key), cx)
+                .pr(px(2.))
+                .gap(px(8.))
+                .role(Role::TreeItem)
                 .aria_label(row.text())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     // By identity: the rows may have been rebuilt since this render.
@@ -582,36 +580,39 @@ impl AgentReviewPanel {
                 turn,
                 ..
             } => item(format!("agent-review-thread-{thread_id}"))
-                .start_slot(
+                .pl(px(6.))
+                .child(
                     Icon::new(IconName::FileDiff)
                         .size(IconSize::Small)
                         .color(Color::Custom(text_tone)),
                 )
                 .child(
-                    Label::new(title.clone())
-                        .weight(FontWeight::MEDIUM)
-                        .truncate(),
+                    div().min_w_0().child(
+                        Label::new(title.clone())
+                            .weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    ),
                 )
-                .end_slot(
+                .child(div().flex_1())
+                // The status is a word, never the colour alone.
+                .child(
                     h_flex()
-                        .gap_2()
-                        // The status is a word, never the colour alone.
+                        .flex_none()
+                        .h(rems(18. / 16.))
+                        .px(px(6.))
+                        .rounded(T::R_BADGE)
+                        .bg(orange.opacity(0.14))
                         .child(
-                            div()
-                                .px_1p5()
-                                .rounded_full()
-                                .bg(orange.opacity(0.14))
-                                .child(
-                                    Label::new(status_word(*status))
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Custom(text_tone)),
-                                ),
-                        )
-                        .child(
-                            Label::new(format!("turn {turn}"))
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted),
+                            Label::new(status_word(*status))
+                                .size(LabelSize::Custom(T::FS_PILL))
+                                .weight(FontWeight::SEMIBOLD)
+                                .color(Color::Custom(text_tone)),
                         ),
+                )
+                .child(
+                    Label::new(format!("turn {turn}"))
+                        .size(LabelSize::Custom(T::FS_SMALL))
+                        .color(Color::Muted),
                 )
                 .into_any_element(),
             Row::File {
@@ -624,32 +625,38 @@ impl AgentReviewPanel {
             } => {
                 let buffer_id = buffer.entity_id();
                 item(format!("agent-review-file-{thread_id}-{buffer_id}"))
-                    .indent_level(1)
-                    .indent_step_size(px(FILE_INDENT))
+                    .pl(px(30.))
+                    .child(
+                        div().min_w_0().child(
+                            Label::new(name.clone())
+                                .size(LabelSize::Custom(T::FS_BASE))
+                                .truncate(),
+                        ),
+                    )
+                    .child(
+                        div().min_w_0().child(
+                            Label::new(directory.clone())
+                                .size(LabelSize::Custom(T::FS_SMALL))
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
+                    )
+                    .child(div().flex_1())
                     .child(
                         h_flex()
-                            .min_w_0()
-                            .gap_1p5()
-                            .child(Label::new(name.clone()).size(LabelSize::Small).truncate())
-                            .child(
-                                Label::new(directory.clone())
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted)
-                                    .truncate(),
-                            ),
-                    )
-                    .end_slot(
-                        h_flex()
+                            .flex_none()
                             .gap_1()
                             .child(
                                 Label::new(format!("+{added}"))
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Created),
+                                    .size(LabelSize::Custom(T::FS_SMALL))
+                                    .color(Color::Created)
+                                    .buffer_font(cx),
                             )
                             .child(
                                 Label::new(format!("−{removed}"))
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Deleted),
+                                    .size(LabelSize::Custom(T::FS_SMALL))
+                                    .color(Color::Deleted)
+                                    .buffer_font(cx),
                             )
                             .child(button(
                                 format!("agent-review-keep-{thread_id}-{buffer_id}"),
@@ -674,8 +681,7 @@ impl AgentReviewPanel {
                 running,
                 ..
             } => item(format!("agent-review-actions-{thread_id}"))
-                .indent_level(1)
-                .indent_step_size(px(FILE_INDENT))
+                .pl(px(30.))
                 .child(
                     h_flex()
                         .gap_1()
@@ -747,6 +753,24 @@ impl AgentReviewPanel {
     }
 }
 
+/// Board `.row`: 6 px radius with the hover and selection washes; its slot sets the height.
+// ponytail: one copy per panel until `zenith_ui` has a tool-window row.
+fn tool_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    let colors = cx.theme().colors();
+    let hover = colors.ghost_element_hover;
+    h_flex()
+        .id(id)
+        .size_full()
+        .gap(px(6.))
+        .rounded(T::R_CTL)
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .cursor_pointer()
+        .aria_selected(selected)
+        .when(selected, |row| row.bg(colors.ghost_element_selected))
+        .when(!selected, |row| row.hover(move |style| style.bg(hover)))
+}
+
 impl Render for AgentReviewPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if self.rows.is_empty() {
@@ -771,7 +795,16 @@ impl Render for AgentReviewPanel {
                 "zenith-agent-review-rows",
                 self.rows.len(),
                 cx.processor(|this, range: Range<usize>, _, cx| {
-                    range.map(|ix| this.render_row(ix, cx)).collect::<Vec<_>>()
+                    range
+                        .map(|ix| {
+                            div()
+                                .w_full()
+                                .h(rems(ROW_HEIGHT / 16.))
+                                .px(px(6.))
+                                .debug_selector(move || format!("zenith-agent-review-row-{ix}"))
+                                .child(this.render_row(ix, cx))
+                        })
+                        .collect::<Vec<_>>()
                 }),
             )
             .track_scroll(&self.scroll_handle)
@@ -801,16 +834,20 @@ impl Render for AgentReviewPanel {
             .on_action(cx.listener(Self::reject_all))
             .size_full()
             .child(
-                h_flex()
-                    .h(px(32.))
+                div()
+                    .debug_selector(|| "zenith-agent-review-header".into())
                     .flex_none()
-                    .px_2()
-                    .gap_2()
-                    .child(Label::new("Agent Review").weight(FontWeight::MEDIUM))
                     .child(
-                        Label::new(summary)
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
+                        ToolWindowHeader::new("agent-review-header", "Review")
+                            // The board lists sessions instead of a count; not built yet.
+                            .button(
+                                div().mr(px(6.)).child(
+                                    Label::new(summary)
+                                        .size(LabelSize::Custom(T::FS_SMALL))
+                                        .color(Color::Muted),
+                                ),
+                            )
+                            .on_hide(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
                     ),
             )
             .child(body)

@@ -1,33 +1,38 @@
-//! The project switcher: the popover under the project-name button (plan 44, B).
-//! Rows `Open…` and `Clone Repository…`, the open projects, the recent projects, and
-//! the footer rows that keep upstream's remote and add-to-project flows reachable.
+//! The project switcher: the popover under the project-name button (plan 44, B; board 15).
+//! A filter, the projects open in windows, the recent projects, and Open… / New Window /
+//! Clone… in the footer. Open Remote and the recent-projects modal are in the File menu.
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use fuzzy_nucleo::{MaxResults, StringMatchCandidate, StringMatchOptions, match_strings};
 use gpui::{
-    Action as _, AnyElement, App, AppContext as _, Context, DismissEvent, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, IntoElement, Render, Role,
-    Subscription, Task, WeakEntity, Window, WindowHandle, actions,
+    Action as _, AnyElement, App, AppContext as _, BoxShadow, Context, DismissEvent, ElementId,
+    Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, IntoElement, Render, Role,
+    Subscription, Task, WeakEntity, Window, WindowHandle, WindowId, actions,
 };
-use picker::{Picker, PickerDelegate};
+use picker::{ErasedEditor, Picker, PickerDelegate};
 use project::ProjectGroupKey;
 use recent_projects::{RecentProjects, RemoteSettings, open_remote_project};
 use remote::RemoteConnectionOptions;
 use settings::Settings as _;
-use ui::{ListItem, ListItemSpacing, prelude::*};
+use ui::prelude::*;
 use util::ResultExt as _;
 use workspace::{
     ModalView, MultiWorkspace, OpenMode, OpenOptions, RecentWorkspace, SerializedWorkspaceLocation,
     Workspace, WorkspaceDb, notifications::DetachAndPromptErr as _,
 };
+use zenith_ui::{
+    Badge, DIALOG_CONTEXT, FocusNextControl, FocusPreviousControl, KeyCap, Tone, ZButton,
+    keycaps::keystroke_glyphs, move_focus, tokens,
+};
 use zenith_welcome::{
     DetectCache,
-    detect::{self, ProjectInfo},
+    detect::{self, Framework, ProjectInfo},
+    row_muted,
 };
 
 use crate::{
-    ZenithTitleBarSettings, badge,
+    ZenithTitleBarSettings,
     switcher_rows::{Entry, badge_for, display_path, entries},
 };
 
@@ -78,9 +83,54 @@ pub(crate) fn init(cx: &mut App) {
 /// Detection runs for this many rows per open; the list shows what is cached for the rest.
 const MAX_DETECT_ROOTS: usize = 30;
 
+/// The popup's width at a 16 px UI font; a smaller window caps it.
+const WIDTH: f32 = 640.;
+
+/// A project row's margin and padding, avatar and the gaps around the name column.
+const ROW_FIXED: f32 = 8. + 28. + 24. + 10. + 10.;
+/// What the name column keeps before the branch, then the framework badge, are dropped.
+const NAME_MIN: f32 = 180.;
+const BADGE_CELL: f32 = 90.;
+const BRANCH_LABEL_MAX: f32 = 110.;
+/// Gap, icon, gap, label.
+const BRANCH_CELL: f32 = 8. + 12. + 8. + BRANCH_LABEL_MAX;
+
+/// Heights at a 16 px UI font.
+const FIELD_HEIGHT: f32 = 30.;
+const HEADER_HEIGHT: f32 = 25.;
+const ROW_HEIGHT: f32 = 44.;
+/// Narrower than this, the footer's key hint takes a second line.
+const FOOTER_WRAP: Pixels = px(440.);
+
+/// `WIDTH`, or what the window leaves of it.
+fn popup_width(window: &Window) -> Pixels {
+    rems(WIDTH / 16.)
+        .to_pixels(window.rem_size())
+        .min(window.viewport_size().width - px(32.))
+}
+
+/// Caps the popup to the window as it is now: the width, which also drops a recent row's
+/// branch and badge, and the height, so the list scrolls and the footer stays on screen.
+/// `set_embedded_size` is the picker's size override for a picker that already exists.
+fn fit(picker: &Entity<Picker<SwitcherDelegate>>, window: &Window, cx: &mut App) {
+    let rem_size = window.rem_size();
+    let width = popup_width(window);
+    // The modal layer starts 5 rems down; the popover starts higher.
+    let max_height = window.viewport_size().height - rems(5.).to_pixels(rem_size) - px(16.);
+    picker.update(cx, |picker, cx| {
+        picker.delegate.width = width;
+        let natural = picker.delegate.natural_height(width, rem_size);
+        let height = (natural > max_height).then_some(max_height);
+        picker.set_embedded_size((width, height), cx);
+    });
+}
+
 /// The popover body: Zenith's switcher, or upstream's list with `zenith.title_bar.enabled` off.
 pub struct ProjectSwitcher {
     body: Body,
+    /// The Zenith popup's root: it holds the filter and the footer buttons, so focus moving
+    /// between them does not close the popup. Focusing it focuses the filter.
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -95,7 +145,7 @@ impl EventEmitter<DismissEvent> for ProjectSwitcher {}
 impl Focusable for ProjectSwitcher {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.body {
-            Body::Zenith(picker) => picker.focus_handle(cx),
+            Body::Zenith(_) => self.focus.clone(),
             Body::Upstream(recent) => recent.focus_handle(cx),
         }
     }
@@ -104,12 +154,24 @@ impl Focusable for ProjectSwitcher {
 impl ModalView for ProjectSwitcher {}
 
 impl Render for ProjectSwitcher {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Body::Zenith(picker) = &self.body {
+            fit(picker, window, cx);
+        }
         match &self.body {
             Body::Zenith(picker) => div()
                 .id("zenith-project-switcher")
+                .debug_selector(|| "zenith-switcher".into())
                 .role(Role::Dialog)
                 .aria_label("Switch Project")
+                .key_context(DIALOG_CONTEXT)
+                .track_focus(&self.focus)
+                .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
+                    move_focus(&this.focus, true, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
+                    move_focus(&this.focus, false, window, cx)
+                }))
                 .child(picker.clone())
                 .into_any_element(),
             Body::Upstream(recent) => recent.clone().into_any_element(),
@@ -140,6 +202,7 @@ pub fn project_switcher(
                 cx.subscribe(&recent, |_, _, _: &DismissEvent, cx| cx.emit(DismissEvent)),
             ],
             body: Body::Upstream(recent),
+            focus: cx.focus_handle(),
             _tasks: Vec::new(),
         });
     }
@@ -163,18 +226,41 @@ impl ProjectSwitcher {
             .try_global::<DetectCache>()
             .map(|cache| cache.0.clone())
             .unwrap_or_default();
-        let delegate = SwitcherDelegate::new(workspace, focus_handle, open, info, fs.clone());
+        let rem_size = window.rem_size();
+        let width = popup_width(window);
+        let focus = cx.focus_handle();
+        // The modal layer looks for the modal's own handle, not the filter's.
+        workspace::register_reopenable_picker(&focus, cx);
+        let delegate = SwitcherDelegate {
+            workspace,
+            focus_handle,
+            root: focus.clone(),
+            window: window.window_handle().window_id(),
+            width,
+            open,
+            recent: Vec::new(),
+            rows: Vec::new(),
+            shown: Vec::new(),
+            info,
+            fs: fs.clone(),
+            query: String::new(),
+            selected_index: 0,
+        }
+        .built();
         let picker = cx.new(|cx| {
             Picker::list(delegate, window, cx)
                 .list_measure_all()
-                .initial_width(rems(20.))
+                .initial_width(rems(width / rem_size))
                 .show_scrollbar(true)
         });
         let picker_focus = picker.focus_handle(cx);
         picker_focus.focus(window, cx);
         let subscriptions = vec![
             cx.subscribe(&picker, |_, _, _: &DismissEvent, cx| cx.emit(DismissEvent)),
-            cx.on_focus_out(&picker_focus, window, |_, _, _, cx| cx.emit(DismissEvent)),
+            cx.on_focus(&focus, window, move |_, window, cx| {
+                picker_focus.focus(window, cx)
+            }),
+            cx.on_focus_out(&focus, window, |_, _, _, cx| cx.emit(DismissEvent)),
         ];
         // The database read is async: the open projects show at once, recent ones follow.
         let db = WorkspaceDb::global(cx);
@@ -190,6 +276,7 @@ impl ProjectSwitcher {
         });
         Self {
             body: Body::Zenith(picker),
+            focus,
             _subscriptions: subscriptions,
             _tasks: vec![load],
         }
@@ -246,6 +333,8 @@ impl ProjectSwitcher {
 struct OpenTarget {
     window: WindowHandle<MultiWorkspace>,
     fallback: WeakEntity<Workspace>,
+    /// The project its window is showing.
+    on_screen: bool,
 }
 
 /// Every project open in any window, one row per project group. Windows without a
@@ -254,6 +343,7 @@ fn open_projects(window: &mut Window, cx: &mut App) -> Vec<(ProjectGroupKey, Ope
     let current = window.window_handle();
     let mut open: Vec<(ProjectGroupKey, OpenTarget)> = Vec::new();
     let mut add = |handle: WindowHandle<MultiWorkspace>, multi: &MultiWorkspace, cx: &App| {
+        let shown = multi.workspace().read(cx).project_group_key(cx);
         for workspace in multi.workspaces() {
             let key = workspace.read(cx).project_group_key(cx);
             if key.path_list().paths().is_empty() || open.iter().any(|(known, _)| *known == key) {
@@ -262,6 +352,7 @@ fn open_projects(window: &mut Window, cx: &mut App) -> Vec<(ProjectGroupKey, Ope
             let target = OpenTarget {
                 window: handle,
                 fallback: workspace.downgrade(),
+                on_screen: key == shown,
             };
             open.push((key, target));
         }
@@ -293,6 +384,12 @@ pub struct SwitcherDelegate {
     workspace: WeakEntity<Workspace>,
     /// The workspace's focus: actions are dispatched from there, not from the closing popover.
     focus_handle: FocusHandle,
+    /// The popup's own root, for focus on a footer button.
+    root: FocusHandle,
+    /// The window the popup is in.
+    window: WindowId,
+    /// The popup's width, which decides the cells a recent row has room for.
+    width: Pixels,
     open: Vec<(ProjectGroupKey, OpenTarget)>,
     recent: Vec<RecentWorkspace>,
     rows: Vec<Entry<OpenTarget>>,
@@ -310,34 +407,19 @@ struct Row {
     names: String,
     path: String,
     branch: Option<String>,
+    /// Recent rows only.
+    framework: Option<Framework>,
     /// Letters and colour; `None` for a name with no letter (no empty coloured box).
     badge: Option<(String, Hsla)>,
-    /// What a screen reader says: `<names>, <path>, branch <b>`.
+    /// What a screen reader says:
+    /// `<names>, <path>[, <framework>][, branch <b>][, this window]`.
     label: String,
 }
 
 impl SwitcherDelegate {
-    fn new(
-        workspace: WeakEntity<Workspace>,
-        focus_handle: FocusHandle,
-        open: Vec<(ProjectGroupKey, OpenTarget)>,
-        info: HashMap<PathBuf, ProjectInfo>,
-        fs: Option<Arc<dyn fs::Fs>>,
-    ) -> Self {
-        let mut this = Self {
-            workspace,
-            focus_handle,
-            open,
-            recent: Vec::new(),
-            rows: Vec::new(),
-            shown: Vec::new(),
-            info,
-            fs,
-            query: String::new(),
-            selected_index: 0,
-        };
-        this.rebuild("");
-        this
+    fn built(mut self) -> Self {
+        self.rebuild("");
+        self
     }
 
     fn set_recent(&mut self, recent: Vec<RecentWorkspace>) {
@@ -356,8 +438,6 @@ impl SwitcherDelegate {
             })
             .flatten();
         self.rows = entries(self.open.clone(), self.recent.clone());
-        self.rows.push(Entry::OpenRemote);
-        self.rows.push(Entry::More);
         self.shown = if query.is_empty() {
             (0..self.rows.len()).collect()
         } else {
@@ -374,8 +454,7 @@ impl SwitcherDelegate {
             .unwrap_or(0);
     }
 
-    /// Project rows whose names or path match; headers only above a kept row, and no
-    /// action rows while searching.
+    /// Project rows whose names or path match; headers only above a kept row.
     fn filter(&self, query: &str) -> Vec<usize> {
         let candidates: Vec<_> = self
             .rows
@@ -449,7 +528,7 @@ impl SwitcherDelegate {
                     SerializedWorkspaceLocation::Remote(options) => Some(options.display_name()),
                 },
             ),
-            _ => return None,
+            Entry::Header(_) => return None,
         };
         let names: Vec<String> = paths
             .iter()
@@ -467,21 +546,168 @@ impl SwitcherDelegate {
         if let Some(host) = host.as_deref() {
             path = format!("{host}: {path}");
         }
-        let branch = root
+        let info = root
             .filter(|_| host.is_none())
-            .and_then(|root| self.info.get(&root))
-            .and_then(|info| info.branch.clone());
-        let label = match &branch {
-            Some(branch) => format!("{names}, {path}, branch {branch}"),
-            None => format!("{names}, {path}"),
-        };
+            .and_then(|root| self.info.get(&root));
+        let branch = info.and_then(|info| info.branch.clone());
+        let framework = info
+            .and_then(|info| info.framework)
+            .filter(|_| matches!(entry, Entry::Recent(_)));
+        let this_window = matches!(
+            entry,
+            Entry::OpenProject(_, target) if self.is_this_window(target)
+        );
+        let mut label = format!("{names}, {path}");
+        if let Some(framework) = framework {
+            label = format!("{label}, {}", framework.label());
+        }
+        if let Some(branch) = &branch {
+            label = format!("{label}, branch {branch}");
+        }
+        if this_window {
+            label.push_str(", this window");
+        }
         Some(Row {
             badge,
             names,
             path,
             branch,
+            framework,
             label,
         })
+    }
+
+    /// The popup's height with every shown row: the filter, the list and the footer.
+    fn natural_height(&self, width: Pixels, rem_size: Pixels) -> Pixels {
+        let at = |height: f32| rems(height / 16.).to_pixels(rem_size);
+        let rows = self.shown.iter().fold(px(0.), |height, &row| {
+            height
+                + match self.rows[row] {
+                    Entry::Header(_) => at(HEADER_HEIGHT),
+                    _ => at(ROW_HEIGHT),
+                }
+        });
+        let button = tokens::H_BTN_LG.to_pixels(rem_size);
+        // Around the field 12 + 2 and its 2 border, around the list 4 + 4, and around the
+        // footer's buttons 2 + 1 + 8 + 8.
+        let mut height = px(14. + 8. + 19.) + at(FIELD_HEIGHT) + rows + button;
+        if width < FOOTER_WRAP {
+            height += px(10.) + button;
+        }
+        height
+    }
+
+    /// Whether the project is the one on screen in the popup's window.
+    fn is_this_window(&self, target: &OpenTarget) -> bool {
+        target.on_screen && target.window.window_id() == self.window
+    }
+
+    /// The glyphs of the key that runs `action` from the workspace, in one string.
+    fn key_for(&self, action: &dyn gpui::Action, window: &Window) -> Option<SharedString> {
+        let binding =
+            window.highest_precedence_binding_for_action_in(action, &self.focus_handle)?;
+        let first = binding.keystrokes().first()?;
+        let glyphs: String = keystroke_glyphs(first)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        Some(glyphs.into())
+    }
+
+    /// A window row's right side: "This window" on the project on screen here, else the way
+    /// to it, with the window switching key when that key can only lead to it.
+    fn render_window_state(
+        &self,
+        ix: usize,
+        target: &OpenTarget,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        if self.is_this_window(target) {
+            return div()
+                .debug_selector(|| format!("zenith-switcher-this-window-{ix}"))
+                .child(Badge::new("This window", Tone::Ok).icon(IconName::Check))
+                .into_any_element();
+        }
+        let muted = row_muted(cx);
+        // ActivateNextWindow cycles every window: it names a destination only with one other.
+        let mut others = cx
+            .windows()
+            .into_iter()
+            .filter(|handle| handle.window_id() != self.window);
+        let only_other = others
+            .next()
+            .is_some_and(|other| other.window_id() == target.window.window_id())
+            && others.next().is_none();
+        let key = (only_other && target.on_screen)
+            .then(|| self.key_for(&workspace::ActivateNextWindow, window))
+            .flatten();
+        h_flex()
+            .debug_selector(|| format!("zenith-switcher-switch-{ix}"))
+            .gap(px(8.))
+            .child(
+                Icon::from_path("icons/zenith_window.svg")
+                    .size(IconSize::XSmall)
+                    .color(muted),
+            )
+            .child(
+                Label::new("Switch to window")
+                    .size(LabelSize::Custom(tokens::FS_SMALL))
+                    .color(muted),
+            )
+            .when_some(key, |this, key| {
+                let name = key.clone();
+                this.child(
+                    div()
+                        .debug_selector(move || format!("zenith-switcher-row-key-{name}"))
+                        .child(KeyCap::new(key)),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// A recent row's right side: the framework badge and the branch, the branch dropped
+    /// first when the row is narrow.
+    fn render_recent_meta(
+        &self,
+        ix: usize,
+        framework: Option<Framework>,
+        branch: Option<String>,
+        cx: &App,
+    ) -> AnyElement {
+        let width = f32::from(self.width);
+        let badge_from = ROW_FIXED + NAME_MIN + BADGE_CELL;
+        let framework = framework.filter(|_| width >= badge_from);
+        let branch = branch.filter(|_| width >= badge_from + BRANCH_CELL);
+        let muted = row_muted(cx);
+        h_flex()
+            .flex_none()
+            .gap(px(8.))
+            .children(framework.map(|framework| {
+                div()
+                    .debug_selector(|| format!("zenith-switcher-badge-{ix}"))
+                    .child(Badge::new(framework.label(), Tone::Neutral))
+            }))
+            .children(branch.map(|branch| {
+                h_flex()
+                    .debug_selector(|| format!("zenith-switcher-branch-{ix}"))
+                    .gap(px(8.))
+                    .child(
+                        Icon::new(IconName::GitBranch)
+                            .size(IconSize::XSmall)
+                            .color(muted),
+                    )
+                    .child(
+                        div().max_w(px(BRANCH_LABEL_MAX)).child(
+                            Label::new(branch)
+                                .size(LabelSize::Custom(tokens::FS_SMALL))
+                                .color(muted)
+                                .single_line()
+                                .truncate(),
+                        ),
+                    )
+            }))
+            .into_any_element()
     }
 
     /// Closes the popover, then runs `action` from the workspace's focus.
@@ -597,7 +823,7 @@ impl PickerDelegate for SwitcherDelegate {
     }
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Search projects…".into()
+        "Filter projects".into()
     }
 
     fn match_count(&self) -> usize {
@@ -616,21 +842,6 @@ impl PickerDelegate for SwitcherDelegate {
         self.shown
             .get(ix)
             .is_some_and(|&row| !matches!(self.rows[row], Entry::Header(_)))
-    }
-
-    fn separators_after_indices(&self) -> Vec<usize> {
-        self.shown
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| matches!(self.rows[**row], Entry::Clone | Entry::More))
-            .map(|(ix, _)| ix)
-            .chain(
-                self.shown
-                    .iter()
-                    .position(|&row| matches!(self.rows[row], Entry::OpenRemote))
-                    .and_then(|ix| ix.checked_sub(1)),
-            )
-            .collect()
     }
 
     fn update_matches(
@@ -657,21 +868,6 @@ impl PickerDelegate for SwitcherDelegate {
         };
         match entry {
             Entry::Header(_) => {}
-            Entry::Open => self.dispatch(
-                workspace::Open {
-                    create_new_window: None,
-                }
-                .boxed_clone(),
-                window,
-                cx,
-            ),
-            Entry::Clone => self.dispatch(git::Clone.boxed_clone(), window, cx),
-            Entry::OpenRemote => {
-                self.dispatch(zed_actions::OpenRemote::default().boxed_clone(), window, cx)
-            }
-            Entry::More => {
-                self.dispatch(zed_actions::OpenRecent::default().boxed_clone(), window, cx)
-            }
             Entry::OpenProject(key, target) => {
                 activate(key, target, secondary, cx);
                 cx.emit(DismissEvent);
@@ -700,103 +896,225 @@ impl PickerDelegate for SwitcherDelegate {
         cx.emit(DismissEvent);
     }
 
+    /// The picker closes itself when the filter loses focus. A footer button holding it is
+    /// still inside the popup.
+    fn has_another_open_menu(&self, window: &Window, cx: &App) -> bool {
+        self.root.contains_focused(window, cx)
+    }
+
+    fn render_editor(
+        &self,
+        editor: &Arc<dyn ErasedEditor>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Div> {
+        let colors = cx.theme().colors();
+        let handle = editor.focus_handle(cx).tab_index(0).tab_stop(true);
+        let focused = handle.is_focused(window);
+        let key = self.key_for(&ToggleProjectSwitcher, window);
+        Some(
+            div()
+                .debug_selector(|| "zenith-switcher-top".into())
+                .pt(px(12.))
+                .px(px(10.))
+                // The list adds 4 px of its own below.
+                .pb(px(2.))
+                .child(
+                    h_flex()
+                        .id("zenith-switcher-field")
+                        .debug_selector(|| "zenith-switcher-field".into())
+                        .role(Role::Group)
+                        .aria_label("Filter projects")
+                        .track_focus(&handle)
+                        .h(rems(FIELD_HEIGHT / 16.))
+                        .px(px(10.))
+                        .gap(px(8.))
+                        .rounded(tokens::R_CTL)
+                        .bg(tokens::bg_field(cx))
+                        .border_1()
+                        .border_color(colors.border_variant)
+                        .when(focused, |field| {
+                            field.border_color(colors.border_focused).shadow(vec![
+                                BoxShadow::new(px(0.), px(0.), tokens::rgba(tokens::FOCUS_HALO))
+                                    .spread_radius(px(2.)),
+                            ])
+                        })
+                        .child(
+                            Icon::new(IconName::MagnifyingGlass)
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(div().flex_1().min_w_0().child(editor.render(window, cx)))
+                        .children(key.map(|key| {
+                            let name = key.clone();
+                            div()
+                                .flex_none()
+                                .debug_selector(move || {
+                                    format!("zenith-switcher-filter-key-{name}")
+                                })
+                                .child(KeyCap::new(key))
+                        })),
+                ),
+        )
+    }
+
+    fn render_footer(&self, _: &mut Window, cx: &mut Context<Picker<Self>>) -> Option<AnyElement> {
+        let button = |id: &'static str, button: ZButton| {
+            div().debug_selector(|| id.into()).child(button.large())
+        };
+        Some(
+            h_flex()
+                .flex_wrap()
+                // Deeper than the picker's context, where Tab steps the list instead.
+                .key_context(DIALOG_CONTEXT)
+                // cmd-enter would reach the picker and open the highlighted row: it presses
+                // the focused button.
+                .on_action(|_: &menu::SecondaryConfirm, window, cx| {
+                    window.dispatch_action(menu::Confirm.boxed_clone(), cx)
+                })
+                // The list adds 4 px of its own above.
+                .mt(px(2.))
+                .px(px(14.))
+                .py(px(8.))
+                .gap(px(10.))
+                .border_t_1()
+                .border_color(cx.theme().colors().border_variant)
+                .child(button(
+                    "zenith-switcher-open",
+                    ZButton::secondary("zenith-switcher-open-button", "Open…")
+                        .icon(IconName::FolderOpen)
+                        .on_click(cx.listener(|picker, _, window, cx| {
+                            let open = workspace::Open {
+                                create_new_window: None,
+                            };
+                            picker.delegate.dispatch(open.boxed_clone(), window, cx)
+                        })),
+                ))
+                .child(button(
+                    "zenith-switcher-new-window",
+                    ZButton::secondary("zenith-switcher-new-window-button", "New Window")
+                        .icon_path("icons/zenith_window.svg")
+                        .on_click(cx.listener(|picker, _, window, cx| {
+                            let action = workspace::NewWindow.boxed_clone();
+                            picker.delegate.dispatch(action, window, cx)
+                        })),
+                ))
+                .child(button(
+                    "zenith-switcher-clone",
+                    ZButton::secondary("zenith-switcher-clone-button", "Clone…")
+                        .icon(IconName::GitBranchPlus)
+                        .on_click(cx.listener(|picker, _, window, cx| {
+                            picker
+                                .delegate
+                                .dispatch(git::Clone.boxed_clone(), window, cx)
+                        })),
+                ))
+                .child(
+                    div().ml_auto().child(
+                        Label::new("↑↓ ↵ ⌘↵")
+                            .size(LabelSize::Custom(tokens::FS_SMALL))
+                            .color(Color::Muted),
+                    ),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_match(
         &self,
         ix: usize,
         selected: bool,
-        _: &mut Window,
-        _: &mut Context<Picker<Self>>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let entry = &self.rows[*self.shown.get(ix)?];
         // Ids follow the row, not its position, so they hold when the list loads.
         let row_id = ElementId::from(format!("zenith-switcher-row-{:x}", entry.id()));
-        let action_row = |icon: IconName, label: &'static str| {
-            ListItem::new(row_id.clone())
-                .inset(true)
-                .spacing(ListItemSpacing::Sparse)
-                .toggle_state(selected)
-                .aria_role(Role::ListItem)
-                // Until gpui exposes the active descendant this has no effect.
-                .when(selected, |item| item.aria_active_descendant())
-                .aria_label(label)
-                .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
-                .child(Label::new(label))
-                .into_any_element()
-        };
-        Some(match entry {
-            Entry::Open => action_row(IconName::FolderOpen, "Open…"),
-            Entry::Clone => action_row(IconName::GitBranchPlus, "Clone Repository…"),
-            Entry::OpenRemote => action_row(IconName::Server, "Open Remote…"),
-            Entry::More => action_row(IconName::Ellipsis, "More…"),
-            Entry::Header(title) => div()
-                .id(ElementId::from(format!(
-                    "zenith-switcher-row-{:x}",
-                    entry.id()
-                )))
-                .role(Role::Heading)
-                .aria_label(*title)
-                .px_3()
-                .pt_2()
-                .pb_1()
+        if let Entry::Header(title) = entry {
+            return Some(
+                div()
+                    .id(row_id)
+                    .debug_selector(|| format!("zenith-switcher-header-{ix}"))
+                    .role(Role::Heading)
+                    .aria_label(*title)
+                    .h(rems(HEADER_HEIGHT / 16.))
+                    .px(px(14.))
+                    .pt(px(8.))
+                    .text_size(tokens::FS_CAPS)
+                    .line_height(rems(13. / 16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().colors().text_muted)
+                    .child(title.to_uppercase())
+                    .into_any_element(),
+            );
+        }
+        let row = self.row(entry)?;
+        let colors = cx.theme().colors();
+        let avatar = div().flex_none().size(rems(24. / 16.));
+        let avatar = match row.badge {
+            Some((letters, fill)) => avatar
+                .debug_selector(|| format!("zenith-switcher-avatar-{ix}"))
+                .rounded(tokens::R_CTL)
+                .bg(fill)
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(
-                    Label::new(*title)
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted),
+                    Label::new(letters)
+                        .size(LabelSize::Custom(tokens::FS_CAPS))
+                        .weight(FontWeight::BOLD)
+                        .color(Color::Custom(tokens::rgb(tokens::ON_PRIMARY))),
+                ),
+            // No letters, no badge; the space keeps the names aligned.
+            None => avatar,
+        };
+        let path = matches!(entry, Entry::Recent(_)).then_some(row.path);
+        let meta = match entry {
+            Entry::OpenProject(_, target) => self.render_window_state(ix, target, window, cx),
+            _ => self.render_recent_meta(ix, row.framework, row.branch, cx),
+        };
+        Some(
+            h_flex()
+                .id(row_id)
+                .debug_selector(|| format!("zenith-switcher-row-{ix}"))
+                .role(Role::ListItem)
+                .aria_label(row.label)
+                .aria_selected(selected)
+                // Until gpui exposes the active descendant this has no effect.
+                .when(selected, |this| this.aria_active_descendant())
+                .h(rems(ROW_HEIGHT / 16.))
+                .mx(px(4.))
+                .px(px(14.))
+                .gap(px(10.))
+                .rounded(tokens::R_CTL)
+                .when(selected, |this| this.bg(colors.element_selected))
+                .when(!selected, |this| {
+                    this.hover(|style| style.bg(colors.element_hover))
+                })
+                .child(avatar)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            Label::new(row.names)
+                                .size(LabelSize::Custom(tokens::FS_BASE))
+                                .weight(FontWeight::SEMIBOLD)
+                                .single_line()
+                                .truncate(),
+                        )
+                        .children(path.map(|path| {
+                            Label::new(path)
+                                .size(LabelSize::Custom(tokens::FS_SMALL))
+                                .color(row_muted(cx))
+                                .buffer_font(cx)
+                                .single_line()
+                                .truncate()
+                        })),
                 )
+                .child(meta)
                 .into_any_element(),
-            Entry::OpenProject(..) | Entry::Recent(_) => {
-                let row = self.row(entry)?;
-                ListItem::new(row_id)
-                    .inset(true)
-                    .spacing(ListItemSpacing::Sparse)
-                    .toggle_state(selected)
-                    .aria_role(Role::ListItem)
-                    // Until gpui exposes the active descendant this has no effect.
-                    .when(selected, |item| item.aria_active_descendant())
-                    .aria_label(row.label.clone())
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .min_w_0()
-                            // No letters, no badge; the spacer keeps the names aligned.
-                            .child(match &row.badge {
-                                Some((letters, color)) => badge(letters, *color).into_any_element(),
-                                None => div().flex_none().size(px(20.)).into_any_element(),
-                            })
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .child(
-                                        Label::new(row.names).weight(FontWeight::BOLD).truncate(),
-                                    )
-                                    .child(
-                                        Label::new(row.path)
-                                            .size(LabelSize::Small)
-                                            .color(Color::Muted)
-                                            .truncate(),
-                                    )
-                                    .when_some(row.branch, |this, branch| {
-                                        this.child(
-                                            h_flex()
-                                                .gap_1()
-                                                .child(
-                                                    Icon::new(IconName::GitBranch)
-                                                        .size(IconSize::XSmall)
-                                                        .color(Color::Muted),
-                                                )
-                                                .child(
-                                                    Label::new(branch)
-                                                        .size(LabelSize::Small)
-                                                        .color(Color::Muted)
-                                                        .truncate(),
-                                                ),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .into_any_element()
-            }
-        })
+        )
     }
 }
 
@@ -804,10 +1122,11 @@ impl PickerDelegate for SwitcherDelegate {
 mod tests {
     use super::*;
     use fs::FakeFs;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext, size};
     use project::Project;
     use settings::{SettingsStore, ZenithOpenProjectWindow};
     use std::{cell::RefCell, path::Path, rc::Rc};
+    use ui::{PopoverMenu, PopoverMenuHandle};
     use workspace::ModalView;
     use zenith_welcome::open_choice::OpenProjectDialog;
 
@@ -937,12 +1256,10 @@ mod tests {
                 .shown
                 .iter()
                 .map(|&ix| match &delegate.rows[ix] {
-                    Entry::Open => "Open…".into(),
-                    Entry::Clone => "Clone".into(),
-                    Entry::OpenRemote => "Remote".into(),
-                    Entry::More => "More".into(),
                     Entry::Header(title) => format!("# {title}"),
-                    entry => delegate.row(entry).expect("project row").label,
+                    entry => delegate
+                        .row(entry)
+                        .map_or_else(|| "action row".into(), |row| row.label),
                 })
                 .collect()
         })
@@ -953,6 +1270,10 @@ mod tests {
         cx.update(|_, cx| {
             let log = seen.clone();
             cx.on_action(move |_: &workspace::Open, _| log.borrow_mut().push("workspace::Open"));
+            let log = seen.clone();
+            cx.on_action(move |_: &workspace::NewWindow, _| {
+                log.borrow_mut().push("workspace::NewWindow")
+            });
             let log = seen.clone();
             cx.on_action(move |_: &git::Clone, _| log.borrow_mut().push("git::Clone"));
             let log = seen.clone();
@@ -996,44 +1317,41 @@ mod tests {
         assert_eq!(
             rows(&workspace, cx),
             [
-                "Open…",
-                "Clone",
-                "# Open Projects",
-                "app, /code/app",
-                "# Recent Projects",
+                "# Windows",
+                "app, /code/app, this window",
+                "# Recent projects",
                 "b, /code/b",
                 "c, /code/c",
-                "Remote",
-                "More",
             ]
         );
-        assert_eq!(selected(&workspace, cx), 0);
-        for expected in [1, 3, 5, 6, 7, 8, 0] {
+        assert_eq!(selected(&workspace, cx), 1);
+        for expected in [3, 4, 1] {
             cx.dispatch_action(menu::SelectNext);
             assert_eq!(selected(&workspace, cx), expected);
         }
         cx.dispatch_action(menu::SelectPrevious);
-        assert_eq!(selected(&workspace, cx), 8);
-        for expected in [7, 6, 5, 3] {
+        assert_eq!(selected(&workspace, cx), 4);
+        for expected in [3, 1] {
             cx.dispatch_action(menu::SelectPrevious);
             assert_eq!(selected(&workspace, cx), expected);
         }
     }
 
     #[gpui::test]
-    async fn test_first_two_rows_dispatch_open_and_clone(cx: &mut TestAppContext) {
+    async fn test_footer_open_and_clone_from_the_keyboard(cx: &mut TestAppContext) {
         init_test(cx);
         let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        bind_keymaps(cx);
         let seen = actions_seen(cx);
-        cx.dispatch_action(menu::Confirm);
+        cx.simulate_keystrokes("tab enter");
         cx.run_until_parked();
         assert_eq!(*seen.borrow(), ["workspace::Open"]);
         // The popover closed itself.
-        assert!(workspace.read_with(cx, |w, cx| w.active_modal::<TestModal>(cx).is_none()));
+        assert!(!is_open(&workspace, cx));
 
         show(&workspace, cx);
-        cx.dispatch_action(menu::SelectNext);
-        cx.dispatch_action(menu::Confirm);
+        // Shift-Tab from the filter wraps to the last button.
+        cx.simulate_keystrokes("shift-tab enter");
         cx.run_until_parked();
         assert_eq!(*seen.borrow(), ["workspace::Open", "git::Clone"]);
     }
@@ -1068,13 +1386,13 @@ mod tests {
         // The switcher was built after the cache was set: cached branch before any read.
         set_recent(&workspace, &["/code/b", "/code/c"], cx);
         let before = rows(&workspace, cx);
-        assert_eq!(before[5], "b, /code/b");
-        assert_eq!(before[6], "c, /code/c, branch cached");
+        assert_eq!(before[3], "b, /code/b");
+        assert_eq!(before[4], "c, /code/c, branch cached");
         cx.run_until_parked();
         let after = rows(&workspace, cx);
-        assert_eq!(after[5], "b, /code/b, branch master");
+        assert_eq!(after[3], "b, /code/b, branch master");
         // Detection replaced the cached entry with what is on disk.
-        assert_eq!(after[6], "c, /code/c");
+        assert_eq!(after[4], "c, /code/c");
     }
 
     #[gpui::test]
@@ -1219,7 +1537,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             rows(&workspace, cx),
-            ["# Recent Projects", "charlie, /code/charlie"]
+            ["# Recent projects", "charlie, /code/charlie"]
         );
         assert_eq!(selected(&workspace, cx), 1);
     }
@@ -1270,10 +1588,10 @@ mod tests {
         assert!(multi.read_with(cx, |multi, _| multi.workspaces().count() == 2));
         show(&second, cx);
         assert_eq!(
-            rows(&second, cx)[..4],
-            ["Open…", "Clone", "# Open Projects", "app, /code/app"]
+            rows(&second, cx)[..2],
+            ["# Windows", "app, /code/app, this window"]
         );
-        select_row(&second, 3, cx);
+        select_row(&second, 1, cx);
         cx.dispatch_action(menu::Confirm);
         cx.run_until_parked();
         assert!(multi.read_with(cx, |multi, _| multi.workspace() == &second));
@@ -1293,7 +1611,7 @@ mod tests {
         });
         show(&second, cx);
         let before = windows(cx);
-        select_row(&second, 3, cx);
+        select_row(&second, 1, cx);
         cx.dispatch_action(menu::SecondaryConfirm);
         cx.run_until_parked();
         assert_eq!(windows(cx), before + 1);
@@ -1309,7 +1627,7 @@ mod tests {
         set_recent(&workspace, &["/code/b"], cx);
         cx.run_until_parked();
         let before = windows(cx);
-        select_row(&workspace, 5, cx);
+        select_row(&workspace, 3, cx);
         cx.dispatch_action(menu::SecondaryConfirm);
         cx.run_until_parked();
         assert_eq!(windows(cx), before + 1);
@@ -1317,24 +1635,20 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_footer_rows_dispatch_remote_and_recent(cx: &mut TestAppContext) {
+    async fn test_popup_holds_only_the_board_rows(cx: &mut TestAppContext) {
         init_test(cx);
         let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
         let seen = actions_seen(cx);
-        // Last row: More…; the one before: Open Remote….
-        cx.dispatch_action(menu::SelectPrevious);
-        cx.dispatch_action(menu::Confirm);
-        cx.run_until_parked();
-        assert_eq!(*seen.borrow(), ["projects::OpenRecent"]);
-        show(&workspace, cx);
-        cx.dispatch_action(menu::SelectPrevious);
-        cx.dispatch_action(menu::SelectPrevious);
-        cx.dispatch_action(menu::Confirm);
-        cx.run_until_parked();
+        // Open Remote and More live in the File menu only.
         assert_eq!(
-            *seen.borrow(),
-            ["projects::OpenRecent", "projects::OpenRemote"]
+            rows(&workspace, cx),
+            ["# Windows", "app, /code/app, this window"]
         );
+        // The last selectable row is a project: Enter on it opens no dialog.
+        cx.dispatch_action(menu::SelectPrevious);
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        assert_eq!(*seen.borrow(), Vec::<&str>::new());
     }
 
     #[gpui::test]
@@ -1358,13 +1672,15 @@ mod tests {
     async fn test_selection_survives_the_recent_list_landing(cx: &mut TestAppContext) {
         init_test(cx);
         let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
-        // The user moved to the last row (More…) before the database answered.
-        cx.dispatch_action(menu::SelectPrevious);
-        assert_eq!(selected(&workspace, cx), 5);
         set_recent(&workspace, &["/code/b", "/code/c"], cx);
         cx.run_until_parked();
-        assert_eq!(selected(&workspace, cx), 8);
-        assert_eq!(rows(&workspace, cx)[8], "More");
+        // The user moved to the last row before the list changed under them.
+        cx.dispatch_action(menu::SelectPrevious);
+        assert_eq!(selected(&workspace, cx), 4);
+        set_recent(&workspace, &["/code/d", "/code/b", "/code/c"], cx);
+        cx.run_until_parked();
+        assert_eq!(selected(&workspace, cx), 5);
+        assert_eq!(rows(&workspace, cx)[5], "c, /code/c");
     }
 
     #[gpui::test]
@@ -1380,7 +1696,7 @@ mod tests {
         });
         cx.run_until_parked();
         let seen = actions_seen(cx);
-        select_row(&workspace, 5, cx);
+        select_row(&workspace, 3, cx);
         cx.dispatch_action(menu::Confirm);
         cx.run_until_parked();
         // Upstream's remote open path ran; the Recent Projects modal was not asked for.
@@ -1406,5 +1722,517 @@ mod tests {
         cx.dispatch_action(ToggleProjectSwitcher);
         cx.run_until_parked();
         assert!(!open(cx));
+    }
+
+    fn is_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+        workspace.read_with(cx, |w, cx| w.active_modal::<TestModal>(cx).is_some())
+    }
+
+    /// The shipped keymaps, so keys and key caps are the real ones.
+    fn bind_keymaps(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            for path in ["keymaps/default-macos.json", "keymaps/zenith.json"] {
+                let bindings = settings::KeymapFile::load_asset_allow_partial_failure(path, cx)
+                    .expect("keymap");
+                cx.bind_keys(bindings);
+            }
+        });
+        cx.run_until_parked();
+    }
+
+    /// Reopens the switcher in a window of this size, at a 16 px UI font.
+    fn show_at(workspace: &Entity<Workspace>, width: f32, height: f32, cx: &mut VisualTestContext) {
+        close(workspace, cx);
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store
+                    .set_user_settings(r#"{"ui_font_size": 16}"#, cx)
+                    .result()
+                    .expect("valid settings");
+            });
+        });
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        show(workspace, cx);
+    }
+
+    fn bounds(selector: &'static str, cx: &mut VisualTestContext) -> gpui::Bounds<Pixels> {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not drawn"))
+    }
+
+    fn has(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+        cx.debug_bounds(selector).is_some()
+    }
+
+    async fn laravel_fs(cx: &mut TestAppContext) -> Arc<FakeFs> {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/code",
+            serde_json::json!({
+                "app": {},
+                "crm": {
+                    "artisan": "",
+                    ".git": { "HEAD": "ref: refs/heads/feat/invoices\n" },
+                },
+            }),
+        )
+        .await;
+        fs
+    }
+
+    #[gpui::test]
+    async fn test_board_sizes_at_1000_by_700(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        bind_keymaps(cx);
+        show_at(&workspace, 1000., 700., cx);
+        assert_eq!(bounds("zenith-switcher-top", cx).size.width, px(640.));
+        let field = bounds("zenith-switcher-field", cx);
+        assert_eq!(field.size.height, px(30.));
+        assert_eq!(field.size.width, px(620.));
+        assert_eq!(bounds("zenith-switcher-header-0", cx).size.height, px(25.));
+        assert_eq!(bounds("zenith-switcher-row-1", cx).size.height, px(44.));
+        assert_eq!(bounds("zenith-switcher-row-1", cx).size.width, px(632.));
+        assert_eq!(
+            bounds("zenith-switcher-avatar-1", cx).size,
+            size(px(24.), px(24.))
+        );
+        assert_eq!(bounds("zenith-switcher-open", cx).size.height, px(32.));
+        assert!(has("zenith-switcher-filter-key-⌥⇧⌘K", cx));
+    }
+
+    #[gpui::test]
+    async fn test_rows_for_one_window_and_two_recents(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        set_recent(&workspace, &["/code/b", "/code/c"], cx);
+        cx.run_until_parked();
+        assert_eq!(
+            rows(&workspace, cx),
+            [
+                "# Windows",
+                "app, /code/app, this window",
+                "# Recent projects",
+                "b, /code/b",
+                "c, /code/c",
+            ]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_laravel_recent_row_shows_framework_and_branch_on_one_row(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = laravel_fs(cx).await;
+        let (workspace, cx) = open_switcher(fs, cx).await;
+        show_at(&workspace, 1000., 700., cx);
+        set_recent(&workspace, &["/code/crm"], cx);
+        cx.run_until_parked();
+        assert_eq!(
+            rows(&workspace, cx)[3],
+            "crm, /code/crm, Laravel, branch feat/invoices"
+        );
+        let row = bounds("zenith-switcher-row-3", cx);
+        assert_eq!(row.size.height, px(44.));
+        let badge = bounds("zenith-switcher-badge-3", cx);
+        let branch = bounds("zenith-switcher-branch-3", cx);
+        assert_eq!(badge.size.height, px(18.));
+        assert!(row.contains(&badge.center()));
+        assert!(row.contains(&branch.center()));
+        assert!(badge.right() < branch.left());
+        assert!((badge.center().y - branch.center().y).abs() <= px(1.));
+        // A window row has neither.
+        assert!(!has("zenith-switcher-badge-1", cx));
+    }
+
+    #[gpui::test]
+    async fn test_narrow_popup_drops_the_branch_before_the_badge(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = laravel_fs(cx).await;
+        let (workspace, cx) = open_switcher(fs, cx).await;
+        show_at(&workspace, 440., 700., cx);
+        set_recent(&workspace, &["/code/crm"], cx);
+        cx.run_until_parked();
+        assert_eq!(bounds("zenith-switcher-top", cx).size.width, px(408.));
+        assert!(has("zenith-switcher-badge-3", cx));
+        assert!(!has("zenith-switcher-branch-3", cx));
+        show_at(&workspace, 360., 700., cx);
+        set_recent(&workspace, &["/code/crm"], cx);
+        cx.run_until_parked();
+        assert!(!has("zenith-switcher-badge-3", cx));
+        assert!(!has("zenith-switcher-branch-3", cx));
+    }
+
+    #[gpui::test]
+    async fn test_only_the_project_on_screen_says_this_window(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code", serde_json::json!({ "app": {}, "other": {} }))
+            .await;
+        let other = Project::test(fs.clone(), [Path::new("/code/other")], cx).await;
+        let (first, cx) = open_switcher(fs, cx).await;
+        close(&first, cx);
+        let second = multi(cx).update_in(cx, |multi, window, cx| {
+            multi.test_add_workspace(other, window, cx)
+        });
+        show(&second, cx);
+        assert_eq!(
+            rows(&second, cx),
+            [
+                "# Windows",
+                "app, /code/app",
+                "other, /code/other, this window",
+            ]
+        );
+        assert!(!has("zenith-switcher-this-window-1", cx));
+        assert!(has("zenith-switcher-switch-1", cx));
+        assert!(has("zenith-switcher-this-window-2", cx));
+        assert!(!has("zenith-switcher-switch-2", cx));
+    }
+
+    #[gpui::test]
+    async fn test_footer_buttons_dispatch_open_new_window_and_clone(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        let seen = actions_seen(cx);
+        for selector in [
+            "zenith-switcher-open",
+            "zenith-switcher-new-window",
+            "zenith-switcher-clone",
+        ] {
+            if !is_open(&workspace, cx) {
+                show(&workspace, cx);
+            }
+            let button = bounds(selector, cx);
+            cx.simulate_click(button.center(), Default::default());
+            cx.run_until_parked();
+            assert!(!is_open(&workspace, cx), "{selector}");
+        }
+        assert_eq!(
+            *seen.borrow(),
+            ["workspace::Open", "workspace::NewWindow", "git::Clone"]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_tab_keeps_the_popup_open_and_escape_closes_it(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        bind_keymaps(cx);
+        let filter = picker(&workspace, cx).read_with(cx, |picker, cx| picker.focus_handle(cx));
+        let switcher_focus = switcher(&workspace, cx).read_with(cx, |s, cx| s.focus_handle(cx));
+        cx.update(|window, _| assert!(filter.is_focused(window)));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert!(is_open(&workspace, cx));
+        cx.update(|window, cx| {
+            assert!(!filter.is_focused(window));
+            assert!(switcher_focus.contains_focused(window, cx));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!is_open(&workspace, cx));
+        let workspace_focus = workspace.read_with(cx, |w, cx| w.focus_handle(cx));
+        cx.update(|window, cx| assert!(workspace_focus.contains_focused(window, cx)));
+    }
+
+    #[gpui::test]
+    async fn test_popup_fits_a_600px_window(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        show_at(&workspace, 600., 700., cx);
+        assert_eq!(bounds("zenith-switcher-top", cx).size.width, px(568.));
+        let popup = bounds("zenith-switcher", cx);
+        assert!(popup.left() >= px(0.), "{popup:?}");
+        assert!(popup.right() <= px(600.), "{popup:?}");
+    }
+
+    #[gpui::test]
+    async fn test_switch_key_shows_only_with_one_other_window(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code", serde_json::json!({ "app": {}, "b": {}, "c": {} }))
+            .await;
+        let b = Project::test(fs.clone(), [Path::new("/code/b")], cx).await;
+        let c = Project::test(fs.clone(), [Path::new("/code/c")], cx).await;
+        let (workspace, cx) = open_switcher(fs, cx).await;
+        bind_keymaps(cx);
+        close(&workspace, cx);
+        cx.cx
+            .add_window(|window, cx| MultiWorkspace::test_new(b, window, cx));
+        cx.run_until_parked();
+        show(&workspace, cx);
+        assert_eq!(rows(&workspace, cx)[2], "b, /code/b");
+        assert!(has("zenith-switcher-switch-2", cx));
+        assert!(has("zenith-switcher-row-key-⌥⌘`", cx));
+        close(&workspace, cx);
+        cx.cx
+            .add_window(|window, cx| MultiWorkspace::test_new(c, window, cx));
+        cx.run_until_parked();
+        show(&workspace, cx);
+        assert!(has("zenith-switcher-switch-2", cx));
+        assert!(!has("zenith-switcher-row-key-⌥⌘`", cx));
+    }
+
+    /// The title-bar button's host: a popover, with no modal layer to manage its focus.
+    struct PopoverHost {
+        workspace: WeakEntity<Workspace>,
+        focus: FocusHandle,
+        handle: PopoverMenuHandle<ProjectSwitcher>,
+        built: Rc<RefCell<Option<Entity<ProjectSwitcher>>>>,
+    }
+
+    impl Render for PopoverHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (workspace, focus) = (self.workspace.clone(), self.focus.clone());
+            let built = self.built.clone();
+            PopoverMenu::new("switcher-popover")
+                .with_handle(self.handle.clone())
+                .menu(move |window, cx| {
+                    let switcher = project_switcher(
+                        workspace.clone(),
+                        vec![],
+                        None,
+                        focus.clone(),
+                        window,
+                        cx,
+                    );
+                    *built.borrow_mut() = Some(switcher.clone());
+                    Some(switcher)
+                })
+                .trigger(Button::new("switcher-trigger", "Project"))
+        }
+    }
+
+    #[gpui::test]
+    async fn test_title_bar_popover_survives_tab_and_closes_when_focus_leaves(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        bind_keymaps(cx);
+        close(&workspace, cx);
+        let handle = PopoverMenuHandle::<ProjectSwitcher>::default();
+        let (focus, weak) = workspace.read_with(cx, |w, cx| (w.focus_handle(cx), w.weak_handle()));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let host = cx.new(|_| PopoverHost {
+                workspace: weak,
+                focus: focus.clone(),
+                handle: handle.clone(),
+                built: Default::default(),
+            });
+            workspace.set_titlebar_item(host.into(), window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| handle.show(window, cx));
+        cx.run_until_parked();
+        assert!(handle.is_deployed());
+        assert!(has("zenith-switcher-field", cx));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert!(
+            handle.is_deployed(),
+            "Tab to a footer button closed the popover"
+        );
+        cx.update(|window, cx| focus.focus(window, cx));
+        cx.run_until_parked();
+        assert!(!handle.is_deployed(), "focus left and the popover stayed");
+    }
+
+    #[gpui::test]
+    async fn test_tab_walks_all_the_footer_buttons(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        bind_keymaps(cx);
+        let seen = actions_seen(cx);
+        let mut expected = Vec::new();
+        for (keys, action) in [
+            ("tab enter", "workspace::Open"),
+            ("tab tab enter", "workspace::NewWindow"),
+            ("tab tab tab enter", "git::Clone"),
+            ("shift-tab shift-tab enter", "workspace::NewWindow"),
+        ] {
+            if !is_open(&workspace, cx) {
+                show(&workspace, cx);
+            }
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            expected.push(action);
+            assert_eq!(*seen.borrow(), expected, "{keys}");
+        }
+        show(&workspace, cx);
+        let filter = picker(&workspace, cx).read_with(cx, |picker, cx| picker.focus_handle(cx));
+        cx.simulate_keystrokes("tab tab tab tab");
+        cx.run_until_parked();
+        assert!(is_open(&workspace, cx));
+        cx.update(|window, _| assert!(filter.is_focused(window), "Tab did not wrap"));
+    }
+
+    #[gpui::test]
+    async fn test_cmd_enter_on_a_footer_button_runs_that_button(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = fs_with_projects(cx).await;
+        let (workspace, cx) = open_switcher(fs, cx).await;
+        bind_keymaps(cx);
+        let seen = actions_seen(cx);
+        let mut expected = Vec::new();
+        let before = windows(cx);
+        for (keys, action) in [
+            ("tab cmd-enter", "workspace::Open"),
+            ("tab tab cmd-enter", "workspace::NewWindow"),
+            ("tab tab tab cmd-enter", "git::Clone"),
+        ] {
+            close(&workspace, cx);
+            show(&workspace, cx);
+            set_recent(&workspace, &["/code/b"], cx);
+            cx.run_until_parked();
+            // The highlighted row is a recent project, which cmd-enter would open.
+            cx.simulate_keystrokes("down");
+            assert_eq!(selected(&workspace, cx), 3);
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            expected.push(action);
+            assert_eq!(*seen.borrow(), expected, "{keys}");
+            assert_eq!(windows(cx), before, "{keys}");
+            assert!(!project_open("/code/b", cx), "{keys}");
+            assert!(!is_open(&workspace, cx), "{keys}");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_reopen_last_picker_brings_the_switcher_back(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        close(&workspace, cx);
+        bind_keymaps(cx);
+        let open = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |w, cx| w.active_modal::<ProjectSwitcher>(cx))
+        };
+        cx.dispatch_action(ToggleProjectSwitcher);
+        cx.run_until_parked();
+        assert!(open(cx).is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(open(cx).is_none());
+        cx.dispatch_action(workspace::ReopenLastPicker);
+        cx.run_until_parked();
+        let switcher = open(cx).expect("the switcher is reopened");
+        let filter = switcher.read_with(cx, |switcher, cx| match &switcher.body {
+            Body::Zenith(picker) => picker.focus_handle(cx),
+            Body::Upstream(_) => panic!("upstream body"),
+        });
+        cx.update(|window, _| assert!(filter.is_focused(window)));
+    }
+
+    #[gpui::test]
+    async fn test_resizing_the_window_refits_the_popup(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = laravel_fs(cx).await;
+        let (workspace, cx) = open_switcher(fs, cx).await;
+        show_at(&workspace, 1000., 700., cx);
+        set_recent(&workspace, &["/code/crm"], cx);
+        cx.run_until_parked();
+        assert_eq!(bounds("zenith-switcher-top", cx).size.width, px(640.));
+        assert!(has("zenith-switcher-branch-3", cx));
+        for (window_width, width, badge, branch) in [
+            (500., 468., true, false),
+            (360., 328., false, false),
+            (1000., 640., true, true),
+        ] {
+            cx.simulate_resize(size(px(window_width), px(700.)));
+            cx.run_until_parked();
+            assert_eq!(bounds("zenith-switcher-top", cx).size.width, px(width));
+            let popup = bounds("zenith-switcher", cx);
+            assert!(popup.left() >= px(0.), "{popup:?}");
+            assert!(popup.right() <= px(window_width), "{popup:?}");
+            assert_eq!(has("zenith-switcher-badge-3", cx), badge, "{window_width}");
+            assert_eq!(
+                has("zenith-switcher-branch-3", cx),
+                branch,
+                "{window_width}"
+            );
+        }
+    }
+
+    const SIX: [&str; 6] = [
+        "/code/b", "/code/c", "/code/d", "/code/e", "/code/f", "/code/g",
+    ];
+
+    fn assert_footer_inside(height: f32, cx: &mut VisualTestContext) {
+        let field = bounds("zenith-switcher-field", cx);
+        assert!(field.top() >= px(0.), "field {field:?}");
+        for selector in [
+            "zenith-switcher-open",
+            "zenith-switcher-new-window",
+            "zenith-switcher-clone",
+        ] {
+            let button = bounds(selector, cx);
+            assert!(
+                button.top() >= field.bottom() && button.bottom() <= px(height),
+                "{selector} {button:?} in a window {height} high"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_short_window_keeps_the_footer_on_screen(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        for (width, height) in [(1000., 420.), (360., 420.), (1000., 360.)] {
+            show_at(&workspace, width, height, cx);
+            set_recent(&workspace, &SIX, cx);
+            cx.run_until_parked();
+            assert_footer_inside(height, cx);
+            // The list still scrolls to its last row.
+            cx.dispatch_action(menu::SelectPrevious);
+            cx.run_until_parked();
+            let last = bounds("zenith-switcher-row-8", cx);
+            assert!(
+                last.bottom() <= bounds("zenith-switcher-open", cx).top(),
+                "{last:?}"
+            );
+        }
+        // A tall window is not stretched to the cap.
+        show_at(&workspace, 1000., 1000., cx);
+        set_recent(&workspace, &SIX, cx);
+        cx.run_until_parked();
+        let gap =
+            bounds("zenith-switcher-open", cx).top() - bounds("zenith-switcher-row-8", cx).bottom();
+        assert!(gap <= px(20.), "{gap:?}");
+    }
+
+    #[gpui::test]
+    async fn test_short_window_keeps_the_popover_footer_on_screen(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        close(&workspace, cx);
+        let handle = PopoverMenuHandle::<ProjectSwitcher>::default();
+        let built: Rc<RefCell<Option<Entity<ProjectSwitcher>>>> = Default::default();
+        let (focus, weak) = workspace.read_with(cx, |w, cx| (w.focus_handle(cx), w.weak_handle()));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let host = cx.new(|_| PopoverHost {
+                workspace: weak,
+                focus,
+                handle: handle.clone(),
+                built: built.clone(),
+            });
+            workspace.set_titlebar_item(host.into(), window, cx);
+        });
+        for height in [420., 360.] {
+            cx.update(|_, cx| handle.hide(cx));
+            cx.simulate_resize(size(px(1000.), px(height)));
+            cx.run_until_parked();
+            cx.update(|window, cx| handle.show(window, cx));
+            cx.run_until_parked();
+            let switcher = built.borrow().clone().expect("built");
+            let recent = SIX.iter().map(|path| recent(path)).collect();
+            switcher.update_in(cx, |switcher, window, cx| {
+                switcher.set_recent(recent, window, cx)
+            });
+            cx.run_until_parked();
+            assert_footer_inside(height, cx);
+        }
     }
 }

@@ -8,7 +8,7 @@ use gpui::{App, Entity, ScrollHandle, TaskExt, prelude::*};
 use language::language_settings::AllLanguageSettings;
 
 use settings::Settings as _;
-use ui::{ConfiguredApiCard, ContextMenu, DropdownMenu, DropdownStyle, prelude::*};
+use ui::{ConfiguredApiCard, ContextMenu, DropdownStyle, prelude::*};
 use workspace::AppState;
 
 const OLLAMA_API_URL_PLACEHOLDER: &str = "http://localhost:11434";
@@ -17,6 +17,7 @@ const OLLAMA_MODEL_PLACEHOLDER: &str = "qwen2.5-coder:3b-base";
 const OPEN_AI_COMPATIBLE_API_URL_PLACEHOLDER: &str = "http://localhost:8080/v1/completions";
 const OPEN_AI_COMPATIBLE_MODEL_PLACEHOLDER: &str = "qwen2.5-coder:3b-base";
 
+use crate::zenith_pages::DropdownMenu;
 use crate::{
     SettingField, SettingItem, SettingsFieldMetadata, SettingsPageItem, SettingsWindow, USER,
     components::{SettingsInputField, SettingsSectionHeader},
@@ -112,7 +113,7 @@ fn render_provider_dropdown(window: &mut Window, cx: &mut App) -> AnyElement {
             };
             let is_current = provider == current_provider;
 
-            menu = menu.toggleable_entry(name, is_current, IconPosition::Start, None, {
+            menu = menu.toggleable_entry(name, is_current, IconPosition::End, None, {
                 let fs = fs.clone();
                 move |_, cx| {
                     set_completion_provider(fs.clone(), cx, provider);
@@ -149,6 +150,7 @@ fn render_provider_dropdown(window: &mut Window, cx: &mut App) -> AnyElement {
                     DropdownMenu::new("provider-dropdown", current_provider_name, menu)
                         .tab_index(0)
                         .style(DropdownStyle::Outlined)
+                        .aria_label("Provider")
                         .attach(gpui::Anchor::BottomRight),
                 ),
         )

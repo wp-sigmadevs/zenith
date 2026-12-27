@@ -20,13 +20,14 @@ pub(super) fn key_visible(focus_inside: bool, keyboard: bool, accessible_mode: b
 }
 
 /// Board: 16 px semibold.
-pub(crate) fn page_title(title: &'static str) -> impl IntoElement {
+pub(crate) fn page_title(title: impl Into<SharedString>) -> impl IntoElement {
+    let title = title.into();
     div()
-        .id((ElementId::from(title), "page-title"))
+        .id((ElementId::from(title.clone()), "page-title"))
         .debug_selector(|| "zenith-settings-page-title".into())
         .role(Role::Heading)
         .aria_level(1)
-        .aria_label(title)
+        .aria_label(title.clone())
         .mt_2()
         .mb_3()
         .child(

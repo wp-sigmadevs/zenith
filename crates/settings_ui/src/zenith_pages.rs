@@ -6,10 +6,10 @@ mod nav;
 mod row;
 pub(crate) mod select;
 
-pub(crate) use header::{Segment, file_trough, page_frame};
+pub(crate) use header::{Segment, file_trough, page_frame, sub_page_switch, sub_page_title};
 pub(crate) use nav::{NavRow, nav_footer, nav_frame, search_box};
 pub(crate) use row::{page_title, section_label};
-pub(crate) use select::picker_trigger;
+pub(crate) use select::{DropdownMenu, picker_trigger};
 
 use crate::{
     ActionLink, SettingField, SettingItem, SettingsFieldMetadata, SettingsPageItem, SettingsUiFile,

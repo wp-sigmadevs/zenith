@@ -4,7 +4,7 @@ The only brief. The one before it: `git show 3aec534b13:.claude/handoff-8f266f42
 
 ### Resume With
 
-> Continue Zenith from `.claude/handoff-8f266f42-c9a1-49bb-aa3e-5b54d4cb7ecc.md` on the office Mac, branch `ui/boards-batch-1`. The first batch of board work is uncommitted in the working tree. Do "Next" in order, commit phase by phase, push only on my word.
+> Continue Zenith from `.claude/handoff-8f266f42-c9a1-49bb-aa3e-5b54d4cb7ecc.md` on branch `ui/boards-batch-1`. The first batch of board work is committed as one work-in-progress commit, not finished. Do "Next" in order, commit phase by phase, push only on my word.
 
 ### Start With
 
@@ -19,7 +19,7 @@ none. Read this file, then `git status --short`.
 | Plans and owner decisions for the batch | `project-docs/plan/ui/README.md`, line "Board batch 2026-12-27", pushed |
 | Office task 1 (private item) | on its own LOCAL branch, not in this batch. Do not push, merge or describe it until the owner says so; one open point waits for the owner |
 
-### In Flight (uncommitted, this Mac only)
+### In Flight (committed together as work in progress on the owner's word, NOT finished)
 
 Clippy (`--all-targets -D warnings`) is clean for all 16 crates of the batch. No file is left in a broken test state.
 
@@ -37,7 +37,6 @@ Panel review, round 1 (Opus, read from code, not run). Laravel, Next.js, Agent r
 
 - **MUST**, `wp_hooks_panel.rs` `render_row`: at the default 340 px a long file name squeezes the callback to nothing and cuts off the line number. Let the file name truncate, keep `:line` in a `flex_none` child, give the callback at least 25 %. Test the callback's bounds with `class-wc-rest-orders-controller.php:120`; `Assets.php:18` still shows in full.
 - **SHOULD**, `zenith_problems.rs:657`, `zenith_todo.rs:1372`: toolbar lines use `bg_ring_for`, which equals the panel background in light and some dark themes. Use `border_variant` there.
-- **SHOULD**, `Cargo.lock`: commit the `zenith_local_history` line with that crate's `Cargo.toml`, or `--locked` builds fail.
 - Small, `zenith_problems.rs`: line number box `.w(px(48.))`; `.min_w` for large UI fonts.
 
 ### Next
@@ -107,11 +106,11 @@ none. Only the main checkout.
 
 ### Files Touched
 
-Uncommitted: the In Flight table. Notes: `fork-findings.md` (2026-12-27 office), `project-docs/HANDOFF.md` §2, `.claude/agent-memory/gpui-ui-engineer/gpui-custom-row-facts.md`.
+The work-in-progress commit: the In Flight table. Notes: `fork-findings.md` (2026-12-27 office), `project-docs/HANDOFF.md` §2, `.claude/agent-memory/gpui-ui-engineer/gpui-custom-row-facts.md`.
 
 ### Issues
 
 - **BROKEN:** 3 zenith_search tests (Next 1); WordPress rows and Problems/TODO lines (panel review). Fix: not done.
 - **NOT DONE:** app check, reviews, red proof of the dialog, phases 3 to 5. Dialog keys (cmd-up, shift-cmd-., right) and keyboard use of its folder rows come with chunk C.
 - **UNKNOWN:** nothing of this batch was seen in the running app.
-- **RISK:** the unfinished code exists only on this Mac. Do not delete `target/`.
+- **RISK:** the branch holds unreviewed code and 3 failing tests. Do not merge it before Next 1 to 5. The fix diffs and queue scripts are only in `target/` on the office Mac.

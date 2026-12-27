@@ -711,3 +711,26 @@ async fn test_pending_buffer_ids_lists_the_agent_changed_file_until_kept(cx: &mu
             .is_empty()
     );
 }
+
+#[gpui::test]
+async fn test_file_rows_are_28_px_and_the_header_36_px(cx: &mut TestAppContext) {
+    use gpui::BorrowAppContext as _;
+
+    let (setup, _workspace, cx) = setup_in_workspace(cx).await;
+    cx.update(|_, cx| {
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store
+                .update_user_settings(cx, |content| content.theme.ui_font_size = Some(16.0.into()));
+        });
+    });
+    cx.dispatch_action(ToggleFocus);
+    cx.run_until_parked();
+    run_turn(&setup, "one\n", cx).await;
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let height = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.debug_bounds(selector).expect(selector).size.height
+    };
+    // Board 63 `.fx`: 28 px, not the 24 px of the other tool windows.
+    assert_eq!(height(cx, "zenith-agent-review-row-1"), gpui::px(28.));
+    assert_eq!(height(cx, "zenith-agent-review-header"), gpui::px(36.));
+}
