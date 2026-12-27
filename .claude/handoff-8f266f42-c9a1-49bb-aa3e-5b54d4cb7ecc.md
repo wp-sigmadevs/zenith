@@ -1,84 +1,117 @@
-## Handoff — Zenith — 2026-12-27 evening, office
+## Handoff — Zenith — 2026-12-27, 18:32, office
 
 The only brief. The one before it: `git show 3aec534b13:.claude/handoff-8f266f42-c9a1-49bb-aa3e-5b54d4cb7ecc.md` (its Issues list and working rules still hold).
 
 ### Resume With
 
-> Read this file. We are on `ui/boards-batch-1` on the office Mac. Phase 1 is written and uncommitted in the working tree. Do Next in order.
+> Continue Zenith from `.claude/handoff-8f266f42-c9a1-49bb-aa3e-5b54d4cb7ecc.md` on the office Mac, branch `ui/boards-batch-1`. The first batch of board work is uncommitted in the working tree. Do "Next" in order, commit phase by phase, push only on my word.
 
-### Branches
+### Start With
 
-- `ui/boards-batch-1`: collects this batch, one commit per phase, then merges into `ui/00-design-tokens` on the owner's word. GitHub Desktop is open on this Mac and can push it too.
-- Task 1 of `.claude/office-tasks-2026-12-27.md` (private item): done, on its own LOCAL branch, not in this batch. Do not push, merge or describe it until the owner says so. One open point waits for the owner.
+none. Read this file, then `git status --short`.
 
 ### Done
 
 | What | State |
 |---|---|
-| Held Enter in the tool permission menus, font picker test (tasks 2 and 4) | `ca8ef09b72`, pushed |
-| Find in Files, Usages, New… (boards 17, 67, 72, 73) | `d248e2f413`, pushed |
+| Held Enter in the tool permission menus, font picker test (office tasks 2 and 4) | `ca8ef09b72`, pushed, Opus SHIP |
+| Find in Files, Usages, New… (boards 17, 67, 72, 73) | `d248e2f413`, pushed, Opus SHIP |
+| Plans and owner decisions for the batch | `project-docs/plan/ui/README.md`, line "Board batch 2026-12-27", pushed |
+| Office task 1 (private item) | on its own LOCAL branch, not in this batch. Do not push, merge or describe it until the owner says so; one open point waits for the owner |
 
-### In Flight (uncommitted, office Mac only; state at 18:00)
+### In Flight (uncommitted, this Mac only)
 
-| Work | Where | State |
-|---|---|---|
-| Rows and headers in six panels (P5) | zenith_wordpress, laravel, nextjs, todo, problems, agent_review, Cargo.lock | 183 tests pass, clippy clean, Opus review started |
-| Project switcher (P4 A, board 15) | zenith_title_bar, zenith_ui badge and button, zenith_welcome view, icon | review round 1 fixes written, 6 tests seen failing first; green run and clippy, then review of the fix diff |
-| Recover, nav bar, preview height 214 (P2, P3) | zenith_local_history, zenith_navbar, zenith_search | the same |
-| Settings dropdowns, "+N", sub-page header (task 3) | settings_ui, zenith_ui field.rs | written, failing runs done; full run, clippy, Opus review |
-| Open Project dialog (P4 B) | zenith_welcome open_dialog, zenith.rs, one zed.rs line | 107 tests pass, 1 failed (`every_part_has_a_role_and_a_name`); its verify run was cancelled for the shutdown; T2 reviews to do |
+Clippy (`--all-targets -D warnings`) is clean for all 16 crates of the batch. No file is left in a broken test state.
 
-The round 1 fixes of the switcher, Recover and nav bar, and the last `header.rs` import in settings_ui, were never compiled. Every file is in its final state (no test sabotage left). A copy of all of it: `target/zenith-session-2026-12-27/worktree-all.patch` and `untracked.tar`.
+| Work | Where | Tests | Left |
+|---|---|---|---|
+| Project switcher (board 15) | zenith_title_bar, zenith_ui `badge.rs` `button.rs`, zenith_welcome `view.rs`, `assets/icons/zenith_window.svg` | 139 pass | Opus review of the fix diff `switcher-fix1.diff` |
+| Recover | zenith_local_history (+ its `Cargo.lock` line) | 112 pass | Opus review of the fix diff `popups-fix1.diff` |
+| Nav bar | zenith_navbar | 22 pass | the same diff |
+| Find preview 210 to 214 px | zenith_search | 212 pass, 3 fail | Next 1, then the same diff |
+| Settings dropdowns, "+N", sub-page header (office task 3) | settings_ui, zenith_ui `field.rs` | 133 and 104 pass | first Opus review |
+| Rows and headers in six panels | zenith_wordpress, laravel, nextjs, todo, problems, agent_review, `Cargo.lock` | 183 pass | fixes below, then review of those |
+| Open Project dialog, chunk B | zenith_welcome `open_dialog*`, `open_choice.rs`, `zenith.rs`, one line in `zed.rs` | 108 pass | app check, red proof, Opus R1 and R2, security, performance, accessibility |
 
-Panel rows, Opus review round 1 (read from code, not run). Laravel, Next.js, Agent review: SHIP. To fix, each with a test, then review the fix diff:
+Panel review, round 1 (Opus, read from code, not run). Laravel, Next.js, Agent review: SHIP. To fix, each with a test:
 
-- MUST, `zenith_wordpress/src/wp_hooks_panel.rs` `render_row`: at the default 340 px a long file name squeezes the callback to nothing and cuts off the line number. Let the file name truncate, keep `:line` in a `flex_none` child, give the callback at least 25 %. Test the callback's bounds at 340 px with `class-wc-rest-orders-controller.php:120`; `Assets.php:18` still shows in full.
-- SHOULD, `zenith_problems.rs:657` and `zenith_todo.rs:1372`: the toolbar lines use `bg_ring_for`, which equals the panel background in light and some dark themes. Use `border_variant` there.
-- SHOULD, `Cargo.lock`: its `zenith_local_history` line belongs to the Recover commit. Commit it with that crate's `Cargo.toml`, or `--locked` builds fail.
-- Small: the line number box in Problems is `.w(px(48.))`; use `.min_w` as TODO does, for large UI fonts.
-
-Open Project dialog, builder's last report: the failing test was corrected (it counted a workspace button) but not run again. The `zed.rs` and `zenith.rs` lines were never compiled. No test is proven to fail without its guard yet: `od_sab.py` in the backup folder breaks one guard per test and does NOT restore, so copy `open_dialog.rs`, `view.rs` and `model.rs` first. To see it: `"use_system_path_prompts": false`, then cmd-O. Keys (cmd-up, shift-cmd-., right) and keyboard use of folder rows come with chunk C.
-
-**Update 18:21, replaces the older test states above:** with the switcher fixes and the corrected dialog test, `cargo test` passed: zenith_ui 104, zenith_title_bar 139, zenith_welcome 108, zenith_trust 90, 0 failed. Still open for the switcher: clippy, review of the fix diff, screenshots. Still open for the dialog: the app check (`cargo check -p zenith -p zed`), proof that its tests fail without their guards, reviews. Recover, nav bar and the last settings_ui import are still not compiled.
-
-**Update 18:23:** clippy (`--all-targets -D warnings`) is clean for all 16 crates of the batch, so Recover, nav bar and settings_ui compile too; only their test runs are missing. `zed.rs` and `zenith.rs` are not in that set and still need `cargo check -p zenith -p zed`.
-
-**Update 18:27:** Recover (112) and nav bar (22) tests pass. zenith_search: 212 pass, 3 FAIL after the preview height change 210 to 214: `test_card_fits_a_window_smaller_than_its_minimum`, `test_splitter_follows_the_pointer_in_a_popup_nobody_resized`, `test_splitter_height_outlives_the_popup_and_double_click_resets_it`. Only the uncommitted change is affected, not `d248e2f413`. Log: `p123-fix1-green.log` in the backup folder. Find the cause before touching any expected value.
+- **MUST**, `wp_hooks_panel.rs` `render_row`: at the default 340 px a long file name squeezes the callback to nothing and cuts off the line number. Let the file name truncate, keep `:line` in a `flex_none` child, give the callback at least 25 %. Test the callback's bounds with `class-wc-rest-orders-controller.php:120`; `Assets.php:18` still shows in full.
+- **SHOULD**, `zenith_problems.rs:657`, `zenith_todo.rs:1372`: toolbar lines use `bg_ring_for`, which equals the panel background in light and some dark themes. Use `border_variant` there.
+- **SHOULD**, `Cargo.lock`: commit the `zenith_local_history` line with that crate's `Cargo.toml`, or `--locked` builds fail.
+- Small, `zenith_problems.rs`: line number box `.w(px(48.))`; `.min_w` for large UI fonts.
 
 ### Next
 
-1. `git status --short`, then one combined test and clippy run over the crates above, then `cargo check --locked -p zenith -p zed`.
-2. Finish the reviews. Commit one feature at a time, by path.
-3. One `cargo build -p zed` (no bundle), screenshots against the boards, ux-reviewer.
-4. Shared parts first (S0 and K0 in the two panel plans, as one chunk), then the panels in parallel.
+1. The 3 zenith_search failures are old expected values built on 210: `popup.rs:464` 545 to 549 (449 + 100), `zenith_search.rs:8384` 250 to 254 (214 + 40), `:8975` 260 to 264 (214 + 50). After changing them run the whole crate: later lines of those tests have not run yet.
+2. `cargo check --locked -p zenith -p zed`: the dialog's two app lines were never compiled.
+3. Panel fixes above. Then the reviews in the table. Commit one feature at a time, by path.
+4. Dialog red proof: `od_sab.py` (backup folder) breaks one guard per test and does NOT restore. Copy `open_dialog.rs`, `view.rs`, `model.rs` first.
+5. One `cargo build --locked -p zed` (no bundle), run with `--user-data-dir <empty folder>`, screenshots against the boards, ux-reviewer. Dialog: `"use_system_path_prompts": false`, then cmd-O.
+6. Shared parts S0 and K0 (in the two panel plans) as one chunk, then phases 3 to 5: Problems and TODO; WordPress, Laravel, Next.js; Local History, Scratches, Agent review.
+7. Merge into `ui/00-design-tokens` on the owner's word. Beta.5 stays on hold.
 
-Plans and owner decisions: `project-docs/plan/ui/README.md`, line "Board batch 2026-12-27".
+### Decisions Made
 
-### Build queue
-
-`target/zenith-session-2026-12-27/` (git-ignored, this Mac only) holds the queue scripts, patches and red-run copies. `q.sh` runs one cargo job at a time, needs 30 GiB, builds one fixed set of 16 crates for every agent and runs only the requested tests. It points at the old session's scratchpad: change `S=` in `q.sh`, `merged.py` and `prune2*` first.
-
-### What Failed
-
-- Holding several of cargo's lock files by hand to clean `target/`: a deadlock. Take only `target/debug/.cargo-build-lock`.
-- A different `-p` list per agent: up to 7 copies of large libraries, 34 GiB in an hour.
-- Builds beside the Zed editor's rust-analyzer (4.5 GiB) and other Claude sessions: load over 400, a 15 minute job took over an hour.
-- Very long shell commands on the loaded Mac: the safety hook times out and blocks them. Use short ones.
+In `project-docs/plan/ui/feedback/2026-12-27-board-batch-decisions.md`. Working method, same day: one branch in the same checkout collects all agents' work (a worktree needs its own `target/`); a commit per phase without asking; one test build at the end; no new push without a word.
 
 ### Questions for the owner
 
-1. Two windows with projects of the same folder name look the same in the switcher. Show the path only then? Rec: yes.
-2. A second project in the same window says "Switch to window". Rec: "Switch to project".
-3. Preselect the first recent project, as the board draws it? Rec: yes.
-
-4. Sub-page heading for Edit Prediction: ours reads "AI › Configure Providers", board 102 "AI › Edit Prediction". Rec: the board.
-5. Problems and TODO no longer repeat their title under the dock tab row, and Problems lost its ⋮ and hide button there. OK? Rec: yes.
+1. Switcher: show the path when two open windows have the same folder name? Rec: yes.
+2. Switcher: a second project in the same window says "Switch to window". Rec: "Switch to project".
+3. Switcher: preselect the first recent project, as on the board? Rec: yes.
+4. Sub-page heading: ours "AI › Configure Providers", board 102 "AI › Edit Prediction". Rec: the board.
+5. Problems and TODO no longer repeat their title under the dock tabs, and Problems has no ⋮ and hide button there. Rec: keep it so.
 6. File group rows in Problems and TODO: 26 px on the board, 24 px in the token. Rec: 24.
+7. With the system file panel off, cmd-O opens one folder only; the old picker also opened files. Decide before a release.
+8. The open point of office task 1.
 
-7. With the system file panel turned off, cmd-O now opens one folder only; the old picker could also open files. Decide before a release.
+### What Failed
+
+- Cleaning `target/` while holding several of cargo's lock files: deadlock, about 10 minutes. Take only `target/debug/.cargo-build-lock`.
+- A different `-p` list per agent: up to 7 copies of large libraries, free disk 64 to 28 GiB.
+- Builds beside the Zed editor's rust-analyzer and other Claude sessions: load 350 to 670 on 8 cores.
+- Very long shell commands on the loaded Mac: the safety hook times out and blocks them. Use short ones.
+
+### Rejected, do not rebuild
+
+- Cargo `-Z feature-unification`: unstable flag. The fixed crate set in `merged.py` does the same job.
+- More Claude sessions on this Mac: they compete for the same 8 cores and 16 GB.
+
+### Measurements
+
+- Clippy over the 16 crates: 10 min 31 s under load (`p5-clippy.log`), 1 min 54 s later with a warmer cache and less load (`sw-fix1-clippy.log`). Not a like-for-like comparison.
+- Free disk at 18:31: 38 GiB. Floor for any build: 30.
+
+### Dead Ends
+
+none.
+
+### Open Questions (evidence needed)
+
+- How anything of this batch looks: only screenshots settle it.
+- After a permission menu opened by mouse, can a held Enter press the earlier control, or save a typed, unconfirmed pattern? Read from code only; an app check settles it.
+
+### Reproduce
+
+`target/zenith-session-2026-12-27/` (git-ignored) holds `q.sh`, `merged.py`, `prune2*`, all patches, fix diffs, `c2/`, `od_sab.py`, `p123-fix1-green.log`, and a copy of the unfinished work: `worktree-all.patch`, `untracked.tar`. The scripts point at the old scratchpad: change `S=` first.
+
+`q.sh <log name> cargo test --locked --offline -p <crate>`: one job at a time, stops under 30 GiB, prints `rc=`. It skips doctests, so the final gate also needs a plain `cargo test`.
+
+### Blockers
+
+none.
+
+### Worktrees
+
+none. Only the main checkout.
+
+### Files Touched
+
+Uncommitted: the In Flight table. Notes: `fork-findings.md` (2026-12-27 office), `project-docs/HANDOFF.md` §2, `.claude/agent-memory/gpui-ui-engineer/gpui-custom-row-facts.md`.
 
 ### Issues
 
+- **BROKEN:** 3 zenith_search tests (Next 1); WordPress rows and Problems/TODO lines (panel review). Fix: not done.
+- **NOT DONE:** app check, reviews, red proof of the dialog, phases 3 to 5. Dialog keys (cmd-up, shift-cmd-., right) and keyboard use of its folder rows come with chunk C.
 - **UNKNOWN:** nothing of this batch was seen in the running app.
-- **RISK:** after a permission menu opened by mouse, a held Enter can press the control that had the focus before, or save a typed, unconfirmed pattern (older problem, from reading the code). Fix: not done.
-- **NOT DONE:** phases 3 to 5: Problems, TODO, WordPress, Laravel, Next.js, Local History, Scratches, Agent review.
+- **RISK:** the unfinished code exists only on this Mac. Do not delete `target/`.

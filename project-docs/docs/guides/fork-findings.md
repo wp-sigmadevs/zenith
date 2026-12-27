@@ -730,3 +730,14 @@ caffeinate -i ./script/bundle-mac aarch64-apple-darwin
 - **gpui on Linux X11 always sends `is_held: false`**, so guards for held keys do nothing there.
 - **A gate script must fail when it skips a step.** With under 30 GiB free ours skipped all four and still returned 0. `grep` also treats a cargo test log as binary: use `grep -a`.
 - **After `Cargo.lock` changes, `--offline` fails until `cargo fetch --locked` has run once** on that Mac.
+
+### 2026-12-27 (office): board batch, shared builds
+- **A plain `div` row or button moves the focus on mouse down; `ButtonLike` does not**, because it calls `prevent_default`. Replacing one with custom markup needs `on_mouse_down` with `window.prevent_default()`, or Escape afterwards no longer returns to the editor (found in the nav bar). It also loses the pressed state for screen readers: set `aria_toggled` again.
+- **Buttons outside a dialog's own key context do not get Tab.** The switcher's footer needed `.key_context(DIALOG_CONTEXT)`; without it Tab stayed on the first button.
+- **Keep the busy state of a list row by its identity** (worktree id and path), not by its position. In Recover, a search moved the spinner to another file.
+- **A row with a name and a location:** the location must be able to shrink (`min_w_0`, `truncate`) with the line number in its own `flex_none` child. A location that cannot shrink takes the whole row in a narrow panel.
+- **`bg_ring_for` is a background colour.** It equals the panel background in light themes and in some dark ones, so it cannot draw a separator. Use `border_variant`.
+- **After changing a shared size, search for the values derived from it.** Preview 210 to 214 also changed 250, 260 and 545 in tests.
+- **`Cargo.lock` lines belong to the commit of their `Cargo.toml`.** With several features in one tree, stage the lock file by hunk, or a `--locked` build of that commit fails.
+- **Several agents, one `target/`:** cargo keeps a separate copy of a library for each set of features, and each `-p` list gives another set. Build one fixed crate set for everybody and run only the requested test binaries. To clean `target/` safely, hold only `target/debug/.cargo-build-lock`.
+- **`git apply --cached <patch>` commits one reviewed feature** while other agents' work stays unstaged in the same checkout.

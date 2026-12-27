@@ -37,6 +37,8 @@ Xcode notes from the work machine:
 
 ## 2. State
 
+**Update 2026-12-27 (office, evening):** board work now collects on `ui/boards-batch-1` and merges into `ui/00-design-tokens` on the owner's word. Search popups and the held Enter fix are committed; switcher, Recover, nav bar, settings dropdowns, six panels and the Open Project dialog are written but uncommitted on the office Mac. The brief is the one `.claude/handoff-*.md`. Beta.5 is on hold.
+
 **Update 2026-12-27 (home, night, for the office):** `ui/00-design-tokens` is pushed up to `29bd34c8cd`: remote project fixes, library updates, dropdown and picker fixes, accent bar. The brief is `.claude/handoff-8f266f42-c9a1-49bb-aa3e-5b54d4cb7ecc.md`, the task list `.claude/office-tasks-2026-12-27.md`. Beta.5 is on hold.
 
 **Update 2026-12-26 (home, evening):** Settings follows the design boards (last commit `99f5fc9cd2`), and What's New, the update fallback, the shared look and Resume Session for terminal tabs are in; all pushed to `ui/00-design-tokens`.
