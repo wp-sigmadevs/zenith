@@ -43,6 +43,8 @@ Open Project dialog, builder's last report: the failing test was corrected (it c
 
 **Update 18:23:** clippy (`--all-targets -D warnings`) is clean for all 16 crates of the batch, so Recover, nav bar and settings_ui compile too; only their test runs are missing. `zed.rs` and `zenith.rs` are not in that set and still need `cargo check -p zenith -p zed`.
 
+**Update 18:27:** Recover (112) and nav bar (22) tests pass. zenith_search: 212 pass, 3 FAIL after the preview height change 210 to 214: `test_card_fits_a_window_smaller_than_its_minimum`, `test_splitter_follows_the_pointer_in_a_popup_nobody_resized`, `test_splitter_height_outlives_the_popup_and_double_click_resets_it`. Only the uncommitted change is affected, not `d248e2f413`. Log: `p123-fix1-green.log` in the backup folder. Find the cause before touching any expected value.
+
 ### Next
 
 1. `git status --short`, then one combined test and clippy run over the crates above, then `cargo check --locked -p zenith -p zed`.
