@@ -49,6 +49,7 @@ Each plan ends with §10 Open questions (about 300 in total). Answer the ones fo
 - Upstream merge to `61d40031a8`, plan and owner decisions: [feedback/2026-12-24-upstream-merge-plan.md](feedback/2026-12-24-upstream-merge-plan.md).
 - What's New notice and page (approved): [feedback/2026-12-24-whats-new-plan.md](feedback/2026-12-24-whats-new-plan.md).
 - Menus against the menu boards 2026-12-24: [feedback/2026-12-24-menu-board-diff.md](feedback/2026-12-24-menu-board-diff.md).
+- Board batch 2026-12-27: [owner decisions](feedback/2026-12-27-board-batch-decisions.md), [Open Project dialog](feedback/2026-12-27-open-dialog-plan.md), [Problems and TODO](feedback/2026-12-27-problems-todo-plan.md), [WordPress, Laravel, Next.js](feedback/2026-12-27-wp-laravel-next-plan.md).
 - Owner app feedback 2026-12-02 (12 items, screenshots, batches, status): [feedback/2026-12-02.md](feedback/2026-12-02.md).
 
 ## Build status (code audit 2026-12-14, branch `ui/00-design-tokens` @ `2a0f30da16`)

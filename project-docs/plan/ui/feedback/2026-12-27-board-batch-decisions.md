@@ -1,0 +1,13 @@
+# Board batch: owner decisions, 2026-12-27
+
+1. TODO panel: remove the summary row, project row and left strip, as on the board; about 4 tests get new expected values.
+2. Next.js: left and right fold the tree; the filter stays on the chips and in the command palette.
+3. Next.js: the list becomes a tree; the 3 tests named in the plan get its new literals.
+4. Open dialog: `crates/zed/src/zed.rs`, `zenith::prompt_for_open_path_and_open` becomes `zenith::open_project` (one existing line of ours).
+5. The Problems panel opens on Current File.
+6. Laravel keeps the Views tab.
+7. The WordPress, Laravel and Next.js panels open wider for new users, as on the boards; saved widths stay.
+8. Project switcher: no "Open Remote…" or "More…"; the switch-window key shows only with exactly one other window; the large button is 13 px with 12 px sides everywhere.
+9. Settings: 17 line edits in Zed's files; Reasoning effort and Audio Test use the normal dropdown size; chevron 12 px in the text colour with a 10 px gap; "+N" looks like the file-switch segments; the sub-page header follows the boards and keeps its back arrow; the "Provider" texts wait.
+
+Not asked yet: `fixable: false` in 8 Problems test literals; running `php artisan`; reading names from `.env`; the REST, Blocks and Enqueue tabs.
