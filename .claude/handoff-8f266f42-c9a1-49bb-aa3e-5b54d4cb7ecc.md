@@ -37,6 +37,8 @@ Panel rows, Opus review round 1 (read from code, not run). Laravel, Next.js, Age
 - SHOULD, `Cargo.lock`: its `zenith_local_history` line belongs to the Recover commit. Commit it with that crate's `Cargo.toml`, or `--locked` builds fail.
 - Small: the line number box in Problems is `.w(px(48.))`; use `.min_w` as TODO does, for large UI fonts.
 
+Open Project dialog, builder's last report: the failing test was corrected (it counted a workspace button) but not run again. The `zed.rs` and `zenith.rs` lines were never compiled. No test is proven to fail without its guard yet: `od_sab.py` in the backup folder breaks one guard per test and does NOT restore, so copy `open_dialog.rs`, `view.rs` and `model.rs` first. To see it: `"use_system_path_prompts": false`, then cmd-O. Keys (cmd-up, shift-cmd-., right) and keyboard use of folder rows come with chunk C.
+
 ### Next
 
 1. `git status --short`, then one combined test and clippy run over the crates above, then `cargo check --locked -p zenith -p zed`.
@@ -66,6 +68,8 @@ Plans and owner decisions: `project-docs/plan/ui/README.md`, line "Board batch 2
 4. Sub-page heading for Edit Prediction: ours reads "AI › Configure Providers", board 102 "AI › Edit Prediction". Rec: the board.
 5. Problems and TODO no longer repeat their title under the dock tab row, and Problems lost its ⋮ and hide button there. OK? Rec: yes.
 6. File group rows in Problems and TODO: 26 px on the board, 24 px in the token. Rec: 24.
+
+7. With the system file panel turned off, cmd-O now opens one folder only; the old picker could also open files. Decide before a release.
 
 ### Issues
 
