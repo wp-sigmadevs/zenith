@@ -30,6 +30,13 @@ The only brief. The one before it: `git show 3aec534b13:.claude/handoff-8f266f42
 
 The round 1 fixes of the switcher, Recover and nav bar, and the last `header.rs` import in settings_ui, were never compiled. Every file is in its final state (no test sabotage left). A copy of all of it: `target/zenith-session-2026-12-27/worktree-all.patch` and `untracked.tar`.
 
+Panel rows, Opus review round 1 (read from code, not run). Laravel, Next.js, Agent review: SHIP. To fix, each with a test, then review the fix diff:
+
+- MUST, `zenith_wordpress/src/wp_hooks_panel.rs` `render_row`: at the default 340 px a long file name squeezes the callback to nothing and cuts off the line number. Let the file name truncate, keep `:line` in a `flex_none` child, give the callback at least 25 %. Test the callback's bounds at 340 px with `class-wc-rest-orders-controller.php:120`; `Assets.php:18` still shows in full.
+- SHOULD, `zenith_problems.rs:657` and `zenith_todo.rs:1372`: the toolbar lines use `bg_ring_for`, which equals the panel background in light and some dark themes. Use `border_variant` there.
+- SHOULD, `Cargo.lock`: its `zenith_local_history` line belongs to the Recover commit. Commit it with that crate's `Cargo.toml`, or `--locked` builds fail.
+- Small: the line number box in Problems is `.w(px(48.))`; use `.min_w` as TODO does, for large UI fonts.
+
 ### Next
 
 1. `git status --short`, then one combined test and clippy run over the crates above, then `cargo check --locked -p zenith -p zed`.
