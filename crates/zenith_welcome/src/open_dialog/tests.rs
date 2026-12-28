@@ -6,9 +6,12 @@ use gpui::{
     Bounds, Entity, Focusable as _, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels,
     TestAppContext, UpdateGlobal as _, VisualTestContext, px, size,
 };
-use project::{DirectoryLister, Project};
+use project::{
+    DirectoryLister, Project,
+    trusted_worktrees::{self, PathTrust, TrustedWorktrees},
+};
 use serde_json::{Value, json};
-use settings::SettingsStore;
+use settings::{SettingsStore, ZenithOpenProjectWindow};
 use workspace::{AppState, MultiWorkspace, OpenPathPromptMode, Workspace};
 
 use super::model::{self, Answer, Failure};
@@ -26,6 +29,16 @@ struct Fixture {
 }
 
 async fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
+    setup_with(cx, &[], false).await
+}
+
+/// `roots` are the open project's folders, under `/code`. With `trust`, the project asks the
+/// trust store about its folders.
+async fn setup_with<'a>(
+    cx: &'a mut TestAppContext,
+    roots: &[&str],
+    trust: bool,
+) -> (Fixture, &'a mut VisualTestContext) {
     let app_state = cx.update(|cx| {
         let app_state = AppState::test(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
@@ -33,6 +46,9 @@ async fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
         editor::init(cx);
         <dyn Fs>::set_global(app_state.fs.clone(), cx);
         open_choice::init(cx);
+        if trust {
+            trusted_worktrees::init(Default::default(), cx);
+        }
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |content| {
                 content.workspace.use_system_path_prompts = Some(false);
@@ -51,7 +67,17 @@ async fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
         }),
     )
     .await;
-    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    fs.insert_tree(
+        "/code",
+        json!({ "a": { "sub": {} }, "evil": {}, "other": {} }),
+    )
+    .await;
+    let roots = roots.iter().map(Path::new);
+    let project = if trust {
+        Project::test_with_worktree_trust(app_state.fs.clone(), roots, cx).await
+    } else {
+        Project::test(app_state.fs.clone(), roots, cx).await
+    };
     let (multi, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
     let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
@@ -721,4 +747,339 @@ async fn a_click_on_the_dialog_leaves_the_keys_in_the_field(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_eq!(stop(&dialog, cx), Stop::Field);
     assert_eq!(Path::new(&field(&dialog, cx)), Path::new(LARKSPUR));
+}
+
+#[gpui::test]
+async fn a_path_with_dots_opens_the_folder_it_leads_to(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx).await;
+    bind_keymaps(cx);
+    let dialog = open_dialog(&fixture, cx);
+    type_path(&dialog, "/sites/larkspur-shop/app/..", cx);
+    assert_eq!(
+        labels(cx, "ListBoxOption"),
+        ["app", "larkspur-shop, Laravel project"]
+    );
+    press("enter", cx);
+    assert_eq!(active_roots(&fixture, cx), [LARKSPUR]);
+}
+
+#[gpui::test]
+async fn a_folder_that_cannot_be_resolved_is_not_offered(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx).await;
+    let project = fixture
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    let lister = DirectoryLister::Local(project, fixture.fs.clone());
+    // Lists the folder, but cannot resolve it: this file system does not have it.
+    let without: Arc<dyn Fs> = FakeFs::new(cx.executor());
+    let answer = model::read(lister, without, LARKSPUR.into(), cx.to_async()).await;
+    assert_eq!(
+        answer,
+        Answer::Failed {
+            failure: Failure::Missing,
+            shown: LARKSPUR.to_string()
+        }
+    );
+}
+
+/// Attaches `typed` to the project of `open`, with `/code/a` trusted. Returns each folder of
+/// the project and whether the trust store trusts it.
+async fn attach_with_trust(
+    cx: &mut TestAppContext,
+    open: &str,
+    typed: &str,
+) -> Vec<(String, bool)> {
+    let (fixture, cx) = setup_with(cx, &[open], true).await;
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content
+                    .zenith
+                    .get_or_insert_default()
+                    .open_project
+                    .get_or_insert_default()
+                    .window = Some(ZenithOpenProjectWindow::Attach);
+            });
+        })
+    });
+    let project = fixture
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+    let trusted = cx
+        .update(|_, cx| TrustedWorktrees::try_get_global(cx))
+        .expect("the trust store");
+    trusted.update(cx, |trusted, cx| {
+        let paths = [PathTrust::AbsPath("/code/a".into())];
+        trusted.trust(&worktree_store, paths.into_iter().collect(), cx)
+    });
+    let dialog = open_dialog(&fixture, cx);
+    type_path(&dialog, typed, cx);
+    click("zenith-open-dialog-open", cx);
+    let folders: Vec<_> = project.read_with(cx, |project, cx| {
+        project
+            .visible_worktrees(cx)
+            .map(|tree| (tree.read(cx).id(), tree.read(cx).abs_path()))
+            .collect()
+    });
+    folders
+        .into_iter()
+        .map(|(id, path)| {
+            let trusted =
+                trusted.update(cx, |trusted, cx| trusted.can_trust(&worktree_store, id, cx));
+            (path.to_string_lossy().into_owned(), trusted)
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn an_attached_path_is_trusted_by_where_it_leads(cx: &mut TestAppContext) {
+    assert_eq!(
+        attach_with_trust(cx, "/code/a", "/code/a/../evil").await,
+        [
+            ("/code/a".to_string(), true),
+            ("/code/evil".to_string(), false)
+        ]
+    );
+}
+
+#[gpui::test]
+async fn an_attached_subfolder_of_a_trusted_folder_is_trusted(cx: &mut TestAppContext) {
+    assert_eq!(
+        attach_with_trust(cx, "/code/other", "/code/a/sub").await,
+        [
+            ("/code/other".to_string(), false),
+            ("/code/a/sub".to_string(), true)
+        ]
+    );
+}
+
+#[gpui::test]
+async fn typing_continues_at_the_end_of_the_path(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup_with(cx, &["/code/a"], false).await;
+    let dialog = open_dialog(&fixture, cx);
+    cx.simulate_input("/sub");
+    cx.run_until_parked();
+    assert_eq!(field(&dialog, cx), "/code/a/sub");
+
+    type_path(&dialog, "/sites/LARK", cx);
+    double_click("zenith-open-row-0", cx);
+    cx.simulate_input("/app");
+    cx.run_until_parked();
+    assert_eq!(field(&dialog, cx), "/sites/larkspur-shop/app");
+}
+
+#[gpui::test]
+async fn an_entered_row_leaves_the_cursor_at_the_end(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx).await;
+    bind_keymaps(cx);
+    let dialog = open_dialog(&fixture, cx);
+    type_path(&dialog, "sites/LARK", cx);
+    cx.simulate_keystrokes("home");
+    cx.simulate_input("/");
+    cx.run_until_parked();
+    assert_eq!(field(&dialog, cx), "/sites/LARK");
+    cx.simulate_keystrokes("home");
+    double_click("zenith-open-row-0", cx);
+    cx.simulate_input("/app");
+    cx.run_until_parked();
+    assert_eq!(field(&dialog, cx), "/sites/larkspur-shop/app");
+}
+
+fn click_number(id: &'static str, click_count: usize, cx: &mut VisualTestContext) {
+    let position = bounds(id, cx).center();
+    cx.simulate_event(gpui::MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count,
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn only_the_second_click_enters_a_folder(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx).await;
+    fixture
+        .fs
+        .insert_tree("/sites/deep", json!({ "a": { "b": { "c": {} } } }))
+        .await;
+    let dialog = open_dialog(&fixture, cx);
+    type_path(&dialog, "/sites/deep", cx);
+    for click_count in [1, 2, 3] {
+        click_number("zenith-open-row-1", click_count, cx);
+    }
+    assert_eq!(field(&dialog, cx), "/sites/deep/a");
+}
+
+/// Types `/sites/slow` with its listing held back until the sender is used.
+fn type_slow(
+    fixture: &Fixture,
+    dialog: &Entity<OpenDialog>,
+    cx: &mut VisualTestContext,
+) -> oneshot::Sender<()> {
+    let release = hold_listing(fixture, "/sites/slow");
+    type_path(dialog, "/sites/slow", cx);
+    release
+}
+
+#[gpui::test]
+async fn enter_during_a_read_opens_that_folder_once_it_is_read(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx).await;
+    bind_keymaps(cx);
+    let dialog = open_dialog(&fixture, cx);
+    type_path(&dialog, LARKSPUR, cx);
+    let release = type_slow(&fixture, &dialog, cx);
+    // Off from the first moment, before the loading rows.
+    assert!(!can_open(&dialog, cx));
+    press("enter", cx);
+    cx.executor().advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    press("enter", cx);
+    assert!(modal(&fixture, cx).is_some());
+    assert!(active_roots(&fixture, cx).is_empty());
+    release.send(()).ok();
+    cx.run_until_parked();
+    assert!(modal(&fixture, cx).is_none());
+    assert_eq!(active_roots(&fixture, cx), ["/sites/slow"]);
+}
+
+#[gpui::test]
+async fn an_edit_drops_a_waiting_enter(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx).await;
+    bind_keymaps(cx);
+    let dialog = open_dialog(&fixture, cx);
+    let release = type_slow(&fixture, &dialog, cx);
+    press("enter", cx);
+    type_path(&dialog, LARKSPUR, cx);
+    release.send(()).ok();
+    cx.run_until_parked();
+    assert!(modal(&fixture, cx).is_some());
+    assert!(active_roots(&fixture, cx).is_empty());
+}
+
+#[gpui::test]
+async fn escape_drops_a_waiting_enter(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx).await;
+    bind_keymaps(cx);
+    let dialog = open_dialog(&fixture, cx);
+    let release = type_slow(&fixture, &dialog, cx);
+    press("enter", cx);
+    press("escape", cx);
+    // `dialog` still holds the view, so its read finishes.
+    release.send(()).ok();
+    cx.run_until_parked();
+    assert!(modal(&fixture, cx).is_none());
+    assert!(active_roots(&fixture, cx).is_empty());
+    assert_eq!(field(&dialog, cx), "/sites/slow");
+}
+
+#[gpui::test]
+async fn escape_during_a_read_closes_and_opens_nothing(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx).await;
+    bind_keymaps(cx);
+    let dialog = open_dialog(&fixture, cx);
+    let release = type_slow(&fixture, &dialog, cx);
+    cx.executor().advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    assert_eq!(status(&dialog, cx).1, StatusKind::Loading);
+    press("escape", cx);
+    assert!(modal(&fixture, cx).is_none());
+    release.send(()).ok();
+    cx.run_until_parked();
+    assert!(modal(&fixture, cx).is_none());
+    assert!(active_roots(&fixture, cx).is_empty());
+}
+
+#[gpui::test]
+async fn hidden_characters_in_names_are_shown_escaped(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx).await;
+    fixture
+        .fs
+        .insert_tree("/sites/odd", json!({ "a\u{202e}b\u{7}": {} }))
+        .await;
+    let dialog = open_dialog(&fixture, cx);
+    type_path(&dialog, "/sites/odd", cx);
+    assert_eq!(labels(cx, "ListBoxOption"), [r"a\u{202e}b\u{7}", "odd"]);
+    double_click("zenith-open-row-1", cx);
+    assert_eq!(field(&dialog, cx), "/sites/odd/a\u{202e}b\u{7}");
+    assert_eq!(labels(cx, "ListBoxOption"), [r"a\u{202e}b\u{7}"]);
+    assert_eq!(
+        status(&dialog, cx).0,
+        r"Folder found: /sites/odd/a\u{202e}b\u{7}"
+    );
+    type_path(&dialog, "/sites/\u{202e}", cx);
+    assert_eq!(status(&dialog, cx).0, r"/sites/\u{202e} does not exist");
+}
+
+#[gpui::test]
+async fn typing_a_folder_reads_nothing_about_git(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx).await;
+    let dialog = open_dialog(&fixture, cx);
+    let before = fixture.fs.metadata_call_count();
+    type_path(&dialog, LARKSPUR, cx);
+    assert!(cx.debug_bounds("zenith-open-kind").is_some());
+    // One for each listed entry: `.git`, `app`, `artisan` and `composer.json`.
+    assert_eq!(fixture.fs.metadata_call_count() - before, 4);
+}
+
+/// A folder with links that lead nowhere, removed on drop.
+struct Links(std::path::PathBuf);
+
+impl Links {
+    fn new() -> Self {
+        use std::os::unix::fs::symlink;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_nanos());
+        let path =
+            std::env::temp_dir().join(format!("zenith-links-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("file"), "f").unwrap();
+        symlink(path.join("nowhere"), path.join("broken")).unwrap();
+        symlink(path.join("loop"), path.join("loop")).unwrap();
+        symlink(path.join("file"), path.join("to-file")).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Links {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+#[gpui::test]
+async fn a_link_that_leads_nowhere_is_not_called_a_file(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx).await;
+    cx.executor().allow_parking();
+    let links = Links::new();
+    let real: Arc<dyn Fs> = RealFs::new(None, cx.executor());
+    let project = fixture
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    let lister = DirectoryLister::Local(project, real.clone());
+    for (name, failure) in [
+        ("broken", Failure::Missing),
+        ("loop", Failure::Missing),
+        ("to-file", Failure::IsFile),
+    ] {
+        let typed = links.0.join(name).to_string_lossy().into_owned();
+        let answer = model::read(lister.clone(), real.clone(), typed.clone(), cx.to_async()).await;
+        assert_eq!(
+            answer,
+            Answer::Failed {
+                failure,
+                shown: typed
+            },
+            "{name}"
+        );
+    }
 }

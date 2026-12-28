@@ -6,7 +6,7 @@ use std::{
 };
 
 use fs::Fs;
-use gpui::AsyncApp;
+use gpui::{AppContext as _, AsyncApp};
 use project::{DirectoryItem, DirectoryLister};
 use util::paths::PathStyle;
 
@@ -94,6 +94,10 @@ pub(super) fn marker(framework: Framework, files: &[String]) -> Option<&'static 
 async fn classify(fs: &dyn Fs, path: &Path) -> Failure {
     match fs.metadata(path).await {
         Ok(Some(metadata)) if metadata.is_dir => Failure::NotAllowed,
+        // A link that leads nowhere, or to itself, is reported as the link.
+        Ok(Some(metadata)) if metadata.is_symlink && fs.canonicalize(path).await.is_err() => {
+            Failure::Missing
+        }
         Ok(Some(_)) => Failure::IsFile,
         Ok(None) => Failure::Missing,
         Err(_) => Failure::NotAllowed,
@@ -151,9 +155,14 @@ pub(super) async fn read(
     }
     let list = |path: String| cx.update(|cx| lister.list_directory(path, cx));
     if let Ok(items) = list(path.clone()).await {
-        let (folders, files) = split(items);
+        // `..` and links are resolved: what opens is the folder that was listed.
+        let Ok(folder) = fs.canonicalize(Path::new(&path)).await else {
+            let failure = classify(fs.as_ref(), Path::new(&path)).await;
+            return Answer::Failed { failure, shown };
+        };
+        let (folders, files) = cx.background_spawn(async move { split(items) }).await;
         return Answer::Found {
-            folder: Path::new(&path).components().collect(),
+            folder,
             shown,
             folders,
             files,
@@ -171,8 +180,13 @@ pub(super) async fn read(
         return missing(shown);
     };
     let lowercase = half.to_lowercase();
-    let mut folders = split(items).0;
-    folders.retain(|name| name.to_lowercase().starts_with(&lowercase));
+    let folders = cx
+        .background_spawn(async move {
+            let mut folders = split(items).0;
+            folders.retain(|name| name.to_lowercase().starts_with(&lowercase));
+            folders
+        })
+        .await;
     if folders.is_empty() {
         return missing(shown);
     }

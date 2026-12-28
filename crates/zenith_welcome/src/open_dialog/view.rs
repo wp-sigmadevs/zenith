@@ -11,14 +11,14 @@ use gpui::{
 use project::DirectoryLister;
 use ui::{ToggleState, prelude::*};
 use util::paths::PathExt as _;
-use workspace::{AppState, ModalView, OpenPathPromptMode, Workspace};
+use workspace::{AppState, DismissDecision, ModalView, OpenPathPromptMode, Workspace};
 use zenith_ui::{
     Badge, DIALOG_CONTEXT, FocusNextControl, FocusPreviousControl, Skeleton, ZButton, ZCheckbox,
     move_focus, tokens,
 };
 
 use crate::{
-    detect::{Framework, detect},
+    detect::{self, Framework},
     open_choice,
 };
 
@@ -67,7 +67,11 @@ pub struct OpenDialog {
     pending: bool,
     /// The read has taken longer than `LOADING_DELAY`.
     slow: bool,
+    /// Open was pressed while `pending`: open the folder once it has been read.
+    open_when_found: bool,
     pub(super) answer: Answer,
+    /// The folder names under `answer` that are shown.
+    names: Vec<String>,
     pub(super) framework: Option<Framework>,
     pub(super) show_hidden: bool,
     selected: Option<usize>,
@@ -107,12 +111,15 @@ impl OpenDialog {
             editor.set_text(start, window, cx);
             editor
         });
-        let editor_events =
-            cx.subscribe_in(&editor, window, |this, _, event: &EditorEvent, _, cx| {
+        let editor_events = cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, event: &EditorEvent, window, cx| {
                 if matches!(event, EditorEvent::BufferEdited) {
-                    this.query(cx);
+                    this.query(window, cx);
                 }
-            });
+            },
+        );
         // A click on the dialog's own background must not take the keys from the field.
         let focus_handle = cx.focus_handle();
         cx.on_focus(&focus_handle, window, |this, window, cx| {
@@ -129,7 +136,9 @@ impl OpenDialog {
             queried: None,
             pending: false,
             slow: false,
+            open_when_found: false,
             answer: Answer::Empty,
+            names: Vec::new(),
             framework: None,
             show_hidden: false,
             selected: None,
@@ -140,23 +149,24 @@ impl OpenDialog {
             scroll: UniformListScrollHandle::new(),
             _editor_events: editor_events,
         };
-        this.query(cx);
+        this.query(window, cx);
         this
     }
 
     /// Reads what the field says. Replacing `listing` cancels the read before it, so a late
     /// answer for an older text is never applied.
-    fn query(&mut self, cx: &mut Context<Self>) {
+    fn query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.editor.read(cx).text(cx);
         if self.queried.as_ref() == Some(&typed) {
             return;
         }
         self.queried = Some(typed.clone());
         self.pending = true;
+        self.open_when_found = false;
         let lister = self.lister.clone();
         let fs = self.fs.clone();
-        self.listing = cx.spawn(async move |this, cx| {
-            let read = model::read(lister, fs.clone(), typed, cx.clone()).fuse();
+        self.listing = cx.spawn_in(window, async move |this, cx| {
+            let read = model::read(lister, fs.clone(), typed, (**cx).clone()).fuse();
             let delay = cx.background_executor().timer(LOADING_DELAY).fuse();
             pin_mut!(read, delay);
             let answer = select_biased! {
@@ -174,15 +184,22 @@ impl OpenDialog {
                 Answer::Found { folder, .. } => Some(folder.clone()),
                 _ => None,
             };
-            if this.update(cx, |this, cx| this.apply(answer, cx)).is_err() {
+            let applied = this.update_in(cx, |this, window, cx| {
+                this.apply(answer, cx);
+                if std::mem::take(&mut this.open_when_found) {
+                    this.open(window, cx);
+                }
+            });
+            if applied.is_err() {
                 return;
             }
             if let Some(folder) = folder {
-                let info = cx
-                    .background_spawn(async move { detect(fs.as_ref(), &folder).await })
+                // The badge needs the framework only, not the branch.
+                let framework = cx
+                    .background_spawn(async move { detect::framework(fs.as_ref(), &folder).await })
                     .await;
                 this.update(cx, |this, cx| {
-                    this.framework = info.framework;
+                    this.framework = framework;
                     cx.notify();
                 })
                 .ok();
@@ -193,6 +210,7 @@ impl OpenDialog {
 
     fn apply(&mut self, answer: Answer, cx: &mut Context<Self>) {
         self.answer = answer;
+        self.refresh_names();
         self.framework = None;
         self.pending = false;
         self.slow = false;
@@ -201,13 +219,18 @@ impl OpenDialog {
         cx.notify();
     }
 
+    fn refresh_names(&mut self) {
+        let names = self.answer.rows(self.show_hidden);
+        self.names = names.into_iter().map(str::to_string).collect();
+    }
+
     pub(super) fn loading(&self) -> bool {
         self.pending && self.slow
     }
 
     /// Whether the Open button is on.
     pub(super) fn can_open(&self) -> bool {
-        !self.loading() && matches!(self.answer, Answer::Found { .. })
+        !self.pending && matches!(self.answer, Answer::Found { .. })
     }
 
     /// The typed folder's own row comes first, only when the typed path is a folder.
@@ -217,8 +240,7 @@ impl OpenDialog {
 
     /// Nothing at the typed path, as far as the box lets us see.
     fn nothing_there(&self) -> bool {
-        matches!(self.answer, Answer::Partial { .. })
-            && self.answer.rows(self.show_hidden).is_empty()
+        matches!(self.answer, Answer::Partial { .. }) && self.names.is_empty()
     }
 
     pub(super) fn status(&self) -> Option<Status> {
@@ -231,18 +253,22 @@ impl OpenDialog {
         if self.loading() {
             return status("Reading folder… Esc cancels".into(), StatusKind::Loading);
         }
-        let missing = |shown: &str| status(format!("{shown} does not exist"), StatusKind::Error);
+        let missing = |shown: &str| {
+            let text = format!("{} does not exist", visible(shown));
+            status(text, StatusKind::Error)
+        };
         match &self.answer {
             Answer::Empty => None,
-            Answer::Found { shown, .. } => {
-                status(format!("Folder found: {shown}"), StatusKind::Found)
-            }
+            Answer::Found { shown, .. } => status(
+                format!("Folder found: {}", visible(shown)),
+                StatusKind::Found,
+            ),
             Answer::Partial { shown, .. } if self.nothing_there() => missing(shown),
             Answer::Partial { .. } => None,
             Answer::Failed { failure, shown } => match failure {
                 Failure::Missing => missing(shown),
                 Failure::IsFile => status(
-                    format!("{shown} is a file, not a folder"),
+                    format!("{} is a file, not a folder", visible(shown)),
                     StatusKind::Error,
                 ),
                 Failure::NotAllowed => status(
@@ -255,12 +281,13 @@ impl OpenDialog {
 
     /// Opens the folder in the field, never the selected row.
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending {
+            self.open_when_found = true;
+            return;
+        }
         let Answer::Found { folder, .. } = &self.answer else {
             return;
         };
-        if self.pending {
-            return;
-        }
         let paths = vec![folder.clone()];
         let (mode, workspace, app_state) =
             (self.mode, self.workspace.clone(), self.app_state.clone());
@@ -276,7 +303,7 @@ impl OpenDialog {
     fn enter_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = ix
             .checked_sub(self.own_rows())
-            .and_then(|ix| self.answer.rows(self.show_hidden).get(ix).copied())
+            .and_then(|ix| self.names.get(ix))
         else {
             return;
         };
@@ -287,6 +314,7 @@ impl OpenDialog {
 
     fn set_show_hidden(&mut self, show: bool, cx: &mut Context<Self>) {
         self.show_hidden = show;
+        self.refresh_names();
         self.selected = None;
         cx.notify();
     }
@@ -298,16 +326,15 @@ impl OpenDialog {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let own = self.own_rows();
-        let names = self.answer.rows(self.show_hidden);
         let rows: Vec<(usize, SharedString)> = range
             .filter_map(|ix| {
                 let name = match &self.answer {
                     Answer::Found { folder, .. } if ix == 0 => folder
                         .file_name()
                         .map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned()),
-                    _ => names.get(ix.checked_sub(own)?)?.to_string(),
+                    _ => self.names.get(ix.checked_sub(own)?)?.clone(),
                 };
-                Some((ix, name.into()))
+                Some((ix, visible(&name).into()))
             })
             .collect();
         rows.into_iter()
@@ -349,7 +376,7 @@ impl OpenDialog {
             })
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                if event.click_count() > 1 {
+                if event.click_count() == 2 {
                     this.enter_row(ix, window, cx);
                 } else {
                     this.selected = Some(ix);
@@ -437,7 +464,7 @@ impl OpenDialog {
             Answer::Failed { .. } => missing(),
             Answer::Partial { .. } if self.nothing_there() => missing(),
             Answer::Found { .. } | Answer::Partial { .. } => {
-                let count = self.own_rows() + self.answer.rows(self.show_hidden).len();
+                let count = self.own_rows() + self.names.len();
                 v_flex()
                     .id("zenith-open-list")
                     .role(Role::ListBox)
@@ -619,6 +646,40 @@ impl OpenDialog {
     }
 }
 
+/// `text` for the screen: control, invisible and bidirectional characters are escaped. The set
+/// is `zenith_trust`'s, which keeps the joiners between non-ASCII letters (Bangla).
+fn visible(text: &str) -> String {
+    let mut shown = String::new();
+    let mut characters = text.chars().peekable();
+    let mut previous = '"';
+    while let Some(character) = characters.next() {
+        let hidden_joiner = matches!(character, '\u{200c}' | '\u{200d}')
+            && (previous.is_ascii() || characters.peek().is_none_or(char::is_ascii));
+        previous = character;
+        match character {
+            _ if hidden_joiner => shown.extend(character.escape_unicode()),
+            '\u{ad}'
+            | '\u{34f}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{3164}'
+            | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e0fff}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}' => shown.extend(character.escape_unicode()),
+            _ if character.is_control() => shown.extend(character.escape_unicode()),
+            _ => shown.push(character),
+        }
+    }
+    shown
+}
+
 fn folder_icon(color: Color) -> Icon {
     Icon::new(IconName::Folder)
         .size(IconSize::Custom(scaled(15.)))
@@ -667,6 +728,11 @@ fn empty_state(
 }
 
 impl ModalView for OpenDialog {
+    fn on_before_dismiss(&mut self, _: &mut Window, _: &mut Context<Self>) -> DismissDecision {
+        self.open_when_found = false;
+        DismissDecision::Dismiss(true)
+    }
+
     fn fade_out_background(&self) -> bool {
         true
     }

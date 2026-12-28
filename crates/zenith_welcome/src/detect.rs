@@ -68,7 +68,7 @@ pub async fn detect(fs: &dyn Fs, root: &Path) -> ProjectInfo {
     }
 }
 
-async fn framework(fs: &dyn Fs, root: &Path) -> Option<Framework> {
+pub(crate) async fn framework(fs: &dyn Fs, root: &Path) -> Option<Framework> {
     if fs.is_file(&root.join("artisan")).await {
         return Some(Framework::Laravel);
     }
