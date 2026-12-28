@@ -6,6 +6,15 @@ The only brief. The one before it: `git show 3aec534b13:.claude/handoff-8f266f42
 
 > Continue Zenith from `.claude/handoff-8f266f42-c9a1-49bb-aa3e-5b54d4cb7ecc.md` on branch `ui/boards-batch-1`. The first batch of board work is committed as one work-in-progress commit, not finished. Do "Next" in order, commit phase by phase, push only on my word.
 
+### Update 2026-12-28, 14:50 (replaces In Flight and Next 1 to 5 below)
+
+- Batch 1 is reviewed (all SHIP) and committed up to `096c416d7d`; not pushed since `7176f426f6`. `cargo check -p zenith -p zed` and one `cargo build -p zed` passed.
+- Test app: `target/debug/zed --user-data-dir "$PWD/target/test-profile" <project>`. The owner tried it briefly: settings sub-row dropdowns not aligned, spinner in the indexing banner off centre, banner never goes away. A builder works on these in settings_ui and zenith_search. The rest is not checked by eye.
+- A second builder makes the shared parts S0 + K0. After its review: Problems and TODO, then WordPress, Laravel, Next.js.
+- Open: proof run of `test_reopened_switcher_lists_the_windows_open_now` without its fix (`sab_switcher.sh`; it changes `project_switcher.rs` for a while and restores it).
+- Open, needs the owner's yes: number and text fields in Settings can save to the file shown before a switch (`components/number_field.rs`, `components/input_field.rs`, Zed's files); one fix is the file in the row id in `settings_ui.rs`.
+- Finishing agents trigger `writer-gate.sh`, which runs cargo outside the queue.
+
 ### Start With
 
 none. Read this file, then `git status --short`.
