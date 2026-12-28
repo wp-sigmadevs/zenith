@@ -749,3 +749,15 @@ caffeinate -i ./script/bundle-mac aarch64-apple-darwin
 - **A bare `target/debug/zed` cannot be granted to computer use** (no bundle id). An on-screen check needs a real app, such as the DMG artifact of a manual `build-mac-dmg.yml` run.
 - **A test that sends focus back to a window must activate that window first**; gpui gives an inactive window no focus path.
 - **A layout test must assert the edge that breaks.** The first large-font switcher test checked only the buttons and passed on the old code; the popup's bottom edge failed.
+
+### 2026-12-29: focus actions, number fields, downloaded builds
+- **A global `cx.on_action` stops the key even when it does nothing.** The empty handlers in `zenith_ui::init` ate Tab in every panel whose keymap block binds `FocusNextControl` without a handler, so the base keymap's `menu::SelectNext` never ran. A fallback must call `cx.propagate()`.
+- **A keymap test that asks which binding wins does not prove that the key works.** `test_panel_keymap_blocks` was green while Tab was dead. Load `zenith.json`, call `init`, press the key with `simulate_keystrokes` and check the effect.
+- **`window.use_state` closures run once.** What they capture (`on_change`, a theme colour) stays as it was at creation. In `number_field.rs` that saved to the previous settings file and left dark-theme text on a light background. Put what changes in an entity or set it on every render, and put the settings file in the row id.
+- **On blur gpui draws the unfocused frame first and calls the focus-out handlers after it.** Code in `render` that syncs the text of an unfocused field therefore runs before focus-out can save what was typed.
+- **Do not compare settings numbers for equality after a save.** The file keeps two decimals (`serialize_f32_with_two_decimal_places`), an `f32` step gives 0.90000004, and `Display` of `InactiveOpacity` and `MinimumContrast` shows one decimal, so 0.75 and 0.8 look the same. Test number fields with a one-decimal type and a limit, not only with integers.
+- **`dispatch_action` in a test runs until everything is parked**, so a save always lands before the next key. For a late save use a small test view that holds the value and changes it when the test says so.
+- **Project settings are in `.zenith/settings.json`.** Tests that seed or read `.zed` pass or fail for the wrong reason.
+- **Never run the files in `Zenith.app/Contents/MacOS/` with a glob or `--help`.** `cli` treats arguments as paths and opens the default profile. Start a build with `open -g -n -a <app> --args --user-data-dir <empty folder> <project>`.
+- **`Code Signature Invalid` when starting a copied app again:** a fresh copy from the DMG started. The cause is not known; `codesign --verify` passed on the bad copy.
+- **`CARGO_INCREMENTAL=0` for one-off gate runs** saves disk: `incremental` was 14 GB of a 33 GB `target/debug` after one day.

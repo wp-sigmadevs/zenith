@@ -37,6 +37,8 @@ Xcode notes from the work machine:
 
 ## 2. State
 
+**Update 2026-12-29 (night):** the first on-screen findings (settings rows, search indexing banner, settings saving to the wrong file) and the shared panel parts are reviewed and pushed on `ui/boards-batch-1` (`dd345ef9e2`). Production build `52291590410` was checked on screen; build `52368385759` with these fixes was started and is NOT SEEN yet. Number field saves are on hold on a local branch. Next: the on-screen check, then the Problems and TODO redesign.
+
 **Update 2026-12-28 (office, evening):** batch 1 is reviewed and committed on `ui/boards-batch-1` up to `096c416d7d`. In progress there, not reviewed: the owner's first on-screen findings (settings row alignment, indexing banner) and the shared panel parts S0 + K0. Next: finish them, then a production build on GitHub and an on-screen check. The brief is the one `.claude/handoff-*.md`. Beta.5 is on hold.
 
 **Update 2026-12-27 (office, evening):** board work now collects on `ui/boards-batch-1` and merges into `ui/00-design-tokens` on the owner's word. Search popups and the held Enter fix are committed; switcher, Recover, nav bar, settings dropdowns, six panels and the Open Project dialog are committed there as work in progress (not all reviewed, 3 tests fail). The brief is the one `.claude/handoff-*.md`. Beta.5 is on hold.
@@ -132,7 +134,7 @@ Full list with shas: archive §4. Open items:
 
 ```
 cd ~/GithubProjects/zenith && claude   # work machine: ~/GithubRepos/zenith
-> Read HANDOFF.md, CLAUDE.md and .claude/handoff-8f266f42-c9a1-49bb-aa3e-5b54d4cb7ecc.md (the current brief). Never build/bundle unless the owner says so in that message; ask about §4 step 0.
+> Read HANDOFF.md, CLAUDE.md and the one .claude/handoff-*.md (the current brief). Never build/bundle unless the owner says so in that message; ask about §4 step 0.
 ```
 
 ## 2026-12-12 status (home machine): Trust 9.2-9.3 built
