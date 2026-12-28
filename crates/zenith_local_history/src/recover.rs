@@ -696,25 +696,35 @@ impl PickerDelegate for RecoverDelegate {
             .px(rems_from_px(12_f32))
             .gap(rems_from_px(8_f32))
             .line_height(relative(1.4));
-        if self.is_restoring(file) {
-            return Some(
-                div().child(
-                    row.child(spinner()).child(
-                        div().min_w_0().child(
-                            Label::new(format!("Restoring {path}…"))
-                                .size(LabelSize::Custom(rems_from_px(13_f32)))
-                                .truncate(),
-                        ),
-                    ),
-                ),
-            );
-        }
         let split = path.rfind('/').map_or(0, |slash| slash + 1);
         let (folder, name) = path.split_at(split);
         let (folder, name) = (folder.to_string(), name.to_string());
         let (folder_positions, name_positions): (Vec<usize>, Vec<usize>) =
             found.positions.iter().partition(|&&at| at < split);
         let name_positions = name_positions.into_iter().map(|at| at - split).collect();
+        if self.is_restoring(file) {
+            let path = path_cell(
+                ix,
+                (folder, folder_positions),
+                (format!("{name}…"), name_positions),
+            );
+            return Some(
+                div().child(
+                    row.child(spinner()).child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div().flex_none().child(
+                                    Label::new("Restoring ")
+                                        .size(LabelSize::Custom(rems_from_px(13_f32))),
+                                ),
+                            )
+                            .child(path),
+                    ),
+                ),
+            );
+        }
         Some(
             div().child(
                 row.child(
@@ -723,27 +733,11 @@ impl PickerDelegate for RecoverDelegate {
                         .flex_none()
                         .child(Icon::new(IconName::File)),
                 )
-                .child(
-                    h_flex()
-                        .debug_selector(move || format!("zenith-recover-path-{ix}"))
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .debug_selector(move || format!("zenith-recover-folder-{ix}"))
-                                .min_w_0()
-                                .child(path_label(folder, folder_positions)),
-                        )
-                        // The folder gives up its room first.
-                        .child(
-                            div()
-                                .debug_selector(move || format!("zenith-recover-name-{ix}"))
-                                .flex_none()
-                                .max_w_full()
-                                .child(path_label(name, name_positions)),
-                        ),
-                )
+                .child(path_cell(
+                    ix,
+                    (folder, folder_positions),
+                    (name, name_positions),
+                ))
                 .child(
                     div()
                         .debug_selector(move || format!("zenith-recover-detail-{ix}"))
@@ -868,6 +862,32 @@ fn error_color(cx: &App) -> Color {
         theme.status().error,
         theme.colors().elevated_surface_background,
     ))
+}
+
+/// A row's path: the folder gives up its room before the file's name.
+fn path_cell(
+    ix: usize,
+    (folder, folder_positions): (String, Vec<usize>),
+    (name, name_positions): (String, Vec<usize>),
+) -> gpui::Div {
+    h_flex()
+        .debug_selector(move || format!("zenith-recover-path-{ix}"))
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .child(
+            div()
+                .debug_selector(move || format!("zenith-recover-folder-{ix}"))
+                .min_w_0()
+                .child(path_label(folder, folder_positions)),
+        )
+        .child(
+            div()
+                .debug_selector(move || format!("zenith-recover-name-{ix}"))
+                .flex_none()
+                .max_w_full()
+                .child(path_label(name, name_positions)),
+        )
 }
 
 /// Part of a row's path, cut from its start when there is no room.

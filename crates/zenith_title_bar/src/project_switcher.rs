@@ -99,8 +99,8 @@ const BRANCH_CELL: f32 = 8. + 12. + 8. + BRANCH_LABEL_MAX;
 const FIELD_HEIGHT: f32 = 30.;
 const HEADER_HEIGHT: f32 = 25.;
 const ROW_HEIGHT: f32 = 44.;
-/// Narrower than this, the footer's key hint takes a second line.
-const FOOTER_WRAP: Pixels = px(440.);
+/// Narrower than this at a 16 px UI font, the footer's key hint takes a second line.
+const FOOTER_WRAP: f32 = 440.;
 
 /// `WIDTH`, or what the window leaves of it.
 fn popup_width(window: &Window) -> Pixels {
@@ -131,6 +131,8 @@ pub struct ProjectSwitcher {
     /// The Zenith popup's root: it holds the filter and the footer buttons, so focus moving
     /// between them does not close the popup. Focusing it focuses the filter.
     focus: FocusHandle,
+    /// Focus has left: "reopen last picker" may bring the popup back with old lists.
+    left: bool,
     _subscriptions: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -203,6 +205,7 @@ pub fn project_switcher(
             ],
             body: Body::Upstream(recent),
             focus: cx.focus_handle(),
+            left: false,
             _tasks: Vec::new(),
         });
     }
@@ -257,14 +260,35 @@ impl ProjectSwitcher {
         picker_focus.focus(window, cx);
         let subscriptions = vec![
             cx.subscribe(&picker, |_, _, _: &DismissEvent, cx| cx.emit(DismissEvent)),
-            cx.on_focus(&focus, window, move |_, window, cx| {
-                picker_focus.focus(window, cx)
+            cx.on_focus(&focus, window, move |this, window, cx| {
+                picker_focus.focus(window, cx);
+                if std::mem::take(&mut this.left) {
+                    this.reload(window, cx);
+                }
             }),
-            cx.on_focus_out(&focus, window, |_, _, _, cx| cx.emit(DismissEvent)),
+            cx.on_focus_out(&focus, window, |this, _, _, cx| {
+                this.left = true;
+                cx.emit(DismissEvent)
+            }),
         ];
-        // The database read is async: the open projects show at once, recent ones follow.
+        let load = Self::load_recent(fs, window, cx);
+        Self {
+            body: Body::Zenith(picker),
+            focus,
+            left: false,
+            _subscriptions: subscriptions,
+            _tasks: vec![load],
+        }
+    }
+
+    /// The database read is async: the open projects show at once, recent ones follow.
+    fn load_recent(
+        fs: Option<Arc<dyn fs::Fs>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         let db = WorkspaceDb::global(cx);
-        let load = cx.spawn_in(window, async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Some(fs) = fs else { return };
             let recent = db
                 .recent_project_workspaces(fs.as_ref())
@@ -273,13 +297,22 @@ impl ProjectSwitcher {
                 .unwrap_or_default();
             this.update_in(cx, |this, window, cx| this.set_recent(recent, window, cx))
                 .log_err();
+        })
+    }
+
+    /// Lists the windows and recent projects as they are now.
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Body::Zenith(picker) = &self.body else {
+            return;
+        };
+        let picker = picker.clone();
+        let open = open_projects(window, cx);
+        let fs = picker.update(cx, |picker, cx| {
+            picker.delegate.open = open;
+            picker.refresh(window, cx);
+            picker.delegate.fs.clone()
         });
-        Self {
-            body: Body::Zenith(picker),
-            focus,
-            _subscriptions: subscriptions,
-            _tasks: vec![load],
-        }
+        self._tasks = vec![Self::load_recent(fs, window, cx)];
     }
 
     /// Shows the recent projects, then refreshes branches in the background.
@@ -587,11 +620,12 @@ impl SwitcherDelegate {
                     _ => at(ROW_HEIGHT),
                 }
         });
+        let rows = rows.min(picker::DEFAULT_MODAL_MAX_HEIGHT.to_pixels(rem_size));
         let button = tokens::H_BTN_LG.to_pixels(rem_size);
         // Around the field 12 + 2 and its 2 border, around the list 4 + 4, and around the
         // footer's buttons 2 + 1 + 8 + 8.
         let mut height = px(14. + 8. + 19.) + at(FIELD_HEIGHT) + rows + button;
-        if width < FOOTER_WRAP {
+        if width < at(FOOTER_WRAP) {
             height += px(10.) + button;
         }
         height
@@ -1742,11 +1776,21 @@ mod tests {
 
     /// Reopens the switcher in a window of this size, at a 16 px UI font.
     fn show_at(workspace: &Entity<Workspace>, width: f32, height: f32, cx: &mut VisualTestContext) {
+        show_at_font(workspace, 16, width, height, cx)
+    }
+
+    fn show_at_font(
+        workspace: &Entity<Workspace>,
+        font: u32,
+        width: f32,
+        height: f32,
+        cx: &mut VisualTestContext,
+    ) {
         close(workspace, cx);
         cx.update(|_, cx| {
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 store
-                    .set_user_settings(r#"{"ui_font_size": 16}"#, cx)
+                    .set_user_settings(&format!(r#"{{"ui_font_size": {font}}}"#), cx)
                     .result()
                     .expect("valid settings");
             });
@@ -2234,5 +2278,87 @@ mod tests {
             cx.run_until_parked();
             assert_footer_inside(height, cx);
         }
+    }
+
+    #[gpui::test]
+    async fn test_many_recents_keep_the_list_cap(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        show_at(&workspace, 1000., 1000., cx);
+        let paths: Vec<String> = (0..30).map(|ix| format!("/code/r{ix:02}")).collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        set_recent(&workspace, &paths, cx);
+        cx.run_until_parked();
+        let whole = bounds("zenith-switcher", cx).size.height;
+        assert!(whole < px(500.), "{whole:?}");
+        // Still more rows than the list shows: the popup keeps its height.
+        picker(&workspace, cx)
+            .update_in(cx, |picker, window, cx| picker.set_query("r1", window, cx));
+        cx.run_until_parked();
+        assert!((10..20).contains(&rows(&workspace, cx).len()));
+        assert_eq!(bounds("zenith-switcher", cx).size.height, whole);
+    }
+
+    #[gpui::test]
+    async fn test_large_font_keeps_the_footer_on_screen(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        show_at_font(&workspace, 32, 600., 900., cx);
+        for count in 0..=SIX.len() {
+            set_recent(&workspace, &SIX[..count], cx);
+            cx.run_until_parked();
+            let popup = bounds("zenith-switcher", cx);
+            assert_footer_inside(900., cx);
+            // The key hint takes the footer's last line.
+            assert!(popup.bottom() <= px(900.), "{count}: {popup:?}");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_reopened_switcher_lists_the_windows_open_now(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code", serde_json::json!({ "app": {}, "b": {} }))
+            .await;
+        let b = Project::test(fs.clone(), [Path::new("/code/b")], cx).await;
+        let (workspace, cx) = open_switcher(fs, cx).await;
+        close(&workspace, cx);
+        bind_keymaps(cx);
+        cx.dispatch_action(ToggleProjectSwitcher);
+        cx.run_until_parked();
+        let first = workspace
+            .read_with(cx, |w, cx| w.active_modal::<ProjectSwitcher>(cx))
+            .expect("the switcher is open");
+        let labels = |switcher: &Entity<ProjectSwitcher>, cx: &mut VisualTestContext| {
+            switcher.read_with(cx, |switcher, cx| match &switcher.body {
+                Body::Zenith(picker) => {
+                    let delegate = &picker.read(cx).delegate;
+                    delegate
+                        .rows
+                        .iter()
+                        .filter_map(|entry| Some(delegate.row(entry)?.label))
+                        .collect::<Vec<_>>()
+                }
+                Body::Upstream(_) => panic!("upstream body"),
+            })
+        };
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.cx
+            .add_window(|window, cx| MultiWorkspace::test_new(b, window, cx));
+        cx.run_until_parked();
+        assert_eq!(labels(&first, cx), ["app, /code/app, this window"]);
+        // The other window is the active one now; reopening comes from this one.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.dispatch_action(workspace::ReopenLastPicker);
+        cx.run_until_parked();
+        let switcher = workspace
+            .read_with(cx, |w, cx| w.active_modal::<ProjectSwitcher>(cx))
+            .expect("the switcher is reopened");
+        assert_eq!(
+            labels(&switcher, cx),
+            ["app, /code/app, this window", "b, /code/b"]
+        );
     }
 }

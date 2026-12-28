@@ -854,6 +854,44 @@ async fn test_a_long_folder_is_cut_before_the_file_name(cx: &mut TestAppContext)
     assert!(detail.right() <= row.right(), "{detail:?} {row:?}");
 }
 
+/// The row being restored keeps the file's name too.
+#[gpui::test]
+async fn test_a_long_restoring_row_keeps_the_file_name(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(json!({}), true, cx).await;
+    ui_font_16(cx);
+    fixture.seed(
+        "app/Http/Controllers/Admin/Reports/Quarterly/Exports/Legacy/Totals.php",
+        "a",
+        1,
+    );
+    let restoring = |modal: &Entity<RecoverModal>, cx: &mut VisualTestContext| {
+        modal.update(cx, |modal, cx| {
+            modal.picker.update(cx, |picker, cx| {
+                let file = &picker.delegate.entries[0];
+                picker.delegate.restoring =
+                    Some((file.worktree_id, file.revision.rel_path.clone()));
+                cx.notify();
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let modal = open_modal(&fixture, cx);
+    restoring(&modal, cx);
+    let whole = painted(cx, "zenith-recover-name-0").size.width;
+    assert!(whole > px(0.), "the file name is drawn on its own");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_resize(gpui::size(px(440.), px(700.)));
+    let modal = open_modal(&fixture, cx);
+    restoring(&modal, cx);
+    let name = painted(cx, "zenith-recover-name-0");
+    let folder = painted(cx, "zenith-recover-folder-0");
+    let row = painted(cx, "zenith-recover-row-0");
+    assert!(row.contains(&painted(cx, "zenith-recover-spinner").center()));
+    assert_eq!(name.size.width, whole, "{name:?}");
+    assert_eq!(folder.right(), name.left());
+    assert!(name.right() <= row.right(), "{name:?} {row:?}");
+}
+
 #[gpui::test]
 fn test_error_text_is_readable_on_a_light_popup(cx: &mut TestAppContext) {
     cx.update(|cx| {
