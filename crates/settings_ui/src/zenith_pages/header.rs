@@ -10,7 +10,7 @@ use ui::{Clickable, ContextMenu, PopoverMenuHandle, Toggleable, Tooltip, prelude
 use zenith_ui::{FocusRingExt as _, tokens};
 
 use super::{ignore_held_key, page_title, select::DropdownMenu};
-use crate::{PROJECT, SERVER, SettingsWindow, USER};
+use crate::{PROJECT, SERVER, SettingsUiFile, SettingsWindow, USER};
 
 const MAX_NAME: Pixels = px(180.);
 /// Longer names may be cut, by [`MAX_NAME`] or in a narrow window, so they get a tooltip.
@@ -237,7 +237,8 @@ impl RenderOnce for MenuSegment {
 }
 
 /// The file switch of a sub-page, laid out as the one above a page: the first file, the chosen
-/// or next one, and "+N" for the rest. Only the files that every open sub-page allows.
+/// or next one, and "+N" for the rest. Only the files that every open sub-page allows, and
+/// always the current one.
 pub(crate) fn sub_page_switch(
     settings_window: &SettingsWindow,
     window: &mut Window,
@@ -253,7 +254,9 @@ pub(crate) fn sub_page_switch(
         .files
         .iter()
         .enumerate()
-        .filter(|(_, (file, _))| allowed.contains(file.mask()))
+        .filter(|(_, (file, _))| {
+            allowed.contains(file.mask()) || *file == settings_window.current_file
+        })
         .map(|(ix, _)| ix)
         .collect();
     let mut rest = shown.split_off(shown.len().min(1));
@@ -287,18 +290,26 @@ pub(crate) fn sub_page_switch(
         .collect();
 
     let more = (!rest.is_empty()).then(|| {
-        let entries: Vec<(usize, String, FocusHandle)> = rest
+        let entries: Vec<(SettingsUiFile, String)> = rest
             .into_iter()
-            .map(|ix| (ix, name(ix), settings_window.files[ix].1.clone()))
+            .map(|ix| (settings_window.files[ix].0.clone(), name(ix)))
             .collect();
         let count = format!("+{}", entries.len());
         let this = cx.entity();
         let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
-            for (ix, name, focus_handle) in entries {
+            for (file, name) in entries {
                 let this = this.clone();
                 menu = menu.entry(name, None, move |window, cx| {
-                    this.update(cx, |this, cx| this.change_file_in_sub_page(ix, window, cx));
-                    focus_handle.focus(window, cx);
+                    this.update(cx, |this, cx| {
+                        // The list may have been rebuilt since the menu opened.
+                        let Some(ix) = this.files.iter().position(|(other, _)| *other == file)
+                        else {
+                            return;
+                        };
+                        let focus_handle = this.files[ix].1.clone();
+                        this.change_file_in_sub_page(ix, window, cx);
+                        focus_handle.focus(window, cx);
+                    });
                 });
             }
             menu
@@ -402,7 +413,7 @@ pub(super) mod tests {
         serde_json::from_str(&json.expect("an accessibility tree")).expect("valid JSON")
     }
 
-    fn toggled<'a>(node: &'a serde_json::Value, label: &str) -> Option<&'a str> {
+    pub(super) fn toggled<'a>(node: &'a serde_json::Value, label: &str) -> Option<&'a str> {
         match node {
             serde_json::Value::Object(map) => {
                 if map.get("label").and_then(|l| l.as_str()) == Some(label) {
@@ -719,6 +730,61 @@ mod switch_tests {
         assert!(shown(cx, "zenith-settings-file-User"));
         assert!(!shown(cx, "zenith-settings-file-shop"));
         assert!(!shown(cx, "zenith-settings-more-files"));
+    }
+
+    /// A search or a link can open a user-only sub-page while a project file is current.
+    #[gpui::test]
+    fn test_the_current_file_is_always_a_segment(cx: &mut TestAppContext) {
+        let (settings_window, cx) = sub_page(cx, crate::USER, &["shop", "blog"]);
+        cx.update(|window, cx| {
+            settings_window.update(cx, |view, cx| {
+                view.current_file = view.files[2].0.clone();
+                cx.notify();
+            });
+            window.refresh();
+        });
+        cx.run_until_parked();
+        let tree = tree(cx);
+        assert_eq!(toggled(&tree, "blog"), Some("True"), "{tree:#}");
+        assert_eq!(toggled(&tree, "User"), Some("False"), "{tree:#}");
+        assert!(!shown(cx, "zenith-settings-more-files"));
+    }
+
+    /// Opens "+3", removes the file at `removed` under the menu and clicks "docs". Returns
+    /// whether the current file is then the docs file, and whether it is the user file.
+    fn choose_docs_after_removing(cx: &mut TestAppContext, removed: usize) -> (bool, bool) {
+        let folders = ["shop", "blog", "docs", "logs"];
+        let (settings_window, cx) = sub_page(cx, crate::USER | crate::PROJECT, &folders);
+        let docs = settings_window.read_with(cx, |view, _| view.files[3].0.clone());
+        let more = cx.debug_bounds("zenith-settings-more-files").expect("+3");
+        cx.simulate_click(more.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(menu_shows(cx, "MENU_ITEM-docs"));
+        settings_window.update(cx, |view, cx| {
+            view.files.remove(removed);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(menu_shows(cx, "MENU_ITEM-docs"), "still open");
+        let entry = cx.debug_bounds("MENU_ITEM-docs").unwrap();
+        cx.simulate_click(entry.center(), Modifiers::none());
+        cx.run_until_parked();
+        settings_window.read_with(cx, |view, _| {
+            (
+                view.current_file == docs,
+                view.current_file == SettingsUiFile::User,
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn test_a_folder_in_the_menu_stays_that_folder(cx: &mut TestAppContext) {
+        assert_eq!(choose_docs_after_removing(cx, 2), (true, false));
+    }
+
+    #[gpui::test]
+    fn test_a_folder_that_is_gone_is_not_replaced(cx: &mut TestAppContext) {
+        assert_eq!(choose_docs_after_removing(cx, 3), (false, true));
     }
 
     #[gpui::test]

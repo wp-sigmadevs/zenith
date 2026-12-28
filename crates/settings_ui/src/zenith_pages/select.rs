@@ -261,10 +261,17 @@ impl RenderOnce for EnumVariantDropdown {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let current_value_label = self.labels[self.selected_index];
 
+        // The menu outlives this render. Its entries take the latest handler, which knows the
+        // settings file shown now.
+        let on_change = window.use_keyed_state((self.id.clone(), "on-change"), cx, |_, _| {
+            self.on_change.clone()
+        });
+        on_change.update(cx, |latest, _| *latest = self.on_change.clone());
+
         let context_menu = window.use_keyed_state(current_value_label, cx, |window, cx| {
             ContextMenu::new(window, cx, move |mut menu, _, _| {
                 for (index, &label) in self.labels.iter().enumerate() {
-                    let on_change = self.on_change.clone();
+                    let on_change = on_change.clone();
                     menu = menu.toggleable_entry(
                         if self.should_do_title_case {
                             label.to_title_case()
@@ -275,6 +282,7 @@ impl RenderOnce for EnumVariantDropdown {
                         IconPosition::End,
                         None,
                         move |window, cx| {
+                            let on_change = on_change.read(cx).clone();
                             on_change(index, window, cx);
                         },
                     );
@@ -918,5 +926,204 @@ mod dropdown_tests {
             });
             assert!(!imports_it, "file {ix} imports ui::DropdownMenu");
         }
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::tests::{settle, shows};
+    use crate::{
+        SettingField, SettingItem, SettingsPageItem, SettingsWindow, SubPage, SubPageLink,
+    };
+    use fs::Fs as _;
+    use gpui::{
+        AppContext as _, BorrowAppContext as _, Entity, Modifiers, TestAppContext,
+        VisualContext as _, VisualTestContext,
+    };
+    use settings::SettingsStore;
+    use std::{path::PathBuf, sync::Arc};
+
+    const USER_SEGMENT: &str = "zenith-settings-file-User";
+    const PROJECT_SEGMENT: &str = "zenith-settings-file-project";
+
+    fn soft_wrap_link() -> SubPageLink {
+        SubPageLink {
+            title: "PHP".into(),
+            r#type: Default::default(),
+            description: None,
+            search_aliases: &[],
+            json_path: Some("test.php"),
+            in_json: false,
+            files: crate::USER | crate::PROJECT,
+            render: |this, scroll_handle, window, cx| {
+                let items = [SettingsPageItem::SettingItem(SettingItem {
+                    title: "Soft Wrap",
+                    description: "How to soft-wrap long lines of text.",
+                    field: Box::new(SettingField {
+                        organization_override: None,
+                        json_path: Some("soft_wrap"),
+                        pick: |settings| settings.project.all_languages.defaults.soft_wrap.as_ref(),
+                        write: |settings, value, _| {
+                            settings.project.all_languages.defaults.soft_wrap = value;
+                        },
+                    }),
+                    metadata: None,
+                    files: crate::USER | crate::PROJECT,
+                })];
+                gpui::IntoElement::into_any_element(this.render_sub_page_items(
+                    items.iter().enumerate(),
+                    scroll_handle,
+                    window,
+                    cx,
+                ))
+            },
+        }
+    }
+
+    fn project_file() -> PathBuf {
+        PathBuf::from("/project/.zenith/settings.json")
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        assert!(shows(cx, selector), "{selector}");
+        let center = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_click(center, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn open_dropdown(cx: &mut VisualTestContext) {
+        click(cx, "zenith-select-value");
+        assert!(shows(cx, "MENU_ITEM-Editor Width"), "the menu");
+        settle(cx);
+    }
+
+    /// The settings window over a project, on a sub-page with one enum dropdown, with the file
+    /// at `first` chosen before the dropdown is drawn for the first time.
+    async fn sub_page<'a>(
+        cx: &'a mut TestAppContext,
+        first: usize,
+        project_settings: &str,
+    ) -> (
+        Arc<fs::FakeFs>,
+        Entity<SettingsWindow>,
+        &'a mut VisualTestContext,
+    ) {
+        let app_state = cx.update(|cx| {
+            crate::test::register_settings(cx);
+            crate::init_renderers(cx);
+            let queue = crate::ProjectSettingsUpdateQueue::new(cx);
+            cx.set_global(queue);
+            let app_state = workspace::AppState::test(cx);
+            workspace::AppState::set_global(app_state.clone(), cx);
+            <dyn fs::Fs>::set_global(app_state.fs.clone(), cx);
+            cx.update_global(|store: &mut SettingsStore, cx| {
+                let _ = store.set_user_settings(r#"{"ui_font_size": 16}"#, cx);
+            });
+            app_state
+        });
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree(
+            paths::config_dir(),
+            serde_json::json!({"settings.json": "{}"}),
+        )
+        .await;
+        fs.insert_tree(
+            "/project",
+            serde_json::json!({".zenith": {"settings.json": project_settings}}),
+        )
+        .await;
+        let project = cx.update(|cx| {
+            project::Project::local(
+                app_state.client.clone(),
+                app_state.managed_resources.clone(),
+                app_state.user_store.clone(),
+                app_state.languages.clone(),
+                app_state.fs.clone(),
+                None,
+                project::LocalProjectFlags::default(),
+                cx,
+            )
+        });
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree("/project", true, cx)
+            })
+            .await
+            .expect("a worktree");
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            let workspace = cx.new(|cx| {
+                workspace::Workspace::new(
+                    Default::default(),
+                    project.clone(),
+                    app_state.clone(),
+                    window,
+                    cx,
+                )
+            });
+            workspace::MultiWorkspace::new(workspace, window, cx)
+        });
+        let workspace = vcx
+            .window_handle()
+            .downcast::<workspace::MultiWorkspace>()
+            .unwrap();
+        vcx.run_until_parked();
+        let (settings_window, cx) =
+            cx.add_window_view(|window, cx| SettingsWindow::new(Some(workspace), window, cx));
+        cx.run_until_parked();
+        settings_window.update_in(cx, |view, window, cx| {
+            let entry = view
+                .navbar_entries
+                .iter()
+                .position(|entry| entry.is_root && entry.title == "Languages & Tools")
+                .expect("the page");
+            view.open_navbar_entry_page(entry);
+            view.change_file(first, window, cx);
+            view.open_navbar_entry_page(entry);
+            view.sub_page_stack
+                .push(SubPage::new(soft_wrap_link(), "Languages".into()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        (fs, settings_window, cx)
+    }
+
+    /// Whether the user file and the project file hold the chosen value.
+    async fn written(fs: &fs::FakeFs) -> (bool, bool) {
+        let holds = |text: String| text.contains("editor_width");
+        (
+            holds(fs.load(paths::settings_file()).await.unwrap()),
+            holds(fs.load(&project_file()).await.unwrap()),
+        )
+    }
+
+    #[gpui::test]
+    async fn test_a_choice_goes_to_the_project_after_a_switch(cx: &mut TestAppContext) {
+        let (fs, _, cx) = sub_page(cx, 0, "{}").await;
+        click(cx, PROJECT_SEGMENT);
+        open_dropdown(cx);
+        click(cx, "MENU_ITEM-Editor Width");
+        assert_eq!(written(&fs).await, (false, true), "(user, project)");
+    }
+
+    #[gpui::test]
+    async fn test_a_choice_goes_to_the_user_file_after_a_switch(cx: &mut TestAppContext) {
+        let (fs, _, cx) = sub_page(cx, 1, "{}").await;
+        click(cx, USER_SEGMENT);
+        open_dropdown(cx);
+        click(cx, "MENU_ITEM-Editor Width");
+        assert_eq!(written(&fs).await, (true, false), "(user, project)");
+    }
+
+    /// The file changes under the open menu, and with it the value shown.
+    #[gpui::test]
+    async fn test_an_open_menu_writes_the_file_shown_now(cx: &mut TestAppContext) {
+        let (fs, settings_window, cx) = sub_page(cx, 0, r#"{"soft_wrap": "bounded"}"#).await;
+        open_dropdown(cx);
+        settings_window.update_in(cx, |view, window, cx| {
+            view.change_file_in_sub_page(1, window, cx)
+        });
+        cx.run_until_parked();
+        click(cx, "MENU_ITEM-Editor Width");
+        assert_eq!(written(&fs).await, (false, true), "(user, project)");
     }
 }
