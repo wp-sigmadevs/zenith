@@ -6,6 +6,11 @@ The only brief. Before it: `git show 2155ee8bf5:.claude/handoff-8f266f42-c9a1-49
 
 > Continue Zenith from `.claude/handoff-8f266f42-c9a1-49bb-aa3e-5b54d4cb7ecc.md` on branch `ui/boards-batch-1`. Do "Next" in order and commit phase by phase. My yes for the push and the GitHub production build holds once the current fixes are reviewed and committed.
 
+### Update 18:10
+
+- Production build started on the owner's word: run `52291590410` (`profile=release`, code `2155ee8bf5`, WITHOUT the two In Flight chunks). First: `gh run view 52291590410 -R wp-sigmadevs/zenith`, then `gh run download 52291590410 -R wp-sigmadevs/zenith -n Zenith-aarch64-dmg -D <new empty folder>` and check the checksum. Use it for the on-screen check of batch 1 (Next 4). A second build follows after the fixes.
+- In Flight is saved as two local work-in-progress commits, not reviewed: `69557e7c05` (settings, banner) and `cee91ff5d3` (shared parts). Both builders were stopped before their final reports. Settings and banner files were edited until 18:02, after the last test run (17:44).
+
 ### Start With
 
 none. Read this file, then `git status --short` and `git log --oneline -5`.
