@@ -6,6 +6,19 @@ The only brief. Before it: `git show 2155ee8bf5:.claude/handoff-8f266f42-c9a1-49
 
 > Continue Zenith from `.claude/handoff-8f266f42-c9a1-49bb-aa3e-5b54d4cb7ecc.md` on branch `ui/boards-batch-1`. Do "Next" in order and commit phase by phase. My yes for the push and the GitHub production build holds once the current fixes are reviewed and committed.
 
+### Update 2026-12-29, 02:30 (newest; wins over everything below)
+
+- **Both chunks are finished, reviewed by Opus and committed:** `f6ab04a3eb` (settings, search banner, on top of `69557e7c05`) and `0303eb7279` (Tab works again in the Problems, WordPress, Laravel and Next.js panels, on top of `cee91ff5d3`).
+- **Number field saves: NOT in the branch or the build.** Kept on the local branch `wip/number-field-saves` (`18549e49fd`, not pushed). Goal: leaving a field saves only a changed number, and a late save does not replace what was typed. Four Opus rounds, the last one FIX: with 0.8 on file, a typed 0.75 is dropped on settings that show one decimal (Inactive Opacity, Minimum Contrast), because `same_on_file` compares the displayed numbers. Re-plan before more patches: compare the text and raw values, never `Display`; test with a one-decimal type.
+- Until then, as before: a click in and out of a project number field writes it to the project file, and a number typed right after an arrow step can be lost.
+- Gates: fmt, clippy (8 crates), `cargo check -p zenith -p zed`, tests of all 8 touched crates.
+- Next: push, second production build, on-screen check of Tab in the four panels, faint numbers after a theme change, sub-row dropdown edge, indexing banner.
+- **On-screen check of build `52291590410` done** (dark and light): trust, switcher, Open dialog, Welcome, Search Everywhere, Problems, Settings and the Next.js panel work. Not checked: boards in detail, narrow windows, full keyboard use, indexing banner, text fields.
+- Launching a downloaded build: `open -g -n -a <app> --args --user-data-dir <empty folder> <project>`. NEVER run `Contents/MacOS/*` with a glob or `--help`: it opened the owner's real profile once. "Code Signature Invalid" on relaunch: copy the app again from the DMG. The first launch can bring up a macOS keychain prompt, which blocks background clicks.
+- Disk: about 30 GiB free, the floor. Use `CARGO_INCREMENTAL=0`. `target/debug` was deleted on the owner's word at about 01:45. The session folder under Reproduce is gone.
+- Open, not fixed: a decimal number field accepts `NaN`.
+- Open, not fixed: `mcp_servers_page.rs:91` has no file in its row id (unreachable today); "1 routes" in the Laravel and Next.js panels; Welcome says "Node" for a Next.js project without `next.config.js`; `key_hint_text` shows only the first keystroke; `ToolSwitch` without a label has an empty accessible name; TODO has no row keyboard selection, Problems no Escape.
+
 ### Update 18:10
 
 - Production build started on the owner's word: run `52291590410` (`profile=release`, code `2155ee8bf5`, WITHOUT the two In Flight chunks). First: `gh run view 52291590410 -R wp-sigmadevs/zenith`, then `gh run download 52291590410 -R wp-sigmadevs/zenith -n Zenith-aarch64-dmg -D <new empty folder>` and check the checksum. Use it for the on-screen check of batch 1 (Next 4). A second build follows after the fixes.
