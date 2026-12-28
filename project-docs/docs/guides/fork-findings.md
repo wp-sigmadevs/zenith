@@ -741,3 +741,11 @@ caffeinate -i ./script/bundle-mac aarch64-apple-darwin
 - **`Cargo.lock` lines belong to the commit of their `Cargo.toml`.** With several features in one tree, stage the lock file by hunk, or a `--locked` build of that commit fails.
 - **Several agents, one `target/`:** cargo keeps a separate copy of a library for each set of features, and each `-p` list gives another set. Build one fixed crate set for everybody and run only the requested test binaries. To clean `target/` safely, hold only `target/debug/.cargo-build-lock`.
 - **`git apply --cached <patch>` commits one reviewed feature** while other agents' work stays unstaged in the same checkout.
+
+### 2026-12-28 (office): first look at the batch in the app
+- **`LocalWorktree::scan_complete` waits for a moment with no scan at all.** Every small rescan makes `is_scanning` true again and a watch channel hands over only the newest value, so while files keep changing the wait can go on for ever. To wait for the FIRST scan use `completed_scan_id() == 0` and `wait_for_snapshot(1)`. Three FakeFs tests in `zenith_search` cover the indexing banner.
+- **A reset slot belongs in every settings row.** Main rows keep 24 px for the reset button; sub rows had none, so their controls ended about 16 px further right.
+- **`ZBanner` lines its parts up at the top.** An action smaller than the text line needs a box as high as that line.
+- **A bare `target/debug/zed` cannot be granted to computer use** (no bundle id). An on-screen check needs a real app, such as the DMG artifact of a manual `build-mac-dmg.yml` run.
+- **A test that sends focus back to a window must activate that window first**; gpui gives an inactive window no focus path.
+- **A layout test must assert the edge that breaks.** The first large-font switcher test checked only the buttons and passed on the old code; the popup's bottom edge failed.

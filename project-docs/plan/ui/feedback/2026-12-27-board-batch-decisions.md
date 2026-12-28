@@ -11,3 +11,8 @@
 9. Settings: 17 line edits in Zed's files; Reasoning effort and Audio Test use the normal dropdown size; chevron 12 px in the text colour with a 10 px gap; "+N" looks like the file-switch segments; the sub-page header follows the boards and keeps its back arrow; the "Provider" texts wait.
 
 Not asked yet: `fixable: false` in 8 Problems test literals; running `php artisan`; reading names from `.env`; the REST, Blocks and Enqueue tabs.
+
+## 2026-12-28 (owner)
+
+- Builds handed over for testing are production (release) builds, never debug.
+- The two row ids in Zed's `settings_ui.rs` may change, so that number and text fields save to the settings file on screen.
