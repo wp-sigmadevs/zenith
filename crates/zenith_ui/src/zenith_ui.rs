@@ -51,8 +51,9 @@ pub use tooltip::ZTooltip;
 
 /// Called from `zenith::init`. `zed.rs` unwraps `zenith.json`, which binds this
 /// crate's actions; these global fallbacks keep the crate linked so the actions exist.
+/// They pass the key on: where nothing handles the action, the next binding still runs.
 pub fn init(cx: &mut gpui::App) {
-    cx.on_action(|_: &FocusNextControl, _| {});
-    cx.on_action(|_: &FocusPreviousControl, _| {});
-    cx.on_action(|_: &FocusFilter, _| {});
+    cx.on_action(|_: &FocusNextControl, cx| cx.propagate());
+    cx.on_action(|_: &FocusPreviousControl, cx| cx.propagate());
+    cx.on_action(|_: &FocusFilter, cx| cx.propagate());
 }

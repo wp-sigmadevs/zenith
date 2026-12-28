@@ -217,10 +217,11 @@ mod tests {
     }
 
     /// The keys of `assets/keymaps/zenith.json` over the base keymap's context-less Tab.
-    #[gpui::test]
-    fn test_panel_keymap_blocks(cx: &mut TestAppContext) {
-        crate::test_support::init(cx);
-        let mut bindings = vec![KeyBinding::new("tab", menu::SelectNext, None)];
+    fn keymap_over_base(cx: &mut TestAppContext) -> Vec<KeyBinding> {
+        let mut bindings = vec![
+            KeyBinding::new("tab", menu::SelectNext, None),
+            KeyBinding::new("shift-tab", menu::SelectPrevious, None),
+        ];
         cx.update(|cx| {
             let content = include_str!("../../../assets/keymaps/zenith.json");
             match KeymapFile::load(content, cx) {
@@ -231,6 +232,13 @@ mod tests {
                 KeymapFileLoadResult::JsonParseFailure { error } => panic!("{error:#}"),
             }
         });
+        bindings
+    }
+
+    #[gpui::test]
+    fn test_panel_keymap_blocks(cx: &mut TestAppContext) {
+        crate::test_support::init(cx);
+        let bindings = keymap_over_base(cx);
         let keymap = Keymap::new(bindings);
         let bound = |key: &'static str, contexts: &[&str]| {
             let stack: Vec<KeyContext> = contexts
@@ -271,5 +279,56 @@ mod tests {
         }
         assert_eq!(bound("left", &["TodoPanel"]), Some("menu::SelectParent"));
         assert_eq!(bound("right", &["TodoPanel"]), Some("menu::SelectChild"));
+    }
+    /// A panel that moves its rows and has no controls of its own to focus.
+    struct RowsOnly {
+        context: &'static str,
+        focus: gpui::FocusHandle,
+        moves: Vec<i32>,
+    }
+
+    impl Render for RowsOnly {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .key_context(self.context)
+                .track_focus(&self.focus)
+                .on_action(cx.listener(|this, _: &menu::SelectNext, _, _| this.moves.push(1)))
+                .on_action(cx.listener(|this, _: &menu::SelectPrevious, _, _| this.moves.push(-1)))
+        }
+    }
+
+    /// Tab still moves the row in a panel that does not handle `FocusNextControl`.
+    #[gpui::test]
+    fn test_tab_moves_the_row_where_no_control_takes_it(cx: &mut TestAppContext) {
+        crate::test_support::init(cx);
+        let bindings = keymap_over_base(cx);
+        cx.update(|cx| {
+            crate::init(cx);
+            cx.bind_keys(bindings);
+        });
+        for context in [
+            "ProblemsPanel",
+            "WpHooksPanel",
+            "LaravelPanel",
+            "NextJsPanel",
+        ] {
+            let (panel, cx) = cx.add_window_view(|window, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                RowsOnly {
+                    context,
+                    focus,
+                    moves: Vec::new(),
+                }
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("tab shift-tab");
+            assert_eq!(
+                panel.read_with(cx, |panel, _| panel.moves.clone()),
+                [1, -1],
+                "{context}"
+            );
+        }
     }
 }
