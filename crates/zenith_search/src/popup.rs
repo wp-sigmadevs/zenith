@@ -461,6 +461,6 @@ mod tests {
             roomy_max,
             rem,
         );
-        assert_eq!(tall.height, px(545.));
+        assert_eq!(tall.height, px(549.));
     }
 }

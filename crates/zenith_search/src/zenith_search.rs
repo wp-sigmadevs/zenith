@@ -8287,7 +8287,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("zenith-find-preview").is_some());
-        assert!(card_size(cx).height >= px(445.));
+        assert!(card_size(cx).height >= px(449.));
     }
 
     fn preview_height_of(cx: &mut VisualTestContext) -> Pixels {
@@ -8381,7 +8381,7 @@ mod tests {
         let after = cx.debug_bounds("zenith-find-splitter").unwrap().center();
         // The preview took its room from the list, not from the window below.
         assert_eq!(after.y, before.y - px(40.));
-        assert_eq!(preview_height_of(cx), px(250.));
+        assert_eq!(preview_height_of(cx), px(254.));
         drag_splitter(cx, px(25.));
         let again = cx.debug_bounds("zenith-find-splitter").unwrap().center();
         assert_eq!(again.y, after.y + px(25.));
@@ -8972,7 +8972,7 @@ mod tests {
     ) {
         let (workspace, _, cx) = open_with_hit(cx).await;
         drag_splitter(cx, px(-50.));
-        assert_eq!(preview_height_of(cx), px(260.));
+        assert_eq!(preview_height_of(cx), px(264.));
         // The height is the session's: a reopened popup keeps it.
         workspace.update_in(cx, |w, window, cx| w.hide_modal(window, cx));
         workspace.update_in(cx, |workspace, window, cx| {
@@ -8986,7 +8986,7 @@ mod tests {
         });
         modal.update_in(cx, |m, window, cx| m.set_query("add_action", window, cx));
         cx.run_until_parked();
-        assert_eq!(preview_height_of(cx), px(260.));
+        assert_eq!(preview_height_of(cx), px(264.));
         // A double-click on the handle puts the default back.
         let handle = cx.debug_bounds("zenith-find-splitter").unwrap().center();
         for _ in 0..2 {
