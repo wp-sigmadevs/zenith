@@ -14,6 +14,7 @@ pub mod progress;
 pub mod status_icon;
 pub mod surface;
 pub mod tokens;
+pub mod tool_list;
 pub mod tool_window;
 pub mod tooltip;
 
@@ -30,10 +31,12 @@ mod theme_tests;
 
 pub use badge::{Badge, Count, Pill, StatusDot, Tone};
 pub use button::{ZButton, ZButtonVariant};
-pub use choice::{Segmented, ZCheckbox, ZRadio, ZTab};
+pub use choice::{Segmented, ToolSwitch, ZCheckbox, ZRadio, ZTab};
 pub use empty_editor::{EmptyEditor, HintRow};
 pub use field::{InlineMessage, Select, TextField, field};
-pub use focus::{DIALOG_CONTEXT, FocusNextControl, FocusPreviousControl, FocusRingExt, move_focus};
+pub use focus::{
+    DIALOG_CONTEXT, FocusFilter, FocusNextControl, FocusPreviousControl, FocusRingExt, move_focus,
+};
 pub use keycaps::{KeyCap, KeyCaps};
 pub use logo::LogoMark;
 pub use progress::{Progress, Skeleton, Spinner};
@@ -42,6 +45,7 @@ pub use surface::{
     AlertColors, AlertDialog, DialogFrame, EmptyState, ToastCard, ZBanner, alert_colors,
     alert_icon, dialog_surface,
 };
+pub use tool_list::{ToolFooter, tool_chevron, tool_columns, tool_row};
 pub use tool_window::{ToolWindowHeader, ToolWindowTab, ToolWindowTabs};
 pub use tooltip::ZTooltip;
 
@@ -50,4 +54,5 @@ pub use tooltip::ZTooltip;
 pub fn init(cx: &mut gpui::App) {
     cx.on_action(|_: &FocusNextControl, _| {});
     cx.on_action(|_: &FocusPreviousControl, _| {});
+    cx.on_action(|_: &FocusFilter, _| {});
 }

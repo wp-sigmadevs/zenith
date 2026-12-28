@@ -1,9 +1,9 @@
 use editor::Editor;
 use gpui::prelude::*;
 use gpui::{
-    Action, AnyElement, App, Context, Div, ElementId, EventEmitter, FocusHandle, Focusable,
-    IntoElement, ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString, Stateful,
-    Styled, UniformListScrollHandle, WeakEntity, Window, px, uniform_list,
+    Action, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString, Styled,
+    UniformListScrollHandle, WeakEntity, Window, px, uniform_list,
 };
 use std::collections::HashSet;
 use std::ops::Range;
@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use text::Point;
 use ui::prelude::*;
-use ui::{ButtonStyle, Color, Icon, IconName, Label, LabelCommon};
+use ui::{ButtonStyle, Color, IconName, Label, LabelCommon};
 use workspace::dock::{DockPosition, Panel, PanelEvent};
 use workspace::{OpenOptions, Workspace};
-use zenith_ui::{ToolWindowHeader, tokens as T};
+use zenith_ui::{ToolWindowHeader, tokens as T, tool_chevron, tool_row};
 
 use super::{CallbackTarget, HookKind, HookSummary, WordPressIndex};
 
@@ -384,7 +384,7 @@ impl WpHooksPanel {
                         hook.definitions
                     ))
                     .aria_expanded(expanded)
-                    .child(chevron(expanded))
+                    .child(tool_chevron(expanded))
                     .child(
                         div().min_w_0().child(
                             Label::new(hook.name.clone())
@@ -465,35 +465,6 @@ impl WpHooksPanel {
             }
         }
     }
-}
-
-/// Board `.row`: 6 px radius with the hover and selection washes; its slot sets the height.
-// ponytail: one copy per panel until `zenith_ui` has a tool-window row.
-fn tool_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
-    let colors = cx.theme().colors();
-    let hover = colors.ghost_element_hover;
-    h_flex()
-        .id(id)
-        .size_full()
-        .gap(px(6.))
-        .rounded(T::R_CTL)
-        .whitespace_nowrap()
-        .overflow_hidden()
-        .cursor_pointer()
-        .aria_selected(selected)
-        .when(selected, |row| row.bg(colors.ghost_element_selected))
-        .when(!selected, |row| row.hover(move |style| style.bg(hover)))
-}
-
-/// Board tree chevron, 12 px.
-fn chevron(expanded: bool) -> Icon {
-    Icon::new(if expanded {
-        IconName::ChevronDown
-    } else {
-        IconName::ChevronRight
-    })
-    .size(IconSize::XSmall)
-    .color(Color::Muted)
 }
 
 /// How a listener's callback reads in the list.

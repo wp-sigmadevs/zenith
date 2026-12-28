@@ -1,12 +1,15 @@
 use std::sync::Arc;
 
 use gpui::{
-    BoxShadow, ClickEvent, CursorStyle, Div, ElementId, FocusHandle, Focusable, Role, SharedString,
+    Action, BoxShadow, ClickEvent, CursorStyle, Div, ElementId, FocusHandle, Focusable, FontWeight,
+    Role, SharedString, Subscription,
 };
 use ui::{Clickable, Toggleable, prelude::*};
-use ui_input::{ERASED_EDITOR_FACTORY, ErasedEditor};
+use ui_input::{ERASED_EDITOR_FACTORY, ErasedEditor, ErasedEditorEvent};
 
-use crate::{FocusRingExt as _, Tone, focus::ring_accent, tokens};
+use crate::{
+    FocusRingExt as _, KeyCap, Tone, focus::ring_accent, keycaps::keystroke_glyphs, tokens,
+};
 
 /// Board 52 `.inp`: 26 px, `bg-field`, focus border + halo. An Entity (owns its editor).
 pub struct TextField {
@@ -19,6 +22,9 @@ pub struct TextField {
     masked: bool,
     /// Spoken after the label when there is no error.
     description: Option<SharedString>,
+    /// The spoken name of a field without a visible label.
+    aria_label: Option<SharedString>,
+    key_hint: Option<Box<dyn Action>>,
 }
 
 impl TextField {
@@ -36,6 +42,8 @@ impl TextField {
             tab_index: None,
             masked: false,
             description: None,
+            aria_label: None,
+            key_hint: None,
         }
     }
 
@@ -45,9 +53,68 @@ impl TextField {
         this
     }
 
+    /// The boards' filter box: a 13 px funnel in front.
+    pub fn filter(window: &mut Window, cx: &mut App, placeholder: &str) -> Self {
+        let mut this = Self::new(window, cx, placeholder);
+        this.icon = Some(IconName::FilterFunnel);
+        this
+    }
+
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
         self
+    }
+
+    /// Names the field to a screen reader without drawing a label.
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    /// The key of `action`, drawn as one cap at the end of the field.
+    pub fn key_hint(mut self, action: &dyn Action) -> Self {
+        self.key_hint = Some(action.boxed_clone());
+        self
+    }
+
+    /// Calls `on_change` with the text after each edit. Set the first text before this, and keep
+    /// the subscription.
+    pub fn on_change(
+        &self,
+        mut on_change: impl FnMut(&str, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Subscription {
+        let editor = Arc::downgrade(&self.editor);
+        self.editor.subscribe(
+            Box::new(move |event, window, cx| {
+                if event == ErasedEditorEvent::BufferEdited
+                    && let Some(editor) = editor.upgrade()
+                {
+                    let text = editor.text(cx);
+                    on_change(&text, window, cx);
+                }
+            }),
+            window,
+            cx,
+        )
+    }
+
+    /// The text of the key cap. The keymap is asked, not the window, so the cap is there on the
+    /// first frame.
+    fn key_hint_text(&self, cx: &App) -> Option<SharedString> {
+        let action = self.key_hint.as_deref()?;
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        let binding = keymap.bindings_for_action(action).next_back()?;
+        let first = binding.keystrokes().first()?;
+        Some(
+            keystroke_glyphs(first)
+                .iter()
+                .map(|glyph| glyph.as_ref())
+                .collect::<String>()
+                .into(),
+        )
     }
 
     pub fn tab_index(mut self, index: isize) -> Self {
@@ -132,7 +199,10 @@ impl Render for TextField {
             } else {
                 Role::TextInput
             })
-            .when_some(self.label.clone(), |d, label| d.aria_label(label))
+            .when_some(
+                self.aria_label.clone().or_else(|| self.label.clone()),
+                |d, label| d.aria_label(label),
+            )
             .when_some(spoken, |d, text| d.aria_description(text))
             .track_focus(&configured_handle)
             .h(tokens::H_INPUT)
@@ -154,9 +224,28 @@ impl Render for TextField {
             })
             .when(has_error, |d| d.border_color(s.error_border))
             .when_some(self.icon, |d, i| {
-                d.child(Icon::new(i).size(IconSize::Small).color(Color::Muted))
+                let size = if i == IconName::FilterFunnel {
+                    IconSize::Custom(rems(13. / 16.))
+                } else {
+                    IconSize::Small
+                };
+                d.child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "zenith-field-icon".into())
+                        .child(Icon::new(i).size(size).color(Color::Muted)),
+                )
             })
-            .child(self.editor.render(window, cx));
+            .child(self.editor.render(window, cx))
+            .when_some(self.key_hint_text(cx), |d, keys| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .ml_auto()
+                        .debug_selector(|| "zenith-field-key".into())
+                        .child(KeyCap::new(keys)),
+                )
+            });
 
         let mut col = if let Some(label) = self.label.clone() {
             field(label, box_el)
@@ -187,6 +276,9 @@ pub struct Select {
     description: Option<SharedString>,
     tab_index: isize,
     min_width: Pixels,
+    toolbar: bool,
+    prefix: Option<SharedString>,
+    bold_value: bool,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     a11y_actions: Vec<(gpui::accesskit::Action, A11yListener)>,
 }
@@ -212,6 +304,9 @@ impl Select {
             description: None,
             tab_index: 0,
             min_width: px(150.),
+            toolbar: false,
+            prefix: None,
+            bold_value: false,
             on_click: None,
             a11y_actions: Vec::new(),
         }
@@ -240,6 +335,26 @@ impl Select {
 
     pub fn min_width(mut self, min_width: Pixels) -> Self {
         self.min_width = min_width;
+        self
+    }
+
+    /// The panel toolbar's dropdown (boards 32, 33): 24 px, bordered, not filled, 12 px, no
+    /// minimum width.
+    pub fn toolbar(mut self) -> Self {
+        self.toolbar = true;
+        self.min_width = px(0.);
+        self
+    }
+
+    /// Text before the value, as `Scope:`. `toolbar` only.
+    pub fn prefix(mut self, prefix: impl Into<SharedString>) -> Self {
+        self.prefix = Some(prefix.into());
+        self
+    }
+
+    /// The value in semibold. `toolbar` only.
+    pub fn bold_value(mut self) -> Self {
+        self.bold_value = true;
         self
     }
 
@@ -276,16 +391,26 @@ impl RenderOnce for Select {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = cx.theme().colors();
         let hover_border = c.text_placeholder;
+        let toolbar = self.toolbar;
+        let (font_size, weight) = if toolbar {
+            (tokens::FS_SMALL, FontWeight::MEDIUM)
+        } else {
+            (tokens::FS_BASE, FontWeight::NORMAL)
+        };
         let visual = h_flex()
             .id((self.id.clone(), "visual"))
-            .h(tokens::H_INPUT)
+            .h(if toolbar {
+                tokens::H_BTN
+            } else {
+                tokens::H_INPUT
+            })
             .min_w(self.min_width)
             .max_w(SELECT_MAX_WIDTH)
             .px(px(8.))
-            .gap(px(10.))
+            .gap(px(if toolbar { 6. } else { 10. }))
             .justify_between()
             .rounded(tokens::R_CTL)
-            .bg(tokens::bg_field(cx))
+            .when(!toolbar, |d| d.bg(tokens::bg_field(cx)))
             .border_1()
             .border_color(if self.open {
                 ring_accent(c)
@@ -295,13 +420,30 @@ impl RenderOnce for Select {
             .when(!self.disabled && !self.open, |d| {
                 d.hover(move |st| st.border_color(hover_border))
             })
+            .when_some(self.prefix.filter(|_| toolbar), |d, prefix| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "zenith-select-prefix".into())
+                        .child(
+                            Label::new(prefix)
+                                .size(LabelSize::Custom(font_size))
+                                .weight(weight),
+                        ),
+                )
+            })
             .child(
                 div()
                     .min_w_0()
                     .debug_selector(|| "zenith-select-value".into())
                     .child(
                         Label::new(self.value.clone())
-                            .size(LabelSize::Custom(tokens::FS_BASE))
+                            .size(LabelSize::Custom(font_size))
+                            .weight(if toolbar && self.bold_value {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                weight
+                            })
                             .color(Color::Default)
                             .truncate(),
                     ),
@@ -317,7 +459,11 @@ impl RenderOnce for Select {
                             IconName::ChevronDown
                         })
                         .size(IconSize::XSmall)
-                        .color(Color::Default),
+                        .color(if toolbar {
+                            Color::Muted
+                        } else {
+                            Color::Default
+                        }),
                     ),
             );
 
@@ -469,6 +615,140 @@ mod tests {
             let long = "a value that is far too long for the widest select there can be";
             div().child(Select::new("select", "Font", long))
         }
+    }
+
+    struct ToolbarSelectHost;
+
+    impl Render for ToolbarSelectHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let select = Select::new("scope", "Scope", "A")
+                .toolbar()
+                .prefix("Scope:")
+                .bold_value();
+            h_flex().child(
+                div()
+                    .debug_selector(|| "toolbar-select".into())
+                    .child(select),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn test_toolbar_select_is_the_boards(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| ToolbarSelectHost);
+        cx.run_until_parked();
+        let select = cx.debug_bounds("toolbar-select").expect("the select");
+        let prefix = cx.debug_bounds("zenith-select-prefix").expect("the prefix");
+        let value = cx.debug_bounds("zenith-select-value").expect("the value");
+        let chevron = cx.debug_bounds("zenith-select-chevron");
+        let chevron = chevron.expect("the chevron");
+        assert_eq!(select.size.height, px(24.));
+        assert!(select.size.width < px(150.), "{:?}", select.size.width);
+        // 1 px border and 8 px padding.
+        assert_eq!(prefix.left() - select.left(), px(9.));
+        assert_eq!(value.left() - prefix.right(), px(6.));
+        assert_eq!(chevron.left() - value.right(), px(6.));
+        assert_eq!(chevron.size, gpui::size(px(12.), px(12.)));
+    }
+
+    struct FilterHost {
+        field: Entity<TextField>,
+    }
+
+    impl Render for FilterHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let slot = div().w(px(200.)).debug_selector(|| "filter".into());
+            div().child(slot.child(self.field.clone()))
+        }
+    }
+
+    fn filter_host(cx: &mut gpui::TestAppContext) -> &mut gpui::VisualTestContext {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            cx.bind_keys([KeyBinding::new("cmd-f", crate::FocusFilter, Some("Panel"))]);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| FilterHost {
+            field: cx.new(|cx| {
+                TextField::filter(window, cx, "Filter routes")
+                    .aria_label("Filter routes by name")
+                    .key_hint(&crate::FocusFilter)
+            }),
+        });
+        cx.run_until_parked();
+        cx
+    }
+
+    #[gpui::test]
+    fn test_field_with_only_an_aria_name_is_26_px_and_named(cx: &mut gpui::TestAppContext) {
+        let cx = filter_host(cx);
+        let field = cx.debug_bounds("filter").expect("the field");
+        assert_eq!(field.size.height, px(26.));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+        });
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json());
+        let tree = tree.expect("the tree");
+        assert!(tree.contains("\"Filter routes by name\""), "{tree}");
+    }
+
+    #[gpui::test]
+    fn test_filter_funnel_is_13_px(cx: &mut gpui::TestAppContext) {
+        let cx = filter_host(cx);
+        let icon = cx.debug_bounds("zenith-field-icon").expect("the funnel");
+        assert_eq!(icon.size, gpui::size(px(13.), px(13.)));
+    }
+
+    #[gpui::test]
+    fn test_field_draws_the_key_of_its_action(cx: &mut gpui::TestAppContext) {
+        let cx = filter_host(cx);
+        let field = cx.debug_bounds("filter").expect("the field");
+        let cap = cx.debug_bounds("zenith-field-key").expect("the cap");
+        // 1 px border and 8 px padding.
+        assert_eq!(field.right() - cap.right(), px(9.));
+    }
+
+    #[gpui::test]
+    fn test_key_hint_text_is_one_cap(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            cx.bind_keys([KeyBinding::new("cmd-f", crate::FocusFilter, None)]);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| FilterHost {
+            field: cx
+                .new(|cx| TextField::filter(window, cx, "Filter").key_hint(&crate::FocusFilter)),
+        });
+        let text = view.read_with(cx, |host, cx| host.field.read(cx).key_hint_text(cx));
+        assert_eq!(text.as_deref(), Some("⌘F"));
+    }
+
+    #[gpui::test]
+    fn test_on_change_fires_once_per_edit(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (view, cx) = cx.add_window_view(|window, cx| FieldHost {
+            field: cx.new(|cx| TextField::new(window, cx, "Host")),
+        });
+        let field = view.read_with(cx, |host, _| host.field.clone());
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let _subscription = cx.update(|window, app| {
+            let seen = seen.clone();
+            let record =
+                move |text: &str, _: &mut Window, _: &mut App| seen.borrow_mut().push(text.into());
+            field.update(app, |field, cx| field.on_change(record, window, cx))
+        });
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            let editor = field.read(app).editor().clone();
+            editor.set_text("ab", window, app);
+        });
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            let editor = field.read(app).editor().clone();
+            crate::test_support::blur(&editor, app);
+        });
+        cx.run_until_parked();
+        assert_eq!(*seen.borrow(), vec!["ab".to_string()]);
     }
 
     /// The board's `.drop`: a 12 px chevron, 10 px after the value.

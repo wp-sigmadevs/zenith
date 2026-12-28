@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gpui::{ClickEvent, ElementId, FocusHandle, FontWeight, Role, SharedString, Toggled};
+use gpui::{ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, Role, SharedString, Toggled};
 use ui::{ToggleState, prelude::*};
 
 use crate::{FocusRingExt as _, tokens};
@@ -288,6 +288,7 @@ pub struct Segmented {
     options: Vec<SharedString>,
     selected: usize,
     label: SharedString,
+    check: bool,
     on_select: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
 }
 
@@ -303,8 +304,15 @@ impl Segmented {
             options: options.into_iter().map(Into::into).collect(),
             selected,
             label: label.into(),
+            check: false,
             on_select: None,
         }
+    }
+
+    /// A 12 px accent tick on the selected segment (board 33).
+    pub fn check(mut self) -> Self {
+        self.check = true;
+        self
     }
 
     pub fn on_select(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
@@ -316,6 +324,7 @@ impl Segmented {
 impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let on_select = self.on_select;
+        let check = self.check;
         let count = self.options.len();
         // One focus handle per segment, so arrow keys can move focus and only the selected
         // segment is a tab stop (a radio group is one stop, arrows move inside it).
@@ -382,6 +391,7 @@ impl RenderOnce for Segmented {
                     .cursor_pointer()
                     .h(rems(22. / 16.))
                     .px(px(10.))
+                    .gap(px(4.))
                     .rounded(tokens::R_CTL)
                     .border_1()
                     .when(is_selected, |d| {
@@ -391,6 +401,17 @@ impl RenderOnce for Segmented {
                     .when_some(cb.clone(), |d, f| d.on_click(move |_, w, cx| f(idx, w, cx)))
                     .when_some(cb, |d, f| {
                         d.on_action(move |_: &menu::Confirm, w, cx| f(idx, w, cx))
+                    })
+                    .when(check && is_selected, |d| {
+                        let tick = Icon::new(IconName::Check)
+                            .size(IconSize::XSmall)
+                            .color(Color::Accent);
+                        d.child(
+                            div()
+                                .flex_none()
+                                .debug_selector(|| "zenith-segment-check".into())
+                                .child(tick),
+                        )
                     })
                     .child(
                         Label::new(opt)
@@ -412,6 +433,7 @@ pub struct ZTab {
     label: SharedString,
     selected: bool,
     error: bool,
+    count: Option<usize>,
     tab_index: isize,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
@@ -423,9 +445,16 @@ impl ZTab {
             label: label.into(),
             selected,
             error: false,
+            count: None,
             tab_index: 0,
             on_click: None,
         }
+    }
+
+    /// A muted 11 px number after the label; spoken "Routes, 42".
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
     }
 
     pub fn error(mut self, error: bool) -> Self {
@@ -465,13 +494,17 @@ impl RenderOnce for ZTab {
         h_flex()
             .id(self.id)
             .role(Role::Tab)
-            .aria_label(self.label.clone())
+            .aria_label(match self.count {
+                Some(count) => format!("{}, {count}", self.label).into(),
+                None => self.label.clone(),
+            })
             .aria_selected(self.selected)
             .tab_index(self.tab_index)
             .focus_ring_inset(cx)
             .cursor_pointer()
             .h(tokens::H_TAB)
             .px(px(14.))
+            .gap(px(6.))
             .border_b_2()
             .border_color(underline)
             .when(self.selected, |d| d.bg(c.tab_active_background))
@@ -490,6 +523,173 @@ impl RenderOnce for ZTab {
                     .size(LabelSize::Custom(tokens::FS_BASE))
                     .color(fg),
             )
+            .when_some(self.count, |d, count| {
+                let number = Label::new(count.to_string())
+                    .size(LabelSize::Custom(tokens::FS_CAPS))
+                    .color(Color::Muted);
+                let slot = div().debug_selector(|| "zenith-tab-count".into());
+                d.child(slot.child(number))
+            })
+    }
+}
+
+/// `(background, border)` of a switch: the selection fill when on, a line when off.
+fn switch_colors(on: bool, theme: &theme::Theme) -> (Hsla, Hsla) {
+    let c = theme.colors();
+    if on {
+        (c.element_selected, c.border_transparent)
+    } else {
+        (c.border_transparent, c.border_variant)
+    }
+}
+
+/// A switch that is off because there is nothing to show is dimmed (board 33, `XXX 0`).
+fn switch_opacity(on: bool, count: Option<usize>) -> f32 {
+    if !on && count == Some(0) { 0.65 } else { 1. }
+}
+
+/// A panel toolbar switch (boards 32, 33): 24 px, a 14 px icon or an 8 px swatch, a name and a
+/// count.
+#[derive(IntoElement)]
+pub struct ToolSwitch {
+    id: ElementId,
+    on: bool,
+    icon: Option<(IconName, Color)>,
+    swatch: Option<Hsla>,
+    label: Option<SharedString>,
+    count: Option<usize>,
+    aria_label: Option<SharedString>,
+    tab_index: isize,
+    on_toggle: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
+}
+
+impl ToolSwitch {
+    pub fn new(id: impl Into<ElementId>, on: bool) -> Self {
+        Self {
+            id: id.into(),
+            on,
+            icon: None,
+            swatch: None,
+            label: None,
+            count: None,
+            aria_label: None,
+            tab_index: 0,
+            on_toggle: None,
+        }
+    }
+
+    pub fn icon(mut self, icon: IconName, color: Color) -> Self {
+        self.icon = Some((icon, color));
+        self
+    }
+
+    pub fn swatch(mut self, color: Hsla) -> Self {
+        self.swatch = Some(color);
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Muted after a label, in the text colour after an icon.
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
+    }
+
+    /// The whole spoken name, as "Errors: 4". Without it: the label and the count.
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    pub fn tab_index(mut self, index: isize) -> Self {
+        self.tab_index = index;
+        self
+    }
+
+    /// Receives the NEW state.
+    pub fn on_toggle(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(f));
+        self
+    }
+
+    fn accessible_name(&self) -> SharedString {
+        if let Some(name) = &self.aria_label {
+            return name.clone();
+        }
+        let label = self.label.clone().unwrap_or_default();
+        match self.count {
+            Some(count) => format!("{label} {count}").into(),
+            None => label,
+        }
+    }
+}
+
+impl RenderOnce for ToolSwitch {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (bg, border) = switch_colors(self.on, cx.theme());
+        let next = !self.on;
+        let name = self.accessible_name();
+        let count_color = match self.label {
+            Some(_) => Color::Muted,
+            None => Color::Default,
+        };
+        let text = |text: SharedString, color: Color| {
+            Label::new(text)
+                .size(LabelSize::Custom(tokens::FS_SMALL))
+                .weight(FontWeight::MEDIUM)
+                .color(color)
+        };
+        let visual = h_flex()
+            .id((self.id.clone(), "visual"))
+            .h(tokens::H_BTN)
+            .px(px(8.))
+            .gap(px(6.))
+            .rounded(tokens::R_CTL)
+            .border_1()
+            .bg(bg)
+            .border_color(border)
+            .when_some(self.icon, |d, (icon, color)| {
+                d.child(Icon::new(icon).size(IconSize::Small).color(color))
+            })
+            .when_some(self.swatch, |d, color| {
+                let swatch = div().flex_none().size(px(8.)).rounded(tokens::R_HAIR);
+                d.child(
+                    swatch
+                        .debug_selector(|| "zenith-switch-swatch".into())
+                        .bg(color),
+                )
+            })
+            .when_some(self.label, |d, label| d.child(text(label, Color::Default)))
+            .when_some(self.count, |d, count| {
+                d.child(text(count.to_string().into(), count_color))
+            });
+
+        let on_toggle = self.on_toggle;
+        let toggled = if self.on {
+            Toggled::True
+        } else {
+            Toggled::False
+        };
+        div()
+            .id(self.id)
+            .role(Role::Switch)
+            .aria_label(name)
+            .aria_toggled(toggled)
+            .opacity(switch_opacity(self.on, self.count))
+            .tab_index(self.tab_index)
+            .focus_ring(tokens::R_CTL, cx)
+            .cursor_pointer()
+            .when_some(on_toggle.clone(), |d, f| {
+                d.on_click(move |_, w, cx| f(next, w, cx))
+            })
+            .when_some(on_toggle, |d, f| {
+                d.on_action(move |_: &menu::Confirm, w, cx| f(next, w, cx))
+            })
+            .child(visual)
     }
 }
 
@@ -663,6 +863,134 @@ mod tests {
         cx.update(|window, app| window.focus_next(app));
         cx.simulate_keystrokes("right");
         assert_eq!(picked.get(), Some(1));
+    }
+
+    struct ToolbarParts {
+        toggled: Rc<RefCell<Vec<bool>>>,
+        check: bool,
+    }
+
+    impl Render for ToolbarParts {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let toggled = self.toggled.clone();
+            let segmented = Segmented::new("scope", "Scope", ["File", "Project"], 1);
+            let todo = ToolSwitch::new("todo", false)
+                .swatch(tokens::rgb(0x8fb6ff))
+                .label("TODO")
+                .count(8)
+                .on_toggle(move |on, _, _| toggled.borrow_mut().push(on));
+            let errors = ToolSwitch::new("errors", true)
+                .icon(IconName::XCircle, Color::Error)
+                .count(4)
+                .aria_label("Errors: 4");
+            let tab = ZTab::new("routes", "Routes", true).count(42);
+            v_flex()
+                .items_start()
+                .child(div().debug_selector(|| "switch".into()).child(todo))
+                .child(errors)
+                .child(if self.check {
+                    segmented.check()
+                } else {
+                    segmented
+                })
+                .child(div().debug_selector(|| "tab".into()).child(tab))
+        }
+    }
+
+    fn toolbar_parts(
+        check: bool,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Rc<RefCell<Vec<bool>>>, &mut gpui::VisualTestContext) {
+        crate::test_support::init(cx);
+        let toggled = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| ToolbarParts {
+            toggled: toggled.clone(),
+            check,
+        });
+        cx.run_until_parked();
+        (toggled, cx)
+    }
+
+    fn a11y_tree(cx: &mut gpui::VisualTestContext) -> String {
+        cx.simulate_accessibility_activation();
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+        });
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json());
+        tree.expect("the tree")
+    }
+
+    #[gpui::test]
+    fn test_tool_switch_is_the_boards(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = toolbar_parts(false, cx);
+        let switch = cx.debug_bounds("switch").expect("the switch");
+        let swatch = cx.debug_bounds("zenith-switch-swatch").expect("the swatch");
+        assert_eq!(switch.size.height, px(24.));
+        assert_eq!(swatch.size, gpui::size(px(8.), px(8.)));
+        // 1 px border and 8 px padding.
+        assert_eq!(swatch.left() - switch.left(), px(9.));
+    }
+
+    #[gpui::test]
+    fn test_tool_switch_toggles_once_on_enter(cx: &mut gpui::TestAppContext) {
+        let (toggled, cx) = toolbar_parts(false, cx);
+        cx.update(|window, app| window.focus_next(app));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(*toggled.borrow(), vec![true]);
+    }
+
+    #[gpui::test]
+    fn test_tool_switch_is_spoken_with_its_count(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = toolbar_parts(false, cx);
+        let tree = a11y_tree(cx);
+        assert!(tree.contains("\"Errors: 4\""), "{tree}");
+        assert!(tree.contains("\"TODO 8\""), "{tree}");
+        assert!(tree.contains("\"Switch\""), "{tree}");
+    }
+
+    #[gpui::test]
+    fn test_tool_switch_colours_and_dimming(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            let theme = theme::ThemeRegistry::global(cx)
+                .get("Zenith Dark")
+                .expect("Zenith Dark bundled");
+            let (on_bg, on_border) = switch_colors(true, &theme);
+            assert_eq!(on_bg, tokens::rgb(0x2a4371));
+            assert_eq!(on_border.a, 0.);
+            let (off_bg, off_border) = switch_colors(false, &theme);
+            assert_eq!(off_bg.a, 0.);
+            assert_eq!(off_border, tokens::rgb(0x393b40));
+        });
+        assert_eq!(switch_opacity(false, Some(0)), 0.65);
+        assert_eq!(switch_opacity(false, Some(2)), 1.);
+        assert_eq!(switch_opacity(true, Some(0)), 1.);
+    }
+
+    #[gpui::test]
+    fn test_segmented_check_is_12_px_and_opt_in(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = toolbar_parts(true, cx);
+        let check = cx.debug_bounds("zenith-segment-check").expect("the check");
+        assert_eq!(check.size, gpui::size(px(12.), px(12.)));
+    }
+
+    #[gpui::test]
+    fn test_segmented_has_no_check_unless_asked(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = toolbar_parts(false, cx);
+        assert!(cx.debug_bounds("zenith-segment-check").is_none());
+    }
+
+    #[gpui::test]
+    fn test_tab_count_is_drawn_and_spoken(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = toolbar_parts(false, cx);
+        let tab = cx.debug_bounds("tab").expect("the tab");
+        assert_eq!(tab.size.height, px(36.));
+        assert!(cx.debug_bounds("zenith-tab-count").is_some());
+        let tree = a11y_tree(cx);
+        assert!(tree.contains("\"Routes, 42\""), "{tree}");
     }
 
     #[test]

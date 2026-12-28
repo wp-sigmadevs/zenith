@@ -113,6 +113,17 @@
     "bindings": {
       "left": "menu::SelectParent",
       "right": "menu::SelectChild",
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
+      "secondary-f": "zenith_ui::FocusFilter",
+    },
+  },
+  {
+    // The same keys inside the panel's text field.
+    "context": "WpHooksPanel > Editor",
+    "bindings": {
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
     },
   },
   {
@@ -122,6 +133,17 @@
     "bindings": {
       "left": "zenith_laravel::ShowRoutes",
       "right": "zenith_laravel::ShowViews",
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
+      "secondary-f": "zenith_ui::FocusFilter",
+    },
+  },
+  {
+    // The same keys inside the panel's text field.
+    "context": "LaravelPanel > Editor",
+    "bindings": {
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
     },
   },
   {
@@ -131,6 +153,17 @@
     "bindings": {
       "left": "zenith_nextjs::PreviousFilter",
       "right": "zenith_nextjs::NextFilter",
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
+      "secondary-f": "zenith_ui::FocusFilter",
+    },
+  },
+  {
+    // The same keys inside the panel's text field.
+    "context": "NextJsPanel > Editor",
+    "bindings": {
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
     },
   },
   {
@@ -151,6 +184,35 @@
     "bindings": {
       "left": "menu::SelectParent",
       "right": "menu::SelectChild",
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
+    },
+  },
+  {
+    // The same keys inside the panel's text field.
+    "context": "ProblemsPanel > Editor",
+    "bindings": {
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
+    },
+  },
+  {
+    // Collapse / expand a file in the TODO tool window; Tab and Shift-Tab move between its
+    // controls.
+    "context": "TodoPanel",
+    "bindings": {
+      "left": "menu::SelectParent",
+      "right": "menu::SelectChild",
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
+    },
+  },
+  {
+    // The same keys inside the panel's text field.
+    "context": "TodoPanel > Editor",
+    "bindings": {
+      "tab": "zenith_ui::FocusNextControl",
+      "shift-tab": "zenith_ui::FocusPreviousControl",
     },
   },
   {

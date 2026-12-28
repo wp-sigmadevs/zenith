@@ -1,29 +1,50 @@
 use std::{any::Any, sync::Arc};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Entity, FocusHandle, IntoElement, KeyBinding, Subscription,
-    TestAppContext, Window, div,
+    AnyElement, App, AppContext as _, Entity, EventEmitter, FocusHandle, IntoElement, KeyBinding,
+    Subscription, TestAppContext, Window, div,
 };
 use settings::SettingsStore;
 use ui::InteractiveElement as _;
 use ui_input::{ERASED_EDITOR_FACTORY, ErasedEditor, ErasedEditorEvent};
 
+struct TestText(String);
+
+impl EventEmitter<ErasedEditorEvent> for TestText {}
+
 struct TestErasedEditor {
-    text: Entity<String>,
+    text: Entity<TestText>,
     focus: FocusHandle,
+}
+
+/// What a real editor sends when the focus leaves it.
+pub(crate) fn blur(editor: &Arc<dyn ErasedEditor>, cx: &mut App) {
+    let editor = editor
+        .as_any()
+        .downcast_ref::<TestErasedEditor>()
+        .expect("the test editor");
+    editor
+        .text
+        .update(cx, |_, cx| cx.emit(ErasedEditorEvent::Blurred));
 }
 
 impl ErasedEditor for TestErasedEditor {
     fn text(&self, cx: &App) -> String {
-        self.text.read(cx).clone()
+        self.text.read(cx).0.clone()
     }
 
     fn set_text(&self, text: &str, _: &mut Window, cx: &mut App) {
-        self.text.update(cx, |s, _| *s = text.to_string());
+        self.text.update(cx, |s, cx| {
+            s.0 = text.to_string();
+            cx.emit(ErasedEditorEvent::BufferEdited);
+        });
     }
 
     fn clear(&self, _: &mut Window, cx: &mut App) {
-        self.text.update(cx, |s, _| s.clear());
+        self.text.update(cx, |s, cx| {
+            s.0.clear();
+            cx.emit(ErasedEditorEvent::BufferEdited);
+        });
     }
 
     fn set_placeholder_text(&self, _: &str, _: &mut Window, _: &mut App) {}
@@ -39,11 +60,13 @@ impl ErasedEditor for TestErasedEditor {
 
     fn subscribe(
         &self,
-        _: Box<dyn FnMut(ErasedEditorEvent, &mut Window, &mut App) + 'static>,
-        _: &mut Window,
-        _: &mut App,
+        mut callback: Box<dyn FnMut(ErasedEditorEvent, &mut Window, &mut App) + 'static>,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Subscription {
-        Subscription::new(|| {})
+        window.subscribe(&self.text, cx, move |_, event, window, cx| {
+            callback(*event, window, cx)
+        })
     }
 
     fn render(&self, _: &mut Window, _: &App) -> AnyElement {
@@ -57,7 +80,7 @@ impl ErasedEditor for TestErasedEditor {
 
 fn new_test_editor(_: &mut Window, cx: &mut App) -> Arc<dyn ErasedEditor> {
     Arc::new(TestErasedEditor {
-        text: cx.new(|_| String::new()),
+        text: cx.new(|_| TestText(String::new())),
         focus: cx.focus_handle().tab_stop(true),
     })
 }

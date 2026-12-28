@@ -9,7 +9,9 @@ gpui::actions!(
         /// Moves focus to the next control of a Zenith dialog (Tab).
         FocusNextControl,
         /// Moves focus to the previous control of a Zenith dialog (Shift-Tab).
-        FocusPreviousControl
+        FocusPreviousControl,
+        /// Focuses the filter field of a Zenith tool window.
+        FocusFilter
     ]
 );
 

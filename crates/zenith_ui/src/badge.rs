@@ -214,6 +214,10 @@ fn legible_on(bg: Hsla) -> Hsla {
     }
 }
 
+fn neutral_count_colours(theme: &Theme) -> (Hsla, Hsla) {
+    (tokens::bg_field_for(theme), theme.colors().text)
+}
+
 /// The count's background and text colour.
 fn count_colours(accent: bool, theme: &Theme) -> (Hsla, Hsla) {
     if accent {
@@ -231,6 +235,7 @@ fn count_colours(accent: bool, theme: &Theme) -> (Hsla, Hsla) {
 pub struct Count {
     count: usize,
     accent: bool,
+    neutral: bool,
 }
 
 impl Count {
@@ -238,7 +243,14 @@ impl Count {
         Self {
             count,
             accent: false,
+            neutral: false,
         }
+    }
+
+    /// The quiet chip of a tab or a file row (boards 32, 33): field fill, plain text.
+    pub fn neutral(mut self) -> Self {
+        self.neutral = true;
+        self
     }
 
     pub fn accent(mut self) -> Self {
@@ -249,18 +261,30 @@ impl Count {
 
 impl RenderOnce for Count {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (bg, fg) = count_colours(self.accent, cx.theme());
+        let ((bg, fg), side, weight) = if self.neutral {
+            (
+                neutral_count_colours(cx.theme()),
+                px(6.),
+                FontWeight::SEMIBOLD,
+            )
+        } else {
+            (
+                count_colours(self.accent, cx.theme()),
+                px(4.),
+                FontWeight::BOLD,
+            )
+        };
         h_flex()
             .justify_center()
             .h(rems(1.))
             .min_w(rems(1.))
-            .px(px(4.))
+            .px(side)
             .rounded(px(8.))
             .bg(bg)
             .child(
                 Label::new(count_text(self.count))
                     .size(LabelSize::Custom(tokens::FS_CAPS))
-                    .weight(FontWeight::BOLD)
+                    .weight(weight)
                     .color(Color::Custom(fg)),
             )
     }
@@ -323,6 +347,52 @@ mod tests {
                 let ratio = contrast(fg, bg);
                 assert!(ratio >= 4.5, "{name}: {ratio}");
             }
+        });
+    }
+
+    struct Chips;
+
+    impl Render for Chips {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .items_start()
+                .child(
+                    div()
+                        .debug_selector(|| "one".into())
+                        .child(Count::new(5).neutral()),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "plain".into())
+                        .child(Count::new(88)),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "wide".into())
+                        .child(Count::new(88).neutral()),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn test_neutral_count_is_the_boards(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| Chips);
+        cx.run_until_parked();
+        let one = cx.debug_bounds("one").expect("one digit");
+        let plain = cx.debug_bounds("plain").expect("plain");
+        let wide = cx.debug_bounds("wide").expect("two digits");
+        assert_eq!(one.size.height, px(16.));
+        assert!(one.size.width >= px(16.), "{:?}", one.size.width);
+        // 6 px each side, against 4 px on the other counts.
+        assert_eq!(wide.size.width - plain.size.width, px(4.));
+        cx.update(|_, cx| {
+            let theme = ThemeRegistry::global(cx)
+                .get("Zenith Dark")
+                .expect("Zenith Dark bundled");
+            let (bg, fg) = neutral_count_colours(&theme);
+            assert_eq!(bg, tokens::rgb(0x31343a));
+            assert_eq!(fg, tokens::rgb(0xdfe1e5));
         });
     }
 

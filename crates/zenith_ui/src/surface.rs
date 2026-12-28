@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ElementId, FocusHandle, FontWeight, Hsla, ParentElement, Pixels, Role,
-    ScrollHandle, SharedString,
+    AnyElement, ElementId, FocusHandle, FontWeight, HighlightStyle, Hsla, ParentElement, Pixels,
+    Role, ScrollHandle, SharedString, StyledText, relative,
 };
 use theme::Theme;
 use ui::prelude::*;
@@ -429,6 +429,9 @@ pub struct ZBanner {
     message: SharedString,
     title: Option<SharedString>,
     actions: Vec<AnyElement>,
+    strip: bool,
+    icon: Option<IconName>,
+    detail: Option<SharedString>,
 }
 
 impl ZBanner {
@@ -438,6 +441,9 @@ impl ZBanner {
             message: message.into(),
             title: None,
             actions: Vec::new(),
+            strip: false,
+            icon: None,
+            detail: None,
         }
     }
 
@@ -448,6 +454,25 @@ impl ZBanner {
 
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.actions.push(action.into_any_element());
+        self
+    }
+
+    /// The panel banner (boards 32, 33) in place of the card: full width, a 3 px left bar and
+    /// the title in line with the message.
+    pub fn strip(mut self) -> Self {
+        self.strip = true;
+        self
+    }
+
+    /// In place of the tone's icon. `strip` only.
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// A second, muted 12 px line. `strip` only.
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 }
@@ -508,8 +533,103 @@ pub(crate) fn banner_label(title: Option<&str>, message: &str) -> String {
     }
 }
 
+/// `(background, left bar, icon, icon colour)` of a strip banner: the boards' `.ban`.
+fn strip_colors(tone: Tone, theme: &Theme) -> (Hsla, Hsla, IconName, Hsla) {
+    let c = theme.colors();
+    let s = theme.status();
+    let (wash, border, icon, icon_color) = banner_colors(tone, theme);
+    let (bg, bar) = match tone {
+        Tone::Info => (c.tab_active_background, c.icon_accent),
+        Tone::Warn => (s.warning_background, s.warning),
+        Tone::Error => (tokens::rgba(tokens::ERR_BG_2), s.error_border),
+        Tone::Ok | Tone::Agent | Tone::Neutral => (wash, border),
+    };
+    // The boards draw the info icon in the accent text colour and the error icon in the bar's.
+    let icon_color = match tone {
+        Tone::Info => c.text_accent,
+        Tone::Error if !theme.appearance().is_light() => s.error_border,
+        _ => icon_color,
+    };
+    (bg, bar, icon, icon_color)
+}
+
+/// What a screen reader says for a strip: the title, the message and the second line.
+fn strip_label(title: Option<&str>, message: &str, detail: Option<&str>) -> String {
+    let parts = [title, Some(message), detail];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
+
+impl ZBanner {
+    fn render_strip(self, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let (bg, bar, default_icon, icon_color) = strip_colors(self.tone, theme);
+        let muted = theme.colors().text_muted;
+        let role = if matches!(self.tone, Tone::Warn | Tone::Error) {
+            Role::Alert
+        } else {
+            Role::Status
+        };
+        let label = strip_label(self.title.as_deref(), &self.message, self.detail.as_deref());
+        let bold = self.title.as_ref().map_or(0, |title| title.len());
+        let text: SharedString = match &self.title {
+            Some(title) => format!("{title} {}", self.message).into(),
+            None => self.message.clone(),
+        };
+        let highlights = (bold > 0).then(|| (0..bold, HighlightStyle::from(FontWeight::SEMIBOLD)));
+        h_flex()
+            .id(SharedString::from(format!("zbanner-{}", self.message)))
+            .role(role)
+            .aria_label(label)
+            .relative()
+            .flex_none()
+            .w_full()
+            .py(px(8.))
+            .px(px(12.))
+            .gap(px(10.))
+            .bg(bg)
+            .child(
+                div()
+                    .debug_selector(|| "zenith-banner-bar".into())
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(3.))
+                    .bg(bar),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "zenith-banner-icon".into())
+                    .flex_none()
+                    .child(
+                        Icon::new(self.icon.unwrap_or(default_icon))
+                            .size(IconSize::Medium)
+                            .color(Color::Custom(icon_color)),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .debug_selector(|| "zenith-banner-text".into())
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(tokens::FS_BASE)
+                    .line_height(relative(1.35))
+                    .child(StyledText::new(text).with_highlights(highlights))
+                    .when_some(self.detail, |d, detail| {
+                        let line = div().text_size(tokens::FS_SMALL).text_color(muted);
+                        d.child(line.child(detail))
+                    }),
+            )
+            .children(self.actions)
+            .into_any_element()
+    }
+}
+
 impl RenderOnce for ZBanner {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.strip {
+            return self.render_strip(cx);
+        }
         let (bg, border, icon, icon_color) = banner_colors(self.tone, cx.theme());
         let role = if matches!(self.tone, Tone::Warn | Tone::Error) {
             Role::Alert
@@ -561,6 +681,7 @@ impl RenderOnce for ZBanner {
             .when(!self.actions.is_empty(), |d| {
                 d.child(h_flex().gap(px(6.)).children(self.actions))
             })
+            .into_any_element()
     }
 }
 
@@ -751,6 +872,77 @@ impl RenderOnce for EmptyState {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    struct Strip;
+
+    impl Render for Strip {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let banner = ZBanner::new(Tone::Info, "10 problems on changed lines.")
+                .strip()
+                .icon(IconName::GitBranch)
+                .title("New since branch:")
+                .detail("Baseline applied");
+            let slot = div().w(px(600.)).debug_selector(|| "strip".into());
+            div().child(slot.child(banner))
+        }
+    }
+
+    #[gpui::test]
+    fn test_banner_strip_is_the_boards(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| Strip);
+        cx.run_until_parked();
+        let strip = cx.debug_bounds("strip").expect("the strip");
+        let bar = cx.debug_bounds("zenith-banner-bar").expect("the bar");
+        let icon = cx.debug_bounds("zenith-banner-icon").expect("the icon");
+        let text = cx.debug_bounds("zenith-banner-text").expect("the text");
+        assert_eq!(bar.size.width, px(3.));
+        assert_eq!(bar.left(), strip.left());
+        assert_eq!(bar.size.height, strip.size.height);
+        assert_eq!(icon.size, gpui::size(px(16.), px(16.)));
+        assert_eq!(icon.left() - strip.left(), px(12.));
+        assert_eq!(text.left() - icon.right(), px(10.));
+        assert_eq!(text.top() - strip.top(), px(8.));
+        assert_eq!(strip.right() - text.right(), px(12.));
+
+        cx.simulate_accessibility_activation();
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+        });
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json());
+        let tree = tree.expect("the tree");
+        let spoken = "\"New since branch: 10 problems on changed lines. Baseline applied\"";
+        assert!(tree.contains(spoken), "{tree}");
+    }
+
+    #[gpui::test]
+    fn test_banner_strip_colours(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        // Hex, as the theme parser and `tokens::rgb` round a hue differently.
+        let hex = |colour: Hsla| {
+            let c = gpui::Rgba::from(colour);
+            let byte = |v: f32| (v * 255.).round() as u8;
+            format!(
+                "{:02x}{:02x}{:02x}{:02x}",
+                byte(c.r),
+                byte(c.g),
+                byte(c.b),
+                byte(c.a)
+            )
+        };
+        cx.update(|cx| {
+            let theme = theme::ThemeRegistry::global(cx)
+                .get("Zenith Dark")
+                .expect("Zenith Dark bundled");
+            let colours = |tone| {
+                let (bg, bar, _, icon) = strip_colors(tone, &theme);
+                [hex(bg), hex(bar), hex(icon)]
+            };
+            assert_eq!(colours(Tone::Info), ["233558ff", "538af9ff", "8fb6ffff"]);
+            assert_eq!(colours(Tone::Warn), ["3d3420ff", "e2b13cff", "e2b13cff"]);
+            assert_eq!(colours(Tone::Error), ["f4474729", "f44747ff", "f44747ff"]);
+        });
+    }
 
     #[test]
     fn test_banner_label_speaks_title_and_message() {
