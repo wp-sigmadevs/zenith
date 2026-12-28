@@ -312,7 +312,7 @@ pub struct SearchEverywhere {
     init_modifiers: Option<gpui::Modifiers>,
     /// The card: dragging the header moves it, the corner grip resizes it.
     frame: Frame,
-    /// Clears `SearchDelegate::indexing` once every worktree that was still scanning is done;
+    /// Clears `SearchDelegate::indexing` once every worktree on its first scan is done with it;
     /// dropping it (closing the popup) cancels the wait.
     _scan: Task<()>,
     project: Entity<Project>,
@@ -524,14 +524,23 @@ impl SearchEverywhere {
             .filter(|project_path| !cx.global::<HiddenRecent>().0.contains(project_path))
             .take(RECENT_FILES_LIMIT)
             .collect();
-        // Worktrees still reading their files: the popup warns that results may be incomplete.
+        // Worktrees still on their first scan: the popup warns that results may be incomplete.
+        // Later rescans do not count. Not `scan_complete`: it waits for a moment with no scan
+        // at all, and can miss every such moment while files keep changing.
         let scans = project
             .read(cx)
             .visible_worktrees(cx)
+            .collect::<Vec<_>>()
+            .into_iter()
             .filter_map(|worktree| {
-                let worktree = worktree.read(cx);
-                let scanning = worktree.scan_id() > worktree.completed_scan_id();
-                scanning.then(|| worktree.as_local().map(|local| local.scan_complete()))?
+                worktree.update(cx, |worktree, _| {
+                    let first_scan = worktree.is_local() && worktree.completed_scan_id() == 0;
+                    first_scan.then(|| worktree.wait_for_snapshot(1))
+                })
+            })
+            // An error means the worktree is gone: nothing left to wait for.
+            .map(|scan| async move {
+                scan.await.log_err();
             })
             .collect::<Vec<_>>();
         // Deferred: some panels' `icon` (e.g. the terminal's) read the workspace,
@@ -4248,6 +4257,175 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("zenith-se-indexing").is_none());
         assert!(!open_picker(&workspace, cx).read_with(cx, |picker, _| picker.delegate.indexing));
+    }
+
+    /// A workspace whose one worktree exists but has not run its first scan.
+    async fn open_unscanned(
+        cx: &mut TestAppContext,
+    ) -> (Arc<AppState>, Entity<Workspace>, &mut VisualTestContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root"), json!({ "sub": { "a.rs": "" } }))
+            .await;
+        let project = Project::test(app_state.fs.clone(), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        cx.run_until_parked();
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(path!("/root"), true, cx)
+            })
+            .await
+            .expect("worktree");
+        (app_state, workspace, cx)
+    }
+
+    /// Files under `sub` change for as long as the returned task is held.
+    fn keep_changing_files(app_state: &AppState, cx: &mut VisualTestContext) -> Task<()> {
+        let fs = app_state.fs.as_fake();
+        let executor = cx.executor();
+        cx.executor().spawn(async move {
+            for i in 0.. {
+                let file = std::path::Path::new(path!("/root")).join(format!("sub/{}.rs", i % 4));
+                fs.insert_file(file, Vec::new()).await;
+                executor.simulate_random_delay().await;
+            }
+        })
+    }
+
+    /// The first scan is what the warning waits for. Files that keep changing are rescanned
+    /// over and over, and a wait for "no scan at all" can miss every gap between two rescans.
+    #[gpui::test]
+    async fn test_indexing_banner_goes_away_while_files_keep_changing(cx: &mut TestAppContext) {
+        use futures::FutureExt as _;
+        let (app_state, workspace, cx) = open_unscanned(cx).await;
+        // Each rescan waits for this many scan workers, as on a machine with no time for them.
+        cx.dispatcher.set_num_cpus(64);
+        open_on_without_parking(Tab::All, &workspace, cx);
+        let picker = open_picker(&workspace, cx);
+        assert!(picker.read_with(cx, |picker, _| picker.delegate.indexing));
+        let worktree = workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project().read(cx);
+            project.visible_worktrees(cx).next().expect("a worktree")
+        });
+        let churn = keep_changing_files(&app_state, cx);
+        // The main thread is busy elsewhere: the scanner finishes the first scan and goes on
+        // rescanning before anything here hears of either.
+        for _ in 0..10_000 {
+            cx.dispatcher.tick(true);
+        }
+        while worktree.read_with(cx, |worktree, _| worktree.completed_scan_id()) == 0 {
+            assert!(
+                cx.dispatcher.tick(false),
+                "the first scan is never heard of"
+            );
+        }
+        let rescanning = |cx: &mut VisualTestContext| {
+            worktree
+                .read_with(cx, |worktree, _| {
+                    worktree.as_local().expect("local").scan_complete()
+                })
+                .now_or_never()
+                .is_none()
+        };
+        assert!(
+            rescanning(cx),
+            "a rescan runs when the first scan is heard of"
+        );
+        for _ in 0..5_000 {
+            if !rescanning(cx) {
+                break;
+            }
+            cx.dispatcher.tick(false);
+        }
+        assert!(
+            !picker.read_with(cx, |picker, _| picker.delegate.indexing),
+            "the first scan is done"
+        );
+        drop(churn);
+    }
+
+    /// A rescan long after the first scan brings no warning.
+    #[gpui::test]
+    async fn test_indexing_banner_stays_off_for_a_later_rescan(cx: &mut TestAppContext) {
+        let (app_state, workspace, cx) = open_unscanned(cx).await;
+        cx.run_until_parked();
+        cx.dispatcher.set_num_cpus(64);
+        let worktree = workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project().read(cx);
+            project.visible_worktrees(cx).next().expect("a worktree")
+        });
+        let churn = keep_changing_files(&app_state, cx);
+        let mut half_done = false;
+        for i in 0..200_000 {
+            // As opening a file does: the scanner is asked for a path in mid-rescan.
+            if i % 50 == 0 {
+                worktree.update(cx, |worktree, _| {
+                    let path = util::rel_path::rel_path("sub/0.rs").into();
+                    drop(
+                        worktree
+                            .as_local()
+                            .expect("local")
+                            .refresh_entries_for_paths(vec![path]),
+                    );
+                });
+            }
+            cx.dispatcher.tick(false);
+            half_done = worktree.read_with(cx, |worktree, _| {
+                worktree.scan_id() > worktree.completed_scan_id()
+            });
+            if half_done {
+                break;
+            }
+        }
+        assert!(half_done, "no rescan seen half done");
+        open_on_without_parking(Tab::All, &workspace, cx);
+        assert!(
+            !open_picker(&workspace, cx).read_with(cx, |picker, _| picker.delegate.indexing),
+            "the first scan was long ago"
+        );
+        drop(churn);
+    }
+
+    /// The warning's icon, text and spinner share one centre line, at the default UI font size.
+    #[gpui::test]
+    async fn test_indexing_banner_parts_share_a_centre_line(cx: &mut TestAppContext) {
+        let (workspace, cx) = open_with_tab_bound(cx, Tab::All, json!({ "a.rs": "" })).await;
+        cx.update(|_, cx| {
+            cx.update_global(|store: &mut settings::SettingsStore, cx| {
+                let _ = store.set_user_settings(r#"{ "ui_font_size": 16 }"#, cx);
+            });
+        });
+        open_picker(&workspace, cx).update(cx, |picker, cx| {
+            picker.delegate.indexing = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let rem = cx.update(|window, _| {
+            window.refresh();
+            window.rem_size()
+        });
+        assert_eq!(rem, px(16.));
+        let banner = cx.debug_bounds("zenith-se-indexing").expect("banner");
+        let spinner = cx
+            .debug_bounds("zenith-se-indexing-spinner")
+            .expect("spinner");
+        // One line of text in a banner of its least height, so the text is at the centre.
+        assert_eq!(banner.size.height, px(36.));
+        assert!(
+            (spinner.center().y - banner.center().y).abs() <= px(1.),
+            "spinner {spinner:?} in {banner:?}"
+        );
+        // ZBanner's own icon cannot be selected: it is drawn under the 1 px border, the 8 px
+        // padding and 2 px more.
+        let icon_centre = banner.top() + px(11.) + IconSize::Small.rems().to_pixels(rem) / 2.;
+        assert!(
+            (icon_centre - banner.center().y).abs() <= px(1.),
+            "icon centre {icon_centre:?} in {banner:?}"
+        );
     }
 
     /// A project with a fake language server that answers every workspace-symbol request with

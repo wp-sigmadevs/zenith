@@ -30,6 +30,13 @@ pub(crate) fn ignore_held_key(event: &KeyDownEvent, window: &mut Window, _: &mut
     }
 }
 
+/// The id of a row on the page. It names the settings file, so that no field keeps state, or a
+/// callback that writes, from the file shown before.
+pub(crate) fn row_id(settings_window: &SettingsWindow, index: usize) -> gpui::ElementId {
+    let file = &settings_window.current_file;
+    SharedString::from(format!("settings-page-item-{index}-{file:?}")).into()
+}
+
 /// The badges the board draws after a row's title, in order: "Modified" when the value differs
 /// from the default, "Project" when that value lives in the project file, "Using user value"
 /// when a project row shows the user file's value.
@@ -77,28 +84,28 @@ pub(crate) fn item_layout(
     // Each control names and describes itself (via the setting title and
     // description), so adding a group with the same label here would make
     // screen readers announce the setting name twice.
-    let reset_slot = (!sub_field).then(|| {
-        // The 24 px slot stays when there is no reset, so controls line up.
-        h_flex()
-            .debug_selector(|| "zenith-settings-reset".into())
-            .w(px(24.))
-            .flex_none()
-            .justify_center()
-            .when_some(reset_fn, |this, reset_to_default| {
-                this.child(
-                    IconButton::new("reset-to-default-btn", IconName::Undo)
-                        .icon_color(Color::Muted)
-                        .icon_size(IconSize::Small)
-                        .tab_index(0_isize)
-                        .aria_label(format!("Reset {title} to default"))
-                        .tooltip(Tooltip::text("Reset to Default"))
-                        .on_click(move |_, window, cx| {
-                            reset_to_default(window, cx);
-                        }),
-                )
-            })
-            .into_any_element()
-    });
+    // The 24 px slot stays when there is no reset, so controls line up. A sub row has 16 px
+    // more padding on the right (`p_4` in settings_ui.rs), so its slot reaches into that.
+    let reset_slot = h_flex()
+        .debug_selector(|| "zenith-settings-reset".into())
+        .w(px(24.))
+        .when(sub_field, |this| this.mr_neg_4())
+        .flex_none()
+        .justify_center()
+        .when_some(reset_fn, |this, reset_to_default| {
+            this.child(
+                IconButton::new("reset-to-default-btn", IconName::Undo)
+                    .icon_color(Color::Muted)
+                    .icon_size(IconSize::Small)
+                    .tab_index(0_isize)
+                    .aria_label(format!("Reset {title} to default"))
+                    .tooltip(Tooltip::text("Reset to Default"))
+                    .on_click(move |_, window, cx| {
+                        reset_to_default(window, cx);
+                    }),
+            )
+        })
+        .into_any_element();
     h_flex()
         .id(title)
         .when(!sub_field, |this| {
@@ -301,7 +308,7 @@ mod tests {
     use gpui::{Entity, FocusHandle, Render, TestAppContext, VisualTestContext, point, px, size};
     use project::WorktreeId;
     use settings::{LocalSettingsKind, LocalSettingsPath, SettingsStore};
-    use std::{cell::Cell, rc::Rc};
+    use std::{cell::Cell, rc::Rc, sync::Arc};
     use util::rel_path::RelPath;
     use workspace::AppState;
 
@@ -981,6 +988,199 @@ mod tests {
         let bounds = cx.debug_bounds(selector).expect(selector);
         cx.simulate_click(bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
+    }
+
+    /// The real settings window over a user file and the settings file of the project "project".
+    async fn real_window<'a>(
+        cx: &'a mut TestAppContext,
+        user: &str,
+        project: &str,
+    ) -> (
+        Entity<SettingsWindow>,
+        Arc<fs::FakeFs>,
+        &'a mut VisualTestContext,
+    ) {
+        let app_state = cx.update(|cx| {
+            register_settings(cx);
+            crate::init_renderers(cx);
+            let app_state = AppState::test(cx);
+            AppState::set_global(app_state.clone(), cx);
+            <dyn fs::Fs>::set_global(app_state.fs.clone(), cx);
+            let queue = crate::ProjectSettingsUpdateQueue::new(cx);
+            cx.set_global(queue);
+            cx.update_global(|store: &mut SettingsStore, cx| {
+                let _ = store.set_user_settings(user, cx);
+            });
+            app_state
+        });
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree(
+            paths::config_dir(),
+            serde_json::json!({ "settings.json": user }),
+        )
+        .await;
+        fs.insert_tree(
+            "/project",
+            serde_json::json!({ ".zed": { "settings.json": project } }),
+        )
+        .await;
+        let project = project::Project::test(app_state.fs.clone(), ["/project".as_ref()], cx).await;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let workspace = cx.new(|cx| {
+                workspace::Workspace::new(
+                    Default::default(),
+                    project.clone(),
+                    app_state.clone(),
+                    window,
+                    cx,
+                )
+            });
+            workspace::MultiWorkspace::new(workspace, window, cx)
+        });
+        let workspace_handle = cx
+            .window_handle()
+            .downcast::<workspace::MultiWorkspace>()
+            .unwrap();
+        cx.run_until_parked();
+        let (window, cx) = cx
+            .add_window_view(|window, cx| SettingsWindow::new(Some(workspace_handle), window, cx));
+        window.update_in(cx, |_, window, _| window.activate_window());
+        cx.run_until_parked();
+        (window, fs, cx)
+    }
+
+    fn search(window: &Entity<SettingsWindow>, query: &str, cx: &mut VisualTestContext) {
+        window.update_in(cx, |this, window, cx| {
+            this.search_bar
+                .update(cx, |editor, cx| editor.set_text(query, window, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    /// The user file and the project file, as they are on disk.
+    async fn saved(fs: &fs::FakeFs) -> (String, String) {
+        use fs::Fs as _;
+        (
+            fs.load(paths::settings_file()).await.unwrap(),
+            fs.load("/project/.zed/settings.json".as_ref())
+                .await
+                .unwrap(),
+        )
+    }
+
+    /// Clicks into the field, selects its text and types over it.
+    fn type_over(cx: &mut VisualTestContext, field: &'static str, text: &str) {
+        click(cx, field);
+        cx.dispatch_action(editor::actions::SelectAll);
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+
+    /// Switches file the way no field can see coming: focus is still in it.
+    fn switch_with_focus_in_the_field(
+        window: &Entity<SettingsWindow>,
+        ix: usize,
+        cx: &mut VisualTestContext,
+    ) {
+        window.update_in(cx, |this, window, cx| this.change_file(ix, window, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn test_number_field_writes_to_the_file_on_screen(cx: &mut TestAppContext) {
+        let (window, fs, cx) = real_window(
+            cx,
+            r#"{ "file_scan_depth": 5 }"#,
+            r#"{ "file_scan_depth": 10 }"#,
+        )
+        .await;
+        search(&window, "#file_scan_depth", cx);
+        const FIELD: &str = "zenith-settings-control-File Scan Depth";
+        let files = |user: u32, project: u32| {
+            (
+                format!(r#"{{ "file_scan_depth": {user} }}"#),
+                format!(r#"{{ "file_scan_depth": {project} }}"#),
+            )
+        };
+
+        click(cx, FIELD);
+        cx.dispatch_action(zed_actions::editor::MoveUp);
+        cx.run_until_parked();
+        assert_eq!(saved(&fs).await, files(6, 10));
+
+        click(cx, "zenith-settings-file-project");
+        click(cx, FIELD);
+        cx.dispatch_action(zed_actions::editor::MoveUp);
+        cx.run_until_parked();
+        assert_eq!(saved(&fs).await, files(6, 11));
+
+        // Typed, not yet saved: it goes to the file it was typed for.
+        type_over(cx, FIELD, "42");
+        click(cx, "zenith-settings-file-User");
+        assert_eq!(saved(&fs).await, files(6, 42));
+
+        // With no focus lost first it is dropped, and never goes to the new file.
+        type_over(cx, FIELD, "77");
+        switch_with_focus_in_the_field(&window, 1, cx);
+        assert_eq!(saved(&fs).await, files(6, 42));
+    }
+
+    #[gpui::test]
+    async fn test_text_field_writes_to_the_file_on_screen(cx: &mut TestAppContext) {
+        let files = |user: &str, project: &str| {
+            (
+                format!(r#"{{ "terminal": {{ "shell": {{ "program": "{user}" }} }} }}"#),
+                format!(r#"{{ "terminal": {{ "shell": {{ "program": "{project}" }} }} }}"#),
+            )
+        };
+        let (user, project) = files("user-sh", "project-sh");
+        let (window, fs, cx) = real_window(cx, &user, &project).await;
+        search(&window, "#terminal.shell", cx);
+        const FIELD: &str = "zenith-settings-control-Program";
+
+        // Typed, not yet saved: it goes to the file it was typed for.
+        type_over(cx, FIELD, "user-typed");
+        click(cx, "zenith-settings-file-project");
+        assert_eq!(saved(&fs).await, files("user-typed", "project-sh"));
+
+        type_over(cx, FIELD, "project-typed");
+        click(cx, "zenith-settings-file-User");
+        assert_eq!(saved(&fs).await, files("user-typed", "project-typed"));
+
+        // With no focus lost first it is dropped, and never goes to the new file.
+        type_over(cx, FIELD, "lost");
+        switch_with_focus_in_the_field(&window, 1, cx);
+        assert_eq!(saved(&fs).await, files("user-typed", "project-typed"));
+    }
+
+    /// Indented rows end their controls where the other rows do, with or without a reset.
+    #[gpui::test]
+    async fn test_sub_row_controls_share_the_right_edge(cx: &mut TestAppContext) {
+        let theme =
+            r#"{ "theme": { "mode": "system", "light": "One Light", "dark": "One Dark" } }"#;
+        let (window, _, cx) = real_window(cx, theme, "{}").await;
+        window.update_in(cx, |this, window, cx| {
+            let ix = this
+                .navbar_entries
+                .iter()
+                .position(|entry| entry.is_root && entry.title == "Appearance")
+                .expect("the Appearance page");
+            this.open_and_scroll_to_navbar_entry(ix, None, false, window, cx);
+        });
+        cx.run_until_parked();
+        let right = |cx: &mut VisualTestContext, title: &'static str| {
+            cx.debug_bounds(title).expect(title).right()
+        };
+        let with_reset = right(cx, "zenith-settings-control-Theme Mode");
+        assert!(has(cx, "zenith-settings-reset"));
+        for title in [
+            "zenith-settings-control-Icon Theme",
+            "zenith-settings-control-Mode",
+            "zenith-settings-control-Light Theme",
+            "zenith-settings-control-Icon Theme Name",
+        ] {
+            assert_eq!(right(cx, title), with_reset, "{title}");
+        }
     }
 
     /// `zenith.updates.{check_automatically, beta}` as the user's own file has them.

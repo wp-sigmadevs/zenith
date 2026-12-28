@@ -54,7 +54,7 @@ pub(super) struct SettingRow {
     pub(super) modified_in: Option<String>,
     pub(super) key: Option<&'static str>,
     pub(super) control: AnyElement,
-    pub(super) reset_slot: Option<AnyElement>,
+    pub(super) reset_slot: AnyElement,
 }
 
 impl RenderOnce for SettingRow {
@@ -130,6 +130,7 @@ impl RenderOnce for SettingRow {
                         ),
                 )
             });
+        let title = self.title;
         h_flex()
             .id((ElementId::from(self.title), "row"))
             .track_focus(&focus)
@@ -162,8 +163,13 @@ impl RenderOnce for SettingRow {
                     .flex_none()
                     .max_w_full()
                     .gap_2()
-                    .child(self.control)
-                    .children(self.reset_slot),
+                    .child(
+                        // Named for the tests that measure and click the control.
+                        h_flex()
+                            .debug_selector(move || format!("zenith-settings-control-{title}"))
+                            .child(self.control),
+                    )
+                    .child(self.reset_slot),
             )
     }
 }

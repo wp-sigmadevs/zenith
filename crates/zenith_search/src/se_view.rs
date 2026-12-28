@@ -435,11 +435,19 @@ pub(crate) fn type_hint(color: Color) -> AnyElement {
 
 /// The warning under the search row while the project's files are still being read.
 pub(crate) fn indexing_banner() -> AnyElement {
+    // ZBanner lines its parts up at the top. Its icon is centred 9 px down (2 + half of 14),
+    // so the text's line and the spinner's box are 18 px: one centre line for all three.
+    let line = rems_from_px(18_f32);
     div()
         .debug_selector(|| "zenith-se-indexing".into())
+        .line_height(line)
         .child(
-            ZBanner::new(Tone::Warn, "Indexing files, results may be incomplete.")
-                .action(Spinner::new("Indexing")),
+            ZBanner::new(Tone::Warn, "Indexing files, results may be incomplete.").action(
+                h_flex()
+                    .debug_selector(|| "zenith-se-indexing-spinner".into())
+                    .h(line)
+                    .child(Spinner::new("Indexing")),
+            ),
         )
         .into_any_element()
 }

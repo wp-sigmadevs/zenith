@@ -3662,7 +3662,7 @@ impl SettingsWindow {
                     .focus_handle(cx);
 
                 v_flex()
-                    .id(("settings-page-item", actual_item_index))
+                    .id(zenith_pages::row_id(settings_window, actual_item_index))
                     .track_focus(&item_focus_handle)
                     .w_full()
                     .min_w_0()
@@ -3806,7 +3806,7 @@ impl SettingsWindow {
                         v_flex()
                             .w_full()
                             .min_w_0()
-                            .id(("settings-page-item", actual_item_index))
+                            .id(zenith_pages::row_id(self, actual_item_index))
                             .child(item.render(
                                 self,
                                 actual_item_index,
