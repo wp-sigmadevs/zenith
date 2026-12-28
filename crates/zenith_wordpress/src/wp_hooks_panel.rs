@@ -336,24 +336,39 @@ impl WpHooksPanel {
                 .role(Role::TreeItem)
                 .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
         };
-        let location = |path: &Path, line: usize| {
-            format!(
-                "{}:{line}",
-                path.file_name()
-                    .map(|f| f.to_string_lossy())
-                    .unwrap_or_default()
-            )
+        let file_name = |path: &Path| {
+            path.file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default()
         };
+        let location = |path: &Path, line: usize| format!("{}:{line}", file_name(path));
         let small = |text: String| {
             Label::new(text)
                 .size(LabelSize::Custom(T::FS_PILL))
                 .color(Color::Muted)
         };
-        let place = |text: String| {
-            Label::new(text)
-                .size(LabelSize::Custom(T::FS_SMALL))
-                .color(Color::Muted)
-                .buffer_font(cx)
+        // In a narrow row the file name is truncated and `:line` stays whole.
+        let place = |path: &Path, line: usize| {
+            let part = |text: String| {
+                Label::new(text)
+                    .size(LabelSize::Custom(T::FS_SMALL))
+                    .color(Color::Muted)
+                    .buffer_font(cx)
+            };
+            h_flex()
+                .min_w_0()
+                .child(
+                    div()
+                        .min_w_0()
+                        .debug_selector(move || format!("zenith-wp-file-{ix}"))
+                        .child(part(file_name(path)).truncate()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .debug_selector(move || format!("zenith-wp-line-{ix}"))
+                        .child(part(format!(":{line}"))),
+                )
         };
         match &self.rows[ix] {
             Row::Hook(hook) => {
@@ -402,7 +417,7 @@ impl WpHooksPanel {
                             .color(Color::Accent),
                     )
                     .child(div().flex_1())
-                    .child(place(text))
+                    .child(place(path, line))
                     .into_any_element()
             }
             Row::Listener {
@@ -429,16 +444,23 @@ impl WpHooksPanel {
                     ))
                     .child(small(format!("[{priority}]")))
                     .child(
-                        div().min_w_0().child(
-                            Label::new(callback.clone())
-                                .size(LabelSize::Custom(T::FS_BASE))
-                                .color(method)
-                                .buffer_font(cx)
-                                .truncate(),
-                        ),
+                        // A third of the row's content, over a quarter of the row at the default
+                        // width, plus whatever the location leaves.
+                        div()
+                            .flex_basis(gpui::relative(1. / 3.))
+                            .flex_grow(1.)
+                            .flex_shrink_0()
+                            .min_w_0()
+                            .debug_selector(move || format!("zenith-wp-callback-{ix}"))
+                            .child(
+                                Label::new(callback.clone())
+                                    .size(LabelSize::Custom(T::FS_BASE))
+                                    .color(method)
+                                    .buffer_font(cx)
+                                    .truncate(),
+                            ),
                     )
-                    .child(div().flex_1())
-                    .child(place(text))
+                    .child(place(path, line))
                     .into_any_element()
             }
         }
@@ -1054,5 +1076,72 @@ mod tests {
                 .read(cx)
                 .is_open()
         }));
+    }
+
+    #[gpui::test]
+    async fn a_long_file_name_leaves_the_callback_and_the_line_number(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        // Each file defines a hook and listens to it on one line: 120 and 18.
+        let at_line = |line: usize, hook: &str| {
+            format!(
+                "<?php{}apply_filters('{hook}', 1); add_filter('{hook}', \
+                 'Very_Long_Plugin_Class_Name::register_the_assets_and_routes');\n",
+                "\n".repeat(line - 1)
+            )
+        };
+        fixture.panel.update(cx, |panel, cx| {
+            let mut index = panel.index.write().unwrap();
+            index.index_source(
+                PathBuf::from("/p/class-wc-rest-orders-controller.php"),
+                &at_line(120, "yy_long"),
+            );
+            index.index_source(PathBuf::from("/p/Assets.php"), &at_line(18, "yy_short"));
+            drop(index);
+            panel.index_changed(cx);
+            panel.set_search_query("yy_".into(), cx);
+            panel.toggle_expand("yy_long", cx);
+            panel.toggle_expand("yy_short", cx);
+        });
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_panel_focus::<WpHooksPanel>(window, cx);
+        });
+        cx.run_until_parked();
+
+        let bounds = |cx: &mut VisualTestContext, selector: &'static str| {
+            cx.debug_bounds(selector).expect(selector)
+        };
+        // Rows: yy_long, its definition, its listener, then the same for yy_short.
+        let row = bounds(cx, "zenith-wp-row-2");
+        assert!(
+            row.size.width > px(320.) && row.size.width <= px(340.),
+            "not the default width: {:?}",
+            row.size.width
+        );
+        let callback = bounds(cx, "zenith-wp-callback-2").size.width;
+        assert!(
+            callback >= row.size.width * 0.25,
+            "callback squeezed to {callback:?} of {:?}",
+            row.size.width
+        );
+        // The row's clip edge is 6 px inside its slot.
+        for (row, line) in [
+            ("zenith-wp-row-1", "zenith-wp-line-1"),
+            ("zenith-wp-row-2", "zenith-wp-line-2"),
+        ] {
+            let (row, line) = (bounds(cx, row), bounds(cx, line));
+            assert!(
+                line.size.width > px(0.)
+                    && line.left() >= row.left() + px(6.)
+                    && line.right() <= row.right() - px(6.),
+                "line number {line:?} leaves row {row:?}"
+            );
+        }
+        // Natural widths, from the definition row, which has room to spare.
+        let file = bounds(cx, "zenith-wp-file-4").size.width;
+        let line = bounds(cx, "zenith-wp-line-4").size.width;
+        assert!(file > px(0.) && line > px(0.));
+        assert_eq!(bounds(cx, "zenith-wp-file-5").size.width, file);
+        assert_eq!(bounds(cx, "zenith-wp-line-5").size.width, line);
     }
 }
