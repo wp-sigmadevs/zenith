@@ -4288,8 +4288,8 @@ mod tests {
         let fs = app_state.fs.as_fake();
         let executor = cx.executor();
         cx.executor().spawn(async move {
-            for i in 0.. {
-                let file = std::path::Path::new(path!("/root")).join(format!("sub/{}.rs", i % 4));
+            for i in (0..4).cycle() {
+                let file = std::path::Path::new(path!("/root")).join(format!("sub/{}.rs", i));
                 fs.insert_file(file, Vec::new()).await;
                 executor.simulate_random_delay().await;
             }

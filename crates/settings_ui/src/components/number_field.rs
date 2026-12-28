@@ -644,12 +644,6 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                                         move |window, cx| {
                                             let mut editor = Editor::single_line(window, cx);
 
-                                            editor.set_text_style_refinement(TextStyleRefinement {
-                                                color: Some(cx.theme().colors().text),
-                                                text_align: Some(TextAlign::Center),
-                                                ..Default::default()
-                                            });
-
                                             editor.set_text(expected_text, window, cx);
 
                                             let editor_weak = cx.entity().downgrade();
@@ -745,6 +739,15 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                                         }
                                     });
 
+                                    // Zenith: on every render, so that the text follows a theme change.
+                                    editor.update(cx, |editor, cx| {
+                                        editor.set_text_style_refinement(TextStyleRefinement {
+                                            color: Some(cx.theme().colors().text),
+                                            text_align: Some(TextAlign::Center),
+                                            ..Default::default()
+                                        });
+                                    });
+
                                     let focus_handle = editor.focus_handle(cx);
                                     let is_focused = focus_handle.is_focused(window);
 
@@ -772,6 +775,14 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                                             });
                                         }
 
+                                        self.last_synced_value
+                                            .update(cx, |state, _| *state = Some(self.value));
+                                    } else if editor.read(cx).text(cx).parse::<T>().ok()
+                                        == Some(self.value)
+                                    {
+                                        // Zenith: a step made with the arrow keys is saved while
+                                        // focused. Without this it looks like an outside change
+                                        // on blur, and replaces what was typed after it.
                                         self.last_synced_value
                                             .update(cx, |state, _| *state = Some(self.value));
                                     }
@@ -883,5 +894,48 @@ impl Component for NumberField<usize> {
                 ),
             ])
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod zenith_tests {
+    use super::*;
+    use gpui::{Render, TestAppContext, WeakEntity};
+    use std::sync::Arc;
+
+    struct Probe(Option<Entity<Option<WeakEntity<Editor>>>>);
+
+    impl Render for Probe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let field =
+                NumberField::new("probe", 5_usize, window, cx).mode(NumberFieldMode::Edit, cx);
+            self.0 = Some(field.edit_editor.clone());
+            field
+        }
+    }
+
+    #[gpui::test]
+    fn test_the_number_follows_a_theme_change(cx: &mut TestAppContext) {
+        cx.update(crate::test::register_settings);
+        let (probe, cx) = cx.add_window_view(|_, _| Probe(None));
+        cx.run_until_parked();
+        let color = |cx: &mut gpui::VisualTestContext| {
+            let editor = probe.read_with(cx, |probe, cx| {
+                let editor = probe.0.as_ref().expect("drawn").read(cx).clone();
+                editor.expect("an editor").upgrade().expect("alive")
+            });
+            editor.update(cx, |editor, cx| editor.style(cx).text.color)
+        };
+        let before = color(cx);
+        let changed = gpui::red();
+        assert_ne!(before, changed);
+        cx.update(|window, cx| {
+            let mut theme = theme::Theme::clone(cx.theme());
+            theme.styles.colors.text = changed;
+            theme::GlobalTheme::update_theme(cx, Arc::new(theme));
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_eq!(color(cx), changed);
     }
 }

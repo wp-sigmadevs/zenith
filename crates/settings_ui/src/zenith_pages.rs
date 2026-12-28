@@ -1021,7 +1021,7 @@ mod tests {
         .await;
         fs.insert_tree(
             "/project",
-            serde_json::json!({ ".zed": { "settings.json": project } }),
+            serde_json::json!({ ".zenith": { "settings.json": project } }),
         )
         .await;
         let project = project::Project::test(app_state.fs.clone(), ["/project".as_ref()], cx).await;
@@ -1062,7 +1062,7 @@ mod tests {
         use fs::Fs as _;
         (
             fs.load(paths::settings_file()).await.unwrap(),
-            fs.load("/project/.zed/settings.json".as_ref())
+            fs.load("/project/.zenith/settings.json".as_ref())
                 .await
                 .unwrap(),
         )

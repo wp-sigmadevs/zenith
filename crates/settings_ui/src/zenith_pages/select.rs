@@ -1114,16 +1114,16 @@ mod file_tests {
         assert_eq!(written(&fs).await, (true, false), "(user, project)");
     }
 
-    /// The file changes under the open menu, and with it the value shown.
+    /// Each file has its own rows, so the menu of the file shown before closes and writes nothing.
     #[gpui::test]
-    async fn test_an_open_menu_writes_the_file_shown_now(cx: &mut TestAppContext) {
+    async fn test_an_open_menu_closes_when_the_file_changes(cx: &mut TestAppContext) {
         let (fs, settings_window, cx) = sub_page(cx, 0, r#"{"soft_wrap": "bounded"}"#).await;
         open_dropdown(cx);
         settings_window.update_in(cx, |view, window, cx| {
             view.change_file_in_sub_page(1, window, cx)
         });
         cx.run_until_parked();
-        click(cx, "MENU_ITEM-Editor Width");
-        assert_eq!(written(&fs).await, (false, true), "(user, project)");
+        assert!(!shows(cx, "MENU_ITEM-Editor Width"), "the menu closed");
+        assert_eq!(written(&fs).await, (false, false), "(user, project)");
     }
 }
