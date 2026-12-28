@@ -551,6 +551,20 @@ fn test_ring_background(cx: &mut TestAppContext) {
     });
 }
 
+/// Toolbar lines: the boards' ring colour where it shows on the panel, else `border_variant`.
+#[gpui::test]
+fn test_separator(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        activate(cx, "Zenith Dark");
+        assert_color_eq(crate::tokens::separator_for(cx.theme()), c(0x1e1f22));
+        activate(cx, "One Light");
+        let line = crate::tokens::separator_for(cx.theme());
+        assert_eq!(line, cx.theme().colors().border_variant);
+        assert_ne!(line, cx.theme().colors().panel_background);
+    });
+}
+
 /// A theme file with little in it, as an importer writes it: "off" is not the default blue, and
 /// a translucent colour counts as it is painted.
 #[gpui::test]

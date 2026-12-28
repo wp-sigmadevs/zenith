@@ -123,6 +123,17 @@ pub fn bg_ring_for(theme: &Theme) -> Hsla {
     }
 }
 
+/// Toolbar lines: the ring colour, or `border_variant` where the ring is the panel background and
+/// would not show.
+pub fn separator_for(theme: &Theme) -> Hsla {
+    let ring = bg_ring_for(theme);
+    if ring == theme.colors().panel_background {
+        theme.colors().border_variant
+    } else {
+        ring
+    }
+}
+
 /// Warning text drawn on a panel or modal background.
 pub fn warn_soft(cx: &App) -> Hsla {
     if cx.theme().appearance().is_light() {

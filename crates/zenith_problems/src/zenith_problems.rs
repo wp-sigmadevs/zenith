@@ -558,10 +558,17 @@ impl ProblemsPanel {
                     )
                     .child(
                         h_flex()
+                            .debug_selector(move || format!("zenith-problems-line-{ix}"))
                             .flex_none()
-                            .w(px(48.))
+                            .min_w(px(48.))
                             .justify_end()
-                            .child(muted(problem.line_label()).buffer_font(cx)),
+                            .child(
+                                div()
+                                    .debug_selector(move || {
+                                        format!("zenith-problems-line-text-{ix}")
+                                    })
+                                    .child(muted(problem.line_label()).buffer_font(cx)),
+                            ),
                     )
                     .into_any_element()
             }
@@ -654,7 +661,7 @@ impl ProblemsPanel {
             .items_center()
             .border_t_1()
             .border_b_1()
-            .border_color(T::bg_ring_for(cx.theme()))
+            .border_color(T::separator_for(cx.theme()))
             .when(standalone, |this| {
                 this.child(
                     Label::new("Problems")
@@ -1177,5 +1184,105 @@ mod tests {
         assert_eq!(height(cx, "zenith-problems-header"), px(34.));
         // The dock's tab row carries the title, the menu and the hide button.
         assert!(cx.debug_bounds("zenith-problems-hide").is_none());
+    }
+
+    #[gpui::test]
+    async fn the_line_number_box_grows_with_a_large_ui_font(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        cx.update(|_, cx| {
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_font_size = Some(32.0.into())
+                });
+            });
+        });
+        // A diagnostic is clipped to its file, so the file has to be this long.
+        let fs = fixture
+            .project
+            .read_with(cx, |project, _| project.fs().clone());
+        fs.as_fake()
+            .insert_file("/p/c.rs", "\n".repeat(10_000).into_bytes())
+            .await;
+        cx.run_until_parked();
+        publish(
+            &fixture,
+            cx,
+            "/p/c.rs",
+            vec![diagnostic(
+                9_999,
+                0,
+                lsp::DiagnosticSeverity::ERROR,
+                "far down",
+            )],
+        );
+        // Only c.rs keeps a problem, so its row is on screen at this font size.
+        publish(&fixture, cx, "/p/a.rs", vec![]);
+        publish(&fixture, cx, "/p/b.rs", vec![]);
+        open_panel(&fixture, cx);
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.set_tab(Tab::Project, cx));
+        cx.run_until_parked();
+        assert_eq!(texts(&fixture, cx), ["c.rs (1)", "error: far down:10000"]);
+        let boxed = cx.debug_bounds("zenith-problems-line-1").expect("box");
+        let text = cx
+            .debug_bounds("zenith-problems-line-text-1")
+            .expect("number");
+        assert!(
+            text.size.width > px(48.)
+                && text.left() >= boxed.left()
+                && text.right() <= boxed.right(),
+            "number {text:?} leaves its box {boxed:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_toolbar_lines_show_on_the_light_theme(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        open_panel(&fixture, cx);
+        // The colour of the toolbar's top line under the theme `name`.
+        let top_line = |cx: &mut gpui::VisualTestContext, file: &[u8], name: &str| {
+            cx.update(|window, cx| {
+                let registry = theme::ThemeRegistry::global(cx);
+                theme_settings::load_user_theme(&registry, file).unwrap();
+                theme::GlobalTheme::update_theme(cx, registry.get(name).unwrap());
+                window.refresh();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let header = cx.debug_bounds("zenith-problems-header").expect("toolbar");
+            // gpui paints a plain border as fills of the whole box, each masked to one edge.
+            cx.update(|window, _| {
+                let scale = window.scale_factor();
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .find(|quad| {
+                        let (bounds, mask) = (quad.bounds, quad.content_mask.bounds);
+                        (bounds.origin.y.0 / scale - f32::from(header.origin.y)).abs() < 1.
+                            && (bounds.size.width.0 / scale - f32::from(header.size.width)).abs()
+                                < 1.
+                            && (bounds.size.height.0 / scale - f32::from(header.size.height)).abs()
+                                < 1.
+                            && (mask.origin.y.0 / scale - f32::from(header.origin.y)).abs() < 1.
+                            && mask.size.height.0 / scale <= 2.
+                    })
+                    .expect("the toolbar's top line is painted")
+                    .background
+                    .as_solid()
+                    .expect("a solid line")
+            })
+        };
+        let light = include_bytes!("../../../assets/themes/one/one.json");
+        let line = top_line(cx, light, "One Light");
+        cx.update(|_, cx| {
+            assert_ne!(line, cx.theme().colors().panel_background);
+            assert_eq!(line, cx.theme().colors().border_variant);
+        });
+        let dark = include_bytes!("../../../assets/themes/zenith/zenith.json");
+        let line = top_line(cx, dark, "Zenith Dark");
+        cx.update(|_, cx| {
+            assert_ne!(line, cx.theme().colors().panel_background);
+            assert_eq!(line, cx.theme().colors().border);
+        });
     }
 }

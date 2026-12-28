@@ -1369,7 +1369,7 @@ impl Render for TodoPanel {
             .items_center()
             .border_t_1()
             .border_b_1()
-            .border_color(T::bg_ring_for(cx.theme()))
+            .border_color(T::separator_for(cx.theme()))
             .when(!cx.has_global::<RailsActive>(), |this| {
                 this.child(
                     Label::new("TODO")
@@ -2074,5 +2074,54 @@ mod tests {
         assert_eq!(height(cx, "zenith-todo-row-2"), px(24.));
         assert_eq!(height(cx, "zenith-todo-row-3"), px(24.));
         assert_eq!(height(cx, "zenith-todo-header"), px(34.));
+    }
+
+    #[gpui::test]
+    async fn the_toolbar_lines_show_on_the_light_theme(cx: &mut gpui::TestAppContext) {
+        let (_, _, cx) = panel_fixture(cx).await;
+        // The colour of the toolbar's top line under the theme `name`.
+        let top_line = |cx: &mut gpui::VisualTestContext, file: &[u8], name: &str| {
+            cx.update(|window, cx| {
+                let registry = theme::ThemeRegistry::global(cx);
+                theme_settings::load_user_theme(&registry, file).unwrap();
+                theme::GlobalTheme::update_theme(cx, registry.get(name).unwrap());
+                window.refresh();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let header = cx.debug_bounds("zenith-todo-header").expect("toolbar");
+            // gpui paints a plain border as fills of the whole box, each masked to one edge.
+            cx.update(|window, _| {
+                let scale = window.scale_factor();
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .find(|quad| {
+                        let (bounds, mask) = (quad.bounds, quad.content_mask.bounds);
+                        (bounds.origin.y.0 / scale - f32::from(header.origin.y)).abs() < 1.
+                            && (bounds.size.width.0 / scale - f32::from(header.size.width)).abs()
+                                < 1.
+                            && (bounds.size.height.0 / scale - f32::from(header.size.height)).abs()
+                                < 1.
+                            && (mask.origin.y.0 / scale - f32::from(header.origin.y)).abs() < 1.
+                            && mask.size.height.0 / scale <= 2.
+                    })
+                    .expect("the toolbar's top line is painted")
+                    .background
+                    .as_solid()
+                    .expect("a solid line")
+            })
+        };
+        let light = include_bytes!("../../../assets/themes/one/one.json");
+        let line = top_line(cx, light, "One Light");
+        cx.update(|_, cx| {
+            assert_ne!(line, cx.theme().colors().panel_background);
+            assert_eq!(line, cx.theme().colors().border_variant);
+        });
+        let dark = include_bytes!("../../../assets/themes/zenith/zenith.json");
+        let line = top_line(cx, dark, "Zenith Dark");
+        cx.update(|_, cx| {
+            assert_ne!(line, cx.theme().colors().panel_background);
+            assert_eq!(line, cx.theme().colors().border);
+        });
     }
 }
