@@ -30,3 +30,8 @@ Not asked yet: `fixable: false` in 8 Problems test literals; running `php artisa
 - Both belong to this batch, after the Problems and TODO panels. The warning comes first.
 - Plan: `2026-12-29-terminal-close-reopen-plan.md`. Its four questions, all answered yes: (1) quitting and closing a window use the new check too (chunk 4); (2) everything asks except tmux, screen, less, more, man, top and htop, and an idle Claude or Codex asks when its tab closes; (3) Enter stays Cancel here and Quit in the quit question; (4) a tab closed by `exit` can be reopened.
 - The lines the plan names in Zed's `pane.rs`, `terminal_view.rs`, `terminal_panel.rs` and `workspace.rs` are approved.
+
+## 2026-12-29 (owner): Intel Mac and Windows
+
+- Intel Mac: in the next update, after the current batch passes its tests, with the updater choosing the file for the Mac's processor. Marked beta until someone has opened it on a real Intel Mac; without a tester it is built but not put on the release page.
+- Windows: a project of its own. Plan now, then one trial compile on GitHub, then the owner decides. No release without a tester. No signing certificate yet.
