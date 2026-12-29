@@ -1131,7 +1131,7 @@ impl TodoPanel {
             }
             this.update(cx, |this, cx| {
                 this.blaming = false;
-                cx.notify();
+                this.rebuild_rows(cx);
             })
             .ok();
         });
@@ -1253,8 +1253,8 @@ impl TodoPanel {
         let last = self.rows.len().saturating_sub(1);
         let same = self.selected_id.as_ref().and_then(|id| self.find(id, cx));
         self.selected = Some(same.unwrap_or_else(|| self.selected.map_or(0, |ix| ix.min(last))));
-        // An empty list may fill again, as when authors are still being read.
-        if !self.rows.is_empty() {
+        // Its row may come back: to an empty list, or once the authors of its file are read.
+        if same.is_some() || !(self.rows.is_empty() || self.blaming) {
             self.selected_id = self.selected.and_then(|ix| self.row_id(ix));
         }
         cx.notify();
@@ -3540,10 +3540,8 @@ mod tests {
         assert!(a11y_tree(cx).contains("\"Found 3 TODO items in 2 files (limit reached)\""));
     }
 
-    #[gpui::test]
-    async fn refresh_reads_blame_again(cx: &mut gpui::TestAppContext) {
-        let (_, panel, cx) = panel_fixture(cx).await;
-        let entry = |author: &str| BlameEntry {
+    fn entry(author: &str) -> BlameEntry {
+        BlameEntry {
             sha: "0123456789abcdef0123456789abcdef01234567"
                 .parse()
                 .expect("valid sha"),
@@ -3561,7 +3559,12 @@ mod tests {
             previous: None,
             filename: "a.txt".into(),
             boundary: false,
-        };
+        }
+    }
+
+    #[gpui::test]
+    async fn refresh_reads_blame_again(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
         let fs = panel.read_with(cx, |panel, _| panel.fs.clone()).as_fake();
         fs.insert_tree("/project/.git", serde_json::json!({})).await;
         cx.run_until_parked();
@@ -3650,6 +3653,49 @@ mod tests {
         let tree = a11y_tree(cx);
         assert!(!tree.contains(READING_AUTHORS));
         assert!(tree.contains("No TODO items match"));
+    }
+
+    #[gpui::test]
+    async fn the_selection_waits_for_the_authors_of_a_saved_file(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            panel.read_with(cx, |panel, _| {
+                panel.selected.map(|ix| panel.row_text(&panel.rows[ix]))
+            })
+        };
+        let (a, b) = panel.read_with(cx, |panel, _| {
+            (panel.items[0].buffer.clone(), panel.items[2].buffer.clone())
+        });
+        // What the blame task does for one file.
+        let read = |panel: &mut TodoPanel, buffer: &Entity<Buffer>, cx: &mut Context<TodoPanel>| {
+            let blame = FileBlame {
+                version: buffer.read(cx).version(),
+                entries: Some(vec![entry("Nadia")]),
+                outdated: false,
+            };
+            panel.blame.insert(buffer.entity_id(), blame);
+            panel.apply_blame(cx);
+            panel.rebuild_rows(cx);
+        };
+        panel.update(cx, |panel, cx| {
+            read(panel, &a, cx);
+            read(panel, &b, cx);
+            panel.set_author_filter(Some("Nadia".into()), cx);
+            panel.select(1, cx);
+        });
+        assert_eq!(selected(cx).as_deref(), Some("1 // TODO: one"));
+        a.update(cx, |buffer, cx| {
+            let end = buffer.len();
+            buffer.edit([(end..end, "x\n")], None, cx)
+        });
+        panel.update(cx, |panel, cx| {
+            // What a save does: the file has no authors until they are read again.
+            let items = std::mem::take(&mut panel.items);
+            panel.finish(items, false, None, cx);
+            assert_eq!(panel.rows.len(), 2);
+            read(panel, &a, cx);
+        });
+        assert_eq!(selected(cx).as_deref(), Some("1 // TODO: one"));
     }
 
     #[gpui::test]
