@@ -1131,7 +1131,7 @@ impl TodoPanel {
             }
             this.update(cx, |this, cx| {
                 this.blaming = false;
-                this.rebuild_rows(cx);
+                cx.notify();
             })
             .ok();
         });
@@ -1254,10 +1254,31 @@ impl TodoPanel {
         let same = self.selected_id.as_ref().and_then(|id| self.find(id, cx));
         self.selected = Some(same.unwrap_or_else(|| self.selected.map_or(0, |ix| ix.min(last))));
         // Its row may come back: to an empty list, or once the authors of its file are read.
-        if same.is_some() || !(self.rows.is_empty() || self.blaming) {
+        if same.is_some() || !(self.rows.is_empty() || self.awaits_authors(cx)) {
             self.selected_id = self.selected.and_then(|ix| self.row_id(ix));
         }
         cx.notify();
+    }
+
+    /// Whether the author or age filter hides the selected row only because its file has no
+    /// authors for the text as it is now.
+    fn awaits_authors(&self, cx: &App) -> bool {
+        if self.author_filter.is_none() && self.age_filter == Age::Any {
+            return false;
+        }
+        let Some(id) = &self.selected_id else {
+            return false;
+        };
+        self.items.iter().any(|item| {
+            let same = match id {
+                RowId::Group(key) => self.group_key(item) == key,
+                RowId::Item(buffer, _) => item.buffer == *buffer,
+            };
+            same && self
+                .blame
+                .get(&item.buffer.entity_id())
+                .is_none_or(|blame| blame.version != item.buffer.read(cx).version())
+        })
     }
 
     fn row_id(&self, ix: usize) -> Option<RowId> {
@@ -1347,6 +1368,7 @@ impl TodoPanel {
         };
         match self.rows[ix].clone() {
             Row::Group(key, _) => {
+                self.select(ix, cx);
                 if self.collapsed.insert(key) {
                     self.rebuild_rows(cx);
                 }
@@ -1364,10 +1386,14 @@ impl TodoPanel {
 
     /// Right: a closed group opens.
     fn select_child(&mut self, cx: &mut Context<Self>) {
-        if let Some(Row::Group(key, _)) = self.selected.and_then(|ix| self.rows.get(ix))
-            && self.collapsed.remove(&key.clone())
-        {
-            self.rebuild_rows(cx);
+        let Some(ix) = self.selected else {
+            return;
+        };
+        if let Some(Row::Group(key, _)) = self.rows.get(ix).cloned() {
+            self.select(ix, cx);
+            if self.collapsed.remove(&key) {
+                self.rebuild_rows(cx);
+            }
         }
     }
 
@@ -1486,13 +1512,19 @@ impl TodoPanel {
         let mut groups: BTreeMap<SharedString, Vec<usize>> = BTreeMap::new();
         for &ix in &self.visible {
             let item = &self.items[ix];
-            let key = match self.group_by {
-                GroupBy::File => item.path.clone(),
-                GroupBy::Pattern => item.pattern.clone(),
-            };
-            groups.entry(key).or_default().push(ix);
+            groups
+                .entry(self.group_key(item).clone())
+                .or_default()
+                .push(ix);
         }
         groups
+    }
+
+    fn group_key<'a>(&self, item: &'a TodoItem) -> &'a SharedString {
+        match self.group_by {
+            GroupBy::File => &item.path,
+            GroupBy::Pattern => &item.pattern,
+        }
     }
 }
 
@@ -3655,47 +3687,113 @@ mod tests {
         assert!(tree.contains("No TODO items match"));
     }
 
-    #[gpui::test]
-    async fn the_selection_waits_for_the_authors_of_a_saved_file(cx: &mut gpui::TestAppContext) {
-        let (_, panel, cx) = panel_fixture(cx).await;
-        let selected = |cx: &mut gpui::VisualTestContext| {
-            panel.read_with(cx, |panel, _| {
-                panel.selected.map(|ix| panel.row_text(&panel.rows[ix]))
-            })
+    /// What the blame task does for one file, blamed at `version`.
+    fn read_authors(
+        panel: &mut TodoPanel,
+        buffer: &Entity<Buffer>,
+        version: clock::Global,
+        cx: &mut Context<TodoPanel>,
+    ) {
+        let blame = FileBlame {
+            version,
+            entries: Some(vec![entry("Nadia")]),
+            outdated: false,
         };
+        panel.blame.insert(buffer.entity_id(), blame);
+        panel.apply_blame(cx);
+        panel.rebuild_rows(cx);
+    }
+
+    /// Shows Nadia's items, selects `row`, then edits a.txt and saves it: it has no authors until
+    /// they are read again, so its rows are gone.
+    fn save_under_an_author_filter(
+        panel: &Entity<TodoPanel>,
+        row: usize,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Entity<Buffer> {
         let (a, b) = panel.read_with(cx, |panel, _| {
             (panel.items[0].buffer.clone(), panel.items[2].buffer.clone())
         });
-        // What the blame task does for one file.
-        let read = |panel: &mut TodoPanel, buffer: &Entity<Buffer>, cx: &mut Context<TodoPanel>| {
-            let blame = FileBlame {
-                version: buffer.read(cx).version(),
-                entries: Some(vec![entry("Nadia")]),
-                outdated: false,
-            };
-            panel.blame.insert(buffer.entity_id(), blame);
-            panel.apply_blame(cx);
-            panel.rebuild_rows(cx);
-        };
         panel.update(cx, |panel, cx| {
-            read(panel, &a, cx);
-            read(panel, &b, cx);
+            for buffer in [&a, &b] {
+                read_authors(panel, buffer, buffer.read(cx).version(), cx);
+            }
             panel.set_author_filter(Some("Nadia".into()), cx);
-            panel.select(1, cx);
+            panel.select(row, cx);
         });
-        assert_eq!(selected(cx).as_deref(), Some("1 // TODO: one"));
-        a.update(cx, |buffer, cx| {
+        type_at_the_end(&a, cx);
+        panel.update(cx, |panel, cx| {
+            save(panel, cx);
+            assert_eq!(panel.row_text(&panel.rows[0]), "b.txt 1 item");
+        });
+        a
+    }
+
+    fn type_at_the_end(buffer: &Entity<Buffer>, cx: &mut gpui::VisualTestContext) {
+        buffer.update(cx, |buffer, cx| {
             let end = buffer.len();
             buffer.edit([(end..end, "x\n")], None, cx)
         });
+    }
+
+    fn save(panel: &mut TodoPanel, cx: &mut Context<TodoPanel>) {
+        let items = std::mem::take(&mut panel.items);
+        panel.finish(items, false, None, cx);
+    }
+
+    fn selected_text(panel: &Entity<TodoPanel>, cx: &mut gpui::VisualTestContext) -> String {
+        panel.read_with(cx, |panel, _| {
+            panel.row_text(&panel.rows[panel.selected.expect("a row is selected")])
+        })
+    }
+
+    #[gpui::test]
+    async fn the_selection_waits_for_the_authors_of_a_saved_file(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        let a = save_under_an_author_filter(&panel, 1, cx);
         panel.update(cx, |panel, cx| {
-            // What a save does: the file has no authors until they are read again.
-            let items = std::mem::take(&mut panel.items);
-            panel.finish(items, false, None, cx);
-            assert_eq!(panel.rows.len(), 2);
-            read(panel, &a, cx);
+            read_authors(panel, &a, a.read(cx).version(), cx)
         });
-        assert_eq!(selected(cx).as_deref(), Some("1 // TODO: one"));
+        assert_eq!(selected_text(&panel, cx), "1 // TODO: one");
+    }
+
+    #[gpui::test]
+    async fn the_selection_waits_when_typing_goes_on_after_a_save(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        // The item, and the group it is in.
+        for (row, text) in [(1, "1 // TODO: one"), (0, "a.txt 2 items")] {
+            let a = save_under_an_author_filter(&panel, row, cx);
+            let saved = a.read_with(cx, |buffer, _| buffer.version());
+            type_at_the_end(&a, cx);
+            panel.update(cx, |panel, cx| {
+                // The authors arrive for the text as it was saved, and the task ends.
+                read_authors(panel, &a, saved, cx);
+                panel.blaming = false;
+                assert_eq!(panel.rows.len(), 2);
+                save(panel, cx);
+                read_authors(panel, &a, a.read(cx).version(), cx);
+            });
+            assert_eq!(selected_text(&panel, cx), text);
+        }
+    }
+
+    #[gpui::test]
+    async fn left_and_right_take_the_selection_from_a_row_that_is_gone(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        for closes in [true, false] {
+            let a = save_under_an_author_filter(&panel, 0, cx);
+            panel.update(cx, |panel, cx| {
+                if closes {
+                    panel.select_parent(cx);
+                } else {
+                    panel.select_child(cx);
+                }
+                read_authors(panel, &a, a.read(cx).version(), cx);
+            });
+            assert_eq!(selected_text(&panel, cx), "b.txt 1 item");
+        }
     }
 
     #[gpui::test]
