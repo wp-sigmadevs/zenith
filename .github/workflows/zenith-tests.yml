@@ -1,7 +1,8 @@
 # Test the crates of a Zenith batch on GitHub, so that no Mac of ours has to compile them.
 #
 # Trigger: a push to a `test/**` branch. Such a branch is a snapshot for this run, never a base for work or a merge.
-# A new batch edits CRATES below in its own snapshot. A branch ending in `-red` holds code broken on purpose, to show that
+# A new batch edits CRATES and NEW_CRATES below; they are tested apart, so that a part that does not compile hides only
+# its own group. A branch ending in `-red` holds code broken on purpose, to show that
 # its tests fail: it only runs the tests.
 #
 # Safety: read-only token, no secrets, no artifacts, no release; actions pinned to a full commit SHA (the same pins as
@@ -25,6 +26,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_TERM_COLOR: never
   CRATES: -p settings_ui -p terminal -p zenith_problems -p zenith_todo -p zenith_title_bar
+  NEW_CRATES: -p workspace -p terminal_view -p zenith_wordpress -p zenith_laravel -p zenith_nextjs -p zenith_ui
 
 jobs:
   cargo:
@@ -73,9 +75,13 @@ jobs:
         if: matrix.job == 'test'
         run: cargo test --locked --no-fail-fast $CRATES
 
+      - name: Test the new parts
+        if: ${{ !cancelled() && matrix.job == 'test' && !endsWith(github.ref, '-red') }}
+        run: cargo test --locked --no-fail-fast $NEW_CRATES
+
       - name: Clippy
         if: matrix.job == 'lint'
-        run: cargo clippy --locked --keep-going $CRATES --all-targets -- -D warnings
+        run: cargo clippy --locked --keep-going $CRATES $NEW_CRATES --all-targets -- -D warnings
 
       - name: Check the app
         if: ${{ !cancelled() && matrix.job == 'lint' }}
