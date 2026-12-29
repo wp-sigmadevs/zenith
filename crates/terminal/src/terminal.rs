@@ -6,7 +6,7 @@ pub mod terminal_settings;
 mod zenith_prompt;
 mod zenith_saved_text;
 pub use zenith_saved_text::{
-    RESTORED_MARK, clean_saved_text, restored_line, without_restored_lines,
+    RESTORED_MARK, RunningProgram, clean_saved_text, restored_line, without_restored_lines,
 };
 
 #[cfg(not(windows))]

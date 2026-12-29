@@ -251,6 +251,80 @@ impl PtyProcessInfo {
         let program = process.cmd().first()?;
         Some(program.to_string_lossy().into())
     }
+
+    /// Zenith: how the program in front was started, read now. `None` when the process we spawned
+    /// is in front, empty when the one in front cannot be read (sudo, or a pipeline whose first
+    /// program ended).
+    pub(crate) fn zenith_front_argv(&self) -> Option<Vec<String>> {
+        let spawned = self.pid_getter.fallback_pid();
+        let mut front = self.pid_getter.pid()?;
+        // Twice: a program can end between the reading of its pid and of the process.
+        for _ in 0..2 {
+            if front == spawned {
+                return None;
+            }
+            if let Some(process) = self.refresh() {
+                let argv = process.cmd().iter();
+                return (process.pid() != spawned)
+                    .then(|| argv.map(|part| part.to_string_lossy().into()).collect());
+            }
+            let now = self.pid_getter.pid()?;
+            if now == front {
+                break;
+            }
+            front = now;
+        }
+        (front != spawned).then(Vec::new)
+    }
+
+    /// Zenith: whether the program in front was forked from a shell and never ran `exec`, as a
+    /// subshell is. `false` for the process we spawned, and when it cannot be told.
+    pub(crate) fn zenith_front_is_forked(&self) -> bool {
+        let spawned = self.pid_getter.fallback_pid();
+        self.pid_getter.pid().is_some_and(|front| {
+            front != spawned && zenith_forked_without_exec(front.as_u32()) == Some(true)
+        })
+    }
+}
+
+/// Zenith: `None` when the process cannot be read.
+#[cfg(target_os = "macos")]
+fn zenith_forked_without_exec(pid: u32) -> Option<bool> {
+    // From `sys/proc_info.h`; `libc` has no constant for it.
+    const PROC_FLAG_EXEC: u32 = 0x4000;
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `proc_bsdinfo` holds only integers and character arrays, so zeroes are a value.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    // SAFETY: the buffer is `info`, and `size` is its size.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    (read == size).then(|| info.pbi_flags & PROC_FLAG_EXEC == 0)
+}
+
+/// Zenith: `None` when the process cannot be read.
+#[cfg(target_os = "linux")]
+fn zenith_forked_without_exec(pid: u32) -> Option<bool> {
+    // From the kernel's `linux/sched.h`.
+    const PF_FORKNOEXEC: u64 = 0x40;
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let stat = String::from_utf8_lossy(&stat);
+    // The name, in brackets, can hold spaces and brackets. After it: state, ppid, pgrp, session,
+    // tty, tpgid, flags.
+    let (_, fields) = stat.rsplit_once(')')?;
+    let flags: u64 = fields.split_whitespace().nth(6)?.parse().ok()?;
+    Some(flags & PF_FORKNOEXEC != 0)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn zenith_forked_without_exec(_pid: u32) -> Option<bool> {
+    None
 }
 
 #[cfg(all(test, unix))]
