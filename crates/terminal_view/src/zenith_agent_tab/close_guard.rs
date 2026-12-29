@@ -246,7 +246,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use gpui::{
-        AppContext as _, Entity, TaskExt as _, TestAppContext, UpdateGlobal as _, VisualTestContext,
+        AppContext as _, Entity, TaskExt as _, TestAppContext, UpdateGlobal as _,
+        VisualTestContext, WindowHandle,
     };
     use project::Project;
     use settings::{SettingsStore, ZenithTerminalSettingsContent};
@@ -649,8 +650,11 @@ mod tests {
         assert_eq!(ids(&pane, cx), Vec::<EntityId>::new());
     }
 
-    #[gpui::test]
-    async fn a_remote_shell_never_asks(cx: &mut TestAppContext, server_cx: &mut TestAppContext) {
+    /// A window on a project of a mock server.
+    async fn remote_window(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) -> (WindowHandle<MultiWorkspace>, Entity<Project>) {
         cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
         server_cx.update(|cx| release_channel::init(semver::Version::new(0, 0, 0), cx));
         let params = cx.update(AppState::test);
@@ -688,6 +692,12 @@ mod tests {
                 MultiWorkspace::new(workspace, window, cx)
             }
         });
+        (window, project)
+    }
+
+    #[gpui::test]
+    async fn a_remote_shell_never_asks(cx: &mut TestAppContext, server_cx: &mut TestAppContext) {
+        let (window, project) = remote_window(cx, server_cx).await;
         let terminal = cx.new(|cx| {
             terminal::TerminalBuilder::new_display_only(
                 Default::default(),
@@ -726,11 +736,74 @@ mod tests {
         pane.read_with(cx, |pane, _| assert_eq!(pane.items_len(), 0));
     }
 
-    /// A tab with a real `/bin/sh -i` in the center pane.
+    /// Reopened, a local shell would come back as a shell on the server.
     #[cfg(unix)]
-    async fn add_shell(env: &Env, cx: &mut TestAppContext) -> Entity<TerminalView> {
+    #[gpui::test]
+    async fn a_local_shell_in_a_remote_project_is_not_reopened(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (window, project) = remote_window(cx, server_cx).await;
+        cx.update(crate::zenith_reopen::init);
+        use_plain_shell(cx);
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .unwrap();
+        // Zenith's `init` came after the first pane, so this one is watched.
+        let pane = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    let pane = workspace.active_pane().clone();
+                    workspace.split_pane(pane, workspace::SplitDirection::Right, window, cx)
+                })
+            })
+            .unwrap();
+        let local = project
+            .update(cx, |project, cx| project.create_local_terminal(cx))
+            .await
+            .unwrap();
+        // A tab whose shell has not started; it will start on the server.
+        let waiting = cx.new(|cx| {
+            terminal::TerminalBuilder::new_display_only(
+                Default::default(),
+                terminal::terminal_settings::AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .subscribe(cx)
+        });
+        for (terminal, kept) in [(local, 0), (waiting, 1)] {
+            window
+                .update(cx, |_, window, cx| {
+                    let view = cx.new(|cx| {
+                        let workspace = workspace.downgrade();
+                        TerminalView::new(
+                            terminal,
+                            workspace,
+                            None,
+                            project.downgrade(),
+                            window,
+                            cx,
+                        )
+                    });
+                    let id = view.entity_id();
+                    pane.update(cx, |pane, cx| {
+                        pane.add_item(Box::new(view), true, false, None, window, cx);
+                        pane.remove_item(id, false, false, window, cx);
+                    });
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert_eq!(cx.update(crate::zenith_reopen::kept), kept);
+        }
+    }
+
+    #[cfg(unix)]
+    fn use_plain_shell(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            cx.remove_global::<TestForeground>();
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
                     settings.terminal.get_or_insert_default().project.shell =
@@ -742,6 +815,13 @@ mod tests {
                 });
             });
         });
+    }
+
+    /// A tab with a real `/bin/sh -i` in the center pane.
+    #[cfg(unix)]
+    async fn add_shell(env: &Env, cx: &mut TestAppContext) -> Entity<TerminalView> {
+        cx.update(|cx| cx.remove_global::<TestForeground>());
+        use_plain_shell(cx);
         let terminal = env
             .project
             .update(cx, |project, cx| project.create_terminal_shell(None, cx))

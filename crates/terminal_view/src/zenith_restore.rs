@@ -2363,6 +2363,18 @@ mod tests {
         end(window, cx).await;
     }
 
+    #[gpui::test]
+    async fn closed_tabs_are_forgotten_with_their_workspace(cx: &mut TestAppContext) {
+        let (_dir, window, workspace, panel, mut views) = two_tabs(cx).await;
+        close_tab(&window, views.remove(1), cx);
+        assert_eq!(cx.update(crate::zenith_reopen::kept), 1);
+        let gone = workspace.downgrade();
+        drop((workspace, panel, views));
+        end(window, cx).await;
+        assert!(gone.upgrade().is_none());
+        assert_eq!(cx.update(crate::zenith_reopen::kept), 0);
+    }
+
     // Row 3l.
     #[gpui::test]
     async fn tasks_are_forgotten_and_agent_terminals_reopen_files(cx: &mut TestAppContext) {

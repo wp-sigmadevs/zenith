@@ -253,6 +253,11 @@ impl Terminal {
         })
     }
 
+    /// Whether it has a shell on this machine, not one on the server of a remote project.
+    pub fn has_local_shell(&self) -> bool {
+        self.is_pty() && !self.is_remote_terminal
+    }
+
     /// Whether a command was given to the shell since it started: typed, pasted or sent by a key
     /// binding. Enter on an empty prompt is none.
     pub fn command_was_sent(&self) -> bool {
@@ -733,9 +738,11 @@ mod running_program_tests {
             start.elapsed() / 200
         );
 
-        shell
-            .terminal
-            .update(cx, |terminal, _| terminal.is_remote_terminal = true);
+        shell.terminal.update(cx, |terminal, _| {
+            assert!(terminal.has_local_shell());
+            terminal.is_remote_terminal = true;
+            assert!(!terminal.has_local_shell());
+        });
         assert_eq!(running(cx, &shell), None);
     }
 

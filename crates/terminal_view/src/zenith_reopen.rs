@@ -63,6 +63,17 @@ pub(crate) fn init(cx: &mut App) {
         .detach();
     })
     .detach();
+    // What its terminals showed goes with the workspace.
+    cx.observe_new(|_: &mut Workspace, _, cx| {
+        let workspace = cx.weak_entity();
+        cx.on_release(move |_, cx| {
+            cx.default_global::<Closed>()
+                .tabs
+                .retain(|tab| tab.workspace != workspace);
+        })
+        .detach();
+    })
+    .detach();
 }
 
 /// Keeps what is needed to reopen the tab that left `pane`, if it was closed.
@@ -81,6 +92,11 @@ fn remember(pane: &Entity<Pane>, item: &dyn ItemHandle, cx: &mut App) {
     let title = terminal_view.custom_title().map(str::to_string);
     let terminal = terminal_view.terminal.read(cx);
     if terminal.task().is_some() {
+        return;
+    }
+    // Reopening would start a shell on the server instead.
+    let project = workspace.read(cx).project().read(cx);
+    if project.is_via_remote_server() && terminal.has_local_shell() {
         return;
     }
     let folder = terminal
