@@ -240,7 +240,7 @@ impl InspectionWidget {
         // A buffer without a file in the project has no diagnostics to count.
         self.counts = self.path.as_ref().and_then(|_| {
             self.buffer()
-                .map(|buffer| Counts::of(&collect(&buffer.read(cx).snapshot(), false)))
+                .map(|buffer| Counts::of(&collect(&buffer.read(cx).snapshot())))
         });
     }
 
