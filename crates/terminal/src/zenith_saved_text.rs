@@ -2,7 +2,10 @@
 //! new shell printed (`zenith.terminal.restore_text`, plan 38 "Restore"). The files and the rules
 //! for when to save live in `terminal_view::zenith_restore_text`.
 
-use std::{fmt::Write as _, path::Path};
+use std::{
+    fmt::Write as _,
+    path::{Path, PathBuf},
+};
 
 use alacritty_terminal::{
     grid::Dimensions as _,
@@ -256,6 +259,17 @@ impl Terminal {
     /// Whether it has a shell on this machine, not one on the server of a remote project.
     pub fn has_local_shell(&self) -> bool {
         self.is_pty() && !self.is_remote_terminal
+    }
+
+    /// The folder the terminal is in, or was in when its shell ended. `None` for a shell on a
+    /// server, as in `working_directory`.
+    pub fn last_folder(&self) -> Option<PathBuf> {
+        match &self.terminal_type {
+            TerminalType::Pty { info, .. } if !self.is_remote_terminal => {
+                info.zenith_last_folder.lock().clone()
+            }
+            _ => None,
+        }
     }
 
     /// Whether a command was given to the shell since it started: typed, pasted or sent by a key
@@ -815,6 +829,26 @@ mod running_program_tests {
             terminal.closed_text_reader(max_rows, max_bytes, is_shell)
         });
         read.map(|read| read())
+    }
+
+    #[gpui::test]
+    async fn the_last_folder_outlives_the_shell(cx: &mut TestAppContext) {
+        let folder = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).ok();
+        let shell = spawn(cx, &["-i"], folder.clone(), None).await;
+        let folders = |cx: &mut TestAppContext| {
+            shell.terminal.read_with(cx, |terminal, _| {
+                (terminal.working_directory(), terminal.last_folder())
+            })
+        };
+        wait_until(cx, |cx| folders(cx) == (folder.clone(), folder.clone()));
+        assert!(shell.info.kill_child_process());
+        wait_until(cx, |cx| folders(cx).0.is_none());
+        assert_eq!(folders(cx).1, folder);
+
+        shell
+            .terminal
+            .update(cx, |terminal, _| terminal.is_remote_terminal = true);
+        assert_eq!(folders(cx).1, None);
     }
 
     #[gpui::test]

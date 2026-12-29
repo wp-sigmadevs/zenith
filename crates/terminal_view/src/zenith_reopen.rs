@@ -99,9 +99,7 @@ fn remember(pane: &Entity<Pane>, item: &dyn ItemHandle, cx: &mut App) {
     if project.is_via_remote_server() && terminal.has_local_shell() {
         return;
     }
-    let folder = terminal
-        .working_directory()
-        .filter(|folder| !folder.as_os_str().is_empty());
+    let folder = terminal.last_folder();
     let reader = terminal.closed_text_reader(MAX_ROWS, MAX_BYTES, is_shell);
 
     let state = workspace.read(cx);
@@ -123,7 +121,7 @@ fn remember(pane: &Entity<Pane>, item: &dyn ItemHandle, cx: &mut App) {
         return;
     }
 
-    let folder = folder.or_else(|| zenith_restore::pending_folder(id, cx));
+    let folder = folder.or_else(|| zenith_restore::start_folder(id, cx));
     let (paused, above) = zenith_restore_text::closed(id, cx);
     let text: Option<Task<Arc<str>>> = match reader {
         _ if paused => None,

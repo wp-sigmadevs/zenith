@@ -79,6 +79,8 @@ pub(crate) struct PtyProcessInfo {
     pid_getter: ProcessIdGetter,
     last_foreground_pid: Mutex<Option<Pid>>,
     pub(crate) current: RwLock<Option<ProcessInfo>>,
+    /// Zenith: the last folder that could be read. Unlike `current`, it outlives the process.
+    pub(crate) zenith_last_folder: Mutex<Option<PathBuf>>,
     task: Mutex<Option<Task<()>>>,
 }
 
@@ -110,6 +112,7 @@ impl PtyProcessInfo {
             pid_getter,
             last_foreground_pid: Mutex::new(None),
             current: RwLock::new(None),
+            zenith_last_folder: Mutex::new(None),
             task: Mutex::new(None),
         }
     }
@@ -177,6 +180,9 @@ impl PtyProcessInfo {
     fn load(&self) -> Option<ProcessInfo> {
         let process = self.refresh()?;
         let cwd = process.cwd().map_or(PathBuf::new(), |p| p.to_owned());
+        if !cwd.as_os_str().is_empty() {
+            *self.zenith_last_folder.lock() = Some(cwd.clone());
+        }
 
         let info = ProcessInfo {
             name: process.name().to_str()?.to_owned(),

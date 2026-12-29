@@ -144,9 +144,16 @@ struct PendingShells(HashMap<EntityId, Option<PathBuf>>);
 
 impl Global for PendingShells {}
 
-/// The folder a placeholder that has no shell yet will start in.
-pub(crate) fn pending_folder(id: EntityId, cx: &App) -> Option<PathBuf> {
-    cx.try_global::<PendingShells>()?.0.get(&id)?.clone()
+/// The folder each placeholder was made for. Kept once its shell was asked for: that shell may
+/// fail to start, or be closed before its folder is known.
+#[derive(Default)]
+struct StartFolders(HashMap<EntityId, PathBuf>);
+
+impl Global for StartFolders {}
+
+/// The folder a restored or reopened tab started in, or will start in.
+pub(crate) fn start_folder(id: EntityId, cx: &App) -> Option<PathBuf> {
+    cx.try_global::<StartFolders>()?.0.get(&id).cloned()
 }
 
 /// Called from `TerminalView::render`, which only runs while the view is shown: the active tab
@@ -249,9 +256,13 @@ pub(crate) fn placeholder(
         );
         // Taken by the first focus or draw, so a second one starts nothing.
         let id = cx.entity_id();
+        if let Some(cwd) = cwd.clone() {
+            cx.default_global::<StartFolders>().0.insert(id, cwd);
+        }
         cx.default_global::<PendingShells>().0.insert(id, cwd);
         cx.on_release(move |_, cx| {
             cx.default_global::<PendingShells>().0.remove(&id);
+            cx.default_global::<StartFolders>().0.remove(&id);
         })
         .detach();
         cx.on_focus_in(&view.focus_handle, window, move |view, window, cx| {
@@ -343,7 +354,7 @@ impl TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use std::{future::Future, time::Duration};
+    use std::{future::Future, path::Path, time::Duration};
 
     use super::*;
     use crate::persistence::{
@@ -2073,6 +2084,9 @@ mod tests {
     fn set_folder(view: &Entity<TerminalView>, folder: PathBuf, cx: &mut TestAppContext) {
         let id = view.entity_id();
         cx.update(|cx| {
+            cx.default_global::<StartFolders>()
+                .0
+                .insert(id, folder.clone());
             cx.default_global::<PendingShells>()
                 .0
                 .insert(id, Some(folder));
@@ -2424,6 +2438,8 @@ mod tests {
         let (_dir, window, workspace, panel, mut views) = two_tabs(cx).await;
         focus_terminals(&window, &workspace, cx).await;
         type_command(&views[0], cx).await;
+        let folder = tempfile::tempdir().unwrap();
+        change_folder(&views[0], folder.path(), cx).await;
         let terminal = views[0].read_with(cx, |view, _| view.terminal().clone());
         terminal.update(cx, |terminal, _| terminal.input(&b"exit\r"[..]));
         drop(terminal);
@@ -2437,6 +2453,52 @@ mod tests {
         let text = shown_text(&now[1], cx);
         assert!(text.starts_with("first old\n"), "{text:?}");
         assert!(text.contains("new"), "{text:?}");
+        let folder = std::fs::canonicalize(folder.path()).ok();
+        wait_for(cx, |cx| folder_of(&now[1], cx) == folder).await;
+        drop((views, now));
+        end(window, cx).await;
+    }
+
+    async fn change_folder(view: &Entity<TerminalView>, folder: &Path, cx: &mut TestAppContext) {
+        let terminal = view.read_with(cx, |view, _| view.terminal().clone());
+        let line = format!("cd '{}'\n", folder.display());
+        terminal.update(cx, |terminal, _| terminal.paste(&line));
+        let folder = std::fs::canonicalize(folder).ok();
+        wait_for(cx, |cx| folder_of(view, cx) == folder).await;
+    }
+
+    #[gpui::test]
+    async fn a_tab_whose_shell_did_not_start_reopens_in_its_folder(cx: &mut TestAppContext) {
+        let (_dir, window, workspace, panel, mut views) = two_tabs(cx).await;
+        let set_shell = |shell: &str, cx: &mut TestAppContext| {
+            let shell = settings::Shell::Program(shell.to_owned());
+            cx.update(|cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.terminal.get_or_insert_default().project.shell = Some(shell);
+                    });
+                });
+            });
+        };
+        let folder = tempfile::tempdir().unwrap();
+        set_folder(&views[1], folder.path().to_path_buf(), cx);
+        close_tab(&window, views.remove(1), cx);
+        focus_terminals(&window, &workspace, cx).await;
+        set_shell("__nonexistent_shell__", cx);
+        press(&window, cx).await;
+        let failed = panel_views(&panel, cx).remove(1);
+        wait_for(cx, |cx| {
+            shown_text(&failed, cx).contains("Could not start the shell")
+        })
+        .await;
+
+        set_shell("/bin/sh", cx);
+        close_tab(&window, failed, cx);
+        press(&window, cx).await;
+        let now = panel_views(&panel, cx);
+        assert_eq!(now.len(), 2);
+        let folder = std::fs::canonicalize(folder.path()).ok();
+        wait_for(cx, |cx| folder_of(&now[1], cx) == folder).await;
         drop((views, now));
         end(window, cx).await;
     }
