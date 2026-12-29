@@ -986,6 +986,15 @@ impl Render for LaravelPanel {
         } else {
             Some(self.filter_field(window, cx))
         };
+        if let Some(filter) = &filter {
+            // The filter keeps the keyboard while Up and Down move through the rows, and only a
+            // node inside the focused one can stand in for it: the field says the selected row.
+            let spoken = self
+                .selected
+                .filter(|_| self.filter_focused(window, cx))
+                .map(|ix| self.row_label(ix).into());
+            filter.update(cx, |field, cx| field.set_aria_description(spoken, cx));
+        }
         let footer = (total > 0).then(|| {
             ToolFooter::new(footer_text(
                 self.active_tab,
@@ -1619,6 +1628,21 @@ mod tests {
         })
     }
 
+    /// What is spoken after the name of the focused node.
+    fn focused_description(cx: &mut VisualTestContext) -> String {
+        draw_a11y(cx);
+        cx.update(|window, _| {
+            let update = window.last_a11y_tree_update().expect("a tree");
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .and_then(|(_, node)| node.description())
+                .unwrap_or_default()
+                .to_string()
+        })
+    }
+
     fn focus_panel(fixture: &Fixture, cx: &mut VisualTestContext) {
         fixture.workspace.update_in(cx, |workspace, window, cx| {
             workspace.toggle_panel_focus::<LaravelPanel>(window, cx);
@@ -1670,7 +1694,9 @@ mod tests {
 
         cx.simulate_keystrokes(find);
         assert_eq!(focus_is(&fixture, cx), (false, true));
+        assert!(focused_description(cx).starts_with("Route GET /b, name b.two"));
         cx.simulate_keystrokes("tab");
+        assert!(!focused_description(cx).starts_with("Route GET /b, name b.two"));
         assert_eq!(focused_label(cx), "Re-index");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
