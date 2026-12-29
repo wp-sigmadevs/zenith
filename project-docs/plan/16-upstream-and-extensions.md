@@ -21,6 +21,8 @@ Candidate PRs to zed-industries/zed (each generic, useful beyond Zenith):
 | Lazy terminal restore: a restore mode setting (`off` / `when_opened` / `at_startup`) with a display-only placeholder that starts its shell on first focus | no eager shell start at launch (laggy startup) | 38 |
 | Close/quit guard: `workspace::ZenithCloseGuard` hook called before a workspace closes, quits or restarts (fork hook, commit 5932a6fa1c, +95 lines in `crates/workspace/src/workspace.rs`; upstream-line count UNVERIFIED; not an upstream PR yet) | confirm quit while an agent or program runs (`zenith.terminal.confirm_quit_with_running`) | terminal agent tab plan |
 | Terminal: shape Indic/Myanmar/Khmer runs without per-glyph force-width, or a cluster-aware `force_width` in `gpui` (fork: `47d3486fee`, 2 hooks + appended block in `terminal_view/src/terminal_element.rs`; planned 2026-12-14: per-cluster split and fit in `terminal_element/zenith.rs`, 5 upstream lines, see fork-findings 2026-12-13; no upstream fix exists) | Bangla and Devanagari readable in the terminal | HANDOFF §4 item 5 |
+| Save question only for items that can be saved (`can_save` or `can_save_as` in `Pane::close_items` and `Workspace::save_all_internal`): two running task terminals ask to save an empty list of files today | no wrong question after our own; a small bug fix on its own | 38 |
+| Tab close guard: a hook in `Pane::close_items` that can turn a close down | ask before closing a busy terminal tab | 38 |
 
 Process:
 1. Check Zed's contribution guide + open issues/discussions for each hook (maybe already requested).

@@ -1,6 +1,6 @@
 # 38 — Terminal Parity
 
-Status: ⬜ not started. Facts verified against fork @ b4130a774e.
+Status: 🔨 Restore, old text, Resume Session, and closing and reopening tabs are built; the config part and the upstream PR are not started. Facts of the config part verified against fork @ b4130a774e.
 
 ## Goal
 
@@ -55,6 +55,18 @@ A tab where Claude Code was in front at the last quit offers to continue that se
 - **Known limits:** text that was typed and then erased counts as a command; Codex and Gemini are not covered; the buttons cannot be reached with Tab, which goes to the shell: use the commands.
 
 Code: `crates/terminal_view/src/zenith_resume.rs`, `TypedLine` in `crates/terminal/src/zenith_saved_text.rs`.
+
+## Closing and reopening tabs (2026-12-29 and 2026-12-30, not seen in the app)
+
+Plan and test table: `ui/feedback/2026-12-29-terminal-close-reopen-plan.md`. Setting for both questions: `zenith.terminal.confirm_quit_with_running` (default true).
+
+- **Closing a tab** asks once per request when a program or a task runs in it ("npm is still running. Close and stop it?"; Enter = Cancel). An idle Claude or Codex asks too, because closing ends the session.
+- **Quit, restart, closing a window or project** use the same check (`busy_program`), with their own question (Enter = Quit). Difference: an agent asks only while it works.
+- **Never ask:** an idle shell, `tmux screen less more man top htop`, a shell in a remote project.
+- **cmd-shift-t in a terminal** reopens the last closed terminal: same pane, name, folder and old text, with a new shell. Kept in memory only, until quit: 20 tabs in the whole app at most, 1,000 rows and 512 KiB each. In the editor the key still reopens files.
+- **Known limits:** background and suspended jobs are not seen; terminals of the agent panel are not covered by the quit question; after the only terminal closes, the focus is in the editor, so the next cmd-shift-t reopens a file.
+
+Code: `crates/terminal_view/src/zenith_agent_tab/{close_guard,quit_guard}.rs`, `crates/terminal_view/src/zenith_reopen.rs`, `Terminal::running_program` in `crates/terminal/src/zenith_saved_text.rs`.
 
 ## Upstream PR (human-owned, uncertain)
 

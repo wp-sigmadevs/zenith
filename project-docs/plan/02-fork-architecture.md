@@ -90,6 +90,9 @@ Rule: an inline edit in an upstream file is a **call site only** (one line, or a
 | `crates/workspace/src/workspace.rs` | `:10014` `.open_window(zenith_first_window(options, cx), {` in `open_workspace_window`: the first project window ignores the splash card's size (`e414518d64`, 2026-12-24) | `zenith_first_window` + `mod zenith_first_window_tests` at end of file |
 | `crates/agent/src/sandboxing.rs`, `crates/agent/src/templates/system_prompt.hbs`, `crates/settings_content/src/agent.rs` | the protected project folders and the texts that name them list `.zenith` as well as `.zed` (`c4d46f514f`) | none |
 | `crates/picker/src/picker.rs` | `matches_updated`, `ScrollBehavior::RevealSelected`: scroll only when the selected row is `>= 8`, so a first group heading stays in view (`459f243c2f`; over the one-line rule, accepted in the merge review) | none |
+| `crates/workspace/src/pane.rs` | `close_items`: `if !zenith_confirm_close(..).await { return Ok(()); }` before the save question, and its dirty filter also requires `can_save` or `can_save_as` (`8a16bf19f6`) | `ZenithTabCloseGuard`, `zenith_confirm_close` + tests |
+| `crates/workspace/src/workspace.rs` | `save_all_internal`: the dirty filter also requires `can_save` or `can_save_as`, so a running task or a bell never asks to save files (`2b1ebb3383`) | none |
+| `crates/terminal_view/src/{terminal_view,terminal_panel}.rs` | reopen a closed terminal: `mod zenith_reopen;`, `zenith_reopen::init(cx);`, one `.on_action(..)` in each `render` (`175aa85e36`) | none |
 
 GPUI has no hooks: since the merge of `61d40031a8` (2026-12-24) it is upstream's external crate and we use it unpatched (owner decision).
 
