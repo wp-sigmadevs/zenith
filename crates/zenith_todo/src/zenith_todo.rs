@@ -706,11 +706,19 @@ fn passes_filters(
         && age.min_seconds().is_none_or(|min| now - time > min)
 }
 
+/// What a row stands for, to find it again when the rows change.
+enum RowId {
+    Group(SharedString),
+    Item(Entity<Buffer>, Anchor),
+}
+
 /// A file's blame and the buffer version it was taken at; `None` entries mean the file
 /// has no blame (not in a repository, or blame failed).
 struct FileBlame {
     version: clock::Global,
     entries: Option<Vec<BlameEntry>>,
+    /// Refresh was pressed since: shown until it is read again.
+    outdated: bool,
 }
 
 pub struct TodoPanel {
@@ -738,6 +746,8 @@ pub struct TodoPanel {
     updated: Option<SharedString>,
     _subscriptions: [Subscription; 2],
     selected: Option<usize>,
+    /// The selected row as of the last change of the rows or the selection.
+    selected_id: Option<RowId>,
     scroll_handle: UniformListScrollHandle,
     scanned: bool,
     scanning: bool,
@@ -747,6 +757,8 @@ pub struct TodoPanel {
     buffer_tasks: HashMap<EntityId, Task<()>>,
     blame: HashMap<EntityId, FileBlame>,
     blame_task: Task<()>,
+    /// Some listed files have not been blamed yet.
+    blaming: bool,
     author_filter: Option<SharedString>,
     age_filter: Age,
 }
@@ -836,6 +848,7 @@ impl TodoPanel {
             rows: Vec::new(),
             collapsed: HashSet::new(),
             selected: Some(0),
+            selected_id: None,
             scroll_handle: UniformListScrollHandle::new(),
             scanned: false,
             scanning: false,
@@ -845,6 +858,7 @@ impl TodoPanel {
             buffer_tasks: HashMap::default(),
             blame: HashMap::default(),
             blame_task: Task::ready(()),
+            blaming: false,
             author_filter: None,
             age_filter: Age::Any,
         }
@@ -971,11 +985,13 @@ impl TodoPanel {
         });
     }
 
-    /// An explicit Refresh: a commit changes blame but not the buffer version, so the cached
-    /// blame goes too.
+    /// An explicit Refresh: a commit changes blame but not the buffer version, so all blame is
+    /// read again. The old one shows until then.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.blame_task = Task::ready(());
-        self.blame.clear();
+        for blame in self.blame.values_mut() {
+            blame.outdated = true;
+        }
         self.rescan(cx);
     }
 
@@ -1048,12 +1064,14 @@ impl TodoPanel {
     fn apply_blame(&mut self, cx: &App) {
         let now = unix_now();
         for item in &mut self.items {
+            let buffer = item.buffer.read(cx);
             item.blame = self
                 .blame
                 .get(&item.buffer.entity_id())
-                .filter(|blame| blame.version == item.buffer.read(cx).version())
+                .filter(|blame| blame.version == buffer.version())
                 .and_then(|blame| blame.entries.as_deref())
-                .map(|entries| line_blame(entries, item.row, now));
+                // `item.row` is from the last scan; the text may have moved since.
+                .map(|entries| line_blame(entries, item.anchor.to_point(buffer).row, now));
         }
     }
 
@@ -1067,13 +1085,14 @@ impl TodoPanel {
             .map(|item| &item.buffer)
             .filter(|buffer| seen.insert(buffer.entity_id()))
             .filter(|buffer| {
-                self.blame
-                    .get(&buffer.entity_id())
-                    .is_none_or(|blame| blame.version != buffer.read(cx).version())
+                self.blame.get(&buffer.entity_id()).is_none_or(|blame| {
+                    blame.outdated || blame.version != buffer.read(cx).version()
+                })
             })
             .cloned()
             .collect();
         self.blame.retain(|buffer_id, _| seen.contains(buffer_id));
+        self.blaming = !stale.is_empty();
         if stale.is_empty() {
             return;
         }
@@ -1097,8 +1116,12 @@ impl TodoPanel {
                 });
                 let entries = blame.await.log_err().flatten().map(|blame| blame.entries);
                 let updated = this.update(cx, |this, cx| {
-                    this.blame
-                        .insert(buffer.entity_id(), FileBlame { version, entries });
+                    let blame = FileBlame {
+                        version,
+                        entries,
+                        outdated: false,
+                    };
+                    this.blame.insert(buffer.entity_id(), blame);
                     this.apply_blame(cx);
                     this.rebuild_rows(cx);
                 });
@@ -1106,6 +1129,11 @@ impl TodoPanel {
                     return;
                 }
             }
+            this.update(cx, |this, cx| {
+                this.blaming = false;
+                cx.notify();
+            })
+            .ok();
         });
     }
 
@@ -1143,6 +1171,9 @@ impl TodoPanel {
         self.filter
             .update(cx, |filter, cx| filter.set_text("", window, cx));
         window.focus(&self.list_focus, cx);
+        // The whole list again, from its start.
+        self.selected = Some(0);
+        self.selected_id = None;
         self.rebuild_rows(cx);
     }
 
@@ -1218,9 +1249,46 @@ impl TodoPanel {
             }
         }
         self.rows = rows;
+        // The selection stays on its row. Where that row is gone, it stays at its place.
         let last = self.rows.len().saturating_sub(1);
-        self.selected = Some(self.selected.map_or(0, |ix| ix.min(last)));
+        let same = self.selected_id.as_ref().and_then(|id| self.find(id, cx));
+        self.selected = Some(same.unwrap_or_else(|| self.selected.map_or(0, |ix| ix.min(last))));
+        // An empty list may fill again, as when authors are still being read.
+        if !self.rows.is_empty() {
+            self.selected_id = self.selected.and_then(|ix| self.row_id(ix));
+        }
         cx.notify();
+    }
+
+    fn row_id(&self, ix: usize) -> Option<RowId> {
+        Some(match self.rows.get(ix)? {
+            Row::Group(key, _) => RowId::Group(key.clone()),
+            Row::Item(ix) => {
+                let item = &self.items[*ix];
+                RowId::Item(item.buffer.clone(), item.anchor)
+            }
+        })
+    }
+
+    fn find(&self, id: &RowId, cx: &App) -> Option<usize> {
+        match id {
+            RowId::Group(key) => self
+                .rows
+                .iter()
+                .position(|row| matches!(row, Row::Group(group, _) if group == key)),
+            // A scan makes new anchors, so their places in the text are compared.
+            RowId::Item(buffer, anchor) => {
+                let snapshot = buffer.read(cx).snapshot();
+                let point = anchor.to_point(&snapshot);
+                self.rows.iter().position(|row| match row {
+                    Row::Item(ix) => {
+                        let item = &self.items[*ix];
+                        item.buffer == *buffer && item.anchor.to_point(&snapshot) == point
+                    }
+                    Row::Group(..) => false,
+                })
+            }
+        }
     }
 
     fn toggle_node(&mut self, key: SharedString, cx: &mut Context<Self>) {
@@ -1305,6 +1373,7 @@ impl TodoPanel {
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.selected = Some(ix);
+        self.selected_id = self.row_id(ix);
         self.scroll_handle
             .scroll_to_item(ix, ScrollStrategy::Nearest);
         cx.notify();
@@ -1444,7 +1513,11 @@ fn todo_items(buffer: Entity<Buffer>, ranges: Vec<Range<Anchor>>, cx: &App) -> V
         return Vec::new();
     };
     let path: SharedString = file.full_path(cx).to_string_lossy().into_owned().into();
-    let relative: SharedString = file.path().display(file.path_style(cx)).into_owned().into();
+    let mut relative: SharedString = file.path().display(file.path_style(cx)).into_owned().into();
+    // A file opened on its own is the root of its worktree.
+    if relative.is_empty() {
+        relative = path.clone();
+    }
     ranges
         .into_iter()
         .filter_map(|range| {
@@ -1475,6 +1548,8 @@ fn todo_items(buffer: Entity<Buffer>, ranges: Vec<Range<Anchor>>, cx: &App) -> V
         })
         .collect()
 }
+
+const READING_AUTHORS: &str = "Reading authors…";
 
 /// Board 33: the fixed columns of an item row.
 const TAG_WIDTH: f32 = 62.;
@@ -1989,6 +2064,7 @@ impl TodoPanel {
 
     /// Board 33 "filters match nothing".
     fn render_filtered_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        let reading = self.blaming && (self.author_filter.is_some() || self.age_filter != Age::Any);
         let hidden = hidden_text(self.items.len(), Self::file_count(self.items.iter()));
         let author = self.author_filter.clone().map(|author| {
             self.filter_chip(
@@ -2027,18 +2103,26 @@ impl TodoPanel {
                     .id("zenith-todo-empty")
                     .flex_none()
                     .role(Role::Status)
-                    .aria_label(format!("No TODO items match. {hidden}"))
+                    .aria_label(if reading {
+                        READING_AUTHORS.to_string()
+                    } else {
+                        format!("No TODO items match. {hidden}")
+                    })
                     .child(
-                        EmptyState::new(IconName::ZenithListChecks, "No TODO items match")
-                            .description(hidden)
-                            .action(
-                                ZButton::secondary("zenith-todo-clear-filters", "Clear filters")
-                                    .on_click(move |_, window, cx| {
-                                        panel
-                                            .update(cx, |panel, cx| panel.clear_filters(window, cx))
-                                            .log_err();
-                                    }),
-                            ),
+                        if reading {
+                            EmptyState::new(IconName::ZenithListChecks, READING_AUTHORS)
+                        } else {
+                            EmptyState::new(IconName::ZenithListChecks, "No TODO items match")
+                                .description(hidden)
+                        }
+                        .action(
+                            ZButton::secondary("zenith-todo-clear-filters", "Clear filters")
+                                .on_click(move |_, window, cx| {
+                                    panel
+                                        .update(cx, |panel, cx| panel.clear_filters(window, cx))
+                                        .log_err();
+                                }),
+                        ),
                     ),
             )
             .into_any_element()
@@ -3504,13 +3588,124 @@ mod tests {
                 FileBlame {
                     version,
                     entries: Some(vec![entry("Wrong Author")]),
+                    outdated: false,
                 },
             );
             panel.apply_blame(cx);
         });
         assert_eq!(author(cx), Some("Wrong Author".into()));
+        // The old author shows until the new one is read.
+        panel.update(cx, |panel, cx| {
+            panel.refresh(cx);
+            let items = std::mem::take(&mut panel.items);
+            panel.finish(items, false, None, cx);
+            let (name, _) = panel.items[0].blame.as_ref().expect("still blamed");
+            assert_eq!(name, "Wrong Author");
+        });
+        cx.run_until_parked();
+        assert_eq!(author(cx), Some("Right Author".into()));
+        panel.update(cx, |panel, _| {
+            for blame in panel.blame.values_mut() {
+                blame.entries = Some(vec![entry("Wrong Author")]);
+            }
+        });
         click(cx, "zenith-todo-refresh");
         assert_eq!(author(cx), Some("Right Author".into()));
+
+        // A line added above, not saved: the item keeps its own author.
+        let mut second = entry("Second Author");
+        second.range = 1..2;
+        let mut first = entry("First Author");
+        first.range = 0..1;
+        panel.update(cx, |panel, cx| {
+            let buffer = panel.items[0].buffer.clone();
+            buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "\n")], None, cx));
+            first.range = 1..2;
+            second.range = 2..3;
+            let blame = FileBlame {
+                version: buffer.read(cx).version(),
+                entries: Some(vec![first, second]),
+                outdated: false,
+            };
+            panel.blame.insert(buffer.entity_id(), blame);
+            panel.apply_blame(cx);
+        });
+        assert_eq!(author(cx), Some("First Author".into()));
+    }
+
+    #[gpui::test]
+    async fn an_author_filter_waits_for_the_authors(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        panel.update(cx, |panel, cx| {
+            panel.blaming = true;
+            panel.set_age_filter(Age::Week, cx);
+        });
+        cx.run_until_parked();
+        assert!(a11y_tree(cx).contains(READING_AUTHORS));
+        panel.update(cx, |panel, cx| {
+            let items = std::mem::take(&mut panel.items);
+            panel.finish(items, false, None, cx);
+        });
+        cx.run_until_parked();
+        let tree = a11y_tree(cx);
+        assert!(!tree.contains(READING_AUTHORS));
+        assert!(tree.contains("No TODO items match"));
+    }
+
+    #[gpui::test]
+    async fn the_selection_stays_on_its_item(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            panel.read_with(cx, |panel, _| {
+                panel.selected.map(|ix| panel.row_text(&panel.rows[ix]))
+            })
+        };
+        panel.update(cx, |panel, cx| panel.select(4, cx));
+        assert_eq!(selected(cx).as_deref(), Some("1 // TODO: three"));
+        // A new item above it, and a line above it in its own file.
+        let (a, b) = panel.read_with(cx, |panel, _| {
+            (panel.items[0].buffer.clone(), panel.items[2].buffer.clone())
+        });
+        for (buffer, text) in [(a, "// TODO: zero\n"), (b, "\n")] {
+            buffer.update(cx, |buffer, cx| buffer.edit([(0..0, text)], None, cx));
+            panel.update(cx, |panel, cx| panel.rescan_buffer(buffer, cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(selected(cx).as_deref(), Some("2 // TODO: three"));
+        // The list empties and fills again.
+        for text in ["nothing", ""] {
+            panel.update(cx, |panel, cx| panel.set_text_filter(text, cx));
+        }
+        assert_eq!(selected(cx).as_deref(), Some("2 // TODO: three"));
+        panel.update(cx, |panel, cx| panel.select(4, cx));
+        assert_eq!(selected(cx).as_deref(), Some("b.txt 1 item"));
+        panel.update(cx, |panel, cx| {
+            panel.toggle_node(panel.items[0].path.clone(), cx)
+        });
+        assert_eq!(selected(cx).as_deref(), Some("b.txt 1 item"));
+    }
+
+    #[gpui::test]
+    async fn a_file_opened_on_its_own_shows_its_path(cx: &mut gpui::TestAppContext) {
+        let (workspace, panel, cx) = panel_fixture(cx).await;
+        let fs = panel.read_with(cx, |panel, _| panel.fs.clone()).as_fake();
+        fs.insert_tree("/other", serde_json::json!({ "notes.txt": "// TODO: x\n" }))
+            .await;
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                let options = workspace::OpenOptions::default();
+                workspace.open_abs_path("/other/notes.txt".into(), options, window, cx)
+            })
+            .await
+            .expect("the file opens");
+        panel.update(cx, |panel, cx| panel.set_scope(Scope::CurrentFile, cx));
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| {
+            assert_eq!(
+                panel.row_label(&panel.rows[0], cx),
+                "notes.txt, /other/notes.txt, 1 item"
+            );
+        });
     }
 
     #[gpui::test]
