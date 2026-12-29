@@ -37,7 +37,7 @@ Xcode notes from the work machine:
 
 ## 2. State
 
-**Update 2026-12-29 (office, evening):** the settings key and the project switcher are committed on `ui/boards-batch-1`. Terminal close warning, cmd-shift-t, Problems, TODO, the WordPress, Laravel and Next.js panels and the updater for Intel Macs are written and on the branch `test/batch-2026-12-29`, clippy green, not all reviewed. Decided: Intel Mac build in the next update, Windows as its own project. The table is in the one `.claude/handoff-*.md`.
+**Update 2026-12-29 (office, evening):** the whole batch is committed and pushed on `ui/boards-batch-1` (code up to `8f4555ae26`): settings key, project switcher, terminal close warning, cmd-shift-t, Problems, TODO, the WordPress, Laravel and Next.js panels and the updater for Intel Macs. Clippy and the app check are green; one TODO test is red (Escape with the author menu open). Several parts still need their final review and nothing has been seen on screen. Decided: Intel Mac build in the next update, Windows as its own project. The table is in the one `.claude/handoff-*.md`.
 
 **Update 2026-12-29 (home, night):** the first on-screen findings (settings rows, search indexing banner, settings saving to the wrong file) and the shared panel parts are reviewed and pushed on `ui/boards-batch-1` (`dd345ef9e2`). Production build `52291590410` was checked on screen; build `52368385759` with these fixes was started and is NOT SEEN yet. Number field saves are on hold on a local branch. Next: the on-screen check, then the Problems and TODO redesign.
 
