@@ -249,6 +249,12 @@ impl Terminal {
             return None;
         };
         let argv = info.zenith_front_argv()?;
+        if argv.is_empty() {
+            // Never idle, also not a shell: it is another user's, as after `su`.
+            let file = info.zenith_front_file();
+            let name = file.and_then(|file| file_name(file.to_str()?));
+            return Some(RunningProgram { name, argv });
+        }
         // A subshell has the arguments of the shell it was forked from. What it runs cannot be told.
         front_program(argv.clone(), is_shell).or_else(|| {
             info.zenith_front_is_forked()
@@ -626,8 +632,13 @@ mod running_program_tests {
 
     impl Drop for RealShell {
         fn drop(&mut self) {
-            self.info.kill_current_process();
-            self.info.kill_child_process();
+            // Once the shell has ended, its pty number can belong to another test's shell.
+            let shell = self.info.pid_getter().fallback_pid().as_u32();
+            // SAFETY: signal 0 only asks whether the process is there.
+            if unsafe { libc::kill(shell as i32, 0) } == 0 {
+                self.info.kill_current_process();
+                self.info.kill_child_process();
+            }
         }
     }
 
@@ -829,6 +840,41 @@ mod running_program_tests {
             terminal.closed_text_reader(max_rows, max_bytes, is_shell)
         });
         read.map(|read| read())
+    }
+
+    // `top` runs as root on macOS, so its arguments cannot be read.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    async fn a_program_of_another_user_is_named_by_its_file(cx: &mut TestAppContext) {
+        let shell = spawn(cx, &["-i"], None, None).await;
+        run(cx, &shell, "/usr/bin/top", &[]);
+        assert_eq!(running(cx, &shell), program(Some("top"), &[]));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    async fn a_program_of_another_user_in_place_of_a_shell_is_running(cx: &mut TestAppContext) {
+        let shell = spawn(cx, &["-i"], None, None).await;
+        run(cx, &shell, "/bin/sh -i", &["/bin/sh", "-i"]);
+        wait_until(cx, |_| !shell.info.zenith_front_is_forked());
+        // The same process, so its old arguments must not be taken for its own.
+        run(cx, &shell, "exec /usr/bin/top", &[]);
+        assert_eq!(running(cx, &shell), program(Some("top"), &[]));
+    }
+
+    #[gpui::test]
+    async fn a_shell_that_ends_at_once_keeps_its_folder(cx: &mut TestAppContext) {
+        let folder = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).ok();
+        let shell = spawn(cx, &["-c", "exit 1"], folder.clone(), None).await;
+        wait_until(cx, |cx| {
+            shell
+                .terminal
+                .read_with(cx, |terminal, _| terminal.child_exited.is_some())
+        });
+        let last = shell
+            .terminal
+            .read_with(cx, |terminal, _| terminal.last_folder());
+        assert_eq!(last, folder);
     }
 
     #[gpui::test]

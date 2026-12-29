@@ -264,6 +264,9 @@ impl PtyProcessInfo {
     pub(crate) fn zenith_front_argv(&self) -> Option<Vec<String>> {
         let spawned = self.pid_getter.fallback_pid();
         let mut front = self.pid_getter.pid()?;
+        // Read anew: for a program run as another user, sysinfo leaves the arguments of what the
+        // process was before.
+        self.last_foreground_pid.lock().take();
         // Twice: a program can end between the reading of its pid and of the process.
         for _ in 0..2 {
             if front == spawned {
@@ -281,6 +284,11 @@ impl PtyProcessInfo {
             front = now;
         }
         (front != spawned).then(Vec::new)
+    }
+
+    /// Zenith: the file of the program in front, which can be read where its arguments cannot.
+    pub(crate) fn zenith_front_file(&self) -> Option<PathBuf> {
+        Some(self.refresh()?.exe()?.to_path_buf())
     }
 
     /// Zenith: whether the program in front was forked from a shell and never ran `exec`, as a

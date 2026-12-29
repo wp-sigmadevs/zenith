@@ -34,7 +34,7 @@ Facts read from source @ `44055808e0`. No cargo or LSP was run, so nothing here 
 2. Remote project, placeholder without a shell, or exited shell: not busy.
 3. The front process group (`tcgetpgrp`) is the process we spawned: idle.
 4. The front process is a shell with only flags and no `-c`: idle. This covers macOS `login` → `-zsh` and nested shells. `bash deploy.sh` is busy and named "deploy.sh"; today's `is_shell` calls it idle.
-5. The front process cannot be read (sudo, or a pipeline whose first program ended): busy, name unknown.
+5. The arguments of the front process cannot be read (sudo, `top`, or a pipeline whose first program ended): busy, also when it is a shell. It is named by its file, or not at all where that cannot be read either.
 6. `tmux screen less more man top htop`: not busy, same list as the quit guard. vim, ssh and Claude are busy, also an idle Claude.
 
 - **Cost:** one ioctl plus a two-pid refresh per closing tab, on the main thread. `saved_text_reader` already does the same. Performance reviewer should confirm; I estimate well under 1 ms, unmeasured.

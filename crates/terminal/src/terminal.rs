@@ -1310,6 +1310,7 @@ impl TerminalBuilder {
                 };
 
                 let pty_info = PtyProcessInfo::new(ProcessIdGetter::from(&pty));
+                *pty_info.zenith_last_folder.lock() = working_directory.clone();
 
                 //And connect them together
                 let pty_tx =
