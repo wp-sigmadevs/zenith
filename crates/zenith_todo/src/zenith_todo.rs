@@ -2841,6 +2841,14 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// A menu takes the focus two frames after it opens.
+    fn settle(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    }
+
     /// Draws every view anew: a cached panel that is reused leaves its nodes out of the tree.
     fn draw_a11y(cx: &mut gpui::VisualTestContext) {
         cx.simulate_accessibility_activation();
@@ -3421,6 +3429,8 @@ mod tests {
         tab_to(cx, "Filter by author");
         press(cx, "enter");
         assert!(a11y_tree(cx).contains("\"Nadia Karim\""));
+        settle(cx);
+        assert_ne!(focused_label(cx), "Filter by author");
         press(cx, "escape");
         assert!(!a11y_tree(cx).contains("\"Nadia Karim\""));
         assert!(!editor_focused(cx));
