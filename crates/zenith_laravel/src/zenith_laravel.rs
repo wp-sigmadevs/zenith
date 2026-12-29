@@ -211,6 +211,15 @@ impl LaravelIndex {
             .count()
     }
 
+    /// The first `routes/web.php` that was read, with or without a named route.
+    pub(crate) fn web_routes_file(&self) -> Option<&Path> {
+        self.routes
+            .keys()
+            .filter(|file| file.ends_with("routes/web.php"))
+            .map(PathBuf::as_path)
+            .min()
+    }
+
     /// Forgets the views and routes of a file that was deleted or can no longer be read.
     pub fn remove_file(&mut self, file_path: &Path) {
         self.views.remove(file_path);

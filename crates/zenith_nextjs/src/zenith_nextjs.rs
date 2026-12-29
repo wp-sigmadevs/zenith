@@ -34,6 +34,8 @@ pub struct AppRoute {
     pub url_path: String,
     pub kind: AppRouterKind,
     pub file_path: PathBuf,
+    /// The `app/` or `src/app/` folder the file is below.
+    pub app_root: PathBuf,
     pub is_dynamic: bool,
     pub dynamic_params: Vec<String>,
     pub http_methods: Vec<String>,
@@ -128,6 +130,7 @@ impl NextJsIndex {
             url_path,
             kind,
             file_path: file_path.to_path_buf(),
+            app_root: app_root.to_path_buf(),
             is_dynamic,
             dynamic_params,
             http_methods,

@@ -147,12 +147,11 @@
     },
   },
   {
-    // Filters (all / pages / route handlers) of the Next.js tool window. Its list is flat, so
-    // left and right are free in this context.
+    // Collapse / expand a route in the Next.js tool window.
     "context": "NextJsPanel",
     "bindings": {
-      "left": "zenith_nextjs::PreviousFilter",
-      "right": "zenith_nextjs::NextFilter",
+      "left": "menu::SelectParent",
+      "right": "menu::SelectChild",
       "tab": "zenith_ui::FocusNextControl",
       "shift-tab": "zenith_ui::FocusPreviousControl",
       "secondary-f": "zenith_ui::FocusFilter",

@@ -250,6 +250,8 @@ pub struct WordPressIndex {
     definitions_by_name: HashMap<String, Vec<HookDefinition>>,
     listeners_by_name: HashMap<String, Vec<HookListener>>,
     indexed_files: HashSet<PathBuf>,
+    /// The project folders being indexed, which name the source of a hook.
+    roots: Vec<PathBuf>,
     /// Definitions plus listeners held, kept in step with the two maps.
     hook_count: usize,
     hook_cap: usize,
@@ -268,6 +270,8 @@ pub struct HookSummary {
     pub kind: HookKind,
     pub listeners: usize,
     pub definitions: usize,
+    /// `core`, a plugin or theme folder, or the project folder; `None` where nothing tells.
+    pub source: Option<String>,
 }
 
 impl WordPressIndex {
@@ -281,6 +285,7 @@ impl WordPressIndex {
             definitions_by_name: HashMap::new(),
             listeners_by_name: HashMap::new(),
             indexed_files: HashSet::new(),
+            roots: Vec::new(),
             hook_count: 0,
             hook_cap,
         }
@@ -329,6 +334,21 @@ impl WordPressIndex {
         }
         self.indexed_files.insert(file_path);
         true
+    }
+
+    pub fn add_root(&mut self, root: &Path) {
+        if !self.roots.iter().any(|known| known == root) {
+            self.roots.push(root.to_path_buf());
+        }
+    }
+
+    pub fn remove_root(&mut self, root: &Path) {
+        self.roots.retain(|known| known != root);
+    }
+
+    /// How many files are indexed.
+    pub fn file_count(&self) -> usize {
+        self.indexed_files.len()
     }
 
     pub fn contains_file(&self, file_path: &Path) -> bool {
@@ -396,8 +416,59 @@ impl WordPressIndex {
                 kind,
                 listeners: self.listeners_by_name.get(name).map_or(0, Vec::len),
                 definitions: self.definitions_by_name.get(name).map_or(0, Vec::len),
+                source: self.hook_source(name),
             })
             .collect()
+    }
+
+    /// Where a hook comes from, judged by where it is defined. A hook that is only listened to
+    /// could come from anywhere, unless it is a known core one.
+    fn hook_source(&self, name: &str) -> Option<String> {
+        if CORE_HOOKS.iter().any(|hook| hook.name == name) {
+            return Some("core".to_string());
+        }
+        let definitions = self.definitions_by_name.get(name)?;
+        let in_core = definitions
+            .iter()
+            .any(|definition| self.in_core(&definition.file_path));
+        if in_core {
+            return Some("core".to_string());
+        }
+        // The smallest path, so the answer does not depend on the order files were read in.
+        let path = definitions
+            .iter()
+            .map(|definition| definition.file_path.as_path())
+            .min()?;
+        if let Some(folder) = content_folder(path) {
+            return Some(folder.to_string());
+        }
+        self.root_of(path)
+            .and_then(|root| root.file_name())
+            .map(|folder| folder.to_string_lossy().into_owned())
+    }
+
+    /// The innermost project folder that holds `path`.
+    fn root_of(&self, path: &Path) -> Option<&Path> {
+        self.roots
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.as_os_str().len())
+            .map(PathBuf::as_path)
+    }
+
+    /// Whether `path` is a file of WordPress itself. A plugin or theme's own `wp-admin` folder is
+    /// not, and neither is one above the project folder.
+    fn in_core(&self, path: &Path) -> bool {
+        if content_folder(path).is_some() {
+            return false;
+        }
+        let inside = self
+            .root_of(path)
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path);
+        inside
+            .components()
+            .any(|part| matches!(part.as_os_str().to_str(), Some("wp-includes" | "wp-admin")))
     }
 
     pub fn find_definitions(&self, hook_name: &str) -> Vec<&HookDefinition> {
@@ -900,6 +971,19 @@ fn parse_docblock_stream(
     ((desc_lines.join(" "), since, parameters), end)
 }
 
+/// The plugin or theme folder under `wp-content` that holds `path`.
+fn content_folder(path: &Path) -> Option<&str> {
+    let parts: Vec<&str> = path
+        .components()
+        .filter_map(|part| part.as_os_str().to_str())
+        .collect();
+    let at = parts.iter().rposition(|part| *part == "wp-content")?;
+    match parts.get(at + 1..) {
+        Some(["plugins" | "themes" | "mu-plugins", folder, _, ..]) => Some(*folder),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1240,5 +1324,29 @@ add_action('wp_footer', function() { echo 'footer'; });
             "{}",
             description.len()
         );
+    }
+
+    #[test]
+    fn test_only_wordpress_itself_is_core() {
+        for (root, file, source) in [
+            ("/p", "/p/wp-content/plugins/acme/wp-admin/x.php", "acme"),
+            (
+                "/home/u/wp-admin/my-plugin",
+                "/home/u/wp-admin/my-plugin/x.php",
+                "my-plugin",
+            ),
+            ("/p", "/p/wp-admin/x.php", "core"),
+            ("/p", "/p/wp-includes/x.php", "core"),
+        ] {
+            let mut index = WordPressIndex::new();
+            index.add_root(Path::new(root));
+            index.index_source(PathBuf::from(file), "<?php\ndo_action('zz_hook');\n");
+            let found = index
+                .hook_summaries()
+                .into_iter()
+                .find(|hook| hook.name == "zz_hook")
+                .and_then(|hook| hook.source);
+            assert_eq!(found.as_deref(), Some(source), "{file}");
+        }
     }
 }

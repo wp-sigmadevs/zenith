@@ -29,7 +29,9 @@ use zenith_php_tools::{
 };
 
 use crate::{
-    LaravelIndex, LaravelPanel, ToggleLaravelPanel, laravel_panel::read_index, route_name_prefix,
+    LaravelIndex, LaravelPanel, ToggleLaravelPanel,
+    laravel_panel::{Reindex, read_index},
+    route_name_prefix,
 };
 
 /// Most view files indexed per worktree; the rest are left out.
@@ -238,6 +240,16 @@ impl Wiring {
             Some(panel)
         });
         self.panel = panel.ok().flatten();
+        if let Some(panel) = &self.panel {
+            let reindex = cx.subscribe(panel, |this, _, _: &Reindex, cx| this.reindex(cx));
+            self._subscriptions.push(reindex);
+        }
+    }
+
+    /// Reads every trusted folder again. What is indexed stays listed meanwhile.
+    fn reindex(&mut self, cx: &mut Context<Self>) {
+        self.scans.clear();
+        self.refresh(cx);
     }
 
     fn on_project_event(
@@ -1001,6 +1013,25 @@ mod tests {
         workspace.read_with(cx, |workspace, cx| {
             assert!(workspace.right_dock().read(cx).is_open());
         });
+    }
+
+    /// A change on disk that the project is not told of shows up after Re-index.
+    #[gpui::test]
+    async fn test_reindex_reads_the_route_files_again(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false, true).await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        cx.run_until_parked();
+        let index = index_of(&panel, cx);
+        write(env.dir.path(), "routes/web.php", &route_source("about"));
+        cx.run_until_parked();
+        assert_eq!(route_names(&index), ["api.login", "home"]);
+
+        panel.update(cx, |_, cx| cx.emit(Reindex));
+        cx.run_until_parked();
+        assert_eq!(route_names(&index), ["about", "api.login"]);
+        panel.read_with(cx, |panel, _| assert_eq!(panel.rows.len(), 2));
     }
 
     #[gpui::test]

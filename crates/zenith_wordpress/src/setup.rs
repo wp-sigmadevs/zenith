@@ -25,7 +25,7 @@ use zenith_php_tools::{ProjectKind, detect_project, read_regular, worktree_trust
 
 use crate::{
     MAX_INDEXED_FILE_BYTES, ToggleWpHooksPanel, WordPressIndex, WpHooksPanel, scan_php_source,
-    wp_hooks_panel::read_index,
+    wp_hooks_panel::{ReindexRequested, read_index},
 };
 
 /// Most PHP files indexed per worktree; the rest are left out.
@@ -191,6 +191,7 @@ impl Wiring {
             let Ok(snapshot) = this.update(cx, |this, cx| {
                 let (id, snapshot) =
                     worktree.read_with(cx, |worktree, _| (worktree.id(), worktree.snapshot()));
+                write_index(&this.index).add_root(&root);
                 this.wordpress.insert(id, root);
                 this.ensure_panel(cx);
                 snapshot
@@ -222,6 +223,16 @@ impl Wiring {
             Some(panel)
         });
         self.panel = panel.ok().flatten();
+        if let Some(panel) = &self.panel {
+            self._subscriptions
+                .push(cx.subscribe(panel, |this, _, _: &ReindexRequested, cx| this.reindex(cx)));
+        }
+    }
+
+    /// Reads every WordPress folder again: the scans are forgotten, so `refresh` starts them anew.
+    fn reindex(&mut self, cx: &mut Context<Self>) {
+        self.scans.clear();
+        self.refresh(cx);
     }
 
     fn on_project_event(
@@ -236,7 +247,11 @@ impl Wiring {
                 self.scans.remove(id);
                 if let Some(root) = self.wordpress.remove(id) {
                     self.pending.retain(|path, _| !path.starts_with(&root));
-                    write_index(&self.index).remove_dir(&root);
+                    {
+                        let mut index = write_index(&self.index);
+                        index.remove_dir(&root);
+                        index.remove_root(&root);
+                    }
                     if self.worker.is_some() {
                         self.stale_roots.push(root);
                     }
@@ -794,6 +809,30 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    async fn the_reindex_button_reads_the_files_again(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        cx.run_until_parked();
+
+        // Changed on the real disk only, so no worktree event tells the index.
+        std::fs::write(
+            env.dir.path().join("plugin.php"),
+            "<?php\ndo_action('reindexed_hook');\n",
+        )
+        .unwrap();
+        cx.dispatch_action(ToggleWpHooksPanel);
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["plugin_loaded_hook"]);
+
+        let button = cx.debug_bounds("zenith-wp-reindex").expect("re-index");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["reindexed_hook"]);
+    }
+
     /// A second wiring for the test to drive by hand. The setting is off, so it does nothing by
     /// itself (nor does the workspace's own); it still follows the project's events.
     fn manual_wiring(
@@ -1002,5 +1041,41 @@ mod tests {
             .filter(|path| read_index(&index).contains_file(path))
             .count();
         assert_eq!(held, 2, "two files of two hooks fill a cap of four");
+    }
+
+    #[gpui::test]
+    async fn test_a_hook_is_named_after_its_project_folder_while_it_is_open(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false).await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        cx.run_until_parked();
+        let index = panel.read_with(cx, |panel, _| panel.index.clone());
+        let source = |name: &str| {
+            read_index(&index)
+                .hook_summaries()
+                .into_iter()
+                .find(|hook| hook.name == name)
+                .expect(name)
+                .source
+        };
+        let folder = env
+            .dir
+            .path()
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        assert_eq!(source("plugin_loaded_hook"), folder);
+
+        // Once the folder leaves the project it names nothing.
+        let id = cx.update(|_, cx| project.read(cx).worktrees(cx).next().unwrap().read(cx).id());
+        project.update(cx, |project, cx| project.remove_worktree(id, cx));
+        cx.run_until_parked();
+        write_index(&index).index_source(
+            env.dir.path().join("late.php"),
+            "<?php\ndo_action('late_hook');\n",
+        );
+        assert_eq!(source("late_hook"), None);
     }
 }

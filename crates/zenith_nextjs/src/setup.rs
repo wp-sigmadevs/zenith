@@ -28,7 +28,8 @@ use zenith_php_tools::{
 };
 
 use crate::{
-    AppRouterKind, NextJsIndex, NextJsPanel, ToggleNextJsPanel, classify, nextjs_panel::read_index,
+    AppRouterKind, NextJsIndex, NextJsPanel, ToggleNextJsPanel, classify,
+    nextjs_panel::{RescanRequested, read_index},
     route_path_prefix,
 };
 
@@ -237,6 +238,16 @@ impl Wiring {
             Some(panel)
         });
         self.panel = panel.ok().flatten();
+        if let Some(panel) = &self.panel {
+            let rescan = cx.subscribe(panel, Self::on_rescan);
+            self._subscriptions.push(rescan);
+        }
+    }
+
+    /// "Re-scan": every trusted folder is detected and listed again.
+    fn on_rescan(&mut self, _: Entity<NextJsPanel>, _: &RescanRequested, cx: &mut Context<Self>) {
+        self.scans.clear();
+        self.refresh(cx);
     }
 
     fn on_project_event(
@@ -1184,6 +1195,29 @@ mod tests {
 
         assert_eq!(read_index(&index).route_count(), 0);
         panel.read_with(cx, |panel, _| assert!(panel.rows.is_empty()));
+    }
+
+    #[gpui::test]
+    async fn test_rescan_lists_the_folder_again(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false, true).await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleNextJsPanel);
+        cx.run_until_parked();
+        let index = index_of(&panel, cx);
+        // A file the index has lost, with no event to bring it back.
+        write_index(&index).remove_file(&env.dir.path().join("app/about/page.tsx"));
+        assert_eq!(files(&index, env.dir.path()).len(), 4);
+
+        let button = cx
+            .debug_bounds("zenith-nextjs-rescan")
+            .expect("re-scan button");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(files(&index, env.dir.path()), NEXT_FILES);
+        panel.read_with(cx, |panel, _| assert_eq!(panel.rows.len(), 5));
     }
 
     /// A second wiring for the test to drive by hand. The setting is off, so it does nothing by

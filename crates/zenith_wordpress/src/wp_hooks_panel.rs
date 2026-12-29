@@ -1,8 +1,8 @@
 use editor::Editor;
 use gpui::prelude::*;
 use gpui::{
-    Action, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString, Styled,
+    Action, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString, Styled, Subscription,
     UniformListScrollHandle, WeakEntity, Window, px, uniform_list,
 };
 use std::collections::HashSet;
@@ -11,10 +11,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use text::Point;
 use ui::prelude::*;
-use ui::{ButtonStyle, Color, IconName, Label, LabelCommon};
+use util::ResultExt as _;
 use workspace::dock::{DockPosition, Panel, PanelEvent};
 use workspace::{OpenOptions, Workspace};
-use zenith_ui::{ToolWindowHeader, tokens as T, tool_chevron, tool_row};
+use zenith_ui::{
+    Badge, EmptyState, FocusFilter, FocusNextControl, FocusPreviousControl, FocusRingExt as _,
+    Pill, TextField, Tone, ToolFooter, ToolWindowHeader, ZButton, ZButtonVariant, ZTooltip,
+    tokens as T, tool_chevron, tool_columns, tool_row,
+};
 
 use super::{CallbackTarget, HookKind, HookSummary, WordPressIndex};
 
@@ -52,12 +56,23 @@ enum Row {
         path: PathBuf,
         line: usize,
         priority: i32,
+        accepted_args: usize,
         callback: String,
+        closure: bool,
     },
 }
 
+/// The Re-index button was pressed: whoever owns the index reads the project again.
+pub struct ReindexRequested;
+
 pub struct WpHooksPanel {
+    /// The panel itself: it holds the filter and the list, so the workspace sees either as the
+    /// panel being focused.
     focus_handle: FocusHandle,
+    /// The list's Tab stop, where the keyboard lands when the panel is focused.
+    list_focus: FocusHandle,
+    /// Sends focus on the panel itself to the list; made by the first `render`.
+    forward_focus: Option<Subscription>,
     pub(crate) index: Arc<RwLock<WordPressIndex>>,
     search_query: String,
     filter_kind: Option<HookKind>,
@@ -71,6 +86,13 @@ pub struct WpHooksPanel {
     selected: Option<usize>,
     /// Hook lines in `rows`.
     shown_hooks: usize,
+    /// Action hooks in `hooks`, whatever the filter.
+    action_hooks: usize,
+    /// Files in the index.
+    file_count: usize,
+    /// The filter field, made by the first `render`: `new` has no window.
+    filter: Option<Entity<TextField>>,
+    filter_changed: Option<Subscription>,
     scroll_handle: UniformListScrollHandle,
     /// How often `rows` was rebuilt, for tests of how often the indexer disturbs the panel.
     #[cfg(test)]
@@ -85,6 +107,8 @@ impl WpHooksPanel {
     ) -> Self {
         let mut panel = Self {
             focus_handle: cx.focus_handle(),
+            list_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            forward_focus: None,
             index,
             search_query: String::new(),
             filter_kind: None,
@@ -94,6 +118,10 @@ impl WpHooksPanel {
             rows: Vec::new(),
             selected: None,
             shown_hooks: 0,
+            action_hooks: 0,
+            file_count: 0,
+            filter: None,
+            filter_changed: None,
             scroll_handle: UniformListScrollHandle::new(),
             #[cfg(test)]
             rebuilds: 0,
@@ -145,14 +173,18 @@ impl WpHooksPanel {
         {
             self.rebuilds += 1;
         }
-        let query = self.search_query.to_lowercase();
         let index = self.index.clone();
         let index = read_index(&index);
+        self.file_count = index.file_count();
         self.rows.clear();
         self.shown_hooks = 0;
+        self.action_hooks = 0;
         for (ix, hook) in self.hooks.iter().enumerate() {
+            if hook.kind == HookKind::Action {
+                self.action_hooks += 1;
+            }
             if self.filter_kind.is_some_and(|kind| hook.kind != kind)
-                || (!query.is_empty() && !hook.name.to_lowercase().contains(&query))
+                || !contains_ignoring_case(&hook.name, &self.search_query)
             {
                 continue;
             }
@@ -176,7 +208,9 @@ impl WpHooksPanel {
                     path: listener.file_path.clone(),
                     line: listener.line,
                     priority: listener.priority,
+                    accepted_args: listener.accepted_args,
                     callback: callback_text(&listener.callback),
+                    closure: listener.callback == CallbackTarget::Closure,
                 });
             }
         }
@@ -282,8 +316,20 @@ impl WpHooksPanel {
         }
     }
 
-    /// Escape: hand the keyboard back to the editor.
+    /// Escape: in the filter it clears the text, then goes to the list; in the list it hands the
+    /// keyboard back to the editor.
     fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(filter) = self.filter.clone()
+            && filter.focus_handle(cx).is_focused(window)
+        {
+            if filter.read(cx).text(cx).is_empty() {
+                window.focus(&self.list_focus, cx);
+            } else {
+                filter.update(cx, |filter, cx| filter.set_text("", window, cx));
+                self.set_search_query(String::new(), cx);
+            }
+            return;
+        }
         if let Some(workspace) = self.workspace.upgrade() {
             workspace.update(cx, |workspace, cx| workspace.focus_center_pane(window, cx));
         }
@@ -327,6 +373,197 @@ impl WpHooksPanel {
         cx.notify();
     }
 
+    fn focus_filter(&mut self, _: &FocusFilter, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(filter) = &self.filter {
+            let handle = filter.focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+    }
+
+    fn filter_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextField> {
+        if let Some(filter) = &self.filter {
+            return filter.clone();
+        }
+        let filter = cx.new(|cx| {
+            TextField::search(window, cx, "Filter hooks")
+                .aria_label("Filter hooks")
+                .key_hint(&FocusFilter)
+                .tab_index(0)
+        });
+        let panel = cx.weak_entity();
+        let query = self.search_query.clone();
+        let subscription = filter.update(cx, |filter, cx| {
+            // Before subscribing: the query is already applied.
+            filter.set_text(&query, window, cx);
+            filter.on_change(
+                move |text, _, cx| {
+                    panel
+                        .update(cx, |panel, cx| {
+                            if panel.search_query != text {
+                                panel.set_search_query(text.to_string(), cx);
+                            }
+                        })
+                        .log_err();
+                },
+                window,
+                cx,
+            )
+        });
+        self.filter = Some(filter.clone());
+        self.filter_changed = Some(subscription);
+        filter
+    }
+
+    /// The footer: totals, or how many of them pass the filter.
+    fn footer_text(&self) -> String {
+        let hooks = plural(self.hooks.len(), "hook");
+        let files = plural(self.file_count, "file");
+        if self.search_query.is_empty() && self.filter_kind.is_none() {
+            format!("{hooks} · {files}")
+        } else {
+            format!("{} of {hooks} · {files}", self.shown_hooks)
+        }
+    }
+
+    /// One of the All / Actions / Filters chips; `count` is a total, not what the query leaves.
+    fn chip(
+        &self,
+        id: &'static str,
+        name: &str,
+        count: usize,
+        kind: Option<HookKind>,
+        cx: &mut Context<Self>,
+    ) -> Pill {
+        let active = self.filter_kind == kind;
+        let pill = Pill::new(id, format!("{name} {count}"))
+            .selected(active)
+            .on_click(cx.listener(move |this, _, _, cx| this.set_filter_kind(kind, cx)));
+        if active {
+            pill.icon(IconName::Check)
+        } else {
+            pill
+        }
+    }
+
+    fn reindex_button(id: &'static str, cx: &mut Context<Self>) -> ZButton {
+        ZButton::icon_only(id, IconName::RotateCw, "Re-index", ZButtonVariant::Ghost)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ReindexRequested)))
+    }
+
+    /// The filter field, Re-index, the chips and the column titles.
+    fn render_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let filter = self.filter_field(window, cx);
+        let total = self.hooks.len();
+        let actions = self.action_hooks;
+        v_flex()
+            .flex_none()
+            .child(
+                h_flex()
+                    .debug_selector(|| "zenith-wp-filter-row".into())
+                    .pt(px(8.))
+                    .px(px(10.))
+                    .pb(px(6.))
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(|| "zenith-wp-filter".into())
+                            .child(filter),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "zenith-wp-reindex".into())
+                            .child(Self::reindex_button("wp-reindex", cx)),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .pt(px(2.))
+                    .px(px(10.))
+                    .pb(px(8.))
+                    .gap(px(6.))
+                    .child(self.chip("wp-filter-all", "All", total, None, cx))
+                    .child(self.chip(
+                        "wp-filter-actions",
+                        "Actions",
+                        actions,
+                        Some(HookKind::Action),
+                        cx,
+                    ))
+                    .child(self.chip(
+                        "wp-filter-filters",
+                        "Filters",
+                        total - actions,
+                        Some(HookKind::Filter),
+                        cx,
+                    )),
+            )
+            .child(
+                div().debug_selector(|| "zenith-wp-columns".into()).child(
+                    tool_columns(cx)
+                        .child(div().flex_1().child("HOOK"))
+                        .child("SOURCE")
+                        .child(h_flex().w(px(30.)).justify_end().child("USES")),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// The hooks, or what stands in for them.
+    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.file_count == 0 {
+            return div()
+                .id("wp-hooks-empty")
+                .role(Role::Status)
+                .aria_label("No hooks indexed yet")
+                .child(
+                    EmptyState::new(IconName::ZenithHook, "No hooks indexed yet").action(
+                        ZButton::secondary("wp-empty-reindex", "Re-index")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ReindexRequested))),
+                    ),
+                )
+                .into_any_element();
+        }
+        if self.rows.is_empty() {
+            let message = SharedString::from(format!("No hooks match \"{}\"", self.search_query));
+            return h_flex()
+                .id("wp-hooks-no-match")
+                .role(Role::Status)
+                .aria_label(message.clone())
+                .justify_center()
+                .p(px(12.))
+                .child(
+                    Label::new(message)
+                        .size(LabelSize::Custom(T::FS_SMALL))
+                        .color(Color::Muted),
+                )
+                .into_any_element();
+        }
+        // Only the rows in view are built; a core tree has thousands of hooks.
+        uniform_list(
+            "wp-hook-rows",
+            self.rows.len(),
+            cx.processor(|this, range: Range<usize>, _, cx| {
+                range
+                    .map(|ix| {
+                        div()
+                            .w_full()
+                            .h(T::H_ROW)
+                            .px(px(6.))
+                            .debug_selector(move || format!("zenith-wp-row-{ix}"))
+                            .child(this.render_row(ix, cx))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll_handle)
+        .flex_1()
+        .py(px(4.))
+        .into_any_element()
+    }
+
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected == Some(ix);
         let item = |id: SharedString| {
@@ -334,6 +571,7 @@ impl WpHooksPanel {
                 .pl(px(8.))
                 .pr(px(10.))
                 .role(Role::TreeItem)
+                .when(selected, |row| row.aria_active_descendant())
                 .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
         };
         let file_name = |path: &Path| {
@@ -370,21 +608,43 @@ impl WpHooksPanel {
                         .child(part(format!(":{line}"))),
                 )
         };
+        let icon = |name: IconName, color: Color| {
+            div()
+                .flex_none()
+                .child(Icon::new(name).size(IconSize::XSmall).color(color))
+        };
         match &self.rows[ix] {
             Row::Hook(hook) => {
                 let hook = &self.hooks[*hook];
                 let expanded = self.expanded_hooks.contains(&hook.name);
+                let (letter, kind, tone) = match hook.kind {
+                    HookKind::Action => ("A", "Action", Tone::Ok),
+                    HookKind::Filter => ("F", "Filter", Tone::Info),
+                };
+                let source = hook.source.as_deref();
                 item(format!("hook-header-{}", hook.name).into())
-                    // The state is in the label as well as in `aria_expanded`.
+                    // The badges and the state are said here: the marks themselves are silent.
                     .aria_label(format!(
-                        "{}, {}, {} listeners, {} definitions",
+                        "{}, {}, {}, {}, {}, {}",
                         hook.name,
+                        kind.to_lowercase(),
                         if expanded { "expanded" } else { "collapsed" },
-                        hook.listeners,
-                        hook.definitions
+                        plural(hook.listeners, "listener"),
+                        plural(hook.definitions, "definition"),
+                        source.map_or_else(
+                            || "source unknown".to_string(),
+                            |source| format!("source {source}")
+                        ),
                     ))
                     .aria_expanded(expanded)
-                    .child(tool_chevron(expanded))
+                    .child(div().flex_none().child(tool_chevron(expanded)))
+                    .child(
+                        div()
+                            .id(("wp-hook-kind", ix))
+                            .flex_none()
+                            .tooltip(ZTooltip::text(kind))
+                            .child(Badge::new(letter, tone)),
+                    )
                     .child(
                         div().min_w_0().child(
                             Label::new(hook.name.clone())
@@ -394,10 +654,13 @@ impl WpHooksPanel {
                         ),
                     )
                     .child(div().flex_1())
-                    .child(small(format!(
-                        "{}L / {}D",
-                        hook.listeners, hook.definitions
-                    )))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w(px(140.))
+                            .child(small(source.unwrap_or("–").to_string()).truncate()),
+                    )
+                    .child(uses_pill(hook.listeners, cx))
                     .into_any_element()
             }
             Row::Definition {
@@ -406,15 +669,20 @@ impl WpHooksPanel {
                 path,
                 line,
             } => {
-                let (name, line) = (&self.hooks[*hook].name, *line);
+                let hook = &self.hooks[*hook];
+                let (name, line) = (&hook.name, *line);
+                let call = definition_call(hook.kind);
                 let text = location(path, line);
                 item(format!("def-{name}-{}-{line}-{ordinal}", path.display()).into())
                     .pl(px(44.))
-                    .aria_label(format!("Definition of {name} at {text}"))
+                    .aria_label(format!("Definition of {name}, {call}, at {text}"))
+                    .child(icon(IconName::ArrowUpRight, Color::Muted))
                     .child(
-                        Label::new("[def]")
-                            .size(LabelSize::Custom(T::FS_PILL))
-                            .color(Color::Accent),
+                        div().flex_none().child(
+                            Label::new(call)
+                                .size(LabelSize::Custom(T::FS_SMALL))
+                                .color(Color::Muted),
+                        ),
                     )
                     .child(div().flex_1())
                     .child(place(path, line))
@@ -426,7 +694,9 @@ impl WpHooksPanel {
                 path,
                 line,
                 priority,
+                accepted_args,
                 callback,
+                closure,
             } => {
                 let (name, line) = (&self.hooks[*hook].name, *line);
                 let text = location(path, line);
@@ -437,28 +707,56 @@ impl WpHooksPanel {
                     .style_for_name("function.method")
                     .and_then(|style| style.color)
                     .map_or(Color::Default, Color::Custom);
+                let args = (*accepted_args != 1).then(|| plural(*accepted_args, "arg"));
+                let spoken_args = args.as_ref().map_or_else(String::new, |_| {
+                    format!(", {}", plural(*accepted_args, "argument"))
+                });
                 item(format!("listener-{name}-{}-{line}-{ordinal}", path.display()).into())
                     .pl(px(44.))
                     .aria_label(format!(
-                        "Listener {callback} of {name}, priority {priority}, at {text}"
+                        "Listener {callback} of {name}, priority {priority}{spoken_args}, at {text}"
                     ))
-                    .child(small(format!("[{priority}]")))
+                    .child(if *closure {
+                        icon(IconName::Code, Color::Muted)
+                    } else {
+                        icon(IconName::BoltOutlined, Color::Accent)
+                    })
                     .child(
-                        // A third of the row's content, over a quarter of the row at the default
-                        // width, plus whatever the location leaves.
-                        div()
-                            .flex_basis(gpui::relative(1. / 3.))
+                        // Half the row's content plus whatever the location leaves, so a long
+                        // location cannot squeeze the callback out.
+                        h_flex()
+                            .flex_basis(gpui::relative(0.5))
                             .flex_grow(1.)
                             .flex_shrink_0()
                             .min_w_0()
-                            .debug_selector(move || format!("zenith-wp-callback-{ix}"))
+                            .gap(px(6.))
                             .child(
-                                Label::new(callback.clone())
-                                    .size(LabelSize::Custom(T::FS_BASE))
-                                    .color(method)
-                                    .buffer_font(cx)
-                                    .truncate(),
-                            ),
+                                div()
+                                    .min_w_0()
+                                    .debug_selector(move || format!("zenith-wp-callback-{ix}"))
+                                    .child(
+                                        Label::new(callback.clone())
+                                            .size(LabelSize::Custom(T::FS_BASE))
+                                            .color(method)
+                                            .buffer_font(cx)
+                                            .truncate(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .child(Badge::new(priority_text(*priority), Tone::Neutral)),
+                            )
+                            .when_some(args, |group, args| {
+                                // Gives its room up long before the callback does.
+                                group.child(
+                                    div()
+                                        .flex_shrink(1000.)
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .child(small(args)),
+                                )
+                            }),
                     )
                     .child(place(path, line))
                     .into_any_element()
@@ -467,23 +765,67 @@ impl WpHooksPanel {
     }
 }
 
+/// Whether `haystack` holds `needle`, ASCII case aside. Allocates nothing: it runs for every hook
+/// on each keystroke.
+fn contains_ignoring_case(haystack: &str, needle: &str) -> bool {
+    needle.is_empty()
+        || haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+fn plural(count: usize, noun: &str) -> String {
+    let ending = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{ending}")
+}
+
+/// The call that declares a hook of this kind.
+fn definition_call(kind: HookKind) -> &'static str {
+    match kind {
+        HookKind::Action => "do_action",
+        HookKind::Filter => "apply_filters",
+    }
+}
+
+fn priority_text(priority: i32) -> String {
+    format!("p{priority}")
+}
+
+/// Board `.pill`: how many listeners a hook has. `Count` is the error counter.
+fn uses_pill(count: usize, cx: &App) -> impl IntoElement {
+    h_flex()
+        .flex_none()
+        .justify_center()
+        .h(rems(18. / 16.))
+        .min_w(rems(18. / 16.))
+        .px(px(6.))
+        .rounded(T::R_PILL)
+        .bg(cx.theme().status().hint_background)
+        .child(
+            Label::new(count.to_string())
+                .size(LabelSize::Custom(T::FS_PILL))
+                .color(Color::Muted),
+        )
+}
+
 /// How a listener's callback reads in the list.
 fn callback_text(callback: &CallbackTarget) -> String {
     match callback {
-        CallbackTarget::Function(f) => format!("{f}()"),
+        CallbackTarget::Function(function) => function.clone(),
         CallbackTarget::Method {
             class_name,
             method_name,
             is_static,
         } => {
-            let sep = if *is_static { "::" } else { "->" };
+            let separator = if *is_static { "::" } else { "->" };
             format!(
-                "{}{sep}{method_name}()",
+                "{}{separator}{method_name}",
                 class_name.as_deref().unwrap_or("$this")
             )
         }
-        CallbackTarget::Closure => "Closure".to_string(),
-        CallbackTarget::Unknown(u) => u.clone(),
+        CallbackTarget::Closure => "{closure}".to_string(),
+        CallbackTarget::Unknown(raw) => raw.clone(),
     }
 }
 
@@ -494,6 +836,7 @@ impl Focusable for WpHooksPanel {
 }
 
 impl EventEmitter<PanelEvent> for WpHooksPanel {}
+impl EventEmitter<ReindexRequested> for WpHooksPanel {}
 
 impl Panel for WpHooksPanel {
     fn persistent_name() -> &'static str {
@@ -524,7 +867,12 @@ impl Panel for WpHooksPanel {
     }
 
     fn default_size(&self, _window: &Window, _cx: &App) -> Pixels {
-        px(340.)
+        px(460.)
+    }
+
+    /// Toggling the panel lands on the list, also before the first `render`.
+    fn activation_focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.list_focus.clone()
     }
 
     fn icon(&self, _window: &Window, _cx: &App) -> Option<IconName> {
@@ -545,26 +893,15 @@ impl Panel for WpHooksPanel {
 }
 
 impl Render for WpHooksPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // `Button` defaults to `Role::Button`; the toggle state reaches assistive technology as
-        // "pressed" and the label says it in words.
-        let filter_button =
-            |id: &'static str, label: &'static str, what: &'static str, kind: Option<HookKind>| {
-                let active = self.filter_kind == kind;
-                Button::new(id, label)
-                    .style(if active {
-                        ButtonStyle::Filled
-                    } else {
-                        ButtonStyle::Subtle
-                    })
-                    .toggle_state(active)
-                    .aria_label(if active {
-                        format!("{what}, selected")
-                    } else {
-                        what.to_string()
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_filter_kind(kind, cx)))
-            };
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.forward_focus.is_none() {
+            let forward = cx.on_focus(&self.focus_handle, window, |this, window, cx| {
+                window.focus(&this.list_focus, cx);
+            });
+            self.forward_focus = Some(forward);
+        }
+        let indexed = self.file_count > 0;
+        let toolbar = indexed.then(|| self.render_toolbar(window, cx));
         v_flex()
             .id("wp-hooks-panel")
             .key_context("WpHooksPanel")
@@ -577,6 +914,9 @@ impl Render for WpHooksPanel {
             .on_action(cx.listener(Self::select_child))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::focus_filter))
+            .on_action(cx.listener(|_, _: &FocusNextControl, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &FocusPreviousControl, window, cx| window.focus_prev(cx)))
             .on_action(
                 cx.listener(|this, _: &FilterAllHooks, _, cx| this.set_filter_kind(None, cx)),
             )
@@ -592,59 +932,28 @@ impl Render for WpHooksPanel {
             .child(
                 div().debug_selector(|| "zenith-wp-header".into()).child(
                     ToolWindowHeader::new("wp-hooks-header", "WordPress")
-                        // The board puts counts in tabs and footers, which are not built yet.
-                        .button(
-                            div().mr(px(6.)).child(
-                                Label::new(format!("{} hooks", self.shown_hooks))
-                                    .size(LabelSize::Custom(T::FS_SMALL))
-                                    .color(Color::Muted),
-                            ),
-                        )
                         .on_hide(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
                 ),
             )
+            .children(toolbar)
             .child(
-                h_flex()
-                    .p_1()
-                    .gap_1()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .child(filter_button("filter-all", "All", "Show all hooks", None))
-                    .child(filter_button(
-                        "filter-actions",
-                        "Actions",
-                        "Show action hooks",
-                        Some(HookKind::Action),
-                    ))
-                    .child(filter_button(
-                        "filter-filters",
-                        "Filters",
-                        "Show filter hooks",
-                        Some(HookKind::Filter),
-                    )),
+                v_flex()
+                    .id("wp-hooks-list")
+                    .role(Role::Tree)
+                    .aria_label("Hooks")
+                    .track_focus(&self.list_focus)
+                    .focus_ring_inset(cx)
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_list(cx)),
             )
-            .child(
-                // Only the rows in view are built; a core tree has thousands of hooks.
-                uniform_list(
-                    "wp-hook-rows",
-                    self.rows.len(),
-                    cx.processor(|this, range: Range<usize>, _, cx| {
-                        range
-                            .map(|ix| {
-                                div()
-                                    .w_full()
-                                    .h(T::H_ROW)
-                                    .px(px(6.))
-                                    .debug_selector(move || format!("zenith-wp-row-{ix}"))
-                                    .child(this.render_row(ix, cx))
-                            })
-                            .collect::<Vec<_>>()
-                    }),
+            .when(indexed, |panel| {
+                panel.child(
+                    div()
+                        .debug_selector(|| "zenith-wp-footer".into())
+                        .child(ToolFooter::new(self.footer_text()).hint(["↑↓", "⏎"], "jump")),
                 )
-                .track_scroll(&self.scroll_handle)
-                .flex_1()
-                .py(px(4.)),
-            )
+            })
     }
 }
 
@@ -885,9 +1194,9 @@ mod tests {
         });
         cx.run_until_parked();
         let focused = |cx: &mut VisualTestContext| {
-            fixture.panel.update_in(cx, |panel, window, cx| {
-                panel.focus_handle(cx).is_focused(window)
-            })
+            fixture
+                .panel
+                .update_in(cx, |panel, window, _| panel.list_focus.is_focused(window))
         };
         assert!(focused(cx));
 
@@ -1075,6 +1384,12 @@ mod tests {
             panel.toggle_expand("yy_short", cx);
         });
         fixture.workspace.update_in(cx, |workspace, window, cx| {
+            // The narrow case: a width saved before the default grew.
+            let size = workspace::dock::PanelSizeState {
+                size: Some(px(340.)),
+                flex: None,
+            };
+            assert!(workspace.set_panel_size_state::<WpHooksPanel>(size, window, cx));
             workspace.toggle_panel_focus::<WpHooksPanel>(window, cx);
         });
         cx.run_until_parked();
@@ -1086,7 +1401,7 @@ mod tests {
         let row = bounds(cx, "zenith-wp-row-2");
         assert!(
             row.size.width > px(320.) && row.size.width <= px(340.),
-            "not the default width: {:?}",
+            "not the narrow width: {:?}",
             row.size.width
         );
         let callback = bounds(cx, "zenith-wp-callback-2").size.width;
@@ -1114,5 +1429,348 @@ mod tests {
         assert!(file > px(0.) && line > px(0.));
         assert_eq!(bounds(cx, "zenith-wp-file-5").size.width, file);
         assert_eq!(bounds(cx, "zenith-wp-line-5").size.width, line);
+    }
+
+    /// Draws every view anew: a cached panel that is reused leaves its nodes out of the tree.
+    fn a11y_tree(cx: &mut VisualTestContext) -> String {
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, _| window.debug_a11y_tree_json())
+            .expect("a tree")
+    }
+
+    /// The accessible name of the focused node.
+    fn focused_label(cx: &mut VisualTestContext) -> String {
+        a11y_tree(cx);
+        cx.update(|window, _| {
+            let update = window.last_a11y_tree_update().expect("a tree");
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .and_then(|(_, node)| node.label())
+                .unwrap_or_default()
+                .to_string()
+        })
+    }
+
+    /// The keys the app ships: the default keymap, then Zenith's.
+    fn load_keymaps(cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            for json in [
+                include_str!("../../../assets/keymaps/default-macos.json"),
+                include_str!("../../../assets/keymaps/zenith.json"),
+            ] {
+                match settings::KeymapFile::load(json, cx) {
+                    settings::KeymapFileLoadResult::Success { key_bindings }
+                    | settings::KeymapFileLoadResult::SomeFailedToLoad { key_bindings, .. } => {
+                        cx.bind_keys(key_bindings)
+                    }
+                    settings::KeymapFileLoadResult::JsonParseFailure { error } => {
+                        panic!("{error:#}")
+                    }
+                }
+            }
+        });
+    }
+
+    fn open_panel(fixture: &Fixture, cx: &mut VisualTestContext) {
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_panel_focus::<WpHooksPanel>(window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn filter_is_focused(fixture: &Fixture, cx: &mut VisualTestContext) -> bool {
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            let filter = panel.filter.as_ref().expect("a filter field");
+            filter.focus_handle(cx).is_focused(window)
+        })
+    }
+
+    fn list_is_focused(fixture: &Fixture, cx: &mut VisualTestContext) -> bool {
+        fixture
+            .panel
+            .update_in(cx, |panel, window, _| panel.list_focus.is_focused(window))
+    }
+
+    /// The platform's `secondary-f`.
+    const FIND: &str = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    };
+
+    #[gpui::test]
+    async fn the_footer_and_chips_count_the_hooks_and_files(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        open_panel(&fixture, cx);
+        let footer = |cx: &mut VisualTestContext| {
+            fixture.panel.read_with(cx, |panel, _| panel.footer_text())
+        };
+        // 18 core hooks plus zz_alpha and zz_beta.
+        assert_eq!(footer(cx), "2 of 20 hooks · 1 file");
+        let tree = a11y_tree(cx);
+        for label in [
+            "2 of 20 hooks · 1 file",
+            "All 20",
+            "Actions 14",
+            "Filters 6",
+        ] {
+            assert!(tree.contains(label), "{label}");
+        }
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.set_search_query(String::new(), cx));
+        assert_eq!(footer(cx), "20 hooks · 1 file");
+    }
+
+    #[test]
+    fn test_a_hook_names_its_source() {
+        let mut index = WordPressIndex::new();
+        index.add_root(Path::new("/p"));
+        for (path, source) in [
+            (
+                "/p/wp-content/plugins/acme/a.php",
+                "<?php\ndo_action('zz_acme');\n",
+            ),
+            ("/p/wp-includes/b.php", "<?php\ndo_action('zz_included');\n"),
+            (
+                "/p/p.php",
+                "<?php\ndo_action('zz_own');\nadd_action('zz_heard', 'cb');\nadd_action('init', 'cb');\n",
+            ),
+        ] {
+            index.index_source(PathBuf::from(path), source);
+        }
+        let summaries = index.hook_summaries();
+        let source = |name: &str| {
+            summaries
+                .iter()
+                .find(|hook| hook.name == name)
+                .expect(name)
+                .source
+                .clone()
+        };
+        assert_eq!(source("zz_acme").as_deref(), Some("acme"));
+        assert_eq!(source("zz_included").as_deref(), Some("core"));
+        assert_eq!(source("zz_own").as_deref(), Some("p"));
+        assert_eq!(source("init").as_deref(), Some("core"));
+        assert_eq!(source("zz_heard"), None);
+    }
+
+    #[gpui::test]
+    async fn rows_say_what_their_marks_show(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        open_panel(&fixture, cx);
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.toggle_expand("zz_alpha", cx));
+        let tree = a11y_tree(cx);
+        for label in [
+            "zz_alpha, filter, expanded, 1 listener, 1 definition, source unknown",
+            "Definition of zz_alpha, apply_filters, at p.php:2",
+            "Listener cb of zz_alpha, priority 10, at p.php:3",
+            "zz_beta, action, collapsed, 0 listeners, 1 definition, source unknown",
+        ] {
+            assert!(tree.contains(label), "{label}");
+        }
+        assert_eq!(priority_text(10), "p10");
+        assert_eq!(callback_text(&CallbackTarget::Closure), "{closure}");
+    }
+
+    #[gpui::test]
+    async fn the_selected_row_is_announced_while_the_list_has_focus(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        open_panel(&fixture, cx);
+        cx.simulate_keystrokes("down");
+        assert!(focused_label(cx).starts_with("zz_alpha, filter, collapsed"));
+    }
+
+    #[gpui::test]
+    async fn tab_and_find_move_between_the_filter_and_the_list(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        load_keymaps(cx);
+        open_panel(&fixture, cx);
+        assert!(list_is_focused(&fixture, cx));
+
+        cx.simulate_keystrokes(FIND);
+        assert!(filter_is_focused(&fixture, cx));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused_label(cx), "Re-index");
+
+        cx.simulate_keystrokes("shift-tab");
+        assert!(filter_is_focused(&fixture, cx));
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(selected(&fixture, cx), (Some(0), 4));
+        assert!(filter_is_focused(&fixture, cx));
+    }
+
+    #[gpui::test]
+    async fn the_toggle_leaves_the_filter_as_it_leaves_the_list(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        load_keymaps(cx);
+        let opened = fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(
+                PathBuf::from("/p/p.php"),
+                OpenOptions::default(),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        opened.await.expect("the file opens");
+        let editor = fixture
+            .workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+            .expect("the file is open");
+        let editor_is_focused = |cx: &mut VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.focus_handle(cx).is_focused(window)
+            })
+        };
+        let dock_is_open = |cx: &mut VisualTestContext| {
+            fixture.workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .dock_at_position(DockPosition::Right)
+                    .read(cx)
+                    .is_open()
+            })
+        };
+
+        for closes in [false, true] {
+            cx.update(|_, cx| {
+                cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                    store.update_user_settings(cx, |content| {
+                        content.workspace.close_panel_on_toggle = Some(closes);
+                    });
+                });
+            });
+            for from_filter in [false, true] {
+                open_panel(&fixture, cx);
+                assert!(list_is_focused(&fixture, cx));
+                if from_filter {
+                    cx.simulate_keystrokes(FIND);
+                    assert!(filter_is_focused(&fixture, cx));
+                }
+                // The same call, and here it leaves the panel.
+                open_panel(&fixture, cx);
+                assert!(editor_is_focused(cx), "{closes} {from_filter}");
+                assert_eq!(dock_is_open(cx), !closes, "{closes} {from_filter}");
+            }
+        }
+
+        // Focus on the panel itself, as a click on a bare part of it gives, goes to the list.
+        open_panel(&fixture, cx);
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            window.focus(&panel.focus_handle, cx);
+        });
+        cx.run_until_parked();
+        assert!(list_is_focused(&fixture, cx));
+    }
+
+    #[gpui::test]
+    async fn escape_clears_the_filter_then_returns_to_the_list(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        load_keymaps(cx);
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.set_search_query(String::new(), cx));
+        open_panel(&fixture, cx);
+        let query = |cx: &mut VisualTestContext| {
+            fixture
+                .panel
+                .read_with(cx, |panel, _| panel.search_query.clone())
+        };
+
+        cx.simulate_keystrokes(FIND);
+        cx.simulate_input("zz");
+        cx.run_until_parked();
+        assert_eq!(query(cx), "zz");
+        assert_eq!(selected(&fixture, cx).1, 2);
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(query(cx), "");
+        assert_eq!(selected(&fixture, cx).1, 20);
+        assert!(filter_is_focused(&fixture, cx));
+
+        cx.simulate_keystrokes("escape");
+        assert!(list_is_focused(&fixture, cx));
+    }
+
+    #[gpui::test]
+    async fn the_toolbar_is_the_boards(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        open_panel(&fixture, cx);
+        assert_eq!(height(cx, "zenith-wp-filter"), px(26.));
+        assert_eq!(height(cx, "zenith-wp-filter-row"), px(40.));
+        assert_eq!(height(cx, "zenith-wp-reindex"), px(24.));
+        assert_eq!(height(cx, "zenith-wp-columns"), px(24.));
+        assert_eq!(height(cx, "zenith-wp-footer"), px(30.));
+        let width = fixture
+            .panel
+            .update_in(cx, |panel, window, cx| panel.default_size(window, cx));
+        assert_eq!(width, px(460.));
+    }
+
+    #[gpui::test]
+    async fn an_empty_list_says_why(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.set_search_query("xyz".into(), cx));
+        open_panel(&fixture, cx);
+        assert!(a11y_tree(cx).contains(r#"No hooks match \"xyz\""#));
+
+        fixture.panel.update(cx, |panel, cx| {
+            panel
+                .index
+                .write()
+                .unwrap()
+                .remove_file(Path::new("/p/p.php"));
+            panel.index_changed(cx);
+        });
+        cx.run_until_parked();
+        let tree = a11y_tree(cx);
+        assert!(tree.contains("No hooks indexed yet"));
+        assert!(!tree.contains("Filter hooks"));
+    }
+
+    #[gpui::test]
+    async fn a_narrow_row_gives_up_the_argument_count_before_the_callback(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        fixture.panel.update(cx, |panel, cx| {
+            panel.index.write().unwrap().index_source(
+                PathBuf::from("/p/class-wc-rest-orders-controller.php"),
+                "<?php\nadd_filter('zz','My_Class::method',10,2);\n",
+            );
+            panel.index_changed(cx);
+            panel.set_search_query("zz".into(), cx);
+            panel.toggle_expand("zz", cx);
+        });
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            let size = workspace::dock::PanelSizeState {
+                size: Some(px(240.)),
+                flex: None,
+            };
+            assert!(workspace.set_panel_size_state::<WpHooksPanel>(size, window, cx));
+            workspace.toggle_panel_focus::<WpHooksPanel>(window, cx);
+        });
+        cx.run_until_parked();
+
+        // Rows: zz, then its one listener.
+        let row = cx.debug_bounds("zenith-wp-row-1").expect("row").size.width;
+        assert!(row > px(220.) && row <= px(240.), "not 240 px: {row:?}");
+        let callback = cx.debug_bounds("zenith-wp-callback-1").expect("callback");
+        assert!(
+            callback.size.width >= px(32.),
+            "callback squeezed to {:?} of {row:?}",
+            callback.size.width
+        );
     }
 }
