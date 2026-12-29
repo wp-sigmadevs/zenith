@@ -6,6 +6,14 @@ The only brief. Before it: `git show dd345ef9e2:.claude/handoff-8f266f42-c9a1-49
 
 > Continue Zenith from the one `.claude/handoff-*.md` on branch `ui/boards-batch-1`. First look at GitHub run 52368385759; when it is green, download the DMG and do the on-screen check under "Next" 1. Do not start the number field redesign: the owner said no to starting it on 2026-12-29.
 
+### Update 2026-12-29, noon (office)
+
+- **No Rust builds or tests on the office Mac** (owner: it stops them from working). Write the code without cargo, then ONE combined test on GitHub: a snapshot commit pushed to `test/<name>` starts `.github/workflows/zenith-tests.yml` (test, clippy, app check). Finishing writer agents also run cargo through `writer-gate.sh`, so do not start them here during work hours.
+- Build `52368385759` checked on screen: settings alignment, indexing banner, saving to the project file, Tab in WordPress, Open Project, trust: fine.
+- In the tree, written, not reviewed, not committed: Problems (P-A), TODO (T-A), switcher decisions, `theme$` fix, terminal chunk 1. Snapshot `8cce54a3c5` on `test/batch-2026-12-29`, run `52458134675`. Red proofs seen: Problems 12 tests, TODO 13, switcher 3. Still owed: terminal chunk 1.
+- Then: Opus review, one commit per part, terminal chunks 2 to 4 (`2026-12-29-terminal-close-reopen-plan.md`), W1, L1, N1, production build after the owner's yes.
+- Backup: `target/zenith-session-2026-12-29/tree-final.diff`.
+
 ### Start With
 
 none. Then `git status --short`, `git log --oneline -5`, `gh run view 52368385759 -R wp-sigmadevs/zenith`.
