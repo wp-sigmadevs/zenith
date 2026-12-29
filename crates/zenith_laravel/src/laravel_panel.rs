@@ -110,6 +110,8 @@ pub struct LaravelPanel {
     /// The keyboard-selected line of `rows`.
     selected: Option<usize>,
     scroll_handle: UniformListScrollHandle,
+    /// The chip row's, only to tell that the keyboard is on a chip; not a tab stop.
+    chips_focus: FocusHandle,
 }
 
 impl LaravelPanel {
@@ -122,6 +124,7 @@ impl LaravelPanel {
             focus_handle: cx.focus_handle(),
             list_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             forward_focus: None,
+            chips_focus: cx.focus_handle(),
             index,
             search_query: String::new(),
             active_tab: LaravelPanelTab::Routes,
@@ -182,6 +185,15 @@ impl LaravelPanel {
             self.build_rows(None);
         }
         cx.notify();
+    }
+
+    /// `set_tab` from the keyboard. The chips go with the Routes tab, so focus on one of them
+    /// moves to the list instead of being left on nothing.
+    fn switch_tab(&mut self, tab: LaravelPanelTab, window: &mut Window, cx: &mut Context<Self>) {
+        if tab == LaravelPanelTab::Views && self.chips_focus.contains_focused(window, cx) {
+            window.focus(&self.list_focus, cx);
+        }
+        self.set_tab(tab, cx);
     }
 
     pub fn set_search_query(&mut self, query: String, cx: &mut Context<Self>) {
@@ -609,6 +621,7 @@ impl LaravelPanel {
             }
         };
         h_flex()
+            .track_focus(&self.chips_focus)
             .flex_none()
             .w_full()
             .pt(px(2.))
@@ -1006,14 +1019,12 @@ impl Render for LaravelPanel {
             // The panel is not modal: Tab and Shift-Tab leave it at its ends.
             .on_action(cx.listener(|_, _: &FocusNextControl, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPreviousControl, window, cx| window.focus_prev(cx)))
-            .on_action(
-                cx.listener(|this, _: &ShowRoutes, _, cx| {
-                    this.set_tab(LaravelPanelTab::Routes, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &ShowViews, _, cx| this.set_tab(LaravelPanelTab::Views, cx)),
-            )
+            .on_action(cx.listener(|this, _: &ShowRoutes, window, cx| {
+                this.switch_tab(LaravelPanelTab::Routes, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowViews, window, cx| {
+                this.switch_tab(LaravelPanelTab::Views, window, cx)
+            }))
             .size_full()
             .bg(cx.theme().colors().panel_background)
             .overflow_hidden()
@@ -2036,6 +2047,52 @@ mod tests {
         cx.simulate_keystrokes("right");
         cx.run_until_parked();
         draw_a11y(cx);
+        assert_eq!(
+            fixture.panel.read_with(cx, |panel, _| panel.rows.len()),
+            1,
+            "not on Views"
+        );
+        assert_eq!(focus_is(&fixture, cx), (true, false));
+    }
+
+    /// Stands in for the command palette.
+    struct Cover(FocusHandle);
+
+    impl EventEmitter<gpui::DismissEvent> for Cover {}
+    impl workspace::ModalView for Cover {}
+
+    impl Focusable for Cover {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.0.clone()
+        }
+    }
+
+    impl Render for Cover {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::div().track_focus(&self.0)
+        }
+    }
+
+    #[gpui::test]
+    async fn show_views_from_the_palette_leaves_a_chip_for_the_list(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        load_keymaps(cx);
+        focus_panel(&fixture, cx);
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        assert_eq!(focused_label(cx), "Web 2");
+        let chip = cx.update(|window, cx| window.focused(cx).unwrap());
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_modal(window, cx, |_, cx| Cover(cx.focus_handle()));
+        });
+        cx.run_until_parked();
+        // The palette focuses what had the keyboard, closes and runs the action, all before the
+        // next draw.
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            window.focus(&chip, cx);
+            workspace.hide_modal(window, cx);
+            window.dispatch_action(Box::new(ShowViews), cx);
+        });
+        cx.run_until_parked();
         assert_eq!(
             fixture.panel.read_with(cx, |panel, _| panel.rows.len()),
             1,
