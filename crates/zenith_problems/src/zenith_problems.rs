@@ -243,6 +243,12 @@ enum Row {
     Problem(usize, usize),
 }
 
+/// What a row stands for, to find it again when the rows change.
+enum RowId {
+    Group(GroupKey),
+    Problem(ProjectPath, Point, SharedString),
+}
+
 /// One-based character columns for points that come mostly in buffer order. Each is counted on
 /// from the one before it on its line, so a long line is read once, not once per problem.
 #[derive(Default)]
@@ -365,6 +371,8 @@ pub struct ProblemsPanel {
     groups: Vec<Group>,
     rows: Vec<Row>,
     selected: Option<usize>,
+    /// The selected row as of the last change of the rows or the selection.
+    selected_id: Option<RowId>,
     project_task: Task<()>,
     _filter_changed: Subscription,
 }
@@ -429,6 +437,7 @@ impl ProblemsPanel {
             groups: Vec::new(),
             rows: Vec::new(),
             selected: None,
+            selected_id: None,
             project_task: Task::ready(()),
             _filter_changed: filter_changed,
         }
@@ -593,12 +602,38 @@ impl ProblemsPanel {
             }
         }
         self.rows = rows;
-        self.selected = self
-            .rows
-            .len()
-            .checked_sub(1)
-            .and_then(|last| self.selected.map(|ix| ix.min(last)));
+        // The selection stays on its row. Where that row is gone, it stays at its place.
+        self.selected = self.selected.and_then(|old| {
+            let same = self.selected_id.as_ref().and_then(|id| {
+                (0..self.rows.len())
+                    .filter(|ix| self.is_row(*ix, id))
+                    .min_by_key(|ix| ix.abs_diff(old))
+            });
+            same.or(self.rows.len().checked_sub(1).map(|last| old.min(last)))
+        });
+        self.selected_id = self.selected.map(|ix| self.row_id(ix));
         cx.notify();
+    }
+
+    fn row_id(&self, ix: usize) -> RowId {
+        match self.rows[ix] {
+            Row::Group(group_ix) => RowId::Group(self.groups[group_ix].key.clone()),
+            Row::Problem(group_ix, ix) => {
+                let (file, problem) = self.problem(group_ix, ix);
+                RowId::Problem(file.path.clone(), problem.point, problem.message.clone())
+            }
+        }
+    }
+
+    fn is_row(&self, ix: usize, id: &RowId) -> bool {
+        match (self.rows[ix], id) {
+            (Row::Group(group_ix), RowId::Group(key)) => self.groups[group_ix].key == *key,
+            (Row::Problem(group_ix, ix), RowId::Problem(path, point, message)) => {
+                let (file, problem) = self.problem(group_ix, ix);
+                problem.point == *point && problem.message == *message && file.path == *path
+            }
+            _ => false,
+        }
     }
 
     fn problem(&self, group_ix: usize, ix: usize) -> (&FileNode, &Problem) {
@@ -609,6 +644,7 @@ impl ProblemsPanel {
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.selected = Some(ix);
+        self.selected_id = Some(self.row_id(ix));
         self.scroll_handle
             .scroll_to_item(ix, ScrollStrategy::Nearest);
         cx.notify();
@@ -872,7 +908,10 @@ impl ProblemsPanel {
                     )
                     .child(
                         h_flex()
+                            .debug_selector(move || format!("zenith-problems-message-{ix}"))
                             .flex_1()
+                            // Shares a narrow panel with the rule, which starts from 400 px.
+                            .flex_basis(px(240.))
                             .min_w_0()
                             .gap(px(8.))
                             .child(
@@ -2250,6 +2289,64 @@ mod tests {
                 [(f32::from(file_row.origin.y), f32::from(file_row.size.width))]
             );
         });
+    }
+
+    #[gpui::test]
+    async fn the_message_keeps_room_in_a_narrow_panel(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        publish_rules(&fixture, cx);
+        open_panel(&fixture, cx);
+        open_file(&fixture, cx, "/p/a.rs").await;
+        for width in [900., 600., 420.] {
+            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            cx.run_until_parked();
+            let mut bounds = |selector: &'static str| cx.debug_bounds(selector).expect(selector);
+            let row = bounds("zenith-problems-row-1");
+            let message = bounds("zenith-problems-message-1").size.width;
+            let rule = bounds("zenith-problems-rule-1").size.width;
+            // Both give way, and the line number stays inside the row.
+            assert!(
+                message >= px(60.),
+                "message {message:?} in a {width} px window"
+            );
+            assert!(rule <= px(400.), "rule {rule:?} in a {width} px window");
+            assert!(bounds("zenith-problems-line-1").right() <= row.right());
+        }
+    }
+
+    #[gpui::test]
+    async fn the_selection_stays_on_its_problem(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        open_panel(&fixture, cx);
+        open_file(&fixture, cx, "/p/a.rs").await;
+        open_panel(&fixture, cx);
+        let selected = |cx: &mut VisualTestContext| {
+            fixture.panel.read_with(cx, |panel, _| {
+                panel.selected.map(|ix| panel.row_text(panel.rows[ix]))
+            })
+        };
+        cx.simulate_keystrokes("down down down");
+        assert_eq!(selected(cx).as_deref(), Some("warning: unused y:3"));
+        // A row above it goes, and comes back.
+        for shown in [false, true] {
+            set_shown(&fixture, cx, Severity::Error, shown);
+            assert_eq!(selected(cx).as_deref(), Some("warning: unused y:3"));
+        }
+        // Its own row goes: the selection stays in the list.
+        set_shown(&fixture, cx, Severity::Warning, false);
+        assert_eq!(selected(cx).as_deref(), Some("info: hint z:4"));
+
+        // Rows that load in the background land above it.
+        set_tab(&fixture, cx, Tab::Project);
+        cx.simulate_keystrokes("down down down down");
+        assert_eq!(selected(cx).as_deref(), Some("error: bad b:1"));
+        set_shown(&fixture, cx, Severity::Warning, true);
+        assert_eq!(selected(cx).as_deref(), Some("error: bad b:1"));
+        cx.simulate_keystrokes("up");
+        assert_eq!(selected(cx).as_deref(), Some("b.rs (1)"));
+        set_shown(&fixture, cx, Severity::Warning, false);
+        assert_eq!(selected(cx).as_deref(), Some("b.rs (1)"));
     }
 
     fn focused(fixture: &Fixture, cx: &mut VisualTestContext) -> &'static str {
