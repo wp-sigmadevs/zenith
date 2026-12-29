@@ -78,7 +78,7 @@ pub(crate) fn item_layout(
     let accent = cx.theme().colors().text_accent;
     // Upstream's muted "Modified in X" text stays for every file the badges do not name.
     let modified_in = modified_in.filter(|file| file != "User");
-    let show_key = json_path.filter(|_| !sub_field);
+    let show_key = json_path.filter(|_| !sub_field).map(shown_key);
 
     // Note: the row itself is intentionally not exposed as a labeled group.
     // Each control names and describes itself (via the setting title and
@@ -142,6 +142,11 @@ pub(crate) fn item_layout(
                 this.child(div().absolute().top(px(-9.)).left(px(2.)).child(link))
             }
         })
+}
+
+/// The key as it stands in settings.json: upstream ends the path of a row with sub rows in `$`.
+fn shown_key(json_path: &'static str) -> &'static str {
+    json_path.trim_end_matches('$')
 }
 
 /// Window & Layout: the tool window rails' name labels (`zenith.rails.labels`).
@@ -736,6 +741,13 @@ mod tests {
         cx.run_until_parked();
         let control = view.read_with(cx, |view, _| view.control.clone());
         (control, cx)
+    }
+
+    #[test]
+    fn test_shown_key_has_no_path_marker() {
+        assert_eq!(shown_key("theme$"), "theme");
+        assert_eq!(shown_key("terminal.shell$"), "terminal.shell");
+        assert_eq!(shown_key("hard_tabs"), "hard_tabs");
     }
 
     #[test]
