@@ -4,6 +4,7 @@ pub mod terminal_panel;
 mod terminal_path_like_target;
 pub mod terminal_scrollbar;
 pub mod zenith_agent_tab;
+mod zenith_reopen;
 mod zenith_restore;
 mod zenith_restore_text;
 mod zenith_restored_line;
@@ -104,6 +105,7 @@ pub fn init(cx: &mut App) {
 
     register_serializable_item::<TerminalView>(cx);
     zenith_restore_text::init(cx);
+    zenith_reopen::init(cx);
 
     cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
         workspace.register_action(TerminalView::deploy);
@@ -1430,6 +1432,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(TerminalView::select_all))
             .on_action(cx.listener(TerminalView::rerun_task))
             .on_action(cx.listener(TerminalView::rename_terminal))
+            .on_action(cx.listener(TerminalView::reopen_closed_terminal))
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(
                 MouseButton::Right,

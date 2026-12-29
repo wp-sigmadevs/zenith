@@ -345,6 +345,47 @@ pub(crate) fn restored(
     above
 }
 
+/// Whether the tab keeps its text out of the file, and the old text it has not shown yet.
+pub(crate) fn closed(id: EntityId, cx: &App) -> (bool, Option<Arc<str>>) {
+    let entry = cx
+        .try_global::<SavedText>()
+        .and_then(|saved| saved.views.get(&id));
+    entry.map_or((false, None), |entry| (entry.paused, entry.above.clone()))
+}
+
+/// For a reopened tab: keeps `text`, with the "Restored" line, and `note` for `show_above`, and
+/// saves `text` under the tab's id. Returns what goes above the shell.
+pub(crate) fn reopened(
+    view: &TerminalView,
+    text: Option<&str>,
+    note: Option<&str>,
+    cx: &mut Context<TerminalView>,
+) -> Option<Arc<str>> {
+    cx.try_global::<SavedText>()?;
+    let id = cx.entity_id();
+    let text = text
+        .map(without_restored_lines)
+        .filter(|text| !text.trim().is_empty());
+    let restored = text.as_ref().map(|text| {
+        let when = chrono::Local::now().format("%b %-d, %-I:%M %p").to_string();
+        format!("{text}\n{}", restored_line(&when))
+    });
+    let above: Arc<str> = match (restored, note) {
+        (Some(restored), Some(note)) => format!("{restored}\n{note}"),
+        (restored, note) => restored.or_else(|| note.map(str::to_string))?,
+    }
+    .into();
+    let saved = cx.global_mut::<SavedText>();
+    saved.views.entry(id).or_default().above = Some(above.clone());
+    let on = saved.on;
+    if on && let Some((text, file)) = text.zip(file_name(view, id)) {
+        run(cx, move |dir| {
+            write(dir, &file, &text);
+        });
+    }
+    Some(above)
+}
+
 /// Offers to resume `session` in this tab, and moves its file to the tab's new id.
 pub(crate) fn offer_session(
     view: &TerminalView,
@@ -456,6 +497,7 @@ fn clear_all(cx: &mut App) {
     for entry in cx.global_mut::<SavedText>().views.values_mut() {
         entry.paused = true;
     }
+    crate::zenith_reopen::forget_text(cx);
     remove_all(cx);
 }
 

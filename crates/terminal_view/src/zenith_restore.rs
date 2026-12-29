@@ -18,7 +18,7 @@ use gpui::{
 };
 use project::{Project, trusted_worktrees::TrustedWorktrees};
 use settings::{Settings, SettingsStore, ZenithTerminalRestore};
-use terminal::{TerminalBuilder, terminal_settings::TerminalSettings};
+use terminal::{TerminalBuilder, clean_saved_text, terminal_settings::TerminalSettings};
 use util::ResultExt;
 use workspace::{Pane, Workspace, WorkspaceId};
 
@@ -102,8 +102,14 @@ pub(crate) fn deserialize(
                             .upgrade()
                             .and_then(|workspace| default_working_directory(workspace.read(cx), cx))
                     });
-                    let view =
-                        placeholder(&project, workspace, workspace_id, cwd.clone(), window, cx);
+                    let view = placeholder(
+                        &project,
+                        workspace,
+                        Some(workspace_id),
+                        cwd.clone(),
+                        window,
+                        cx,
+                    );
                     // Persist under the new item id, so a tab never opened keeps its folder
                     // and title across the next restart (Zed's cleanup drops the old row).
                     let new_id = view.entity_id().as_u64();
@@ -137,6 +143,11 @@ pub(crate) fn deserialize(
 struct PendingShells(HashMap<EntityId, Option<PathBuf>>);
 
 impl Global for PendingShells {}
+
+/// The folder a placeholder that has no shell yet will start in.
+pub(crate) fn pending_folder(id: EntityId, cx: &App) -> Option<PathBuf> {
+    cx.try_global::<PendingShells>()?.0.get(&id)?.clone()
+}
 
 /// Called from `TerminalView::render`, which only runs while the view is shown: the active tab
 /// of an open panel or editor pane. Hidden tabs and a closed panel are not drawn, so they wait.
@@ -197,10 +208,10 @@ fn is_trusted(view: &Entity<TerminalView>, cx: &mut App) -> bool {
 
 /// A display-only terminal showing one dim line; the shell starts on the first focus or the
 /// first time the tab is drawn.
-fn placeholder(
+pub(crate) fn placeholder(
     project: &Entity<Project>,
     workspace: WeakEntity<Workspace>,
-    workspace_id: WorkspaceId,
+    workspace_id: Option<WorkspaceId>,
     cwd: Option<PathBuf>,
     window: &mut Window,
     cx: &mut App,
@@ -218,9 +229,10 @@ fn placeholder(
         )
         .subscribe(cx)
     });
-    let folder = cwd
-        .as_ref()
-        .map_or_else(|| "home".to_string(), |cwd| cwd.display().to_string());
+    let folder = cwd.as_ref().map_or_else(
+        || "home".to_string(),
+        |cwd| clean_saved_text(&cwd.display().to_string()),
+    );
     terminal.update(cx, |terminal, cx| {
         let line =
             format!("\x1b[2mRestored · shell starts when you open this tab · {folder}\x1b[0m");
@@ -230,7 +242,7 @@ fn placeholder(
         let view = TerminalView::new(
             terminal,
             workspace,
-            Some(workspace_id),
+            workspace_id,
             project.downgrade(),
             window,
             cx,
@@ -260,6 +272,22 @@ fn show_old_text(
     cx: &mut gpui::Context<TerminalView>,
 ) {
     let above = zenith_restore_text::restored(view, item_id, text, cx);
+    show_starting(view, &above, cx);
+}
+
+/// The old text of a reopened tab, and `note`, until its shell is there.
+pub(crate) fn show_reopened_text(
+    view: &TerminalView,
+    text: Option<&str>,
+    note: Option<&str>,
+    cx: &mut gpui::Context<TerminalView>,
+) {
+    if let Some(above) = zenith_restore_text::reopened(view, text, note, cx) {
+        show_starting(view, &above, cx);
+    }
+}
+
+fn show_starting(view: &TerminalView, above: &str, cx: &mut gpui::Context<TerminalView>) {
     view.terminal.update(cx, |terminal, cx| {
         // Without a cursor: nothing can be typed yet.
         let output = format!("{above}\n\x1b[2mStarting shell…\x1b[0m\x1b[?25l");
@@ -1164,6 +1192,16 @@ mod tests {
     ) {
         let (window, workspace, id) = setup(cx, Some(mode)).await;
         set_restore_text(cx, Some(true));
+        if cx.update(|cx| cx.has_global::<PlainShell>()) {
+            cx.update(|cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.terminal.get_or_insert_default().project.shell =
+                            Some(settings::Shell::Program("/bin/sh".into()));
+                    });
+                });
+            });
+        }
         let dir = tempfile::tempdir().unwrap();
         let text_dir = dir.path().join("text");
         std::fs::create_dir(&text_dir).unwrap();
@@ -1877,5 +1915,517 @@ mod tests {
             });
             assert_eq!(tab_updates.get(), 1);
         }
+    }
+
+    /// `/bin/sh` for the tabs of `with_old_text`, so no test depends on the user's shell setup.
+    struct PlainShell;
+    impl gpui::Global for PlainShell {}
+
+    /// Two tabs in the panel: "first old" with a live shell, "second old" not started yet.
+    async fn two_tabs(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        WindowHandle<MultiWorkspace>,
+        Entity<Workspace>,
+        Entity<TerminalPanel>,
+        Vec<Entity<TerminalView>>,
+    ) {
+        cx.update(|cx| cx.set_global(PlainShell));
+        let (dir, window, views) = with_old_text(cx, ZenithTerminalRestore::WhenOpened).await;
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let panel = workspace.read_with(cx, |workspace, cx| {
+            workspace.panel::<TerminalPanel>(cx).unwrap()
+        });
+        (dir, window, workspace, panel, views)
+    }
+
+    fn panel_views(
+        panel: &Entity<TerminalPanel>,
+        cx: &mut TestAppContext,
+    ) -> Vec<Entity<TerminalView>> {
+        panel.read_with(cx, |panel, cx| {
+            let panes = panel.center.panes().into_iter();
+            panes
+                .flat_map(|pane| pane.read(cx).items())
+                .filter_map(|item| item.downcast::<TerminalView>())
+                .collect()
+        })
+    }
+
+    async fn focus_terminals(
+        window: &WindowHandle<MultiWorkspace>,
+        workspace: &Entity<Workspace>,
+        cx: &mut TestAppContext,
+    ) {
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.focus_panel::<TerminalPanel>(window, cx);
+                })
+            })
+            .unwrap();
+        settle(cx).await;
+    }
+
+    /// cmd-shift-t, wherever the focus is.
+    async fn press(window: &WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
+        cx.dispatch_action((*window).into(), workspace::ReopenClosedItem);
+        settle(cx).await;
+    }
+
+    async fn wait_for(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+        for _ in 0..100 {
+            if done(cx) {
+                return;
+            }
+            settle(cx).await;
+        }
+        panic!("gave up waiting");
+    }
+
+    /// A terminal without a shell in the editor area, focused.
+    fn editor_terminal(
+        window: &WindowHandle<MultiWorkspace>,
+        workspace: &Entity<Workspace>,
+        cx: &mut TestAppContext,
+    ) -> Entity<TerminalView> {
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let (_, _, view) =
+            crate::tests::add_display_only_terminal(&project, *window, true, false, cx);
+        cx.run_until_parked();
+        view
+    }
+
+    /// Opens a file in the editor area and closes it again, so there is a file to reopen.
+    async fn close_a_file(
+        window: &WindowHandle<MultiWorkspace>,
+        workspace: &Entity<Workspace>,
+        cx: &mut TestAppContext,
+    ) {
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let fs = project.read_with(cx, |project, _| project.fs().as_fake());
+        fs.insert_tree("/root", serde_json::json!({ "a.txt": "" }))
+            .await;
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree("/root", true, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        let path = project.read_with(cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().unwrap();
+            let file = util::rel_path::RelPath::new(
+                std::path::Path::new("a.txt"),
+                util::paths::PathStyle::local(),
+            )
+            .unwrap();
+            project::ProjectPath {
+                worktree_id: worktree.read(cx).id(),
+                path: file.as_ref().into(),
+            }
+        });
+        let item = window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_path(path, None, true, window, cx)
+                })
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        window
+            .update(cx, |_, window, cx| {
+                let pane = workspace.read(cx).active_pane().clone();
+                pane.update(cx, |pane, cx| {
+                    let intent = workspace::SaveIntent::Close;
+                    pane.close_item_by_id(item.item_id(), intent, window, cx)
+                })
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        settle(cx).await;
+    }
+
+    /// The names of the open files in the editor area.
+    fn open_files(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> Vec<String> {
+        workspace.read_with(cx, |workspace, cx| {
+            let panes = workspace.panes().iter();
+            panes
+                .flat_map(|pane| pane.read(cx).items())
+                .filter_map(|item| item.project_path(cx))
+                .filter_map(|path| path.path.file_name().map(str::to_string))
+                .collect()
+        })
+    }
+
+    fn folder_of(view: &Entity<TerminalView>, cx: &mut TestAppContext) -> Option<PathBuf> {
+        view.read_with(cx, |view, cx| {
+            let folder = view.terminal().read(cx).working_directory()?;
+            std::fs::canonicalize(folder).ok()
+        })
+    }
+
+    fn set_folder(view: &Entity<TerminalView>, folder: PathBuf, cx: &mut TestAppContext) {
+        let id = view.entity_id();
+        cx.update(|cx| {
+            cx.default_global::<PendingShells>()
+                .0
+                .insert(id, Some(folder));
+        });
+    }
+
+    fn title_of(view: &Entity<TerminalView>, cx: &mut TestAppContext) -> Option<String> {
+        view.read_with(cx, |view, _| view.custom_title().map(str::to_string))
+    }
+
+    /// Drops the window, and with it the shells.
+    async fn end(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) {
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        settle(cx).await;
+    }
+
+    // Row 3a.
+    #[gpui::test]
+    async fn a_closed_tab_reopens_with_its_name_folder_and_text(cx: &mut TestAppContext) {
+        let (_dir, window, workspace, panel, mut views) = two_tabs(cx).await;
+        let folder = tempfile::tempdir().unwrap();
+        set_folder(&views[1], folder.path().to_path_buf(), cx);
+        views[1].update(cx, |view, cx| {
+            view.set_custom_title(Some("build".into()), cx)
+        });
+        close_tab(&window, views.remove(1), cx);
+        focus_terminals(&window, &workspace, cx).await;
+        let created = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = created.clone();
+        std::mem::forget(cx.update(|cx| {
+            cx.observe_new(move |_: &mut terminal::Terminal, _, _| counter.set(counter.get() + 1))
+        }));
+
+        press(&window, cx).await;
+        let now = panel_views(&panel, cx);
+        assert_eq!(now.len(), 2);
+        assert_eq!(
+            panel.read_with(cx, |panel, _| panel.center.panes().len()),
+            1
+        );
+        assert_eq!(title_of(&now[1], cx).as_deref(), Some("build"));
+        wait_for(cx, |cx| {
+            folder_of(&now[1], cx) == std::fs::canonicalize(folder.path()).ok()
+        })
+        .await;
+        let text = shown_text(&now[1], cx);
+        assert!(
+            text.starts_with("second old\nR\u{2063}estored · "),
+            "{text:?}"
+        );
+        // The placeholder and one shell.
+        assert_eq!(created.get(), 2);
+        drop((views, now));
+        end(window, cx).await;
+    }
+
+    // Row 3b, and the action on the panel rather than on a terminal.
+    #[gpui::test]
+    async fn closed_tabs_reopen_newest_first(cx: &mut TestAppContext) {
+        let (_dir, window, workspace, panel, mut views) = two_tabs(cx).await;
+        views[0].update(cx, |view, cx| {
+            view.set_custom_title(Some("first".into()), cx)
+        });
+        views[1].update(cx, |view, cx| {
+            view.set_custom_title(Some("second".into()), cx)
+        });
+        close_tab(&window, views.remove(0), cx);
+        close_tab(&window, views.remove(0), cx);
+        editor_terminal(&window, &workspace, cx);
+
+        press(&window, cx).await;
+        let now = panel_views(&panel, cx);
+        assert_eq!(now.len(), 1);
+        assert_eq!(title_of(&now[0], cx).as_deref(), Some("second"));
+
+        // Something else in the panel has the focus, as the pane does from the tab menu.
+        window
+            .update(cx, |_, window, cx| {
+                let pane = panel.read(cx).center.panes()[0].clone();
+                let other = cx.new(workspace::item::test::TestItem::new);
+                pane.update(cx, |pane, cx| {
+                    pane.add_item(Box::new(other), true, true, None, window, cx)
+                });
+            })
+            .unwrap();
+        settle(cx).await;
+        press(&window, cx).await;
+        let titles: Vec<_> = panel_views(&panel, cx)
+            .iter()
+            .map(|view| title_of(view, cx))
+            .collect();
+        assert_eq!(titles.len(), 2);
+        assert!(titles.contains(&Some("first".to_string())), "{titles:?}");
+        drop((views, now));
+        end(window, cx).await;
+    }
+
+    // Row 3c.
+    #[gpui::test]
+    async fn a_terminal_never_reopens_a_file(cx: &mut TestAppContext) {
+        let (_dir, window, workspace, _panel, views) = two_tabs(cx).await;
+        close_a_file(&window, &workspace, cx).await;
+        focus_terminals(&window, &workspace, cx).await;
+        press(&window, cx).await;
+        assert_eq!(open_files(&workspace, cx), Vec::<String>::new());
+        drop(views);
+        end(window, cx).await;
+    }
+
+    // Row 3d.
+    #[gpui::test]
+    async fn the_editor_still_reopens_the_file(cx: &mut TestAppContext) {
+        let (_dir, window, workspace, panel, mut views) = two_tabs(cx).await;
+        close_tab(&window, views.remove(1), cx);
+        close_a_file(&window, &workspace, cx).await;
+        window
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| workspace.focus_center_pane(window, cx))
+            })
+            .unwrap();
+        settle(cx).await;
+        press(&window, cx).await;
+        assert_eq!(open_files(&workspace, cx), ["a.txt"]);
+        assert_eq!(panel_views(&panel, cx).len(), 1);
+        drop(views);
+        end(window, cx).await;
+    }
+
+    // Row 3e.
+    #[gpui::test]
+    async fn a_tab_of_a_gone_split_reopens_in_the_active_pane(cx: &mut TestAppContext) {
+        let (_dir, window, workspace, panel, mut views) = two_tabs(cx).await;
+        let closed = views.remove(1);
+        window
+            .update(cx, |_, window, cx| {
+                let pane = panel.read(cx).center.panes()[0].clone();
+                pane.update(cx, |pane, cx| {
+                    pane.activate_item(1, true, true, window, cx);
+                    cx.emit(workspace::pane::Event::Split {
+                        direction: workspace::SplitDirection::Right,
+                        mode: workspace::pane::SplitMode::MovePane,
+                    });
+                });
+            })
+            .unwrap();
+        settle(cx).await;
+        assert_eq!(
+            panel.read_with(cx, |panel, _| panel.center.panes().len()),
+            2
+        );
+        window
+            .update(cx, |_, window, cx| {
+                let split = panel.read(cx).center.panes().into_iter().find(|pane| {
+                    pane.read(cx)
+                        .items()
+                        .any(|item| item.item_id() == closed.entity_id())
+                });
+                split.unwrap().clone().update(cx, |pane, cx| {
+                    pane.remove_item(closed.entity_id(), false, true, window, cx)
+                });
+            })
+            .unwrap();
+        drop(closed);
+        settle(cx).await;
+        assert_eq!(
+            panel.read_with(cx, |panel, _| panel.center.panes().len()),
+            1
+        );
+        focus_terminals(&window, &workspace, cx).await;
+        press(&window, cx).await;
+        assert_eq!(
+            panel.read_with(cx, |panel, _| panel.center.panes().len()),
+            1
+        );
+        assert_eq!(panel_views(&panel, cx).len(), 2);
+        drop(views);
+        end(window, cx).await;
+    }
+
+    // Row 3f.
+    #[gpui::test]
+    async fn a_moved_tab_is_not_a_closed_one(cx: &mut TestAppContext) {
+        let (_dir, window, workspace, panel, views) = two_tabs(cx).await;
+        window
+            .update(cx, |_, window, cx| {
+                let from = panel.read(cx).center.panes()[0].clone();
+                let to = workspace.read(cx).active_pane().clone();
+                workspace::move_item(&from, &to, views[1].entity_id(), 0, true, window, cx);
+            })
+            .unwrap();
+        settle(cx).await;
+        assert_eq!(cx.update(crate::zenith_reopen::kept), 0);
+        focus_terminals(&window, &workspace, cx).await;
+        press(&window, cx).await;
+        assert_eq!(panel_views(&panel, cx).len(), 1);
+        drop(views);
+        end(window, cx).await;
+    }
+
+    // Row 3g.
+    #[gpui::test]
+    async fn closed_text_is_written_only_once_the_tab_is_back(cx: &mut TestAppContext) {
+        let (dir, window, workspace, panel, mut views) = two_tabs(cx).await;
+        close_tab(&window, views.remove(1), cx);
+        settle(cx).await;
+        cx.update(zenith_restore_text::finish).await;
+        assert_eq!(files(&dir).len(), 1);
+        focus_terminals(&window, &workspace, cx).await;
+        press(&window, cx).await;
+        cx.update(zenith_restore_text::finish).await;
+        let now = panel_views(&panel, cx);
+        assert_eq!(saved_for(&now[1], &dir).as_deref(), Some("second old"));
+        drop((views, now));
+        end(window, cx).await;
+    }
+
+    // Row 3h.
+    #[gpui::test]
+    async fn cleared_saved_text_does_not_come_back(cx: &mut TestAppContext) {
+        // Tab 0 has a live shell, tab 1 does not; clear after closing, or before.
+        for (tab, clear_first) in [(0, false), (1, false), (0, true), (1, true)] {
+            let (dir, window, workspace, panel, mut views) = two_tabs(cx).await;
+            let clear = |cx: &mut TestAppContext| {
+                cx.update(|cx| cx.dispatch_action(&zed_actions::zenith_terminal::ClearSavedText));
+                cx.run_until_parked();
+            };
+            if clear_first {
+                clear(cx);
+            }
+            close_tab(&window, views.remove(tab), cx);
+            if !clear_first {
+                clear(cx);
+            }
+            focus_terminals(&window, &workspace, cx).await;
+            press(&window, cx).await;
+            let now = panel_views(&panel, cx);
+            assert_eq!(now.len(), 2);
+            wait_for(cx, |cx| has_live_shell(&now[1], cx)).await;
+            let text = shown_text(&now[1], cx);
+            assert!(!text.contains(" old"), "{tab} {clear_first} {text:?}");
+            assert!(!text.contains("estored"), "{tab} {clear_first} {text:?}");
+            assert_eq!(saved_for(&now[1], &dir), None);
+            drop((views, now));
+            end(window, cx).await;
+        }
+    }
+
+    fn has_live_shell(view: &Entity<TerminalView>, cx: &mut TestAppContext) -> bool {
+        view.read_with(cx, |view, cx| view.terminal().read(cx).pid().is_some())
+    }
+
+    // Row 3i.
+    #[gpui::test]
+    async fn a_deleted_folder_is_said_and_the_shell_starts_elsewhere(cx: &mut TestAppContext) {
+        let (dir, window, workspace, panel, mut views) = two_tabs(cx).await;
+        let folder = dir.path().join("gone");
+        set_folder(&views[1], folder, cx);
+        close_tab(&window, views.remove(1), cx);
+        focus_terminals(&window, &workspace, cx).await;
+        press(&window, cx).await;
+        let now = panel_views(&panel, cx);
+        let home = dirs::home_dir().and_then(|home| std::fs::canonicalize(home).ok());
+        wait_for(cx, |cx| folder_of(&now[1], cx) == home).await;
+        let text = shown_text(&now[1], cx).replace('\n', "");
+        assert!(text.contains("gone no longer exists."), "{text:?}");
+        assert!(text.contains("This shell started in "), "{text:?}");
+        drop((views, now));
+        end(window, cx).await;
+    }
+
+    // Row 3k.
+    #[gpui::test]
+    async fn a_tab_closed_in_one_project_stays_closed_in_another(cx: &mut TestAppContext) {
+        let (_dir, window, _workspace, panel, mut views) = two_tabs(cx).await;
+        close_tab(&window, views.remove(1), cx);
+        let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
+        let (other_window, other, _) = open_window(cx, project);
+        editor_terminal(&other_window, &other, cx);
+        press(&other_window, cx).await;
+        assert_eq!(panel_views(&panel, cx).len(), 1);
+        let items = other.read_with(cx, |other, cx| other.active_pane().read(cx).items_len());
+        assert_eq!(items, 1);
+        assert_eq!(cx.update(crate::zenith_reopen::kept), 1);
+        drop(views);
+        end(other_window, cx).await;
+        end(window, cx).await;
+    }
+
+    // Row 3l.
+    #[gpui::test]
+    async fn tasks_are_forgotten_and_agent_terminals_reopen_files(cx: &mut TestAppContext) {
+        let (_dir, window, workspace, panel, mut views) = two_tabs(cx).await;
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let spawn = task::SpawnInTerminal {
+            label: "sleep".into(),
+            command: Some("sleep".into()),
+            args: vec!["60".into()],
+            ..Default::default()
+        };
+        let terminal = project
+            .update(cx, |project, cx| project.create_terminal_task(spawn, cx))
+            .await
+            .unwrap();
+        let task_view = window
+            .update(cx, |_, window, cx| {
+                let pane = panel.read(cx).center.panes()[0].clone();
+                let view = cx.new(|cx| {
+                    let weak = workspace.downgrade();
+                    TerminalView::new(terminal, weak, None, project.downgrade(), window, cx)
+                });
+                pane.update(cx, |pane, cx| {
+                    pane.add_item(Box::new(view.clone()), true, false, None, window, cx)
+                });
+                view
+            })
+            .unwrap();
+        close_tab(&window, task_view, cx);
+        assert_eq!(cx.update(crate::zenith_reopen::kept), 0);
+
+        close_tab(&window, views.remove(1), cx);
+        close_a_file(&window, &workspace, cx).await;
+        let agent = editor_terminal(&window, &workspace, cx);
+        agent.update(cx, |view, cx| view.set_show_workspace_actions(false, cx));
+        settle(cx).await;
+        press(&window, cx).await;
+        assert_eq!(open_files(&workspace, cx), ["a.txt"]);
+        assert_eq!(panel_views(&panel, cx).len(), 1);
+        drop((views, agent));
+        end(window, cx).await;
+    }
+
+    // Row 3m, and the text of a tab whose shell was live.
+    #[gpui::test]
+    async fn a_tab_closed_by_exit_reopens(cx: &mut TestAppContext) {
+        let (_dir, window, workspace, panel, mut views) = two_tabs(cx).await;
+        focus_terminals(&window, &workspace, cx).await;
+        type_command(&views[0], cx).await;
+        let terminal = views[0].read_with(cx, |view, _| view.terminal().clone());
+        terminal.update(cx, |terminal, _| terminal.input(&b"exit\r"[..]));
+        drop(terminal);
+        views.remove(0);
+        wait_for(cx, |cx| panel_views(&panel, cx).len() == 1).await;
+        focus_terminals(&window, &workspace, cx).await;
+        press(&window, cx).await;
+        let now = panel_views(&panel, cx);
+        assert_eq!(now.len(), 2);
+        wait_for(cx, |cx| has_live_shell(&now[1], cx)).await;
+        let text = shown_text(&now[1], cx);
+        assert!(text.starts_with("first old\n"), "{text:?}");
+        assert!(text.contains("new"), "{text:?}");
+        drop((views, now));
+        end(window, cx).await;
     }
 }

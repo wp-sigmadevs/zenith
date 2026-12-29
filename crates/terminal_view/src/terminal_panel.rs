@@ -1602,6 +1602,11 @@ impl Render for TerminalPanel {
                         }
                     }),
                 )
+                .on_action(cx.listener(
+                    |terminal_panel, _: &workspace::ReopenClosedItem, window, cx| {
+                        crate::zenith_reopen::reopen_in(&terminal_panel.workspace, window, cx);
+                    },
+                ))
                 .on_action(cx.listener(|terminal_panel, _: &SwapPaneLeft, _, cx| {
                     terminal_panel.swap_pane_in_direction(SplitDirection::Left, cx);
                 }))
