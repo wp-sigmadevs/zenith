@@ -35,3 +35,10 @@ Not asked yet: `fixable: false` in 8 Problems test literals; running `php artisa
 
 - Intel Mac: in the next update, after the current batch passes its tests, with the updater choosing the file for the Mac's processor. Marked beta until someone has opened it on a real Intel Mac; without a tester it is built but not put on the release page.
 - Windows: a project of its own. Plan now, then one trial compile on GitHub, then the owner decides. No release without a tester. No signing certificate yet.
+
+Answers to the plan's four questions (owner, 2026-12-29; plan: `2026-12-29-intel-mac-and-windows-plan.md`):
+
+1. A colleague has an Intel MacBook Pro and can test. So the switch starts at `beta`, and becomes `yes` after their report.
+2. While Intel is on the release page, a failed Intel build holds the release back.
+3. On Windows, a project's PHP tools stay off until a sandbox works.
+4. Publisher name of the Windows installer: "WP SigmaDevs".
