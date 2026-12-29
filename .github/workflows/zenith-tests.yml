@@ -1,0 +1,80 @@
+# Test the crates of a Zenith batch on GitHub, so that no Mac of ours has to compile them.
+#
+# Trigger: a push to a `test/**` branch. Such a branch is a snapshot for this run, never a base for work or a merge.
+# A new batch edits CRATES below in its own snapshot.
+#
+# Safety: read-only token, no secrets, no artifacts, no release; actions pinned to a full commit SHA (the same pins as
+# build-mac-dmg.yml).
+name: Zenith tests
+
+on:
+  push:
+    branches:
+      - "test/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zenith-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+  CRATES: -p settings_ui -p terminal -p zenith_problems -p zenith_todo -p zenith_title_bar
+
+jobs:
+  cargo:
+    name: ${{ matrix.job }}
+    runs-on: macos-15
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [test, clippy, app]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Read the Rust channel
+        id: rust
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          [[ -n "$channel" ]] || { echo "no channel in rust-toolchain.toml" >&2; exit 1; }
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned commit on the stable branch
+        with:
+          toolchain: ${{ steps.rust.outputs.channel }}
+          components: clippy, rustfmt
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # pinned commit on master, no tag
+        with:
+          cache-bin: false
+          cache-on-failure: true
+          key: zenith-tests-${{ matrix.job }}
+
+      - name: Select Xcode with macOS SDK 26
+        run: |
+          set -euo pipefail
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          [[ -n "$xcode" ]] || { echo "no Xcode 26 on this runner" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+
+      - name: Test
+        if: matrix.job == 'test'
+        run: cargo test --locked --no-fail-fast $CRATES
+
+      - name: Clippy
+        if: matrix.job == 'clippy'
+        run: cargo clippy --locked $CRATES --all-targets -- -D warnings
+
+      - name: Check the app
+        if: matrix.job == 'app'
+        run: cargo check --locked -p zenith -p zed
