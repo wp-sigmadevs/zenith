@@ -57,7 +57,7 @@ Files: `feed.rs`, `fallback.rs`, `check.rs`, `install.rs`, `window.rs` in `crate
   - Add `pub enum Arch { Aarch64, X86_64 }` with `name()` → `"aarch64"` / `"x86_64"`.
   - Add `arch: Arch` to `Release`. `dmg_name()` = `Zenith-{version}-{arch}.dmg`.
   - `pick(body, beta, arch)` and `parse_cached(json, beta, arch)`.
-  - `Cached` gains `arch: String`. A missing or different value returns `None`, which also drops the ETag (`check.rs:387`). Without this, a Mac that moves from Intel to arm reuses the wrong file size.
+  - `Cached` gains `arch: String`. A missing value means aarch64 (every version released so far) and aarch64 is not written; a different value returns `None`, which also drops the ETag (`check.rs:387`). Without this, a Mac that moves from Intel to arm reuses the wrong file size.
 - **Which Mac**
   - Pure function `native(built_for_arm, translated)`: arm if either is true.
   - `translated` = `libc::sysctlbyname("sysctl.proc_translated")` returns 0 with value 1. Any error means false.
@@ -83,7 +83,7 @@ Behaviour: a release without an Intel file is skipped, never an error. An Intel 
 | U4 | 0.3.0 arm only, running 0.2.0 | Intel UpToDate; arm Available | Intel falls back to the arm file |
 | U5 | 0.4.0 arm only, 0.3.0 both, Intel on 0.2.0 | Available 0.3.0 | search stops at the newest |
 | U6 | Intel DMG without its `.sha256` | UpToDate | the pair is not required |
-| U7 | cache `{"version":"0.1.1","dmg_size":5,"beta":false}` | None | an old cache is trusted |
+| U7 | cache `{"version":"0.1.1","dmg_size":5,"beta":false}` | None on Intel, Some with size 5 on arm | an old cache is trusted on Intel, or dropped on arm |
 | U8 | arm cache read on Intel, stored ETag `"e1"` | None; first request has no `If-None-Match` | processor not stored |
 | U9 | Intel, API limited, page lists 0.3.0, `…-x86_64.dmg.sha256` → 404 | UpToDate; no aarch64 URL requested | fallback not passed `arch` |
 | I1 | arm release, arm header | Ok; calls as today | the check breaks good installs |
