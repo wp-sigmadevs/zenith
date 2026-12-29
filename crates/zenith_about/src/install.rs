@@ -39,7 +39,7 @@ use http_client::{
 };
 use sha2::{Digest as _, Sha256};
 
-use crate::feed::{self, Release};
+use crate::feed::{self, Arch, Release};
 
 /// Set by CI together with signing (D9). While `None`, the signature must be valid but need not
 /// belong to Zenith's developer, and the card says so.
@@ -47,6 +47,12 @@ pub const TEAM_ID: Option<&str> = option_env!("ZENITH_TEAM_ID");
 
 /// The only app name the installer will replace; the checks and the copy both use it.
 const APP_NAME: &str = "Zenith.app";
+/// The main program inside the app.
+const PROGRAM: &str = "Contents/MacOS/zed";
+/// The first 8 bytes of a 64-bit Mach-O file for one processor. A universal file starts
+/// differently and is not accepted.
+const ARM64_HEADER: [u8; 8] = [0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01];
+const X86_64_HEADER: [u8; 8] = [0xcf, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x01];
 /// The `.sha256` request, body included.
 const SUM_TIMEOUT: Duration = Duration::from_secs(15);
 /// The DMG may take as long as the network needs, but not stand still.
@@ -95,6 +101,8 @@ pub(crate) enum Reason {
     Team,
     Gatekeeper,
     Version,
+    /// The main program is not a single-processor file for the release's processor.
+    Arch,
     Disk,
     /// A check or mount step did not finish in time.
     TimedOut,
@@ -129,6 +137,7 @@ impl Reason {
             ),
             Reason::Gatekeeper => ("macOS does not accept the update.", true),
             Reason::Version => ("The update is not the version announced.", true),
+            Reason::Arch => ("The update is not made for this Mac's processor.", true),
             Reason::Disk => ("The update could not be saved to disk.", true),
             Reason::TimedOut => ("Checking the update took too long.", true),
             Reason::CopyFailed => (
@@ -537,7 +546,8 @@ impl Job {
     /// D9, on the mounted `<mount>/Zenith.app`. Always: a real directory (not a link) that
     /// `codesign --verify --deep --strict` accepts. With a Team ID baked in, `codesign` also
     /// requires the signature to be Apple-anchored with that Team ID and Gatekeeper accepts the
-    /// app. Always: the app's version is the announced one.
+    /// app. Always: the app's version is the announced one, and its program is for the release's
+    /// processor.
     async fn check_app(&self, app: &Path) -> Result<(), Reason> {
         // Not a link: `codesign` would follow it out of the image.
         let is_dir = std::fs::symlink_metadata(app).is_ok_and(|meta| meta.file_type().is_dir());
@@ -586,10 +596,17 @@ impl Job {
                 Reason::Version,
             )
             .await?;
-        if String::from_utf8_lossy(&version.stdout).trim() == self.release.version.to_string() {
+        if String::from_utf8_lossy(&version.stdout).trim() != self.release.version.to_string() {
+            return Err(Reason::Version);
+        }
+        if made_for(app, self.release.arch) {
             Ok(())
         } else {
-            Err(Reason::Version)
+            log::warn!(
+                "update install: the program is not for {:?}",
+                self.release.arch
+            );
+            Err(Reason::Arch)
         }
     }
 
@@ -658,6 +675,29 @@ impl Job {
     ) -> Result<Output, Reason> {
         self.ok_args(program, &os(args), limit, otherwise).await
     }
+}
+
+/// Whether the app's main program is a regular file for `arch`. Nothing on the way to it may be
+/// a link, and it is looked at before it is opened: opening a pipe would hang. Anything that
+/// cannot be read is `false`.
+fn made_for(app: &Path, arch: Arch) -> bool {
+    let is_dir = |path: &str| {
+        std::fs::symlink_metadata(app.join(path)).is_ok_and(|meta| meta.file_type().is_dir())
+    };
+    let program = app.join(PROGRAM);
+    if !is_dir("Contents")
+        || !is_dir("Contents/MacOS")
+        || !std::fs::symlink_metadata(&program).is_ok_and(|meta| meta.file_type().is_file())
+    {
+        return false;
+    }
+    let mut header = [0u8; 8];
+    let read = std::fs::File::open(&program).and_then(|mut file| file.read_exact(&mut header));
+    let expected = match arch {
+        Arch::Aarch64 => ARM64_HEADER,
+        Arch::X86_64 => X86_64_HEADER,
+    };
+    read.is_ok() && header == expected
 }
 
 /// SHA-256 of a file, read in chunks.
@@ -768,12 +808,17 @@ pub(crate) mod tests {
     use crate::check::tests::{Net, Reply, client, ok, status};
 
     const DMG: &[u8] = b"zenith";
+    /// The first bytes of an arm64 and of an Intel program, written out: the constants are
+    /// under test.
+    const ARM: &[u8] = &[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01];
+    const INTEL: &[u8] = &[0xcf, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x01];
     const TEAM: &str = "ABCDE12345";
 
     pub(crate) fn release(version: &str, size: u64) -> Release {
         Release {
             version: semver::Version::parse(version).unwrap(),
             dmg_size: size,
+            arch: Arch::Aarch64,
         }
     }
 
@@ -785,12 +830,46 @@ pub(crate) mod tests {
         .into_bytes()
     }
 
+    /// `Contents/MacOS/zed` in the fake image.
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) enum Program {
+        /// A file with these bytes.
+        File(&'static [u8]),
+        Missing,
+        /// A link to a good arm64 file.
+        Link,
+        /// `Contents/MacOS` is a link to a folder with a good arm64 file.
+        LinkedFolder,
+    }
+
+    impl Program {
+        fn write(self, mount: &Path, app: &Path) -> std::io::Result<()> {
+            use std::os::unix::fs::symlink;
+            let folder = app.join("Contents/MacOS");
+            let program = folder.join("zed");
+            let elsewhere = mount.join("elsewhere");
+            std::fs::create_dir_all(&elsewhere)?;
+            std::fs::write(elsewhere.join("zed"), ARM)?;
+            std::fs::create_dir_all(app.join("Contents"))?;
+            if matches!(self, Program::LinkedFolder) {
+                return symlink(&elsewhere, &folder);
+            }
+            std::fs::create_dir(&folder)?;
+            match self {
+                Program::File(bytes) => std::fs::write(&program, bytes),
+                Program::Link => symlink(elsewhere.join("zed"), &program),
+                Program::Missing | Program::LinkedFolder => Ok(()),
+            }
+        }
+    }
+
     /// What the fake system does; the default is a healthy, signed image.
     #[derive(Clone)]
     pub(crate) struct Setup {
         pub(crate) app: &'static str,
         pub(crate) attach: i32,
         pub(crate) app_in_image: bool,
+        pub(crate) program: Program,
         pub(crate) codesign: i32,
         pub(crate) team: &'static str,
         pub(crate) spctl: i32,
@@ -808,6 +887,7 @@ pub(crate) mod tests {
                 app: "/Applications/Zenith.app",
                 attach: 0,
                 app_in_image: true,
+                program: Program::File(ARM),
                 codesign: 0,
                 team: TEAM,
                 spctl: 0,
@@ -909,7 +989,9 @@ pub(crate) mod tests {
                                 .and_then(|at| args.get(at + 1))
                                 .expect("-mountpoint");
                             if self.setup.app_in_image {
-                                std::fs::create_dir_all(Path::new(mount).join("Zenith.app"))?;
+                                let app = Path::new(mount).join("Zenith.app");
+                                std::fs::create_dir_all(&app)?;
+                                self.setup.program.write(Path::new(mount), &app)?;
                             }
                         }
                         ("attach", Self::exit(self.setup.attach, "", ""))
@@ -1693,6 +1775,7 @@ pub(crate) mod tests {
             Team,
             Gatekeeper,
             Version,
+            Arch,
             Disk,
         ] {
             let text = reason.message();
@@ -1700,5 +1783,107 @@ pub(crate) mod tests {
             assert!(!text.contains("Zed"), "{reason:?}");
         }
         assert!(!CopyFailed.message().contains("Nothing was changed"));
+    }
+
+    // ---- The program's processor (plan A1) ----
+
+    fn intel_release() -> Release {
+        Release {
+            arch: feed::Arch::X86_64,
+            ..release("0.1.1", 6)
+        }
+    }
+
+    /// The checksum of `DMG` under this file name, then `DMG`.
+    fn named_site(name: &'static str) -> impl Fn(usize) -> Reply + Send + Sync + 'static {
+        move |n| match n {
+            0 => ok(format!("{:x}  {name}\n", Sha256::digest(DMG)).into_bytes()),
+            _ => ok(DMG.to_vec()),
+        }
+    }
+
+    async fn run_program(cx: &mut TestAppContext, release: Release, program: Program) -> Ran {
+        let name = match release.arch {
+            feed::Arch::Aarch64 => "Zenith-0.1.1-aarch64.dmg",
+            feed::Arch::X86_64 => "Zenith-0.1.1-x86_64.dmg",
+        };
+        let fake = Fake::with(Setup {
+            program,
+            ..Setup::default()
+        });
+        run_with(cx, release, "0.1.0", None, fake, named_site(name)).await
+    }
+
+    fn assert_refused(ran: &Ran, case: &str) {
+        assert_eq!(ran.result, Err(Reason::Arch), "{case}");
+        assert_eq!(ran.fake.rsyncs(), 0, "{case}");
+        assert_eq!(ran.fake.calls().last(), Some(&"detach"), "{case}");
+    }
+
+    #[gpui::test]
+    async fn test_i1_a_program_for_the_release_s_processor_installs(cx: &mut TestAppContext) {
+        for (release, program) in [
+            (release("0.1.1", 6), Program::File(ARM)),
+            (intel_release(), Program::File(INTEL)),
+        ] {
+            let ran = run_program(cx, release, program).await;
+            assert_eq!(ran.result, Ok(()), "{program:?}");
+            assert_eq!(
+                ran.fake.calls(),
+                ["attach", "codesign-verify", "version", "rsync", "detach"]
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn test_i2_an_intel_program_in_an_arm_release_is_refused(cx: &mut TestAppContext) {
+        let ran = run_program(cx, release("0.1.1", 6), Program::File(INTEL)).await;
+        assert_refused(&ran, "Intel program");
+        assert_eq!(
+            Reason::Arch.message(),
+            "The update is not made for this Mac's processor. Nothing was changed."
+        );
+    }
+
+    #[gpui::test]
+    async fn test_i3_an_arm_program_in_an_intel_release_is_refused(cx: &mut TestAppContext) {
+        let ran = run_program(cx, intel_release(), Program::File(ARM)).await;
+        assert_refused(&ran, "arm program");
+    }
+
+    #[gpui::test]
+    async fn test_i4_a_universal_program_is_refused(cx: &mut TestAppContext) {
+        const UNIVERSAL: &[u8] = &[0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x02];
+        for release in [release("0.1.1", 6), intel_release()] {
+            let ran = run_program(cx, release, Program::File(UNIVERSAL)).await;
+            assert_refused(&ran, "universal");
+        }
+    }
+
+    #[gpui::test]
+    async fn test_i5_a_missing_short_or_linked_program_is_refused(cx: &mut TestAppContext) {
+        const SHORT_FILE: &[u8] = &[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00];
+        for program in [
+            Program::Missing,
+            Program::File(SHORT_FILE),
+            Program::Link,
+            Program::LinkedFolder,
+        ] {
+            let ran = run_program(cx, release("0.1.1", 6), program).await;
+            assert_refused(&ran, &format!("{program:?}"));
+        }
+    }
+
+    #[gpui::test]
+    async fn test_i6_an_intel_release_wants_the_intel_file_in_the_checksum(
+        cx: &mut TestAppContext,
+    ) {
+        let fake = Fake::with(Setup {
+            program: Program::File(INTEL),
+            ..Setup::default()
+        });
+        let replies = named_site("Zenith-0.1.1-aarch64.dmg");
+        let ran = run_with(cx, intel_release(), "0.1.0", None, fake, replies).await;
+        assert_eq!(ran.result, Err(Reason::BadSum));
     }
 }

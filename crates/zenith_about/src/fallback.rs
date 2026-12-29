@@ -13,7 +13,7 @@ use http_client::{
 };
 use util::ResultExt as _;
 
-use crate::feed::{self, Outcome, Release};
+use crate::feed::{self, Arch, Outcome, Release};
 use crate::install::{AssetError, get_asset};
 
 /// Every request together.
@@ -26,11 +26,12 @@ pub(crate) async fn find(
     http: &Arc<dyn HttpClient>,
     version: &str,
     beta: bool,
+    arch: Arch,
     current: &semver::Version,
     executor: &BackgroundExecutor,
 ) -> Option<Outcome> {
     select_biased! {
-        found = search(http, version, beta, current).fuse() => found,
+        found = search(http, version, beta, arch, current).fuse() => found,
         _ = executor.timer(TIMEOUT).fuse() => {
             log::warn!("update check: the release pages timed out");
             None
@@ -42,13 +43,14 @@ async fn search(
     http: &Arc<dyn HttpClient>,
     version: &str,
     beta: bool,
+    arch: Arch,
     current: &semver::Version,
 ) -> Option<Outcome> {
     let listed = feed::atom_versions(&feed_body(http, version).await?).log_err()?;
     let newer = feed::newer(&listed, current, beta);
     let all_probed = newer.len() <= MAX_PROBES;
     for candidate in newer.into_iter().take(MAX_PROBES) {
-        match published(http, version, candidate).await {
+        match published(http, version, candidate, arch).await {
             Ok(Some(release)) => return Some(feed::outcome(Some(release), current)),
             Ok(None) => {}
             Err(error) => {
@@ -93,10 +95,12 @@ async fn published(
     http: &Arc<dyn HttpClient>,
     version: &str,
     candidate: semver::Version,
+    arch: Arch,
 ) -> Result<Option<Release>, AssetError> {
     let mut release = Release {
         version: candidate,
         dmg_size: 0,
+        arch,
     };
     for url in [release.sum_url(), release.dmg_url()] {
         let response = match get_asset(http, &url, version).await {
@@ -129,7 +133,8 @@ mod tests {
     use crate::check::{
         Failed, UpdateState, Updater,
         tests::{
-            HOUR, Net, Reply, T0, app, manual, ok, read_kvp, set_updates, start, state, status,
+            HOUR, Net, Reply, T0, app, manual, ok, read_kvp, set_updates, start, start_on, state,
+            status,
         },
     };
     use crate::install::Reason;
@@ -172,6 +177,7 @@ mod tests {
         UpdateState::Available(Release {
             version: semver::Version::parse(version).unwrap(),
             dmg_size,
+            arch: Arch::Aarch64,
         })
     }
 
@@ -449,6 +455,7 @@ mod tests {
             &Release {
                 version: semver::Version::new(0, 1, 1),
                 dmg_size: 48123456,
+                arch: Arch::Aarch64,
             },
             false,
         );
@@ -517,5 +524,27 @@ mod tests {
             panic!("expected InstallFailed");
         };
         assert_eq!(reason, Reason::TooLarge);
+    }
+
+    #[gpui::test]
+    fn test_u9_the_pages_are_asked_for_this_processor_s_file(cx: &mut TestAppContext) {
+        app(cx, false, false, &[]);
+        let (updater, net) = start_on(Arch::X86_64, cx, "0.2.0", |n| match n {
+            0 => limited(),
+            1 => atom(&["0.3.0", "0.2.0"]),
+            _ => status(404, vec![]),
+        });
+        manual(&updater, cx);
+        assert_eq!(state(&updater, cx), UP_TO_DATE);
+        assert_eq!(net.requests(), 3);
+        net.nth(2, |request| {
+            assert_eq!(
+                request.uri,
+                "https://github.com/wp-sigmadevs/zenith/releases/download/zenith-v0.3.0/Zenith-0.3.0-x86_64.dmg.sha256"
+            );
+        });
+        for n in 0..net.requests() {
+            net.nth(n, |request| assert!(!request.uri.contains("aarch64")));
+        }
     }
 }

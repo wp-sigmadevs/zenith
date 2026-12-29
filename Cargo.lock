@@ -23722,6 +23722,7 @@ dependencies = [
  "futures 0.3.34",
  "gpui",
  "gpui_http_client",
+ "libc",
  "log",
  "markdown",
  "menu",

@@ -38,6 +38,9 @@ workspace.workspace = true
 zed_actions.workspace = true
 zenith_ui.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 assets.workspace = true
 db = { workspace = true, features = ["test-support"] }

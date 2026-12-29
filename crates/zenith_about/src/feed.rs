@@ -35,10 +35,67 @@ struct RawRelease {
     assets: Vec<RawAsset>,
 }
 
+/// A Mac processor a release has a file for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arch {
+    Aarch64,
+    X86_64,
+}
+
+impl Arch {
+    /// The name in the release's file names.
+    pub fn name(self) -> &'static str {
+        match self {
+            Arch::Aarch64 => "aarch64",
+            Arch::X86_64 => "x86_64",
+        }
+    }
+
+    /// The processor of the Mac this runs on, not only of this build.
+    pub(crate) fn of_this_mac() -> Self {
+        native(cfg!(target_arch = "aarch64"), translated())
+    }
+}
+
+/// An arm build runs on arm only; an Intel build under Rosetta is on an arm Mac too.
+fn native(built_for_arm: bool, translated: bool) -> Arch {
+    if built_for_arm || translated {
+        Arch::Aarch64
+    } else {
+        Arch::X86_64
+    }
+}
+
+/// Whether this process runs under Rosetta. Any error means no.
+#[cfg(target_os = "macos")]
+fn translated() -> bool {
+    let mut value: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is NUL-terminated, `value` and `size` live across the call, `size` is the
+    // size of `value`, and a null `newp` of length 0 sets nothing.
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"sysctl.proc_translated".as_ptr(),
+            (&raw mut value).cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    status == 0 && value == 1
+}
+
+#[cfg(not(target_os = "macos"))]
+fn translated() -> bool {
+    false
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     pub version: semver::Version,
     pub dmg_size: u64,
+    /// The processor the file is for.
+    pub arch: Arch,
 }
 
 impl Release {
@@ -47,7 +104,7 @@ impl Release {
     }
 
     pub fn dmg_name(&self) -> String {
-        format!("Zenith-{}-aarch64.dmg", self.version)
+        format!("Zenith-{}-{}.dmg", self.version, self.arch.name())
     }
 
     pub fn dmg_url(&self) -> String {
@@ -79,9 +136,9 @@ pub enum Outcome {
 }
 
 /// `body` is untrusted. Never panics; unknown fields are ignored and bad entries skipped.
-/// Returns the highest eligible release. [`outcome`] does the comparison with the running
-/// version, so a cached pick can be re-compared later.
-pub fn pick(body: &[u8], beta: bool) -> Result<Option<Release>> {
+/// Returns the highest eligible release with a file for `arch`. [`outcome`] does the comparison
+/// with the running version, so a cached pick can be re-compared later.
+pub fn pick(body: &[u8], beta: bool, arch: Arch) -> Result<Option<Release>> {
     if body.len() > MAX_BODY {
         bail!("release feed is larger than {MAX_BODY} bytes");
     }
@@ -91,7 +148,7 @@ pub fn pick(body: &[u8], beta: bool) -> Result<Option<Release>> {
         let Ok(raw) = serde_json::from_value::<RawRelease>(entry) else {
             continue;
         };
-        let Some(release) = candidate(raw, beta) else {
+        let Some(release) = candidate(raw, beta, arch) else {
             continue;
         };
         if best.as_ref().is_none_or(|b| release.version > b.version) {
@@ -101,7 +158,7 @@ pub fn pick(body: &[u8], beta: bool) -> Result<Option<Release>> {
     Ok(best)
 }
 
-fn candidate(raw: RawRelease, beta: bool) -> Option<Release> {
+fn candidate(raw: RawRelease, beta: bool, arch: Arch) -> Option<Release> {
     if raw.draft {
         return None;
     }
@@ -112,6 +169,7 @@ fn candidate(raw: RawRelease, beta: bool) -> Option<Release> {
     let release = Release {
         version,
         dmg_size: 0,
+        arch,
     };
     let dmg_name = release.dmg_name();
     let sum_name = format!("{dmg_name}.sha256");
@@ -224,36 +282,50 @@ struct Cached {
     version: String,
     dmg_size: u64,
     beta: bool,
+    /// Left out for aarch64: every release before this field was for Apple Silicon.
+    #[serde(default = "aarch64_name", skip_serializing_if = "is_aarch64_name")]
+    arch: String,
 }
 
-/// What `zenith-updates-latest` stores: `{"version":"0.1.1","dmg_size":48123456,"beta":false}`.
-/// `beta` is the setting the pick was made under.
+fn aarch64_name() -> String {
+    Arch::Aarch64.name().to_string()
+}
+
+fn is_aarch64_name(name: &str) -> bool {
+    name == Arch::Aarch64.name()
+}
+
+/// What `zenith-updates-latest` stores: `{"version":"0.1.1","dmg_size":48123456,"beta":false}`,
+/// plus `"arch":"x86_64"` for the Intel file. No `arch` means aarch64. `beta` and `arch` are what
+/// the pick was made under.
 pub fn cache_json(release: &Release, beta: bool) -> String {
     serde_json::to_string(&Cached {
         version: release.version.to_string(),
         dmg_size: release.dmg_size,
         beta,
+        arch: release.arch.name().to_string(),
     })
     .unwrap_or_default()
 }
 
 /// Reads [`cache_json`] back under the same rules as [`pick`]: no build metadata, a pre-release
-/// only with `beta`, a DMG size in `1..=MAX_DMG`, and the same `beta` it was made under. The
-/// store is not trusted either.
-pub fn parse_cached(json: &str, beta: bool) -> Option<Release> {
+/// only with `beta`, a DMG size in `1..=MAX_DMG`, and the same `beta` and `arch` it was made
+/// under. The store is not trusted either.
+pub fn parse_cached(json: &str, beta: bool, arch: Arch) -> Option<Release> {
     if json.len() > MAX_SUM {
         return None;
     }
     let cached: Cached = serde_json::from_str(json).ok()?;
     // A pick made under the other setting says nothing about this one: the feed answer behind
-    // its ETag was filtered differently.
-    if cached.beta != beta {
+    // its ETag was filtered differently. And the size belongs to one processor's file.
+    if cached.beta != beta || cached.arch != arch.name() {
         return None;
     }
     let version = semver::Version::parse(&cached.version).ok()?;
     (eligible(&version, beta) && size_ok(cached.dmg_size)).then_some(Release {
         version,
         dmg_size: cached.dmg_size,
+        arch,
     })
 }
 
@@ -288,7 +360,7 @@ mod tests {
 
     fn run(current: &str, beta: bool, body: &str) -> Outcome {
         let current = v(current);
-        let best = pick(body.as_bytes(), beta).expect("feed should parse");
+        let best = pick(body.as_bytes(), beta, Arch::Aarch64).expect("feed should parse");
         outcome(best, &current)
     }
 
@@ -296,6 +368,7 @@ mod tests {
         Outcome::Available(Release {
             version: v(version),
             dmg_size: 48123456,
+            arch: Arch::Aarch64,
         })
     }
 
@@ -304,13 +377,14 @@ mod tests {
         let release = Release {
             version: v("0.1.1"),
             dmg_size: 48123456,
+            arch: Arch::Aarch64,
         };
         assert_eq!(
             cache_json(&release, false),
             r#"{"version":"0.1.1","dmg_size":48123456,"beta":false}"#
         );
         assert_eq!(
-            parse_cached(&cache_json(&release, false), false),
+            parse_cached(&cache_json(&release, false), false, Arch::Aarch64),
             Some(release)
         );
     }
@@ -322,16 +396,34 @@ mod tests {
             format!(r#"{{"version":"{version}","dmg_size":{size},"beta":{beta}}}"#)
         };
         // A pre-release only counts with beta on.
-        assert_eq!(parse_cached(&json("0.2.0-beta.1", 5, false), false), None);
-        assert!(parse_cached(&json("0.2.0-beta.1", 5, true), true).is_some());
+        assert_eq!(
+            parse_cached(&json("0.2.0-beta.1", 5, false), false, Arch::Aarch64),
+            None
+        );
+        assert!(parse_cached(&json("0.2.0-beta.1", 5, true), true, Arch::Aarch64).is_some());
         // Build metadata, a bad size, a bad version and junk never count.
-        assert_eq!(parse_cached(&json("0.2.0+build.1", 5, true), true), None);
-        assert_eq!(parse_cached(&json("0.2.0", 0, true), true), None);
-        assert_eq!(parse_cached(&json("0.2.0", MAX_DMG + 1, true), true), None);
-        assert!(parse_cached(&json("0.2.0", MAX_DMG, true), true).is_some());
-        assert_eq!(parse_cached(&json("zenith-v0.2.0", 5, true), true), None);
-        assert_eq!(parse_cached("not json", true), None);
-        assert_eq!(parse_cached(&"x".repeat(MAX_SUM + 1), true), None);
+        assert_eq!(
+            parse_cached(&json("0.2.0+build.1", 5, true), true, Arch::Aarch64),
+            None
+        );
+        assert_eq!(
+            parse_cached(&json("0.2.0", 0, true), true, Arch::Aarch64),
+            None
+        );
+        assert_eq!(
+            parse_cached(&json("0.2.0", MAX_DMG + 1, true), true, Arch::Aarch64),
+            None
+        );
+        assert!(parse_cached(&json("0.2.0", MAX_DMG, true), true, Arch::Aarch64).is_some());
+        assert_eq!(
+            parse_cached(&json("zenith-v0.2.0", 5, true), true, Arch::Aarch64),
+            None
+        );
+        assert_eq!(parse_cached("not json", true, Arch::Aarch64), None);
+        assert_eq!(
+            parse_cached(&"x".repeat(MAX_SUM + 1), true, Arch::Aarch64),
+            None
+        );
     }
 
     #[test]
@@ -339,14 +431,21 @@ mod tests {
         let stable = Release {
             version: v("0.1.1"),
             dmg_size: 5,
+            arch: Arch::Aarch64,
         };
         // A stable pick is still eligible with beta on, but the feed answer behind its ETag was
         // filtered for stable only: it may hide a newer beta.
-        assert_eq!(parse_cached(&cache_json(&stable, false), true), None);
-        assert_eq!(parse_cached(&cache_json(&stable, true), false), None);
+        assert_eq!(
+            parse_cached(&cache_json(&stable, false), true, Arch::Aarch64),
+            None
+        );
+        assert_eq!(
+            parse_cached(&cache_json(&stable, true), false, Arch::Aarch64),
+            None
+        );
         // A cache written before the flag existed is not trusted either.
         assert_eq!(
-            parse_cached(r#"{"version":"0.1.1","dmg_size":5}"#, false),
+            parse_cached(r#"{"version":"0.1.1","dmg_size":5}"#, false, Arch::Aarch64),
             None
         );
     }
@@ -465,12 +564,13 @@ mod tests {
                 r#"[{{"name":"Zenith-0.2.0-aarch64.dmg","size":{size}}},{{"name":"Zenith-0.2.0-aarch64.dmg.sha256","size":92}}]"#
             );
             let body = feed(&[rel("zenith-v0.2.0", &assets)]);
-            let best = pick(body.as_bytes(), false).expect("parses");
+            let best = pick(body.as_bytes(), false, Arch::Aarch64).expect("parses");
             assert_eq!(
                 best,
                 Some(Release {
                     version: v("0.2.0"),
-                    dmg_size: size
+                    dmg_size: size,
+                    arch: Arch::Aarch64,
                 }),
                 "size {size}"
             );
@@ -491,9 +591,16 @@ mod tests {
         // Valid JSON, so only the size cap can make it fail.
         let mut huge = b"[]".to_vec();
         huge.resize(MAX_BODY + 1, b' ');
-        assert!(pick(&huge, false).is_err());
-        assert!(pick(br#"{"message":"API rate limit exceeded"}"#, false).is_err());
-        assert!(pick(b"not json", false).is_err());
+        assert!(pick(&huge, false, Arch::Aarch64).is_err());
+        assert!(
+            pick(
+                br#"{"message":"API rate limit exceeded"}"#,
+                false,
+                Arch::Aarch64
+            )
+            .is_err()
+        );
+        assert!(pick(b"not json", false, Arch::Aarch64).is_err());
         assert_eq!(run("0.1.0", false, "[]"), Outcome::UpToDate);
     }
 
@@ -501,7 +608,7 @@ mod tests {
     fn test_13b_body_cap_is_inclusive() {
         let mut body = b"[]".to_vec();
         body.resize(MAX_BODY, b' ');
-        assert_eq!(pick(&body, false).expect("at the cap"), None);
+        assert_eq!(pick(&body, false, Arch::Aarch64).expect("at the cap"), None);
     }
 
     #[test]
@@ -640,7 +747,7 @@ mod tests {
             rel("zenith-v0.2.0-beta.1", &a2("0.2.0-beta.1")),
             rel("zenith-v0.2.0", &a2("0.2.0")),
         ]);
-        let best = pick(body.as_bytes(), true).expect("parses");
+        let best = pick(body.as_bytes(), true, Arch::Aarch64).expect("parses");
         assert_eq!(best.map(|r| r.version), Some(v("0.2.0")));
     }
 
@@ -649,7 +756,10 @@ mod tests {
     #[test]
     fn test_h1_non_array_json_is_err() {
         for body in ["{}", "null", "42", r#""zenith-v0.2.0""#, "true"] {
-            assert!(pick(body.as_bytes(), true).is_err(), "{body}");
+            assert!(
+                pick(body.as_bytes(), true, Arch::Aarch64).is_err(),
+                "{body}"
+            );
         }
     }
 
@@ -758,13 +868,13 @@ mod tests {
         let body = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
         // With serde_json's recursion limit this is Err; with `unbounded_depth` enabled by some
         // other crate it parses and the nested array is skipped as a bad entry. Both are fine.
-        let got = pick(body.as_bytes(), false);
+        let got = pick(body.as_bytes(), false, Arch::Aarch64);
         assert!(matches!(got, Ok(None) | Err(_)), "{got:?}");
     }
 
     #[test]
     fn test_h11_non_utf8_body_is_err() {
-        assert!(pick(&[b'[', 0xff, 0xfe, b']'], false).is_err());
+        assert!(pick(&[b'[', 0xff, 0xfe, b']'], false, Arch::Aarch64).is_err());
     }
 
     #[test]
@@ -910,5 +1020,151 @@ mod tests {
         assert!(reaches(&versions(&[betas[0], betas[1], "0.2.0"]), current));
         assert!(reaches(&versions(&[betas[0], betas[1], "0.1.0"]), current));
         assert!(!reaches(&[], current));
+    }
+
+    // ---- One file per processor (plan A1) ----
+
+    /// The asset pair of version `ver` for one processor.
+    fn pair(ver: &str, arch: &str, size: u64) -> String {
+        format!(
+            r#"{{"name":"Zenith-{ver}-{arch}.dmg","size":{size}}},{{"name":"Zenith-{ver}-{arch}.dmg.sha256","size":92}}"#
+        )
+    }
+
+    fn arm_only(ver: &str) -> String {
+        rel(
+            &format!("zenith-v{ver}"),
+            &format!("[{}]", pair(ver, "aarch64", 48123456)),
+        )
+    }
+
+    fn both(ver: &str) -> String {
+        let arm = pair(ver, "aarch64", 48123456);
+        let intel = pair(ver, "x86_64", 50000000);
+        rel(&format!("zenith-v{ver}"), &format!("[{arm},{intel}]"))
+    }
+
+    fn picked(body: &str, current: &str, arch: Arch) -> Outcome {
+        outcome(
+            pick(body.as_bytes(), false, arch).expect("feed should parse"),
+            &v(current),
+        )
+    }
+
+    fn offered(version: &str, dmg_size: u64, arch: Arch) -> Outcome {
+        Outcome::Available(Release {
+            version: v(version),
+            dmg_size,
+            arch,
+        })
+    }
+
+    #[test]
+    fn test_u1_rosetta_is_an_arm_mac() {
+        assert_eq!(native(true, false), Arch::Aarch64);
+        assert_eq!(native(false, true), Arch::Aarch64);
+        assert_eq!(native(false, false), Arch::X86_64);
+    }
+
+    #[test]
+    fn test_u2_each_processor_has_its_own_file_name() {
+        let name = |arch| {
+            Release {
+                version: v("0.3.0"),
+                dmg_size: 5,
+                arch,
+            }
+            .dmg_name()
+        };
+        assert_eq!(name(Arch::Aarch64), "Zenith-0.3.0-aarch64.dmg");
+        assert_eq!(name(Arch::X86_64), "Zenith-0.3.0-x86_64.dmg");
+    }
+
+    #[test]
+    fn test_u3_each_processor_gets_its_own_size_and_address() {
+        let body = feed(&[both("0.3.0")]);
+        for (arch, size, url) in [
+            (
+                Arch::Aarch64,
+                48123456,
+                "https://github.com/wp-sigmadevs/zenith/releases/download/zenith-v0.3.0/Zenith-0.3.0-aarch64.dmg",
+            ),
+            (
+                Arch::X86_64,
+                50000000,
+                "https://github.com/wp-sigmadevs/zenith/releases/download/zenith-v0.3.0/Zenith-0.3.0-x86_64.dmg",
+            ),
+        ] {
+            let got = picked(&body, "0.2.0", arch);
+            assert_eq!(got, offered("0.3.0", size, arch));
+            let Outcome::Available(release) = got else {
+                panic!("expected Available");
+            };
+            assert_eq!(release.dmg_url(), url);
+        }
+    }
+
+    #[test]
+    fn test_u4_intel_never_takes_the_arm_file() {
+        let body = feed(&[arm_only("0.3.0")]);
+        assert_eq!(picked(&body, "0.2.0", Arch::X86_64), Outcome::UpToDate);
+        assert_eq!(
+            picked(&body, "0.2.0", Arch::Aarch64),
+            offered("0.3.0", 48123456, Arch::Aarch64)
+        );
+    }
+
+    #[test]
+    fn test_u5_an_arm_only_release_is_passed_over_on_intel() {
+        let body = feed(&[arm_only("0.4.0"), both("0.3.0")]);
+        assert_eq!(
+            picked(&body, "0.2.0", Arch::X86_64),
+            offered("0.3.0", 50000000, Arch::X86_64)
+        );
+    }
+
+    #[test]
+    fn test_u6_the_intel_file_needs_its_own_checksum() {
+        let arm = pair("0.3.0", "aarch64", 48123456);
+        let assets = format!(r#"[{arm},{{"name":"Zenith-0.3.0-x86_64.dmg","size":50000000}}]"#);
+        let body = feed(&[rel("zenith-v0.3.0", &assets)]);
+        assert_eq!(picked(&body, "0.2.0", Arch::X86_64), Outcome::UpToDate);
+    }
+
+    #[test]
+    fn test_u7_a_cache_without_a_processor_is_for_arm() {
+        let old = r#"{"version":"0.1.1","dmg_size":5,"beta":false}"#;
+        assert_eq!(parse_cached(old, false, Arch::X86_64), None);
+        assert_eq!(
+            parse_cached(old, false, Arch::Aarch64),
+            Some(Release {
+                version: v("0.1.1"),
+                dmg_size: 5,
+                arch: Arch::Aarch64,
+            })
+        );
+    }
+
+    #[test]
+    fn test_a_cache_for_an_unknown_processor_is_not_trusted() {
+        let json = r#"{"version":"0.1.1","dmg_size":5,"beta":false,"arch":"arm"}"#;
+        assert_eq!(parse_cached(json, false, Arch::Aarch64), None);
+        assert_eq!(parse_cached(json, false, Arch::X86_64), None);
+    }
+
+    #[test]
+    fn test_a_cached_pick_belongs_to_its_processor() {
+        let release = Release {
+            version: v("0.1.1"),
+            dmg_size: 5,
+            arch: Arch::X86_64,
+        };
+        let json = cache_json(&release, false);
+        assert_eq!(
+            json,
+            r#"{"version":"0.1.1","dmg_size":5,"beta":false,"arch":"x86_64"}"#
+        );
+        assert_eq!(parse_cached(&json, false, Arch::Aarch64), None);
+        assert_eq!(parse_cached(&json, false, Arch::X86_64), Some(release));
     }
 }

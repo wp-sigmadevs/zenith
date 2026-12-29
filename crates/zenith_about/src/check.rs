@@ -29,7 +29,7 @@ use workspace::notifications::{
 };
 
 use crate::fallback;
-use crate::feed::{self, Release};
+use crate::feed::{self, Arch, Release};
 use crate::install::{self, Job, Reason, Runner, Step};
 use crate::schedule;
 
@@ -266,6 +266,8 @@ impl UpdateState {
 
 pub struct Updater {
     pub(crate) version: &'static str,
+    /// The processor of this Mac: which file of a release is for it.
+    pub(crate) arch: Arch,
     /// `None` for a development build.
     current: Option<semver::Version>,
     /// Tests inject one; otherwise the app's client is used.
@@ -328,7 +330,18 @@ impl Updater {
         epoch: Option<u64>,
         cx: &mut App,
     ) -> Entity<Self> {
-        let updater = cx.new(|cx| Self::new(version, http, epoch, cx));
+        Self::init_for(version, http, epoch, Arch::of_this_mac(), cx)
+    }
+
+    /// `init` for a given processor.
+    pub(crate) fn init_for(
+        version: &'static str,
+        http: Option<Arc<dyn HttpClient>>,
+        epoch: Option<u64>,
+        arch: Arch,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let updater = cx.new(|cx| Self::new(version, http, epoch, arch, cx));
         cx.set_global(GlobalUpdater(updater.clone()));
         updater
     }
@@ -337,12 +350,14 @@ impl Updater {
         version: &'static str,
         http: Option<Arc<dyn HttpClient>>,
         epoch: Option<u64>,
+        arch: Arch,
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = UpdateSettings::get_global(cx);
         let current = crate::release_version(version);
         let mut this = Self {
             version,
+            arch,
             http,
             state: UpdateState::DevBuild,
             cached: None,
@@ -383,7 +398,8 @@ impl Updater {
         let read = |key| db.read_kvp(key).log_err().flatten();
         self.last_check = read(KEY_LAST_CHECK).and_then(|value| value.parse().ok());
         self.last_attempt = self.last_check;
-        self.cached = read(KEY_LATEST).and_then(|json| feed::parse_cached(&json, self.beta));
+        self.cached =
+            read(KEY_LATEST).and_then(|json| feed::parse_cached(&json, self.beta, self.arch));
         self.etag = read(KEY_ETAG).filter(|etag| valid_etag(etag) && self.cached.is_some());
         if let UpdateState::Idle { last } = &mut self.state {
             *last = self.last_check;
@@ -459,7 +475,7 @@ impl Updater {
             .unwrap_or_else(|| Client::global(cx).http_client());
         let (version, etag, executor) = (self.version, self.etag.clone(), self.executor.clone());
         // A changed beta setting drops this task, so the value cannot go stale.
-        let beta = self.beta;
+        let (beta, arch) = (self.beta, self.arch);
         self.last_attempt = Some(self.now());
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = fetch(http.clone(), version, etag.as_deref(), &executor).await;
@@ -468,7 +484,7 @@ impl Updater {
                     // Before the search, so that a cancelled one keeps the limit.
                     this.update(cx, |this, cx| this.limited(*reset, *retry_after, cx))
                         .ok();
-                    fallback::find(&http, version, beta, &current, &executor).await
+                    fallback::find(&http, version, beta, arch, &current, &executor).await
                 }
                 _ => None,
             };
@@ -489,7 +505,7 @@ impl Updater {
         self.task = None;
         let now = self.now();
         match result {
-            Ok(Fetched::Body { body, etag }) => match feed::pick(&body, self.beta) {
+            Ok(Fetched::Body { body, etag }) => match feed::pick(&body, self.beta, self.arch) {
                 Ok(best) => {
                     // An ETag only helps while there is a pick to answer a 304 with.
                     self.etag = etag.filter(|_| best.is_some());
@@ -1104,8 +1120,18 @@ pub(crate) mod tests {
         version: &'static str,
         replies: impl Fn(usize) -> Reply + Send + Sync + 'static,
     ) -> (Entity<Updater>, Net) {
+        start_on(Arch::Aarch64, cx, version, replies)
+    }
+
+    /// `start` on a Mac with this processor.
+    pub(crate) fn start_on(
+        arch: Arch,
+        cx: &mut TestAppContext,
+        version: &'static str,
+        replies: impl Fn(usize) -> Reply + Send + Sync + 'static,
+    ) -> (Entity<Updater>, Net) {
         let (http, net) = client(replies);
-        let updater = cx.update(|cx| Updater::init(version, Some(http), Some(T0), cx));
+        let updater = cx.update(|cx| Updater::init_for(version, Some(http), Some(T0), arch, cx));
         (updater, net)
     }
 
@@ -1122,6 +1148,7 @@ pub(crate) mod tests {
         Release {
             version: semver::Version::parse(version).unwrap(),
             dmg_size: 48123456,
+            arch: Arch::Aarch64,
         }
     }
 
@@ -1890,5 +1917,36 @@ pub(crate) mod tests {
         });
         vcx.run_until_parked();
         assert!(!has_toast(vcx));
+    }
+
+    #[gpui::test]
+    fn test_u8_an_arm_cache_is_dropped_on_an_intel_mac(cx: &mut TestAppContext) {
+        app(
+            cx,
+            false,
+            false,
+            &[
+                (KEY_ETAG, r#""e1""#.into()),
+                (
+                    KEY_LATEST,
+                    r#"{"version":"0.3.0","dmg_size":48123456,"beta":false,"arch":"aarch64"}"#
+                        .into(),
+                ),
+            ],
+        );
+        let body = br#"[{"tag_name":"zenith-v0.3.0","assets":[{"name":"Zenith-0.3.0-aarch64.dmg","size":48123456},{"name":"Zenith-0.3.0-aarch64.dmg.sha256","size":92},{"name":"Zenith-0.3.0-x86_64.dmg","size":50000000},{"name":"Zenith-0.3.0-x86_64.dmg.sha256","size":92}]}]"#;
+        let (updater, net) = start_on(Arch::X86_64, cx, "0.2.0", move |_| ok(body.to_vec()));
+        updater.read_with(cx, |u, _| assert_eq!(u.cached, None));
+        manual(&updater, cx);
+        net.nth(0, |r| assert_eq!(r.header("if-none-match"), None));
+        // The API's answer is read for this processor too.
+        assert_eq!(
+            state(&updater, cx),
+            UpdateState::Available(Release {
+                version: semver::Version::new(0, 3, 0),
+                dmg_size: 50000000,
+                arch: Arch::X86_64,
+            })
+        );
     }
 }

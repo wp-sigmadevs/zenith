@@ -19,7 +19,7 @@ use zenith_ui::{
 
 use crate::{
     check::{Failed, UpdateState, Updater},
-    feed,
+    feed::{self, Arch},
     install::Step,
     release_tag_label, version_info,
 };
@@ -42,9 +42,11 @@ const MID_HEIGHT: Pixels = px(332.);
 const TALL_HEIGHT: Pixels = px(372.);
 
 /// The window height that fits `state` without a gap above the footer.
-fn height_for(state: &UpdateState) -> Pixels {
+fn height_for(state: &UpdateState, arch: Arch) -> Pixels {
     match state {
         UpdateState::Idle { .. } | UpdateState::DevBuild => COMPACT_HEIGHT,
+        // On Intel the second line is longer and wraps once more.
+        UpdateState::UpToDate { .. } if arch == Arch::X86_64 => MID_HEIGHT + px(24.),
         UpdateState::Checking | UpdateState::UpToDate { .. } | UpdateState::Installing { .. } => {
             MID_HEIGHT
         }
@@ -109,7 +111,7 @@ impl AboutWindow {
         // button. A disabled one is no tab stop, so a dev build stops on Close.
         let focus_steps = Self::steps_to_card(dev, sha.is_some());
         let last_kind = card_kind(&updater.read(cx).state);
-        let wanted_height = height_for(&updater.read(cx).state);
+        let wanted_height = height_for(&updater.read(cx).state, updater.read(cx).arch);
         Self {
             focus: cx.focus_handle(),
             version,
@@ -119,7 +121,7 @@ impl AboutWindow {
                 // and Enter die. Only focus that was in the card moves: a user who tabbed away
                 // while the install ran is not pulled back, even by Restart Now. A notify that
                 // leaves the state alone (a silent background check) keeps the user's place.
-                let wanted = height_for(this.state(cx));
+                let wanted = height_for(this.state(cx), this.updater.read(cx).arch);
                 if wanted != this.wanted_height {
                     this.wanted_height = wanted;
                     window.resize(Size {
@@ -201,7 +203,14 @@ impl AboutWindow {
     pub(crate) fn card_detail(&self, cx: &App) -> Option<SharedString> {
         match self.state(cx) {
             UpdateState::Checking => Some("Asking GitHub Releases".into()),
-            UpdateState::UpToDate { at } => Some(self.last_checked(Some(*at), cx)),
+            UpdateState::UpToDate { at } => {
+                let checked = self.last_checked(Some(*at), cx);
+                Some(match self.updater.read(cx).arch {
+                    // Still true when a newer release has no file for Intel.
+                    Arch::X86_64 => format!("Newest version for Intel Macs. {checked}").into(),
+                    Arch::Aarch64 => checked,
+                })
+            }
             UpdateState::Available(release) => Some(
                 format!(
                     "{} download, you are on {}",
@@ -855,7 +864,11 @@ pub(crate) fn open_with(
     // Open at the height of the state About starts in, so the window does not jump.
     let size = Size {
         width: WINDOW_SIZE.width,
-        height: height_for(&Updater::global_or_init(version, cx).read(cx).state),
+        height: {
+            let updater = Updater::global_or_init(version, cx);
+            let updater = updater.read(cx);
+            height_for(&updater.state, updater.arch)
+        },
     };
     let display_id = cx.active_display().map(|display| display.id());
     let opening = cx.open_window(
@@ -910,7 +923,7 @@ mod tests {
     use super::*;
     use crate::{
         CheckForUpdates,
-        check::tests::{Net, Reply, T0, feed_of, ok, start},
+        check::tests::{Net, Reply, T0, feed_of, ok, start, start_on},
         install::{
             Reason,
             tests::{Fake, Setup, release as rel, sum_for},
@@ -1256,6 +1269,21 @@ mod tests {
         Net,
         Entity<Updater>,
     ) {
+        open_with_fake_github_on(Arch::Aarch64, version, replies, auto, cx)
+    }
+
+    fn open_with_fake_github_on(
+        arch: Arch,
+        version: &'static str,
+        replies: impl Fn(usize) -> Reply + Send + Sync + 'static,
+        auto: bool,
+        cx: &mut TestAppContext,
+    ) -> (
+        VisualTestContext,
+        WindowHandle<AboutWindow>,
+        Net,
+        Entity<Updater>,
+    ) {
         setup(cx);
         cx.update(|cx| {
             cx.set_global(db::AppDatabase::test_new());
@@ -1271,7 +1299,7 @@ mod tests {
                 });
             });
         });
-        let (updater, net) = start(cx, version, replies);
+        let (updater, net) = start_on(arch, cx, version, replies);
         cx.update(crate::init);
         let window = open_now(version, cx);
         let vcx = VisualTestContext::from_window(window.into(), cx);
@@ -1717,6 +1745,7 @@ mod tests {
         let release = crate::feed::Release {
             version: semver::Version::new(0, 1, 1),
             dmg_size: 5,
+            arch: Arch::Aarch64,
         };
         let label = |state| AboutWindow::primary_label(&state);
         assert_eq!(
@@ -2293,5 +2322,34 @@ mod tests {
             "Verifying. Checking the download"
         );
         assert_eq!(say(UpdateState::DevBuild, "Text", None), "Text");
+    }
+
+    /// The up-to-date card after one check, on a Mac with this processor.
+    fn up_to_date_detail(arch: Arch, height: Pixels, cx: &mut TestAppContext) -> SharedString {
+        set_build_hash(cx);
+        let (mut vcx, window, _, _) =
+            open_with_fake_github_on(arch, "0.1.0", |_| ok(feed_of(&["0.1.0"])), false, cx);
+        vcx.simulate_keystrokes("enter");
+        let (text, detail) = card(window, &vcx);
+        assert_eq!(text, "Zenith is up to date");
+        follow_resize(&mut vcx);
+        assert_eq!(vcx.update(|w, _| w.viewport_size().height), height);
+        assert_fits_in_both_themes(arch.name(), &mut vcx);
+        detail.expect("a second line")
+    }
+
+    #[gpui::test]
+    fn test_w1_up_to_date_on_intel_says_newest_for_intel(cx: &mut TestAppContext) {
+        let detail = up_to_date_detail(Arch::X86_64, px(356.), cx);
+        assert!(
+            detail.starts_with("Newest version for Intel Macs. Last checked today at "),
+            "{detail}"
+        );
+    }
+
+    #[gpui::test]
+    fn test_w1_up_to_date_on_arm_reads_as_before(cx: &mut TestAppContext) {
+        let detail = up_to_date_detail(Arch::Aarch64, px(332.), cx);
+        assert!(detail.starts_with("Last checked today at "), "{detail}");
     }
 }
