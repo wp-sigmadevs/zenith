@@ -76,6 +76,8 @@ struct RouteText {
     app_path: String,
     /// The route groups in its folders, as `(marketing)`; empty without one.
     group: String,
+    /// The parallel-route slots in its folders, as `@modal`; empty without one.
+    slot: String,
     /// What the filter text is matched against, lowercased.
     search: String,
 }
@@ -86,14 +88,18 @@ impl RouteText {
             .file_path
             .strip_prefix(&route.app_root)
             .unwrap_or(&route.file_path);
-        let group = relative
-            .parent()
-            .into_iter()
-            .flat_map(Path::components)
-            .map(|part| part.as_os_str().to_string_lossy())
-            .filter(|part| part.starts_with('(') && part.ends_with(')'))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let folders = |keep: fn(&str) -> bool| {
+            relative
+                .parent()
+                .into_iter()
+                .flat_map(Path::components)
+                .map(|part| part.as_os_str().to_string_lossy())
+                .filter(|part| keep(part))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let group = folders(|part| part.starts_with('(') && part.ends_with(')'));
+        let slot = folders(|part| part.starts_with('@'));
         let below_src = route
             .app_root
             .parent()
@@ -114,6 +120,7 @@ impl RouteText {
         Self {
             app_path,
             group,
+            slot,
             search,
         }
     }
@@ -237,7 +244,15 @@ impl NextJsPanel {
                 .into_iter()
                 .map(str::to_string)
                 .collect();
-            (route.app_root.clone(), segments, route.file_path.clone())
+            // A slot has the URL of the page it is shown in: before that page, so that the page
+            // comes last and has the children.
+            let in_slot = RouteText::new(route).slot.is_empty();
+            (
+                route.app_root.clone(),
+                segments,
+                in_slot,
+                route.file_path.clone(),
+            )
         });
         self.texts = routes.iter().map(RouteText::new).collect();
         let count = |kind: AppRouterKind| routes.iter().filter(|route| route.kind == kind).count();
@@ -313,7 +328,7 @@ impl NextJsPanel {
                 }
                 above.pop();
             }
-            // Two files with one URL are siblings; the first holds the children.
+            // Two files with one URL are siblings; the last, next to them, holds the children.
             let twin = above
                 .last()
                 .copied()
@@ -323,9 +338,10 @@ impl NextJsPanel {
                 (None, Some(&top)) => (Some(top), nodes[top].depth + 1),
                 (None, None) => (None, 0),
             };
-            if twin.is_none() {
-                above.push(nodes.len());
+            if twin.is_some() {
+                above.pop();
             }
+            above.push(nodes.len());
             nodes.push(Node {
                 route: ix,
                 segments,
@@ -660,6 +676,9 @@ impl NextJsPanel {
         if !text.group.is_empty() {
             parts.push(format!("group {}", text.group));
         }
+        if !text.slot.is_empty() {
+            parts.push(format!("slot {}", text.slot));
+        }
         let beside: Vec<&str> = [
             (row.beside.layout, "layout"),
             (row.beside.loading, "loading"),
@@ -737,7 +756,8 @@ impl NextJsPanel {
         let (name, group) = if row.boundary {
             (text.app_path.clone(), String::new())
         } else {
-            (route.url_path.clone(), text.group.clone())
+            let named = [text.group.as_str(), text.slot.as_str()];
+            (route.url_path.clone(), named.join(" ").trim().to_string())
         };
         tool_row(self.row_id(ix), selected, cx)
             .pl(px(8. + 16. * row.depth as f32))
@@ -987,6 +1007,13 @@ impl Render for NextJsPanel {
                 }));
         }
         let filter_field = self.filter_field(window, cx);
+        // The filter keeps the keyboard while Up and Down move through the rows, and only a
+        // node inside the focused one can stand in for it: the field says the selected row.
+        let spoken = self
+            .selected
+            .filter(|_| self.filter_focused(window, cx))
+            .map(|ix| self.row_label(ix).into());
+        filter_field.update(cx, |field, cx| field.set_aria_description(spoken, cx));
         let total = self.pages + self.handlers;
         let list = match self.empty_text() {
             Some(text) => div()
@@ -1622,6 +1649,63 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_a_slot_leaves_the_children_to_the_page(cx: &mut App) {
+        let panel = panel_for(
+            vec![
+                page("/", "/p/app/(shop)/page.tsx"),
+                page("/", "/p/app/@modal/page.tsx"),
+                page("/about", "/p/app/about/page.tsx"),
+            ],
+            cx,
+        );
+        panel.read_with(cx, |panel, _| {
+            let rows: Vec<_> = (0..panel.rows.len())
+                .map(|ix| {
+                    let row = &panel.rows[ix];
+                    let path = panel.texts[row.route].app_path.as_str();
+                    (path, row.depth, row.expanded, panel.row_description(ix))
+                })
+                .collect();
+            assert_eq!(
+                rows,
+                [
+                    ("app/@modal/page.tsx", 0, None, Some("slot @modal".into())),
+                    (
+                        "app/(shop)/page.tsx",
+                        0,
+                        Some(true),
+                        Some("group (shop)".into())
+                    ),
+                    ("app/about/page.tsx", 1, None, None),
+                ]
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn left_and_right_go_past_a_slot_to_the_page(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            let slot = page("/", "/p/app/@modal/page.tsx");
+            panel.index.write().unwrap().insert(slot);
+            panel.index_changed(cx);
+            panel.select(2, cx);
+        });
+        load_keymaps(cx);
+        let selected = |cx: &mut VisualTestContext| {
+            fixture
+                .panel
+                .read_with(cx, |panel, _| selected_file(panel).unwrap())
+        };
+        let child = selected(cx);
+        cx.simulate_keystrokes("left");
+        assert!(selected(cx).ends_with("/app/page.tsx"), "{}", selected(cx));
+        cx.simulate_keystrokes("right");
+        assert_eq!(selected(cx), child);
+    }
+
+    #[gpui::test]
     fn test_a_route_group_is_named_beside_its_url(cx: &mut App) {
         let panel = panel_for(
             vec![page("/pricing", "/p/app/(marketing)/pricing/page.tsx")],
@@ -1759,6 +1843,21 @@ mod tests {
         })
     }
 
+    /// What is spoken after the name of the focused node.
+    fn focused_description(cx: &mut VisualTestContext) -> String {
+        draw_a11y(cx);
+        cx.update(|window, _| {
+            let update = window.last_a11y_tree_update().expect("a tree");
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .and_then(|(_, node)| node.description())
+                .unwrap_or_default()
+                .to_string()
+        })
+    }
+
     fn a11y_tree(cx: &mut VisualTestContext) -> String {
         draw_a11y(cx);
         cx.update(|window, _| window.debug_a11y_tree_json())
@@ -1786,6 +1885,10 @@ mod tests {
         cx.simulate_keystrokes(find);
         cx.run_until_parked();
         assert!(filter_focused(&fixture, cx));
+        assert!(focused_description(cx).starts_with("Page /, page.tsx, selected"));
+        cx.simulate_keystrokes("down");
+        assert!(!focused_description(cx).starts_with("Page /, page.tsx, selected"));
+        cx.simulate_keystrokes("up");
         for expected in [
             "Re-scan",
             "All 3",
