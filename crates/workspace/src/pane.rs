@@ -1975,11 +1975,16 @@ impl Pane {
             return Task::ready(Ok(()));
         };
         cx.spawn_in(window, async move |pane, cx| {
+            if !zenith_confirm_close(&items_to_close, save_intent, cx).await {
+                return Ok(());
+            }
             let dirty_items = workspace.update(cx, |workspace, cx| {
                 items_to_close
                     .iter()
                     .filter(|item| {
-                        item.is_dirty(cx) && !Self::skip_save_on_close(item.as_ref(), workspace, cx)
+                        item.is_dirty(cx)
+                            && !Self::skip_save_on_close(item.as_ref(), workspace, cx)
+                            && (item.can_save(cx) || item.can_save_as(cx))
                     })
                     .map(|item| item.boxed_clone())
                     .collect::<Vec<_>>()
@@ -10266,12 +10271,73 @@ fn zenith_tab_menu(
     builder(target, window, cx)
 }
 
+/// Zenith: a hook the app registers to ask before tabs are closed (for example a terminal that
+/// runs a program). `Some(task)` resolves to whether to close; `None` means nothing to ask.
+pub struct ZenithTabCloseGuard(
+    pub fn(&[Box<dyn ItemHandle>], &mut Window, &mut App) -> Option<Task<bool>>,
+);
+
+impl gpui::Global for ZenithTabCloseGuard {}
+
+/// Zenith: whether `items` may be closed. A forced close (`SaveIntent::Skip`) never asks.
+async fn zenith_confirm_close(
+    items: &[Box<dyn ItemHandle>],
+    save_intent: SaveIntent,
+    cx: &mut AsyncWindowContext,
+) -> bool {
+    if save_intent == SaveIntent::Skip {
+        return true;
+    }
+    let ask = cx.update(|window, cx| {
+        let guard = cx.try_global::<ZenithTabCloseGuard>()?.0;
+        guard(items, window, cx)
+    });
+    match ask {
+        Ok(Some(answer)) => answer.await,
+        Ok(None) => true,
+        // The window is gone: nothing is left to close.
+        Err(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod zenith_tests {
+    use super::{CloseAllItems, ZenithTabCloseGuard};
     use crate::{Workspace, item::test::TestItem};
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::{AppContext as _, Task, TestAppContext};
     use project::{FakeFs, Project};
     use settings::SettingsStore;
+
+    #[gpui::test]
+    async fn test_tabs_stay_when_the_close_guard_answers_no(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            cx.set_global(ZenithTabCloseGuard(|_, _, _| Some(Task::ready(false))));
+        });
+        let project = Project::test(FakeFs::new(cx.executor()), None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        pane.update_in(cx, |pane, window, cx| {
+            for label in ["A", "B"] {
+                let item = cx.new(|cx| TestItem::new(cx).with_label(label));
+                pane.add_item(Box::new(item), false, false, None, window, cx);
+            }
+        });
+        let close = pane.update_in(cx, |pane, window, cx| {
+            pane.close_all_items(&CloseAllItems::default(), window, cx)
+        });
+        close.await.expect("the close ends");
+        let labels = pane.read_with(cx, |pane, cx| {
+            pane.items()
+                .filter_map(|item| item.downcast::<TestItem>())
+                .map(|item| item.read(cx).label.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(labels, ["A", "B"]);
+    }
 
     #[gpui::test]
     fn test_tab_bar_is_32_px_without_islands_36_with(cx: &mut TestAppContext) {

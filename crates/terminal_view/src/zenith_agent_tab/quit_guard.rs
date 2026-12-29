@@ -12,9 +12,9 @@ use super::{AgentKind, AgentState, Snapshot, foreground, is_shell, sanitize, sna
 use crate::{TerminalView, terminal_panel::TerminalPanel};
 
 /// Long-running tools that are meant to be left; closing them loses nothing.
-const IGNORE: &[&str] = &["tmux", "screen", "less", "more", "man", "top", "htop"];
+pub(super) const IGNORE: &[&str] = &["tmux", "screen", "less", "more", "man", "top", "htop"];
 /// Longest process name shown in the dialog, in chars.
-const MAX_NAME_CHARS: usize = 32;
+pub(super) const MAX_NAME_CHARS: usize = 32;
 
 /// One busy terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,7 +23,7 @@ pub enum Busy {
     Process(String),
 }
 
-fn setting_on(cx: &App) -> bool {
+pub(super) fn setting_on(cx: &App) -> bool {
     cx.global::<SettingsStore>()
         .merged_settings()
         .zenith
@@ -82,7 +82,7 @@ fn classify(
     Some(Busy::Process(name(Some(super::command_name(command)))))
 }
 
-fn agent_name(kind: AgentKind) -> Option<&'static str> {
+pub(super) fn agent_name(kind: AgentKind) -> Option<&'static str> {
     match kind {
         AgentKind::Claude => Some("Claude"),
         AgentKind::Codex => Some("Codex"),
@@ -203,7 +203,7 @@ pub fn check(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::zenith_agent_tab) mod tests {
     use super::super::{TestForeground, init};
     use super::*;
     use gpui::{AppContext as _, Entity, TestAppContext, UpdateGlobal as _, WindowHandle};
@@ -360,13 +360,13 @@ mod tests {
         );
     }
 
-    struct Env {
-        window: WindowHandle<MultiWorkspace>,
-        panel: Entity<TerminalPanel>,
-        project: Entity<Project>,
+    pub(in crate::zenith_agent_tab) struct Env {
+        pub(in crate::zenith_agent_tab) window: WindowHandle<MultiWorkspace>,
+        pub(in crate::zenith_agent_tab) panel: Entity<TerminalPanel>,
+        pub(in crate::zenith_agent_tab) project: Entity<Project>,
     }
 
-    async fn env(cx: &mut TestAppContext, foreground: &str) -> Env {
+    pub(in crate::zenith_agent_tab) async fn env(cx: &mut TestAppContext, foreground: &str) -> Env {
         cx.executor().allow_parking();
         let (project, _workspace, window) = crate::tests::init_test_with_window(cx).await;
         cx.update(|cx| {
@@ -390,7 +390,7 @@ mod tests {
         }
     }
 
-    fn add(
+    pub(in crate::zenith_agent_tab) fn add(
         env: &Env,
         in_panel: bool,
         cx: &mut TestAppContext,
@@ -434,7 +434,11 @@ mod tests {
             .unwrap()
     }
 
-    fn title(cx: &mut TestAppContext, terminal: &Entity<Terminal>, title: &str) {
+    pub(in crate::zenith_agent_tab) fn title(
+        cx: &mut TestAppContext,
+        terminal: &Entity<Terminal>,
+        title: &str,
+    ) {
         terminal.update(cx, |terminal, cx| {
             terminal.breadcrumb_text = title.to_string();
             cx.emit(terminal::Event::BreadcrumbsChanged);
