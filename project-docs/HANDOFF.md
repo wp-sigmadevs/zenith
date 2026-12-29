@@ -37,7 +37,7 @@ Xcode notes from the work machine:
 
 ## 2. State
 
-**Update 2026-12-30 (home, night):** the red TODO test and all review findings are fixed, the fixes of Problems, TODO and the three panels have their red proof, and quitting asks by the same check as closing a terminal tab (`2b1ebb3383`). Not pushed: everything after `6564a5cadc`. Not reviewed: `e46fd80480`, `5a8fc12897`, `596e937e8a`, `2b1ebb3383`. Nothing seen on screen yet.
+**Update 2026-12-30 (home, night):** the red TODO test and all review findings are fixed, the fixes of Problems, TODO and the three panels have their red proof, and quitting asks by the same check as closing a terminal tab (`2b1ebb3383`). Reviewed (Opus, two rounds, SHIP), fixes in `853f255532`, `8d9eb8f442`, `f0c08ba071`; pushed on the owner's word. Nothing seen on screen yet.
 
 **Update 2026-12-29 (office, evening):** the whole batch is committed and pushed on `ui/boards-batch-1` (code up to `8f4555ae26`): settings key, project switcher, terminal close warning, cmd-shift-t, Problems, TODO, the WordPress, Laravel and Next.js panels and the updater for Intel Macs. Clippy and the app check are green; one TODO test is red (Escape with the author menu open). Several parts still need their final review and nothing has been seen on screen. Decided: Intel Mac build in the next update, Windows as its own project. The table is in the one `.claude/handoff-*.md`.
 
