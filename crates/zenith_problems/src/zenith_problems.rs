@@ -246,7 +246,14 @@ enum Row {
 /// What a row stands for, to find it again when the rows change.
 enum RowId {
     Group(GroupKey),
-    Problem(ProjectPath, Point, SharedString),
+    Problem {
+        path: ProjectPath,
+        message: SharedString,
+        point: Point,
+        /// Which one it is of the `count` rows with its file and message.
+        nth: usize,
+        count: usize,
+    },
 }
 
 /// One-based character columns for points that come mostly in buffer order. Each is counted on
@@ -604,11 +611,7 @@ impl ProblemsPanel {
         self.rows = rows;
         // The selection stays on its row. Where that row is gone, it stays at its place.
         self.selected = self.selected.and_then(|old| {
-            let same = self.selected_id.as_ref().and_then(|id| {
-                (0..self.rows.len())
-                    .filter(|ix| self.is_row(*ix, id))
-                    .min_by_key(|ix| ix.abs_diff(old))
-            });
+            let same = self.selected_id.as_ref().and_then(|id| self.find(id));
             same.or(self.rows.len().checked_sub(1).map(|last| old.min(last)))
         });
         self.selected_id = self.selected.map(|ix| self.row_id(ix));
@@ -618,21 +621,56 @@ impl ProblemsPanel {
     fn row_id(&self, ix: usize) -> RowId {
         match self.rows[ix] {
             Row::Group(group_ix) => RowId::Group(self.groups[group_ix].key.clone()),
-            Row::Problem(group_ix, ix) => {
-                let (file, problem) = self.problem(group_ix, ix);
-                RowId::Problem(file.path.clone(), problem.point, problem.message.clone())
+            Row::Problem(group_ix, problem_ix) => {
+                let (file, problem) = self.problem(group_ix, problem_ix);
+                let equal = self.equal_problems(&file.path, &problem.message);
+                RowId::Problem {
+                    path: file.path.clone(),
+                    message: problem.message.clone(),
+                    point: problem.point,
+                    nth: equal.iter().position(|row| *row == ix).unwrap_or(0),
+                    count: equal.len(),
+                }
             }
         }
     }
 
-    fn is_row(&self, ix: usize, id: &RowId) -> bool {
-        match (self.rows[ix], id) {
-            (Row::Group(group_ix), RowId::Group(key)) => self.groups[group_ix].key == *key,
-            (Row::Problem(group_ix, ix), RowId::Problem(path, point, message)) => {
-                let (file, problem) = self.problem(group_ix, ix);
-                problem.point == *point && problem.message == *message && file.path == *path
+    /// The rows that only their place in the file tells apart.
+    fn equal_problems(&self, path: &ProjectPath, message: &SharedString) -> Vec<usize> {
+        (0..self.rows.len())
+            .filter(|ix| match self.rows[*ix] {
+                Row::Group(_) => false,
+                Row::Problem(group_ix, ix) => {
+                    let (file, problem) = self.problem(group_ix, ix);
+                    problem.message == *message && file.path == *path
+                }
+            })
+            .collect()
+    }
+
+    /// An edit moves the problems of a file, so equal ones are told apart by their order, and by
+    /// their place where one came or went.
+    fn find(&self, id: &RowId) -> Option<usize> {
+        match id {
+            RowId::Group(key) => self.rows.iter().position(
+                |row| matches!(row, Row::Group(group_ix) if self.groups[*group_ix].key == *key),
+            ),
+            RowId::Problem {
+                path,
+                message,
+                point,
+                nth,
+                count,
+            } => {
+                let equal = self.equal_problems(path, message);
+                if equal.len() == *count {
+                    return equal.get(*nth).copied();
+                }
+                equal.into_iter().find(|ix| match self.rows[*ix] {
+                    Row::Group(_) => false,
+                    Row::Problem(group_ix, ix) => self.problem(group_ix, ix).1.point == *point,
+                })
             }
-            _ => false,
         }
     }
 
@@ -2347,6 +2385,29 @@ mod tests {
         assert_eq!(selected(cx).as_deref(), Some("b.rs (1)"));
         set_shown(&fixture, cx, Severity::Warning, false);
         assert_eq!(selected(cx).as_deref(), Some("b.rs (1)"));
+    }
+
+    #[gpui::test]
+    async fn the_selection_tells_equal_problems_apart(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        open_panel(&fixture, cx);
+        open_file(&fixture, cx, "/p/a.rs").await;
+        open_panel(&fixture, cx);
+        let bad = |line| diagnostic(line, 0, lsp::DiagnosticSeverity::ERROR, "bad");
+        publish(&fixture, cx, "/p/a.rs", vec![bad(1), bad(2)]);
+        fixture.panel.update(cx, |panel, cx| panel.select(2, cx));
+        let selected = |cx: &mut VisualTestContext| {
+            fixture.panel.read_with(cx, |panel, _| {
+                panel.selected.map(|ix| panel.row_text(panel.rows[ix]))
+            })
+        };
+        assert_eq!(selected(cx).as_deref(), Some("error: bad:3"));
+        // A line was added above both.
+        publish(&fixture, cx, "/p/a.rs", vec![bad(2), bad(3)]);
+        assert_eq!(selected(cx).as_deref(), Some("error: bad:4"));
+        // The first is solved.
+        publish(&fixture, cx, "/p/a.rs", vec![bad(3)]);
+        assert_eq!(selected(cx).as_deref(), Some("error: bad:4"));
     }
 
     fn focused(fixture: &Fixture, cx: &mut VisualTestContext) -> &'static str {
