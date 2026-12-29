@@ -37,7 +37,9 @@ Xcode notes from the work machine:
 
 ## 2. State
 
-**Update 2026-12-29 (night):** the first on-screen findings (settings rows, search indexing banner, settings saving to the wrong file) and the shared panel parts are reviewed and pushed on `ui/boards-batch-1` (`dd345ef9e2`). Production build `52291590410` was checked on screen; build `52368385759` with these fixes was started and is NOT SEEN yet. Number field saves are on hold on a local branch. Next: the on-screen check, then the Problems and TODO redesign.
+**Update 2026-12-29 (office, evening):** the settings key and the project switcher are committed on `ui/boards-batch-1`. Terminal close warning, cmd-shift-t, Problems, TODO, the WordPress, Laravel and Next.js panels and the updater for Intel Macs are written and on the branch `test/batch-2026-12-29`, clippy green, not all reviewed. Decided: Intel Mac build in the next update, Windows as its own project. The table is in the one `.claude/handoff-*.md`.
+
+**Update 2026-12-29 (home, night):** the first on-screen findings (settings rows, search indexing banner, settings saving to the wrong file) and the shared panel parts are reviewed and pushed on `ui/boards-batch-1` (`dd345ef9e2`). Production build `52291590410` was checked on screen; build `52368385759` with these fixes was started and is NOT SEEN yet. Number field saves are on hold on a local branch. Next: the on-screen check, then the Problems and TODO redesign.
 
 **Update 2026-12-28 (office, evening):** batch 1 is reviewed and committed on `ui/boards-batch-1` up to `096c416d7d`. In progress there, not reviewed: the owner's first on-screen findings (settings row alignment, indexing banner) and the shared panel parts S0 + K0. Next: finish them, then a production build on GitHub and an on-screen check. The brief is the one `.claude/handoff-*.md`. Beta.5 is on hold.
 

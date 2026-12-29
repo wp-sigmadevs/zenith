@@ -761,3 +761,12 @@ caffeinate -i ./script/bundle-mac aarch64-apple-darwin
 - **Never run the files in `Zenith.app/Contents/MacOS/` with a glob or `--help`.** `cli` treats arguments as paths and opens the default profile. Start a build with `open -g -n -a <app> --args --user-data-dir <empty folder> <project>`.
 - **`Code Signature Invalid` when starting a copied app again:** a fresh copy from the DMG started. The cause is not known; `codesign --verify` passed on the bad copy.
 - **`CARGO_INCREMENTAL=0` for one-off gate runs** saves disk: `incremental` was 14 GB of a 33 GB `target/debug` after one day.
+
+## Testing on GitHub, and cached panels (2026-12-29)
+
+- Dock panels are cached views (`crates/workspace/src/dock.rs`, `.cached()`). GPUI does not replay the accessibility nodes of a reused cached view, so a test that reads labels calls `window.refresh()` before it draws. Whether a screen reader loses a panel's labels in the running app is not reproduced.
+- GPUI tests use a 14 px UI font; board sizes need 16 px set first.
+- A focused test window makes the terminal repeat its own title, which clears a title the test has set. Run `cx.run_until_parked()` after adding the tab, before the first title.
+- A shell group such as `(a; b)` runs in a fork that keeps the shell's own arguments. Only the missing "has called exec" flag tells it from an idle shell (`PROC_FLAG_EXEC` on macOS).
+- `cargo test` stops at the first crate that does not compile, so `zenith-tests.yml` tests old and new parts in two steps. Tests enable features that hide a missing dependency; `cargo check -p zenith -p zed` shows it.
+- A GitHub job with 0 steps and the result "cancelled" found no free Mac within 15 minutes. Rerun it with `gh run rerun <id> --failed`.

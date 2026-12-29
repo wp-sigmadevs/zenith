@@ -1,25 +1,52 @@
-## Handoff — Zenith — 2026-12-29, night
+## Handoff — Zenith — 2026-12-29, evening
 
 The only brief. Before it: `git show dd345ef9e2:.claude/handoff-8f266f42-c9a1-49bb-aa3e-5b54d4cb7ecc.md`.
 
 ### Resume With
 
-> Continue Zenith from the one `.claude/handoff-*.md` on branch `ui/boards-batch-1`. First look at GitHub run 52368385759; when it is green, download the DMG and do the on-screen check under "Next" 1. Do not start the number field redesign: the owner said no to starting it on 2026-12-29.
+> Continue Zenith from the one `.claude/handoff-*.md` on branch `ui/boards-batch-1`. First read GitHub run 52505059547 (`gh run view 52505059547 -R wp-sigmadevs/zenith`); if its test job got no Mac, restart it with `gh run rerun 52505059547 --failed -R wp-sigmadevs/zenith`. Then go on with "Order of work". Run no Rust on the office Mac.
 
-### Update 2026-12-29, noon (office)
+### Update 2026-12-29, 17:40 (office Mac shut down at 18:30)
 
-- **No Rust builds or tests on the office Mac** (owner: it stops them from working). Write the code without cargo, then ONE combined test on GitHub: a snapshot commit pushed to `test/<name>` starts `.github/workflows/zenith-tests.yml` (test, clippy, app check). Finishing writer agents also run cargo through `writer-gate.sh`, so do not start them here during work hours.
-- Build `52368385759` checked on screen: settings alignment, indexing banner, saving to the project file, Tab in WordPress, Open Project, trust: fine.
-- In the tree, written, not reviewed, not committed: Problems (P-A), TODO (T-A), switcher decisions, `theme$` fix, terminal chunk 1. Snapshot `8cce54a3c5` on `test/batch-2026-12-29`, run `52458134675`. Red proofs seen: Problems 12 tests, TODO 13, switcher 3. Still owed: terminal chunk 1.
-- Afternoon: run 1 compiled, 8 tests failed; fixed. The whole-app check found `theme` missing from `zenith_todo`'s dependencies (tests hid it). Third snapshots: `8fcf267138` on `test/batch-2026-12-29`, broken on purpose `44e1d35032` on `test/batch-2026-12-29-red`.
-- Owner, 2026-12-29: snapshots, fixes and the new parts may be pushed to those two test branches without asking each time. `ui/boards-batch-1` and production builds still need a yes.
-- Being written without cargo: terminal close warning (chunk 2), W1, L1, N1.
-- Then: Opus review, one commit per part, terminal chunks 2 to 4 (`2026-12-29-terminal-close-reopen-plan.md`), W1, L1, N1, production build after the owner's yes.
-- Backup: `target/zenith-session-2026-12-29/tree-final.diff`.
+**Rules learned today**
+- **No Rust on the office Mac**: no cargo, clippy, rustc, rust-analyzer; only `rustfmt`. The `rust-analyzer-lsp` plugin is off for this project in `.claude/settings.local.json` (not in git): it had run `cargo check` on the whole workspace by itself. Another Mac needs its own choice.
+- Tests run on GitHub: a snapshot commit (temporary index, `commit-tree`, parent = previous snapshot) pushed to `test/batch-2026-12-29` starts `zenith-tests.yml`. The branch ending in `-red` holds the same code with fixes taken out and must fail. The owner allows pushes to these two branches without asking; `ui/boards-batch-1`, production builds and merges need a yes each time.
+- GitHub drops a job that finds no free Mac in 15 minutes (0 steps, "cancelled"): not a code failure, rerun with `--failed`. A push to the same branch cancels its running run.
+- With a load above 400, Supercharger's `git-safety.sh` times out and blocks: no verdict on the command. Submit the same call again; use another tool only when the owner allows it.
+
+**State of the batch.** Everything uncommitted in the tree equals snapshot `c4f776a381` on `test/batch-2026-12-29`. On another Mac: `git fetch origin test/batch-2026-12-29`, then `git restore --source=c4f776a381 --worktree -- crates assets Cargo.lock` in a clean checkout of `ui/boards-batch-1`. Run 52505059547: clippy and app check passed for all of it; the test job was still waiting for a Mac.
+
+| Part | Files | Tests | Review | Left |
+|---|---|---|---|---|
+| Settings `theme$` | committed `a36baca2cc` | green | SHIP | done |
+| Project switcher | committed `9abd37d2d1` | green | code and a11y SHIP | done |
+| Terminal: running program (chunk 1) | `crates/terminal/src/{pty_info,terminal,zenith_saved_text}.rs` | red proof 3 of 3 for the fixes, 9 before | R1 FIX, fixes written | green run, R2 on the fix diff |
+| Problems (P-A) | `crates/zenith_problems` | fixes not run | code SHIP, a11y FIX, fixes written | green run, red proof of the fixes, R2 |
+| TODO (T-A) | `crates/zenith_todo` | fixes not run | code FIX, a11y FIX, fixes written | same |
+| WordPress W1, Laravel L1, Next.js N1 | `crates/zenith_{wordpress,laravel,nextjs}`, `assets/keymaps/zenith.json` | first version green, fixes not run | R1 FIX, fixes written | green run, red proof of all new tests, R2 |
+| Close warning (chunk 2) | `crates/terminal_view/src/zenith_agent_tab*`, `crates/workspace/src/pane.rs`, `crates/settings_content/src/zenith.rs` | green, red proof seen | none: the reviewer stalled twice (API) | Opus R1 (T2) |
+| cmd-shift-t (chunk 3) | `crates/terminal_view/src/{zenith_reopen,zenith_restore,zenith_restore_text,terminal_view,terminal_panel}.rs` | green, red proof seen | security SHIP with one SHOULD | the SHOULD, Opus code R1 |
+| Updater picks the processor (A1) | `crates/zenith_about`, `Cargo.lock` | compiles, red proof seen, green run pending | security SHIP | Opus code R1 |
+
+Red proof: run 52503509986 (`309f7d7147`), 46 of 46 targeted tests failed on their own assertion. Break script: `target/zenith-session-2026-12-29/break2.py` (this Mac only; run it on a copy, never on the repo).
+
+**The SHOULD for cmd-shift-t:** a local shell closed in a remote project comes back as a shell on the server. Do not remember such a tab (about 6 lines in `remember`, plus a remote test row). Also drop kept text of workspaces that are gone (`keep`).
+
+**Order of work**
+1. Run 52505059547 green, or fix what it shows.
+2. The cmd-shift-t SHOULD. A file row at the project root is spoken "a.txt, a.txt, 2 items": leave the path out when it equals the name.
+3. Reviews from the table (Opus), then one commit per part, by path.
+4. Break script for Problems, TODO and the three panels; push it to the red branch.
+5. Chunk 4 (quit guard uses `running_program`), chunk 5 (docs), of `2026-12-29-terminal-close-reopen-plan.md`.
+6. Intel Mac: A2 to A5 of `2026-12-29-intel-mac-and-windows-plan.md`. Switch starts at `beta`. Tester: a MacBook Pro 15" mid 2015 with macOS 12; send a checklist with the file. No Intel DMG to anyone without A1 in it.
+7. Windows: only the plan so far. Show the owner before pushing the trial compile.
+8. Ask for a production build, then look at it: side docks at 240 to 360 px, light theme, keyboard, VoiceOver, boards. Then ux-reviewer.
+
+**Open, not fixed:** Copy Link on the nine settings whose key ends in `$` opens an empty page (`settings_ui.rs:796`, `:1585`; suggested for this batch); Laravel's route parser misses multi-line `->name()`, `Route::middleware(..)->get`, `resource`, `match`; Next.js reads only `app/` and `src/app/` at the folder root; TODO: saving during a full scan can bring old rows back; toolbars do not wrap in a side dock.
 
 ### Start With
 
-none. Then `git status --short`, `git log --oneline -5`, `gh run view 52368385759 -R wp-sigmadevs/zenith`.
+none. Then `git status --short`, `git log --oneline -5`, `gh run view 52505059547 -R wp-sigmadevs/zenith`.
 
 ### Done
 
@@ -30,15 +57,9 @@ none. Then `git status --short`, `git log --oneline -5`, `gh run view 5236838575
 
 ### In Flight
 
-- Production build `52368385759` of `dd345ef9e2` (`profile=release`), started on the owner's word. It was still queued when this was written.
-- Number field saves: local branch `wip/number-field-saves` (`18549e49fd`), NOT pushed, NOT for merge, on hold. See "Rejected".
-
-### Next
-
-1. Build green: `gh run download 52368385759 -R wp-sigmadevs/zenith -n Zenith-aarch64-dmg -D <new empty folder>`, compare the checksum, then check on screen: Tab in the four panels, number text after a theme change, sub-row dropdown edge, search indexing banner, settings saving to the file shown. Also still unseen: boards in detail, narrow windows, full keyboard use. Then ux-reviewer (Opus).
-2. Problems and TODO (P-A and T-A). Include: no Tab or arrow keys in TODO, no Escape in Problems.
-3. Terminal (owner, 2026-12-29): warning before closing a busy terminal, then cmd-shift-t to reopen a closed one. Then WordPress, Laravel, Next.js (W1, L1, N1), then Local History, Scratches, Agent review, dialog chunk C.
-4. Merge into `ui/00-design-tokens` on the owner's word. Beta.5 on hold.
+- See the table above.
+- Number field saves: local branch `wip/number-field-saves` (`18549e49fd`) on the home Mac, NOT pushed, NOT for merge, on hold. See "Rejected".
+- Later: Local History, Scratches, Agent review, dialog chunk C. Merge into `ui/00-design-tokens` on the owner's word. Beta.5 on hold.
 
 ### Decisions Made (owner)
 
