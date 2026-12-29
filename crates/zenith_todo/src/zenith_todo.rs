@@ -1356,12 +1356,15 @@ impl TodoPanel {
     fn row_label(&self, row: &Row, cx: &App) -> String {
         match row {
             Row::Group(key, count) if self.group_by == GroupBy::File => {
+                let name = group_name(key, self.group_by);
                 let path = self.file_path(key, cx).unwrap_or_else(|| key.clone());
-                format!(
-                    "{}, {path}, {}",
-                    group_name(key, self.group_by),
-                    items_label(*count)
-                )
+                let items = items_label(*count);
+                // At the root of the project the path is the name.
+                if path == name {
+                    format!("{name}, {items}")
+                } else {
+                    format!("{name}, {path}, {items}")
+                }
             }
             Row::Group(..) => self.row_text(row),
             Row::Item(ix) => {
@@ -2904,7 +2907,7 @@ mod tests {
     async fn tab_walks_the_controls_in_the_boards_order(cx: &mut gpui::TestAppContext) {
         let (_, panel, cx) = panel_fixture(cx).await;
         load_keymaps(cx);
-        assert_eq!(focused_label(cx), "a.txt, a.txt, 2 items");
+        assert_eq!(focused_label(cx), "a.txt, 2 items");
         let mut walked = Vec::new();
         for _ in 0..13 {
             press(cx, "tab");
@@ -2925,12 +2928,12 @@ mod tests {
                 "shortcut: 0",
                 "@todo 0",
                 "Filter text",
-                "a.txt, a.txt, 2 items",
+                "a.txt, 2 items",
             ]
         );
         press(cx, "tab");
         press(cx, "shift-tab");
-        assert_eq!(focused_label(cx), "a.txt, a.txt, 2 items");
+        assert_eq!(focused_label(cx), "a.txt, 2 items");
         assert_eq!(panel.read_with(cx, |panel, _| panel.selected), Some(0));
     }
 
@@ -3031,7 +3034,7 @@ mod tests {
         panel.read_with(cx, |panel, cx| {
             assert_eq!(panel.filter.read(cx).text(cx), "");
         });
-        assert_eq!(focused_label(cx), "a.txt, a.txt, 2 items");
+        assert_eq!(focused_label(cx), "a.txt, 2 items");
     }
 
     #[gpui::test]
@@ -3112,7 +3115,7 @@ mod tests {
         let (_, panel, cx) = panel_fixture(cx).await;
         set_blame(&panel, cx);
         panel.read_with(cx, |panel, cx| {
-            assert_eq!(panel.row_label(&panel.rows[0], cx), "a.txt, a.txt, 2 items");
+            assert_eq!(panel.row_label(&panel.rows[0], cx), "a.txt, 2 items");
             assert_eq!(
                 panel.row_label(&panel.rows[1], cx),
                 "TODO: one, line 1, Nadia Karim, 143 days old, stale"
@@ -3213,6 +3216,10 @@ mod tests {
             assert_eq!(
                 panel.file_path(&key, cx).as_deref(),
                 Some("includes/Core/Assets.php")
+            );
+            assert_eq!(
+                panel.row_label(&panel.rows[0], cx),
+                "Assets.php, includes/Core/Assets.php, 1 item"
             );
         });
     }
@@ -3418,7 +3425,7 @@ mod tests {
             cx.run_until_parked();
         };
         // From a control, the filter and the list.
-        for label in ["Refresh", "Filter text", "a.txt, a.txt, 2 items"] {
+        for label in ["Refresh", "Filter text", "a.txt, 2 items"] {
             focus_panel(cx);
             tab_to(cx, label);
             press(cx, "escape");
