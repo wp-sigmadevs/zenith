@@ -26,7 +26,7 @@ none. Then `git status --short`, `git log --oneline -5`, `gh run view 5236838575
 
 1. Build green: `gh run download 52368385759 -R wp-sigmadevs/zenith -n Zenith-aarch64-dmg -D <new empty folder>`, compare the checksum, then check on screen: Tab in the four panels, number text after a theme change, sub-row dropdown edge, search indexing banner, settings saving to the file shown. Also still unseen: boards in detail, narrow windows, full keyboard use. Then ux-reviewer (Opus).
 2. Problems and TODO (P-A and T-A). Include: no Tab or arrow keys in TODO, no Escape in Problems.
-3. WordPress, Laravel, Next.js (W1, L1, N1), then Local History, Scratches, Agent review, dialog chunk C.
+3. Terminal (owner, 2026-12-29): warning before closing a busy terminal, then cmd-shift-t to reopen a closed one. Then WordPress, Laravel, Next.js (W1, L1, N1), then Local History, Scratches, Agent review, dialog chunk C.
 4. Merge into `ui/00-design-tokens` on the owner's word. Beta.5 on hold.
 
 ### Decisions Made (owner)

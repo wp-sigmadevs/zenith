@@ -22,3 +22,9 @@ Not asked yet: `fixable: false` in 8 Problems test literals; running `php artisa
 - Two open projects with the same folder name: show the path.
 - A second project in the same window says "Switch to project", not "Switch to window".
 - The first recent project is preselected, as on board 15.
+
+## 2026-12-29 (owner): terminal, from user feedback
+
+- Closing a terminal that is still running a program asks first; an idle one closes at once.
+- cmd-shift-t in a terminal reopens the last closed terminal: same folder, tab name and old text, new shell. The text of closed tabs is kept in memory only, until quit. In the editor the shortcut keeps reopening files.
+- Both belong to this batch, after the Problems and TODO panels. The warning comes first.
