@@ -29,9 +29,9 @@ Based on HEAD `ca8ef09b72` plus the uncommitted row and header work, treated as 
    - Create the `TextField` lazily in `render`, so `new(..)` keeps its signature and existing tests still compile.
    - Set its text from the current query **before** subscribing. The WordPress fixture calls `set_search_query("zz_")` with no window.
 2. **Focus:**
-   - Move `track_focus(&self.focus_handle)` from the root to an always-rendered list container, as a tab stop. It holds the list or the empty state.
+   - Corrected 2026-12-29: `focus_handle` stays on the root, because the workspace asks it whether the panel has focus and the filter must count. A second handle, `list_focus`, is the tab stop on an always-rendered list container that holds the list or the empty state. The root handle forwards to it, and `Panel::activation_focus_handle` returns it.
    - Keep `key_context` and the action handlers on the root.
-   - Existing `focus_handle(cx).is_focused(window)` tests should then hold.
+   - Existing `focus_handle(cx).is_focused(window)` tests check `list_focus` instead.
 3. **Tab:** handlers call `window.focus_next(cx)` / `window.focus_prev(cx)`. A panel is not modal, so Tab leaves at its ends (precedent `crates/zenith_deploy/src/panel.rs:2206-2208`). Do not use `move_focus`.
 4. **Tab order:** section tabs, filter, re-index, chips, list.
 5. **Keys in the filter:**
