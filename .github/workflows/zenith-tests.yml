@@ -1,7 +1,8 @@
 # Test the crates of a Zenith batch on GitHub, so that no Mac of ours has to compile them.
 #
 # Trigger: a push to a `test/**` branch. Such a branch is a snapshot for this run, never a base for work or a merge.
-# A new batch edits CRATES below in its own snapshot.
+# A new batch edits CRATES below in its own snapshot. A branch ending in `-red` holds code broken on purpose, to show that
+# its tests fail: it only runs the tests.
 #
 # Safety: read-only token, no secrets, no artifacts, no release; actions pinned to a full commit SHA (the same pins as
 # build-mac-dmg.yml).
@@ -33,7 +34,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        job: [test, clippy, app]
+        # Two jobs, not three: GitHub drops a job that finds no free Mac in 15 minutes.
+        job: ${{ endsWith(github.ref, '-red') && fromJSON('["test"]') || fromJSON('["test", "lint"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -72,9 +74,9 @@ jobs:
         run: cargo test --locked --no-fail-fast $CRATES
 
       - name: Clippy
-        if: matrix.job == 'clippy'
+        if: matrix.job == 'lint'
         run: cargo clippy --locked $CRATES --all-targets -- -D warnings
 
       - name: Check the app
-        if: matrix.job == 'app'
+        if: ${{ !cancelled() && matrix.job == 'lint' }}
         run: cargo check --locked -p zenith -p zed
