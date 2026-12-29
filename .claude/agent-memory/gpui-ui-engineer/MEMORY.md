@@ -61,3 +61,4 @@
 - [Settings unset bool facts](gpui-settings-unset-bool-facts.md) — debug "NO DEFAULT" gate hides switch for default-less keys; test via SettingsPageItem::render
 - [Picker close facts](gpui-picker-close-facts.md) — emit DismissEvent in confirm, open on key release, editor::init in tests (settings_ui)
 - [Custom row facts](gpui-custom-row-facts.md) — mouse-down focus, aria state, footer Tab context, name plus location widths, separator colour (board batch)
+- [List panel a11y facts](gpui-list-panel-a11y-facts.md) — active descendant, status role, Escape without `menu`, container width, reading labels in tests (2026-12-29)
