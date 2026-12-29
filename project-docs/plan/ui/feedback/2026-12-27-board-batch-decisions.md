@@ -28,3 +28,5 @@ Not asked yet: `fixable: false` in 8 Problems test literals; running `php artisa
 - Closing a terminal that is still running a program asks first; an idle one closes at once.
 - cmd-shift-t in a terminal reopens the last closed terminal: same folder, tab name and old text, new shell. The text of closed tabs is kept in memory only, until quit. In the editor the shortcut keeps reopening files.
 - Both belong to this batch, after the Problems and TODO panels. The warning comes first.
+- Plan: `2026-12-29-terminal-close-reopen-plan.md`. Its four questions, all answered yes: (1) quitting and closing a window use the new check too (chunk 4); (2) everything asks except tmux, screen, less, more, man, top and htop, and an idle Claude or Codex asks when its tab closes; (3) Enter stays Cancel here and Quit in the quit question; (4) a tab closed by `exit` can be reopened.
+- The lines the plan names in Zed's `pane.rs`, `terminal_view.rs`, `terminal_panel.rs` and `workspace.rs` are approved.
