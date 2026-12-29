@@ -13,10 +13,11 @@ use file_icons::FileIcons;
 use fs::Fs;
 use git::{blame::BlameEntry, repository::DiffType};
 use gpui::{
-    Action, AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity,
-    EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Global, HighlightStyle,
-    IntoElement, ParentElement, Pixels, PromptLevel, Render, Role, ScrollStrategy, Stateful,
-    Styled, Task, UniformListScrollHandle, WeakEntity, Window, actions, px, uniform_list,
+    Action, Anchor as Corner, AnyElement, App, AppContext as _, Context, Entity, EntityId,
+    EventEmitter, FocusHandle, Focusable, FontWeight, Global, HighlightStyle, Hsla, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, PromptLevel, Render, Role, ScrollStrategy, Styled,
+    Subscription, Task, UniformListScrollHandle, WeakEntity, Window, actions, container_query, px,
+    relative, uniform_list,
 };
 use language::{Buffer, BufferEvent, BufferSnapshot};
 use project::{
@@ -28,13 +29,18 @@ use project::{
 use regex::{Regex, RegexBuilder};
 use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore, ZenithTodoScope};
 use text::{Anchor, Point, ToOffset as _, ToPoint as _};
-use ui::{ButtonLike, ContextMenu, DropdownMenu, DropdownStyle, IconPosition, Tooltip, prelude::*};
+use theme::Theme;
+use time::{OffsetDateTime, UtcOffset};
+use ui::{ContextMenu, IconPosition, PopoverMenu, prelude::*};
 use util::{ResultExt as _, paths::PathMatcher};
 use workspace::{
     Workspace,
     dock::{DockPosition, Panel, PanelEvent, RailsActive},
 };
-use zenith_ui::tokens as T;
+use zenith_ui::{
+    Count, EmptyState, FocusNextControl, FocusPreviousControl, FocusRingExt as _, Segmented,
+    Select, TextField, Tone, ToolSwitch, ZButton, move_focus, tokens as T, tool_chevron, tool_row,
+};
 
 actions!(
     zenith_todo,
@@ -145,7 +151,7 @@ pub fn init(cx: &mut App) {
         if !TodoSettings::get_global(cx).enabled {
             return;
         }
-        let panel = cx.new(|cx| TodoPanel::new(workspace, cx));
+        let panel = cx.new(|cx| TodoPanel::new(workspace, window, cx));
         workspace.add_panel(panel, window, cx);
     })
     .detach();
@@ -198,14 +204,159 @@ fn is_comment(snapshot: &BufferSnapshot, offset: usize, line_prefix: &str) -> bo
         || has_comment_marker(line_prefix)
 }
 
-/// Theme colour slot per marker: 0 error, 1 warning, 2 info, 3 hint.
+/// Colour slot per marker: 0 FIXME, 1 HACK, 2 TODO, 3 shortcut and custom markers, 4 XXX,
+/// 5 @todo.
 fn colour_class(label: &str) -> usize {
     match label {
-        "FIXME" | "XXX" => 0,
+        "FIXME" => 0,
         "HACK" => 1,
-        "TODO" | "@TODO" => 2,
+        "TODO" => 2,
+        "XXX" => 4,
+        "@TODO" => 5,
         _ => 3,
     }
+}
+
+const COLOUR_CLASSES: usize = 6;
+
+/// Board 33's colour of a slot: the swatch, and the base of the tag and editor washes.
+fn marker_colour(class: usize, theme: &Theme) -> Hsla {
+    let colors = theme.colors();
+    let status = theme.status();
+    match class {
+        0 => Tone::Error.mark(theme),
+        1 => status.warning,
+        2 => colors.text_accent,
+        4 => colors.text_muted,
+        5 => T::rgb(T::LANG_HTTP),
+        _ => status.success,
+    }
+}
+
+/// How a marker is written on the board: `@todo` and `shortcut:` keep their spelling.
+fn display_label(label: &str) -> SharedString {
+    match label {
+        "SHORTCUT" => "shortcut:".into(),
+        "@TODO" => "@todo".into(),
+        other => other.to_string().into(),
+    }
+}
+
+/// The markers that get a switch, in board order: every configured pattern that is a plain
+/// word, and every marker found.
+fn switch_labels<'a>(
+    patterns: &[String],
+    found: impl Iterator<Item = &'a SharedString>,
+) -> Vec<SharedString> {
+    const ORDER: [&str; 6] = ["TODO", "FIXME", "HACK", "XXX", "SHORTCUT", "@TODO"];
+    let mut configured: Vec<&str> = patterns
+        .iter()
+        .map(String::as_str)
+        .filter(|pattern| !pattern.trim().is_empty())
+        .collect();
+    if configured.is_empty() {
+        configured = DEFAULT_PATTERNS.to_vec();
+    }
+    let mut labels: Vec<SharedString> = configured
+        .into_iter()
+        .filter_map(|pattern| {
+            let word = pattern.replace(r"\b", "");
+            let plain = !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "@:_-".contains(c));
+            plain.then(|| pattern_label(&word))
+        })
+        .chain(found.cloned())
+        .collect();
+    let rank = |label: &SharedString| {
+        ORDER
+            .iter()
+            .position(|known| *known == label.as_ref())
+            .unwrap_or(ORDER.len())
+    };
+    labels.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.cmp(b)));
+    labels.dedup();
+    labels
+}
+
+/// A comment line without its comment syntax and leading marker. A marker inside a sentence
+/// stays, so the sentence still reads.
+fn display_text(line: &str, start: usize, end: usize) -> String {
+    let before = line.get(..start).unwrap_or_default();
+    let indent = before.len() - before.trim_start().len();
+    let body_start = if before.trim_start().starts_with('*') {
+        indent + 1
+    } else {
+        // The first and the last of each opener, as (start, end).
+        let openers: Vec<(usize, usize)> = ["//", "#", "/*", "<!--", "{#"]
+            .iter()
+            .flat_map(|opener| {
+                before
+                    .match_indices(opener)
+                    .find(|(index, _)| !inside_string(&before[..*index]))
+                    .into_iter()
+                    .chain(
+                        before
+                            .rmatch_indices(opener)
+                            .next()
+                            .filter(|(index, _)| !inside_string(&before[..*index])),
+                    )
+                    .map(|(index, opener)| (index, index + opener.len()))
+            })
+            .collect();
+        // The opener right before the marker wins. Otherwise the earliest one, where a `#`
+        // followed by a letter or digit (`#333`, `this.#n`) is code, not a comment.
+        openers
+            .iter()
+            .filter(|(_, body)| {
+                before.get(*body..).is_some_and(|between| {
+                    between
+                        .chars()
+                        .all(|c| matches!(c, '*' | '!' | '/') || c.is_whitespace())
+                })
+            })
+            .max()
+            .or_else(|| {
+                openers
+                    .iter()
+                    .filter(|(index, body)| {
+                        before.get(*index..*body) != Some("#")
+                            || !before
+                                .get(*body..)
+                                .is_some_and(|rest| rest.starts_with(char::is_alphanumeric))
+                    })
+                    .min()
+            })
+            .map_or(0, |&(_, body)| body)
+    };
+    let without_closer = |text: &str| {
+        let text = text.trim();
+        ["*/", "-->", "#}"]
+            .iter()
+            .find_map(|closer| text.strip_suffix(closer))
+            .unwrap_or(text)
+            .trim()
+            .to_string()
+    };
+    let skip = |c: char| matches!(c, '*' | '!' | '/') || c.is_whitespace();
+    let lead = line
+        .get(body_start..start)
+        .unwrap_or_default()
+        .trim_matches(skip);
+    if lead.is_empty() {
+        let after = without_closer(line.get(end..).unwrap_or_default());
+        let after = after.trim_start_matches(':').trim_start();
+        let after = after.strip_prefix("- ").unwrap_or(after);
+        if !after.is_empty() {
+            return after.to_string();
+        }
+    }
+    without_closer(
+        line.get(body_start..)
+            .unwrap_or_default()
+            .trim_start_matches(skip),
+    )
 }
 
 /// Byte ranges and colour classes of the markers inside comments.
@@ -311,10 +462,13 @@ fn apply_markers(
     markers: Vec<(Range<Anchor>, usize)>,
     cx: &mut Context<Editor>,
 ) {
-    let status = cx.theme().status();
-    let colours = [status.error, status.warning, status.info, status.hint];
     let multibuffer_snapshot = editor.buffer().read(cx).snapshot(cx);
-    for (class, colour) in colours.into_iter().enumerate() {
+    let background = cx.theme().colors().editor_background;
+    for class in 0..COLOUR_CLASSES {
+        let mark = marker_colour(class, cx.theme());
+        // Board 33: a 20 % wash behind the marker, the text readable on it.
+        let wash = mark.opacity(0.2);
+        let colour = T::readable_on(mark, T::composite(wash, background));
         let ranges: Vec<_> = markers
             .iter()
             .filter(|(_, marker_class)| *marker_class == class)
@@ -334,7 +488,8 @@ fn apply_markers(
                 ranges,
                 HighlightStyle {
                     color: Some(colour),
-                    font_weight: Some(FontWeight::BOLD),
+                    background_color: Some(wash),
+                    font_weight: Some(FontWeight::SEMIBOLD),
                     ..HighlightStyle::default()
                 },
                 cx,
@@ -343,9 +498,17 @@ fn apply_markers(
     }
 }
 
-/// The group name for a matched marker: `todo:` and `Todo` both group under `TODO`.
+/// The group name for a matched marker: `todo:` and `Todo` both group under `TODO`. Only the
+/// leading marker word counts, so a pattern that matches past it (`TODO.*`) makes one group.
 fn pattern_label(matched: &str) -> SharedString {
-    matched.trim_end_matches(':').to_uppercase().into()
+    let end = matched
+        .find(|c: char| !(c.is_alphanumeric() || "@_-".contains(c)))
+        .unwrap_or(matched.len());
+    let word = match matched.get(..end) {
+        Some(word) if !word.is_empty() => word,
+        _ => matched.trim_end_matches(':'),
+    };
+    word.to_uppercase().into()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -361,32 +524,15 @@ enum GroupBy {
     Pattern,
 }
 
-/// A node of the tree that can be collapsed.
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Node {
-    Summary,
-    Project,
-    Group(SharedString),
-}
-
 /// One visible line of the tree; `Item` indexes `TodoPanel::items`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Row {
-    Summary,
-    Project,
     Group(SharedString, usize),
     Item(usize),
 }
 
-/// Content inset of a top-level row inside its slot: board `.row` 10 px less the slot's 6 px.
-const ROW_PADDING: f32 = 4.;
-/// Board 33: a marker line starts 34 px right of its file row.
-const ITEM_STEP: f32 = 34.;
-const STRIP_WIDTH: f32 = 36.;
-const ITEM_INDENT: f32 = 20.;
-
-/// The top row: "Found 12 TODO items in 2 files", or what replaces it while scanning or
-/// when there is nothing to scan.
+/// "Found 12 TODO items in 2 files", or what replaces it while scanning or when there is
+/// nothing to scan.
 fn summary_text(
     items: usize,
     files: usize,
@@ -428,46 +574,101 @@ fn items_label(count: usize) -> String {
     }
 }
 
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// The second line of the "filtered empty" state.
+fn hidden_text(items: usize, files: usize) -> String {
+    format!(
+        "{} in {} {} hidden by the active filters.",
+        plural(items, "item", "items"),
+        plural(files, "file", "files"),
+        if items == 1 { "is" } else { "are" }
+    )
+}
+
 struct TodoItem {
     buffer: Entity<Buffer>,
     path: SharedString,
+    /// The path inside its worktree, as the file row shows it.
+    relative: SharedString,
     anchor: Anchor,
     row: u32,
     pattern: SharedString,
     text: SharedString,
+    /// `text` without comment syntax and marker, as the row draws it.
+    display: SharedString,
     /// Author and unix time of the line, once the file is blamed.
     blame: Option<(SharedString, i64)>,
 }
 
-/// How recently a TODO line was last changed, for the age chips.
+const DAY: i64 = 24 * 60 * 60;
+
+/// When a TODO line was last changed, for the age filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Age {
     Any,
     Week,
     Month,
+    #[cfg(test)]
     Year,
+    OlderThan90Days,
+    OlderThanYear,
 }
 
 impl Age {
-    const CHIPS: [(Age, &'static str); 4] = [
+    const MENU: [(Age, &'static str); 5] = [
         (Age::Any, "Any"),
-        (Age::Week, "7 d"),
-        (Age::Month, "30 d"),
-        (Age::Year, "1 y"),
+        (Age::Week, "Last 7 days"),
+        (Age::Month, "Last 30 days"),
+        (Age::OlderThan90Days, "Older than 90 days"),
+        (Age::OlderThanYear, "Older than 1 year"),
     ];
 
     fn max_seconds(self) -> Option<i64> {
-        const DAY: i64 = 24 * 60 * 60;
         match self {
-            Age::Any => None,
             Age::Week => Some(7 * DAY),
             Age::Month => Some(30 * DAY),
+            #[cfg(test)]
             Age::Year => Some(365 * DAY),
+            Age::Any | Age::OlderThan90Days | Age::OlderThanYear => None,
+        }
+    }
+
+    /// The age a line has to be over.
+    fn min_seconds(self) -> Option<i64> {
+        match self {
+            Age::OlderThan90Days => Some(90 * DAY),
+            Age::OlderThanYear => Some(365 * DAY),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        Self::MENU
+            .iter()
+            .find(|(age, _)| *age == self)
+            .map_or("Any", |(_, label)| label)
+    }
+
+    /// The text after "Age: " on the removable chip.
+    fn chip(self) -> &'static str {
+        match self {
+            Age::OlderThan90Days => "> 90 days",
+            Age::OlderThanYear => "> 1 year",
+            other => other.label(),
         }
     }
 }
 
-const NOT_COMMITTED: &str = "Not Committed Yet";
+/// Whole days since `time`, and whether that is stale (over 90).
+fn age_days(time: i64, now: i64) -> (i64, bool) {
+    let days = (now - time).max(0) / DAY;
+    (days, days > 90)
+}
+
+const NOT_COMMITTED: &str = "Not committed yet";
 
 fn unix_now() -> i64 {
     SystemTime::now()
@@ -502,6 +703,7 @@ fn passes_filters(
     };
     author.is_none_or(|author| item_author.as_ref() == author)
         && age.max_seconds().is_none_or(|max| now - time <= max)
+        && age.min_seconds().is_none_or(|min| now - time > min)
 }
 
 /// A file's blame and the buffer version it was taken at; `None` entries mean the file
@@ -520,7 +722,21 @@ pub struct TodoPanel {
     group_by: GroupBy,
     items: Vec<TodoItem>,
     rows: Vec<Row>,
-    collapsed: HashSet<Node>,
+    /// Group keys that are collapsed.
+    collapsed: HashSet<SharedString>,
+    /// Items that pass the filters, set in `rebuild_rows`.
+    visible: Vec<usize>,
+    /// The pattern row's switches and their counts, set in `rebuild_rows`.
+    switches: Vec<(SharedString, usize)>,
+    /// Markers switched off in the pattern row.
+    hidden_patterns: HashSet<SharedString>,
+    filter: Entity<TextField>,
+    text_filter: String,
+    /// The list's own Tab stop; the row keys are handled there.
+    list_focus: FocusHandle,
+    /// The time of the last finished scan.
+    updated: Option<SharedString>,
+    _subscriptions: [Subscription; 2],
     selected: Option<usize>,
     scroll_handle: UniformListScrollHandle,
     scanned: bool,
@@ -536,7 +752,7 @@ pub struct TodoPanel {
 }
 
 impl TodoPanel {
-    fn new(workspace: &Workspace, cx: &mut Context<Self>) -> Self {
+    fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let project = workspace.project().clone();
         let buffer_store = project.read(cx).buffer_store().clone();
         cx.subscribe(&buffer_store, |_, _, event, cx| {
@@ -576,15 +792,48 @@ impl TodoPanel {
             })
             .detach();
         }
+        let focus_handle = cx.focus_handle();
+        let list_focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        let forward_focus = cx.on_focus(&focus_handle, window, |this, window, cx| {
+            window.focus(&this.list_focus, cx);
+        });
+        let filter = cx.new(|cx| {
+            TextField::filter(window, cx, "Filter text")
+                .aria_label("Filter text")
+                .tab_index(0)
+        });
+        let panel = cx.weak_entity();
+        let filter_changed = filter.update(cx, |filter, cx| {
+            filter.on_change(
+                move |text, _, cx| {
+                    panel
+                        .update(cx, |panel, cx| panel.set_text_filter(text, cx))
+                        .log_err();
+                },
+                window,
+                cx,
+            )
+        });
         Self {
             project,
             workspace: workspace.weak_handle(),
             fs: workspace.app_state().fs.clone(),
-            focus_handle: cx.focus_handle(),
+            focus_handle,
+            list_focus,
+            filter,
+            text_filter: String::new(),
+            visible: Vec::new(),
+            switches: switch_labels(&settings.patterns, std::iter::empty())
+                .into_iter()
+                .map(|label| (label, 0))
+                .collect(),
+            hidden_patterns: HashSet::default(),
+            updated: None,
+            _subscriptions: [forward_focus, filter_changed],
             scope: settings.scope,
             group_by: GroupBy::File,
             items: Vec::new(),
-            rows: vec![Row::Summary],
+            rows: Vec::new(),
             collapsed: HashSet::new(),
             selected: Some(0),
             scroll_handle: UniformListScrollHandle::new(),
@@ -722,6 +971,14 @@ impl TodoPanel {
         });
     }
 
+    /// An explicit Refresh: a commit changes blame but not the buffer version, so the cached
+    /// blame goes too.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.blame_task = Task::ready(());
+        self.blame.clear();
+        self.rescan(cx);
+    }
+
     /// After a save, searches only the saved file and swaps its rows in place.
     fn rescan_buffer(&mut self, buffer: Entity<Buffer>, cx: &mut Context<Self>) {
         let buffer_id = buffer.entity_id();
@@ -737,7 +994,8 @@ impl TodoPanel {
         if !in_scope {
             self.items
                 .retain(|item| item.buffer.entity_id() != buffer_id);
-            cx.notify();
+            // The rows index into `items`.
+            self.rebuild_rows(cx);
             return;
         }
         let Ok(search) = self.search(Some(vec![buffer]), cx) else {
@@ -776,6 +1034,11 @@ impl TodoPanel {
         self.limit_reached = limit_reached;
         self.message = message;
         self.scanning = false;
+        if self.message.is_none() {
+            let offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+            let now = OffsetDateTime::now_utc().to_offset(offset);
+            self.updated = Some(time_format::format_time(now).into());
+        }
         self.apply_blame(cx);
         self.refresh_blame(cx);
         self.rebuild_rows(cx);
@@ -856,63 +1119,113 @@ impl TodoPanel {
         self.rebuild_rows(cx);
     }
 
-    /// Indices of the items that pass the author and age filters.
-    fn visible(&self) -> Vec<usize> {
+    fn set_text_filter(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.text_filter = text.to_lowercase();
+        self.rebuild_rows(cx);
+    }
+
+    fn toggle_pattern(&mut self, label: SharedString, cx: &mut Context<Self>) {
+        // A marker with no items reads as off and has nothing to switch.
+        if !self.items.iter().any(|item| item.pattern == label) {
+            return;
+        }
+        if !self.hidden_patterns.remove(&label) {
+            self.hidden_patterns.insert(label);
+        }
+        self.rebuild_rows(cx);
+    }
+
+    fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.author_filter = None;
+        self.age_filter = Age::Any;
+        self.hidden_patterns.clear();
+        self.text_filter.clear();
+        self.filter
+            .update(cx, |filter, cx| filter.set_text("", window, cx));
+        window.focus(&self.list_focus, cx);
+        self.rebuild_rows(cx);
+    }
+
+    /// Indices of the items that pass every filter.
+    fn filtered(&self) -> Vec<usize> {
         let now = unix_now();
         self.items
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                passes_filters(
-                    item.blame.as_ref(),
-                    self.author_filter.as_deref(),
-                    self.age_filter,
-                    now,
-                )
+                !self.hidden_patterns.contains(&item.pattern)
+                    && (self.text_filter.is_empty()
+                        || item.display.to_lowercase().contains(&self.text_filter))
+                    && passes_filters(
+                        item.blame.as_ref(),
+                        self.author_filter.as_deref(),
+                        self.age_filter,
+                        now,
+                    )
             })
             .map(|(ix, _)| ix)
             .collect()
     }
 
+    fn file_count<'a>(items: impl Iterator<Item = &'a TodoItem>) -> usize {
+        items.map(|item| &item.path).collect::<HashSet<_>>().len()
+    }
+
     fn summary(&self) -> String {
-        let visible = self.visible();
-        let files = visible
-            .iter()
-            .map(|&ix| &self.items[ix].path)
-            .collect::<HashSet<_>>()
-            .len();
         summary_text(
-            visible.len(),
-            files,
+            self.visible.len(),
+            Self::file_count(self.visible.iter().map(|&ix| &self.items[ix])),
             self.limit_reached,
             self.scanning,
             self.message.as_deref(),
         )
     }
 
+    /// The text beside Refresh.
+    fn status_text(&self) -> Option<String> {
+        if self.scanning {
+            Some("Scanning…".to_string())
+        } else if self.limit_reached {
+            Some(self.summary())
+        } else {
+            self.updated
+                .as_ref()
+                .map(|time| format!("Updated {time} on save"))
+        }
+    }
+
     fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
-        let mut rows = vec![Row::Summary];
-        let groups = self.groups();
-        if !groups.is_empty() && !self.collapsed.contains(&Node::Summary) {
-            rows.push(Row::Project);
-            if !self.collapsed.contains(&Node::Project) {
-                for (key, indices) in groups {
-                    rows.push(Row::Group(key.clone(), indices.len()));
-                    if !self.collapsed.contains(&Node::Group(key)) {
-                        rows.extend(indices.into_iter().map(Row::Item));
-                    }
-                }
+        self.visible = self.filtered();
+        let mut counts: HashMap<&SharedString, usize> = HashMap::new();
+        for item in &self.items {
+            *counts.entry(&item.pattern).or_default() += 1;
+        }
+        self.switches = switch_labels(
+            &TodoSettings::get_global(cx).patterns,
+            counts.keys().copied(),
+        )
+        .into_iter()
+        .map(|label| {
+            let count = counts.get(&label).copied().unwrap_or_default();
+            (label, count)
+        })
+        .collect();
+        let mut rows = Vec::new();
+        for (key, indices) in self.groups() {
+            rows.push(Row::Group(key.clone(), indices.len()));
+            if !self.collapsed.contains(&key) {
+                rows.extend(indices.into_iter().map(Row::Item));
             }
         }
         self.rows = rows;
-        let last = self.rows.len() - 1;
-        self.selected = self.selected.map(|ix| ix.min(last));
+        let last = self.rows.len().saturating_sub(1);
+        self.selected = Some(self.selected.map_or(0, |ix| ix.min(last)));
         cx.notify();
     }
 
-    fn toggle_node(&mut self, node: Node, cx: &mut Context<Self>) {
-        if !self.collapsed.remove(&node) {
-            self.collapsed.insert(node);
+    fn toggle_node(&mut self, key: SharedString, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(&key) {
+            self.collapsed.insert(key);
         }
         self.rebuild_rows(cx);
     }
@@ -923,7 +1236,7 @@ impl TodoPanel {
     }
 
     fn collapse_all(&mut self, _: &CollapseAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.collapsed = self.groups().into_keys().map(Node::Group).collect();
+        self.collapsed = self.groups().into_keys().collect();
         self.rebuild_rows(cx);
     }
 
@@ -931,6 +1244,63 @@ impl TodoPanel {
         self.group_by = group_by;
         self.collapsed.clear();
         self.rebuild_rows(cx);
+    }
+
+    /// The list's keys. The crate does not depend on `menu`, so they are read here and not as
+    /// the `menu` actions the keymap names.
+    fn row_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.list_focus.is_focused(window) || event.keystroke.modifiers.modified() {
+            return;
+        }
+        let selected = self.selected.unwrap_or(0);
+        let last = self.rows.len().saturating_sub(1);
+        match event.keystroke.key.as_str() {
+            "up" if !self.rows.is_empty() => self.select(selected.saturating_sub(1), cx),
+            "down" if !self.rows.is_empty() => self.select((selected + 1).min(last), cx),
+            "left" => self.select_parent(cx),
+            "right" => self.select_child(cx),
+            "enter" => self.activate(selected, window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// Escape: hand the keyboard back to the editor.
+    fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(workspace) = self.workspace.upgrade() {
+            workspace.update(cx, |workspace, cx| workspace.focus_center_pane(window, cx));
+        }
+    }
+
+    /// Left: an item goes to its group, an open group closes.
+    fn select_parent(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.selected.filter(|&ix| ix < self.rows.len()) else {
+            return;
+        };
+        match self.rows[ix].clone() {
+            Row::Group(key, _) => {
+                if self.collapsed.insert(key) {
+                    self.rebuild_rows(cx);
+                }
+            }
+            Row::Item(_) => {
+                if let Some(group) = self.rows[..ix]
+                    .iter()
+                    .rposition(|row| matches!(row, Row::Group(..)))
+                {
+                    self.select(group, cx);
+                }
+            }
+        }
+    }
+
+    /// Right: a closed group opens.
+    fn select_child(&mut self, cx: &mut Context<Self>) {
+        if let Some(Row::Group(key, _)) = self.selected.and_then(|ix| self.rows.get(ix))
+            && self.collapsed.remove(&key.clone())
+        {
+            self.rebuild_rows(cx);
+        }
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -959,9 +1329,7 @@ impl TodoPanel {
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.select(ix, cx);
         match self.rows.get(ix).cloned() {
-            Some(Row::Summary) => self.toggle_node(Node::Summary, cx),
-            Some(Row::Project) => self.toggle_node(Node::Project, cx),
-            Some(Row::Group(key, _)) => self.toggle_node(Node::Group(key), cx),
+            Some(Row::Group(key, _)) => self.toggle_node(key, cx),
             Some(Row::Item(item_ix)) => {
                 if let Some(item) = self.items.get(item_ix) {
                     self.open(item.buffer.clone(), item.anchor, window, cx);
@@ -971,30 +1339,50 @@ impl TodoPanel {
         }
     }
 
-    fn project_name(&self, cx: &App) -> SharedString {
-        self.project
-            .read(cx)
-            .visible_worktrees(cx)
-            .next()
-            .map(|worktree| worktree.read(cx).root_name_str().to_string().into())
-            .unwrap_or_else(|| "Project".into())
-    }
-
-    /// Plain text of a row: also its accessible label.
-    fn row_text(&self, row: &Row, cx: &App) -> String {
+    /// Plain text of a row.
+    fn row_text(&self, row: &Row) -> String {
         match row {
-            Row::Summary => self.summary(),
-            Row::Project => format!(
-                "{} - {}",
-                self.project_name(cx),
-                items_label(self.visible().len())
-            ),
             Row::Group(key, count) => {
                 format!("{} {}", group_name(key, self.group_by), items_label(*count))
             }
             Row::Item(ix) => {
                 let item = &self.items[*ix];
                 format!("{} {}", item.row + 1, item.text)
+            }
+        }
+    }
+
+    /// What a screen reader hears.
+    fn row_label(&self, row: &Row, cx: &App) -> String {
+        match row {
+            Row::Group(key, count) if self.group_by == GroupBy::File => {
+                let path = self.file_path(key, cx).unwrap_or_else(|| key.clone());
+                format!(
+                    "{}, {path}, {}",
+                    group_name(key, self.group_by),
+                    items_label(*count)
+                )
+            }
+            Row::Group(..) => self.row_text(row),
+            Row::Item(ix) => {
+                let item = &self.items[*ix];
+                let marker = display_label(&item.pattern);
+                let mut label = format!(
+                    "{}: {}, line {}",
+                    marker.trim_end_matches(':'),
+                    item.display,
+                    item.row + 1
+                );
+                if self.group_by == GroupBy::Pattern {
+                    label = format!("{label}, {}", item.path);
+                }
+                if let Some((author, time)) = &item.blame {
+                    let (days, stale) = age_days(*time, unix_now());
+                    let age = plural(days as usize, "day", "days");
+                    let stale = if stale { ", stale" } else { "" };
+                    label = format!("{label}, {author}, {age} old{stale}");
+                }
+                label
             }
         }
     }
@@ -1024,7 +1412,7 @@ impl TodoPanel {
     /// Item indices per group, in item order (path, then line).
     fn groups(&self) -> BTreeMap<SharedString, Vec<usize>> {
         let mut groups: BTreeMap<SharedString, Vec<usize>> = BTreeMap::new();
-        for ix in self.visible() {
+        for &ix in &self.visible {
             let item = &self.items[ix];
             let key = match self.group_by {
                 GroupBy::File => item.path.clone(),
@@ -1053,6 +1441,7 @@ fn todo_items(buffer: Entity<Buffer>, ranges: Vec<Range<Anchor>>, cx: &App) -> V
         return Vec::new();
     };
     let path: SharedString = file.full_path(cx).to_string_lossy().into_owned().into();
+    let relative: SharedString = file.path().display(file.path_style(cx)).into_owned().into();
     ranges
         .into_iter()
         .filter_map(|range| {
@@ -1067,7 +1456,11 @@ fn todo_items(buffer: Entity<Buffer>, ranges: Vec<Range<Anchor>>, cx: &App) -> V
                 return None;
             }
             let matched: String = snapshot.text_for_range(range.clone()).collect();
+            let end = range.end.to_point(&snapshot).column;
+            let display = display_text(&line, point.column as usize, end as usize);
             Some(TodoItem {
+                relative: relative.clone(),
+                display: display.into(),
                 buffer: buffer.clone(),
                 path: path.clone(),
                 anchor: range.start,
@@ -1080,288 +1473,117 @@ fn todo_items(buffer: Entity<Buffer>, ranges: Vec<Range<Anchor>>, cx: &App) -> V
         .collect()
 }
 
-impl TodoPanel {
-    fn scope_chip(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        scope: Scope,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        Self::chip(
-            id,
-            label,
-            self.scope == scope,
-            Role::Tab,
-            cx,
-            move |this, cx| this.set_scope(scope, cx),
-        )
-    }
+/// Board 33: the fixed columns of an item row.
+const TAG_WIDTH: f32 = 62.;
+const AUTHOR_WIDTH: f32 = 150.;
+const AGE_WIDTH: f32 = 104.;
+const LINE_WIDTH: f32 = 56.;
+/// The item text never gets narrower than this.
+const TEXT_MIN_WIDTH: f32 = 80.;
+/// A row at least this wide draws every column: the fixed parts (458 px) and 120 px of text.
+const AUTHOR_FROM_WIDTH: f32 = 578.;
+/// Below `AUTHOR_FROM_WIDTH` the author goes first; below this the age goes too.
+const AGE_FROM_WIDTH: f32 = AUTHOR_FROM_WIDTH - AUTHOR_WIDTH - 8.;
 
-    /// A rounded chip for the scope tabs and age filters; the active one is outlined and tinted.
-    fn chip(
-        id: impl Into<ElementId>,
-        label: &'static str,
-        active: bool,
-        role: Role,
-        cx: &mut Context<Self>,
-        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let border = if active {
-            cx.theme().colors().border_focused
-        } else {
-            gpui::transparent_black()
-        };
-        div()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(border)
-            .child(
-                ButtonLike::new(id)
-                    .style(ButtonStyle::Subtle)
-                    .toggle_state(active)
-                    .aria_role(role)
-                    .aria_label(label)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx)))
-                    .child(
-                        Label::new(label)
-                            .size(LabelSize::Custom(T::FS_SMALL))
-                            .weight(FontWeight::MEDIUM),
-                    ),
-            )
-            .into_any_element()
-    }
+const SCOPES: [(Scope, &str); 3] = [
+    (Scope::CurrentFile, "Current File"),
+    (Scope::Project, "Project"),
+    (Scope::ChangedFiles, "Changed Files"),
+];
+const GROUPS: [(GroupBy, &str); 2] = [(GroupBy::File, "File"), (GroupBy::Pattern, "Pattern")];
 
-    /// Author dropdown (authors seen in the results) and age chips.
-    fn render_filters(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let authors: BTreeSet<SharedString> = self
-            .items
-            .iter()
-            .filter_map(|item| item.blame.as_ref().map(|(author, _)| author.clone()))
-            .collect();
-        let selected = self.author_filter.clone();
-        let panel = cx.weak_entity();
-        let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
-            for author in std::iter::once(None).chain(authors.into_iter().map(Some)) {
-                let label = author.clone().unwrap_or_else(|| "All Authors".into());
-                let panel = panel.clone();
-                menu = menu.toggleable_entry(
-                    label,
-                    author == selected,
-                    IconPosition::Start,
-                    None,
-                    move |_, cx| {
-                        panel
-                            .update(cx, |panel, cx| panel.set_author_filter(author.clone(), cx))
-                            .log_err();
-                    },
-                );
-            }
-            menu
-        });
-        let author_label = self
-            .author_filter
-            .clone()
-            .unwrap_or_else(|| "All Authors".into());
+fn small(text: impl Into<SharedString>) -> Label {
+    Label::new(text)
+        .size(LabelSize::Custom(T::FS_SMALL))
+        .color(Color::Muted)
+}
+
+/// Board 33's 18 px round initials. The author's name picks one of the board's three fills.
+fn avatar(author: &str, theme: &Theme) -> Option<AnyElement> {
+    if author == NOT_COMMITTED {
+        return None;
+    }
+    let initials = zenith_ui::avatar::initials(&[author])?;
+    let fills = [
+        theme.colors().text_accent,
+        T::agent_for(theme),
+        theme.status().success,
+    ];
+    let pick = author.bytes().map(usize::from).sum::<usize>() % fills.len();
+    Some(
         h_flex()
-            .gap_1()
-            .child(
-                DropdownMenu::new("zenith-todo-author", author_label, menu)
-                    .style(DropdownStyle::Subtle)
-                    .aria_label("Filter by author"),
-            )
-            .children(Age::CHIPS.into_iter().map(|(age, label)| {
-                Self::chip(
-                    ("zenith-todo-age", age as usize),
-                    label,
-                    self.age_filter == age,
-                    Role::Button,
-                    cx,
-                    move |this, cx| this.set_age_filter(age, cx),
-                )
-            }))
-    }
-
-    fn strip_button(
-        &self,
-        id: &'static str,
-        icon: IconName,
-        tooltip: &'static str,
-        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        IconButton::new(id, icon)
-            .icon_size(IconSize::Small)
-            .tooltip(Tooltip::text(tooltip))
-            .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
-    }
-
-    /// The left icon strip: previous/next, expand/collapse, group by, refresh.
-    fn render_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (group_tooltip, next_group) = match self.group_by {
-            GroupBy::File => ("Group by Pattern", GroupBy::Pattern),
-            GroupBy::Pattern => ("Group by File", GroupBy::File),
-        };
-        v_flex()
-            .w(px(STRIP_WIDTH))
+            .debug_selector(|| "zenith-todo-avatar".into())
             .flex_none()
-            .items_center()
-            .pt_2()
-            .gap_1()
-            .child(self.strip_button(
-                "zenith-todo-previous",
-                IconName::ArrowUp,
-                "Previous TODO",
-                |this, window, cx| this.step_item(false, window, cx),
-                cx,
-            ))
-            .child(self.strip_button(
-                "zenith-todo-next",
-                IconName::ArrowDown,
-                "Next TODO",
-                |this, window, cx| this.step_item(true, window, cx),
-                cx,
-            ))
-            .child(self.strip_button(
-                "zenith-todo-expand-all",
-                IconName::ZenithExpandAll,
-                "Expand All",
-                |this, window, cx| this.expand_all(&ExpandAll, window, cx),
-                cx,
-            ))
-            .child(self.strip_button(
-                "zenith-todo-collapse-all",
-                IconName::ZenithCollapseAll,
-                "Collapse All",
-                |this, window, cx| this.collapse_all(&CollapseAll, window, cx),
-                cx,
-            ))
-            .child(self.strip_button(
-                "zenith-todo-group-by",
-                IconName::ListTree,
-                group_tooltip,
-                move |this, _, cx| this.set_group_by(next_group, cx),
-                cx,
-            ))
-            .child(self.strip_button(
-                "zenith-todo-refresh",
-                IconName::RotateCw,
-                "Refresh",
-                |this, _, cx| this.rescan(cx),
-                cx,
-            ))
-    }
+            .justify_center()
+            .size(px(18.))
+            .rounded_full()
+            .bg(fills[pick])
+            .child(
+                Label::new(initials)
+                    .size(LabelSize::Custom(T::FS_PILL))
+                    .weight(FontWeight::BOLD)
+                    .color(Color::Custom(T::bg_ring_for(theme))),
+            )
+            .into_any_element(),
+    )
+}
 
-    fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let row = self.rows[ix].clone();
-        let status = cx.theme().status();
-        let item = tool_row(("zenith-todo-row", ix), self.selected == Some(ix), cx)
-            .pr(px(4.))
-            .role(Role::TreeItem)
-            .aria_label(self.row_text(&row, cx))
-            .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)));
-        let base = |text: String| Label::new(text).size(LabelSize::Custom(T::FS_BASE));
-        let bold = |text: String| base(text).weight(FontWeight::SEMIBOLD);
-        let muted = |text: String| {
-            Label::new(text)
-                .size(LabelSize::Custom(T::FS_SMALL))
-                .color(Color::Muted)
-        };
-        let branch = |item: Stateful<Div>, level: f32, node: Node| {
-            let expanded = !self.collapsed.contains(&node);
-            item.pl(px(ROW_PADDING + level * ITEM_INDENT))
-                .aria_expanded(expanded)
-                .child(chevron(expanded))
-        };
-        match row {
-            Row::Summary => branch(item, 0., Node::Summary)
-                .child(base(self.summary()))
-                .into_any_element(),
-            Row::Project => branch(item, 1., Node::Project)
-                .child(Icon::new(IconName::Folder).size(IconSize::Small))
-                .child(bold(self.project_name(cx).to_string()))
-                .child(muted(format!("- {}", items_label(self.visible().len()))))
-                .into_any_element(),
-            Row::Group(key, count) => {
-                let icon = (self.group_by == GroupBy::File)
-                    .then(|| FileIcons::get_icon(Path::new(key.as_ref()), cx))
-                    .flatten()
-                    .map(|path| Icon::from_path(path).size(IconSize::Small));
-                branch(item, 2., Node::Group(key.clone()))
-                    .children(icon)
-                    .child(bold(group_name(&key, self.group_by)))
-                    .child(muted(items_label(count)))
-                    .into_any_element()
-            }
-            Row::Item(item_ix) => {
-                let todo = &self.items[item_ix];
-                // The marker's colour, with TODO in orange as PhpStorm draws it.
-                let colour = match colour_class(&todo.pattern) {
-                    0 => status.error,
-                    1 | 2 => status.warning,
-                    _ => status.hint,
+impl TodoPanel {
+    /// Board 33's 34 px toolbar.
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = cx.weak_entity();
+        let scope = Segmented::new(
+            "zenith-todo-scope",
+            "Scope",
+            SCOPES.map(|(_, label)| label),
+            SCOPES
+                .iter()
+                .position(|(scope, _)| *scope == self.scope)
+                .unwrap_or_default(),
+        )
+        .check()
+        .on_select({
+            let panel = panel.clone();
+            move |index, _, cx| {
+                let Some(&(scope, _)) = SCOPES.get(index) else {
+                    return;
                 };
-                let location = if self.group_by == GroupBy::Pattern {
-                    muted(format!("{}:{}", todo.path, todo.row + 1))
-                } else {
-                    muted(format!("L{}", todo.row + 1))
-                };
-                item.pl(px(ROW_PADDING + 2. * ITEM_INDENT + ITEM_STEP))
-                    .gap(px(8.))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            base(todo.text.to_string())
-                                .color(Color::Custom(colour))
-                                .truncate(),
-                        ),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .min_w(px(56.))
-                            .justify_end()
-                            .child(location.buffer_font(cx)),
-                    )
-                    .into_any_element()
+                panel
+                    .update(cx, |panel, cx| {
+                        if panel.scope != scope {
+                            panel.set_scope(scope, cx);
+                        }
+                    })
+                    .log_err();
             }
-        }
-    }
-}
-
-/// Board `.row`: 6 px radius with the hover and selection washes; its slot sets the height.
-// ponytail: one copy per panel until `zenith_ui` has a tool-window row.
-fn tool_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
-    let colors = cx.theme().colors();
-    let hover = colors.ghost_element_hover;
-    h_flex()
-        .id(id)
-        .size_full()
-        .gap(px(6.))
-        .rounded(T::R_CTL)
-        .whitespace_nowrap()
-        .overflow_hidden()
-        .cursor_pointer()
-        .aria_selected(selected)
-        .when(selected, |row| row.bg(colors.ghost_element_selected))
-        .when(!selected, |row| row.hover(move |style| style.bg(hover)))
-}
-
-/// Board tree chevron, 12 px.
-fn chevron(expanded: bool) -> Icon {
-    Icon::new(if expanded {
-        IconName::ChevronDown
-    } else {
-        IconName::ChevronRight
-    })
-    .size(IconSize::XSmall)
-    .color(Color::Muted)
-}
-
-impl Render for TodoPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Board 33's 34 px toolbar. With the rails on, the dock's tab row carries the title.
-        let header = h_flex()
+        });
+        let group_by = Segmented::new(
+            "zenith-todo-group-by",
+            "Group by",
+            GROUPS.map(|(_, label)| label),
+            GROUPS
+                .iter()
+                .position(|(group, _)| *group == self.group_by)
+                .unwrap_or_default(),
+        )
+        .check()
+        .on_select(move |index, _, cx| {
+            let Some(&(group_by, _)) = GROUPS.get(index) else {
+                return;
+            };
+            panel
+                .update(cx, |panel, cx| {
+                    if panel.group_by != group_by {
+                        panel.set_group_by(group_by, cx);
+                    }
+                })
+                .log_err();
+        });
+        h_flex()
+            .id("zenith-todo-toolbar")
             .debug_selector(|| "zenith-todo-header".into())
+            .role(Role::Toolbar)
+            .aria_label("TODO toolbar")
             .h(rems(34. / 16.))
             .flex_none()
             .px(px(10.))
@@ -1370,6 +1592,9 @@ impl Render for TodoPanel {
             .border_t_1()
             .border_b_1()
             .border_color(T::separator_for(cx.theme()))
+            // A side dock is narrower than the controls.
+            .overflow_x_scroll()
+            // With the rails on, the dock's tab row carries the title.
             .when(!cx.has_global::<RailsActive>(), |this| {
                 this.child(
                     Label::new("TODO")
@@ -1377,44 +1602,522 @@ impl Render for TodoPanel {
                         .weight(FontWeight::SEMIBOLD),
                 )
             })
-            .child(self.scope_chip("zenith-todo-project", "Project", Scope::Project, cx))
-            .child(self.scope_chip(
-                "zenith-todo-current",
-                "Current File",
-                Scope::CurrentFile,
-                cx,
-            ))
-            .child(self.scope_chip(
-                "zenith-todo-changed",
-                "Changed Files",
-                Scope::ChangedFiles,
-                cx,
-            ))
+            .child(scope)
+            .child(group_by)
+            .child(self.render_author_filter(cx))
+            .child(self.render_age_filter(cx))
             .child(div().flex_1())
-            .child(self.render_filters(window, cx));
-        let list = uniform_list(
-            "zenith-todo-rows",
-            self.rows.len(),
-            cx.processor(|this, range: Range<usize>, _, cx| {
-                range
-                    .map(|ix| {
-                        div()
-                            .w_full()
-                            .h(T::H_ROW)
-                            .px(px(6.))
-                            .debug_selector(move || format!("zenith-todo-row-{ix}"))
-                            .child(this.render_row(ix, cx))
+            .when_some(self.status_text(), |this, text| {
+                this.child(
+                    div()
+                        .id("zenith-todo-status")
+                        .role(Role::Status)
+                        .aria_label(text.clone())
+                        .flex_none()
+                        .child(small(text)),
+                )
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "zenith-todo-refresh".into())
+                    .child(
+                        ZButton::secondary("zenith-todo-refresh", "Refresh")
+                            .icon(IconName::RotateCw)
+                            .on_click({
+                                let panel = cx.weak_entity();
+                                move |_, _, cx| {
+                                    panel.update(cx, |panel, cx| panel.refresh(cx)).log_err();
+                                }
+                            }),
+                    ),
+            )
+    }
+
+    /// Author menu: Anyone, the authors seen in the results, then uncommitted lines.
+    fn render_author_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut authors: BTreeSet<SharedString> = self
+            .items
+            .iter()
+            .filter_map(|item| item.blame.as_ref().map(|(author, _)| author.clone()))
+            .collect();
+        let uncommitted = authors.remove(NOT_COMMITTED);
+        let authors: Vec<Option<SharedString>> = std::iter::once(None)
+            .chain(authors.into_iter().map(Some))
+            .chain(uncommitted.then(|| Some(NOT_COMMITTED.into())))
+            .collect();
+        let selected = self.author_filter.clone();
+        let value = selected.clone().unwrap_or_else(|| "Anyone".into());
+        let panel = cx.weak_entity();
+        PopoverMenu::new("zenith-todo-author-menu")
+            .anchor(Corner::TopLeft)
+            .trigger(
+                Select::new("zenith-todo-author", "Filter by author", value)
+                    .toolbar()
+                    .prefix("Author:"),
+            )
+            .menu(move |window, cx| {
+                let (authors, selected, panel) = (authors.clone(), selected.clone(), panel.clone());
+                Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                    let mut menu = menu
+                        .fixed_width(px(196.).into())
+                        .header("Author (git blame)");
+                    for author in authors {
+                        let label = author.clone().unwrap_or_else(|| "Anyone".into());
+                        let panel = panel.clone();
+                        menu = menu.toggleable_entry(
+                            label,
+                            author == selected,
+                            IconPosition::Start,
+                            None,
+                            move |_, cx| {
+                                panel
+                                    .update(cx, |panel, cx| {
+                                        panel.set_author_filter(author.clone(), cx)
+                                    })
+                                    .log_err();
+                            },
+                        );
+                    }
+                    menu
+                }))
+            })
+    }
+
+    fn render_age_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.age_filter;
+        let panel = cx.weak_entity();
+        PopoverMenu::new("zenith-todo-age-menu")
+            .anchor(Corner::TopLeft)
+            .trigger(
+                Select::new("zenith-todo-age", "Filter by age", selected.label())
+                    .toolbar()
+                    .prefix("Age:"),
+            )
+            .menu(move |window, cx| {
+                let panel = panel.clone();
+                Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                    let mut menu = menu.fixed_width(px(196.).into()).header("Age");
+                    for (age, label) in Age::MENU {
+                        let panel = panel.clone();
+                        menu = menu.toggleable_entry(
+                            label,
+                            age == selected,
+                            IconPosition::Start,
+                            None,
+                            move |_, cx| {
+                                panel
+                                    .update(cx, |panel, cx| panel.set_age_filter(age, cx))
+                                    .log_err();
+                            },
+                        );
+                    }
+                    menu
+                }))
+            })
+    }
+
+    /// Board 33's 36 px row: a switch per marker and the text filter.
+    fn render_patterns(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let switches: Vec<_> = self
+            .switches
+            .iter()
+            .cloned()
+            .map(|(label, count)| {
+                let on = count > 0 && !self.hidden_patterns.contains(&label);
+                let selector = format!("zenith-todo-pattern-{label}");
+                let id = SharedString::from(selector.clone());
+                let name = display_label(&label);
+                let colour = marker_colour(colour_class(&label), cx.theme());
+                let panel = cx.weak_entity();
+                div().flex_none().debug_selector(move || selector).child(
+                    ToolSwitch::new(id, on)
+                        .swatch(colour)
+                        .label(name)
+                        .count(count)
+                        .on_toggle(move |_, _, cx| {
+                            panel
+                                .update(cx, |panel, cx| panel.toggle_pattern(label.clone(), cx))
+                                .log_err();
+                        }),
+                )
+            })
+            .collect();
+        h_flex()
+            .id("zenith-todo-patterns")
+            .debug_selector(|| "zenith-todo-patterns".into())
+            .role(Role::Group)
+            .aria_label("Pattern filter")
+            .h(rems(36. / 16.))
+            .flex_none()
+            .px(px(10.))
+            .gap(px(6.))
+            .border_b_1()
+            .border_color(T::separator_for(cx.theme()))
+            .overflow_x_scroll()
+            .children(switches)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(220.))
+                    .debug_selector(|| "zenith-todo-filter".into())
+                    .child(self.filter.clone()),
+            )
+    }
+
+    /// The path a file row shows: inside the worktree, or with its name when there are several.
+    fn file_path(&self, key: &SharedString, cx: &App) -> Option<SharedString> {
+        let item = self.items.iter().find(|item| item.path == *key)?;
+        let several = self.project.read(cx).visible_worktrees(cx).count() > 1;
+        Some(if several {
+            item.path.clone()
+        } else {
+            item.relative.clone()
+        })
+    }
+
+    /// One 24 px slot of the list.
+    fn render_row(&self, ix: usize, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let row = self.rows[ix].clone();
+        let selected = self.selected == Some(ix);
+        let element = tool_row(("zenith-todo-row", ix), selected, cx)
+            .role(Role::TreeItem)
+            .aria_label(self.row_label(&row, cx))
+            .when(selected, |row| row.aria_active_descendant())
+            .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)));
+        match row {
+            Row::Group(key, count) => {
+                let file = self.group_by == GroupBy::File;
+                let icon = file
+                    .then(|| FileIcons::get_icon(Path::new(key.as_ref()), cx))
+                    .flatten()
+                    .map(|path| Icon::from_path(path).size(IconSize::Small));
+                let path = file.then(|| self.file_path(&key, cx)).flatten();
+                let expanded = !self.collapsed.contains(&key);
+                let tint = T::bg_ring_for(cx.theme()).opacity(0.45);
+                // The tint spans the panel; the selection is inset by 6 px.
+                let element = element
+                    .aria_expanded(expanded)
+                    .map(|row| {
+                        if selected {
+                            row.px(px(4.))
+                        } else {
+                            row.px(px(10.)).rounded_none().bg(tint)
+                        }
                     })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.scroll_handle)
-        .flex_1()
-        .pt(px(2.));
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(move || format!("zenith-todo-chevron-{ix}"))
+                            .child(tool_chevron(expanded)),
+                    )
+                    .children(icon)
+                    .child(
+                        Label::new(group_name(&key, self.group_by))
+                            .size(LabelSize::Custom(T::FS_BASE))
+                            .weight(FontWeight::SEMIBOLD),
+                    )
+                    .when_some(path, |row, path| row.child(small(path).truncate()))
+                    .child(Count::new(count).neutral());
+                div()
+                    .size_full()
+                    .when(selected, |slot| slot.px(px(6.)))
+                    .child(element)
+                    .into_any_element()
+            }
+            Row::Item(item_ix) => {
+                let todo = &self.items[item_ix];
+                let theme = cx.theme();
+                let mark = marker_colour(colour_class(&todo.pattern), theme);
+                let wash = mark.opacity(0.16);
+                let column = |name: &'static str, width: f32| {
+                    h_flex()
+                        .debug_selector(move || format!("zenith-todo-{name}-{ix}"))
+                        .flex_none()
+                        .w(px(width))
+                };
+                let tag = column("tag", TAG_WIDTH).child(
+                    h_flex()
+                        .h(rems(18. / 16.))
+                        .px(px(6.))
+                        .rounded(T::R_BADGE)
+                        .bg(wash)
+                        .child(
+                            Label::new(display_label(&todo.pattern))
+                                .size(LabelSize::Custom(T::FS_PILL))
+                                .weight(FontWeight::SEMIBOLD)
+                                .color(Color::Custom(T::readable_on_wash(theme, mark, wash))),
+                        ),
+                );
+                let show_author = width >= px(AUTHOR_FROM_WIDTH);
+                let show_age = width >= px(AGE_FROM_WIDTH);
+                let author = show_author.then(|| {
+                    column("author", AUTHOR_WIDTH).gap(px(6.)).when_some(
+                        todo.blame.as_ref(),
+                        |cell, (author, _)| {
+                            cell.children(avatar(author, theme))
+                                .child(small(author.clone()).truncate())
+                        },
+                    )
+                });
+                let age = column("age", AGE_WIDTH).gap(px(4.)).when_some(
+                    todo.blame.as_ref(),
+                    |cell, (_, time)| {
+                        let (days, stale) = age_days(*time, unix_now());
+                        if !stale {
+                            return cell.child(small(format!("{days} d")));
+                        }
+                        // Stale is said by the clock and the word, not by the colour alone.
+                        let warning = theme.status().warning;
+                        let text = T::readable_on(warning, theme.colors().panel_background);
+                        cell.child(
+                            div()
+                                .flex_none()
+                                .debug_selector(move || format!("zenith-todo-stale-{ix}"))
+                                .child(
+                                    Icon::new(IconName::Clock)
+                                        .size(IconSize::XSmall)
+                                        .color(Color::Custom(warning)),
+                                ),
+                        )
+                        .child(
+                            small(format!("{days} d"))
+                                .weight(FontWeight::SEMIBOLD)
+                                .color(Color::Custom(text)),
+                        )
+                        .child(small("stale").color(Color::Custom(text)))
+                    },
+                );
+                let age = show_age.then_some(age);
+                let line = if self.group_by == GroupBy::Pattern {
+                    // The path truncates before the text does; the line number stays.
+                    h_flex()
+                        .debug_selector(move || format!("zenith-todo-line-{ix}"))
+                        .min_w(px(if show_age { LINE_WIDTH } else { 0. }))
+                        .max_w(relative(0.35))
+                        .justify_end()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .child(small(todo.path.clone()).buffer_font(cx).truncate()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .child(small(format!(":{}", todo.row + 1)).buffer_font(cx)),
+                        )
+                } else {
+                    let line = if show_age {
+                        column("line", LINE_WIDTH)
+                    } else {
+                        h_flex()
+                            .debug_selector(move || format!("zenith-todo-line-{ix}"))
+                            .flex_none()
+                    };
+                    line.justify_end()
+                        .child(small(format!("L{}", todo.row + 1)).buffer_font(cx))
+                };
+                let element = element
+                    .pl(px(38.))
+                    .pr(px(4.))
+                    .gap(px(8.))
+                    .child(tag)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(TEXT_MIN_WIDTH))
+                            .debug_selector(move || format!("zenith-todo-text-{ix}"))
+                            .child(
+                                Label::new(todo.display.clone())
+                                    .size(LabelSize::Custom(T::FS_BASE))
+                                    .truncate(),
+                            ),
+                    )
+                    .children(author)
+                    .children(age)
+                    .child(line);
+                div()
+                    .size_full()
+                    .px(px(6.))
+                    .child(element)
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// A removable chip for one active filter.
+    fn filter_chip(
+        &self,
+        id: &'static str,
+        label: String,
+        cx: &mut Context<Self>,
+        remove: fn(&mut Self, &mut Context<Self>),
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Button)
+            .aria_label(format!("Remove {label}"))
+            .tab_index(0)
+            .focus_ring(T::R_CTL, cx)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                remove(this, cx);
+                // The chip goes away with its filter.
+                window.focus(&this.list_focus, cx);
+            }))
+            .child(
+                h_flex()
+                    .h(T::H_BTN)
+                    .px(px(8.))
+                    .gap(px(6.))
+                    .rounded(T::R_CTL)
+                    .bg(cx.theme().colors().element_selected)
+                    .child(
+                        Label::new(label)
+                            .size(LabelSize::Custom(T::FS_SMALL))
+                            .weight(FontWeight::MEDIUM),
+                    )
+                    .child(Icon::new(IconName::Close).size(IconSize::Custom(rems(11. / 16.)))),
+            )
+            .into_any_element()
+    }
+
+    /// Board 33 "filters match nothing".
+    fn render_filtered_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        let hidden = hidden_text(self.items.len(), Self::file_count(self.items.iter()));
+        let author = self.author_filter.clone().map(|author| {
+            self.filter_chip(
+                "zenith-todo-chip-author",
+                format!("Author: {author}"),
+                cx,
+                |this, cx| this.set_author_filter(None, cx),
+            )
+        });
+        let age = (self.age_filter != Age::Any).then(|| {
+            self.filter_chip(
+                "zenith-todo-chip-age",
+                format!("Age: {}", self.age_filter.chip()),
+                cx,
+                |this, cx| this.set_age_filter(Age::Any, cx),
+            )
+        });
+        let panel = cx.weak_entity();
         v_flex()
+            .id("zenith-todo-filtered")
+            .size_full()
+            // The bottom dock is short.
+            .overflow_y_scroll()
+            .p(px(12.))
+            .gap(px(10.))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(author)
+                    .children(age),
+            )
+            .child(
+                div()
+                    .id("zenith-todo-empty")
+                    .flex_none()
+                    .role(Role::Status)
+                    .aria_label(format!("No TODO items match. {hidden}"))
+                    .child(
+                        EmptyState::new(IconName::ZenithListChecks, "No TODO items match")
+                            .description(hidden)
+                            .action(
+                                ZButton::secondary("zenith-todo-clear-filters", "Clear filters")
+                                    .on_click(move |_, window, cx| {
+                                        panel
+                                            .update(cx, |panel, cx| panel.clear_filters(window, cx))
+                                            .log_err();
+                                    }),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The tree, or what stands in for it. Holds the list's Tab stop and row keys.
+    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = if !self.items.is_empty() && self.visible.is_empty() {
+            self.render_filtered_empty(cx)
+        } else if self.rows.is_empty() {
+            let message = self.summary();
+            h_flex()
+                .id("zenith-todo-message")
+                .role(Role::Status)
+                .aria_label(message.clone())
+                .size_full()
+                .justify_center()
+                .child(small(message))
+                .into_any_element()
+        } else {
+            uniform_list(
+                "zenith-todo-rows",
+                self.rows.len(),
+                cx.processor(|_, range: Range<usize>, _, cx| {
+                    let panel = cx.entity();
+                    range
+                        .map(|ix| {
+                            let panel = panel.clone();
+                            div()
+                                .w_full()
+                                .h(T::H_ROW)
+                                .debug_selector(move || format!("zenith-todo-row-{ix}"))
+                                // A side dock is too narrow for every column.
+                                .child(container_query(move |size, _, cx| {
+                                    panel.update(cx, |this, cx| this.render_row(ix, size.width, cx))
+                                }))
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.scroll_handle)
+            .flex_1()
+            .pt(px(2.))
+            .into_any_element()
+        };
+        v_flex()
+            .id("zenith-todo-list")
+            .role(Role::Tree)
+            .aria_label("TODO items")
+            .track_focus(&self.list_focus)
+            .focus_ring_inset(cx)
+            .on_key_down(cx.listener(Self::row_key))
+            .flex_1()
+            .min_h_0()
+            .child(content)
+    }
+}
+
+impl Render for TodoPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Built by name: the crate does not depend on `menu`. An open dropdown handles the
+        // action first, so Escape there only closes the menu.
+        let cancel = cx.build_action("menu::Cancel", None).log_err();
+        let panel = cx.weak_entity();
+        v_flex()
+            .when_some(cancel, |root, cancel| {
+                root.on_boxed_action(cancel.as_ref(), move |_, window, cx| {
+                    panel
+                        .update(cx, |panel, cx| panel.focus_editor(window, cx))
+                        .log_err();
+                })
+            })
             .key_context("TodoPanel")
+            .tab_group()
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.rescan(cx)))
+            .on_action(cx.listener(|this, _: &FocusNextControl, window, cx| {
+                move_focus(&this.focus_handle, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPreviousControl, window, cx| {
+                move_focus(&this.focus_handle, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
             .on_action(
                 cx.listener(|this, _: &NextTodo, window, cx| this.step_item(true, window, cx)),
             )
@@ -1424,14 +2127,9 @@ impl Render for TodoPanel {
             .on_action(cx.listener(Self::expand_all))
             .on_action(cx.listener(Self::collapse_all))
             .size_full()
-            .child(header)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_strip(cx))
-                    .child(v_flex().flex_1().min_w_0().h_full().child(list)),
-            )
+            .child(self.render_toolbar(cx))
+            .child(self.render_patterns(cx))
+            .child(self.render_list(cx))
     }
 }
 
@@ -1614,13 +2312,22 @@ impl Panel for TodoPanel {
         Some("TODO")
     }
 
+    fn icon_label(&self, _: &Window, _: &App) -> Option<String> {
+        (!self.items.is_empty()).then(|| self.items.len().to_string())
+    }
+
     fn toggle_action(&self) -> Box<dyn Action> {
         Box::new(ToggleFocus)
     }
 
-    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
+    fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
         if active && !self.scanned {
-            self.rescan(cx);
+            // The dock calls this inside a workspace update, which `rescan` reads.
+            cx.defer_in(window, |this, _, cx| {
+                if !this.scanned {
+                    this.rescan(cx);
+                }
+            });
         }
     }
 
@@ -1830,23 +2537,17 @@ mod tests {
     }
 
     fn texts(panel: &Entity<TodoPanel>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
-        panel.read_with(cx, |panel, cx| {
-            panel
-                .rows
-                .iter()
-                .map(|row| panel.row_text(row, cx))
-                .collect()
+        panel.read_with(cx, |panel, _| {
+            panel.rows.iter().map(|row| panel.row_text(row)).collect()
         })
     }
 
     #[gpui::test]
-    async fn tree_has_summary_project_and_file_nodes(cx: &mut gpui::TestAppContext) {
+    async fn tree_has_file_nodes(cx: &mut gpui::TestAppContext) {
         let (_, panel, cx) = panel_fixture(cx).await;
         assert_eq!(
             texts(&panel, cx),
             [
-                "Found 3 TODO items in 2 files",
-                "project - 3 items",
                 "a.txt 2 items",
                 "1 // TODO: one",
                 "2 // FIXME: two",
@@ -1857,19 +2558,11 @@ mod tests {
         panel.update_in(cx, |panel, window, cx| {
             panel.collapse_all(&CollapseAll, window, cx)
         });
-        assert_eq!(
-            texts(&panel, cx),
-            [
-                "Found 3 TODO items in 2 files",
-                "project - 3 items",
-                "a.txt 2 items",
-                "b.txt 1 item"
-            ]
-        );
+        assert_eq!(texts(&panel, cx), ["a.txt 2 items", "b.txt 1 item"]);
         panel.update_in(cx, |panel, window, cx| {
             panel.expand_all(&ExpandAll, window, cx)
         });
-        assert_eq!(texts(&panel, cx).len(), 7);
+        assert_eq!(texts(&panel, cx).len(), 5);
     }
 
     #[gpui::test]
@@ -1891,13 +2584,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             texts(&panel, cx),
-            [
-                "Found 2 TODO items in 1 file",
-                "project - 2 items",
-                "a.txt 2 items",
-                "1 // TODO: one",
-                "2 // FIXME: two",
-            ]
+            ["a.txt 2 items", "1 // TODO: one", "2 // FIXME: two"]
         );
     }
 
@@ -1909,14 +2596,14 @@ mod tests {
         };
         panel.update_in(cx, |panel, window, cx| panel.step_item(true, window, cx));
         cx.run_until_parked();
-        assert_eq!(selected(&panel, cx), Some(3));
+        assert_eq!(selected(&panel, cx), Some(1));
         panel.update_in(cx, |panel, window, cx| panel.step_item(true, window, cx));
         panel.update_in(cx, |panel, window, cx| panel.step_item(true, window, cx));
-        cx.run_until_parked();
-        assert_eq!(selected(&panel, cx), Some(6));
-        panel.update_in(cx, |panel, window, cx| panel.step_item(false, window, cx));
         cx.run_until_parked();
         assert_eq!(selected(&panel, cx), Some(4));
+        panel.update_in(cx, |panel, window, cx| panel.step_item(false, window, cx));
+        cx.run_until_parked();
+        assert_eq!(selected(&panel, cx), Some(2));
     }
 
     #[test]
@@ -2069,7 +2756,7 @@ mod tests {
         let height = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
             cx.debug_bounds(selector).expect(selector).size.height
         };
-        // The summary row, a file row and a marker row.
+        // A file row, a marker row and a file row.
         assert_eq!(height(cx, "zenith-todo-row-0"), px(24.));
         assert_eq!(height(cx, "zenith-todo-row-2"), px(24.));
         assert_eq!(height(cx, "zenith-todo-row-3"), px(24.));
@@ -2123,5 +2810,760 @@ mod tests {
             assert_ne!(line, cx.theme().colors().panel_background);
             assert_eq!(line, cx.theme().colors().border);
         });
+    }
+
+    const DAY_S: i64 = 24 * 60 * 60;
+
+    fn load_keymaps(cx: &mut gpui::VisualTestContext) {
+        cx.update(|_, cx| {
+            for json in [
+                include_str!("../../../assets/keymaps/default-macos.json"),
+                include_str!("../../../assets/keymaps/zenith.json"),
+            ] {
+                match settings::KeymapFile::load(json, cx) {
+                    settings::KeymapFileLoadResult::Success { key_bindings }
+                    | settings::KeymapFileLoadResult::SomeFailedToLoad { key_bindings, .. } => {
+                        cx.bind_keys(key_bindings)
+                    }
+                    settings::KeymapFileLoadResult::JsonParseFailure { error } => {
+                        panic!("{error:#}")
+                    }
+                }
+            }
+        });
+    }
+
+    fn press(cx: &mut gpui::VisualTestContext, key: &'static str) {
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).expect("keystroke"),
+        });
+        cx.run_until_parked();
+    }
+
+    /// Draws every view anew: a cached panel that is reused leaves its nodes out of the tree.
+    fn draw_a11y(cx: &mut gpui::VisualTestContext) {
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    /// The accessible name of the focused node.
+    fn focused_label(cx: &mut gpui::VisualTestContext) -> String {
+        draw_a11y(cx);
+        cx.update(|window, _| {
+            let update = window.last_a11y_tree_update().expect("a tree");
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .and_then(|(_, node)| node.label())
+                .unwrap_or_default()
+                .to_string()
+        })
+    }
+
+    fn a11y_tree(cx: &mut gpui::VisualTestContext) -> String {
+        draw_a11y(cx);
+        cx.update(|window, _| window.debug_a11y_tree_json())
+            .expect("a tree")
+    }
+
+    fn tab_to(cx: &mut gpui::VisualTestContext, label: &str) {
+        for _ in 0..20 {
+            if focused_label(cx) == label {
+                return;
+            }
+            press(cx, "tab");
+        }
+        panic!("Tab never reached {label:?}");
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn opened(workspace: &Entity<workspace::Workspace>, cx: &mut gpui::VisualTestContext) -> bool {
+        workspace.read_with(cx, |workspace, cx| workspace.active_item(cx).is_some())
+    }
+
+    #[gpui::test]
+    async fn tab_walks_the_controls_in_the_boards_order(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        load_keymaps(cx);
+        assert_eq!(focused_label(cx), "a.txt, a.txt, 2 items");
+        let mut walked = Vec::new();
+        for _ in 0..13 {
+            press(cx, "tab");
+            walked.push(focused_label(cx));
+        }
+        assert_eq!(
+            walked,
+            [
+                "Project",
+                "File",
+                "Filter by author",
+                "Filter by age",
+                "Refresh",
+                "TODO 2",
+                "FIXME 1",
+                "HACK 0",
+                "XXX 0",
+                "shortcut: 0",
+                "@todo 0",
+                "Filter text",
+                "a.txt, a.txt, 2 items",
+            ]
+        );
+        press(cx, "tab");
+        press(cx, "shift-tab");
+        assert_eq!(focused_label(cx), "a.txt, a.txt, 2 items");
+        assert_eq!(panel.read_with(cx, |panel, _| panel.selected), Some(0));
+    }
+
+    #[gpui::test]
+    async fn keys_on_a_toolbar_control_run_it_and_leave_the_rows(cx: &mut gpui::TestAppContext) {
+        let (workspace, panel, cx) = panel_fixture(cx).await;
+        load_keymaps(cx);
+        press(cx, "down");
+        tab_to(cx, "TODO 2");
+        press(cx, "enter");
+        assert_eq!(
+            texts(&panel, cx),
+            ["a.txt 1 item", "2 // FIXME: two"],
+            "Enter on the TODO switch turns it off"
+        );
+        assert!(!opened(&workspace, cx));
+        // Left and Right belong to the focused control, not to the tree.
+        tab_to(cx, "Project");
+        press(cx, "right");
+        assert_eq!(focused_label(cx), "Changed Files");
+        assert!(a11y_tree(cx).contains("\"No changed files.\""));
+        press(cx, "left");
+        press(cx, "left");
+        assert_eq!(focused_label(cx), "Current File");
+        assert_eq!(
+            panel.read_with(cx, |panel, _| panel.scope),
+            Scope::CurrentFile
+        );
+    }
+
+    #[gpui::test]
+    async fn arrows_and_enter_work_the_tree(cx: &mut gpui::TestAppContext) {
+        let (workspace, panel, cx) = panel_fixture(cx).await;
+        load_keymaps(cx);
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            panel.read_with(cx, |panel, _| panel.selected.expect("a selection"))
+        };
+        press(cx, "down");
+        press(cx, "down");
+        assert_eq!(selected(cx), 2);
+        press(cx, "up");
+        assert_eq!(selected(cx), 1);
+        // Left goes to the file, then closes it; Right opens it.
+        press(cx, "left");
+        assert_eq!(selected(cx), 0);
+        press(cx, "left");
+        assert_eq!(
+            texts(&panel, cx),
+            ["a.txt 2 items", "b.txt 1 item", "1 // TODO: three"]
+        );
+        press(cx, "right");
+        assert_eq!(texts(&panel, cx).len(), 5);
+        press(cx, "down");
+        assert!(!opened(&workspace, cx));
+        press(cx, "enter");
+        assert!(opened(&workspace, cx));
+    }
+
+    #[gpui::test]
+    async fn pattern_switches_filter_the_rows(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        click(cx, "zenith-todo-pattern-FIXME");
+        assert_eq!(
+            texts(&panel, cx),
+            [
+                "a.txt 1 item",
+                "1 // TODO: one",
+                "b.txt 1 item",
+                "1 // TODO: three",
+            ]
+        );
+        click(cx, "zenith-todo-pattern-FIXME");
+        assert_eq!(texts(&panel, cx).len(), 5);
+        // A marker with no items cannot be switched.
+        click(cx, "zenith-todo-pattern-XXX");
+        panel.read_with(cx, |panel, _| assert!(panel.hidden_patterns.is_empty()));
+    }
+
+    #[gpui::test]
+    async fn the_text_filter_and_clear_filters(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        load_keymaps(cx);
+        tab_to(cx, "Filter text");
+        cx.simulate_input("THREE");
+        cx.run_until_parked();
+        assert_eq!(texts(&panel, cx), ["b.txt 1 item", "1 // TODO: three"]);
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        assert!(texts(&panel, cx).is_empty());
+        assert!(
+            a11y_tree(cx).contains(
+                "No TODO items match. 3 items in 2 files are hidden by the active filters."
+            )
+        );
+        tab_to(cx, "Clear filters");
+        press(cx, "enter");
+        assert_eq!(texts(&panel, cx).len(), 5);
+        panel.read_with(cx, |panel, cx| {
+            assert_eq!(panel.filter.read(cx).text(cx), "");
+        });
+        assert_eq!(focused_label(cx), "a.txt, a.txt, 2 items");
+    }
+
+    #[gpui::test]
+    async fn a_filter_chip_removes_its_filter(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        // Unblamed lines do not pass an age filter.
+        panel.update(cx, |panel, cx| {
+            panel.set_age_filter(Age::OlderThan90Days, cx)
+        });
+        cx.run_until_parked();
+        assert!(texts(&panel, cx).is_empty());
+        assert!(a11y_tree(cx).contains("Remove Age: > 90 days"));
+        click(cx, "zenith-todo-chip-age");
+        assert_eq!(texts(&panel, cx).len(), 5);
+    }
+
+    /// Gives the first two items an author and an age in days.
+    fn set_blame(panel: &Entity<TodoPanel>, cx: &mut gpui::VisualTestContext) {
+        panel.update(cx, |panel, cx| {
+            let now = unix_now();
+            panel.items[0].blame = Some(("Nadia Karim".into(), now - 143 * DAY_S));
+            panel.items[1].blame = Some((NOT_COMMITTED.into(), now - 2 * DAY_S));
+            panel.rebuild_rows(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn the_bars_and_item_columns_are_the_boards(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        cx.update(|_, cx| {
+            cx.set_global(workspace::dock::RailsActive);
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_font_size = Some(16.0.into())
+                });
+            });
+        });
+        set_blame(&panel, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let mut bounds =
+            |selector: &'static str| cx.debug_bounds(selector).expect("a drawn element");
+        let header = bounds("zenith-todo-header");
+        assert_eq!(bounds("zenith-todo-patterns").size.height, px(36.));
+        assert_eq!(bounds("zenith-todo-filter").size.width, px(220.));
+        assert_eq!(
+            bounds("zenith-todo-chevron-0").left() - header.left(),
+            px(10.)
+        );
+        let tag = bounds("zenith-todo-tag-1");
+        assert_eq!(tag.left() - header.left(), px(44.));
+        assert_eq!(tag.size.width, px(62.));
+        let (author, age, line) = (
+            bounds("zenith-todo-author-1"),
+            bounds("zenith-todo-age-1"),
+            bounds("zenith-todo-line-1"),
+        );
+        assert_eq!(author.size.width, px(150.));
+        assert_eq!(age.size.width, px(104.));
+        assert_eq!(line.size.width, px(56.));
+        assert_eq!(age.left() - author.right(), px(8.));
+        assert_eq!(line.left() - age.right(), px(8.));
+        assert_eq!(header.right() - line.right(), px(10.));
+        assert_eq!(
+            bounds("zenith-todo-avatar").size,
+            gpui::size(px(18.), px(18.))
+        );
+        assert_eq!(
+            bounds("zenith-todo-stale-1").size,
+            gpui::size(px(12.), px(12.))
+        );
+        // Two days old is not stale.
+        assert!(cx.debug_bounds("zenith-todo-stale-2").is_none());
+    }
+
+    #[gpui::test]
+    async fn a_row_is_spoken_with_its_author_and_age(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        set_blame(&panel, cx);
+        panel.read_with(cx, |panel, cx| {
+            assert_eq!(panel.row_label(&panel.rows[0], cx), "a.txt, a.txt, 2 items");
+            assert_eq!(
+                panel.row_label(&panel.rows[1], cx),
+                "TODO: one, line 1, Nadia Karim, 143 days old, stale"
+            );
+            assert_eq!(
+                panel.row_label(&panel.rows[2], cx),
+                "FIXME: two, line 2, Not committed yet, 2 days old"
+            );
+        });
+        let count = panel.update_in(cx, |panel, window, cx| panel.icon_label(window, cx));
+        assert_eq!(count.as_deref(), Some("3"));
+        panel.update(cx, |panel, cx| {
+            panel.items[0].blame = Some(("Nadia Karim".into(), unix_now() - DAY_S));
+            panel.set_group_by(GroupBy::Pattern, cx);
+        });
+        panel.read_with(cx, |panel, cx| {
+            // The rows: FIXME, its item, TODO, its two items.
+            assert_eq!(
+                panel.row_label(&panel.rows[3], cx),
+                "TODO: one, line 1, project/a.txt, Nadia Karim, 1 day old"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn the_toolbar_says_when_it_was_updated(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        let status = panel.read_with(cx, |panel, _| panel.status_text().expect("a status"));
+        assert!(
+            status.starts_with("Updated ") && status.ends_with(" on save"),
+            "{status}"
+        );
+        panel.update(cx, |panel, _| panel.limit_reached = true);
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(
+                panel.status_text().as_deref(),
+                Some("Found 3 TODO items in 2 files (limit reached)")
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn the_author_dropdown_opens_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        load_keymaps(cx);
+        set_blame(&panel, cx);
+        tab_to(cx, "Filter by author");
+        assert!(!a11y_tree(cx).contains("\"Nadia Karim\""));
+        press(cx, "enter");
+        let tree = a11y_tree(cx);
+        for entry in ["\"Anyone\"", "\"Nadia Karim\"", "\"Not committed yet\""] {
+            assert!(tree.contains(entry), "{entry}: {tree}");
+        }
+    }
+
+    #[gpui::test]
+    async fn a_save_outside_the_scope_drops_its_rows(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        panel.update(cx, |panel, cx| {
+            let buffer = panel.items[0].buffer.clone();
+            panel.scope = Scope::CurrentFile;
+            panel.rescan_buffer(buffer, cx);
+        });
+        assert_eq!(texts(&panel, cx), ["b.txt 1 item", "1 // TODO: three"]);
+    }
+
+    #[gpui::test]
+    async fn a_file_row_shows_the_path_in_the_project(cx: &mut gpui::TestAppContext) {
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            workspace::init(app_state.clone(), cx);
+            init(cx);
+            app_state
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                "/project",
+                serde_json::json!({ "includes": { "Core": { "Assets.php": "// TODO: x\n" } } }),
+            )
+            .await;
+        let project =
+            Project::test(app_state.fs.clone(), [std::path::Path::new("/project")], cx).await;
+        let (multi_workspace, cx) = cx
+            .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        let panel = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.focus_panel::<TodoPanel>(window, cx)
+            })
+            .expect("panel is registered");
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| {
+            let key = panel.items[0].path.clone();
+            assert_eq!(
+                panel.file_path(&key, cx).as_deref(),
+                Some("includes/Core/Assets.php")
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn the_editor_washes_each_marker_in_its_colour(cx: &mut gpui::TestAppContext) {
+        let (workspace, _, cx) = panel_fixture(cx).await;
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    "/project/a.txt".into(),
+                    workspace::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("file opens")
+            .downcast::<Editor>()
+            .expect("an editor");
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| {
+            let (style, _) = editor
+                .text_highlights(HighlightKey::ZenithTodo(0), cx)
+                .expect("FIXME coloured");
+            assert_eq!(style.font_weight, Some(FontWeight::SEMIBOLD));
+            assert_eq!(style.background_color.map(|wash| wash.a), Some(0.2));
+        });
+    }
+
+    fn hex(colour: Hsla) -> u32 {
+        let colour = gpui::Rgba::from(colour);
+        let byte = |channel: f32| (channel * 255.).round() as u32;
+        byte(colour.r) << 16 | byte(colour.g) << 8 | byte(colour.b)
+    }
+
+    #[gpui::test]
+    async fn marker_colours_are_the_boards(cx: &mut gpui::TestAppContext) {
+        let (_, _, cx) = panel_fixture(cx).await;
+        cx.update(|_, cx| {
+            let registry = theme::ThemeRegistry::global(cx);
+            let dark = include_bytes!("../../../assets/themes/zenith/zenith.json");
+            theme_settings::load_user_theme(&registry, dark).expect("Zenith themes");
+            let theme = registry.get("Zenith Dark").expect("Zenith Dark");
+            let colours: Vec<u32> = (0..COLOUR_CLASSES)
+                .map(|class| hex(marker_colour(class, &theme)))
+                .collect();
+            // FIXME, HACK, TODO, shortcut, XXX, @todo.
+            assert_eq!(
+                colours,
+                [0xf44747, 0xe2b13c, 0x8fb6ff, 0x7cbf92, 0xb4b7be, 0x4fb3be]
+            );
+        });
+    }
+
+    #[test]
+    fn switches_are_in_board_order_and_spelling() {
+        assert_eq!(colour_class("XXX"), 4);
+        assert_eq!(colour_class("@TODO"), 5);
+        let labels = |patterns: &[String], found: &[SharedString]| {
+            switch_labels(patterns, found.iter())
+                .iter()
+                .map(|label| display_label(label).to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(&[], &[]),
+            ["TODO", "FIXME", "HACK", "XXX", "shortcut:", "@todo"]
+        );
+        let custom = [r"\bNOTE\b".to_string(), "a|b".to_string()];
+        assert_eq!(labels(&custom, &["B".into(), "NOTE".into()]), ["B", "NOTE"]);
+    }
+
+    #[test]
+    fn row_text_drops_comment_syntax_and_marker() {
+        let shown = |line: &str, marker: &str| {
+            let start = line.find(marker).expect("marker");
+            display_text(line, start, start + marker.len())
+        };
+        assert_eq!(shown("// TODO: one", "TODO"), "one");
+        assert_eq!(shown("/* FIXME two */", "FIXME"), "two");
+        assert_eq!(shown("    * @todo document it", "@todo"), "document it");
+        assert_eq!(shown("$s = '//'; # HACK - later", "HACK"), "later");
+        assert_eq!(shown("<!-- XXX: markup -->", "XXX"), "markup");
+        assert_eq!(shown("// shortcut: no hash", "shortcut:"), "no hash");
+        // A marker inside a sentence stays.
+        assert_eq!(shown("// add a TODO here", "TODO"), "add a TODO here");
+        // Nothing but the marker.
+        assert_eq!(shown("// TODO", "TODO"), "TODO");
+        // A `#` in the code before the comment is not the opener.
+        assert_eq!(shown("color: #333; /* TODO: use var */", "TODO"), "use var");
+        assert_eq!(shown("this.#n = 0; // TODO: reset", "TODO"), "reset");
+    }
+
+    #[test]
+    fn ages_and_age_filters() {
+        let now = 1_000_000_000;
+        assert_eq!(age_days(now - 2 * DAY_S, now), (2, false));
+        assert_eq!(age_days(now - 90 * DAY_S, now), (90, false));
+        assert_eq!(age_days(now - 143 * DAY_S, now), (143, true));
+        let aged = |days: i64| Some((SharedString::from("Alice"), now - days * DAY_S));
+        let passes = |days, age| passes_filters(aged(days).as_ref(), None, age, now);
+        assert!(passes(100, Age::OlderThan90Days));
+        assert!(!passes(40, Age::OlderThan90Days));
+        assert!(passes(400, Age::OlderThanYear));
+        assert!(!passes(100, Age::OlderThanYear));
+        assert_eq!(
+            Age::MENU.map(|(_, label)| label),
+            [
+                "Any",
+                "Last 7 days",
+                "Last 30 days",
+                "Older than 90 days",
+                "Older than 1 year",
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_wording() {
+        assert_eq!(
+            hidden_text(3, 2),
+            "3 items in 2 files are hidden by the active filters."
+        );
+        assert_eq!(
+            hidden_text(1, 1),
+            "1 item in 1 file is hidden by the active filters."
+        );
+    }
+
+    #[gpui::test]
+    async fn a_side_dock_keeps_room_for_the_text(cx: &mut gpui::TestAppContext) {
+        let (workspace, panel, cx) = panel_fixture(cx).await;
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content
+                        .zenith
+                        .get_or_insert_default()
+                        .todo
+                        .get_or_insert_default()
+                        .dock = Some(settings::DockPosition::Right);
+                });
+            });
+        });
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_panel::<TodoPanel>(window, cx);
+        });
+        set_blame(&panel, cx);
+        for group_by in [GroupBy::File, GroupBy::Pattern] {
+            panel.update(cx, |panel, cx| panel.set_group_by(group_by, cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let header = cx.debug_bounds("zenith-todo-header").expect("toolbar");
+            assert!(header.size.width <= px(241.), "{header:?}");
+            let text = cx.debug_bounds("zenith-todo-text-1").expect("item text");
+            assert!(text.size.width >= px(80.), "{text:?}");
+            let line = cx.debug_bounds("zenith-todo-line-1").expect("line");
+            assert!(line.right() <= header.right(), "{line:?}");
+            assert!(cx.debug_bounds("zenith-todo-author-1").is_none());
+            assert!(cx.debug_bounds("zenith-todo-age-1").is_none());
+        }
+    }
+
+    #[gpui::test]
+    async fn the_selected_row_is_the_spoken_focus(cx: &mut gpui::TestAppContext) {
+        let (_, _, cx) = panel_fixture(cx).await;
+        load_keymaps(cx);
+        press(cx, "down");
+        assert_eq!(focused_label(cx), "TODO: one, line 1");
+    }
+
+    #[gpui::test]
+    async fn escape_hands_the_keyboard_to_the_editor(cx: &mut gpui::TestAppContext) {
+        let (workspace, panel, cx) = panel_fixture(cx).await;
+        set_blame(&panel, cx);
+        let editor = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    "/project/a.txt".into(),
+                    workspace::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("file opens")
+            .downcast::<Editor>()
+            .expect("an editor");
+        cx.run_until_parked();
+        load_keymaps(cx);
+        let editor_focused = |cx: &mut gpui::VisualTestContext| {
+            editor.update_in(cx, |editor, window, cx| {
+                editor.focus_handle(cx).is_focused(window)
+            })
+        };
+        let focus_panel = |cx: &mut gpui::VisualTestContext| {
+            panel.update_in(cx, |panel, window, cx| {
+                window.focus(&panel.focus_handle, cx)
+            });
+            cx.run_until_parked();
+        };
+        // From a control, the filter and the list.
+        for label in ["Refresh", "Filter text", "a.txt, a.txt, 2 items"] {
+            focus_panel(cx);
+            tab_to(cx, label);
+            press(cx, "escape");
+            assert!(editor_focused(cx), "escape from {label}");
+        }
+        // With a menu open, Escape closes only the menu.
+        focus_panel(cx);
+        tab_to(cx, "Filter by author");
+        press(cx, "enter");
+        assert!(a11y_tree(cx).contains("\"Nadia Karim\""));
+        press(cx, "escape");
+        assert!(!a11y_tree(cx).contains("\"Nadia Karim\""));
+        assert!(!editor_focused(cx));
+        assert_eq!(focused_label(cx), "Filter by author");
+    }
+
+    #[gpui::test]
+    async fn the_scan_status_is_announced(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        panel.update(cx, |panel, cx| {
+            panel.limit_reached = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // The list has rows, so only the toolbar's status says this.
+        assert!(a11y_tree(cx).contains("\"Found 3 TODO items in 2 files (limit reached)\""));
+    }
+
+    #[gpui::test]
+    async fn refresh_reads_blame_again(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        let entry = |author: &str| BlameEntry {
+            sha: "0123456789abcdef0123456789abcdef01234567"
+                .parse()
+                .expect("valid sha"),
+            range: 0..2,
+            original_line_number: 1,
+            author: Some(author.into()),
+            author_mail: None,
+            author_time: Some(500),
+            author_tz: None,
+            committer_name: None,
+            committer_email: None,
+            committer_time: None,
+            committer_tz: None,
+            summary: None,
+            previous: None,
+            filename: "a.txt".into(),
+            boundary: false,
+        };
+        let fs = panel.read_with(cx, |panel, _| panel.fs.clone()).as_fake();
+        fs.insert_tree("/project/.git", serde_json::json!({})).await;
+        cx.run_until_parked();
+        fs.set_blame_for_repo(
+            Path::new("/project/.git"),
+            vec![(
+                git::repository::repo_path("a.txt"),
+                git::blame::Blame {
+                    entries: vec![entry("Right Author")],
+                    ..Default::default()
+                },
+            )],
+        );
+        let author = |cx: &mut gpui::VisualTestContext| {
+            panel.read_with(cx, |panel, _| {
+                panel.items[0].blame.as_ref().map(|(name, _)| name.clone())
+            })
+        };
+        panel.update(cx, |panel, cx| {
+            let buffer = panel.items[0].buffer.clone();
+            let version = buffer.read(cx).version();
+            panel.blame.insert(
+                buffer.entity_id(),
+                FileBlame {
+                    version,
+                    entries: Some(vec![entry("Wrong Author")]),
+                },
+            );
+            panel.apply_blame(cx);
+        });
+        assert_eq!(author(cx), Some("Wrong Author".into()));
+        click(cx, "zenith-todo-refresh");
+        assert_eq!(author(cx), Some("Right Author".into()));
+    }
+
+    #[gpui::test]
+    async fn a_pattern_past_the_marker_makes_one_switch(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content
+                        .zenith
+                        .get_or_insert_default()
+                        .todo
+                        .get_or_insert_default()
+                        .patterns = Some(vec![r"\bTODO\b.*".into()]);
+                });
+            });
+        });
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.switches, [(SharedString::from("TODO"), 2)]);
+        });
+    }
+
+    #[gpui::test]
+    async fn opening_on_the_current_file_scope_does_not_panic(cx: &mut gpui::TestAppContext) {
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            workspace::init(app_state.clone(), cx);
+            init(cx);
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content
+                        .zenith
+                        .get_or_insert_default()
+                        .todo
+                        .get_or_insert_default()
+                        .scope = Some(ZenithTodoScope::CurrentFile);
+                });
+            });
+            app_state
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree("/project", serde_json::json!({ "a.txt": "// TODO: one\n" }))
+            .await;
+        let project =
+            Project::test(app_state.fs.clone(), [std::path::Path::new("/project")], cx).await;
+        let (multi_workspace, cx) = cx
+            .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    "/project/a.txt".into(),
+                    workspace::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("file opens");
+        let panel = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.focus_panel::<TodoPanel>(window, cx)
+            })
+            .expect("panel is registered");
+        cx.run_until_parked();
+        assert_eq!(texts(&panel, cx), ["a.txt 1 item", "1 // TODO: one"]);
     }
 }
