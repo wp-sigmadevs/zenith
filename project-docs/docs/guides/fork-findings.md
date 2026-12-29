@@ -775,3 +775,11 @@ caffeinate -i ./script/bundle-mac aarch64-apple-darwin
 - The updater asks for the machine's processor, not the build's: an Intel build under Rosetta sees `sysctl.proc_translated` = 1 and gets the Apple Silicon file (`crates/zenith_about/src/feed.rs`). A saved check without `arch` means aarch64, because every release before the field was for Apple Silicon, and the file for aarch64 is still written without the field.
 - Claude Code's `rust-analyzer-lsp` plugin starts `cargo check` on the whole workspace by itself. On a slow Mac turn it off for the project in `.claude/settings.local.json`; look for it with `pgrep -lx rust-analyzer`.
 - The commit hook reads the command's text: `git commit -m "$m"` is refused even when the variable holds a valid message. Write the message out.
+
+## Lost focus, agent detection, and removal proofs (2026-12-30)
+
+- **Focus on a control that disappears.** `Workspace::on_focus_lost` gives the focus back to the panel only if an ancestor in the previous frame's focus path is still on screen. The command palette focuses the old control, closes and runs the action before the next draw, so the previous path is the palette's and the focus goes to the active pane. An action that hides a focused control moves the focus itself (`switch_tab` in `laravel_panel.rs`).
+- **A removal that keeps every test green does not prove the code is redundant.** `switch_tab` was removed on that evidence and put back the same night: the case it handled had no test. Before deleting such code, list every way to reach it (key, palette, menu, mouse) and test each.
+- **Check what a test sets just before the call under test.** The TODO test set `blaming = false`, then called `save`, which set it to true again, so it passed with the old condition. It now rebuilds the rows while the flag is false.
+- **Agent detection.** A path segment `claude-code` is not proof of Claude; the npm package path is. A tab title is not proof either: `ssh` can carry one from another computer. The quit question looks at the program first.
+- **Empty "save all" question.** Upstream counted terminals with a running task or a bell as unsaved. `save_all_internal` now skips items that can neither save nor save as; the review found no unsaved text that went through that path.
