@@ -252,9 +252,10 @@ impl AgentKind {
             }
         }
         let in_claude_package = argv.iter().take(8).any(|arg| {
-            cap_input(arg)
-                .split(['/', '\\'])
-                .any(|seg| seg == "claude-code")
+            // The npm package, not any folder called claude-code.
+            let mut segments = cap_input(arg).split(['/', '\\']);
+            segments.any(|segment| segment == "@anthropic-ai")
+                && segments.next() == Some("claude-code")
         });
         if in_claude_package {
             AgentKind::Claude

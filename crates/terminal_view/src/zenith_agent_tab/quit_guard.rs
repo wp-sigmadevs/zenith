@@ -37,22 +37,28 @@ pub(super) fn setting_on(cx: &App) -> bool {
 
 /// Whether one terminal counts as busy. `program` is what closing its tab would ask about.
 fn classify(agent: Option<&Snapshot>, program: Option<BusyProgram>) -> Option<Busy> {
-    if let Some(agent) = agent {
-        // Idle and Waiting never count; Waiting must never prompt.
-        // `snapshot` builds `kind` from the foreground command only, and Claude Code runs as
-        // `node` or a version-named binary, so it comes back `Unknown` while its title glyph
-        // (the only way a snapshot exists; the table was captured from Claude Code) is present.
-        // shortcut: assumes Claude for an unnamed agent, drop when `build` detects from argv.
-        let kind = match agent.kind {
-            AgentKind::Unknown => AgentKind::Claude,
-            known => known,
-        };
-        return (agent.state == AgentState::Working && !agent.waiting).then_some(Busy::Agent(kind));
+    // A program that is no agent counts whatever the title says: ssh can carry an agent's title.
+    if let Some(BusyProgram {
+        agent: AgentKind::Unknown,
+        name,
+    }) = program
+    {
+        return Some(Busy::Process(
+            name.unwrap_or_else(|| "a process".to_string()),
+        ));
     }
-    let program = program?;
-    // An agent without a title: whether it works is unknown, and its tab offers to resume it.
-    (program.agent == AgentKind::Unknown)
-        .then(|| Busy::Process(program.name.unwrap_or_else(|| "a process".to_string())))
+    // An agent without a title never counts: whether it works is unknown.
+    let agent = agent?;
+    // Idle and Waiting never count; Waiting must never prompt.
+    // `snapshot` builds `kind` from the foreground command only, and Claude Code runs as
+    // `node` or a version-named binary, so it comes back `Unknown` while its title glyph
+    // (the only way a snapshot exists; the table was captured from Claude Code) is present.
+    // shortcut: assumes Claude for an unnamed agent, drop when `build` detects from argv.
+    let kind = match agent.kind {
+        AgentKind::Unknown => AgentKind::Claude,
+        known => known,
+    };
+    (agent.state == AgentState::Working && !agent.waiting).then_some(Busy::Agent(kind))
 }
 
 pub(super) fn agent_name(kind: AgentKind) -> Option<&'static str> {
@@ -504,6 +510,9 @@ pub(in crate::zenith_agent_tab) mod tests {
             ("htop", None),
             ("/usr/bin/man", None),
             ("claude", None),
+            // A folder of that name is not the agent; its npm package is.
+            ("/work/claude-code/bin/server", Some("server")),
+            ("/lib/node_modules/@anthropic-ai/claude-code/cli.js", None),
         ] {
             cx.update(|cx| cx.set_global(TestForeground(Some(command.into()))));
             let task = close(&env, CloseIntent::Quit, cx);
@@ -515,6 +524,25 @@ pub(in crate::zenith_agent_tab) mod tests {
                 cx.run_until_parked();
             }
             assert_eq!(task.await.unwrap(), expected.is_none(), "{command}");
+        }
+    }
+
+    #[gpui::test]
+    async fn an_agent_title_does_not_hide_another_program(cx: &mut TestAppContext) {
+        let env = env(cx, "ssh").await;
+        let (terminal, view) = add(&env, true, cx);
+        for shown_title in [IDLE, RUNNING] {
+            title(cx, &terminal, shown_title);
+            assert!(view.read_with(cx, |view, cx| snapshot(view, cx).is_some()));
+            let task = close(&env, CloseIntent::Quit, cx);
+            assert_eq!(
+                asked(cx).as_deref(),
+                Some("1 terminal is still running ssh. Quit anyway?"),
+                "{shown_title}"
+            );
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+            assert!(!task.await.unwrap());
         }
     }
 
