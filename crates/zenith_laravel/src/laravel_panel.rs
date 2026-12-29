@@ -110,8 +110,6 @@ pub struct LaravelPanel {
     /// The keyboard-selected line of `rows`.
     selected: Option<usize>,
     scroll_handle: UniformListScrollHandle,
-    /// The chip row's, only to tell that the keyboard is on a chip; not a tab stop.
-    chips_focus: FocusHandle,
 }
 
 impl LaravelPanel {
@@ -124,7 +122,6 @@ impl LaravelPanel {
             focus_handle: cx.focus_handle(),
             list_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             forward_focus: None,
-            chips_focus: cx.focus_handle(),
             index,
             search_query: String::new(),
             active_tab: LaravelPanelTab::Routes,
@@ -185,15 +182,6 @@ impl LaravelPanel {
             self.build_rows(None);
         }
         cx.notify();
-    }
-
-    /// `set_tab` from the keyboard. The chips go with the Routes tab, so focus on one of them
-    /// moves to the list instead of being left on nothing.
-    fn switch_tab(&mut self, tab: LaravelPanelTab, window: &mut Window, cx: &mut Context<Self>) {
-        if tab == LaravelPanelTab::Views && self.chips_focus.contains_focused(window, cx) {
-            window.focus(&self.list_focus, cx);
-        }
-        self.set_tab(tab, cx);
     }
 
     pub fn set_search_query(&mut self, query: String, cx: &mut Context<Self>) {
@@ -621,7 +609,6 @@ impl LaravelPanel {
             }
         };
         h_flex()
-            .track_focus(&self.chips_focus)
             .flex_none()
             .w_full()
             .pt(px(2.))
@@ -1019,12 +1006,14 @@ impl Render for LaravelPanel {
             // The panel is not modal: Tab and Shift-Tab leave it at its ends.
             .on_action(cx.listener(|_, _: &FocusNextControl, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPreviousControl, window, cx| window.focus_prev(cx)))
-            .on_action(cx.listener(|this, _: &ShowRoutes, window, cx| {
-                this.switch_tab(LaravelPanelTab::Routes, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ShowViews, window, cx| {
-                this.switch_tab(LaravelPanelTab::Views, window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &ShowRoutes, _, cx| {
+                    this.set_tab(LaravelPanelTab::Routes, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowViews, _, cx| this.set_tab(LaravelPanelTab::Views, cx)),
+            )
             .size_full()
             .bg(cx.theme().colors().panel_background)
             .overflow_hidden()
