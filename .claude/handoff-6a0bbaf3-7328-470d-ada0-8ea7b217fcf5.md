@@ -4,7 +4,7 @@ The only brief. Before it: `git show dd345ef9e2:.claude/handoff-8f266f42-c9a1-49
 
 ### Resume With
 
-> Continue Zenith from the one `.claude/handoff-*.md` on branch `ui/boards-batch-1`. First read GitHub run 52505059547 (`gh run view 52505059547 -R wp-sigmadevs/zenith`); if its test job got no Mac, restart it with `gh run rerun 52505059547 --failed -R wp-sigmadevs/zenith`. Then go on with "Order of work". Run no Rust on the office Mac.
+> Continue Zenith from the one `.claude/handoff-*.md` on branch `ui/boards-batch-1`. First read GitHub run 52513103226 (`gh run view 52513103226 -R wp-sigmadevs/zenith`); if its test job got no Mac, restart it with `gh run rerun 52513103226 --failed -R wp-sigmadevs/zenith`. Then go on with "Order of work". Run no Rust on the office Mac.
 
 ### Update 2026-12-29, 17:40 (office Mac shut down at 18:30)
 
@@ -14,7 +14,7 @@ The only brief. Before it: `git show dd345ef9e2:.claude/handoff-8f266f42-c9a1-49
 - GitHub drops a job that finds no free Mac in 15 minutes (0 steps, "cancelled"): not a code failure, rerun with `--failed`. A push to the same branch cancels its running run.
 - With a load above 400, Supercharger's `git-safety.sh` times out and blocks: no verdict on the command. Submit the same call again; use another tool only when the owner allows it.
 
-**State of the batch.** Everything uncommitted in the tree equals snapshot `c4f776a381` on `test/batch-2026-12-29`. On another Mac: `git fetch origin test/batch-2026-12-29`, then `git restore --source=c4f776a381 --worktree -- crates assets Cargo.lock` in a clean checkout of `ui/boards-batch-1`. Run 52505059547: clippy and app check passed for all of it; the test job was still waiting for a Mac.
+**State of the batch.** Everything uncommitted in the tree equals snapshot `2ea696dd51` on `test/batch-2026-12-29`. On another Mac: `git fetch origin test/batch-2026-12-29`, then `git restore --source=2ea696dd51 --worktree -- crates assets Cargo.lock` in a clean checkout of `ui/boards-batch-1`. Run 52505059547 (the snapshot before, `c4f776a381`): clippy and app check passed for all of it, its test job never got a Mac. Run 52513103226 is the current one and adds only a corrected count in `close_guard.rs`.
 
 | Part | Files | Tests | Review | Left |
 |---|---|---|---|---|
@@ -24,7 +24,7 @@ The only brief. Before it: `git show dd345ef9e2:.claude/handoff-8f266f42-c9a1-49
 | Problems (P-A) | `crates/zenith_problems` | fixes not run | code SHIP, a11y FIX, fixes written | green run, red proof of the fixes, R2 |
 | TODO (T-A) | `crates/zenith_todo` | fixes not run | code FIX, a11y FIX, fixes written | same |
 | WordPress W1, Laravel L1, Next.js N1 | `crates/zenith_{wordpress,laravel,nextjs}`, `assets/keymaps/zenith.json` | first version green, fixes not run | R1 FIX, fixes written | green run, red proof of all new tests, R2 |
-| Close warning (chunk 2) | `crates/terminal_view/src/zenith_agent_tab*`, `crates/workspace/src/pane.rs`, `crates/settings_content/src/zenith.rs` | green, red proof seen | none: the reviewer stalled twice (API) | Opus R1 (T2) |
+| Close warning (chunk 2) | `crates/terminal_view/src/zenith_agent_tab*`, `crates/workspace/src/pane.rs`, `crates/settings_content/src/zenith.rs` | green, red proof seen | Opus R1 SHIP; its one SHOULD ("and N more" count) fixed | green run; commit after chunk 1, which it calls |
 | cmd-shift-t (chunk 3) | `crates/terminal_view/src/{zenith_reopen,zenith_restore,zenith_restore_text,terminal_view,terminal_panel}.rs` | green, red proof seen | security SHIP with one SHOULD | the SHOULD, Opus code R1 |
 | Updater picks the processor (A1) | `crates/zenith_about`, `Cargo.lock` | compiles, red proof seen, green run pending | security SHIP | Opus code R1 |
 
@@ -33,7 +33,7 @@ Red proof: run 52503509986 (`309f7d7147`), 46 of 46 targeted tests failed on the
 **The SHOULD for cmd-shift-t:** a local shell closed in a remote project comes back as a shell on the server. Do not remember such a tab (about 6 lines in `remember`, plus a remote test row). Also drop kept text of workspaces that are gone (`keep`).
 
 **Order of work**
-1. Run 52505059547 green, or fix what it shows.
+1. Run 52513103226 green, or fix what it shows.
 2. The cmd-shift-t SHOULD. A file row at the project root is spoken "a.txt, a.txt, 2 items": leave the path out when it equals the name.
 3. Reviews from the table (Opus), then one commit per part, by path.
 4. Break script for Problems, TODO and the three panels; push it to the red branch.
@@ -46,7 +46,7 @@ Red proof: run 52503509986 (`309f7d7147`), 46 of 46 targeted tests failed on the
 
 ### Start With
 
-none. Then `git status --short`, `git log --oneline -5`, `gh run view 52505059547 -R wp-sigmadevs/zenith`.
+none. Then `git status --short`, `git log --oneline -5`, `gh run view 52513103226 -R wp-sigmadevs/zenith`.
 
 ### Done
 
