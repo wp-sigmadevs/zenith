@@ -36,9 +36,23 @@ gpui::actions!(
     ]
 );
 
-/// A line's identity across rebuilds: its hook name and, for a definition (`true`) or listener
-/// (`false`) line, its ordinal.
-type RowKey = (String, Option<(bool, usize)>);
+/// A line's identity across rebuilds: its hook name and, for a definition or listener line,
+/// where it is.
+type RowKey = (String, Option<ChildKey>);
+
+struct ChildKey {
+    /// `None` for a definition.
+    callback: Option<String>,
+    path: PathBuf,
+    line: usize,
+    ordinal: usize,
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
 
 /// One line of the list. A hook line holds an index into [`WpHooksPanel::hooks`]; the lines of an
 /// expanded hook follow it, flat, so every row keeps the same height.
@@ -60,6 +74,28 @@ enum Row {
         callback: String,
         closure: bool,
     },
+}
+
+impl Row {
+    /// Of a line under a hook: its callback (`None` for a definition), file, line and ordinal.
+    fn place(&self) -> Option<(Option<&str>, &Path, usize, usize)> {
+        match self {
+            Row::Hook(_) => None,
+            Row::Definition {
+                path,
+                line,
+                ordinal,
+                ..
+            } => Some((None, path, *line, *ordinal)),
+            Row::Listener {
+                path,
+                line,
+                ordinal,
+                callback,
+                ..
+            } => Some((Some(callback), path, *line, *ordinal)),
+        }
+    }
 }
 
 /// The Re-index button was pressed: whoever owns the index reads the project again.
@@ -156,18 +192,52 @@ impl WpHooksPanel {
     }
 
     /// Who the selected line is, so the selection can follow it when `rows` changes: the hook's
-    /// name, and for one of its lines whether it is a definition and which one it is.
+    /// name, and for one of its lines where that is.
     fn selected_key(&self) -> Option<RowKey> {
-        let (hook, child) = match self.rows.get(self.selected?)? {
-            Row::Hook(hook) => (hook, None),
-            Row::Definition { hook, ordinal, .. } => (hook, Some((true, *ordinal))),
-            Row::Listener { hook, ordinal, .. } => (hook, Some((false, *ordinal))),
+        let row = self.rows.get(self.selected?)?;
+        let hook = match row {
+            Row::Hook(hook) | Row::Definition { hook, .. } | Row::Listener { hook, .. } => *hook,
         };
-        Some((self.hooks.get(*hook)?.name.clone(), child))
+        let child = row.place().map(|(callback, path, line, ordinal)| ChildKey {
+            callback: callback.map(str::to_string),
+            path: path.to_path_buf(),
+            line,
+            ordinal,
+        });
+        Some((self.hooks.get(hook)?.name.clone(), child))
+    }
+
+    /// The line of `key`. An edit moves the lines of a file, so it is the one there with the same
+    /// callback, or else the nearest.
+    fn position(&self, key: &RowKey) -> Option<usize> {
+        let (name, child) = key;
+        let start = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Hook(hook) if self.hooks[*hook].name == *name))?;
+        let Some(child) = child else {
+            return Some(start);
+        };
+        self.rows[start + 1..]
+            .iter()
+            .map_while(Row::place)
+            .enumerate()
+            .filter(|(_, (callback, path, ..))| {
+                callback.is_none() == child.callback.is_none() && *path == child.path
+            })
+            .min_by_key(|(_, (callback, _, line, ordinal))| {
+                (
+                    *callback != child.callback.as_deref(),
+                    line.abs_diff(child.line),
+                    ordinal.abs_diff(child.ordinal),
+                )
+            })
+            .map_or(Some(start), |(ix, _)| Some(start + 1 + ix))
     }
 
     /// Rebuilds `rows`, then selects `selected` again: its own line, else its hook's line, else
-    /// (it is gone) the old position kept within the list.
+    /// (it is gone) the old position kept within the list, else (there was none) the first row, so
+    /// Enter works on arrival.
     fn build_rows(&mut self, selected: Option<RowKey>) {
         #[cfg(test)]
         {
@@ -193,7 +263,10 @@ impl WpHooksPanel {
             if !self.expanded_hooks.contains(&hook.name) {
                 continue;
             }
-            for (ordinal, def) in index.find_definitions(&hook.name).into_iter().enumerate() {
+            // The index holds them in the order the files were read.
+            let mut definitions = index.find_definitions(&hook.name);
+            definitions.sort_by(|a, b| (&a.file_path, a.line).cmp(&(&b.file_path, b.line)));
+            for (ordinal, def) in definitions.into_iter().enumerate() {
                 self.rows.push(Row::Definition {
                     hook: ix,
                     ordinal,
@@ -201,7 +274,10 @@ impl WpHooksPanel {
                     line: def.line,
                 });
             }
-            for (ordinal, listener) in index.find_listeners(&hook.name).into_iter().enumerate() {
+            // The index holds them in the order the files were read.
+            let mut listeners = index.find_listeners(&hook.name);
+            listeners.sort_by(|a, b| (&a.file_path, a.line).cmp(&(&b.file_path, b.line)));
+            for (ordinal, listener) in listeners.into_iter().enumerate() {
                 self.rows.push(Row::Listener {
                     hook: ix,
                     ordinal,
@@ -215,24 +291,10 @@ impl WpHooksPanel {
             }
         }
         let previous = self.selected;
-        let position = |key: &RowKey| {
-            let mut keys = self.rows.iter().map(|row| match row {
-                Row::Hook(hook) => (&self.hooks[*hook].name, None),
-                Row::Definition { hook, ordinal, .. } => {
-                    (&self.hooks[*hook].name, Some((true, *ordinal)))
-                }
-                Row::Listener { hook, ordinal, .. } => {
-                    (&self.hooks[*hook].name, Some((false, *ordinal)))
-                }
-            });
-            keys.position(|(name, child)| *name == key.0 && child == key.1)
-        };
-        self.selected = selected
-            .and_then(|key| position(&key).or_else(|| position(&(key.0, None))))
-            .or_else(|| {
-                let last = self.rows.len().checked_sub(1)?;
-                previous.map(|ix| ix.min(last))
-            });
+        self.selected = selected.and_then(|key| self.position(&key)).or_else(|| {
+            let last = self.rows.len().checked_sub(1)?;
+            Some(previous.map_or(0, |ix| ix.min(last)))
+        });
         if let Some(ix) = self.selected.filter(|ix| Some(*ix) != previous) {
             self.scroll_handle
                 .scroll_to_item(ix, ScrollStrategy::Nearest);
@@ -564,6 +626,64 @@ impl WpHooksPanel {
         .into_any_element()
     }
 
+    /// What a screen reader hears for a row: its marks and its state too.
+    fn row_label(&self, ix: usize) -> String {
+        match &self.rows[ix] {
+            Row::Hook(hook) => {
+                let hook = &self.hooks[*hook];
+                format!(
+                    "{}, {}, {}, {}, {}, {}",
+                    hook.name,
+                    match hook.kind {
+                        HookKind::Action => "action",
+                        HookKind::Filter => "filter",
+                    },
+                    if self.expanded_hooks.contains(&hook.name) {
+                        "expanded"
+                    } else {
+                        "collapsed"
+                    },
+                    plural(hook.listeners, "listener"),
+                    plural(hook.definitions, "definition"),
+                    hook.source.as_deref().map_or_else(
+                        || "source unknown".to_string(),
+                        |source| format!("source {source}")
+                    ),
+                )
+            }
+            Row::Definition {
+                hook, path, line, ..
+            } => {
+                let hook = &self.hooks[*hook];
+                let (name, call) = (&hook.name, definition_call(hook.kind));
+                format!(
+                    "Definition of {name}, {call}, at {}:{line}",
+                    file_name(path)
+                )
+            }
+            Row::Listener {
+                hook,
+                path,
+                line,
+                priority,
+                accepted_args,
+                callback,
+                ..
+            } => {
+                let name = &self.hooks[*hook].name;
+                let args = if *accepted_args == 1 {
+                    String::new()
+                } else {
+                    format!(", {}", plural(*accepted_args, "argument"))
+                };
+                format!(
+                    "Listener {callback} of {name}, priority {priority}{args}, at {}:{line}",
+                    file_name(path)
+                )
+            }
+        }
+    }
+
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected == Some(ix);
         let item = |id: SharedString| {
@@ -574,12 +694,6 @@ impl WpHooksPanel {
                 .when(selected, |row| row.aria_active_descendant())
                 .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
         };
-        let file_name = |path: &Path| {
-            path.file_name()
-                .map(|f| f.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        };
-        let location = |path: &Path, line: usize| format!("{}:{line}", file_name(path));
         let small = |text: String| {
             Label::new(text)
                 .size(LabelSize::Custom(T::FS_PILL))
@@ -624,18 +738,7 @@ impl WpHooksPanel {
                 let source = hook.source.as_deref();
                 item(format!("hook-header-{}", hook.name).into())
                     // The badges and the state are said here: the marks themselves are silent.
-                    .aria_label(format!(
-                        "{}, {}, {}, {}, {}, {}",
-                        hook.name,
-                        kind.to_lowercase(),
-                        if expanded { "expanded" } else { "collapsed" },
-                        plural(hook.listeners, "listener"),
-                        plural(hook.definitions, "definition"),
-                        source.map_or_else(
-                            || "source unknown".to_string(),
-                            |source| format!("source {source}")
-                        ),
-                    ))
+                    .aria_label(self.row_label(ix))
                     .aria_expanded(expanded)
                     .child(div().flex_none().child(tool_chevron(expanded)))
                     .child(
@@ -672,10 +775,9 @@ impl WpHooksPanel {
                 let hook = &self.hooks[*hook];
                 let (name, line) = (&hook.name, *line);
                 let call = definition_call(hook.kind);
-                let text = location(path, line);
                 item(format!("def-{name}-{}-{line}-{ordinal}", path.display()).into())
                     .pl(px(44.))
-                    .aria_label(format!("Definition of {name}, {call}, at {text}"))
+                    .aria_label(self.row_label(ix))
                     .child(icon(IconName::ArrowUpRight, Color::Muted))
                     .child(
                         div().flex_none().child(
@@ -699,7 +801,6 @@ impl WpHooksPanel {
                 closure,
             } => {
                 let (name, line) = (&self.hooks[*hook].name, *line);
-                let text = location(path, line);
                 // Board `--syn-meth`: the theme's own method colour.
                 let method = cx
                     .theme()
@@ -708,14 +809,9 @@ impl WpHooksPanel {
                     .and_then(|style| style.color)
                     .map_or(Color::Default, Color::Custom);
                 let args = (*accepted_args != 1).then(|| plural(*accepted_args, "arg"));
-                let spoken_args = args.as_ref().map_or_else(String::new, |_| {
-                    format!(", {}", plural(*accepted_args, "argument"))
-                });
                 item(format!("listener-{name}-{}-{line}-{ordinal}", path.display()).into())
                     .pl(px(44.))
-                    .aria_label(format!(
-                        "Listener {callback} of {name}, priority {priority}{spoken_args}, at {text}"
-                    ))
+                    .aria_label(self.row_label(ix))
                     .child(if *closure {
                         icon(IconName::Code, Color::Muted)
                     } else {
@@ -902,6 +998,15 @@ impl Render for WpHooksPanel {
         }
         let indexed = self.file_count > 0;
         let toolbar = indexed.then(|| self.render_toolbar(window, cx));
+        if let Some(filter) = self.filter.clone() {
+            // The filter keeps the keyboard while Up and Down move through the rows, and only a
+            // node inside the focused one can stand in for it: the field says the selected row.
+            let spoken = self
+                .selected
+                .filter(|_| filter.focus_handle(cx).is_focused(window))
+                .map(|ix| self.row_label(ix).into());
+            filter.update(cx, |field, cx| field.set_aria_description(spoken, cx));
+        }
         v_flex()
             .id("wp-hooks-panel")
             .key_context("WpHooksPanel")
@@ -1200,9 +1305,7 @@ mod tests {
         };
         assert!(focused(cx));
 
-        // Rows: zz_alpha, zz_beta.
-        assert_eq!(selected(&fixture, cx), (None, 2));
-        cx.simulate_keystrokes("down");
+        // Rows: zz_alpha, zz_beta. The first is selected on arrival.
         assert_eq!(selected(&fixture, cx), (Some(0), 2));
         // Expanding adds the definition and the listener under the selected hook.
         cx.simulate_keystrokes("right");
@@ -1457,6 +1560,21 @@ mod tests {
         })
     }
 
+    /// What is spoken after the name of the focused node.
+    fn focused_description(cx: &mut VisualTestContext) -> String {
+        a11y_tree(cx);
+        cx.update(|window, _| {
+            let update = window.last_a11y_tree_update().expect("a tree");
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .and_then(|(_, node)| node.description())
+                .unwrap_or_default()
+                .to_string()
+        })
+    }
+
     /// The keys the app ships: the default keymap, then Zenith's.
     fn load_keymaps(cx: &mut VisualTestContext) {
         cx.update(|_, cx| {
@@ -1585,8 +1703,9 @@ mod tests {
     async fn the_selected_row_is_announced_while_the_list_has_focus(cx: &mut TestAppContext) {
         let (fixture, cx) = fixture(cx).await;
         open_panel(&fixture, cx);
-        cx.simulate_keystrokes("down");
         assert!(focused_label(cx).starts_with("zz_alpha, filter, collapsed"));
+        cx.simulate_keystrokes("down");
+        assert!(focused_label(cx).starts_with("zz_beta, action, collapsed"));
     }
 
     #[gpui::test]
@@ -1604,8 +1723,63 @@ mod tests {
         cx.simulate_keystrokes("shift-tab");
         assert!(filter_is_focused(&fixture, cx));
         cx.simulate_keystrokes("down enter");
-        assert_eq!(selected(&fixture, cx), (Some(0), 4));
+        assert_eq!(selected(&fixture, cx), (Some(1), 3));
         assert!(filter_is_focused(&fixture, cx));
+    }
+
+    #[gpui::test]
+    async fn enter_in_the_filter_opens_the_first_match_and_rows_are_spoken(
+        cx: &mut TestAppContext,
+    ) {
+        let (fixture, cx) = fixture(cx).await;
+        load_keymaps(cx);
+        open_panel(&fixture, cx);
+        cx.simulate_keystrokes(FIND);
+        assert!(focused_description(cx).starts_with("zz_alpha, filter, collapsed"));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(selected(&fixture, cx), (Some(0), 4));
+        cx.simulate_keystrokes("down");
+        assert!(focused_description(cx).starts_with("Definition of zz_alpha"));
+        assert!(filter_is_focused(&fixture, cx));
+    }
+
+    #[gpui::test]
+    fn test_selection_stays_on_its_listener_when_files_are_read_again(cx: &mut App) {
+        let index = Arc::new(RwLock::new(WordPressIndex::new()));
+        let read = |file: &str, source: &str| {
+            let source = format!("<?php\n{source}");
+            index
+                .write()
+                .unwrap()
+                .index_source(PathBuf::from(file), &source);
+        };
+        let a = "add_action('zz', 'cb_a');\nadd_action('zz', 'cb_a2');\n";
+        read("a.php", a);
+        read("b.php", "add_action('zz', 'cb_b');\n");
+        let panel = cx.new(|cx| WpHooksPanel::new(WeakEntity::new_invalid(), index.clone(), cx));
+        let selected = |panel: &WpHooksPanel| panel.row_label(panel.selected.unwrap());
+        panel.update(cx, |panel, cx| {
+            panel.set_search_query("zz".into(), cx);
+            panel.toggle_expand("zz", cx);
+            panel.select(2, cx);
+            assert!(selected(panel).starts_with("Listener cb_a2 of"));
+            // Read again as it was, then with its lines moved.
+            for source in [a.to_string(), format!("\n{a}")] {
+                read("a.php", &source);
+                panel.index_changed(cx);
+                assert_eq!(panel.selected, Some(2));
+            }
+            assert!(selected(panel).starts_with("Listener cb_a2 of"));
+            // Its callback renamed: the nearest line of that file.
+            read("a.php", &format!("\n{}", a.replace("cb_a2", "cb_new")));
+            panel.index_changed(cx);
+            assert!(selected(panel).starts_with("Listener cb_new of"));
+            panel.select(3, cx);
+            assert!(selected(panel).starts_with("Listener cb_b of"));
+            read("a.php", "");
+            panel.index_changed(cx);
+            assert!(selected(panel).starts_with("Listener cb_b of"));
+        });
     }
 
     #[gpui::test]

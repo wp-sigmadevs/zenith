@@ -249,7 +249,9 @@ pub const CORE_HOOKS: &[CoreHookSpec] = &[
 pub struct WordPressIndex {
     definitions_by_name: HashMap<String, Vec<HookDefinition>>,
     listeners_by_name: HashMap<String, Vec<HookListener>>,
-    indexed_files: HashSet<PathBuf>,
+    /// Each file with the names of the hooks it has, so that it is forgotten without a look at
+    /// every other hook.
+    indexed_files: HashMap<PathBuf, HashSet<String>>,
     /// The project folders being indexed, which name the source of a hook.
     roots: Vec<PathBuf>,
     /// Definitions plus listeners held, kept in step with the two maps.
@@ -284,7 +286,7 @@ impl WordPressIndex {
         Self {
             definitions_by_name: HashMap::new(),
             listeners_by_name: HashMap::new(),
-            indexed_files: HashSet::new(),
+            indexed_files: HashMap::new(),
             roots: Vec::new(),
             hook_count: 0,
             hook_cap,
@@ -320,19 +322,22 @@ impl WordPressIndex {
             return false;
         }
         self.hook_count += added;
+        let mut names = HashSet::new();
         for def in definitions {
+            names.insert(def.name.clone());
             self.definitions_by_name
                 .entry(def.name.clone())
                 .or_default()
                 .push(def);
         }
         for listener in listeners {
+            names.insert(listener.hook_name.clone());
             self.listeners_by_name
                 .entry(listener.hook_name.clone())
                 .or_default()
                 .push(listener);
         }
-        self.indexed_files.insert(file_path);
+        self.indexed_files.insert(file_path, names);
         true
     }
 
@@ -352,20 +357,35 @@ impl WordPressIndex {
     }
 
     pub fn contains_file(&self, file_path: &Path) -> bool {
-        self.indexed_files.contains(file_path)
+        self.indexed_files.contains_key(file_path)
     }
 
     /// How many indexed files lie under `root`.
     pub fn file_count_under(&self, root: &Path) -> usize {
         self.indexed_files
-            .iter()
+            .keys()
             .filter(|file| file.starts_with(root))
             .count()
     }
 
     pub fn remove_file(&mut self, file_path: &Path) {
-        if self.indexed_files.contains(file_path) {
-            self.forget(|path| path == file_path);
+        for name in self.indexed_files.remove(file_path).unwrap_or_default() {
+            if let Some(defs) = self.definitions_by_name.get_mut(&name) {
+                let before = defs.len();
+                defs.retain(|def| def.file_path != file_path);
+                self.hook_count -= before - defs.len();
+                if defs.is_empty() {
+                    self.definitions_by_name.remove(&name);
+                }
+            }
+            if let Some(listeners) = self.listeners_by_name.get_mut(&name) {
+                let before = listeners.len();
+                listeners.retain(|listener| listener.file_path != file_path);
+                self.hook_count -= before - listeners.len();
+                if listeners.is_empty() {
+                    self.listeners_by_name.remove(&name);
+                }
+            }
         }
     }
 
@@ -375,7 +395,7 @@ impl WordPressIndex {
     }
 
     fn forget(&mut self, gone: impl Fn(&Path) -> bool) {
-        self.indexed_files.retain(|file| !gone(file));
+        self.indexed_files.retain(|file, _| !gone(file));
         let mut removed = 0;
         for defs in self.definitions_by_name.values_mut() {
             let before = defs.len();
@@ -1153,6 +1173,21 @@ add_action('wp_footer', function() { echo 'footer'; });
 
         index.remove_file(&path);
         assert_eq!(index.find_definitions("temp_hook").len(), 0);
+
+        // What another file has of the same hook stays, and so does its count.
+        let source = "<?php do_action('shared'); add_action('shared', 'cb');";
+        let other = PathBuf::from("other.php");
+        index.index_source(path.clone(), source);
+        index.index_source(other.clone(), source);
+        assert_eq!(index.hook_count, 4);
+        index.remove_file(&path);
+        assert_eq!(index.hook_count, 2);
+        assert_eq!(index.find_definitions("shared")[0].file_path, other);
+        assert_eq!(index.find_listeners("shared")[0].file_path, other);
+        index.remove_file(&other);
+        assert_eq!(index.hook_count, 0);
+        assert!(!index.definitions_by_name.contains_key("shared"));
+        assert!(!index.listeners_by_name.contains_key("shared"));
     }
 
     #[test]
