@@ -3769,6 +3769,7 @@ mod tests {
                 // The authors arrive for the text as it was saved, and the task ends.
                 read_authors(panel, &a, saved, cx);
                 panel.blaming = false;
+                panel.rebuild_rows(cx);
                 assert_eq!(panel.rows.len(), 2);
                 save(panel, cx);
                 read_authors(panel, &a, a.read(cx).version(), cx);
