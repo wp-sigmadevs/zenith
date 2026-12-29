@@ -248,6 +248,7 @@ impl ProjectSwitcher {
             fs: fs.clone(),
             query: String::new(),
             selected_index: 0,
+            preselect: true,
         }
         .built();
         let picker = cx.new(|cx| {
@@ -329,6 +330,7 @@ impl ProjectSwitcher {
         let (roots, fs) = picker.update(cx, |picker, cx| {
             picker.delegate.set_recent(recent);
             picker.refresh(window, cx);
+            picker.delegate.preselect = false;
             (
                 picker.delegate.local_roots(MAX_DETECT_ROOTS),
                 picker.delegate.fs.clone(),
@@ -433,6 +435,9 @@ pub struct SwitcherDelegate {
     /// The query `shown` was built for: the same query keeps the selected row on a rebuild.
     query: String,
     selected_index: usize,
+    /// The first recent project is still to be selected: true until the recent list first
+    /// lands, or the user moves the selection or types before that.
+    preselect: bool,
 }
 
 /// One project row, ready to draw.
@@ -461,6 +466,7 @@ impl SwitcherDelegate {
 
     /// The row list for an empty query; `shown` is then filtered by [`Self::rebuild`].
     fn rebuild(&mut self, query: &str) {
+        self.preselect &= query.is_empty();
         let query = query.trim();
         // The recent list landing (same query) must not throw the user's selection to row 0.
         let keep = (query == self.query)
@@ -477,8 +483,15 @@ impl SwitcherDelegate {
             self.filter(query)
         };
         self.query = query.to_string();
-        self.selected_index = keep
-            .and_then(|id| self.shown.iter().position(|&ix| self.rows[ix].id() == id))
+        let first_recent = self
+            .shown
+            .iter()
+            .position(|&ix| matches!(self.rows[ix], Entry::Recent(_)))
+            .filter(|_| self.preselect);
+        self.selected_index = first_recent
+            .or_else(|| {
+                keep.and_then(|id| self.shown.iter().position(|&ix| self.rows[ix].id() == id))
+            })
             .or_else(|| {
                 self.shown
                     .iter()
@@ -610,6 +623,17 @@ impl SwitcherDelegate {
         })
     }
 
+    /// Another open project shows the same folder names: only the path tells them apart.
+    fn shares_names(&self, names: &str) -> bool {
+        self.rows
+            .iter()
+            .filter(|entry| matches!(entry, Entry::OpenProject(..)))
+            .filter_map(|entry| self.row(entry))
+            .filter(|row| row.names == names)
+            .nth(1)
+            .is_some()
+    }
+
     /// The popup's height with every shown row: the filter, the list and the footer.
     fn natural_height(&self, width: Pixels, rem_size: Pixels) -> Pixels {
         let at = |height: f32| rems(height / 16.).to_pixels(rem_size);
@@ -664,6 +688,11 @@ impl SwitcherDelegate {
                 .into_any_element();
         }
         let muted = row_muted(cx);
+        let hint = if target.window.window_id() == self.window {
+            "Switch to project"
+        } else {
+            "Switch to window"
+        };
         // ActivateNextWindow cycles every window: it names a destination only with one other.
         let mut others = cx
             .windows()
@@ -685,9 +714,13 @@ impl SwitcherDelegate {
                     .color(muted),
             )
             .child(
-                Label::new("Switch to window")
-                    .size(LabelSize::Custom(tokens::FS_SMALL))
-                    .color(muted),
+                div()
+                    .debug_selector(move || format!("zenith-switcher-hint-{ix}-{hint}"))
+                    .child(
+                        Label::new(hint)
+                            .size(LabelSize::Custom(tokens::FS_SMALL))
+                            .color(muted),
+                    ),
             )
             .when_some(key, |this, key| {
                 let name = key.clone();
@@ -870,6 +903,7 @@ impl PickerDelegate for SwitcherDelegate {
 
     fn set_selected_index(&mut self, ix: usize, _: &mut Window, _: &mut Context<Picker<Self>>) {
         self.selected_index = ix;
+        self.preselect = false;
     }
 
     fn can_select(&self, ix: usize, _: &mut Window, _: &mut Context<Picker<Self>>) -> bool {
@@ -1102,7 +1136,8 @@ impl PickerDelegate for SwitcherDelegate {
             // No letters, no badge; the space keeps the names aligned.
             None => avatar,
         };
-        let path = matches!(entry, Entry::Recent(_)).then_some(row.path);
+        let path = (matches!(entry, Entry::Recent(_)) || self.shares_names(&row.names))
+            .then_some(row.path);
         let meta = match entry {
             Entry::OpenProject(_, target) => self.render_window_state(ix, target, window, cx),
             _ => self.render_recent_meta(ix, row.framework, row.branch, cx),
@@ -1138,12 +1173,17 @@ impl PickerDelegate for SwitcherDelegate {
                                 .truncate(),
                         )
                         .children(path.map(|path| {
-                            Label::new(path)
-                                .size(LabelSize::Custom(tokens::FS_SMALL))
-                                .color(row_muted(cx))
-                                .buffer_font(cx)
-                                .single_line()
-                                .truncate()
+                            let name = path.clone();
+                            div()
+                                .debug_selector(move || format!("zenith-switcher-path-{ix}-{name}"))
+                                .child(
+                                    Label::new(path)
+                                        .size(LabelSize::Custom(tokens::FS_SMALL))
+                                        .color(row_muted(cx))
+                                        .buffer_font(cx)
+                                        .single_line()
+                                        .truncate(),
+                                )
                         })),
                 )
                 .child(meta)
@@ -1236,6 +1276,22 @@ mod tests {
 
     fn show(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
         let switcher = build(workspace, cx);
+        host(workspace, switcher, cx);
+    }
+
+    /// The switcher before the database has answered: its load is dropped, so the test
+    /// lands the recent list itself.
+    fn show_before_recents(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        let switcher = build(workspace, cx);
+        switcher.update(cx, |switcher, _| switcher._tasks.clear());
+        host(workspace, switcher, cx);
+    }
+
+    fn host(
+        workspace: &Entity<Workspace>,
+        switcher: Entity<ProjectSwitcher>,
+        cx: &mut VisualTestContext,
+    ) {
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.toggle_modal(window, cx, |_, cx| {
                 let forward = cx.subscribe(&switcher, |_, _, _: &DismissEvent, cx| {
@@ -2360,5 +2416,145 @@ mod tests {
             labels(&switcher, cx),
             ["app, /code/app, this window", "b, /code/b"]
         );
+    }
+
+    #[gpui::test]
+    async fn test_open_projects_sharing_a_folder_name_show_their_paths(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let home = util::paths::home_dir();
+        fs.insert_tree(home.join("work"), serde_json::json!({ "app": {} }))
+            .await;
+        fs.insert_tree("/code", serde_json::json!({ "app": {}, "other": {} }))
+            .await;
+        let twin = Project::test(fs.clone(), [home.join("work/app").as_path()], cx).await;
+        let other = Project::test(fs.clone(), [Path::new("/code/other")], cx).await;
+        let (first, cx) = open_switcher(fs, cx).await;
+        close(&first, cx);
+        let shown = multi(cx).update_in(cx, |multi, window, cx| {
+            multi.test_add_workspace(twin, window, cx);
+            multi.test_add_workspace(other, window, cx)
+        });
+        show(&shown, cx);
+        assert_eq!(
+            rows(&shown, cx),
+            [
+                "# Windows",
+                "app, /code/app",
+                "app, ~/work/app",
+                "other, /code/other, this window",
+            ]
+        );
+        assert!(has("zenith-switcher-path-1-/code/app", cx));
+        assert!(has("zenith-switcher-path-2-~/work/app", cx));
+        // A name of its own: the row stays without a path.
+        assert!(!has("zenith-switcher-path-3-/code/other", cx));
+        // The board's sizes are for a 16 px UI font.
+        show_at(&shown, 1000., 700., cx);
+        assert_eq!(bounds("zenith-switcher-row-2", cx).size.height, px(44.));
+    }
+
+    #[gpui::test]
+    async fn test_a_project_in_this_window_says_switch_to_project(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code", serde_json::json!({ "app": {}, "b": {}, "c": {} }))
+            .await;
+        let b = Project::test(fs.clone(), [Path::new("/code/b")], cx).await;
+        let c = Project::test(fs.clone(), [Path::new("/code/c")], cx).await;
+        let (first, cx) = open_switcher(fs, cx).await;
+        close(&first, cx);
+        let shown = multi(cx).update_in(cx, |multi, window, cx| {
+            multi.test_add_workspace(b, window, cx)
+        });
+        cx.cx
+            .add_window(|window, cx| MultiWorkspace::test_new(c, window, cx));
+        cx.run_until_parked();
+        show(&shown, cx);
+        assert_eq!(
+            rows(&shown, cx),
+            [
+                "# Windows",
+                "app, /code/app",
+                "b, /code/b, this window",
+                "c, /code/c",
+            ]
+        );
+        assert!(has("zenith-switcher-hint-1-Switch to project", cx));
+        assert!(!has("zenith-switcher-hint-1-Switch to window", cx));
+        assert!(has("zenith-switcher-hint-3-Switch to window", cx));
+        assert!(!has("zenith-switcher-hint-3-Switch to project", cx));
+    }
+
+    #[gpui::test]
+    async fn test_first_recent_project_is_preselected_when_the_list_lands(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        close(&workspace, cx);
+        show_before_recents(&workspace, cx);
+        assert_eq!(selected(&workspace, cx), 1);
+        set_recent(&workspace, &["/code/b", "/code/c"], cx);
+        cx.run_until_parked();
+        assert_eq!(selected(&workspace, cx), 3);
+        assert_eq!(rows(&workspace, cx)[3], "b, /code/b");
+        // A refresh lists a newer project above: the selection stays on its row.
+        set_recent(&workspace, &["/code/d", "/code/b", "/code/c"], cx);
+        cx.run_until_parked();
+        assert_eq!(selected(&workspace, cx), 4);
+        assert_eq!(rows(&workspace, cx)[4], "b, /code/b");
+    }
+
+    #[gpui::test]
+    async fn test_refresh_after_an_empty_recent_list_keeps_the_selection(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        close(&workspace, cx);
+        show_before_recents(&workspace, cx);
+        set_recent(&workspace, &[], cx);
+        cx.run_until_parked();
+        assert_eq!(selected(&workspace, cx), 1);
+        set_recent(&workspace, &["/code/b"], cx);
+        cx.run_until_parked();
+        assert_eq!(selected(&workspace, cx), 1);
+    }
+
+    #[gpui::test]
+    async fn test_users_own_selection_survives_the_late_recent_list(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/code", serde_json::json!({ "app": {}, "other": {} }))
+            .await;
+        let other = Project::test(fs.clone(), [Path::new("/code/other")], cx).await;
+        let (first, cx) = open_switcher(fs, cx).await;
+        close(&first, cx);
+        let shown = multi(cx).update_in(cx, |multi, window, cx| {
+            multi.test_add_workspace(other, window, cx)
+        });
+        show_before_recents(&shown, cx);
+        cx.dispatch_action(menu::SelectNext);
+        assert_eq!(selected(&shown, cx), 2);
+        set_recent(&shown, &["/code/b"], cx);
+        cx.run_until_parked();
+        assert_eq!(selected(&shown, cx), 2);
+        assert_eq!(rows(&shown, cx)[2], "other, /code/other, this window");
+    }
+
+    #[gpui::test]
+    async fn test_typing_before_the_recent_list_lands_stops_the_preselection(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (workspace, cx) = open_switcher(FakeFs::new(cx.executor()), cx).await;
+        close(&workspace, cx);
+        show_before_recents(&workspace, cx);
+        // Typed, then erased: the query is empty again when the list lands.
+        for query in ["app", ""] {
+            picker(&workspace, cx)
+                .update_in(cx, |picker, window, cx| picker.set_query(query, window, cx));
+            cx.run_until_parked();
+        }
+        set_recent(&workspace, &["/code/b"], cx);
+        cx.run_until_parked();
+        assert_eq!(selected(&workspace, cx), 1);
     }
 }
