@@ -16,3 +16,9 @@ Not asked yet: `fixable: false` in 8 Problems test literals; running `php artisa
 
 - Builds handed over for testing are production (release) builds, never debug.
 - The two row ids in Zed's `settings_ui.rs` may change, so that number and text fields save to the settings file on screen.
+
+## 2026-12-29 (owner): project switcher
+
+- Two open projects with the same folder name: show the path.
+- A second project in the same window says "Switch to project", not "Switch to window".
+- The first recent project is preselected, as on board 15.

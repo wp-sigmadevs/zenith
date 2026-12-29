@@ -39,9 +39,7 @@ none. Then `git status --short`, `git log --oneline -5`, `gh run view 5236838575
 
 ### Questions for the owner
 
-1. Switcher: show the path when two open projects have the same folder name? Rec: yes.
-2. Switcher: "Switch to project" for a second project in the same window? Rec: yes.
-3. Switcher: preselect the first recent project, as on the board? Rec: yes.
+1 to 3 (switcher): answered yes on 2026-12-29, being built.
 4. Sub-page heading "AI › Edit Prediction" as on board 102? Rec: yes.
 5. Problems and TODO without a repeated title, ⋮ and hide under the dock tabs? Rec: keep.
 6. File group rows 24 px (token), not 26 (board)? Rec: 24.
