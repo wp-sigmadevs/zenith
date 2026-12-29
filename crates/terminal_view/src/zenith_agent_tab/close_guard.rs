@@ -61,8 +61,8 @@ fn check(items: &[Box<dyn ItemHandle>], window: &mut Window, cx: &mut App) -> Op
         .iter()
         .filter_map(|item| {
             let view = item.downcast::<TerminalView>()?;
-            let name = busy_name(view.read(cx), cx)?;
-            Some((item.item_id(), name))
+            let program = busy_program(view.read(cx), cx)?;
+            Some((item.item_id(), program.name))
         })
         .collect();
     if busy.is_empty() {
@@ -132,8 +132,16 @@ async fn ask(
     close
 }
 
-/// `Some` for a busy terminal; the inner name is `None` when it cannot be told.
-fn busy_name(view: &TerminalView, cx: &App) -> Option<Option<String>> {
+/// What a busy terminal runs, for the two questions.
+pub(super) struct BusyProgram {
+    /// `Unknown` for a task and for every program that is not an agent.
+    pub(super) agent: AgentKind,
+    /// Safe to show; `None` when it cannot be told.
+    pub(super) name: Option<String>,
+}
+
+/// `Some` for a busy terminal, read now. An idle agent counts: only its title says that it is idle.
+pub(super) fn busy_program(view: &TerminalView, cx: &App) -> Option<BusyProgram> {
     let terminal = view.terminal().read(cx);
     let task = terminal.task().is_some();
     let local = view
@@ -150,7 +158,7 @@ fn busy_name(view: &TerminalView, cx: &App) -> Option<Option<String>> {
             .name
             .as_deref()
             .is_some_and(|name| command_is(name, IGNORE));
-    (!ignored).then(|| shown_name(view, &program, task, cx))
+    (!ignored).then(|| shown_program(view, &program, task, cx))
 }
 
 fn running(terminal: &Terminal, cx: &App) -> Option<RunningProgram> {
@@ -158,7 +166,7 @@ fn running(terminal: &Terminal, cx: &App) -> Option<RunningProgram> {
     if let Some(TestForeground(command)) = cx.try_global::<TestForeground>()
         && terminal.task().is_none()
     {
-        let command = command.clone()?;
+        let command = command.clone().filter(|command| !is_shell(command))?;
         return Some(RunningProgram {
             name: Some(super::command_name(&command).to_string()),
             argv: vec![command],
@@ -168,12 +176,12 @@ fn running(terminal: &Terminal, cx: &App) -> Option<RunningProgram> {
     terminal.running_program(is_shell)
 }
 
-fn shown_name(
+fn shown_program(
     view: &TerminalView,
     program: &RunningProgram,
     task: bool,
     cx: &App,
-) -> Option<String> {
+) -> BusyProgram {
     if !task {
         let name = program.name.as_deref().unwrap_or_default();
         // Claude Code also runs as `node` or as a binary named by its version.
@@ -190,14 +198,20 @@ fn shown_name(
             kind => kind,
         };
         if let Some(agent) = agent_name(kind) {
-            return Some(agent.to_string());
+            return BusyProgram {
+                agent: kind,
+                name: Some(agent.to_string()),
+            };
         }
     }
-    let clean: String = sanitize(program.name.as_deref()?)
+    let clean: String = sanitize(program.name.as_deref().unwrap_or_default())
         .chars()
         .take(MAX_NAME_CHARS)
         .collect();
-    (!clean.is_empty()).then_some(clean)
+    BusyProgram {
+        agent: AgentKind::Unknown,
+        name: (!clean.is_empty()).then_some(clean),
+    }
 }
 
 /// The question for the busy tabs, one name each; `None` without any.
@@ -242,7 +256,7 @@ fn message(names: &[Option<&str>]) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::zenith_agent_tab) mod tests {
     use std::time::{Duration, Instant};
 
     use gpui::{
@@ -475,7 +489,7 @@ mod tests {
         assert_eq!(ids(&pane, cx), Vec::<EntityId>::new());
     }
 
-    fn add_terminal(
+    pub(in crate::zenith_agent_tab) fn add_terminal(
         env: &Env,
         terminal: Entity<Terminal>,
         cx: &mut TestAppContext,
@@ -819,7 +833,10 @@ mod tests {
 
     /// A tab with a real `/bin/sh -i` in the center pane.
     #[cfg(unix)]
-    async fn add_shell(env: &Env, cx: &mut TestAppContext) -> Entity<TerminalView> {
+    pub(in crate::zenith_agent_tab) async fn add_shell(
+        env: &Env,
+        cx: &mut TestAppContext,
+    ) -> Entity<TerminalView> {
         cx.update(|cx| cx.remove_global::<TestForeground>());
         use_plain_shell(cx);
         let terminal = env
@@ -832,7 +849,7 @@ mod tests {
 
     /// Real processes: waits in real time.
     #[cfg(unix)]
-    async fn wait(
+    pub(in crate::zenith_agent_tab) async fn wait(
         cx: &mut TestAppContext,
         what: &str,
         mut done: impl FnMut(&mut TestAppContext) -> bool,
@@ -849,7 +866,11 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn send(terminal: &Entity<Terminal>, keys: &'static str, cx: &mut TestAppContext) {
+    pub(in crate::zenith_agent_tab) fn send(
+        terminal: &Entity<Terminal>,
+        keys: &'static str,
+        cx: &mut TestAppContext,
+    ) {
         terminal.update(cx, |terminal, _| terminal.input(keys.as_bytes()));
     }
 

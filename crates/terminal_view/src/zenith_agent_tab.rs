@@ -1715,12 +1715,15 @@ mod ui_tests {
             "no save-all prompt for Waiting tabs"
         );
         assert!(task.await.unwrap());
-        // Control: a real bell makes the tab dirty and the same close asks.
-        view_1.update(cx, |view, _| view.has_bell = true);
-        view_2.update(cx, |view, _| view.has_bell = true);
-        let _task = quit(cx);
+        // A real bell makes the tabs dirty, but a terminal has no file to save.
+        for view in [&view_1, &view_2] {
+            view.update(cx, |view, _| view.has_bell = true);
+            assert!(dirty(cx, view));
+        }
+        let task = quit(cx);
         cx.run_until_parked();
-        assert!(cx.has_pending_prompt(), "the control close does prompt");
+        assert!(!cx.has_pending_prompt(), "no save-all prompt for bells");
+        assert!(task.await.unwrap());
     }
 
     #[gpui::test]

@@ -4140,7 +4140,7 @@ impl Workspace {
             .iter()
             .flat_map(|pane| {
                 pane.read(cx).items().filter_map(|item| {
-                    if item.is_dirty(cx) {
+                    if item.is_dirty(cx) && (item.can_save(cx) || item.can_save_as(cx)) {
                         item.tab_content_text(0, cx);
                         Some((pane.clone(), item.boxed_clone()))
                     } else {

@@ -5,10 +5,13 @@
 
 use gpui::{App, PromptLevel, Task, Window};
 use settings::SettingsStore;
-use terminal::TaskStatus;
 use workspace::{CloseIntent, Workspace};
 
-use super::{AgentKind, AgentState, Snapshot, foreground, is_shell, sanitize, snapshot};
+use super::{
+    AgentKind, AgentState, Snapshot,
+    close_guard::{BusyProgram, busy_program},
+    snapshot,
+};
 use crate::{TerminalView, terminal_panel::TerminalPanel};
 
 /// Long-running tools that are meant to be left; closing them loses nothing.
@@ -32,14 +35,8 @@ pub(super) fn setting_on(cx: &App) -> bool {
         .unwrap_or(true)
 }
 
-/// Whether one terminal counts as busy. `task_running` is `Some` for a task terminal.
-fn classify(
-    agent: Option<&Snapshot>,
-    task_running: Option<bool>,
-    in_panel: bool,
-    local: bool,
-    foreground: Option<&str>,
-) -> Option<Busy> {
+/// Whether one terminal counts as busy. `program` is what closing its tab would ask about.
+fn classify(agent: Option<&Snapshot>, program: Option<BusyProgram>) -> Option<Busy> {
     if let Some(agent) = agent {
         // Idle and Waiting never count; Waiting must never prompt.
         // `snapshot` builds `kind` from the foreground command only, and Claude Code runs as
@@ -52,34 +49,10 @@ fn classify(
         };
         return (agent.state == AgentState::Working && !agent.waiting).then_some(Busy::Agent(kind));
     }
-    let name = |raw: Option<&str>| {
-        let clean: String = sanitize(raw.unwrap_or_default())
-            .chars()
-            .take(MAX_NAME_CHARS)
-            .collect();
-        if clean.is_empty() {
-            "a process".to_string()
-        } else {
-            clean
-        }
-    };
-    if let Some(running) = task_running {
-        // Upstream already prompts for a running task in the center (via `is_dirty`).
-        return (running && in_panel).then(|| Busy::Process(name(foreground)));
-    }
-    if !local {
-        return None; // the foreground process would be the local ssh
-    }
-    let command = foreground?;
-    if is_shell(command)
-        || AgentKind::detect(command, &[]) != AgentKind::Unknown
-        || IGNORE
-            .iter()
-            .any(|ignored| super::command_is(command, &[*ignored]))
-    {
-        return None;
-    }
-    Some(Busy::Process(name(Some(super::command_name(command)))))
+    let program = program?;
+    // An agent without a title: whether it works is unknown, and its tab offers to resume it.
+    (program.agent == AgentKind::Unknown)
+        .then(|| Busy::Process(program.name.unwrap_or_else(|| "a process".to_string())))
 }
 
 pub(super) fn agent_name(kind: AgentKind) -> Option<&'static str> {
@@ -146,22 +119,8 @@ pub fn prompt_text(busy: &[Busy], quit: bool) -> Option<String> {
     Some(format!("{sentence} {verb} anyway?"))
 }
 
-fn busy_in(view: &TerminalView, in_panel: bool, cx: &App) -> Option<Busy> {
-    let terminal = view.terminal().read(cx);
-    // A terminal not started yet (`when_opened`) has no process; its foreground is None.
-    let local = view
-        .project
-        .upgrade()
-        .is_some_and(|project| project.read(cx).is_local());
-    classify(
-        snapshot(view, cx).as_ref(),
-        terminal
-            .task()
-            .map(|task| task.status == TaskStatus::Running),
-        in_panel,
-        local,
-        foreground(terminal, cx).as_deref(),
-    )
+fn busy_in(view: &TerminalView, cx: &App) -> Option<Busy> {
+    classify(snapshot(view, cx).as_ref(), busy_program(view, cx))
 }
 
 /// The guard `workspace::prepare_to_close` runs first. The task always resolves.
@@ -177,13 +136,13 @@ pub fn check(
     let mut busy = Vec::new();
     for pane in ws.panes() {
         for view in pane.read(cx).items_of_type::<TerminalView>() {
-            busy.extend(busy_in(view.read(cx), false, cx));
+            busy.extend(busy_in(view.read(cx), cx));
         }
     }
     if let Some(panel) = ws.panel::<TerminalPanel>(cx) {
         for pane in panel.read(cx).panes() {
             for view in pane.read(cx).items_of_type::<TerminalView>() {
-                busy.extend(busy_in(view.read(cx), true, cx));
+                busy.extend(busy_in(view.read(cx), cx));
             }
         }
     }
@@ -204,7 +163,7 @@ pub fn check(
 
 #[cfg(test)]
 pub(in crate::zenith_agent_tab) mod tests {
-    use super::super::{TestForeground, init};
+    use super::super::{TestForeground, close_guard::tests::add_terminal, init};
     use super::*;
     use gpui::{AppContext as _, Entity, TestAppContext, UpdateGlobal as _, WindowHandle};
     use project::Project;
@@ -288,76 +247,31 @@ pub(in crate::zenith_agent_tab) mod tests {
 
     #[test]
     fn classify_rules() {
+        let program = |agent, name: Option<&str>| {
+            Some(BusyProgram {
+                agent,
+                name: name.map(str::to_string),
+            })
+        };
+        let claude_runs = || program(AgentKind::Claude, Some("Claude"));
+        let agent = Some(Busy::Agent(AgentKind::Claude));
         let work = claude(AgentState::Working, false);
         let idle = claude(AgentState::Idle, false);
         let wait = claude(AgentState::Idle, true);
-        let agent = Some(Busy::Agent(AgentKind::Claude));
-        assert_eq!(
-            classify(Some(&work), None, true, true, Some("claude")),
-            agent
-        );
-        assert_eq!(
-            classify(Some(&idle), None, true, true, Some("claude")),
-            None
-        );
-        assert_eq!(
-            classify(Some(&wait), None, true, true, Some("claude")),
-            None
-        );
-        for shell in ["zsh", "-zsh", "/bin/bash"] {
-            assert_eq!(
-                classify(None, None, true, true, Some(shell)),
-                None,
-                "{shell}"
-            );
-        }
-        assert_eq!(
-            classify(None, None, true, true, Some("npm")),
-            Some(proc("npm"))
-        );
-        for ignored in ["tmux", "less", "htop", "/usr/bin/man"] {
-            assert_eq!(
-                classify(None, None, true, true, Some(ignored)),
-                None,
-                "{ignored}"
-            );
-        }
+        assert_eq!(classify(Some(&work), claude_runs()), agent);
+        assert_eq!(classify(Some(&idle), claude_runs()), None);
+        assert_eq!(classify(Some(&wait), claude_runs()), None);
         // The foreground command was `node` or a version-named binary: kind unknown, name Claude.
         let mut unnamed = claude(AgentState::Working, false);
         unnamed.kind = AgentKind::Unknown;
-        assert_eq!(
-            classify(Some(&unnamed), None, true, true, Some("node")),
-            agent
-        );
+        assert_eq!(classify(Some(&unnamed), claude_runs()), agent);
         // An agent process with no title snapshot: state unknown, never counts.
-        assert_eq!(classify(None, None, true, true, Some("claude")), None);
-        assert_eq!(classify(None, None, true, true, None), None);
-        assert_eq!(
-            classify(None, None, true, false, Some("ssh")),
-            None,
-            "remote"
-        );
-        // Tasks: only a running one in the panel.
-        assert_eq!(
-            classify(None, Some(true), true, true, Some("npm")),
-            Some(proc("npm"))
-        );
-        assert_eq!(classify(None, Some(true), false, true, Some("npm")), None);
-        assert_eq!(classify(None, Some(false), true, true, Some("npm")), None);
-        assert_eq!(
-            classify(None, Some(true), true, true, None),
-            Some(proc("a process"))
-        );
-        // Names are sanitised and capped.
-        let long = "x".repeat(100);
-        assert_eq!(
-            classify(None, None, true, true, Some(&long)),
-            Some(proc(&"x".repeat(32)))
-        );
-        assert_eq!(
-            classify(None, None, true, true, Some("a\u{1b}[31mb")),
-            Some(proc("a[31mb"))
-        );
+        assert_eq!(classify(None, claude_runs()), None);
+        assert_eq!(classify(None, None), None);
+        let npm = program(AgentKind::Unknown, Some("npm"));
+        assert_eq!(classify(None, npm), Some(proc("npm")));
+        let unknown = program(AgentKind::Unknown, None);
+        assert_eq!(classify(None, unknown), Some(proc("a process")));
     }
 
     pub(in crate::zenith_agent_tab) struct Env {
@@ -566,6 +480,107 @@ pub(in crate::zenith_agent_tab) mod tests {
             cx.run_until_parked();
             assert!(task.await.unwrap());
         }
+    }
+
+    fn asked(cx: &mut TestAppContext) -> Option<String> {
+        cx.pending_prompt().map(|prompt| prompt.0)
+    }
+
+    #[gpui::test]
+    async fn programs_ask_by_what_they_are(cx: &mut TestAppContext) {
+        let env = env(cx, "npm").await;
+        add(&env, true, cx);
+        let long = "x".repeat(100);
+        let cut = "x".repeat(32);
+        for (command, name) in [
+            ("/usr/local/bin/vim", Some("vim")),
+            ("a\u{1b}[31mb", Some("a[31mb")),
+            (long.as_str(), Some(cut.as_str())),
+            ("zsh", None),
+            ("-zsh", None),
+            ("/bin/bash", None),
+            ("tmux", None),
+            ("less", None),
+            ("htop", None),
+            ("/usr/bin/man", None),
+            ("claude", None),
+        ] {
+            cx.update(|cx| cx.set_global(TestForeground(Some(command.into()))));
+            let task = close(&env, CloseIntent::Quit, cx);
+            let expected =
+                name.map(|name| format!("1 terminal is still running {name}. Quit anyway?"));
+            assert_eq!(asked(cx), expected, "{command}");
+            if expected.is_some() {
+                cx.simulate_prompt_answer("Cancel");
+                cx.run_until_parked();
+            }
+            assert_eq!(task.await.unwrap(), expected.is_none(), "{command}");
+        }
+    }
+
+    async fn add_task(env: &Env, cx: &mut TestAppContext) {
+        let spawn = task::SpawnInTerminal {
+            label: "build all".into(),
+            command: Some("sleep".into()),
+            args: vec!["60".into()],
+            ..Default::default()
+        };
+        let terminal = env
+            .project
+            .update(cx, |project, cx| project.create_terminal_task(spawn, cx))
+            .await
+            .unwrap();
+        add_terminal(env, terminal, cx);
+    }
+
+    #[gpui::test]
+    async fn running_tasks_in_the_center_are_asked_about_once(cx: &mut TestAppContext) {
+        let env = env(cx, "zsh").await;
+        for text in [
+            "1 terminal is still running build all. Quit anyway?",
+            "2 terminals are still running build all. Quit anyway?",
+        ] {
+            add_task(&env, cx).await;
+            let task = close(&env, CloseIntent::Quit, cx);
+            assert_eq!(asked(cx).as_deref(), Some(text));
+            cx.simulate_prompt_answer("Quit");
+            cx.run_until_parked();
+            assert_eq!(asked(cx), None, "no question about saving");
+            assert!(task.await.unwrap());
+        }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn a_script_run_by_a_real_shell_asks(cx: &mut TestAppContext) {
+        use super::super::close_guard::tests::{add_shell, send, wait};
+
+        let env = env(cx, "unused").await;
+        let view = add_shell(&env, cx).await;
+        let terminal = view.read_with(cx, |view, _| view.terminal().clone());
+        assert!(!asks(&env, CloseIntent::Quit, cx).await, "at the prompt");
+        // Its process is a shell, and its name is the script's.
+        send(
+            &terminal,
+            "cd \"$(mktemp -d)\" && echo 'sleep 60; true' > deploy.sh && /bin/sh deploy.sh\r",
+            cx,
+        );
+        wait(cx, "the script in front", |cx| {
+            terminal.read_with(cx, |terminal, _| {
+                terminal
+                    .running_program(super::super::is_shell)
+                    .is_some_and(|program| program.name.as_deref() == Some("deploy.sh"))
+            })
+        })
+        .await;
+        let task = close(&env, CloseIntent::Quit, cx);
+        assert_eq!(
+            asked(cx).as_deref(),
+            Some("1 terminal is still running deploy.sh. Quit anyway?")
+        );
+        cx.simulate_prompt_answer("Quit");
+        cx.run_until_parked();
+        assert!(task.await.unwrap());
     }
 
     #[gpui::test]
