@@ -38,7 +38,7 @@ Not asked yet: `fixable: false` in 8 Problems test literals; running `php artisa
 
 Answers to the plan's four questions (owner, 2026-12-29; plan: `2026-12-29-intel-mac-and-windows-plan.md`):
 
-1. A colleague has an Intel MacBook Pro and can test. So the switch starts at `beta`, and becomes `yes` after their report.
+1. A colleague has an Intel MacBook Pro with macOS 12 (Monterey), the oldest version Zenith supports, and can test. So the switch starts at `beta`, and becomes `yes` after their report.
 2. While Intel is on the release page, a failed Intel build holds the release back.
 3. On Windows, a project's PHP tools stay off until a sandbox works.
 4. Publisher name of the Windows installer: "WP SigmaDevs".
