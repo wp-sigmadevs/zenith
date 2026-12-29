@@ -321,6 +321,10 @@ impl WpHooksPanel {
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        // Without files the list is not shown.
+        if self.file_count == 0 {
+            return;
+        }
         self.selected = Some(ix);
         self.scroll_handle
             .scroll_to_item(ix, ScrollStrategy::Nearest);
@@ -1827,10 +1831,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_nothing_is_selected_before_the_index_has_files(cx: &mut App) {
+    fn test_nothing_is_selected_before_the_index_has_files(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
         let index = Arc::new(RwLock::new(WordPressIndex::new()));
         let panel = cx.new(|cx| WpHooksPanel::new(WeakEntity::new_invalid(), index, cx));
-        panel.read_with(cx, |panel, _| assert_eq!(panel.selected, None));
+        panel.update_in(cx, |panel, window, cx| {
+            assert_eq!(panel.selected, None);
+            // The hooks are not on screen, so no key reaches one.
+            panel.select_next(&menu::SelectNext, window, cx);
+            panel.confirm(&menu::Confirm, window, cx);
+            assert_eq!(panel.selected, None);
+            assert!(panel.expanded_hooks.is_empty());
+        });
     }
 
     #[gpui::test]
