@@ -45,7 +45,9 @@ struct ChildKey {
     callback: Option<String>,
     path: PathBuf,
     line: usize,
-    ordinal: usize,
+    /// Which one it is of the `count` lines with its callback and file.
+    nth: usize,
+    count: usize,
 }
 
 fn file_name(path: &Path) -> String {
@@ -77,23 +79,17 @@ enum Row {
 }
 
 impl Row {
-    /// Of a line under a hook: its callback (`None` for a definition), file, line and ordinal.
-    fn place(&self) -> Option<(Option<&str>, &Path, usize, usize)> {
+    /// Of a line under a hook: its callback (`None` for a definition), file and line.
+    fn place(&self) -> Option<(Option<&str>, &Path, usize)> {
         match self {
             Row::Hook(_) => None,
-            Row::Definition {
-                path,
-                line,
-                ordinal,
-                ..
-            } => Some((None, path, *line, *ordinal)),
+            Row::Definition { path, line, .. } => Some((None, path, *line)),
             Row::Listener {
                 path,
                 line,
-                ordinal,
                 callback,
                 ..
-            } => Some((Some(callback), path, *line, *ordinal)),
+            } => Some((Some(callback), path, *line)),
         }
     }
 }
@@ -192,52 +188,72 @@ impl WpHooksPanel {
     }
 
     /// Who the selected line is, so the selection can follow it when `rows` changes: the hook's
-    /// name, and for one of its lines where that is.
+    /// name, and for one of its lines which that is.
     fn selected_key(&self) -> Option<RowKey> {
-        let row = self.rows.get(self.selected?)?;
+        let selected = self.selected?;
+        let row = self.rows.get(selected)?;
         let hook = match row {
             Row::Hook(hook) | Row::Definition { hook, .. } | Row::Listener { hook, .. } => *hook,
         };
-        let child = row.place().map(|(callback, path, line, ordinal)| ChildKey {
-            callback: callback.map(str::to_string),
-            path: path.to_path_buf(),
-            line,
-            ordinal,
+        let name = self.hooks.get(hook)?.name.clone();
+        let child = row.place().and_then(|(callback, path, line)| {
+            let equal = self.equal_lines(self.hook_row(&name)?, callback, path);
+            Some(ChildKey {
+                callback: callback.map(str::to_string),
+                path: path.to_path_buf(),
+                line,
+                nth: equal.iter().position(|ix| *ix == selected)?,
+                count: equal.len(),
+            })
         });
-        Some((self.hooks.get(hook)?.name.clone(), child))
+        Some((name, child))
     }
 
-    /// The line of `key`. An edit moves the lines of a file, so it is the one there with the same
-    /// callback, or else the nearest.
-    fn position(&self, key: &RowKey) -> Option<usize> {
-        let (name, child) = key;
-        let start = self
-            .rows
+    fn hook_row(&self, name: &str) -> Option<usize> {
+        self.rows
             .iter()
-            .position(|row| matches!(row, Row::Hook(hook) if self.hooks[*hook].name == *name))?;
-        let Some(child) = child else {
-            return Some(start);
-        };
+            .position(|row| matches!(row, Row::Hook(hook) if self.hooks[*hook].name == name))
+    }
+
+    /// The lines under the hook at `start`, with their rows.
+    fn lines(&self, start: usize) -> impl Iterator<Item = (usize, (Option<&str>, &Path, usize))> {
         self.rows[start + 1..]
             .iter()
             .map_while(Row::place)
             .enumerate()
-            .filter(|(_, (callback, path, ..))| {
-                callback.is_none() == child.callback.is_none() && *path == child.path
-            })
-            .min_by_key(|(_, (callback, _, line, ordinal))| {
-                (
-                    *callback != child.callback.as_deref(),
-                    line.abs_diff(child.line),
-                    ordinal.abs_diff(child.ordinal),
-                )
-            })
-            .map_or(Some(start), |(ix, _)| Some(start + 1 + ix))
+            .map(move |(ix, place)| (start + 1 + ix, place))
+    }
+
+    /// The rows under the hook at `start` that only their line number tells apart.
+    fn equal_lines(&self, start: usize, callback: Option<&str>, path: &Path) -> Vec<usize> {
+        self.lines(start)
+            .filter(|(_, place)| (place.0, place.1) == (callback, path))
+            .map(|(ix, _)| ix)
+            .collect()
+    }
+
+    /// The line of `key`. An edit moves the lines of a file, so equal ones are told apart by their
+    /// order, and by the nearest line number where one was added or removed.
+    fn position(&self, key: &RowKey) -> Option<usize> {
+        let (name, child) = key;
+        let start = self.hook_row(name)?;
+        let Some(child) = child else {
+            return Some(start);
+        };
+        let callback = child.callback.as_deref();
+        let equal = self.equal_lines(start, callback, &child.path);
+        if equal.len() == child.count {
+            return Some(equal[child.nth]);
+        }
+        self.lines(start)
+            .filter(|(_, place)| place.0.is_none() == callback.is_none() && place.1 == child.path)
+            .min_by_key(|(_, place)| (place.0 != callback, place.2.abs_diff(child.line)))
+            .map_or(Some(start), |(ix, _)| Some(ix))
     }
 
     /// Rebuilds `rows`, then selects `selected` again: its own line, else its hook's line, else
     /// (it is gone) the old position kept within the list, else (there was none) the first row, so
-    /// Enter works on arrival.
+    /// Enter works on arrival. Without files the list is not shown, so nothing is selected.
     fn build_rows(&mut self, selected: Option<RowKey>) {
         #[cfg(test)]
         {
@@ -291,10 +307,13 @@ impl WpHooksPanel {
             }
         }
         let previous = self.selected;
-        self.selected = selected.and_then(|key| self.position(&key)).or_else(|| {
-            let last = self.rows.len().checked_sub(1)?;
-            Some(previous.map_or(0, |ix| ix.min(last)))
-        });
+        self.selected = selected
+            .and_then(|key| self.position(&key))
+            .or_else(|| {
+                let last = self.rows.len().checked_sub(1)?;
+                Some(previous.map_or(0, |ix| ix.min(last)))
+            })
+            .filter(|_| self.file_count > 0);
         if let Some(ix) = self.selected.filter(|ix| Some(*ix) != previous) {
             self.scroll_handle
                 .scroll_to_item(ix, ScrollStrategy::Nearest);
@@ -1780,6 +1799,38 @@ mod tests {
             panel.index_changed(cx);
             assert!(selected(panel).starts_with("Listener cb_b of"));
         });
+    }
+
+    #[gpui::test]
+    fn test_selection_tells_equal_lines_apart(cx: &mut App) {
+        let index = Arc::new(RwLock::new(WordPressIndex::new()));
+        let read = |source: &str| {
+            let source = format!("<?php\n{source}");
+            let path = PathBuf::from("a.php");
+            index.write().unwrap().index_source(path, &source);
+        };
+        let calls = "do_action('zz');\ndo_action('zz');\n";
+        let closures = "add_action('zz', function () {});\nadd_action('zz', function () {});\n";
+        for source in [calls, closures] {
+            read(source);
+            let panel =
+                cx.new(|cx| WpHooksPanel::new(WeakEntity::new_invalid(), index.clone(), cx));
+            panel.update(cx, |panel, cx| {
+                panel.set_search_query("zz".into(), cx);
+                panel.toggle_expand("zz", cx);
+                panel.select(2, cx);
+                read(&format!("\n{source}"));
+                panel.index_changed(cx);
+                assert_eq!(panel.selected, Some(2));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn test_nothing_is_selected_before_the_index_has_files(cx: &mut App) {
+        let index = Arc::new(RwLock::new(WordPressIndex::new()));
+        let panel = cx.new(|cx| WpHooksPanel::new(WeakEntity::new_invalid(), index, cx));
+        panel.read_with(cx, |panel, _| assert_eq!(panel.selected, None));
     }
 
     #[gpui::test]
