@@ -298,16 +298,28 @@ impl WpHooksPanel {
                 });
             }
             // The index holds them in the order the files were read.
-            let mut found = index.each_listener(&hook.name);
-            let shown = if hook.pattern {
-                MAX_PATTERN_LINES
+            let mut listeners = index.find_listeners(&hook.name);
+            let more = if hook.pattern {
+                listeners.len().saturating_sub(MAX_PATTERN_LINES)
             } else {
-                usize::MAX
+                0
             };
-            let mut listeners: Vec<_> = found.by_ref().take(shown).collect();
-            // Counted, not collected.
-            let more = found.count();
-            listeners.sort_by(|a, b| (&a.file_path, a.line).cmp(&(&b.file_path, b.line)));
+            if more > 0 {
+                // By name and place, not in the order the files were read: saving one of them
+                // must not change which are shown.
+                listeners.select_nth_unstable_by_key(MAX_PATTERN_LINES, |listener| {
+                    (
+                        &listener.hook_name,
+                        &listener.file_path,
+                        listener.line,
+                        listener.column,
+                    )
+                });
+                listeners.truncate(MAX_PATTERN_LINES);
+            }
+            listeners.sort_by(|a, b| {
+                (&a.file_path, a.line, a.column).cmp(&(&b.file_path, b.line, b.column))
+            });
             for (ordinal, listener) in listeners.into_iter().enumerate() {
                 self.rows.push(Row::Listener {
                     hook: ix,
@@ -2141,5 +2153,42 @@ mod tests {
         assert!(counted.contains(", 0 listeners,"), "{counted}");
         let left = label("{$a}_100", cx);
         assert!(left.contains(", listeners not counted,"), "{left}");
+    }
+
+    #[gpui::test]
+    fn saving_a_file_keeps_the_shown_lines_and_the_selection(cx: &mut App) {
+        let index = Arc::new(RwLock::new(WordPressIndex::new()));
+        let read = |file: &str, source: &str| {
+            index
+                .write()
+                .unwrap()
+                .index_source(PathBuf::from(file), &format!("<?php\n{source}\n"));
+        };
+        read("d.php", "do_action('zz_p_' . $t);");
+        for n in 0..250 {
+            read(&format!("f{n:03}.php"), "add_action('zz_p_a', 'f');");
+        }
+        let panel = cx.new(|cx| WpHooksPanel::new(WeakEntity::new_invalid(), index.clone(), cx));
+        let labels = |panel: &WpHooksPanel| -> Vec<String> {
+            (0..panel.rows.len())
+                .map(|ix| panel.row_label(ix))
+                .collect()
+        };
+        panel.update(cx, |panel, cx| {
+            panel.set_search_query("zz_p_{".into(), cx);
+            panel.toggle_expand("zz_p_{…}", cx);
+            panel.select(2, cx);
+        });
+        let before = panel.read_with(cx, |panel, _| labels(panel));
+        assert_eq!(before.len(), 203);
+        assert!(before[2].ends_with("f000.php:2"), "{}", before[2]);
+
+        read("f000.php", "add_action('zz_p_a', 'f');");
+        panel.update(cx, |panel, cx| panel.index_changed(cx));
+        panel.read_with(cx, |panel, _| {
+            let selected = panel.selected.map(|ix| panel.row_label(ix));
+            assert_eq!(selected.as_ref(), before.get(2));
+            assert_eq!(labels(panel), before);
+        });
     }
 }

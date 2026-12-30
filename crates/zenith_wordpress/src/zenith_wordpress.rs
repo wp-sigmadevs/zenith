@@ -632,23 +632,22 @@ impl WordPressIndex {
 
     /// A dynamic name also has the listeners of the fixed names it covers.
     pub fn find_listeners(&self, hook_name: &str) -> Vec<&HookListener> {
-        self.each_listener(hook_name).collect()
-    }
-
-    /// [`Self::find_listeners`] one by one, so that a caller keeps only what it wants.
-    fn each_listener<'a>(&'a self, hook_name: &str) -> impl Iterator<Item = &'a HookListener> {
-        let pattern = self
-            .pattern_of(hook_name)
-            .filter(|pattern| is_matchable(pattern));
-        self.listeners_by_name
+        let mut found: Vec<&HookListener> = self
+            .listeners_by_name
             .get(hook_name)
-            .into_iter()
-            .flatten()
-            .chain(pattern.into_iter().flat_map(move |pattern| {
+            .map(|v| v.iter().collect())
+            .unwrap_or_default();
+        if let Some(pattern) = self
+            .pattern_of(hook_name)
+            .filter(|pattern| is_matchable(pattern))
+        {
+            found.extend(
                 self.listened_under(&pattern.start)
-                    .filter(move |(name, listeners)| covers(pattern, name, listeners))
-                    .flat_map(|(_, listeners)| listeners)
-            }))
+                    .filter(|(name, listeners)| covers(pattern, name, listeners))
+                    .flat_map(|(_, listeners)| listeners),
+            );
+        }
+        found
     }
 
     pub fn completions(&self, prefix: &str) -> Vec<HookCompletion> {
@@ -783,6 +782,8 @@ const MAX_HOOKS_PER_LINE: usize = 64;
 const MAX_HOOKS_PER_FILE: usize = 10_000;
 /// Most bytes searched for the end of a callback array.
 const MAX_CALLBACK_ARRAY_BYTES: usize = 512;
+/// Most bytes kept of the name of the class a call sits in.
+const MAX_CLASS_NAME_BYTES: usize = 200;
 /// Most bytes kept of a callback that cannot be read.
 const MAX_UNKNOWN_BYTES: usize = 200;
 /// Most lines, and bytes after its `(`, one call may run over.
@@ -851,6 +852,8 @@ pub fn scan_php_source(
 
     // The class or trait of the nearest declaring line above.
     let mut class_name = None;
+    // Whether a `/* */` comment is open, whose words declare nothing.
+    let mut in_comment = false;
 
     // Each line is visited once: a docblock is consumed whole, then scanning goes on after it.
     let mut line_index = 0;
@@ -863,10 +866,18 @@ pub fn scan_php_source(
         if trimmed.starts_with("/**") || trimmed.starts_with('*') {
             let (docblock, end) = parse_docblock_stream(&lines, line_index);
             current_docblock = Some(docblock);
+            for line in lines.get(line_index..=end).unwrap_or_default() {
+                in_comment = comment_open_after(line, in_comment);
+            }
             line_index = end + 1;
             continue;
-        } else if !trimmed.is_empty() && !trimmed.starts_with("//") && !trimmed.starts_with('#') {
-            if let Some(declared) = declared_class(prefix(trimmed, MAX_SCANNED_LINE_BYTES)) {
+        }
+        let commented = in_comment;
+        in_comment = comment_open_after(line, in_comment);
+        if !trimmed.is_empty() && !trimmed.starts_with("//") && !trimmed.starts_with('#') {
+            if !commented
+                && let Some(declared) = declared_class(prefix(trimmed, MAX_SCANNED_LINE_BYTES))
+            {
                 class_name = declared;
             }
             scan_line_for_hooks(
@@ -896,11 +907,8 @@ fn declared_class(line: &str) -> Option<Option<&str>> {
             || starts_with_keyword(after.as_bytes(), "extends")
             || starts_with_keyword(after.as_bytes(), "implements")
     };
-    if let Some(after) = after_new_class(line) {
-        let after = after.trim_start();
-        if opens_a_body(after) || after.starts_with('(') {
-            return Some(None);
-        }
+    if has_new_class(line, |after| opens_a_body(after) || after.starts_with('(')) {
+        return Some(None);
     }
     loop {
         let (word, rest) = line.split_once(char::is_whitespace)?;
@@ -914,7 +922,8 @@ fn declared_class(line: &str) -> Option<Option<&str>> {
                 let (name, after) = rest.split_at(end);
                 let after = after.trim_start();
                 let declares = !name.is_empty() && (opens_a_body(after) || after.starts_with('/'));
-                return declares.then_some(Some(name));
+                // Cut: every callback of the class keeps a copy.
+                return declares.then_some(Some(prefix(name, MAX_CLASS_NAME_BYTES)));
             }
             _ => return None,
         }
@@ -927,29 +936,64 @@ fn starts_with_keyword(text: &[u8], keyword: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(keyword.as_bytes()))
 }
 
-/// What follows the first `new class` that is code: not in a string or a comment of this line.
-fn after_new_class(line: &str) -> Option<&str> {
+/// Whether the line has a `new class` that is code, not in a string or a comment of this line,
+/// and what follows it `opens` a body.
+fn has_new_class(line: &str, opens: impl Fn(&str) -> bool) -> bool {
     const NEW_CLASS: &str = "new class";
     let bytes = line.as_bytes();
     let mut quotes = Quotes::default();
     let mut at = 0;
     while let Some(&byte) = bytes.get(at) {
         if quotes.is_code(byte) {
-            let rest = bytes.get(at..)?;
+            let rest = bytes.get(at..).unwrap_or_default();
             if byte == b'#' || rest.starts_with(b"//") {
                 break;
             }
             if rest.starts_with(b"/*") {
-                at += 2 + line.get(at + 2..)?.find("*/")? + 2;
+                let Some(length) = line.get(at + 2..).and_then(|comment| comment.find("*/")) else {
+                    break;
+                };
+                at += length + 4;
                 continue;
             }
-            if starts_with_keyword(rest, NEW_CLASS) {
-                return line.get(at + NEW_CLASS.len()..);
+            if starts_with_keyword(rest, NEW_CLASS)
+                && line
+                    .get(at + NEW_CLASS.len()..)
+                    .is_some_and(|after| opens(after.trim_start()))
+            {
+                return true;
             }
         }
         at += 1;
     }
-    None
+    false
+}
+
+/// Whether a `/* */` comment is open after `line`, which starts inside one if `open`. A string is
+/// followed to the end of its line only, so that one left open cannot hide the rest of the file.
+fn comment_open_after(line: &str, mut open: bool) -> bool {
+    let bytes = line.as_bytes();
+    let mut quotes = Quotes::default();
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let next = bytes.get(at + 1).copied();
+        if open {
+            if byte == b'*' && next == Some(b'/') {
+                open = false;
+                at += 1;
+            }
+        } else if quotes.is_code(byte) {
+            if byte == b'#' || (byte == b'/' && next == Some(b'/')) {
+                break;
+            }
+            if byte == b'/' && next == Some(b'*') {
+                open = true;
+                at += 1;
+            }
+        }
+        at += 1;
+    }
+    open
 }
 
 /// Follows PHP's quotes byte by byte.
@@ -2331,6 +2375,75 @@ add_action('wp_footer', function() { echo 'footer'; });
         }
         let source =
             "<?php\nclass A {\n}\n$a = New Class {\n\tadd_action('init', [ $this, 'x' ]);\n};\n";
+        assert_eq!(
+            listeners_of(source, "init")[0].callback,
+            method(None, "x", false)
+        );
+    }
+
+    #[test]
+    fn test_class_lines_in_a_block_comment_are_not_read() {
+        let real = |declaration: &str, between: &str| {
+            let source = format!(
+                "<?php\n{declaration}\n{between}\n\tfunction __construct() {{\n\t\tadd_action('init', [ $this, 'x' ]);\n\t}}\n}}\n"
+            );
+            listeners_of(&source, "init")[0].callback.clone()
+        };
+        for comment in [
+            "\t/*\n\tClass constructor\n\t*/",
+            "\t/**\n\tClass constructor\n\t*/",
+            "\t/*\n\t// still inside\n\tTrait helpers\n\tand a new class\n\t*/",
+            "\t$a = 1; /* why\n\tclass Other {\n\t*/",
+        ] {
+            assert_eq!(
+                real("class Real {", comment),
+                method(Some("Real"), "x", true),
+                "{comment}"
+            );
+        }
+        // `/*` in a string or a line comment opens nothing, and a closed comment is over.
+        for before in [
+            "$a = 'image/*';",
+            "// see wp-content/*",
+            "# wp-content/*",
+            "/* one */",
+            "/**\n * two\n */",
+        ] {
+            assert_eq!(
+                real(&format!("{before}\nclass Real\n{{"), ""),
+                method(Some("Real"), "x", true),
+                "{before}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_the_enclosing_class_name_is_kept_short() {
+        let name = "é".repeat(2000);
+        let source = format!(
+            "<?php\nclass A{name} {{\n\tadd_action('init', [ $this, 'x' ]);\n\tadd_action('b', [ self::class, 'y' ]);\n}}\n"
+        );
+        let (_, listeners) = scan_php_source(Path::new("a.php"), &source);
+        assert_eq!(listeners.len(), 2);
+        for listener in listeners {
+            let CallbackTarget::Method {
+                class_name: Some(class),
+                ..
+            } = &listener.callback
+            else {
+                panic!("not a method");
+            };
+            assert!(
+                class.starts_with("Aé") && class.len() <= 200,
+                "{}",
+                class.len()
+            );
+        }
+    }
+
+    #[test]
+    fn test_a_new_class_after_a_similar_word_is_still_found() {
+        let source = "<?php\nclass Outer {\n}\nf(new Classic_Editor(), new class {\n\tadd_action('init', [ $this, 'x' ]);\n});\n";
         assert_eq!(
             listeners_of(source, "init")[0].callback,
             method(None, "x", false)
