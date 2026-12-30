@@ -1669,6 +1669,21 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_banner_below_wraps_the_buttons_in_a_narrow_panel(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| Card {
+            below: true,
+            width: 180.,
+        });
+        cx.run_until_parked();
+        let mut bounds = |name: &'static str| cx.debug_bounds(name).expect(name);
+        let (card, open, scan) = (bounds("card"), bounds("open-file"), bounds("re-scan"));
+        assert_eq!(scan.left(), open.left());
+        assert_eq!(scan.top() - open.bottom(), px(8.));
+        assert!(scan.right() <= card.right(), "{scan:?} {card:?}");
+    }
+
+    #[gpui::test]
     fn test_banner_buttons_stay_beside_the_text(cx: &mut gpui::TestAppContext) {
         crate::test_support::init(cx);
         let (_, cx) = cx.add_window_view(|_, _| Card {

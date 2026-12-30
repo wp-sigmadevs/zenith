@@ -290,6 +290,25 @@ mod tests {
         assert!(bounds("zenith-skeleton-name").size.width < px(170.));
     }
 
+    struct TwoRows;
+
+    impl Render for TwoRows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let slot = div().w(px(300.)).debug_selector(|| "two-rows".into());
+            div().child(slot.child(tool_skeleton("rows", &[px(170.), px(120.)])))
+        }
+    }
+
+    #[gpui::test]
+    fn test_tool_skeleton_rows_are_14_px_apart(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| TwoRows);
+        cx.run_until_parked();
+        let host = cx.debug_bounds("two-rows").expect("two-rows");
+        // 8 above, two 14 px rows with 14 px between them, 8 below.
+        assert_eq!(host.size.height, px(58.));
+    }
+
     #[test]
     fn test_sweep_goes_right_then_left_without_a_jump() {
         // Loop point and turnaround: both ends meet their neighbours.
