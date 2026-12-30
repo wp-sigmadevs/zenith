@@ -10,6 +10,22 @@ The only brief. The one before it, with the full history of steps 1 to 5: `git s
 
 `git pull --ff-only`; `gh run view 52747781253 -R wp-sigmadevs/zenith` (tests of the same code; the test job was restarted at 18:35) or run them at home, see Reproduce; `gh run view 52725669043 -R wp-sigmadevs/zenith` (production build of `92b3311db4`). A leg "cancelled" with 0 steps: `gh run rerun <id> --failed -R wp-sigmadevs/zenith`.
 
+### Task List (home session)
+
+Do them in order; 1 and 2 can run side by side with 3.
+
+1. [ ] `git pull --ff-only` on `ui/boards-batch-1`. Check that `.claude/no-cargo.local` does NOT exist at home.
+2. [ ] Test round 1 (commands under Reproduce), or read run 52747781253. Fix what is red.
+3. [ ] Private item: the owner has the file and the commands. Test it, report to the owner, never push or describe it.
+4. [ ] Opus security review, round 1, per part: `a97ed705f8` (scratch sharing: second review), `fa5cb5523c` (Laravel), `2155f53b6d` (Next.js), `a628ba8624` (WordPress), `ca7ce59da6` (PHPantom), `d6dcd6c060` (Welcome). One normal review for `20d46d69f2` and `34da8d0f01`.
+5. [ ] Red proof: every new test fails without its fix.
+6. [ ] Production build 52725669043: download, install, look at TODO and Problems on screen (light, dark, 240 to 360 px), then ux-reviewer. It does not hold round 1.
+7. [ ] Round 2, one commit each: WP-B, LA-B, NX-B (plan, section 5). Ask the owner first about the closure test named under In Flight.
+8. [ ] Boards check, accessibility and ux-reviewer on the three panels. This needs a new production build: ask the owner.
+9. [ ] Docs of the plan's last step: plans 19, 25, 40, 41, 42, UI-26, UI-27, UI-28.
+
+Needs the owner's word: every push, production builds, merges, round 3 of the plan, the list of private file names for outside files, and the questions below.
+
 ### Done
 
 - 2026-12-30 evening, `8714003177..a97ed705f8`, "(not compiled yet)" in the titles is out of date: lint of run 52747781253 (clippy on the nine crates, `cargo check -p zenith -p zed`, release script tests) is green on the same code. Not reviewed. One commit per part: K1 `20d46d69f2`, K2 `34da8d0f01`, P `ca7ce59da6`, D `d6dcd6c060`, LA-A `fa5cb5523c`, NX-A `2155f53b6d`, WP-A `a628ba8624`, scratch sharing `a97ed705f8`.
@@ -29,7 +45,7 @@ The only brief. The one before it, with the full history of steps 1 to 5: `git s
   - LA-B must also change `test_an_array_action_is_shown_and_found_as_controller_at_method` (expects "–" for a closure): ask the owner first.
 - Claude Code sees the active scratch (`crates/zenith_ide_server`, `a97ed705f8`). The owner limited it to scratches; other outside files stay refused until a list of private file names exists, which the owner adds or allows. The first version passed run 52739490409; the pushed version needs its test result and a second security review (Opus; also: can a project's settings change `zenith.scratches.directory`?).
 - Production build 52725669043 (`92b3311db4`, profile `release`): Intel done, Apple Silicon started again at 18:05. Then download, look at TODO and Problems on screen, ux-reviewer.
-- A second private item: `git worktree list`, `.git/zenith-private/`. The owner tests it on the home Mac. Do not push, merge or describe it; ask the owner.
+- A second private item: local branch on the office Mac, papers in `.git/zenith-private/`. The owner carries it to the home Mac as a file and tests it there. Do not push, merge or describe it; ask the owner.
 - `wip/number-field-saves` (`18549e49fd`): local on the home Mac, NOT for push or merge, on hold. See "Rejected".
 - The office Mac runs no Rust: the untracked file `.claude/no-cargo.local` makes `writer-gate.sh` skip cargo there (`4ad2b37ee3`). Do not create it on the home Mac.
 - Later: Local History, Scratches, Agent review, dialog chunk C. Merge into `ui/00-design-tokens` on the owner's word. Beta.5 on hold.
@@ -86,7 +102,7 @@ none.
 
 ### Worktrees
 
-- `.claude/worktrees/restricted-git` (office Mac): active, private, clean. Keep it; not on GitHub.
+- None besides the main checkout (the private one was removed on the owner's word; its local branch stays on the office Mac).
 - Local branches without a remote: the private ones (office Mac), `wip/number-field-saves` and `ui-07b-b4-r3` (home Mac).
 
 ### Files Touched
