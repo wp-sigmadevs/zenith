@@ -37,6 +37,8 @@ Xcode notes from the work machine:
 
 ## 2. State
 
+**Update 2026-12-30 (home, night):** round 1 of the framework panels and scratch sharing with Claude Code are tested at home and reviewed (Opus), with the fixes on `ui/boards-batch-1`. Open: the last WordPress review, one PHPantom fix (parent folder with WordPress and Laravel side by side) and the red proof. TODO and Problems were seen in a production build; seven UX fixes wait for the owner. Then round 2, the panels. The brief is the one `.claude/handoff-*.md`.
+
 **Update 2026-12-30 (office, evening):** framework panels part two, round 1 (data for WordPress, Laravel and Next.js, WordPress functions for PHPantom, Welcome label, shared panel parts), and scratch sharing with Claude Code are on `ui/boards-batch-1` up to `a97ed705f8`. They compile and lint clean on GitHub (run 52747781253); tests, reviews and red proof are open. Next: those, then round 2, the panels.
 
 **Update 2026-12-30 (office, afternoon):** TODO and Problems part two (run and stop per scope, Fix All with undo, quick fixes, since-branch banner), the window question in every recent list, the Laravel route parser and the empty page behind a starting terminal are reviewed, green on GitHub and pushed (`92b3311db4`). Intel Mac builds work. A production build of this commit was started (52725669043); nothing of it has been seen on screen yet.

@@ -18,7 +18,7 @@ Short names:
 4. **A route we cannot work out is left out,** never shown with a wrong address or name.
 5. **Texts say what really happened.** The boards describe a hook server and an artisan run that do not exist yet. Until they do, the card keeps the board's look with a true text.
 6. **Kept from part one, not asked again:** field 26 px, icon button 24 px, chip 20 px (tokens win over 28, 28, 24); fold with Left and Right; Laravel keeps Views; widths 460, 620, 480.
-7. **Narrow panels wrap, they do not scroll,** as in Problems and TODO.
+7. **Narrow panels wrap, they do not scroll,** as in Problems. (TODO still scrolls sideways: seen on screen 2026-12-30, the fix waits for the owner.)
 
 ## 2. Board against today
 
@@ -254,7 +254,7 @@ One commit each. Chunks in the same round share no files.
 
 - **K1:** `EmptyState::tool()` with the boards' values: 44 px box, window radius, gap 8, padding 24 and 28, title and text at base size, no width limit of its own. `ZBanner::below()`: buttons under the text, 6 px above them. `tool_skeleton(id, widths)`: rows of 18 × 14, name × 10, 22 × 10, gap 14, padding 8 and 14. Existing looks do not change.
 - **K2, the three upstream lines,** each named:
-  1. `crates/icons/src/icons.rs`: `ZenithRoute,` (with `assets/icons/zenith_route.svg` from Lucide and its name in `LICENSE-LUCIDE-zenith.txt`).
+  1. `crates/icons/src/icons.rs`: `ZenithRoute,` (with `assets/icons/zenith_route.svg` from Lucide and its name in `LICENSE-LUCIDE-zenith.txt`). Later, beyond the three: `ZenithCircleCheck,` and `ZenithWindow,` (`cb4203396c`), because `test_no_dangling_icons` was red for two older files.
   2. `crates/workspace/src/dock.rs:1947`: `fn zenith_panel_menu` becomes `pub fn`. This is Zenith's own block at the end of the file.
   3. The same function: `.aria_label("Options")`. The button has no name today, in any tool window.
 

@@ -792,3 +792,16 @@ caffeinate -i ./script/bundle-mac aarch64-apple-darwin
 - **`last_editor` in the IDE server changes only on a new selection, not on a tab switch.** Compare it with the active item before you report it.
 - **Laravel route groups.** A route's own `prefix` comes before the prefixes of its groups; `Route::resource` update answers to PUT and PATCH. A route whose group cannot be read is left out, never shown with a wrong address.
 - **Subagent reports are not always saved under `scope/subagent-reports/`.** The full text is in the session's transcript.
+
+## Indexes of untrusted files, and a background look at the app (2026-12-30, home)
+
+- **Bound what a scanner keeps, not only what it reads.** A 622 KB WordPress file kept 40 MB, because each call on a line kept the rest of that line as its text. Test the sum of the kept bytes against the source length. The same fault was in the enclosing class name and in Laravel's group attributes.
+- **A half-typed save is the normal case.** An index that replaces a file's entry with an empty one on a syntax error empties the panel and completion while the user types. Keep the last good entry, but only under the same address prefix, and mark an entry that came from a broken first read.
+- **Cut a list after sorting it, by a stable key.** Taking the first 200 and then sorting made a saved file's row disappear, because saving moves its entries to the end.
+- **"Not counted" is not 0.** When a work limit is reached, say so.
+- **A file skipped for lack of room needs a way back.** The Next.js index marks its folder and lists it once after the queue has drained; the mark must not start an endless relisting.
+- **PHP text around the code counts too:** `?> … <?php` holds apostrophes and brackets, and comments hold words like "Class" and "new class".
+- **PHPantom keeps its stub folder** when a later settings message carries none (`src/server.rs:319-334` at `b759b41da6`).
+- **Icon files need a name in `IconName`,** also when they are used by path: `test_no_dangling_icons` in `crates/icons` fails otherwise, and only that crate's tests show it.
+- **Computer use in the background:** the window draws only at the next input, so a screenshot is one step behind. Click an empty part of the editor first. In-app menus did not open this way; set the test profile's `settings.json` instead.
+- **Problems docks only at the bottom** (`set_position` does nothing); TODO also docks at the side, where its toolbar rows scroll out of sight.
