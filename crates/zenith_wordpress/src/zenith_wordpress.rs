@@ -302,6 +302,8 @@ pub struct HookSummary {
     pub kind: HookKind,
     /// For a pattern, its own listeners and those of the names it covers.
     pub listeners: usize,
+    /// The names a pattern covers were not counted, so `listeners` holds its own only.
+    pub uncounted: bool,
     pub definitions: usize,
     /// The name is a dynamic one.
     pub pattern: bool,
@@ -510,7 +512,8 @@ impl WordPressIndex {
                 name: name.to_string(),
                 kind,
                 listeners: self.listeners_by_name.get(name).map_or(0, Vec::len)
-                    + covered.get(name).copied().unwrap_or(0),
+                    + covered.get(name).copied().flatten().unwrap_or(0),
+                uncounted: covered.get(name) == Some(&None),
                 pattern: patterns.contains_key(name),
                 definitions: self.definitions_by_name.get(name).map_or(0, Vec::len),
                 source: self.hook_source(name),
@@ -536,27 +539,36 @@ impl WordPressIndex {
     }
 
     /// How many listeners of fixed names each pattern covers, and how many names were looked
-    /// at to say so. Patterns that share a long start could still cost names times patterns,
-    /// so the looking stops at [`MAX_PATTERN_STEPS`].
+    /// at to say so. Patterns with the same start and end are counted once. Those that share a
+    /// long start could still cost names times patterns, so the looking stops at
+    /// [`MAX_PATTERN_STEPS`], and a pattern not counted by then has `None`.
     fn pattern_listeners<'a>(
         &'a self,
         patterns: &BTreeMap<&'a str, &'a NamePattern>,
-    ) -> (HashMap<&'a str, usize>, usize) {
+    ) -> (HashMap<&'a str, Option<usize>>, usize) {
         let mut covered = HashMap::new();
+        let mut counted = HashMap::new();
         let mut steps = 0;
-        'patterns: for (&name, &pattern) in patterns {
+        for (&name, &pattern) in patterns {
             if !is_matchable(pattern) {
                 continue;
             }
-            for (heard, listeners) in self.listened_under(&pattern.start) {
-                if steps == MAX_PATTERN_STEPS {
-                    break 'patterns;
-                }
-                steps += 1;
-                if covers(pattern, heard, listeners) {
-                    *covered.entry(name).or_insert(0) += listeners.len();
-                }
-            }
+            let count = *counted
+                .entry((&pattern.start, &pattern.end))
+                .or_insert_with(|| {
+                    let mut count = 0;
+                    for (heard, listeners) in self.listened_under(&pattern.start) {
+                        if steps == MAX_PATTERN_STEPS {
+                            return None;
+                        }
+                        steps += 1;
+                        if covers(pattern, heard, listeners) {
+                            count += listeners.len();
+                        }
+                    }
+                    Some(count)
+                });
+            covered.insert(name, count);
         }
         (covered, steps)
     }
@@ -620,22 +632,23 @@ impl WordPressIndex {
 
     /// A dynamic name also has the listeners of the fixed names it covers.
     pub fn find_listeners(&self, hook_name: &str) -> Vec<&HookListener> {
-        let mut found: Vec<&HookListener> = self
-            .listeners_by_name
-            .get(hook_name)
-            .map(|v| v.iter().collect())
-            .unwrap_or_default();
-        if let Some(pattern) = self
+        self.each_listener(hook_name).collect()
+    }
+
+    /// [`Self::find_listeners`] one by one, so that a caller keeps only what it wants.
+    fn each_listener<'a>(&'a self, hook_name: &str) -> impl Iterator<Item = &'a HookListener> {
+        let pattern = self
             .pattern_of(hook_name)
-            .filter(|pattern| is_matchable(pattern))
-        {
-            found.extend(
+            .filter(|pattern| is_matchable(pattern));
+        self.listeners_by_name
+            .get(hook_name)
+            .into_iter()
+            .flatten()
+            .chain(pattern.into_iter().flat_map(move |pattern| {
                 self.listened_under(&pattern.start)
-                    .filter(|(name, listeners)| covers(pattern, name, listeners))
-                    .flat_map(|(_, listeners)| listeners),
-            );
-        }
-        found
+                    .filter(move |(name, listeners)| covers(pattern, name, listeners))
+                    .flat_map(|(_, listeners)| listeners)
+            }))
     }
 
     pub fn completions(&self, prefix: &str) -> Vec<HookCompletion> {
@@ -764,12 +777,14 @@ const MAX_DOCBLOCK_PARAMS: usize = 64;
 /// not read. ponytail: a hook past this offset on a huge line is missed; split the scan by
 /// statement if minified plugins need support.
 const MAX_SCANNED_LINE_BYTES: usize = 4 * 1024;
-/// Most hook calls taken from one line.
+/// Most hook calls read on one line.
 const MAX_HOOKS_PER_LINE: usize = 64;
 /// Most definitions plus listeners taken from one file.
 const MAX_HOOKS_PER_FILE: usize = 10_000;
 /// Most bytes searched for the end of a callback array.
 const MAX_CALLBACK_ARRAY_BYTES: usize = 512;
+/// Most bytes kept of a callback that cannot be read.
+const MAX_UNKNOWN_BYTES: usize = 200;
 /// Most lines, and bytes after its `(`, one call may run over.
 const MAX_CALL_LINES: usize = 8;
 const MAX_CALL_BYTES: usize = 4 * 1024;
@@ -878,10 +893,10 @@ fn declared_class(line: &str) -> Option<Option<&str>> {
     let opens_a_body = |after: &str| {
         after.is_empty()
             || after.starts_with('{')
-            || after.starts_with("extends")
-            || after.starts_with("implements")
+            || starts_with_keyword(after.as_bytes(), "extends")
+            || starts_with_keyword(after.as_bytes(), "implements")
     };
-    if let Some((_, after)) = line.split_once("new class") {
+    if let Some(after) = after_new_class(line) {
         let after = after.trim_start();
         if opens_a_body(after) || after.starts_with('(') {
             return Some(None);
@@ -890,7 +905,7 @@ fn declared_class(line: &str) -> Option<Option<&str>> {
     loop {
         let (word, rest) = line.split_once(char::is_whitespace)?;
         let rest = rest.trim_start();
-        match word {
+        match word.to_ascii_lowercase().as_str() {
             "abstract" | "final" | "readonly" => line = rest,
             "class" | "trait" => {
                 let end = rest
@@ -904,6 +919,37 @@ fn declared_class(line: &str) -> Option<Option<&str>> {
             _ => return None,
         }
     }
+}
+
+/// Whether `text` starts with `keyword`, which PHP reads in any case.
+fn starts_with_keyword(text: &[u8], keyword: &str) -> bool {
+    text.get(..keyword.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(keyword.as_bytes()))
+}
+
+/// What follows the first `new class` that is code: not in a string or a comment of this line.
+fn after_new_class(line: &str) -> Option<&str> {
+    const NEW_CLASS: &str = "new class";
+    let bytes = line.as_bytes();
+    let mut quotes = Quotes::default();
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        if quotes.is_code(byte) {
+            let rest = bytes.get(at..)?;
+            if byte == b'#' || rest.starts_with(b"//") {
+                break;
+            }
+            if rest.starts_with(b"/*") {
+                at += 2 + line.get(at + 2..)?.find("*/")? + 2;
+                continue;
+            }
+            if starts_with_keyword(rest, NEW_CLASS) {
+                return line.get(at + NEW_CLASS.len()..);
+            }
+        }
+        at += 1;
+    }
+    None
 }
 
 /// Follows PHP's quotes byte by byte.
@@ -1157,6 +1203,9 @@ fn scan_line_for_hooks(
     // Made for the first call that runs on, and shared by the others of the line.
     let mut joined: Option<String> = None;
     let mut hooks_on_line = 0;
+    // A line keeps no more unreadable callback text than it is long (or one full piece), so that
+    // a line of unfinished calls does not keep what follows it once for each.
+    let mut unknown_left = line.len().max(MAX_UNKNOWN_BYTES);
     let patterns = [
         ("do_action", HookKind::Action, true),
         ("do_action_ref_array", HookKind::Action, true),
@@ -1198,11 +1247,13 @@ fn scan_line_for_hooks(
             let in_code = open_paren_idx < code.len();
             let inside_call = if in_code { code } else { line };
             // Only a quoted name, or one on a later line, is worth reading the call for. A call
-            // with a name counts towards the caps; others must cost next to nothing.
+            // that is read counts towards the line's cap, whether its name can be read or not;
+            // others must cost next to nothing.
             let first = inside_call[open_paren_idx + 1..].trim_start();
             if !(first.is_empty() || first.starts_with(['\'', '"'])) {
                 continue;
             }
+            hooks_on_line += 1;
             let (mut args, closed) = call_args(&inside_call[open_paren_idx + 1..]);
             if !closed && in_code && whole_line.len() <= MAX_SCANNED_LINE_BYTES {
                 let joined = joined.get_or_insert_with(|| joined_call(lines, line_index));
@@ -1214,7 +1265,6 @@ fn scan_line_for_hooks(
                 args.first().and_then(|first| parse_hook_name(first))
             {
                 let column = open_paren_idx + 1;
-                hooks_on_line += 1;
                 if is_definition {
                     // The docblock documents the first call after it; handing it over (not
                     // cloning it) keeps a line of many calls from multiplying it.
@@ -1235,8 +1285,12 @@ fn scan_line_for_hooks(
                         pattern,
                     });
                 } else {
-                    let (callback, priority, accepted_args) =
+                    let (mut callback, priority, accepted_args) =
                         parse_listener_args(&args, class_name);
+                    if let CallbackTarget::Unknown(text) = &mut callback {
+                        *text = prefix(text, MAX_UNKNOWN_BYTES.min(unknown_left)).to_string();
+                        unknown_left -= text.len();
+                    }
                     listeners.push(HookListener {
                         hook_name,
                         kind,
@@ -1287,6 +1341,10 @@ fn parse_listener_args(args: &[&str], class_name: Option<&str>) -> (CallbackTarg
     let unknown = || CallbackTarget::Unknown(String::new());
     let callback = args.get(1).map_or_else(unknown, |argument| {
         let argument = argument.trim();
+        // A closure may be `static`.
+        let unbound = argument
+            .strip_prefix("static")
+            .map_or(argument, str::trim_start);
         if argument.starts_with('\'') || argument.starts_with('"') {
             extract_first_string_literal(argument)
                 .map_or_else(unknown, |(name, _)| CallbackTarget::Function(name))
@@ -1305,7 +1363,7 @@ fn parse_listener_args(args: &[&str], class_name: Option<&str>) -> (CallbackTarg
                 .find(closing)
                 .and_then(|close| argument.get(opening..close))
                 .map_or_else(unknown, |inside| parse_array_callback(inside, class_name))
-        } else if argument.starts_with("function") || argument.starts_with("fn") {
+        } else if unbound.starts_with("function") || unbound.starts_with("fn") {
             CallbackTarget::Closure
         } else {
             // One line in the list, whatever the call was spread over.
@@ -2154,5 +2212,128 @@ add_action('wp_footer', function() { echo 'footer'; });
         index.index_source(PathBuf::from("/p/wp-includes/version.php"), source);
         index.remove_dir(Path::new("/p"));
         assert_eq!(index.core_version(), None);
+    }
+
+    #[test]
+    fn test_a_static_closure_is_a_closure() {
+        for written in ["static function () {\n\tdo_work();\n}", "static fn () => 1"] {
+            let source = format!("<?php\nadd_action('init', {written}, 20);\n");
+            let found = listeners_of(&source, "init");
+            assert_eq!(found[0].callback, CallbackTarget::Closure, "{written}");
+            assert_eq!(found[0].priority, 20, "{written}");
+        }
+    }
+
+    #[test]
+    fn test_unknown_callback_text_is_short_and_bounded_by_the_source() {
+        let line = format!("{}{}", "add_action('a',x ".repeat(64), "y".repeat(2900));
+        let source = format!("<?php\n{}", format!("{line}\n").repeat(156));
+        let (_, listeners) = scan_php_source(Path::new("a.php"), &source);
+        let kept: usize = listeners
+            .iter()
+            .map(|listener| match &listener.callback {
+                CallbackTarget::Unknown(text) => text.len(),
+                _ => 0,
+            })
+            .sum();
+        assert!(kept <= source.len(), "{kept} of {}", source.len());
+
+        // Cut between characters, not inside one.
+        let source = format!("<?php\nadd_action('b', $x{});\n", "é".repeat(300));
+        let CallbackTarget::Unknown(text) = &listeners_of(&source, "b")[0].callback else {
+            panic!("not unknown");
+        };
+        assert!(
+            text.starts_with("$xé") && text.len() <= 200,
+            "{}",
+            text.len()
+        );
+    }
+
+    #[test]
+    fn test_new_class_in_a_comment_or_string_does_not_end_the_class() {
+        for declaration in [
+            "class Real { // the new class",
+            "class Real { # a new class {",
+            "class Real { /* new class */",
+            "class Real {\n\t$t = __('Add new class (beta)');",
+            "class Real {\n\t/* new class { */",
+        ] {
+            let source =
+                format!("<?php\n{declaration}\n\tadd_action('init', [ $this, 'x' ]);\n}}\n");
+            assert_eq!(
+                listeners_of(&source, "init")[0].callback,
+                method(Some("Real"), "x", true),
+                "{declaration}"
+            );
+        }
+        // A real one after such words is still seen.
+        let source = "<?php\nclass Real {\n}\nf('new class (a)', /* new class */ new class {\n\tadd_action('init', [ $this, 'x' ]);\n});\n";
+        assert_eq!(
+            listeners_of(source, "init")[0].callback,
+            method(None, "x", false)
+        );
+    }
+
+    #[test]
+    fn test_a_call_without_a_readable_name_counts_towards_the_line_cap() {
+        let found = |unreadable: usize| {
+            let source = format!(
+                "<?php\nadd_filter('ok', 'f'); {}{}\n",
+                r"do_action('.\'".repeat(unreadable),
+                r#"'.""#
+            );
+            let (definitions, listeners) = scan_php_source(Path::new("a.php"), &source);
+            assert_eq!(definitions.len(), 0);
+            listeners.len()
+        };
+        assert_eq!(found(63), 1);
+        assert_eq!(found(64), 0);
+    }
+
+    #[test]
+    fn test_patterns_with_the_same_start_and_end_are_counted_once() {
+        let mut index = WordPressIndex::new();
+        for (file, from) in [("a.php", 0), ("b.php", 8_000), ("c.php", 16_000)] {
+            let source: String = (from..(from + 8_000).min(20_000))
+                .map(|n| format!("add_action('hook_{n:05}', 'f');\n"))
+                .collect();
+            index.index_source(PathBuf::from(file), &format!("<?php\n{source}"));
+        }
+        let source: String = (0..101)
+            .map(|n| format!("do_action(\"hook_{{$a{n:03}}}\");\n"))
+            .collect();
+        index.index_source(PathBuf::from("d.php"), &format!("<?php\n{source}"));
+        let counts: Vec<usize> = index
+            .hook_summaries()
+            .into_iter()
+            .filter(|hook| hook.pattern)
+            .map(|hook| hook.listeners)
+            .collect();
+        assert_eq!(counts, [20_000; 101]);
+    }
+
+    #[test]
+    fn test_class_keywords_ignore_case() {
+        for declaration in [
+            "Class Foo {",
+            "FINAL CLASS Foo Extends Base",
+            "Abstract class Foo IMPLEMENTS Bar {",
+            "Trait Foo {",
+        ] {
+            let source =
+                format!("<?php\n{declaration}\n\tadd_action('init', [ $this, 'x' ]);\n}}\n");
+            assert_eq!(
+                listeners_of(&source, "init")[0].callback,
+                method(Some("Foo"), "x", true),
+                "{declaration}"
+            );
+        }
+        let source =
+            "<?php\nclass A {\n}\n$a = New Class {\n\tadd_action('init', [ $this, 'x' ]);\n};\n";
+        assert_eq!(
+            listeners_of(source, "init")[0].callback,
+            method(None, "x", false)
+        );
     }
 }

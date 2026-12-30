@@ -422,7 +422,8 @@ impl Wiring {
             }
         }
         let last = self.pending.is_empty();
-        if batch.is_empty() && stale.is_empty() && last && !unpublished {
+        // Files taken but lying in no known folder still count as done, in a round of their own.
+        if taken == 0 && stale.is_empty() && !unpublished {
             // Detached on purpose: this task is the worker, and it ends right here.
             if let Some(worker) = self.worker.take() {
                 worker.detach();
@@ -513,7 +514,9 @@ fn apply_changes(
             continue;
         };
         let known = read_index(index).contains_file(&path);
-        if live && !known && room[slot] == 0 {
+        // At the cap a new file is read only if it is marked unread, to see whether it still is.
+        let left_out = live && !known && room[slot] == 0;
+        if left_out && !read_index(index).unread.contains(&path) {
             continue;
         }
         let read = live.then(|| read_regular(&path, MAX_INDEXED_FILE_BYTES as u64 + 1));
@@ -522,6 +525,12 @@ fn apply_changes(
             Some(None) => is_there(&path),
             None => false,
         };
+        if left_out {
+            if !unread {
+                write_index(index).unread.remove(&path);
+            }
+            continue;
+        }
         let scanned = read
             .flatten()
             .filter(|bytes| bytes.len() <= MAX_INDEXED_FILE_BYTES)
@@ -1255,5 +1264,50 @@ mod tests {
         assert_eq!(read_index(&index).core_version(), Some("6.8.1"));
         apply(&index, HashMap::from([(file, false)]));
         assert_eq!(read_index(&index).core_version(), None);
+    }
+
+    #[gpui::test]
+    async fn test_files_outside_the_project_folders_still_count_as_done(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let (id, root) = project.read_with(cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().unwrap().read(cx);
+            (worktree.id(), worktree.abs_path())
+        });
+        wiring.update(cx, |wiring, cx| {
+            wiring.wordpress.insert(id, root);
+            wiring.queue([(PathBuf::from("/elsewhere/a.php"), true)], false, cx);
+        });
+        cx.run_until_parked();
+        wiring.read_with(cx, |wiring, _| {
+            let last = wiring.progress_log.last();
+            assert_eq!(
+                last.map(|progress| (progress.done, progress.queued)),
+                Some((1, 1))
+            );
+        });
+    }
+
+    #[test]
+    fn test_a_readable_file_at_the_cap_is_no_longer_unread() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [Arc::<Path>::from(dir.path())];
+        let first = dir.path().join("a.php");
+        let large = dir.path().join("b.php");
+        std::fs::write(&first, "<?php\n").unwrap();
+        std::fs::write(&large, " ".repeat(MAX_INDEXED_FILE_BYTES + 1)).unwrap();
+        let index = RwLock::new(WordPressIndex::new());
+        let apply = |path: &PathBuf| {
+            apply_changes(&index, HashMap::from([(path.clone(), true)]), &roots, 1);
+            read_index(&index).unread_count()
+        };
+        assert_eq!(apply(&large), 1);
+        assert_eq!(apply(&first), 1);
+        assert_eq!(apply(&large), 1, "still too large");
+        std::fs::write(&large, "<?php\n").unwrap();
+        assert_eq!(apply(&large), 0, "readable, only left out by the cap");
+        assert_eq!(read_index(&index).file_count(), 1);
     }
 }

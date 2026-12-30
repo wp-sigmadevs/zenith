@@ -36,6 +36,10 @@ gpui::actions!(
     ]
 );
 
+/// Most listener lines under a pattern, which may cover thousands: the list is built again on
+/// each keystroke of the filter.
+const MAX_PATTERN_LINES: usize = 200;
+
 /// A line's identity across rebuilds: its hook name and, for a definition or listener line,
 /// where it is.
 type RowKey = (String, Option<ChildKey>);
@@ -75,6 +79,9 @@ enum Row {
         accepted_args: usize,
         callback: String,
         closure: bool,
+        /// Above zero this is no listener but the last line of a pattern with more of them than
+        /// are shown: it says how many, and has no file.
+        more: usize,
     },
 }
 
@@ -291,7 +298,15 @@ impl WpHooksPanel {
                 });
             }
             // The index holds them in the order the files were read.
-            let mut listeners = index.find_listeners(&hook.name);
+            let mut found = index.each_listener(&hook.name);
+            let shown = if hook.pattern {
+                MAX_PATTERN_LINES
+            } else {
+                usize::MAX
+            };
+            let mut listeners: Vec<_> = found.by_ref().take(shown).collect();
+            // Counted, not collected.
+            let more = found.count();
             listeners.sort_by(|a, b| (&a.file_path, a.line).cmp(&(&b.file_path, b.line)));
             for (ordinal, listener) in listeners.into_iter().enumerate() {
                 self.rows.push(Row::Listener {
@@ -303,6 +318,20 @@ impl WpHooksPanel {
                     accepted_args: listener.accepted_args,
                     callback: callback_text(&listener.callback),
                     closure: listener.callback == CallbackTarget::Closure,
+                    more: 0,
+                });
+            }
+            if more > 0 {
+                self.rows.push(Row::Listener {
+                    hook: ix,
+                    ordinal: 0,
+                    path: PathBuf::new(),
+                    line: 0,
+                    priority: 0,
+                    accepted_args: 0,
+                    callback: String::new(),
+                    closure: false,
+                    more,
                 });
             }
         }
@@ -429,6 +458,8 @@ impl WpHooksPanel {
                 let name = self.hooks[*hook].name.clone();
                 self.toggle_expand(&name, cx);
             }
+            // The "more" line has no file.
+            Some(Row::Listener { more: 1.., .. }) => {}
             Some(Row::Definition { path, line, .. } | Row::Listener { path, line, .. }) => {
                 open_at_line(&self.workspace, path.clone(), *line, window, cx);
             }
@@ -666,7 +697,11 @@ impl WpHooksPanel {
                     } else {
                         "collapsed"
                     },
-                    plural(hook.listeners, "listener"),
+                    match (hook.uncounted, hook.listeners) {
+                        (false, count) => plural(count, "listener"),
+                        (true, 0) => "listeners not counted".to_string(),
+                        (true, own) => format!("{own} or more listeners"),
+                    },
                     plural(hook.definitions, "definition"),
                     hook.source.as_deref().map_or_else(
                         || "source unknown".to_string(),
@@ -684,6 +719,15 @@ impl WpHooksPanel {
                     file_name(path)
                 )
             }
+            Row::Listener {
+                hook,
+                more: more @ 1..,
+                ..
+            } => format!(
+                "{} of {}, not shown",
+                plural(*more, "more listener"),
+                self.hooks[*hook].name
+            ),
             Row::Listener {
                 hook,
                 path,
@@ -786,7 +830,14 @@ impl WpHooksPanel {
                             .max_w(px(140.))
                             .child(small(source.unwrap_or("–").to_string()).truncate()),
                     )
-                    .child(uses_pill(hook.listeners, cx))
+                    .child(uses_pill(
+                        match (hook.uncounted, hook.listeners) {
+                            (false, count) => count.to_string(),
+                            (true, 0) => "?".to_string(),
+                            (true, own) => format!("{own}+"),
+                        },
+                        cx,
+                    ))
                     .into_any_element()
             }
             Row::Definition {
@@ -815,6 +866,15 @@ impl WpHooksPanel {
             }
             Row::Listener {
                 hook,
+                more: more @ 1..,
+                ..
+            } => item(format!("more-{}", self.hooks[*hook].name).into())
+                .pl(px(44.))
+                .aria_label(self.row_label(ix))
+                .child(small(format!("{more} more")))
+                .into_any_element(),
+            Row::Listener {
+                hook,
                 ordinal,
                 path,
                 line,
@@ -822,6 +882,7 @@ impl WpHooksPanel {
                 accepted_args,
                 callback,
                 closure,
+                ..
             } => {
                 let (name, line) = (&self.hooks[*hook].name, *line);
                 // Board `--syn-meth`: the theme's own method colour.
@@ -912,7 +973,7 @@ fn priority_text(priority: i32) -> String {
 }
 
 /// Board `.pill`: how many listeners a hook has. `Count` is the error counter.
-fn uses_pill(count: usize, cx: &App) -> impl IntoElement {
+fn uses_pill(count: String, cx: &App) -> impl IntoElement {
     h_flex()
         .flex_none()
         .justify_center()
@@ -922,7 +983,7 @@ fn uses_pill(count: usize, cx: &App) -> impl IntoElement {
         .rounded(T::R_PILL)
         .bg(cx.theme().status().hint_background)
         .child(
-            Label::new(count.to_string())
+            Label::new(count)
                 .size(LabelSize::Custom(T::FS_PILL))
                 .color(Color::Muted),
         )
@@ -2009,5 +2070,76 @@ mod tests {
             "callback squeezed to {:?} of {row:?}",
             callback.size.width
         );
+    }
+
+    #[gpui::test]
+    async fn a_pattern_shows_so_many_lines_and_says_how_many_more(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        let listeners: String = (0..250)
+            .map(|n| format!("add_action('zz_p_{n:03}', 'f');\n"))
+            .collect();
+        fixture.panel.update(cx, |panel, cx| {
+            panel.index.write().unwrap().index_source(
+                PathBuf::from("/p/q.php"),
+                &format!("<?php\ndo_action('zz_p_' . $t);\n{listeners}"),
+            );
+            panel.index_changed(cx);
+            panel.set_search_query("zz_p_{".into(), cx);
+            panel.toggle_expand("zz_p_{…}", cx);
+            // The hook, its definition, 200 listeners and the rest in one line.
+            assert_eq!(panel.rows.len(), 203);
+            assert_eq!(
+                panel.row_label(202),
+                "50 more listeners of zz_p_{…}, not shown"
+            );
+        });
+        // Enter and click go through `activate`: nothing opens, nothing changes.
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            panel.activate(202, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(selected(&fixture, cx), (Some(202), 203));
+        fixture.workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_item(cx).is_none());
+        });
+        // It stays selected when the index is read again, and Left goes to its hook.
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            panel.index_changed(cx);
+            assert_eq!(panel.selected, Some(202));
+            panel.select_parent(&menu::SelectParent, window, cx);
+            assert_eq!(panel.selected, Some(0));
+        });
+    }
+
+    #[gpui::test]
+    fn a_pattern_that_was_not_counted_does_not_say_zero(cx: &mut App) {
+        let index = Arc::new(RwLock::new(WordPressIndex::new()));
+        for (file, from) in [("a.php", 0), ("b.php", 8_000), ("c.php", 16_000)] {
+            let source: String = (from..(from + 8_000).min(20_000))
+                .map(|n| format!("add_action('hook_{n:05}', 'f');\n"))
+                .collect();
+            index
+                .write()
+                .unwrap()
+                .index_source(PathBuf::from(file), &format!("<?php\n{source}"));
+        }
+        let source: String = (0..101)
+            .map(|n| format!("do_action(\"hook_{{$a}}_{n:03}\");\n"))
+            .collect();
+        index
+            .write()
+            .unwrap()
+            .index_source(PathBuf::from("d.php"), &format!("<?php\n{source}"));
+        let panel = cx.new(|cx| WpHooksPanel::new(WeakEntity::new_invalid(), index, cx));
+        let label = |query: &str, cx: &mut App| {
+            panel.update(cx, |panel, cx| {
+                panel.set_search_query(query.into(), cx);
+                panel.row_label(0)
+            })
+        };
+        let counted = label("{$a}_000", cx);
+        assert!(counted.contains(", 0 listeners,"), "{counted}");
+        let left = label("{$a}_100", cx);
+        assert!(left.contains(", listeners not counted,"), "{left}");
     }
 }
