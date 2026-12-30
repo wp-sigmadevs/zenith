@@ -10,6 +10,8 @@ use futures::StreamExt as _;
 const HEADER_BYTES: u64 = 8192;
 /// `.git/HEAD` and a worktree's `.git` pointer are a line long.
 const GIT_FILE_BYTES: u64 = 4096;
+/// A `package.json` is small; a bigger one is cut here, does not parse and reads as Node.
+const PACKAGE_JSON_BYTES: u64 = 256 * 1024;
 
 /// Up to `max` bytes of a regular file as text. A project can plant a symlink
 /// to `/dev/zero` or a pipe, so anything that is not a regular file is skipped
@@ -81,9 +83,30 @@ pub(crate) async fn framework(fs: &dyn Fs, root: &Path) -> Option<Framework> {
         }
     }
     if fs.is_file(&root.join("package.json")).await {
-        return Some(Framework::Node);
+        return Some(if depends_on_next(fs, root).await {
+            Framework::NextJs
+        } else {
+            Framework::Node
+        });
     }
     None
+}
+
+/// Whether `package.json` lists the `next` package. The file is the project's: it is read to a
+/// limit, and one that does not parse lists nothing.
+async fn depends_on_next(fs: &dyn Fs, root: &Path) -> bool {
+    let Some(text) = load_head(fs, &root.join("package.json"), PACKAGE_JSON_BYTES).await else {
+        return false;
+    };
+    let Ok(package) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    ["dependencies", "devDependencies"].iter().any(|section| {
+        package
+            .get(section)
+            .and_then(|packages| packages.get("next"))
+            .is_some()
+    })
 }
 
 async fn is_wordpress(fs: &dyn Fs, root: &Path) -> bool {
@@ -281,6 +304,44 @@ mod tests {
             let label = tree.to_string();
             assert_eq!(framework_of(info(cx, tree).await), expected, "{label}");
         }
+    }
+
+    #[gpui::test]
+    async fn test_next_is_read_from_package_json(cx: &mut TestAppContext) {
+        use Framework::*;
+        let cases = [
+            (r#"{"dependencies":{"next":"15.1.0"}}"#, NextJs),
+            (r#"{"devDependencies":{"next":"15"}}"#, NextJs),
+            (r#"{"name":"next"}"#, Node),
+            (r#"{"dependencies":{"next-auth":"5"}}"#, Node),
+            (r#"{}"#, Node),
+            // Broken: the last brace is missing.
+            (r#"{"dependencies":{"next":"15.1.0"}"#, Node),
+        ];
+        for (package, expected) in cases {
+            let tree = json!({ "package.json": package });
+            assert_eq!(
+                framework_of(info(cx, tree).await),
+                Some(expected),
+                "{package}"
+            );
+        }
+
+        let beside_artisan = json!({
+            "artisan": "",
+            "package.json": r#"{"dependencies":{"next":"15.1.0"}}"#,
+        });
+        assert_eq!(framework_of(info(cx, beside_artisan).await), Some(Laravel));
+    }
+
+    #[gpui::test]
+    async fn test_package_json_is_read_to_a_limit(cx: &mut TestAppContext) {
+        let padding = " ".repeat(256 * 1024);
+        let late = format!(r#"{{{padding}"dependencies":{{"next":"15.1.0"}}}}"#);
+        assert_eq!(
+            framework_of(info(cx, json!({ "package.json": late })).await),
+            Some(Framework::Node)
+        );
     }
 
     #[test]
