@@ -173,11 +173,13 @@ pub(crate) fn file_role<'a>(apps: &[&'a str], rel: &'a str) -> Option<FileRole<'
 }
 
 /// What one indexed file holds.
+#[derive(PartialEq)]
 pub(crate) enum Indexed {
     /// The boundary is known for a page or layout that could be read.
     App(AppRoute, Option<ComponentBoundary>),
     Pages(PagesRoute),
-    Actions(Vec<ServerAction>),
+    /// Each action's name and line. The file is the entry's key, so no path is kept per action.
+    Actions(Vec<(String, usize)>),
     /// A route handler that cannot be opened or is too large.
     Unread,
 }
@@ -265,6 +267,32 @@ impl NextJsIndex {
         self.files.contains_key(file_path)
     }
 
+    pub(crate) fn entry(&self, file_path: &Path) -> Option<&Indexed> {
+        self.files.get(file_path)
+    }
+
+    pub(crate) fn action_count_of(&self, file_path: &Path) -> usize {
+        match self.files.get(file_path) {
+            Some(Indexed::Actions(actions)) => actions.len(),
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn action_count(&self) -> usize {
+        self.files
+            .keys()
+            .map(|path| self.action_count_of(path))
+            .sum()
+    }
+
+    pub(crate) fn action_count_under(&self, root: &Path) -> usize {
+        self.files
+            .keys()
+            .filter(|path| path.starts_with(root))
+            .map(|path| self.action_count_of(path))
+            .sum()
+    }
+
     pub(crate) fn file_count(&self) -> usize {
         self.files.len()
     }
@@ -318,13 +346,18 @@ impl NextJsIndex {
     pub fn server_actions_sorted(&self) -> Vec<ServerAction> {
         let mut actions: Vec<ServerAction> = self
             .files
-            .values()
-            .filter_map(|entry| match entry {
-                Indexed::Actions(actions) => Some(actions),
+            .iter()
+            .filter_map(|(path, entry)| match entry {
+                Indexed::Actions(actions) => Some((path, actions)),
                 _ => None,
             })
-            .flatten()
-            .cloned()
+            .flat_map(|(path, actions)| {
+                actions.iter().map(|(name, line)| ServerAction {
+                    name: name.clone(),
+                    file_path: path.clone(),
+                    line: *line,
+                })
+            })
             .collect();
         actions.sort_by(|a, b| (&a.file_path, a.line).cmp(&(&b.file_path, b.line)));
         actions

@@ -95,15 +95,44 @@ fn identifier(text: &str) -> Option<&str> {
     (!first.is_numeric()).then_some(name)
 }
 
+/// Whether a `/` after `before` opens a regex literal, as where a value is expected. After a
+/// name, a number or a closing bracket it divides.
+fn regex_expected(before: &str) -> bool {
+    let before = before.trim_end();
+    before.is_empty()
+        || before.ends_with(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', ';', '>'])
+        || before.ends_with("return")
+}
+
+/// Moves `bytes`, just past the `/` that opens a regex literal, past the one that closes it.
+/// `false` when the line ends first.
+fn skip_regex(bytes: &mut impl Iterator<Item = (usize, u8)>) -> bool {
+    let mut in_class = false;
+    while let Some((_, byte)) = bytes.next() {
+        match byte {
+            b'\\' => {
+                bytes.next();
+            }
+            b'[' => in_class = true,
+            b']' => in_class = false,
+            b'/' if !in_class => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Follows comments and template strings over one line, so that what they hold is not read as
-/// code. A quoted string ends with its line.
+/// code. A quoted string and a regex literal end with their line.
 fn state_after(mut state: State, line: &str) -> State {
-    let mut bytes = line.bytes().peekable();
+    let mut bytes = line.bytes().enumerate().peekable();
     let mut quote = None;
-    while let Some(byte) = bytes.next() {
+    // Cleared by a `/` with no end, so that a line is walked at most twice.
+    let mut look_for_regex = true;
+    while let Some((at, byte)) = bytes.next() {
         match state {
             State::Comment => {
-                if byte == b'*' && bytes.next_if_eq(&b'/').is_some() {
+                if byte == b'*' && bytes.next_if(|&(_, next)| next == b'/').is_some() {
                     state = State::Code;
                 }
             }
@@ -122,8 +151,18 @@ fn state_after(mut state: State, line: &str) -> State {
                 }
             }
             State::Code => match byte {
-                b'/' if bytes.peek() == Some(&b'/') => break,
-                b'/' if bytes.next_if_eq(&b'*').is_some() => state = State::Comment,
+                b'/' if bytes.peek().is_some_and(|&(_, next)| next == b'/') => break,
+                b'/' if bytes.next_if(|&(_, next)| next == b'*').is_some() => {
+                    state = State::Comment
+                }
+                b'/' if look_for_regex && regex_expected(line.get(..at).unwrap_or_default()) => {
+                    let mut ahead = bytes.clone();
+                    if skip_regex(&mut ahead) {
+                        bytes = ahead;
+                    } else {
+                        look_for_regex = false;
+                    }
+                }
                 b'`' => state = State::Template,
                 b'\'' | b'"' => quote = Some(byte),
                 _ => {}
@@ -180,5 +219,33 @@ mod tests {
             .chain((0..600).map(|n| format!("export async function a{n}() {{}}\n")))
             .collect();
         assert_eq!(found(&content).len(), 500);
+    }
+
+    #[test]
+    fn test_a_regex_literal_hides_nothing_after_it() {
+        for line in [
+            r#"const c = (p) => p.replace(/\/*$/, "");"#,
+            r#"const t = (s) => s.replace(/`/g, "");"#,
+            r#"const u = /[/`]/.test(s);"#,
+            r#"const v = () => { return /\/*/; };"#,
+        ] {
+            let content = format!("'use server'\n{line}\nexport async function save() {{}}\n");
+            assert_eq!(found(&content), named(&[("save", 3)]), "{line}");
+        }
+    }
+
+    #[test]
+    fn test_division_is_not_read_as_a_regex_literal() {
+        for line in [
+            "const h = a / b; /*",
+            "const h = (a + 1) / 2; /*",
+            "const h = list[0] / total; /*",
+            "const h = i++ / 2; /*",
+        ] {
+            let content = format!(
+                "'use server'\n{line}\nexport async function hidden() {{}}\n*/\nexport async function shown() {{}}\n"
+            );
+            assert_eq!(found(&content), named(&[("shown", 5)]), "{line}");
+        }
     }
 }

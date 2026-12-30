@@ -30,11 +30,14 @@ use crate::{
     AppRouterKind, ComponentBoundary, FileRole, Indexed, NextApp, NextJsIndex, NextJsPanel,
     PagesRoute, ToggleNextJsPanel,
     actions::{ACTION_HEAD_BYTES, server_actions},
-    apps::{MANIFEST_MAX_BYTES, excluded, find_apps, marker_dir, read_inside},
+    apps::{MANIFEST_MAX_BYTES, excluded, find_apps_keeping, marker_dir, read_inside},
     classify, detect_component_boundary, file_role, is_script,
     nextjs_panel::{RescanRequested, read_index},
     pages_route_path, route_path_prefix,
 };
+
+#[cfg(test)]
+use crate::apps::find_apps;
 
 /// Most files indexed per worktree (routes and scripts); the rest are left out.
 /// ponytail: a large app has a few hundred. Raise it if a monorepo needs more.
@@ -214,15 +217,19 @@ impl Wiring {
                 previous.await;
             }
             // A change from here on asks for another look.
-            let Ok(snapshot) = this.update(cx, |this, cx| {
+            let Ok((snapshot, known)) = this.update(cx, |this, cx| {
                 this.rediscover.remove(&id);
-                worktree.read(cx).snapshot()
+                let known = read_index(&this.index)
+                    .apps_of(&root)
+                    .map(<[NextApp]>::to_vec)
+                    .unwrap_or_default();
+                (worktree.read(cx).snapshot(), known)
             }) else {
                 return;
             };
             let detect_root = root.clone();
             let apps = cx
-                .background_spawn(async move { apps_in(&snapshot, &detect_root) })
+                .background_spawn(async move { apps_in(&snapshot, &detect_root, &known) })
                 .await;
             let Ok(Some(snapshot)) = this.update(cx, |this, cx| {
                 this.apply_apps(id, &worktree, &root, apps.clone(), force, cx)
@@ -331,14 +338,33 @@ impl Wiring {
                 self.rediscover.remove(id);
                 if let Some(root) = self.nextjs.remove(id) {
                     write_index(&self.index).forget_apps(&root);
-                    self.forget_under(root);
+                    self.forget_under(root.clone());
                     self.notify_panel(cx);
+                    self.list_overlapping(&root, cx);
                 }
             }
             project::Event::WorktreeUpdatedEntries(id, changes) => {
                 self.on_entries_changed(*id, changes, cx)
             }
             _ => {}
+        }
+    }
+
+    /// Forgetting a removed folder also forgets what a folder around or inside it has there, so
+    /// those are listed again.
+    fn list_overlapping(&mut self, removed: &Path, cx: &mut Context<Self>) {
+        let overlapping: Vec<(WorktreeId, Arc<Path>)> = self
+            .nextjs
+            .iter()
+            .filter(|(_, root)| root.starts_with(removed) || removed.starts_with(root))
+            .map(|(id, root)| (*id, root.clone()))
+            .collect();
+        for (id, root) in overlapping {
+            if let Some(worktree) = self.project.read(cx).worktree_for_id(id, cx)
+                && worktree_trusted(&self.project, id, cx)
+            {
+                self.discover(id, worktree, root, true, cx);
+            }
         }
     }
 
@@ -354,33 +380,46 @@ impl Wiring {
         let marker_changed = changes
             .iter()
             .any(|(path, ..)| marker_dir(path.as_unix_str()).is_some());
-        if marker_changed
-            && self.scans.contains_key(&id)
-            && !self.rediscover.contains(&id)
-            && worktree_trusted(&self.project, id, cx)
-        {
-            let root = worktree.read(cx).abs_path();
-            self.discover(id, worktree.clone(), root, false, cx);
+        if marker_changed && self.scans.contains_key(&id) {
+            // A folder that is not indexed is looked at only while the setting is on. Its scan is
+            // forgotten, so that turning the setting on looks at the folder again.
+            if !self.nextjs.contains_key(&id) && !NextJsSettings::get_global(cx).enabled {
+                self.scans.remove(&id);
+                self.rediscover.remove(&id);
+            } else if !self.rediscover.contains(&id) && worktree_trusted(&self.project, id, cx) {
+                let root = worktree.read(cx).abs_path();
+                self.discover(id, worktree.clone(), root, false, cx);
+            }
         }
         // Once a folder is indexed its changes are followed whatever the setting says (the setting
         // only decides whether a folder is picked up) or the index would go stale while it is off.
-        if !self.nextjs.contains_key(&id) {
+        let Some(root) = self.nextjs.get(&id) else {
             return;
-        }
+        };
         let snapshot = worktree.read(cx).snapshot();
+        // At most a worktree's worth of files waits to be read. Past that only files the index
+        // holds or that already wait are taken; once the worker has caught up, all are again.
+        let waiting = self.pending.keys().filter(|path| path.starts_with(root));
+        let mut room = CAPS.per_worktree.saturating_sub(waiting.count());
+        let index = read_index(&self.index);
         let changed: Vec<(PathBuf, bool)> = changes
             .iter()
             .filter(|(path, ..)| {
                 let path = path.as_unix_str();
                 is_script(path) && !excluded(path)
             })
-            .map(|(path, ..)| {
+            .filter_map(|(path, ..)| {
                 let live = snapshot.entry_for_path(path).is_some_and(|entry| {
                     entry.is_file() && !entry.is_ignored && !entry.is_external
                 });
-                (snapshot.absolutize(path), live)
+                let path = snapshot.absolutize(path);
+                if live && !self.pending.contains_key(&path) && !index.holds(&path) {
+                    room = room.checked_sub(1)?;
+                }
+                Some((path, live))
             })
             .collect();
+        drop(index);
         self.queue(changed, true, cx);
     }
 
@@ -404,36 +443,43 @@ impl Wiring {
         }
         let index = self.index.clone();
         self.worker = Some(cx.spawn(async move |this, cx| {
+            let mut changed = false;
             loop {
-                let Ok(job) = this.update(cx, |this, cx| this.next_batch(cx)) else {
+                let Ok(job) = this.update(cx, |this, cx| this.next_batch(changed, cx)) else {
                     return;
                 };
                 let Some((batch, roots)) = job else {
                     return;
                 };
                 let index = index.clone();
-                cx.background_spawn(async move { apply_changes(&index, batch, &roots, CAPS) })
+                changed = cx
+                    .background_spawn(async move { apply_changes(&index, batch, &roots, CAPS) })
                     .await;
             }
         }));
     }
 
     /// The worker's next round: up to [`FILES_PER_BATCH`] waiting files that lie under a folder
-    /// still in the project, with those folders. `None` ends the worker.
+    /// still in the project, with those folders. `None` ends the worker. `changed` says the
+    /// previous round changed the index.
     fn next_batch(
         &mut self,
+        mut changed: bool,
         cx: &mut Context<Self>,
     ) -> Option<(HashMap<PathBuf, bool>, Vec<Arc<Path>>)> {
         // Forget before taking more, so a re-added folder's files are queued after it.
         let stale = std::mem::take(&mut self.stale_roots);
         if !stale.is_empty() {
             let mut index = write_index(&self.index);
+            let before = index.file_count();
             for root in &stale {
                 index.remove_dir(root);
             }
+            changed |= index.file_count() != before;
         }
-        // The previous round's results are in the index now.
-        self.notify_panel(cx);
+        if changed {
+            self.notify_panel(cx);
+        }
         let roots: Vec<Arc<Path>> = self.nextjs.values().cloned().collect();
         let paths: Vec<PathBuf> = self.pending.keys().take(FILES_PER_BATCH).cloned().collect();
         let mut batch = HashMap::new();
@@ -505,8 +551,9 @@ fn indexable_paths<'a>(paths: impl Iterator<Item = &'a RelPath>, cap: usize) -> 
 }
 
 /// The apps of a worktree, from what it lists.
-fn apps_in(snapshot: &Snapshot, root: &Path) -> Vec<NextApp> {
-    find_apps(
+fn apps_in(snapshot: &Snapshot, root: &Path, known: &[NextApp]) -> Vec<NextApp> {
+    find_apps_keeping(
+        known,
         root,
         snapshot
             .files(false, 0)
@@ -632,7 +679,11 @@ fn read_entry(root: &Path, path: &Path, role: FileRole) -> Option<Indexed> {
             if head_boundary(root, path, ACTION_HEAD_BYTES)? != ComponentBoundary::ServerAction {
                 return None;
             }
-            let actions = server_actions(path, &read_text(root, path, MAX_ROUTE_FILE_BYTES)?);
+            let actions: Vec<(String, usize)> =
+                server_actions(path, &read_text(root, path, MAX_ROUTE_FILE_BYTES)?)
+                    .into_iter()
+                    .map(|action| (action.name, action.line))
+                    .collect();
             (!actions.is_empty()).then_some(Indexed::Actions(actions))
         }
     }
@@ -642,22 +693,30 @@ fn read_entry(root: &Path, path: &Path, role: FileRole) -> Option<Indexed> {
 /// devices (a project can plant `route.ts -> /dev/zero`) and stays inside its root. A file
 /// outside `roots` or that is nothing to the index is ignored, and a new file is left out once
 /// its root holds the per-worktree cap or the index the total, counted against what is really
-/// indexed. The parse runs without the lock; the lock is held only to insert or remove.
+/// indexed. Server actions are held to the same two caps, counted one by one. The parse runs
+/// without the lock; the lock is held only to insert or remove. Returns whether the index changed.
 fn apply_changes(
     index: &RwLock<NextJsIndex>,
     batch: HashMap<PathBuf, bool>,
     roots: &[Arc<Path>],
     caps: Caps,
-) {
+) -> bool {
     // Room left per root and in total, from what is really indexed (the initial listing, branch
     // switches and later events all end up here).
-    let (mut room, mut total_room, apps) = {
+    let (mut room, mut total_room, mut action_room, mut total_action_room, apps) = {
         let index = read_index(index);
         let room: Vec<usize> = roots
             .iter()
             .map(|root| {
                 caps.per_worktree
                     .saturating_sub(index.file_count_under(root))
+            })
+            .collect();
+        let action_room: Vec<usize> = roots
+            .iter()
+            .map(|root| {
+                caps.per_worktree
+                    .saturating_sub(index.action_count_under(root))
             })
             .collect();
         // A root with no list of apps is itself the app.
@@ -670,8 +729,15 @@ fn apply_changes(
                 )
             })
             .collect();
-        (room, caps.total.saturating_sub(index.file_count()), apps)
+        (
+            room,
+            caps.total.saturating_sub(index.file_count()),
+            action_room,
+            caps.total.saturating_sub(index.action_count()),
+            apps,
+        )
     };
+    let mut changed = false;
     for (path, live) in removals_first(batch) {
         let Some(slot) = roots.iter().position(|root| path.starts_with(root)) else {
             continue;
@@ -693,10 +759,24 @@ fn apply_changes(
             .filter(|_| live)
             .and_then(|role| read_entry(root, &path, role));
         let mut index = write_index(index);
-        match entry {
-            Some(entry) => index.set(path.clone(), entry),
-            None => index.remove_file(&path),
+        let held_actions = index.action_count_of(&path);
+        let entry = entry.and_then(|entry| match entry {
+            Indexed::Actions(mut actions) => {
+                actions.truncate(held_actions + action_room[slot].min(total_action_room));
+                (!actions.is_empty()).then_some(Indexed::Actions(actions))
+            }
+            entry => Some(entry),
+        });
+        if index.entry(&path) != entry.as_ref() {
+            changed = true;
+            match entry {
+                Some(entry) => index.set(path.clone(), entry),
+                None => index.remove_file(&path),
+            }
         }
+        let actions = index.action_count_of(&path);
+        action_room[slot] = action_room[slot] + held_actions - actions;
+        total_action_room = total_action_room + held_actions - actions;
         match (known, index.holds(&path)) {
             (false, true) => {
                 room[slot] -= 1;
@@ -709,6 +789,7 @@ fn apply_changes(
             _ => {}
         }
     }
+    changed
 }
 
 fn write_index(index: &RwLock<NextJsIndex>) -> RwLockWriteGuard<'_, NextJsIndex> {
@@ -1770,5 +1851,215 @@ mod tests {
         let panel = panel_of(&workspace, cx).expect("panel added");
         let index = index_of(&panel, cx);
         assert_eq!(files(&index, env.dir.path()), NEXT_FILES);
+    }
+
+    #[gpui::test]
+    async fn test_a_manifest_added_while_the_setting_is_off_is_looked_at_once_it_is_on(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false, false).await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+
+        set_enabled(false, cx);
+        add_file(&env, "package.json", MANIFEST).await;
+        cx.run_until_parked();
+        assert!(panel_of(&workspace, cx).is_none(), "the setting is off");
+
+        set_enabled(true, cx);
+        cx.run_until_parked();
+        assert!(
+            panel_of(&workspace, cx).is_some(),
+            "the setting is on again"
+        );
+    }
+
+    #[test]
+    fn test_server_actions_stop_at_the_caps_too() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let caps = Caps {
+            per_worktree: 2,
+            total: 3,
+        };
+        let many: String = std::iter::once("'use server'\n".to_string())
+            .chain((0..500).map(|n| format!("export async function a{n}() {{}}\n")))
+            .collect();
+        let file = |dir: &Path, name: &str| write(dir, name, &many);
+        let (a1, a2) = (file(a.path(), "a1.ts"), file(a.path(), "a2.ts"));
+        let (b1, b2) = (file(b.path(), "b1.ts"), file(b.path(), "b2.ts"));
+        let roots = [a.path(), b.path()];
+        let index = RwLock::new(NextJsIndex::new());
+        let actions_under = |dir: &Path| -> Vec<crate::ServerAction> {
+            let mut actions = read_index(&index).server_actions_sorted();
+            actions.retain(|action| action.file_path.starts_with(dir));
+            actions
+        };
+        let go = |batch: &[(&PathBuf, bool)]| {
+            let batch = batch.iter().map(|(path, live)| ((*path).clone(), *live));
+            apply(&index, &roots, batch.collect(), caps);
+        };
+
+        go(&[(&a1, true), (&a2, true)]);
+        assert_eq!(actions_under(a.path()).len(), 2, "per worktree");
+        go(&[(&b1, true), (&b2, true)]);
+        assert_eq!(
+            (actions_under(a.path()).len(), actions_under(b.path()).len()),
+            (2, 1),
+            "in total"
+        );
+
+        // A known file that changes is read again, within the room it has.
+        let held: PathBuf = actions_under(a.path())[0].file_path.to_path_buf();
+        std::fs::write(
+            &held,
+            "'use server'\nexport async function x() {}\nexport async function y() {}\nexport async function z() {}\n",
+        )
+        .unwrap();
+        go(&[(&held, true)]);
+        let names: Vec<String> = actions_under(a.path())
+            .into_iter()
+            .map(|action| action.name)
+            .collect();
+        assert_eq!(names, ["x", "y"]);
+
+        // Removing it frees the room for the other file.
+        go(&[(&held, false)]);
+        go(&[(if held == a1 { &a2 } else { &a1 }, true)]);
+        assert_eq!(actions_under(a.path()).len(), 2);
+    }
+
+    #[gpui::test]
+    async fn test_the_panel_is_told_only_when_the_index_changes(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false, true).await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        cx.run_until_parked();
+        let told = Rc::new(std::cell::Cell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            let told = told.clone();
+            cx.observe(&panel, move |_, _| told.set(told.get() + 1))
+        });
+
+        add_file(&env, "lib/util.ts", "export const a = 1;\n").await;
+        cx.run_until_parked();
+        assert_eq!(told.get(), 0, "a plain script is nothing to the panel");
+
+        add_file(&env, "app/page.tsx", "export default function P() {}\n").await;
+        cx.run_until_parked();
+        assert_eq!(told.get(), 0, "a page saved as it was indexed");
+
+        add_file(&env, "app/page.tsx", "'use client'\n").await;
+        cx.run_until_parked();
+        assert_eq!(told.get(), 1, "a page that now runs on the client");
+    }
+
+    #[gpui::test]
+    async fn test_changes_queue_new_files_only_while_few_enough_wait(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "nextjs": { "enabled": false } }), false, true).await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let (id, root, changes) = project.read_with(cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().unwrap().read(cx);
+            let snapshot = worktree.snapshot();
+            let changes: UpdatedEntriesSet = ["app/about/page.tsx", "app/page.tsx"]
+                .into_iter()
+                .map(|name| {
+                    let path = util::rel_path::rel_path(name);
+                    let entry = snapshot.entry_for_path(path).unwrap().id;
+                    (path.into(), entry, worktree::PathChange::Updated)
+                })
+                .collect();
+            (worktree.id(), worktree.abs_path(), changes)
+        });
+        let known = root.join("app/about/page.tsx");
+        let new = root.join("app/page.tsx");
+
+        wiring.update(cx, |wiring, cx| {
+            wiring.nextjs.insert(id, root.clone());
+            write_index(&wiring.index).set(known.clone(), Indexed::Unread);
+            wiring.pending.extend(
+                (0..CAPS.per_worktree).map(|n| (root.join(format!("app/waiting{n}.ts")), true)),
+            );
+            wiring.on_entries_changed(id, &changes, cx);
+            assert!(!wiring.pending.contains_key(&new), "no room for a new file");
+            assert!(
+                wiring.pending.contains_key(&known),
+                "an indexed file is read again"
+            );
+
+            wiring.pending.clear();
+            wiring.on_entries_changed(id, &changes, cx);
+            assert!(wiring.pending.contains_key(&new), "a later save is taken");
+        });
+        cx.run_until_parked();
+    }
+
+    /// Opens a folder and `apps/web` inside it, both with the one app, and closes one of them.
+    async fn close_one_of_two_overlapping_folders(close_outer: bool, cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false, false).await;
+        add_file(&env, "apps/web/package.json", MANIFEST).await;
+        add_file(&env, "apps/web/app/page.tsx", "").await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        let inner = env.dir.path().join("apps/web");
+        project
+            .update(cx, |project, cx| project.create_worktree(&inner, true, cx))
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            project.read_with(cx, |project, cx| project.worktrees(cx).count()),
+            2
+        );
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        let index = index_of(&panel, cx);
+        assert_eq!(files(&index, env.dir.path()), ["apps/web/app/page.tsx"]);
+
+        let closed = if close_outer {
+            env.dir.path()
+        } else {
+            inner.as_path()
+        };
+        project.update(cx, |project, cx| {
+            let id = project
+                .worktrees(cx)
+                .find(|worktree| worktree.read(cx).abs_path().as_ref() == closed)
+                .map(|worktree| worktree.read(cx).id())
+                .expect("the folder is open");
+            project.remove_worktree(id, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(files(&index, env.dir.path()), ["apps/web/app/page.tsx"]);
+        panel.read_with(cx, |panel, _| assert_eq!(panel.rows.len(), 1));
+    }
+
+    #[gpui::test]
+    async fn test_closing_an_inner_folder_keeps_the_outer_ones_routes(cx: &mut TestAppContext) {
+        close_one_of_two_overlapping_folders(false, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_closing_an_outer_folder_keeps_the_inner_ones_routes(cx: &mut TestAppContext) {
+        close_one_of_two_overlapping_folders(true, cx).await;
+    }
+
+    #[gpui::test]
+    async fn test_a_manifest_that_does_not_parse_keeps_the_app(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false, true).await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        cx.run_until_parked();
+        let index = index_of(&panel, cx);
+
+        add_file(&env, "package.json", "{\"dependencies\": {").await;
+        cx.run_until_parked();
+        assert_eq!(files(&index, env.dir.path()), NEXT_FILES);
+        assert_eq!(read_index(&index).next_version(), Some("14"));
+
+        add_file(&env, "package.json", "{}").await;
+        cx.run_until_parked();
+        assert!(files(&index, env.dir.path()).is_empty(), "next is gone");
     }
 }

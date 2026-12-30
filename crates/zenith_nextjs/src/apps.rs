@@ -67,9 +67,13 @@ pub(crate) fn read_inside(root: &Path, path: &Path, max: u64) -> Option<Vec<u8>>
     read_regular(&real, max)
 }
 
+/// A `package.json` as JSON, with or without a UTF-8 byte order mark.
+fn parse_manifest(manifest: &[u8]) -> serde_json::Result<serde_json::Value> {
+    serde_json::from_slice(manifest.strip_prefix(b"\xef\xbb\xbf").unwrap_or(manifest))
+}
+
 /// The range `package.json` asks `next` in, from `dependencies` or `devDependencies`.
-fn next_dependency(manifest: &[u8]) -> Option<String> {
-    let json = serde_json::from_slice::<serde_json::Value>(manifest).ok()?;
+fn next_dependency(json: &serde_json::Value) -> Option<String> {
     ["dependencies", "devDependencies"]
         .iter()
         .find_map(|section| json.get(section)?.get("next"))
@@ -101,6 +105,17 @@ fn version_of(range: &str) -> Option<String> {
 pub(crate) fn find_apps<'a>(
     root: &Path,
     files: impl Iterator<Item = &'a str>,
+    read: impl FnMut(&Path) -> Option<Vec<u8>>,
+) -> Vec<NextApp> {
+    find_apps_keeping(&[], root, files, read)
+}
+
+/// [`find_apps`] for a worktree looked at before. A `package.json` that does not parse (caught
+/// half written) says nothing, so an app of `known` in that folder stays as it was.
+pub(crate) fn find_apps_keeping<'a>(
+    known: &[NextApp],
+    root: &Path,
+    files: impl Iterator<Item = &'a str>,
     mut read: impl FnMut(&Path) -> Option<Vec<u8>>,
 ) -> Vec<NextApp> {
     // Folder -> (has a config, has a package.json).
@@ -126,11 +141,22 @@ pub(crate) fn find_apps<'a>(
         } else {
             root.join(name)
         };
-        let range = if has_manifest && manifests_read < MAX_MANIFESTS {
+        let manifest = if has_manifest && manifests_read < MAX_MANIFESTS {
             manifests_read += 1;
-            read(&dir.join("package.json")).and_then(|bytes| next_dependency(&bytes))
+            read(&dir.join("package.json")).map(|bytes| parse_manifest(&bytes))
         } else {
             None
+        };
+        let range = match manifest {
+            Some(Ok(json)) => next_dependency(&json),
+            Some(Err(_)) => {
+                if let Some(app) = known.iter().find(|app| app.name == name) {
+                    apps.push(app.clone());
+                    continue;
+                }
+                None
+            }
+            None => None,
         };
         if has_config || range.is_some() {
             apps.push(NextApp {
@@ -233,5 +259,25 @@ mod tests {
         std::fs::remove_file(&manifest).unwrap();
         std::os::unix::fs::symlink(project.path().join("real.json"), &manifest).unwrap();
         assert_eq!(read().as_deref(), Some(NEXT.as_bytes()));
+    }
+
+    #[test]
+    fn test_a_manifest_may_start_with_a_byte_order_mark() {
+        assert_eq!(apps(&["package.json"], &format!("\u{feff}{NEXT}")), [""]);
+    }
+
+    #[test]
+    fn test_a_manifest_is_read_up_to_1_mib() {
+        let dir = tempfile::tempdir().unwrap();
+        // Valid JSON of exactly `bytes` bytes that asks for `next`.
+        let is_app = |bytes: usize| {
+            let head = r#"{"dependencies":{"next":"15"},"pad":""#;
+            let manifest = format!("{head}{}\"}}", "x".repeat(bytes - head.len() - 2));
+            assert_eq!(manifest.len(), bytes);
+            std::fs::write(dir.path().join("package.json"), manifest).unwrap();
+            crate::NextJsIndex::is_nextjs_project(dir.path())
+        };
+        assert!(is_app(1024 * 1024));
+        assert!(!is_app(1024 * 1024 + 1));
     }
 }
