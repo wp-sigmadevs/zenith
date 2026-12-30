@@ -284,6 +284,18 @@ async fn modal_closes_when_client_leaves(cx: &mut TestAppContext) {
     assert_eq!(pending_len(cx), 0);
 }
 
+/// The longest capability line wraps inside the dialog instead of running past its edge.
+#[gpui::test]
+async fn consent_capability_line_wraps(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx, &["/dir"]).await;
+    let _rx = hello(&mut f, cx, "claude-code");
+    let dialog = cx.debug_bounds("zenith-alert-dialog").unwrap();
+    let long = cx.debug_bounds("zenith-ide-can-selection-text").unwrap();
+    let short = cx.debug_bounds("zenith-ide-can-folders-text").unwrap();
+    assert!(long.right() <= dialog.right(), "{long:?} in {dialog:?}");
+    assert!(long.size.height > short.size.height, "{long:?} {short:?}");
+}
+
 #[gpui::test]
 async fn consent_modal_renders_light_and_dark(cx: &mut TestAppContext) {
     let (mut f, cx) = setup(cx, &["/dir"]).await;

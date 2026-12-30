@@ -1,6 +1,7 @@
 //! The newest selection of one editor, as the IDE tools and `selection_changed` report it. Only a
-//! selection inside one real project file leaves: every touched buffer goes through the path
-//! guard, and anything private, outside the project, untitled, split over files or huge is refused.
+//! selection inside one local file of the project, or one scratch, leaves: every touched buffer
+//! goes through the path guard, and anything private, outside, untitled, remote, split over files
+//! or huge is refused.
 
 use crate::paths_guard::{self, PathError};
 use editor::Editor;
@@ -8,6 +9,7 @@ use gpui::{App, AsyncApp, Entity, WeakEntity};
 use project::{Project, ProjectPath};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use workspace::Workspace;
 
 /// Largest selection text sent, in bytes.
 pub const MAX_TEXT: usize = 1 << 20;
@@ -107,18 +109,42 @@ pub(crate) fn pick_with(editor: &Editor, cx: &App, want_text: bool) -> Picked {
     picked
 }
 
+/// Whether `editor` may be reported when it holds a scratch: not while the active item
+/// is another editor, since the user has moved on. An active item that is not an editor (Claude
+/// Code in a terminal tab) keeps it. Fails closed without a workspace.
+pub(crate) fn may_leave_project(
+    editor: &WeakEntity<Editor>,
+    workspace: &WeakEntity<Workspace>,
+    cx: &App,
+) -> bool {
+    let Some(workspace) = workspace.upgrade() else {
+        return false;
+    };
+    let active = workspace
+        .read(cx)
+        .active_item(cx)
+        .and_then(|item| item.act_as::<Editor>(cx));
+    active.is_none_or(|active| active.entity_id() == editor.entity_id())
+}
+
 /// `{text, filePath, fileUrl, selection}` for the editor's selection, or the reason it is not
 /// sent. Every touched file must pass the path guard; private beats outside beats the rest.
 pub(crate) async fn selection(
     editor: WeakEntity<Editor>,
     project: Entity<Project>,
+    workspace: WeakEntity<Workspace>,
     cx: &mut AsyncApp,
 ) -> Result<Value, String> {
-    let picked = cx.update(|cx| editor.upgrade().map(|editor| pick(editor.read(cx), cx)));
-    let Some(picked) = picked else {
+    let picked = cx.update(|cx| {
+        let outside = may_leave_project(&editor, &workspace, cx);
+        editor
+            .upgrade()
+            .map(|editor| (pick(editor.read(cx), cx), outside))
+    });
+    let Some((picked, outside)) = picked else {
         return Err("No selection available".into());
     };
-    let link = guarded_link(&picked, &project, cx).await?;
+    let link = guarded_link(&picked, &project, outside, cx).await?;
     if picked.too_large {
         return Err("selection too large".into());
     }
@@ -139,16 +165,22 @@ pub(crate) async fn selection(
 }
 
 /// The absolute path (the link, not its target) of the one file `picked` touches, once every
-/// touched file has passed the path guard. Private beats outside beats the rest. Shared by
-/// `selection` and `mention`, so both refuse the same paths.
+/// touched file has passed the path guard. Private beats outside beats the rest. A scratch may be
+/// reported only when `outside` allows it (see [`may_leave_project`]) and it is the one file
+/// selected in. Shared by `selection` and `mention`, so both refuse the same paths.
 pub(crate) async fn guarded_link(
     picked: &Picked,
     project: &Entity<Project>,
+    outside: bool,
     cx: &mut AsyncApp,
 ) -> Result<PathBuf, String> {
     let mut refusal: Option<PathError> = None;
+    let wide = outside && picked.files.len() == 1;
     for file in &picked.files {
         let verdict = match file {
+            Some(path) if wide => {
+                paths_guard::check_selected(project.clone(), path.clone(), cx).await
+            }
             Some(path) => paths_guard::check(project.clone(), path.clone(), cx)
                 .await
                 .map(drop),

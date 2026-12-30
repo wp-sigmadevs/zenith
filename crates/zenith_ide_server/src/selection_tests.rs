@@ -213,6 +213,66 @@ pub(crate) async fn open_untitled(f: &Fixture, cx: &mut VisualTestContext) -> En
     })
 }
 
+/// Opens `file` below an invisible worktree at `root`; an empty `file` is the root itself.
+pub(crate) async fn open_outside(
+    f: &Fixture,
+    root: &str,
+    file: &str,
+    cx: &mut VisualTestContext,
+) -> Entity<Editor> {
+    let (worktree, _) = f
+        .project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(root, false, cx)
+        })
+        .await
+        .unwrap();
+    let id = worktree.read_with(cx, |worktree, _| worktree.id());
+    f.workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_path((id, rel_path(file)), None, true, window, cx)
+        })
+        .await
+        .unwrap()
+        .downcast::<Editor>()
+        .unwrap()
+}
+
+pub(crate) const SCRATCHES: &str = "/Users/me/Library/Application Support/Zenith/scratches";
+
+fn set_scratches(folder: &str, cx: &mut VisualTestContext) {
+    let folder = folder.to_string();
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content
+                    .zenith
+                    .get_or_insert_default()
+                    .scratches
+                    .get_or_insert_default()
+                    .directory = Some(folder.clone());
+            });
+        });
+    });
+    cx.run_until_parked();
+}
+
+/// Sets the scratches folder to [`SCRATCHES`] and creates it with `tree` in it.
+pub(crate) async fn insert_scratches(f: &Fixture, tree: Value, cx: &mut VisualTestContext) {
+    set_scratches(SCRATCHES, cx);
+    let fs = f.project.read_with(cx, |project, _| project.fs().clone());
+    fs.as_fake().insert_tree(SCRATCHES, tree).await;
+    cx.run_until_parked();
+}
+
+async fn insert_link(f: &Fixture, link: &str, target: &str, cx: &mut VisualTestContext) {
+    let fs = f.project.read_with(cx, |project, _| project.fs().clone());
+    fs.as_fake()
+        .insert_symlink(link, PathBuf::from(target))
+        .await;
+    cx.run_until_parked();
+}
+
 /// One editor over the first rows of each named file.
 pub(crate) async fn open_multi(
     f: &Fixture,
@@ -258,6 +318,10 @@ pub(crate) fn select_all(editor: &Entity<Editor>, cx: &mut VisualTestContext) {
 
 fn failure(message: &str) -> Value {
     json!({"success": false, "message": message})
+}
+
+fn selection_changed(params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "method": "selection_changed", "params": params})
 }
 
 #[gpui::test]
@@ -430,6 +494,345 @@ async fn notify_skips_outside(cx: &mut TestAppContext) {
         call(&mut f, cx, "getCurrentSelection"),
         failure("path is outside the project")
     );
+}
+
+const SCRATCH: &str = "/Users/me/Library/Application Support/Zenith/scratches/scratch.php";
+const SCRATCH_URI: &str =
+    "file:///Users/me/Library/Application%20Support/Zenith/scratches/scratch.php";
+const SCRATCH_ONE: &str = "/Users/me/Library/Application Support/Zenith/scratches/one.php";
+const SCRATCH_X: &str = "/Users/me/Library/Application Support/Zenith/scratches/x.txt";
+
+async fn open_scratch(f: &Fixture, cx: &mut VisualTestContext) -> Entity<Editor> {
+    insert_scratches(f, json!({ "scratch.php": "one\ntwo words\nthree\n" }), cx).await;
+    open_outside(f, SCRATCHES, "scratch.php", cx).await
+}
+
+async fn open_x(f: &Fixture, cx: &mut VisualTestContext) -> Entity<Editor> {
+    insert_scratches(f, json!({ "x.txt": "outside\n" }), cx).await;
+    open_outside(f, SCRATCHES, "x.txt", cx).await
+}
+
+#[gpui::test]
+async fn notify_reports_scratch_file(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    insert_scratches(
+        &f,
+        json!({ "scratch.php": "one\ntwo words\nthree\n", "one.php": "solo\n" }),
+        cx,
+    )
+    .await;
+    // A scratch opened as a single file, before anything holds the whole folder.
+    open_outside(&f, SCRATCH_ONE, "", cx).await;
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection")["filePath"],
+        SCRATCH_ONE
+    );
+    let scratch = open_outside(&f, SCRATCHES, "scratch.php", cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    select(&scratch, cx, Point::new(1, 0)..Point::new(1, 3));
+    settle(cx);
+    let range = json!({
+        "start": {"line": 1, "character": 0},
+        "end": {"line": 1, "character": 3},
+        "isEmpty": false,
+    });
+    assert_eq!(
+        notes(&mut outbox),
+        [selection_changed(json!({
+            "text": "two",
+            "filePath": SCRATCH,
+            "fileUrl": SCRATCH_URI,
+            "selection": range,
+        }))]
+    );
+    let found = json!({
+        "success": true,
+        "text": "two",
+        "filePath": SCRATCH,
+        "selection": range,
+    });
+    assert_eq!(call(&mut f, cx, "getCurrentSelection"), found);
+    assert_eq!(call(&mut f, cx, "getLatestSelection"), found);
+}
+
+/// With no folder set, the scratches folder is the one in the data dir.
+#[gpui::test]
+async fn default_scratches_folder_is_shared(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let folder = paths::data_dir().join("scratches");
+    let fs = f.project.read_with(cx, |project, _| project.fs().clone());
+    fs.as_fake()
+        .insert_tree(&folder, json!({ "a.txt": "a\n" }))
+        .await;
+    cx.run_until_parked();
+    open_outside(&f, folder.to_str().unwrap(), "a.txt", cx).await;
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection")["filePath"],
+        folder.join("a.txt").to_str().unwrap()
+    );
+}
+
+/// Reporting a scratch's selection opens no tool to its path.
+#[gpui::test]
+async fn reported_outside_file_stays_refused_to_tools(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    open_scratch(&f, cx).await;
+    assert_eq!(call(&mut f, cx, "getCurrentSelection")["filePath"], SCRATCH);
+    assert_eq!(
+        call_args(&mut f, cx, "openFile", json!({ "filePath": SCRATCH })),
+        failure("path is outside the project")
+    );
+    assert_eq!(
+        call_args(&mut f, cx, "getDiagnostics", json!({ "uri": SCRATCH_URI })),
+        failure("path is outside the project")
+    );
+    let diff = call_args(
+        &mut f,
+        cx,
+        "openDiff",
+        json!({
+            "old_file_path": SCRATCH,
+            "new_file_path": SCRATCH,
+            "new_file_contents": "new\n",
+            "tab_name": "t",
+        }),
+    );
+    assert_eq!(diff["isError"], true);
+    assert_eq!(diff["content"][0]["text"], "path is outside the project");
+    assert_eq!(call(&mut f, cx, "getOpenEditors"), json!({"tabs": []}));
+}
+
+/// Not scratches: a sibling folder, a link that leaves the scratches folder, a link into it from
+/// elsewhere, and a file elsewhere with a private name.
+#[gpui::test]
+async fn only_scratches_are_shared_outside(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    insert_scratches(&f, json!({ "links": {}, "real.txt": "in\n" }), cx).await;
+    let old = format!("{SCRATCHES}-old");
+    let fs = f.project.read_with(cx, |project, _| project.fs().clone());
+    fs.as_fake()
+        .insert_tree(&old, json!({ "old.txt": "old\n" }))
+        .await;
+    fs.as_fake()
+        .insert_tree("/outside", json!({ "real.txt": "out\n", ".env": "S=1\n" }))
+        .await;
+    insert_link(
+        &f,
+        &format!("{SCRATCHES}/links/out.txt"),
+        "/outside/real.txt",
+        cx,
+    )
+    .await;
+    insert_link(&f, "/outside/in.txt", &format!("{SCRATCHES}/real.txt"), cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    for (root, file) in [
+        (old.as_str(), "old.txt"),
+        (SCRATCHES, "links/out.txt"),
+        ("/outside", "in.txt"),
+        ("/outside", ".env"),
+    ] {
+        let editor = open_outside(&f, root, file, cx).await;
+        select_all(&editor, cx);
+        settle(cx);
+        assert_eq!(notes(&mut outbox), Vec::<Value>::new(), "{root} {file}");
+        assert_eq!(
+            call(&mut f, cx, "getCurrentSelection"),
+            failure("path is outside the project"),
+            "{root} {file}"
+        );
+    }
+}
+
+/// Scratches that are private: by name, by a folder above them, or by what a link points to.
+#[gpui::test]
+async fn private_scratches_are_refused(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    insert_scratches(
+        &f,
+        json!({
+            ".env": "SECRET=2\n",
+            ".env.d": { "notes.txt": "deep\n" },
+            "links": {},
+            "real.txt": "plain\n",
+            "repo": { ".git": { "config": "[core]\n" } },
+        }),
+        cx,
+    )
+    .await;
+    for (link, target) in [("secret.txt", ".env"), (".env.link", "real.txt")] {
+        insert_link(
+            &f,
+            &format!("{SCRATCHES}/links/{link}"),
+            &format!("{SCRATCHES}/{target}"),
+            cx,
+        )
+        .await;
+    }
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    // The two roots below the folder come first: later they would be found inside it.
+    for (root, file) in [
+        (format!("{SCRATCHES}/.env.d"), "notes.txt"),
+        (format!("{SCRATCHES}/repo/.git/config"), ""),
+        (SCRATCHES.to_string(), ".env"),
+        (SCRATCHES.to_string(), "links/secret.txt"),
+        (SCRATCHES.to_string(), "links/.env.link"),
+    ] {
+        let editor = open_outside(&f, &root, file, cx).await;
+        select_all(&editor, cx);
+        settle(cx);
+        assert_eq!(notes(&mut outbox), Vec::<Value>::new(), "{root} {file}");
+        for tool in ["getCurrentSelection", "getLatestSelection"] {
+            assert_eq!(
+                call(&mut f, cx, tool),
+                failure("path is private"),
+                "{tool} {root} {file}"
+            );
+        }
+    }
+}
+
+/// A user glob that starts at a folder holds for a folder of that name among the scratches.
+#[gpui::test]
+async fn outside_private_glob_that_starts_at_a_folder(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.project.worktree.private_files =
+                    Some(settings::ExtendingVec(vec!["secret/**".into()]));
+            });
+        });
+    });
+    insert_scratches(
+        &f,
+        json!({ "secret": { "key.txt": "k\n" }, "links": {} }),
+        cx,
+    )
+    .await;
+    insert_link(
+        &f,
+        &format!("{SCRATCHES}/links/plain.txt"),
+        &format!("{SCRATCHES}/secret/key.txt"),
+        cx,
+    )
+    .await;
+    for (root, file) in [
+        (format!("{SCRATCHES}/secret"), "key.txt"),
+        (SCRATCHES.to_string(), "links/plain.txt"),
+    ] {
+        open_outside(&f, &root, file, cx).await;
+        assert_eq!(
+            call(&mut f, cx, "getCurrentSelection"),
+            failure("path is private"),
+            "{root} {file}"
+        );
+    }
+}
+
+/// A scratches folder set above a project: a link to a project file obeys the project's rules.
+#[gpui::test]
+async fn scratch_link_into_a_project_obeys_its_rules(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let fs = f.project.read_with(cx, |project, _| project.fs().clone());
+    fs.as_fake()
+        .insert_tree(
+            "/dir/.zed",
+            json!({ "settings.json": r#"{ "private_files": ["secret/**"] }"# }),
+        )
+        .await;
+    fs.as_fake()
+        .insert_tree("/dir/secret", json!({ "key.txt": "k\n" }))
+        .await;
+    fs.as_fake().insert_tree("/links", json!({})).await;
+    insert_link(&f, "/links/plain.txt", "/dir/secret/key.txt", cx).await;
+    set_scratches("/", cx);
+    open_outside(&f, "/links", "plain.txt", cx).await;
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection"),
+        failure("path is private")
+    );
+}
+
+#[gpui::test]
+async fn latest_outside_selection_ends_at_another_editor(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let b = open(&f, "b.php", cx).await;
+    let x = open_x(&f, cx).await;
+    select(&x, cx, Point::new(0, 0)..Point::new(0, 3));
+    assert_eq!(call(&mut f, cx, "getLatestSelection")["text"], "out");
+    // b.php becomes active and nothing is selected in it: x.txt stays the latest editor.
+    f.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&b, true, true, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        call(&mut f, cx, "getLatestSelection"),
+        failure("path is outside the project")
+    );
+    // A tab that is not an editor, such as a terminal, keeps it.
+    f.workspace.update_in(cx, |workspace, window, cx| {
+        let item = cx.new(TestItem::new);
+        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+    });
+    cx.run_until_parked();
+    let latest = call(&mut f, cx, "getLatestSelection");
+    assert_eq!(latest["filePath"], SCRATCH_X);
+    assert_eq!(latest["text"], "out");
+    let mut late = connect(&mut f, cx);
+    assert_eq!(notes(&mut late)[0]["params"]["filePath"], SCRATCH_X);
+}
+
+#[gpui::test]
+async fn outside_link_keeps_its_path_and_needs_a_target(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    insert_scratches(&f, json!({ "links": {}, "real.txt": "plain\n" }), cx).await;
+    let link = format!("{SCRATCHES}/links/shortcut.txt");
+    insert_link(&f, &link, &format!("{SCRATCHES}/real.txt"), cx).await;
+    open_outside(&f, SCRATCHES, "links/shortcut.txt", cx).await;
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection")["filePath"],
+        link.as_str()
+    );
+    insert_link(&f, &link, "/nowhere", cx).await;
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection"),
+        failure("path is outside the project")
+    );
+}
+
+#[gpui::test]
+async fn outside_file_in_inactive_tab_is_not_reported(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    open_x(&f, cx).await;
+    let mut outbox = connect(&mut f, cx);
+    // The control: while it is active it is reported.
+    assert_eq!(notes(&mut outbox)[0]["params"]["filePath"], SCRATCH_X);
+    let b = open(&f, "b.php", cx).await;
+    select(&b, cx, Point::new(0, 0)..Point::new(0, 3));
+    settle(cx);
+    let sent: Vec<Value> = notes(&mut outbox)
+        .into_iter()
+        .map(|note| note["params"]["filePath"].clone())
+        .collect();
+    assert_eq!(sent, ["/dir/b.php"]);
+    assert_eq!(
+        call(&mut f, cx, "getCurrentSelection")["filePath"],
+        "/dir/b.php"
+    );
+    assert_eq!(
+        call(&mut f, cx, "getLatestSelection")["filePath"],
+        "/dir/b.php"
+    );
+    // A client that connects now is told the active file only.
+    let mut late = connect(&mut f, cx);
+    let sent: Vec<Value> = notes(&mut late)
+        .into_iter()
+        .map(|note| note["params"]["filePath"].clone())
+        .collect();
+    assert_eq!(sent, ["/dir/b.php"]);
 }
 
 #[gpui::test]

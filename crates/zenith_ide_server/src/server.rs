@@ -1172,9 +1172,10 @@ impl IdeServer {
             return;
         }
         let project = self.project.clone();
+        let workspace = self.workspace.clone();
         self.debounce = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SELECTION_DEBOUNCE).await;
-            let Ok(params) = selection(editor, project, cx).await else {
+            let Ok(params) = selection(editor, project, workspace, cx).await else {
                 return;
             };
             let note = rpc::notification("selection_changed", params);
@@ -1221,8 +1222,9 @@ impl IdeServer {
             return notice(MENTION_NO_EDITOR);
         };
         let project = self.project.clone();
+        let workspace = self.workspace.clone();
         cx.spawn(async move |this, cx| {
-            let found = match mention(editor, project, cx).await {
+            let found = match mention(editor, project, workspace, cx).await {
                 Ok(found) => found,
                 Err(refusal) => return Some(refusal),
             };
@@ -1266,8 +1268,9 @@ impl IdeServer {
             return;
         };
         let project = self.project.clone();
+        let workspace = self.workspace.clone();
         cx.spawn(async move |_, cx| {
-            if let Ok(params) = selection(editor, project, cx).await {
+            if let Ok(params) = selection(editor, project, workspace, cx).await {
                 outbox
                     .try_send(rpc::notification("selection_changed", params))
                     .ok();

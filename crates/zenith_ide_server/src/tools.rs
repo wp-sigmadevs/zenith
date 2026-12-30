@@ -125,11 +125,11 @@ async fn call(
     let answer = match name {
         "getWorkspaceFolders" => cx.update(|cx| workspace_folders(project.read(cx), cx)),
         "getCurrentSelection" => match active {
-            Some(editor) => report(selection(editor.downgrade(), project, cx).await),
+            Some(editor) => report(selection(editor.downgrade(), project, workspace, cx).await),
             None => failure("No active editor found"),
         },
         "getLatestSelection" => match latest {
-            Some(editor) => report(selection(editor, project, cx).await),
+            Some(editor) => report(selection(editor, project, workspace, cx).await),
             None => failure("No selection available"),
         },
         "getOpenEditors" => {

@@ -200,7 +200,14 @@ fn capability(id: &'static str, allowed: bool, text: &'static str) -> impl IntoE
         .aria_label(format!("It {state} be able to: {text}"))
         .gap(px(8.))
         .child(Icon::new(icon).size(IconSize::Small).color(color))
-        .child(Label::new(text).size(LabelSize::Custom(tokens::FS_SMALL)))
+        .child(
+            // Without `min_w_0` the line is as wide as its text and never wraps.
+            div()
+                .flex_1()
+                .min_w_0()
+                .debug_selector(move || format!("{id}-text"))
+                .child(Label::new(text).size(LabelSize::Custom(tokens::FS_SMALL))),
+        )
 }
 
 /// A group's title, shown in capitals; assistive technology gets `spoken`.
@@ -265,7 +272,7 @@ impl Render for ConsentModal {
                         .child(capability(
                             "zenith-ide-can-selection",
                             true,
-                            "See your current selection and open files",
+                            "See your current selection, also in scratches, and open project files",
                         ))
                         .child(capability(
                             "zenith-ide-can-folders",

@@ -48,6 +48,7 @@ mod ws_calls_tests;
 
 use gpui::{App, actions};
 use settings::{RegisterSetting, Settings, SettingsContent};
+use std::path::{Path, PathBuf};
 
 actions!(
     zenith_ide_server,
@@ -84,7 +85,30 @@ impl Settings for IdeServerSettings {
     }
 }
 
+/// The folder of scratch files, the one place outside the project whose files a selection is
+/// reported from. The same setting and default as `zenith_scratches::store_dir`, read here so that
+/// this crate does not depend on that optional one.
+#[derive(Clone, Debug, PartialEq, Eq, RegisterSetting)]
+pub struct ScratchFolder {
+    pub path: PathBuf,
+}
+
+impl Settings for ScratchFolder {
+    fn from_settings(content: &SettingsContent) -> Self {
+        let path = content
+            .zenith
+            .as_ref()
+            .and_then(|zenith| zenith.scratches.as_ref())
+            .and_then(|scratches| scratches.directory.as_deref())
+            .map(Path::new)
+            .filter(|folder| folder.is_absolute())
+            .map_or_else(|| paths::data_dir().join("scratches"), Path::to_path_buf);
+        Self { path }
+    }
+}
+
 pub fn init(cx: &mut App) {
     IdeServerSettings::register(cx);
+    ScratchFolder::register(cx);
     server::init(cx);
 }

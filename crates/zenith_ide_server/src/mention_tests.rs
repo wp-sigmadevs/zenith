@@ -10,8 +10,8 @@ use crate::{
         mention_params, utf8_path,
     },
     selection_tests::{
-        Fixture, Outbox, connect, notes, open, open_hidden, open_multi, open_untitled, select,
-        select_all, settle, setup,
+        Fixture, Outbox, SCRATCHES, connect, insert_scratches, notes, open, open_hidden,
+        open_multi, open_outside, open_untitled, select, select_all, settle, setup,
     },
     server::{
         IdeServer, MENTION_AI_OFF, MENTION_NO_CLIENT, MENTION_NO_EDITOR, MENTION_OFF,
@@ -307,6 +307,60 @@ async fn mention_refuses_what_the_guard_refuses(cx: &mut gpui::TestAppContext) {
     );
     settle(cx);
     assert_eq!(mentions(&mut outbox), Vec::<Value>::new());
+}
+
+#[gpui::test]
+async fn mention_sends_a_scratch(cx: &mut gpui::TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    insert_scratches(&f, json!({ ".env": "SECRET=2\n" }), cx).await;
+    let fs = f.project.read_with(cx, |project, _| project.fs().clone());
+    fs.as_fake()
+        .insert_file(format!("{SCRATCHES}/x.txt"), lines(20))
+        .await;
+    cx.run_until_parked();
+    let x = open_outside(&f, SCRATCHES, "x.txt", cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    select(&x, cx, Point::new(2, 0)..Point::new(4, 3));
+    assert_eq!(send(Some(&x), cx).as_deref(), Some(MENTION_SENT));
+    assert_eq!(
+        mentions(&mut outbox),
+        [at_mentioned(json!({
+            "filePath": format!("{SCRATCHES}/x.txt"),
+            "lineStart": 2,
+            "lineEnd": 4,
+        }))]
+    );
+    let env = open_outside(&f, SCRATCHES, ".env", cx).await;
+    select(&env, cx, Point::new(0, 0)..Point::new(0, 6));
+    assert_eq!(send(Some(&env), cx).as_deref(), Some("path is private"));
+    assert_eq!(mentions(&mut outbox), Vec::<Value>::new());
+}
+
+#[gpui::test]
+async fn mention_of_an_outside_editor_ends_at_another_editor(cx: &mut gpui::TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    insert_scratches(&f, json!({ "x.txt": "outside\n" }), cx).await;
+    let b = open(&f, "b.php", cx).await;
+    let x = open_outside(&f, SCRATCHES, "x.txt", cx).await;
+    let mut outbox = connect(&mut f, cx);
+    notes(&mut outbox);
+    select(&x, cx, Point::new(0, 0)..Point::new(0, 3));
+    f.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&b, true, true, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        send(Some(&x), cx).as_deref(),
+        Some("path is outside the project")
+    );
+    assert_eq!(mentions(&mut outbox), Vec::<Value>::new());
+    f.workspace.update_in(cx, |workspace, window, cx| {
+        let item = cx.new(TestItem::new);
+        workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(send(Some(&x), cx).as_deref(), Some(MENTION_SENT));
 }
 
 #[gpui::test]

@@ -1,6 +1,6 @@
 //! "Send to Claude Code": the active editor's selection as an `at_mentioned` notification, the
 //! file and the line range only, never the text. The path goes through the same guard as
-//! `selection_changed`, so a private, outside or split selection is refused the same way.
+//! `selection_changed`, so a private, untitled or split selection is refused the same way.
 
 use crate::paths_guard::PathError;
 use crate::selection::{self, guarded_link};
@@ -72,13 +72,15 @@ pub(crate) struct Mention {
 pub(crate) async fn mention(
     editor: WeakEntity<Editor>,
     project: Entity<Project>,
+    workspace: WeakEntity<Workspace>,
     cx: &mut AsyncApp,
 ) -> Result<Mention, String> {
     let picked = cx.update(|cx| {
+        let outside = selection::may_leave_project(&editor, &workspace, cx);
         let editor = editor.upgrade()?;
-        Some(selection::pick_with(editor.read(cx), cx, false))
+        Some((selection::pick_with(editor.read(cx), cx, false), outside))
     });
-    let Some(picked) = picked else {
+    let Some((picked, outside)) = picked else {
         return Err("No selection available".into());
     };
     if picked.no_excerpts {
@@ -87,7 +89,7 @@ pub(crate) async fn mention(
     if picked.is_untitled() {
         return Err("Save the file first.".into());
     }
-    let link = match guarded_link(&picked, &project, cx).await {
+    let link = match guarded_link(&picked, &project, outside, cx).await {
         // The guard cannot place a file that is gone and calls it outside; the user needs the
         // real reason. A private path keeps its own refusal.
         Err(refusal) if picked.deleted && refusal == PathError::OutsideProject.message() => {

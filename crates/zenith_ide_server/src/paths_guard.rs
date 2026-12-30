@@ -1,6 +1,8 @@
 //! Path guard for tools that touch files. Every path an agent names is resolved to a project path
 //! and then checked against the real file system, so a symlink inside the project cannot reach a
-//! file outside it or a private file (`private_files`, e.g. `.env`). Fails closed.
+//! file outside it or a private file (`private_files`, e.g. `.env`). Fails closed. The one wider
+//! route is [`check_selected`], for the file the user is selecting in: it may be a scratch, which
+//! lies outside the project, but must not be private.
 
 use gpui::{App, AsyncApp, Entity};
 use project::{LocalWorktree, Project, ProjectPath, Worktree, WorktreeSettings};
@@ -10,6 +12,8 @@ use std::{
     sync::Arc,
 };
 use util::{paths::PathStyle, rel_path::RelPath};
+
+use crate::ScratchFolder;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathError {
@@ -28,9 +32,10 @@ impl PathError {
     }
 }
 
-/// A single-file worktree has an empty relative path, which no private glob matches, so the root's
-/// whole absolute path (minus the leading `/`) is checked instead: `is_path_private` tests every
-/// ancestor, so a private-named parent directory counts too. A path that cannot be built fails closed.
+/// A single-file worktree has an empty relative path, which no private glob matches, and a path
+/// relative to a folder outside the project hides the folders above it. So the whole absolute path
+/// (minus the leading `/`) is checked instead: `is_path_private` tests every ancestor, so a
+/// private-named parent directory counts too. A path that cannot be built fails closed.
 fn root_name_private(root: &Path, is_private: impl Fn(&RelPath) -> bool) -> bool {
     root.strip_prefix("/")
         .ok()
@@ -127,6 +132,106 @@ async fn check_canonical(
     }
     let relative = relative.into_arc();
     Ok((canonical, relative))
+}
+
+/// Whether a scratch is private, judged by its whole absolute path.
+fn outside_private(worktree: &Entity<Worktree>, path: &Path, cx: &App) -> bool {
+    worktree.read(cx).as_local().is_none_or(|local| {
+        root_name_private(path, |name| {
+            // A glob that starts at a folder (`secret/**`) matches from that folder down, so
+            // every tail of the path is tested.
+            (1..=name.len()).any(|count| {
+                name.last_n_components(count)
+                    .is_none_or(|tail| is_private(local, tail, cx))
+            })
+        })
+    })
+}
+
+/// The guard for the selection route only (`selection.rs`): the file in the editor the user is
+/// selecting in, never a path an agent named. A file in a visible worktree goes through [`check`].
+/// A file in an invisible local one passes only if it is a scratch: the link and what it resolves
+/// to both lie in the scratches folder. Any other is outside the project, as is every one while
+/// that folder is missing. A scratch must still not be private, as linked or as resolved.
+pub(crate) async fn check_selected(
+    project: Entity<Project>,
+    path: ProjectPath,
+    cx: &mut AsyncApp,
+) -> Result<(), PathError> {
+    let outside = cx.update(|cx| {
+        let project = project.read(cx);
+        let worktree = project.worktree_for_id(path.worktree_id, cx)?;
+        let tree = worktree.read(cx);
+        if tree.is_visible() || tree.as_local().is_none() {
+            return None;
+        }
+        let root = tree.abs_path();
+        // Joining an empty path would add a trailing `/` to a single file's name.
+        let link = if path.path.is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(path.path.as_std_path())
+        };
+        let folders: Vec<_> = project
+            .visible_worktrees(cx)
+            .map(|folder| {
+                let root = folder.read(cx).abs_path();
+                (folder, root)
+            })
+            .collect();
+        let scratches = ScratchFolder::get_global(cx).path.clone();
+        Some((
+            worktree.clone(),
+            link,
+            folders,
+            scratches,
+            project.fs().clone(),
+        ))
+    });
+    let Some((worktree, link, folders, scratches, fs)) = outside else {
+        return check(project, path, cx).await.map(drop);
+    };
+    let folder = fs
+        .canonicalize(&scratches)
+        .await
+        .map_err(|_| PathError::OutsideProject)?;
+    let canonical = fs
+        .canonicalize(&link)
+        .await
+        .map_err(|_| PathError::OutsideProject)?;
+    // `starts_with` compares whole names, so `scratches-old` is not in `scratches`. The link may
+    // spell the folder as set or as resolved.
+    let linked_inside = link.starts_with(&scratches) || link.starts_with(&folder);
+    if !linked_inside || !canonical.starts_with(&folder) {
+        return Err(PathError::OutsideProject);
+    }
+    if cx.update(|cx| {
+        outside_private(&worktree, &link, cx) || outside_private(&worktree, &canonical, cx)
+    }) {
+        return Err(PathError::Private);
+    }
+    // A target inside a project folder also obeys that folder's rules, which name relative paths.
+    for (folder, root) in folders {
+        // A folder that is not on disk holds nothing.
+        let Ok(root) = fs.canonicalize(&root).await else {
+            continue;
+        };
+        let Ok(inside) = canonical.strip_prefix(&root) else {
+            continue;
+        };
+        let inside =
+            RelPath::new(inside, PathStyle::local()).map_err(|_| PathError::OutsideProject)?;
+        let private = cx.update(|cx| {
+            folder
+                .read(cx)
+                .as_local()
+                .is_none_or(|local| is_private(local, &inside, cx))
+        });
+        if private {
+            return Err(PathError::Private);
+        }
+    }
+    Ok(())
 }
 
 /// Largest file opened for its contents, in bytes.
