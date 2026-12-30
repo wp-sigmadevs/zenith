@@ -10,6 +10,17 @@ The only brief. The one before it, with the full history of steps 1 to 5: `git s
 
 `git pull --ff-only`; `gh run view 52747781253 -R wp-sigmadevs/zenith` (tests of the same code; the test job was restarted at 18:35) or run them at home, see Reproduce; `gh run view 52725669043 -R wp-sigmadevs/zenith` (production build of `92b3311db4`). A leg "cancelled" with 0 steps: `gh run rerun <id> --failed -R wp-sigmadevs/zenith`.
 
+### Progress at home (2026-12-30, night) — read this before the task list
+
+Not pushed: `git log origin/ui/boards-batch-1..`. Way of working: Sonnet builder per crate, one at a time (failing test first), main session retests and commits, Opus reviews the fix diff, at most 3 rounds.
+- Tasks 1 and 2 done: only `test_no_dangling_icons` was red (two icon files never listed), fixed in `cb4203396c`. All nine crates pass at home.
+- Task 4, reviews: shared UI, icons, Welcome SHIP. Scratch sharing SHIP, plus `1858eb981c` (settings sync asks before a new scratches folder). Next.js SHIP after round 3. Laravel: round 3 (last) running. WordPress: round 2 fixes being built, then round 3 (last).
+- PHPantom: "stub path lost after a settings change" is refuted (`server.rs:319-334` at `b759b41da6`). LEFT: `wordpress_stubs.rs:23` sends the stubs for a parent folder that also holds a Laravel project or a child with its own stubs package; `zenith_php_tools.rs:1358` leaves `Installing` true when the installing window closes.
+- Task 5, red proof: done for every fix of tonight; NOT done for the original round 1 tests, `1858eb981c` and `495976942a`.
+- Task 6: build `92b3311db4` seen on screen. ux-reviewer: NEEDS CHANGES. Seven fixes wait for the owner: wrap TODO's rows in a side dock (also `Segmented`, `choice.rs:355`), Problems badge = current scope, light chip mark contrast, muted text on grey, source names "PHPantom"/"TypeScript", tooltips for severity buttons and for cut TODO texts.
+- Open questions: the seven UX fixes and their test changes; the Laravel "Closure" test (needed for round 2 of the panels); keep route names in completion when the address is unknown; refuse a scratches folder at `/`, home or a parent of the data folder; stop sharing a scratch selection after leaving it; WordPress patterns with a start under four letters say "0 listeners" (a test pins it); delete `target/debug` (disk at 31 GiB, stop line 30).
+- Known, not fixed: a Next.js page deleted during a listing can stay; Laravel `Route::controller(X)->get()` shows `show`; files loaded by a group with a prefix show a wrong address.
+
 ### Task List (home session)
 
 Do them in order. Skip 3.
