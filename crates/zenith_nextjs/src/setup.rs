@@ -118,11 +118,18 @@ struct Wiring {
     scans: HashMap<WorktreeId, Task<()>>,
     /// Worktrees with a look for apps that has not taken its snapshot yet.
     rediscover: HashSet<WorktreeId>,
+    /// Worktrees whose next look for apps starts with no known ones: the user asked to re-scan.
+    fresh: HashSet<WorktreeId>,
+    /// Worktrees with a changed file that was not taken for lack of room: listed again once the
+    /// worker is done.
+    skipped: HashSet<WorktreeId>,
     /// Worktrees found to be Next.js, with their root.
     nextjs: HashMap<WorktreeId, Arc<Path>>,
     /// Files waiting for the worker: `true` = (re)index, `false` = forget.
     pending: HashMap<PathBuf, bool>,
     worker: Option<Task<()>>,
+    /// [`CAPS`]; a test sets small ones.
+    caps: Caps,
     /// Roots removed while the worker was busy: its running batch may have put their files back,
     /// so they are forgotten again once it is done.
     stale_roots: Vec<Arc<Path>>,
@@ -164,9 +171,12 @@ impl Wiring {
             panel: None,
             scans: HashMap::new(),
             rediscover: HashSet::new(),
+            fresh: HashSet::new(),
+            skipped: HashSet::new(),
             nextjs: HashMap::new(),
             pending: HashMap::new(),
             worker: None,
+            caps: CAPS,
             stale_roots: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -219,10 +229,14 @@ impl Wiring {
             // A change from here on asks for another look.
             let Ok((snapshot, known)) = this.update(cx, |this, cx| {
                 this.rediscover.remove(&id);
-                let known = read_index(&this.index)
-                    .apps_of(&root)
-                    .map(<[NextApp]>::to_vec)
-                    .unwrap_or_default();
+                let known = if this.fresh.remove(&id) {
+                    Vec::new()
+                } else {
+                    read_index(&this.index)
+                        .apps_of(&root)
+                        .map(<[NextApp]>::to_vec)
+                        .unwrap_or_default()
+                };
                 (worktree.read(cx).snapshot(), known)
             }) else {
                 return;
@@ -236,8 +250,11 @@ impl Wiring {
             }) else {
                 return;
             };
+            let Ok(caps) = this.read_with(cx, |this, _| this.caps) else {
+                return;
+            };
             let files = cx
-                .background_spawn(async move { indexable_files(&snapshot, &apps, CAPS) })
+                .background_spawn(async move { indexable_files(&snapshot, &apps, caps) })
                 .await;
             // Changes that arrived while listing are newer than the listing.
             this.update(cx, |this, cx| this.queue(files, false, cx))
@@ -322,6 +339,7 @@ impl Wiring {
     fn on_rescan(&mut self, _: Entity<NextJsPanel>, _: &RescanRequested, cx: &mut Context<Self>) {
         self.scans.clear();
         self.rediscover.clear();
+        self.fresh.extend(self.nextjs.keys().copied());
         self.refresh(cx);
     }
 
@@ -353,14 +371,20 @@ impl Wiring {
     /// Forgetting a removed folder also forgets what a folder around or inside it has there, so
     /// those are listed again.
     fn list_overlapping(&mut self, removed: &Path, cx: &mut Context<Self>) {
-        let overlapping: Vec<(WorktreeId, Arc<Path>)> = self
+        let overlapping: Vec<WorktreeId> = self
             .nextjs
             .iter()
             .filter(|(_, root)| root.starts_with(removed) || removed.starts_with(root))
-            .map(|(id, root)| (*id, root.clone()))
+            .map(|(id, _)| *id)
             .collect();
-        for (id, root) in overlapping {
-            if let Some(worktree) = self.project.read(cx).worktree_for_id(id, cx)
+        self.list_again(overlapping, cx);
+    }
+
+    /// Lists these indexed folders again, in full.
+    fn list_again(&mut self, ids: impl IntoIterator<Item = WorktreeId>, cx: &mut Context<Self>) {
+        for id in ids {
+            if let Some(root) = self.nextjs.get(&id).cloned()
+                && let Some(worktree) = self.project.read(cx).worktree_for_id(id, cx)
                 && worktree_trusted(&self.project, id, cx)
             {
                 self.discover(id, worktree, root, true, cx);
@@ -381,8 +405,9 @@ impl Wiring {
             .iter()
             .any(|(path, ..)| marker_dir(path.as_unix_str()).is_some());
         if marker_changed && self.scans.contains_key(&id) {
-            // A folder that is not indexed is looked at only while the setting is on. Its scan is
-            // forgotten, so that turning the setting on looks at the folder again.
+            // With the setting off a change picks up no new folder. Its scan is forgotten, so that
+            // turning the setting on looks at the folder again. An indexed folder is still
+            // followed, on purpose.
             if !self.nextjs.contains_key(&id) && !NextJsSettings::get_global(cx).enabled {
                 self.scans.remove(&id);
                 self.rediscover.remove(&id);
@@ -391,17 +416,22 @@ impl Wiring {
                 self.discover(id, worktree.clone(), root, false, cx);
             }
         }
-        // Once a folder is indexed its changes are followed whatever the setting says (the setting
-        // only decides whether a folder is picked up) or the index would go stale while it is off.
+        // Once a folder is indexed its file changes are followed whatever the setting says (the
+        // setting only decides whether a folder is picked up) or the index would go stale while it
+        // is off. A re-scan while it is off drops the scans: apps are then not looked for again
+        // until it is on.
         let Some(root) = self.nextjs.get(&id) else {
             return;
         };
         let snapshot = worktree.read(cx).snapshot();
         // At most a worktree's worth of files waits to be read. Past that only files the index
-        // holds or that already wait are taken; once the worker has caught up, all are again.
+        // holds or that already wait are taken, and the folder is listed again once the worker has
+        // caught up: a listing is bounded and takes routes first. It queues without this limit,
+        // so it cannot ask for another.
         let waiting = self.pending.keys().filter(|path| path.starts_with(root));
-        let mut room = CAPS.per_worktree.saturating_sub(waiting.count());
+        let mut room = self.caps.per_worktree.saturating_sub(waiting.count());
         let index = read_index(&self.index);
+        let mut skipped = false;
         let changed: Vec<(PathBuf, bool)> = changes
             .iter()
             .filter(|(path, ..)| {
@@ -414,12 +444,19 @@ impl Wiring {
                 });
                 let path = snapshot.absolutize(path);
                 if live && !self.pending.contains_key(&path) && !index.holds(&path) {
-                    room = room.checked_sub(1)?;
+                    let Some(left) = room.checked_sub(1) else {
+                        skipped = true;
+                        return None;
+                    };
+                    room = left;
                 }
                 Some((path, live))
             })
             .collect();
         drop(index);
+        if skipped {
+            self.skipped.insert(id);
+        }
         self.queue(changed, true, cx);
     }
 
@@ -442,6 +479,7 @@ impl Wiring {
             return;
         }
         let index = self.index.clone();
+        let caps = self.caps;
         self.worker = Some(cx.spawn(async move |this, cx| {
             let mut changed = false;
             loop {
@@ -453,7 +491,7 @@ impl Wiring {
                 };
                 let index = index.clone();
                 changed = cx
-                    .background_spawn(async move { apply_changes(&index, batch, &roots, CAPS) })
+                    .background_spawn(async move { apply_changes(&index, batch, &roots, caps) })
                     .await;
             }
         }));
@@ -494,6 +532,8 @@ impl Wiring {
             if let Some(worker) = self.worker.take() {
                 worker.detach();
             }
+            let skipped = std::mem::take(&mut self.skipped);
+            self.list_again(skipped, cx);
             return None;
         }
         Some((batch, roots))
@@ -2061,5 +2101,99 @@ mod tests {
         add_file(&env, "package.json", "{}").await;
         cx.run_until_parked();
         assert!(files(&index, env.dir.path()).is_empty(), "next is gone");
+    }
+
+    /// An indexed folder, its wiring holding `per_worktree` files at most, told in one update of
+    /// `scripts` new plain scripts and then a new page.
+    async fn one_update_of_new_files(
+        scripts: usize,
+        per_worktree: usize,
+        cx: &mut TestAppContext,
+    ) -> (Env, Entity<Wiring>, &mut gpui::VisualTestContext) {
+        let env = setup(cx, json!({ "nextjs": { "enabled": false } }), false, true).await;
+        let mut names: Vec<String> = (0..scripts).map(|n| format!("a/x{n}.ts")).collect();
+        names.push("app/new/page.tsx".into());
+        for name in &names {
+            add_file(&env, name, "export default 1;\n").await;
+        }
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let (id, root, changes) = project.read_with(cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().unwrap().read(cx);
+            let snapshot = worktree.snapshot();
+            let changes: UpdatedEntriesSet = names
+                .iter()
+                .map(|name| {
+                    let path = util::rel_path::rel_path(name);
+                    let entry = snapshot.entry_for_path(path).unwrap().id;
+                    (path.into(), entry, worktree::PathChange::Added)
+                })
+                .collect();
+            (worktree.id(), worktree.abs_path(), changes)
+        });
+        wiring.update(cx, |wiring, cx| {
+            wiring.caps = Caps {
+                per_worktree,
+                total: 100,
+            };
+            wiring.nextjs.insert(id, root);
+            wiring.on_entries_changed(id, &changes, cx);
+        });
+        (env, wiring, cx)
+    }
+
+    #[gpui::test]
+    async fn test_a_page_left_out_for_lack_of_room_is_listed_after_the_queue(
+        cx: &mut TestAppContext,
+    ) {
+        let (env, wiring, cx) = one_update_of_new_files(8, 8, cx).await;
+        cx.run_until_parked();
+        let page = env.dir.path().join("app/new/page.tsx");
+        let index = wiring.read_with(cx, |wiring, _| wiring.index.clone());
+        assert!(read_index(&index).contains_file(&page));
+    }
+
+    #[gpui::test]
+    async fn test_a_folder_over_the_cap_is_listed_again_only_once(cx: &mut TestAppContext) {
+        let (_env, wiring, cx) = one_update_of_new_files(3, 2, cx).await;
+        // Bounded steps: a folder listing itself for ever would never run out of work.
+        let settled = (0..10_000).any(|_| !cx.executor().tick());
+        assert!(settled, "the folder is listed again and again");
+        let index = wiring.read_with(cx, |wiring, _| wiring.index.clone());
+        assert_eq!(read_index(&index).file_count(), 2, "listed, up to the cap");
+    }
+
+    #[gpui::test]
+    async fn test_rescan_drops_an_app_that_only_a_broken_manifest_remembers(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false, false).await;
+        add_file(&env, "package.json", "{").await;
+        add_file(&env, "next.config.js", "").await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleNextJsPanel);
+        cx.run_until_parked();
+        let index = index_of(&panel, cx);
+        assert_eq!(files(&index, env.dir.path()), NEXT_FILES);
+
+        let config = env.dir.path().join("next.config.js");
+        std::fs::remove_file(&config).unwrap();
+        env.app_state
+            .fs
+            .remove_file(&config, Default::default())
+            .await
+            .unwrap();
+        cx.run_until_parked();
+
+        let button = cx
+            .debug_bounds("zenith-nextjs-rescan")
+            .expect("re-scan button");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(files(&index, env.dir.path()).is_empty());
     }
 }
