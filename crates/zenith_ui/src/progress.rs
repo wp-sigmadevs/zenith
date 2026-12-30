@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, DefiniteLength, ElementId, Pixels, Role, SharedString,
-    TimedTransformation, Transformation, relative, svg,
+    Animation, AnimationExt as _, AnyElement, DefiniteLength, ElementId, Pixels, Role,
+    SharedString, TimedTransformation, Transformation, relative, svg,
 };
 use ui::prelude::*;
 
@@ -184,9 +184,111 @@ impl RenderOnce for Skeleton {
     }
 }
 
+/// The grey rows of a tool window that is still reading (boards 27 to 29): per name width one
+/// row of a badge, a name and a count. They pulse as one and are not in the accessibility tree.
+pub fn tool_skeleton(id: impl Into<ElementId>, widths: &[Pixels]) -> AnyElement {
+    ToolSkeleton {
+        id: id.into(),
+        widths: widths.to_vec(),
+    }
+    .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct ToolSkeleton {
+    id: ElementId,
+    widths: Vec<Pixels>,
+}
+
+impl RenderOnce for ToolSkeleton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let bg = tokens::bg_field(cx);
+        let block = move |width: Pixels, height: f32| {
+            div().w(width).h(px(height)).rounded(tokens::R_BADGE).bg(bg)
+        };
+        let rows = self.widths.into_iter().map(|name| {
+            h_flex()
+                .debug_selector(|| "zenith-skeleton-row".into())
+                .w_full()
+                .gap(px(10.))
+                .child(
+                    block(px(18.), 14.)
+                        .debug_selector(|| "zenith-skeleton-badge".into())
+                        .flex_none(),
+                )
+                // Only the name gives way in a narrow panel.
+                .child(
+                    block(name, 10.)
+                        .debug_selector(|| "zenith-skeleton-name".into())
+                        .flex_shrink(1.)
+                        .min_w_0(),
+                )
+                .child(div().flex_1())
+                .child(
+                    block(px(22.), 10.)
+                        .debug_selector(|| "zenith-skeleton-count".into())
+                        .flex_none(),
+                )
+        });
+        let list = v_flex()
+            .w_full()
+            .py(px(8.))
+            .px(px(14.))
+            .gap(px(14.))
+            .children(rows);
+        motion::pulse(list, self.id, motion::SKELETON_PERIOD, 0.5)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Rows {
+        width: f32,
+    }
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let rows = tool_skeleton("rows", &[px(170.)]);
+            let slot = div().w(px(self.width)).debug_selector(|| "skeleton".into());
+            div().child(slot.child(rows))
+        }
+    }
+
+    #[gpui::test]
+    fn test_tool_skeleton_row_is_the_boards(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| Rows { width: 300. });
+        cx.run_until_parked();
+        let mut bounds = |name: &'static str| cx.debug_bounds(name).expect(name);
+        let host = bounds("skeleton");
+        let badge = bounds("zenith-skeleton-badge");
+        let name = bounds("zenith-skeleton-name");
+        let count = bounds("zenith-skeleton-count");
+        assert_eq!(badge.size, gpui::size(px(18.), px(14.)));
+        assert_eq!(name.size, gpui::size(px(170.), px(10.)));
+        assert_eq!(count.size, gpui::size(px(22.), px(10.)));
+        assert_eq!(badge.left() - host.left(), px(14.));
+        assert_eq!(badge.top() - host.top(), px(8.));
+        assert_eq!(name.left() - badge.right(), px(10.));
+        assert_eq!(host.right() - count.right(), px(14.));
+        // 8 above, one 14 px row, 8 below.
+        assert_eq!(host.size.height, px(30.));
+    }
+
+    #[gpui::test]
+    fn test_tool_skeleton_stays_inside_a_narrow_panel(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| Rows { width: 200. });
+        cx.run_until_parked();
+        let mut bounds = |name: &'static str| cx.debug_bounds(name).expect(name);
+        let host = bounds("skeleton");
+        let count = bounds("zenith-skeleton-count");
+        assert_eq!(count.size.width, px(22.));
+        assert_eq!(host.right() - count.right(), px(14.));
+        assert!(bounds("zenith-skeleton-name").size.width < px(170.));
+    }
 
     #[test]
     fn test_sweep_goes_right_then_left_without_a_jump() {

@@ -432,6 +432,7 @@ pub struct ZBanner {
     strip: bool,
     icon: Option<IconName>,
     detail: Option<SharedString>,
+    below: bool,
 }
 
 impl ZBanner {
@@ -444,6 +445,7 @@ impl ZBanner {
             strip: false,
             icon: None,
             detail: None,
+            below: false,
         }
     }
 
@@ -473,6 +475,13 @@ impl ZBanner {
     /// A second, muted 12 px line. `strip` only.
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// The buttons under the text, 6 px below it, in place of beside it; they wrap in a narrow
+    /// panel (boards 27 to 29). The card look only, not `strip`.
+    pub fn below(mut self) -> Self {
+        self.below = true;
         self
     }
 }
@@ -637,6 +646,12 @@ impl RenderOnce for ZBanner {
             Role::Status
         };
 
+        let (under, beside) = if self.below {
+            (self.actions, Vec::new())
+        } else {
+            (Vec::new(), self.actions)
+        };
+
         h_flex()
             .id(SharedString::from(format!("zbanner-{}", self.message)))
             .role(role)
@@ -673,13 +688,21 @@ impl RenderOnce for ZBanner {
                         )
                     })
                     .child(
-                        Label::new(self.message)
-                            .size(LabelSize::Custom(tokens::FS_SMALL))
-                            .color(Color::Muted),
-                    ),
+                        div()
+                            .debug_selector(|| "zenith-banner-message".into())
+                            .child(
+                                Label::new(self.message)
+                                    .size(LabelSize::Custom(tokens::FS_SMALL))
+                                    .color(Color::Muted),
+                            ),
+                    )
+                    .when(!under.is_empty(), |d| {
+                        // 4 px and the column's 2 px gap are the 6 px above the buttons.
+                        d.child(h_flex().flex_wrap().gap(px(8.)).mt(px(4.)).children(under))
+                    }),
             )
-            .when(!self.actions.is_empty(), |d| {
-                d.child(h_flex().gap(px(6.)).children(self.actions))
+            .when(!beside.is_empty(), |d| {
+                d.child(h_flex().gap(px(6.)).children(beside))
             })
             .into_any_element()
     }
@@ -805,7 +828,14 @@ pub struct EmptyState {
     title: SharedString,
     description: Option<SharedString>,
     actions: Vec<AnyElement>,
-    success: bool,
+    look: EmptyLook,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum EmptyLook {
+    Plain,
+    Success,
+    Tool,
 }
 
 /// The success state's circle fill and the colour of the icon on it, at 3:1 or better.
@@ -826,14 +856,21 @@ impl EmptyState {
             title: title.into(),
             description: None,
             actions: Vec::new(),
-            success: false,
+            look: EmptyLook::Plain,
         }
     }
 
     /// The "nothing to report" look (board 32): a round 44 px success-green mark with a 24 px
     /// icon, a 14 px title and a wider description.
     pub fn success(mut self) -> Self {
-        self.success = true;
+        self.look = EmptyLook::Success;
+        self
+    }
+
+    /// The tool window look (boards 27 to 29): a 44 px box with the window radius and a 22 px
+    /// icon, the title and the text at base size, no width limit, buttons that wrap.
+    pub fn tool(mut self) -> Self {
+        self.look = EmptyLook::Tool;
         self
     }
 
@@ -850,37 +887,54 @@ impl EmptyState {
 
 impl RenderOnce for EmptyState {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let success = self.success;
-        let (gap, padding) = if success { (8., 20.) } else { (10., 24.) };
-        let (mark, glyph) = if success { (44., 24.) } else { (40., 22.) };
+        let look = self.look;
+        let success = look == EmptyLook::Success;
+        let tool = look == EmptyLook::Tool;
+        let (gap, padding_y, padding_x) = match look {
+            EmptyLook::Plain => (10., 24., 24.),
+            EmptyLook::Success => (8., 20., 20.),
+            EmptyLook::Tool => (8., 24., 28.),
+        };
+        let (mark, glyph) = match look {
+            EmptyLook::Plain => (40., 22.),
+            EmptyLook::Success => (44., 24.),
+            EmptyLook::Tool => (44., 22.),
+        };
+        let radius = match look {
+            EmptyLook::Plain => Some(tokens::R_ISLAND),
+            EmptyLook::Success => None,
+            EmptyLook::Tool => Some(tokens::R_WINDOW),
+        };
         let (wash, icon_color) = if success {
             let (wash, icon) = success_mark(cx.theme());
             (wash, Color::Custom(icon))
         } else {
             (tokens::bg_field(cx), Color::Muted)
         };
-        let (title_size, description_size) = if success {
-            (tokens::FS_HEAD, tokens::FS_BASE)
-        } else {
-            (tokens::FS_BASE, tokens::FS_SMALL)
+        let (title_size, description_size) = match look {
+            EmptyLook::Plain => (tokens::FS_BASE, tokens::FS_SMALL),
+            EmptyLook::Success => (tokens::FS_HEAD, tokens::FS_BASE),
+            EmptyLook::Tool => (tokens::FS_BASE, tokens::FS_BASE),
         };
-        let (description_width, actions_top) = if success { (280., 6.) } else { (240., 2.) };
+        let (description_width, actions_top) = match look {
+            EmptyLook::Plain => (Some(240.), 2.),
+            EmptyLook::Success => (Some(280.), 6.),
+            EmptyLook::Tool => (None, 6.),
+        };
         v_flex()
             .items_center()
             .justify_center()
             .gap(px(gap))
-            .p(px(padding))
+            .py(px(padding_y))
+            .px(px(padding_x))
             .child(
                 h_flex()
                     .debug_selector(|| "empty-state-mark".into())
                     .justify_center()
                     .size(px(mark))
-                    .map(|d| {
-                        if success {
-                            d.rounded_full()
-                        } else {
-                            d.rounded(tokens::R_ISLAND)
-                        }
+                    .map(|d| match radius {
+                        Some(radius) => d.rounded(radius),
+                        None => d.rounded_full(),
                     })
                     .bg(wash)
                     .child(
@@ -890,20 +944,26 @@ impl RenderOnce for EmptyState {
                     ),
             )
             .child(
-                div().debug_selector(|| "empty-state-title".into()).child(
-                    Label::new(self.title)
-                        .size(LabelSize::Custom(title_size))
-                        .weight(FontWeight::SEMIBOLD)
-                        .color(Color::Default),
-                ),
+                div()
+                    .debug_selector(|| "empty-state-title".into())
+                    .when(tool, |d| {
+                        d.w_full().text_center().line_height(relative(1.5))
+                    })
+                    .child(
+                        Label::new(self.title)
+                            .size(LabelSize::Custom(title_size))
+                            .weight(FontWeight::SEMIBOLD)
+                            .color(Color::Default),
+                    ),
             )
             .when_some(self.description, |d, desc| {
                 d.child(
                     div()
                         .debug_selector(|| "empty-state-description".into())
                         // A wrapped text is as wide as its longest line; the board's box is 280.
-                        .when(success, |d| d.w_full())
-                        .max_w(px(description_width))
+                        .when(success || tool, |d| d.w_full())
+                        .when(tool, |d| d.line_height(relative(1.5)))
+                        .when_some(description_width, |d, width| d.max_w(px(width)))
                         .text_center()
                         .child(
                             Label::new(desc)
@@ -915,6 +975,7 @@ impl RenderOnce for EmptyState {
             .when(!self.actions.is_empty(), |d| {
                 d.child(
                     h_flex()
+                        .when(tool, |d| d.w_full().flex_wrap().justify_center())
                         .gap(px(8.))
                         .pt(px(actions_top))
                         .children(self.actions),
@@ -1488,5 +1549,136 @@ mod tests {
                 assert!(ratio >= 2.95, "{name}: {ratio}");
             }
         });
+    }
+
+    struct Tool;
+
+    impl Render for Tool {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            // Fixed boxes in place of buttons: their widths do not hang on the test font.
+            let button = |name: &'static str| {
+                div()
+                    .debug_selector(move || name.into())
+                    .w(px(150.))
+                    .h(px(20.))
+            };
+            let state = EmptyState::new(IconName::Check, "No hooks indexed yet")
+                .tool()
+                .description("Add a route.")
+                .action(button("tool-action"));
+            let slot = div().w(px(600.)).debug_selector(|| "tool".into());
+            div().child(slot.child(state))
+        }
+    }
+
+    #[gpui::test]
+    fn test_tool_empty_state_is_the_boards(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| Tool);
+        cx.run_until_parked();
+        let mut bounds = |name: &'static str| cx.debug_bounds(name).expect(name);
+        let host = bounds("tool");
+        let mark = bounds("empty-state-mark");
+        let title = bounds("empty-state-title");
+        let description = bounds("empty-state-description");
+        assert_eq!(mark.size, gpui::size(px(44.), px(44.)));
+        assert_eq!(mark.top() - host.top(), px(24.));
+        assert_eq!(title.top() - mark.bottom(), px(8.));
+        assert_eq!(description.left() - host.left(), px(28.));
+        // 600 less the 28 px padding on each side: no width limit of its own.
+        assert_eq!(description.size.width, px(544.));
+        assert_eq!(bounds("tool-action").top() - description.bottom(), px(14.));
+    }
+
+    struct NarrowTool;
+
+    impl Render for NarrowTool {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let button = |name: &'static str| {
+                div()
+                    .debug_selector(move || name.into())
+                    .w(px(150.))
+                    .h(px(20.))
+            };
+            let state = EmptyState::new(IconName::Check, "No hooks indexed yet")
+                .tool()
+                .action(button("first"))
+                .action(button("second"));
+            div().child(
+                div()
+                    .w(px(240.))
+                    .debug_selector(|| "narrow".into())
+                    .child(state),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn test_tool_empty_state_buttons_wrap_in_a_narrow_panel(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| NarrowTool);
+        cx.run_until_parked();
+        let mut bounds = |name: &'static str| cx.debug_bounds(name).expect(name);
+        let (host, first, second) = (bounds("narrow"), bounds("first"), bounds("second"));
+        assert_eq!(second.top() - first.bottom(), px(8.));
+        for button in [first, second] {
+            assert!(button.left() >= host.left(), "{button:?} {host:?}");
+            assert!(button.right() <= host.right(), "{button:?} {host:?}");
+        }
+    }
+
+    struct Card {
+        below: bool,
+        width: f32,
+    }
+
+    impl Render for Card {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let button = |name: &'static str, width: f32| {
+                div()
+                    .debug_selector(move || name.into())
+                    .w(px(width))
+                    .h(px(20.))
+            };
+            let banner = ZBanner::new(Tone::Error, "Routes from the other 29 files are shown.")
+                .title("Could not read 2 route files")
+                .action(button("open-file", 90.))
+                .action(button("re-scan", 70.));
+            let banner = if self.below { banner.below() } else { banner };
+            let slot = div().w(px(self.width)).debug_selector(|| "card".into());
+            div().child(slot.child(banner))
+        }
+    }
+
+    #[gpui::test]
+    fn test_banner_below_puts_the_buttons_under_the_text(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| Card {
+            below: true,
+            width: 240.,
+        });
+        cx.run_until_parked();
+        let mut bounds = |name: &'static str| cx.debug_bounds(name).expect(name);
+        let (card, text) = (bounds("card"), bounds("zenith-banner-message"));
+        let (open, scan) = (bounds("open-file"), bounds("re-scan"));
+        assert_eq!(open.top() - text.bottom(), px(6.));
+        assert_eq!(open.left(), text.left());
+        assert_eq!(scan.top(), open.top());
+        assert_eq!(scan.left() - open.right(), px(8.));
+        assert!(scan.right() <= card.right(), "{scan:?} {card:?}");
+    }
+
+    #[gpui::test]
+    fn test_banner_buttons_stay_beside_the_text(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| Card {
+            below: false,
+            width: 600.,
+        });
+        cx.run_until_parked();
+        let mut bounds = |name: &'static str| cx.debug_bounds(name).expect(name);
+        let (text, open) = (bounds("zenith-banner-message"), bounds("open-file"));
+        assert!(open.left() >= text.right(), "{open:?} {text:?}");
+        assert!(open.top() < text.bottom(), "{open:?} {text:?}");
     }
 }

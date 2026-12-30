@@ -39,7 +39,7 @@ pub use focus::{
 };
 pub use keycaps::{KeyCap, KeyCaps};
 pub use logo::LogoMark;
-pub use progress::{Progress, Skeleton, Spinner};
+pub use progress::{Progress, Skeleton, Spinner, tool_skeleton};
 pub use status_icon::StatusIcon;
 pub use surface::{
     AlertColors, AlertDialog, DialogFrame, EmptyState, ToastCard, ZBanner, alert_colors,
