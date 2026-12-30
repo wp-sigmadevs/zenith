@@ -5,7 +5,7 @@
 //! the other tools: nothing of an untrusted folder is read until the user trusts it.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, btree_map},
     path::{Path, PathBuf},
     sync::{Arc, PoisonError, RwLock, RwLockWriteGuard},
 };
@@ -24,7 +24,8 @@ use worktree::{Snapshot, Worktree};
 use zenith_php_tools::{ProjectKind, detect_project, read_regular, worktree_trusted};
 
 use crate::{
-    MAX_INDEXED_FILE_BYTES, ToggleWpHooksPanel, WordPressIndex, WpHooksPanel, scan_php_source,
+    IndexProgress, MAX_INDEXED_FILE_BYTES, ToggleWpHooksPanel, WordPressIndex, WpHooksPanel,
+    core_version_in, scan_php_source,
     wp_hooks_panel::{ReindexRequested, read_index},
 };
 
@@ -48,6 +49,8 @@ struct Round {
     stale: Vec<Arc<Path>>,
     /// Nothing else is waiting.
     last: bool,
+    /// Waiting files this round took.
+    taken: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
@@ -98,8 +101,13 @@ struct Wiring {
     scans: HashMap<WorktreeId, Task<()>>,
     /// Worktrees found to be WordPress, with their root.
     wordpress: HashMap<WorktreeId, Arc<Path>>,
-    /// Files waiting for the worker: `true` = (re)index, `false` = forget.
-    pending: HashMap<PathBuf, bool>,
+    /// Files waiting for the worker: `true` = (re)index, `false` = forget. Sorted, so that the
+    /// files of a folder are read together.
+    pending: BTreeMap<PathBuf, bool>,
+    progress: IndexProgress,
+    /// The progress after each round that read files.
+    #[cfg(test)]
+    progress_log: Vec<IndexProgress>,
     worker: Option<Task<()>>,
     /// Roots removed while the worker was busy: its running batch may have put their files back,
     /// so they are forgotten again once it is done.
@@ -136,7 +144,10 @@ impl Wiring {
             panel: None,
             scans: HashMap::new(),
             wordpress: HashMap::new(),
-            pending: HashMap::new(),
+            pending: BTreeMap::new(),
+            progress: IndexProgress::default(),
+            #[cfg(test)]
+            progress_log: Vec::new(),
             worker: None,
             stale_roots: Vec::new(),
             _subscriptions: subscriptions,
@@ -246,7 +257,12 @@ impl Wiring {
             project::Event::WorktreeRemoved(id) => {
                 self.scans.remove(id);
                 if let Some(root) = self.wordpress.remove(id) {
+                    let waiting = self.pending.len();
                     self.pending.retain(|path, _| !path.starts_with(&root));
+                    self.progress.queued = self
+                        .progress
+                        .queued
+                        .saturating_sub(waiting - self.pending.len());
                     {
                         let mut index = write_index(&self.index);
                         index.remove_dir(&root);
@@ -301,11 +317,20 @@ impl Wiring {
         newer: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.worker.is_none() {
+            self.progress = IndexProgress::default();
+        }
         for (path, live) in files {
-            if newer {
-                self.pending.insert(path, live);
-            } else {
-                self.pending.entry(path).or_insert(live);
+            match self.pending.entry(path) {
+                btree_map::Entry::Vacant(entry) => {
+                    entry.insert(live);
+                    self.progress.queued += 1;
+                }
+                btree_map::Entry::Occupied(mut entry) => {
+                    if newer {
+                        entry.insert(live);
+                    }
+                }
             }
         }
         if self.pending.is_empty() || self.worker.is_some() {
@@ -325,6 +350,7 @@ impl Wiring {
                     roots,
                     stale,
                     last,
+                    taken,
                 }) = job
                 else {
                     return;
@@ -344,6 +370,17 @@ impl Wiring {
                         publish.then(|| read_index(&index).hook_summaries())
                     })
                     .await;
+                if taken > 0
+                    && this
+                        .update(cx, |this, _| {
+                            this.progress.done += taken;
+                            #[cfg(test)]
+                            this.progress_log.push(this.progress.clone());
+                        })
+                        .is_err()
+                {
+                    return;
+                }
                 unpublished = true;
                 if let Some(hooks) = hooks {
                     unpublished = false;
@@ -373,6 +410,10 @@ impl Wiring {
         let stale = std::mem::take(&mut self.stale_roots);
         let roots: Vec<Arc<Path>> = self.wordpress.values().cloned().collect();
         let paths: Vec<PathBuf> = self.pending.keys().take(FILES_PER_BATCH).cloned().collect();
+        let taken = paths.len();
+        if let Some(first) = paths.first() {
+            self.progress.folder = top_folder(first, &roots);
+        }
         let mut batch = HashMap::new();
         for path in paths {
             let live = self.pending.remove(&path).unwrap_or(false);
@@ -393,6 +434,7 @@ impl Wiring {
             roots,
             stale,
             last,
+            taken,
         })
     }
 
@@ -401,6 +443,24 @@ impl Wiring {
             panel.update(cx, |panel, cx| panel.index_changed(cx));
         }
     }
+}
+
+/// The folder directly under its project folder that `path` lies in; `None` for a file of the
+/// project folder itself.
+fn top_folder(path: &Path, roots: &[Arc<Path>]) -> Option<String> {
+    let inside = roots.iter().find_map(|root| path.strip_prefix(root).ok())?;
+    let mut parts = inside.components();
+    let first = parts.next()?;
+    parts.next()?;
+    Some(first.as_os_str().to_string_lossy().into_owned())
+}
+
+/// Whether there is something at `path`, so that not reading it is worth saying.
+fn is_there(path: &Path) -> bool {
+    !matches!(
+        std::fs::symlink_metadata(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 /// Whether the index takes this path: a `.php` file outside `vendor/` and `node_modules/`.
@@ -430,7 +490,7 @@ fn php_files(snapshot: &Snapshot) -> Vec<(PathBuf, bool)> {
 
 /// Reads and indexes (`true`) or forgets (`false`) each file. The read is bounded and refuses
 /// pipes and devices: a project can plant `x.php -> /dev/zero`. A file that cannot be read or
-/// is over the size cap leaves the index. A file outside `roots` is ignored, and a new file is
+/// is over the size cap leaves the index and is counted as unread. A file outside `roots` is ignored, and a new file is
 /// left out once its root holds `max_files` indexed files. The parse runs without the lock; the
 /// lock is held only to insert or remove.
 fn apply_changes(
@@ -456,16 +516,36 @@ fn apply_changes(
         if live && !known && room[slot] == 0 {
             continue;
         }
-        let scanned = live
-            .then(|| read_regular(&path, MAX_INDEXED_FILE_BYTES as u64 + 1))
+        let read = live.then(|| read_regular(&path, MAX_INDEXED_FILE_BYTES as u64 + 1));
+        let unread = match &read {
+            Some(Some(bytes)) => bytes.len() > MAX_INDEXED_FILE_BYTES,
+            Some(None) => is_there(&path),
+            None => false,
+        };
+        let scanned = read
             .flatten()
             .filter(|bytes| bytes.len() <= MAX_INDEXED_FILE_BYTES)
-            .map(|bytes| scan_php_source(&path, &String::from_utf8_lossy(&bytes)));
+            .map(|bytes| {
+                let content = String::from_utf8_lossy(&bytes);
+                (
+                    scan_php_source(&path, &content),
+                    core_version_in(&path, &content),
+                )
+            });
         let mut index = write_index(index);
         let indexed = match scanned {
-            Some((definitions, listeners)) => index.insert_scanned(path, definitions, listeners),
+            Some(((definitions, listeners), version)) => {
+                let indexed = index.insert_scanned(path.clone(), definitions, listeners);
+                if indexed {
+                    index.set_core_version(path, version);
+                }
+                indexed
+            }
             None => {
                 index.remove_file(&path);
+                if unread {
+                    index.mark_unread(path);
+                }
                 false
             }
         };
@@ -1077,5 +1157,103 @@ mod tests {
             "<?php\ndo_action('late_hook');\n",
         );
         assert_eq!(source("late_hook"), None);
+    }
+
+    #[gpui::test]
+    async fn test_progress_counts_the_rounds_in_folder_order(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let (id, root) = project.read_with(cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().unwrap().read(cx);
+            (worktree.id(), worktree.abs_path())
+        });
+        // Queued with the later folder first; nothing has to exist to be counted.
+        let files: Vec<(PathBuf, bool)> = ["zz", "wp-includes"]
+            .into_iter()
+            .flat_map(|folder| {
+                let root = root.clone();
+                (0..600).map(move |n| (root.join(folder).join(format!("f{n}.php")), true))
+            })
+            .collect();
+        wiring.update(cx, |wiring, cx| {
+            wiring.wordpress.insert(id, root);
+            wiring.queue(files, false, cx);
+        });
+        cx.run_until_parked();
+
+        let progress = |done: usize, folder: &str| IndexProgress {
+            done,
+            queued: 1_200,
+            folder: Some(folder.to_string()),
+        };
+        wiring.read_with(cx, |wiring, _| {
+            assert_eq!(
+                wiring.progress_log,
+                [
+                    progress(500, "wp-includes"),
+                    progress(1_000, "wp-includes"),
+                    progress(1_200, "zz"),
+                ]
+            );
+            assert_eq!(read_index(&wiring.index).unread_count(), 0);
+        });
+    }
+
+    #[test]
+    fn test_a_file_in_the_project_folder_itself_has_no_top_folder() {
+        let roots = [Arc::<Path>::from(Path::new("/p"))];
+        let folder = |path: &str| top_folder(Path::new(path), &roots);
+        assert_eq!(
+            folder("/p/wp-includes/a/b.php").as_deref(),
+            Some("wp-includes")
+        );
+        assert_eq!(folder("/p/a.php"), None);
+        assert_eq!(folder("/q/x/a.php"), None);
+    }
+
+    #[test]
+    fn test_files_that_cannot_be_read_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let large = dir.path().join("a.php");
+        let folder = dir.path().join("b.php");
+        let gone = dir.path().join("gone.php");
+        std::fs::write(&large, " ".repeat(MAX_INDEXED_FILE_BYTES + 1)).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let index = RwLock::new(WordPressIndex::new());
+        let unread = |index: &RwLock<WordPressIndex>| {
+            let index = read_index(index);
+            (
+                index.unread_count(),
+                index.first_unread().map(Path::to_path_buf),
+            )
+        };
+        apply(
+            &index,
+            HashMap::from([(large.clone(), true), (folder.clone(), true), (gone, true)]),
+        );
+        assert_eq!(unread(&index), (2, Some(large.clone())));
+
+        // Readable again, it is no longer counted.
+        std::fs::write(&large, "<?php\n").unwrap();
+        apply(&index, HashMap::from([(large, true)]));
+        assert_eq!(unread(&index), (1, Some(folder.clone())));
+        apply(&index, HashMap::from([(folder, false)]));
+        assert_eq!(unread(&index), (0, None));
+    }
+
+    #[test]
+    fn test_the_core_version_comes_from_the_files_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = dir.path().join("wp-includes");
+        std::fs::create_dir(&core).unwrap();
+        let file = core.join("version.php");
+        std::fs::write(&file, "<?php\n$wp_version = '6.8.1';\n").unwrap();
+        let index = RwLock::new(WordPressIndex::new());
+        apply(&index, HashMap::from([(file.clone(), true)]));
+        assert_eq!(read_index(&index).core_version(), Some("6.8.1"));
+        apply(&index, HashMap::from([(file, false)]));
+        assert_eq!(read_index(&index).core_version(), None);
     }
 }
