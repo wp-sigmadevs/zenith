@@ -110,6 +110,16 @@ thread_local! {
 /// Every route of one file, in the order written, at most [`MAX_ROUTES_PER_FILE`]. `api_prefix`
 /// is what the application puts in front of the whole file, empty for nothing.
 pub(crate) fn scan_routes(file_path: &Path, content: &str, api_prefix: &str) -> Vec<RouteEntry> {
+    scan_file(file_path, content, api_prefix).0
+}
+
+/// [`scan_routes`], and whether the file's brackets do not pair, as while it is being typed.
+/// Only what stands before the break is read then.
+pub(crate) fn scan_file(
+    file_path: &Path,
+    content: &str,
+    api_prefix: &str,
+) -> (Vec<RouteEntry>, bool) {
     #[cfg(test)]
     ON_SCAN.with_borrow(|probe| {
         if let Some(probe) = probe {
@@ -117,11 +127,14 @@ pub(crate) fn scan_routes(file_path: &Path, content: &str, api_prefix: &str) -> 
         }
     });
     let mut scanner = Scanner::new(file_path, content);
+    if let Some(cut) = scanner.unpaired {
+        scanner.tokens.truncate(cut);
+    }
     scanner.walk(Group {
         prefix: api_prefix.to_string(),
         ..Group::default()
     });
-    scanner.routes
+    (scanner.routes, scanner.unpaired.is_some())
 }
 
 /// What `bootstrap/app.php` puts in front of `routes/api.php`: empty for nothing, `None` when it
@@ -240,7 +253,22 @@ fn heredoc_end(source: &str, at: usize) -> Option<usize> {
     Some(source.len())
 }
 
-/// The tokens of a PHP file, comments left out.
+/// Where the PHP goes on after the first `<?php` or `<?=` at or after `from`.
+fn after_open_tag(source: &str, from: usize) -> Option<usize> {
+    let rest = source.get(from..)?;
+    rest.match_indices("<?").find_map(|(at, _)| {
+        let tag = rest.get(at + 2..)?;
+        if tag.starts_with('=') {
+            return Some(from + at + 3);
+        }
+        tag.get(..3)
+            .is_some_and(|word| word.eq_ignore_ascii_case("php"))
+            .then_some(from + at + 5)
+    })
+}
+
+/// The tokens of a PHP file, comments and the HTML outside its tags left out. A source with no
+/// open tag is all PHP.
 fn lex(source: &str) -> Vec<Token<'_>> {
     let bytes = source.as_bytes();
     let line_starts: Vec<usize> = std::iter::once(0)
@@ -256,7 +284,8 @@ fn lex(source: &str) -> Vec<Token<'_>> {
             .is_some_and(|text| text.trim_end_matches('\r').len() > MAX_ROUTE_LINE_BYTES)
     };
     let mut tokens = Vec::new();
-    let (mut at, mut line, mut long) = (0, 0, is_long(0));
+    let start = after_open_tag(source, 0).unwrap_or(0);
+    let (mut at, mut line, mut long) = (start, 0, is_long(0));
     while let Some(rest) = bytes.get(at..).filter(|rest| !rest.is_empty()) {
         let Some(&byte) = rest.first() else {
             break;
@@ -266,9 +295,12 @@ fn lex(source: &str) -> Vec<Token<'_>> {
             continue;
         }
         if rest.starts_with(b"//") || (byte == b'#' && !rest.starts_with(b"#[")) {
-            at += rest
-                .iter()
-                .position(|&byte| byte == b'\n')
+            // A line comment ends at `?>` too.
+            at += (0..rest.len())
+                .find(|&next| {
+                    rest.get(next..)
+                        .is_some_and(|tail| tail.starts_with(b"\n") || tail.starts_with(b"?>"))
+                })
                 .unwrap_or(rest.len());
             continue;
         }
@@ -294,6 +326,9 @@ fn lex(source: &str) -> Vec<Token<'_>> {
         } else if is_word(byte) {
             let length = rest.iter().take_while(|&&byte| is_word(byte)).count();
             (Kind::Word, at + length)
+        } else if rest.starts_with(b"?>") {
+            let resume = after_open_tag(source, at + 2).unwrap_or(bytes.len());
+            (Kind::Punct, resume)
         } else {
             let length = if rest.starts_with(b"?->") {
                 3
@@ -313,6 +348,8 @@ fn lex(source: &str) -> Vec<Token<'_>> {
         let text = match kind {
             Kind::Text => source.get(at + 1..end.saturating_sub(1)),
             Kind::Opaque => None,
+            // `?>` ends a statement, as `;` does.
+            _ if rest.starts_with(b"?>") => Some(";"),
             _ => source.get(at..end),
         };
         tokens.push(Token {
@@ -402,9 +439,10 @@ struct Scanner<'a> {
     tokens: Vec<Token<'a>>,
     /// For each opening bracket, its closing one; the token count when it is never closed.
     matching: Vec<usize>,
-    /// Whether every bracket is closed by its own kind. If not, which routes a group covers
-    /// cannot be told, so none is listed.
-    paired: bool,
+    /// Set when the brackets do not pair: the outermost one still open at the first that does
+    /// not fit (or is never closed), the first token where none is open. From there on, which
+    /// routes a group covers cannot be told.
+    unpaired: Option<usize>,
     /// Scopes waiting for the walk to reach their opening bracket. `None` cannot be read.
     pending: HashMap<usize, Option<Rc<Group>>>,
     routes: Vec<RouteEntry>,
@@ -415,13 +453,14 @@ impl<'a> Scanner<'a> {
         let tokens = lex(source);
         let mut matching = vec![tokens.len(); tokens.len()];
         let mut open = Vec::new();
-        let mut paired = true;
+        let mut unpaired = None;
         for (at, token) in tokens.iter().enumerate() {
             match token.kind {
                 Kind::Open => open.push(at),
                 Kind::Close => {
+                    let outermost = open.first().copied();
                     let start = open.pop();
-                    paired &= start
+                    let fits = start
                         .and_then(|start| tokens.get(start))
                         .is_some_and(|opener| {
                             matches!(
@@ -429,6 +468,9 @@ impl<'a> Scanner<'a> {
                                 ("(", ")") | ("[", "]") | ("{", "}")
                             )
                         });
+                    if !fits {
+                        unpaired.get_or_insert(outermost.unwrap_or(0));
+                    }
                     if let Some(slot) = start.and_then(|start| matching.get_mut(start)) {
                         *slot = at;
                     }
@@ -436,9 +478,9 @@ impl<'a> Scanner<'a> {
                 _ => {}
             }
         }
-        paired &= open.is_empty();
+        let unpaired = unpaired.or(open.first().copied());
         Self {
-            paired,
+            unpaired,
             source,
             file_path,
             tokens,
@@ -541,16 +583,38 @@ impl<'a> Scanner<'a> {
         (calls, at)
     }
 
-    fn walk(&mut self, root: Group) {
-        if !self.paired {
-            return;
+    /// Whether a function written right after `before` is kept for later: assigned, a value or
+    /// element of a list, or a branch of a choice. `open` holds the brackets around it.
+    fn keeps(&self, before: usize, open: &[usize]) -> bool {
+        if ["=", "=>", "?"].iter().any(|text| self.is(before, text)) {
+            return true;
         }
+        if self.is(before, ":") {
+            // `name:` right after `(` or `,` is a named argument, not the second branch.
+            let named_argument = before >= 2
+                && self.word(before - 1).is_some()
+                && (self.is(before - 2, "(") || self.is(before - 2, ","));
+            return !named_argument;
+        }
+        let Some((&list, around)) = open.split_last() else {
+            return false;
+        };
+        let is_list = self.is(list, "[") || list > 0 && self.is(list - 1, "array");
+        // `group` takes a list of the functions that hold its routes.
+        let for_group = around
+            .last()
+            .is_some_and(|&call| call > 0 && self.is(call - 1, "group"));
+        is_list && !for_group && (before == list || self.is(before, ","))
+    }
+
+    fn walk(&mut self, root: Group) {
         let root = Rc::new(root);
         // Where each open scope ends, and what it gives the routes inside.
         let mut scopes: Vec<(usize, Option<Rc<Group>>)> = Vec::new();
         // Routes before this token sit under more groups than are kept.
         let mut too_deep = 0usize;
-        let mut depth = 0usize;
+        // The brackets around the token; their number is its depth.
+        let mut open: Vec<usize> = Vec::new();
         // The depth of a kept or named `function` whose body has not opened yet.
         let mut closure_at = None;
         // The depth of a kept `fn`, up to where its expression ends.
@@ -576,7 +640,7 @@ impl<'a> Scanner<'a> {
                                 && at >= 2
                                 && self.is(at - 1, "group")
                                 && (self.is(at - 2, "->") || self.is(at - 2, "::"));
-                            let closure = token.text == "{" && closure_at == Some(depth);
+                            let closure = token.text == "{" && closure_at == Some(open.len());
                             if closure {
                                 closure_at = None;
                             }
@@ -591,15 +655,15 @@ impl<'a> Scanner<'a> {
                             scopes.push((end, group));
                         }
                     }
-                    depth += 1;
+                    open.push(at);
                 }
                 Kind::Close => {
-                    depth = depth.saturating_sub(1);
-                    arrow_at = arrow_at.filter(|&arrow| arrow <= depth);
+                    open.pop();
+                    arrow_at = arrow_at.filter(|&arrow| arrow <= open.len());
                 }
                 Kind::Punct if matches!(token.text, ";" | ",") => {
-                    arrow_at = arrow_at.filter(|&arrow| arrow != depth);
-                    if token.text == ";" && closure_at == Some(depth) {
+                    arrow_at = arrow_at.filter(|&arrow| arrow != open.len());
+                    if token.text == ";" && closure_at == Some(open.len()) {
                         closure_at = None;
                     }
                 }
@@ -624,15 +688,15 @@ impl<'a> Scanner<'a> {
                     };
                     let kept = at
                         .checked_sub(back)
-                        .is_some_and(|before| self.is(before, "=") || self.is(before, "=>"));
+                        .is_some_and(|before| self.keeps(before, &open));
                     let named = self.word(at + 1).is_some()
                         || self.is(at + 1, "&") && self.word(at + 2).is_some();
                     if token.text == "fn" {
                         if kept {
-                            arrow_at.get_or_insert(depth);
+                            arrow_at.get_or_insert(open.len());
                         }
                     } else if kept || named {
-                        closure_at = Some(depth);
+                        closure_at = Some(open.len());
                     }
                 }
                 _ => {}
@@ -1337,6 +1401,117 @@ mod tests {
         ] {
             assert_eq!(rows(after), ["GET /out - C@o"], "{after}");
         }
+    }
+
+    #[test]
+    fn test_a_broken_file_lists_what_stands_before_the_break() {
+        let first = "Route::get('/a', 'C@a')->name('a');\n";
+        for broken in [
+            "Route::get('/x', [C::class, 'x');\n",
+            "Route::prefix('p')->group(function () {\n Route::get('/y', 'C@y');\n Route::get('/x', [C::class, 'x');\n",
+            "Route::prefix('p')->group(function () {\n Route::get('/x', 'C@x');\n",
+            "Route::prefix('p')->group(function () { Route::get('/x', [C::class, 'x'); });\nRoute::get('/y', 'C@y');\n",
+        ] {
+            let source = format!("<?php\n{first}{broken}");
+            assert_eq!(rows(&source), ["GET /a a C@a"], "{source}");
+        }
+        // A group closed before the break is read.
+        let closed = "Route::prefix('p')->group(function () {\n Route::get('/x', 'C@x');\n});\n";
+        assert_eq!(
+            rows(&format!(
+                "<?php\n{first}{closed}Route::prefix('q')->group(function () {{\n"
+            )),
+            ["GET /a a C@a", "GET /p/x - C@x"]
+        );
+        // With no bracket open where it breaks, an early closer may have ended a group.
+        assert_eq!(
+            rows("Route::prefix('p')->group(function () { });\nRoute::get('/in', 'C@i');\n});"),
+            [""; 0]
+        );
+    }
+
+    #[test]
+    fn test_html_between_php_tags_is_not_read() {
+        let source = "<?php\nRoute::get('/a','C@a')->name('a'); Route::get('/b', function () { ?>\n<p>Don't panic</p>\n<?php })->name('b');";
+        assert_eq!(rows(source), ["GET /a a C@a", "GET /b b Closure"]);
+        for source in [
+            "<p>Don't ) panic</p>\n<?php\nRoute::get('/a','C@a');",
+            "<?php // a ?>\n<p>)</p>\n<?PHP Route::get('/a','C@a');",
+            "<?php # a ?>\n<p>)</p>\n<?= 1 ?>\n<p>'</p>\n<?php Route::get('/a','C@a');",
+            "<?php Route::get('/a','C@a') ?>\n<p>(</p>",
+        ] {
+            assert_eq!(rows(source), ["GET /a - C@a"], "{source}");
+        }
+    }
+
+    const KEPT_BODY: &str = "function () { Route::get('/in','C@i')->name('in'); }";
+
+    #[test]
+    fn test_functions_in_lists_and_choices_are_left_out() {
+        for kept in [
+            "$g = [BODY];",
+            "$g = [1, static BODY];",
+            "$g = array(BODY);",
+            "$g = array(1, BODY);",
+            "$r = $c ? BODY : null;",
+            "$r = $c ? null : BODY;",
+            "$r = $c ? $d : BODY;",
+            "$r = $x ?: BODY;",
+            "$r = $x ?? BODY;",
+            "$r = $x ?? fn () => Route::get('/in','C@i')->name('in');",
+            "$g = [fn () => Route::get('/in','C@i')];",
+        ] {
+            let kept = kept.replace("BODY", KEPT_BODY);
+            let source = format!("{kept}\nRoute::prefix('admin')->name('admin.')->group($g[0]);");
+            assert_eq!(rows(&source), [""; 0], "{source}");
+        }
+    }
+
+    #[test]
+    fn test_functions_handed_on_are_still_read() {
+        for source in [
+            "app(routes: BODY);",
+            "app($a, routes: BODY);",
+            "Route::when($a, BODY);",
+            "$r->when($a, fn () => Route::get('/in','C@i')->name('in'));",
+            "collect([1])->each(BODY);",
+            "Route::group([BODY]);",
+        ] {
+            let source = source.replace("BODY", KEPT_BODY);
+            let expected: &[&str] = if source.starts_with("Route::") {
+                // A `Route::` call that is not known, and a group with a list for attributes.
+                &[]
+            } else {
+                &["GET /in in C@i"]
+            };
+            assert_eq!(rows(&source), expected, "{source}");
+        }
+        for source in [
+            "Route::prefix('p')->group([BODY]);",
+            "Route::group(['prefix' => 'p'], [BODY]);",
+            "Route::prefix('p')->group(array(BODY));",
+        ] {
+            let source = source.replace("BODY", KEPT_BODY);
+            assert_eq!(rows(&source), ["GET /p/in in C@i"], "{source}");
+        }
+        for source in [
+            "Route::get('/a','C@a')->missing(BODY); Route::get('/b','C@b');",
+            "Route::get('/a','C@a')->defaults('x', [BODY, 'y' => fn () => 1]); Route::get('/b','C@b');",
+        ] {
+            let source = source.replace("BODY", KEPT_BODY);
+            let found = rows(&source);
+            assert!(found.contains(&"GET /a - C@a".to_string()), "{source}");
+            assert!(found.contains(&"GET /b - C@b".to_string()), "{source}");
+        }
+    }
+
+    #[test]
+    fn test_closed_groups_nested_very_deep_are_walked() {
+        let mut source = nested(100_000);
+        source.push_str("Route::get('/after', 'C@a');\n");
+        let started = std::time::Instant::now();
+        assert_eq!(rows(&source), ["GET /after - C@a"]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
     }
 
     #[test]

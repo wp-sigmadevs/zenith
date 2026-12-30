@@ -64,17 +64,26 @@ pub const MAX_INDEXED_ROUTES: usize = 100_000;
 struct FileRoutes {
     all: Vec<RouteEntry>,
     named: Vec<RouteDefinition>,
+    /// What the application put in front of the file, `None` if that cannot be read.
+    prefix: Option<String>,
+    /// The file's brackets did not pair, as while it is being typed.
+    unpaired: bool,
 }
 
 impl FileRoutes {
     /// Parses a file the application puts `prefix` in front of. With a prefix that cannot be
     /// read the file is held with no route, as its addresses are not known.
     fn read(file_path: &Path, content: &str, prefix: Option<&str>) -> Self {
-        let all = prefix
-            .map(|prefix| route_scan::scan_routes(file_path, content, prefix))
+        let (all, unpaired) = prefix
+            .map(|prefix| route_scan::scan_file(file_path, content, prefix))
             .unwrap_or_default();
         let named = route_scan::named_routes(&all);
-        Self { all, named }
+        Self {
+            all,
+            named,
+            prefix: prefix.map(str::to_string),
+            unpaired,
+        }
     }
 }
 
@@ -180,7 +189,8 @@ impl LaravelIndex {
         )
     }
 
-    /// Replaces a file's routes with a fresh read of it. A file that would take the index past
+    /// Replaces a file's routes with a fresh read of it, unless its brackets do not pair and it is
+    /// held already under the same prefix. A file that would take the index past
     /// [`MAX_INDEXED_ROUTES`] is left out entirely.
     pub fn index_route_file(&mut self, file_path: PathBuf, content: &str) {
         let routes = FileRoutes::read(&file_path, content, Some(""));
@@ -189,6 +199,15 @@ impl LaravelIndex {
 
     /// Takes in a file already parsed, so a shared index is not locked during the parse.
     fn insert_route_file(&mut self, file_path: PathBuf, routes: FileRoutes) {
+        // A half-typed save keeps the list of the last one.
+        if routes.unpaired
+            && self
+                .routes
+                .get(&file_path)
+                .is_some_and(|held| held.prefix == routes.prefix)
+        {
+            return;
+        }
         let others: usize = self
             .routes
             .iter()

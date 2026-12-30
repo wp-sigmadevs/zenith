@@ -898,6 +898,66 @@ mod tests {
         assert_eq!(route_names(&index), ["home"]);
     }
 
+    const HALF_TYPED: &str =
+        "<?php\nRoute::get('/a', 'C@a')->name('a');\nRoute::get('/x', [C::class, 'x');\n";
+
+    fn save(index: &RwLock<LaravelIndex>, dir: &Path, name: &str, content: &str) {
+        let path = write(dir, name, content);
+        apply(index, dir, HashMap::from([(path, true)]), CAPS);
+    }
+
+    #[test]
+    fn test_a_half_typed_save_keeps_the_last_good_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = RwLock::new(LaravelIndex::new());
+        let go = |content: &str| save(&index, dir.path(), "routes/web.php", content);
+        go(&format!(
+            "{}{}",
+            route_source("a"),
+            "Route::get('/b', 'C@b')->name('b');\n"
+        ));
+        go(HALF_TYPED);
+        assert_eq!(route_names(&index), ["a", "b"]);
+        go(&route_source("c"));
+        assert_eq!(route_names(&index), ["c"]);
+
+        go(HALF_TYPED);
+        let web = dir.path().join("routes/web.php");
+        apply(
+            &index,
+            dir.path(),
+            HashMap::from([(web.clone(), false)]),
+            CAPS,
+        );
+        assert!(!read_index(&index).contains_file(&web));
+    }
+
+    #[test]
+    fn test_a_first_read_of_a_half_typed_file_lists_what_stands_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = RwLock::new(LaravelIndex::new());
+        save(&index, dir.path(), "routes/web.php", HALF_TYPED);
+        assert_eq!(route_names(&index), ["a"]);
+    }
+
+    /// The kept list has its addresses from the prefix of the time, so it is not kept past it.
+    #[test]
+    fn test_a_half_typed_file_is_not_kept_under_a_prefix_that_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = RwLock::new(LaravelIndex::new());
+        save(&index, dir.path(), "routes/api.php", &route_source("a"));
+        write(
+            dir.path(),
+            "bootstrap/app.php",
+            "<?php\nreturn A::configure()->withRouting(api: __DIR__.'/../routes/api.php')->create();\n",
+        );
+        save(&index, dir.path(), "routes/api.php", HALF_TYPED);
+        let uri = read_index(&index)
+            .find_route("a")
+            .map(|route| route.uri.clone());
+        assert_eq!(uri, Some("/api/a".into()));
+    }
+
     #[test]
     fn test_removals_come_before_additions() {
         // A HashMap lists in no fixed order; 64 mixed entries put an addition first unless sorted.
