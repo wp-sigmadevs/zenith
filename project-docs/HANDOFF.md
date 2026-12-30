@@ -37,6 +37,8 @@ Xcode notes from the work machine:
 
 ## 2. State
 
+**Update 2026-12-30 (office, evening):** framework panels part two, round 1 (data for WordPress, Laravel and Next.js, WordPress functions for PHPantom, Welcome label, shared panel parts), and scratch sharing with Claude Code are on `ui/boards-batch-1` up to `a97ed705f8`. They compile and lint clean on GitHub (run 52747781253); tests, reviews and red proof are open. Next: those, then round 2, the panels.
+
 **Update 2026-12-30 (office, afternoon):** TODO and Problems part two (run and stop per scope, Fix All with undo, quick fixes, since-branch banner), the window question in every recent list, the Laravel route parser and the empty page behind a starting terminal are reviewed, green on GitHub and pushed (`92b3311db4`). Intel Mac builds work. A production build of this commit was started (52725669043); nothing of it has been seen on screen yet.
 
 **Update 2026-12-30 (office, morning):** the release workflow builds a DMG for Intel Macs too, behind `.github/publish-intel` (now `beta`); it has not run yet. Everything on `ui/boards-batch-1` is reviewed and green on GitHub (run 52678566439). Next, on the owner's yes: a trial Intel build, then a production build and the on-screen check.

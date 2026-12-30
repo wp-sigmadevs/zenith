@@ -1,17 +1,18 @@
-## Handoff — Zenith — 2026-12-30, evening (office)
+## Handoff — Zenith — 2026-12-30, 18:35 (office, going home)
 
 The only brief. The one before it, with the full history of steps 1 to 5: `git show 2781dd9125:.claude/handoff-724b80b2-cfbf-43ce-b435-a35f30841c86.md`.
 
 ### Resume With
 
-> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1`. Framework panels part two, round 1 (data) is written but UNCOMMITTED on the office Mac (`git status`). Read the overnight GitHub run on `test/batch-2026-12-29`, fix what is red, review (T2), commit one chunk each, then round 2 (the panels).
+> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1` (pull first). Framework panels part two, round 1 (data), and scratch sharing with Claude Code are pushed; they compile and lint clean, but are NOT reviewed and have no red proof. Read the test run, fix what is red, review (T2, Opus), then build round 2 (the panels).
 
 ### Start With
 
-`git status --short`; `gh run list -R wp-sigmadevs/zenith --branch test/batch-2026-12-29 -L 1` (a snapshot of the same uncommitted code); `gh run view 52725669043 -R wp-sigmadevs/zenith` (production build). A leg "cancelled" with 0 steps: `gh run rerun <id> --failed -R wp-sigmadevs/zenith`.
+`git pull --ff-only`; `gh run view 52747781253 -R wp-sigmadevs/zenith` (tests of the same code; the test job was restarted at 18:35) or run them at home, see Reproduce; `gh run view 52725669043 -R wp-sigmadevs/zenith` (production build of `92b3311db4`). A leg "cancelled" with 0 steps: `gh run rerun <id> --failed -R wp-sigmadevs/zenith`.
 
 ### Done
 
+- 2026-12-30 evening, `8714003177..a97ed705f8`, "(not compiled yet)" in the titles is out of date: lint of run 52747781253 (clippy on the nine crates, `cargo check -p zenith -p zed`, release script tests) is green on the same code. Not reviewed. One commit per part: K1 `20d46d69f2`, K2 `34da8d0f01`, P `ca7ce59da6`, D `d6dcd6c060`, LA-A `fa5cb5523c`, NX-A `2155f53b6d`, WP-A `a628ba8624`, scratch sharing `a97ed705f8`.
 - 2026-12-30 afternoon, pushed `63fb66695e..92b3311db4`: Laravel route parser `263de2bf4f`; sidebar recent list asks which window `c2fd1acdf9`; TODO part two `14a8f21bdb`; Problems engine `2bbeb99487`, screen `4ee1e98b84`, last fixes `git log 763f36da41..92b3311db4`; empty editor page kept out of the terminal panel `67938b98f0`; plans `763f36da41`. Opus reviews: SHIP on all. File > Open Recent asks which window: `264e85e372`.
 - Intel build works: run 52683201091 (`422eced97b`), both DMGs; the Intel app started on the runner. One colleague has the link.
 - 2026-12-30 morning: `02e2e4e384` Intel Mac build (plan A2, A3, script tests of A4; switch `.github/publish-intel` = `beta`), Opus round 1 SHIP with one SHOULD, fixed, round 2 SHIP. `daa9138af8` Claude started with npx, Opus SHIP. GitHub run 52678566439 on the same tree: 1,755 passed, 0 failed, clippy, app check and release script tests green.
@@ -23,9 +24,10 @@ The only brief. The one before it, with the full history of steps 1 to 5: `git s
 ### In Flight
 
 - Framework panels part two, plan `project-docs/plan/ui/feedback/2026-12-30-framework-panels-part-two-plan.md`. The owner said yes to rounds 1 and 2, questions 2, 3, 4, 6 and 10, the eight test changes and the three upstream lines of K2. Round 3 still needs a yes per chunk.
-  - Written, not compiled when this was written: P (WordPress functions), D (Welcome label), K1, K2, LA-A, NX-A, WP-A. K2's test sits in `crates/zenith_rails`.
+  - Round 1 is pushed: P (WordPress functions), D (Welcome label), K1, K2, LA-A, NX-A, WP-A. K2's test sits in `crates/zenith_rails`. Left: tests, Opus review per part, red proof. Then WP-B, LA-B, NX-B.
+  - For round 2: Laravel `all_routes()` (`also_patch` = "PUT or PATCH"); Next.js `pages_routes_sorted`, `server_actions_sorted`, `boundary`, `unread_count`, `first_unread`, `apps`, `next_version`; WordPress `HookSummary.pattern`, `core_version()`, `unread_count()`, `first_unread()`, and `Wiring.progress`, which still has to be handed to the panel.
   - LA-B must also change `test_an_array_action_is_shown_and_found_as_controller_at_method` (expects "–" for a closure): ask the owner first.
-- Claude Code sees the active scratch (`crates/zenith_ide_server`, uncommitted). The owner limited it to scratches; other outside files stay refused until a list of private file names exists, which the owner adds or allows. The first version passed run 52739490409; the later changes need a run and a second security review.
+- Claude Code sees the active scratch (`crates/zenith_ide_server`, `a97ed705f8`). The owner limited it to scratches; other outside files stay refused until a list of private file names exists, which the owner adds or allows. The first version passed run 52739490409; the pushed version needs its test result and a second security review (Opus; also: can a project's settings change `zenith.scratches.directory`?).
 - Production build 52725669043 (`92b3311db4`, profile `release`): Intel done, Apple Silicon started again at 18:05. Then download, look at TODO and Problems on screen, ux-reviewer.
 - A second private item: `git worktree list`, `.git/zenith-private/`. The owner tests it on the home Mac. Do not push, merge or describe it; ask the owner.
 - `wip/number-field-saves` (`18549e49fd`): local on the home Mac, NOT for push or merge, on hold. See "Rejected".
@@ -49,6 +51,8 @@ The only brief. The one before it, with the full history of steps 1 to 5: `git s
 
 ### Decisions Made (owner)
 
+- 2026-12-30 evening: Claude Code gets the selection in scratches only, not in other outside files; consent line "See your current selection, also in scratches, and open project files"; earlier "Always allow" answers stay.
+- 2026-12-30 evening: Laravel lists unnamed routes, in file order, with `/api` where `bootstrap/app.php` says so; WordPress says "Could not read N files"; the Next.js icon stays.
 - 2026-12-30: the older command "PHPCBF: fix the whole file" uses the safe path of Fix All; it leaves files with mixed line endings or not in UTF-8 alone. With no editor open Problems says "No file is open.". The empty editor page is for centre panes only (`pane.rs`).
 - 2026-12-30: opening a recent project asks which window from every list; "Don't ask again" is undone in Tools > Confirm Window to Open Project In.
 - 2026-12-30: remove the Laravel focus code (yes, then put back after the review); start step 5; run the review; push once it passed.
@@ -70,6 +74,8 @@ The only brief. The one before it, with the full history of steps 1 to 5: `git s
 
 ### What Failed
 
+- Starting five writer agents on the office Mac: `writer-gate.sh` ran `cargo check` when one reported back. Now off there by `.claude/no-cargo.local`.
+- Adding a fixed list of credential file names for outside files: a Supercharger guard refused the edit. Not worked around; hence scratches only.
 - Calling the Laravel focus code redundant because its removal kept 61 tests green. The missing thing was a test for the command palette.
 - Patching the number field four times: every Opus round found a new blocker in the previous fix, with green tests and clippy.
 - Running `Contents/MacOS/*` of a downloaded app: it opened the owner's REAL profile. Four junk tabs (`--help`, `phpantom_lsp`, `git`, `zed`) may come back in the `zenith` window.
@@ -80,15 +86,18 @@ none.
 
 ### Worktrees
 
-- One private worktree on the office Mac, with uncommitted changes. Keep it.
+- `.claude/worktrees/restricted-git` (office Mac): active, private, clean. Keep it; not on GitHub.
 - Local branches without a remote: the private ones (office Mac), `wip/number-field-saves` and `ui-07b-b4-r3` (home Mac).
 
 ### Files Touched
 
+`git log --stat 92b3311db4..`: the nine crates above, three approved upstream lines (`icons.rs`, two in `dock.rs`), `writer-gate.sh`, plan 06.
 `git log --stat 6564a5cadc..`. Notes of this session: `project-docs/docs/guides/fork-findings.md` (last section), `.claude/agent-memory/rust-core-engineer/terminal-program-and-tab-close-facts.md`, `.claude/agent-memory/gpui-ui-engineer/gpui-list-panel-a11y-facts.md`. Untracked and not ours: `.claude/settings.local.json.bak`.
 
 ### Measurements
 
+- Run 52747781253 (`14314c5212`, same crates as `a97ed705f8`): lint green; test job had 0 steps (no free Mac), restarted 18:35. Result unknown.
+- Run 52739490409 (first version of the outside-file sharing, before the review fixes): zenith_ide_server 349, zenith_scratches 30 passed, lint green.
 - GitHub run 52722842298 (code of `92b3311db4`), passed: inspections 153, Problems 73, TODO 102; clippy and app check green. Run 52718751098: workspace 383. Run 52713110929: Laravel 74, recent_projects 53.
 - Red proof 52713842528: 70 tests of TODO, Laravel, recent projects and `pane.rs` failed as listed. Red proof 52723447154 (Problems): all but one listed test proven; `a_stopped_git_run_keeps_its_reason_after_another_run` did not fail because the wrong line was taken out (`inspect.rs:571` is the one).
 - Home Mac, code of `f0c08ba071` (only docs after it), passed/failed: terminal_view 260/0, zenith_laravel 62/0, zenith_todo 48/0; clippy on the three with `--all-targets -- -D warnings` rc=0; `cargo check -p zenith` rc=0.
@@ -99,6 +108,7 @@ none.
 
 ### Rejected — do not rebuild
 
+- **Sharing every active outside file with Claude Code.** The review showed that text selected in files with keys would be sent, because the default private names do not cover them. Scratches only until such a list exists.
 - **Removing `switch_tab` and `chips_focus` from the Laravel panel.** From the command palette the workspace does not catch the lost focus: the keyboard went to the editor (`focus_is` gave `(false, false)`). `show_views_from_the_palette_leaves_a_chip_for_the_list` guards it now.
 - **"Any `claude-code` path segment means Claude."** Quit was silent for `/work/claude-code/bin/server`. Only the npm package counts.
 - **Number field: telling the field's own saves from outside changes by value** (`sent_values`, `same_on_file`). Killed by four review rounds: a limit of 72 left 100 on screen; 0.8 plus a step is 0.90000004 and comes back as 0.9; a typed 60 became 660; 0.75 over 0.8 is dropped where one decimal is shown. Proposed instead, not approved: remember the exact text at focus-in, save on leaving only if it changed, never replace text during unsaved typing, reject `NaN`.
@@ -111,6 +121,8 @@ none.
 
 ### Open Questions
 
+- Do open files lose their "not found" marks without a restart once PHPantom is told where the WordPress functions are, and what does the 6 MB file cost in memory? Look in the app.
+- Does real Claude Code show a scratch outside its folder? In a Zenith terminal: `claude`, `/ide`, open a scratch, select two lines.
 - Does `bunx @anthropic-ai/claude-code@latest` stay in front, so that quit would ask about "bunx"? Settle it by running it and reading the front process.
 - Do in-app menus that refocus before they dispatch (`context_menu.rs:825-827`) lose the focus like the palette? Suspected by the reviewer, only partly traced.
 - Is the new quit question right in the running app, for `sudo` too? `sudo` has no quit test of its own.
@@ -119,14 +131,19 @@ none.
 
 ### Reproduce
 
+- Round 1 at home: `CARGO_INCREMENTAL=0 cargo test --locked --no-fail-fast -p zenith_ui -p icons -p zenith_rails -p zenith_ide_server -p zenith_php_tools -p zenith_welcome -p zenith_laravel -p zenith_nextjs -p zenith_wordpress`; clippy on the same list with `--all-targets -- -D warnings`; `cargo check --locked -p zenith -p zed`.
 - `CARGO_INCREMENTAL=0 cargo test --locked --offline -p terminal_view -p zenith_laravel -p zenith_todo --lib`; clippy on the same list with `--all-targets -- -D warnings`; `cargo check --locked --offline -p zenith`.
 - Start a downloaded build: `open -g -n -a <copy>/Zenith.app --args --user-data-dir <empty folder> <project>`. A macOS password prompt may cover it: the owner answers it.
 - Free disk below 30 GiB: with no cargo running and the owner's OK, delete `target/debug`.
 
 ### Issues
 
+- **NOT DONE:** no review and no red proof for `20d46d69f2..a97ed705f8`; their tests have not finished anywhere.
+- **RISK:** WordPress functions fix works only where Zenith's WordPress tools are installed; a `wordpress/` folder below the project root is not noticed.
+- **RISK:** Laravel's singular rule is wrong for words such as movies, sizes, statuses, people. `Route::view`, `redirect` and `singleton` are not listed.
+- **RISK:** WordPress pattern counting can run on the main thread; cost not measured. A `class` after other code on its line is not seen.
+- **RISK:** a scratches folder set to a broad path (home, `/`) shares what lies under it.
 - **UNKNOWN:** TODO and Problems part two have not been seen on screen. In the older build `422eced97b` start, trust, project tree, both panels and restore after a restart looked right; terminal use, the framework panels, Settings, the light theme and narrow docks were not reached because the office Mac was overloaded.
-- **BROKEN:** in a theme opened without WordPress, `add_action()` and the like are "not found" (PHPantom without WordPress stubs). Fix: not done.
 - **RISK:** tests `run_fix` (7 of them) still use the old in-place code, which only tests compile now. Fix: rewrite them, owner's word.
 - **RISK:** in Problems the hidden count of a git scope comes from its run, not from later saves.
 - **UNKNOWN:** whether the release job's token lists drafts ("Refuse to keep a withdrawn Intel file").
@@ -138,5 +155,4 @@ none.
 - **RISK, macOS:** expect silence from VoiceOver on Up and Down in a panel's filter field (from reading, not heard). Needs a gpui addition.
 - **RISK, rare:** a closed tab's last folder can be old or another tab's (`pty_info.rs`, `load`); `zenith_foreground_program` can read old arguments after `exec` (autosaved text only); with equal hook lines or problems the selection can land on the wrong twin.
 - **BROKEN (older):** a click in and out of a number field on a project page writes the value to the project file; decimal fields accept `NaN`; a number typed right after an arrow-key step can be lost. Fix: on hold.
-- **BROKEN (minor):** "1 routes" in the Laravel and Next.js panels; Welcome says "Node" for a Next.js project without `next.config.js`. Fix: next batch.
-- **Open, older:** Laravel's route parser misses `Route::resource` and group prefixes; Next.js reads only `app/` and `src/app/` at the folder root; toolbars do not wrap in a side dock; `mcp_servers_page.rs:91` has no file in its row id; `key_hint_text` shows only the first keystroke; a `ToolSwitch` without a label has an empty accessible name; `cargo fmt --all -- --check` fails in `agent_ui`, `go_to_line` and `ui`.
+- **Open, older:** toolbars of the three framework panels do not wrap in a side dock; `mcp_servers_page.rs:91` has no file in its row id; `key_hint_text` shows only the first keystroke; a `ToolSwitch` without a label has an empty accessible name; `cargo fmt --all -- --check` fails in `agent_ui`, `go_to_line` and `ui`.

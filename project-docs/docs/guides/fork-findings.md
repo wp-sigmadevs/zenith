@@ -783,3 +783,12 @@ caffeinate -i ./script/bundle-mac aarch64-apple-darwin
 - **Check what a test sets just before the call under test.** The TODO test set `blaming = false`, then called `save`, which set it to true again, so it passed with the old condition. It now rebuilds the rows while the flag is false.
 - **Agent detection.** A path segment `claude-code` is not proof of Claude; the npm package path is. A tab title is not proof either: `ssh` can carry one from another computer. The quit question looks at the program first.
 - **Empty "save all" question.** Upstream counted terminals with a running task or a bell as unsaved. `save_all_internal` now skips items that can neither save nor save as; the review found no unsaved text that went through that path.
+
+## Framework panels data, scratches and the writer gate (2026-12-30, evening)
+
+- **`writer-gate.sh` runs cargo when a writer agent reports back.** On a machine that must not run Rust, create the untracked file `.claude/no-cargo.local`; only the cargo part is skipped. Do not create it where Rust may run.
+- **PHPantom and WordPress functions.** The pinned build reads `stubs.path` (one folder) from `workspace/didChangeConfiguration`, per server. Version 0.11.1, which the PHP extension downloads, ignores it.
+- **Scratches and outside files open as invisible worktrees.** Code that asks for a visible worktree refuses them. Their relative path hides the parent folders, so test names on the whole path, for the link and its target.
+- **`last_editor` in the IDE server changes only on a new selection, not on a tab switch.** Compare it with the active item before you report it.
+- **Laravel route groups.** A route's own `prefix` comes before the prefixes of its groups; `Route::resource` update answers to PUT and PATCH. A route whose group cannot be read is left out, never shown with a wrong address.
+- **Subagent reports are not always saved under `scope/subagent-reports/`.** The full text is in the session's transcript.
