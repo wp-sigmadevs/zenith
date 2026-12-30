@@ -97,7 +97,7 @@ fn full(value: Option<&serde_json::Value>) -> String {
 }
 
 /// Settings that run a command, redirect traffic or widen what an agent may do (plan §4.4).
-const EXEC_PATHS: [&str; 23] = [
+const EXEC_PATHS: [&str; 24] = [
     "terminal.shell",
     "context_servers.*.command",
     "context_servers.*.url",
@@ -120,6 +120,7 @@ const EXEC_PATHS: [&str; 23] = [
     "prettier.plugins",
     "languages.*.prettier.plugins",
     "zenith.scratches.runners",
+    "zenith.scratches.directory",
     "copilot.enterprise_uri",
 ];
 /// A key with one of these words in its name is executable-class at any depth, so a setting

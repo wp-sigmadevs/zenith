@@ -607,3 +607,12 @@ fn exec_full_value_available() {
         Some(r#"["terminal::SendText","rm -rf"]"#)
     );
 }
+
+/// The folder decides which files outside a project Claude Code may see (`zenith_ide_server`).
+#[test]
+fn a_new_scratches_folder_asks_first() {
+    assert_eq!(
+        paths("{}", r#"{"zenith":{"scratches":{"directory":"/"}}}"#),
+        ["zenith.scratches.directory"]
+    );
+}
