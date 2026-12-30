@@ -12,11 +12,11 @@ The only brief. The one before it, with the full history of steps 1 to 5: `git s
 
 ### Task List (home session)
 
-Do them in order; 1 and 2 can run side by side with 3.
+Do them in order. Skip 3.
 
 1. [ ] `git pull --ff-only` on `ui/boards-batch-1`. Check that `.claude/no-cargo.local` does NOT exist at home.
 2. [ ] Test round 1 (commands under Reproduce), or read run 52747781253. Fix what is red.
-3. [ ] Private item: the owner has the file and the commands. Test it, report to the owner, never push or describe it.
+3. SKIP at home. Private item: it stays on the office Mac and is tested there, at a time agreed with the owner. Never push or describe it.
 4. [ ] Opus security review, round 1, per part: `a97ed705f8` (scratch sharing: second review), `fa5cb5523c` (Laravel), `2155f53b6d` (Next.js), `a628ba8624` (WordPress), `ca7ce59da6` (PHPantom), `d6dcd6c060` (Welcome). One normal review for `20d46d69f2` and `34da8d0f01`.
 5. [ ] Red proof: every new test fails without its fix.
 6. [ ] Production build 52725669043: download, install, look at TODO and Problems on screen (light, dark, 240 to 360 px), then ux-reviewer. It does not hold round 1.
@@ -45,7 +45,7 @@ Needs the owner's word: every push, production builds, merges, round 3 of the pl
   - LA-B must also change `test_an_array_action_is_shown_and_found_as_controller_at_method` (expects "–" for a closure): ask the owner first.
 - Claude Code sees the active scratch (`crates/zenith_ide_server`, `a97ed705f8`). The owner limited it to scratches; other outside files stay refused until a list of private file names exists, which the owner adds or allows. The first version passed run 52739490409; the pushed version needs its test result and a second security review (Opus; also: can a project's settings change `zenith.scratches.directory`?).
 - Production build 52725669043 (`92b3311db4`, profile `release`): Intel done, Apple Silicon started again at 18:05. Then download, look at TODO and Problems on screen, ux-reviewer.
-- A second private item: local branch on the office Mac, papers in `.git/zenith-private/`. The owner carries it to the home Mac as a file and tests it there. Do not push, merge or describe it; ask the owner.
+- A second private item: local branch on the office Mac, papers in `.git/zenith-private/`. It is tested on the office Mac (owner, 2026-12-30), not at home. Do not push, merge or describe it; ask the owner.
 - `wip/number-field-saves` (`18549e49fd`): local on the home Mac, NOT for push or merge, on hold. See "Rejected".
 - The office Mac runs no Rust: the untracked file `.claude/no-cargo.local` makes `writer-gate.sh` skip cargo there (`4ad2b37ee3`). Do not create it on the home Mac.
 - Later: Local History, Scratches, Agent review, dialog chunk C. Merge into `ui/00-design-tokens` on the owner's word. Beta.5 on hold.
@@ -58,7 +58,7 @@ Needs the owner's word: every push, production builds, merges, round 3 of the pl
 8. Look at the production build: side docks at 240 to 360 px, light theme, keyboard, VoiceOver, boards, and the quit question. Then ux-reviewer.
 
 **Rules**
-- No Rust on the office Mac (only `rustfmt`). The home Mac runs tests locally.
+- No Rust on the office Mac (only `rustfmt`), except essential tests of the private item at a time agreed with the owner. The home Mac runs tests locally.
 - Pushes to `test/batch-2026-12-29` and its `-red` branch are allowed without asking (they start `zenith-tests.yml`). `ui/boards-batch-1`, production builds and merges need a yes each time; the yes of 2026-12-30 is used.
 - Red proof: `-red` now goes green when every test in `.red/expected-*.txt` fails with its fix taken out (workflow in `161757cfa7`).
 - `recent_projects` or `title_bar` in the same clippy run as `workspace` fails with "Mock not covered": only the crate selection, not the code.
