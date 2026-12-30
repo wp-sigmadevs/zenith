@@ -4360,7 +4360,7 @@ async fn test_a_failed_save_without_a_window_puts_the_old_text_back(cx: &mut Tes
     let (env, cx) = phpcbf_env(cx, true).await;
     let (buffer, rollback) = changed_file(&env, cx).await;
     let shared = fix_shared(&env, cx);
-    add_file(&env, "c.php", "<?p", cx).await;
+    add_file(&env, "c.php", "fi", cx).await;
     let path = env.root.join("c.php");
     let mut app = cx.to_async();
     cx.update(|window, _| window.remove_window());
@@ -4374,11 +4374,33 @@ async fn test_a_failed_save_without_a_window_puts_the_old_text_back(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn test_a_failed_save_leaves_what_another_program_wrote(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    let (buffer, rollback) = changed_file(&env, cx).await;
+    let shared = fix_shared(&env, cx);
+    add_file(&env, "c.php", "other\n", cx).await;
+    let path = env.root.join("c.php");
+    let mut app = cx.to_async();
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    let error = anyhow::anyhow!("disk full");
+    let error = fix::save_failed(
+        &shared, &buffer, &path, "fixed\n", rollback, error, &mut app,
+    )
+    .await;
+    assert_eq!(
+        format!("{error:#}"),
+        "the save failed, and another program changed the file: disk full"
+    );
+    assert_eq!(project_text(&env, "c.php", cx).await, "other\n");
+}
+
+#[gpui::test]
 async fn test_a_failed_save_never_writes_through_a_link(cx: &mut TestAppContext) {
     let (env, cx) = phpcbf_env(cx, true).await;
     let (buffer, rollback) = changed_file(&env, cx).await;
     let shared = fix_shared(&env, cx);
-    add_file(&env, "c.php", "<?p", cx).await;
+    add_file(&env, "c.php", "fi", cx).await;
     let path = env.root.join("c.php");
     let outside = tempfile::tempdir().unwrap();
     let target = outside.path().join("target.php");
@@ -4395,7 +4417,7 @@ async fn test_a_failed_save_never_writes_through_a_link(cx: &mut TestAppContext)
     .await;
     assert!(format!("{error:#}").starts_with("the file on disk is damaged"));
     // The project's file system is a fake, so this shows that nothing was written.
-    assert_eq!(project_text(&env, "c.php", cx).await, "<?p");
+    assert_eq!(project_text(&env, "c.php", cx).await, "fi");
     assert_eq!(fs::read_to_string(&target).unwrap(), "outside");
 }
 

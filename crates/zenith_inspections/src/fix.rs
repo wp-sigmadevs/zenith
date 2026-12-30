@@ -864,7 +864,11 @@ pub(crate) async fn save_failed(
     if shown.is_some() {
         return error.context(DAMAGED);
     }
-    // No window to hold a tab, and the run state goes with it: one try at the disk.
+    // No window to hold a tab, and the run state goes with it: one try at the disk. Not if
+    // it holds anything but the start of what was written: another program wrote that.
+    if disk.is_some_and(|disk| !written.starts_with(&disk)) {
+        return error.context("the save failed, and another program changed the file");
+    }
     let path = path.to_path_buf();
     let restored = cx
         .background_spawn(async move {
