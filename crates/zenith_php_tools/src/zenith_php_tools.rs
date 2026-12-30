@@ -9,6 +9,7 @@ pub mod sandboxed;
 mod status_view;
 mod string_completions;
 mod toasts;
+mod wordpress_stubs;
 
 pub use string_completions::{StringCompletionSource, add_string_completions};
 
@@ -904,17 +905,23 @@ impl PhpStatus {
         workspace: WeakEntity<Workspace>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.subscribe(&project, |this, _, event, cx| {
-            if matches!(
-                event,
-                project::Event::WorktreeAdded(_) | project::Event::WorktreeRemoved(_)
-            ) {
-                this.refresh(cx);
+        cx.subscribe(&project, |this, _, event, cx| match event {
+            project::Event::WorktreeAdded(_) | project::Event::WorktreeRemoved(_) => {
+                this.refresh(cx)
             }
+            project::Event::LanguageServerAdded(server_id, name, Some(worktree_id)) => {
+                wordpress_stubs::send(&this.project, *server_id, name, *worktree_id, cx)
+            }
+            _ => {}
         })
         .detach();
-        cx.observe_global::<Installing>(|_, cx| cx.notify())
-            .detach();
+        cx.observe_global::<Installing>(|this, cx| {
+            if !installing(cx) {
+                wordpress_stubs::send_to_running(&this.project, cx);
+            }
+            cx.notify()
+        })
+        .detach();
         cx.observe_global::<settings::SettingsStore>(|this, cx| {
             phpantom::sync(
                 &this.project,
