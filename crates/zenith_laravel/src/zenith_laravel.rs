@@ -4,6 +4,7 @@ pub use laravel_panel::{LaravelPanel, LaravelPanelTab, ShowRoutes, ShowViews, To
 pub use setup::{LaravelSettings, init};
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -319,15 +320,58 @@ fn route_order(route: &RouteDefinition) -> (&str, (&Path, usize)) {
     (&route.name, (&route.file_path, route.line))
 }
 
+/// Where `needle` first stands in `code` outside parentheses, strings and comments. The search
+/// ends at a `;` outside parentheses, at a `)` that was not opened and at a `/*` that is not
+/// closed. `#[` starts an attribute, not a comment.
+fn find_top_level(code: &str, needle: &str) -> Option<usize> {
+    let (mut depth, mut quote, mut escaped, mut comment) = (0usize, None, false, false);
+    let mut block_end = 0;
+    for (index, ch) in code.char_indices() {
+        if index < block_end {
+            continue;
+        }
+        let rest = &code[index..];
+        if comment {
+            comment = ch != '\n';
+        } else if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+        } else if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+        } else if (ch == '#' && !rest.starts_with("#[")) || rest.starts_with("//") {
+            comment = true;
+        } else if let Some(body) = rest.strip_prefix("/*") {
+            // The text of a comment is searched for its end once, then passed over.
+            block_end = index + body.find("*/")? + 4;
+        } else if depth == 0 && ch == ';' {
+            return None;
+        } else if ch == '(' {
+            depth += 1;
+        } else if ch == ')' {
+            depth = depth.checked_sub(1)?;
+        } else if depth == 0 && rest.starts_with(needle) {
+            return Some(index);
+        }
+    }
+    None
+}
+
 /// Named routes of one file, within the ceilings above: at most [`MAX_ROUTES_PER_FILE`], none
 /// from a line over [`MAX_ROUTE_LINE_BYTES`], none with a name, uri or action over
-/// [`MAX_ROUTE_FIELD_BYTES`].
+/// [`MAX_ROUTE_FIELD_BYTES`]. A statement that starts with `Route::` takes in the `->` lines
+/// below it, up to [`MAX_ROUTE_LINE_BYTES`] in all; its line is the first one.
 pub fn parse_route_file(file_path: &Path, content: &str) -> Vec<RouteDefinition> {
     let mut routes = Vec::new();
 
     let methods = ["get", "post", "put", "patch", "delete", "any", "match"];
 
-    for (line_index, line) in content.lines().enumerate() {
+    let mut lines = content.lines().enumerate();
+    while let Some((line_index, line)) = lines.next() {
         if routes.len() >= MAX_ROUTES_PER_FILE {
             break;
         }
@@ -343,20 +387,106 @@ pub fn parse_route_file(file_path: &Path, content: &str) -> Vec<RouteDefinition>
             continue;
         }
 
+        // Only a `Route::` line looks ahead, and only over lines that do not start one, so each
+        // line is looked ahead at once at most.
+        let mut statement = Cow::Borrowed(line);
+        if trimmed.starts_with("Route::")
+            && !trimmed.ends_with(';')
+            && find_top_level(line, "->name(").is_none()
+        {
+            for (_, next) in lines.clone() {
+                let next = next.trim();
+                if next.is_empty() || next.starts_with("//") || next.starts_with('#') {
+                    continue;
+                }
+                if !next.starts_with("->") || statement.len() + next.len() >= MAX_ROUTE_LINE_BYTES {
+                    break;
+                }
+                let joined = statement.to_mut();
+                joined.push('\n');
+                joined.push_str(next);
+            }
+        }
+        // A join that gives no verb outside parentheses (a one-line `group`) is dropped, and the
+        // line is read alone.
+        if matches!(statement, Cow::Owned(_))
+            && !methods.iter().any(|m| {
+                [format!("Route::{m}("), format!("->{m}(")]
+                    .iter()
+                    .any(|needle| find_top_level(&statement, needle).is_some())
+            })
+        {
+            statement = Cow::Borrowed(line);
+        }
+        // In a joined statement a call inside parentheses (a `group` closure) is left to its
+        // own line.
+        let joined = matches!(statement, Cow::Owned(_));
+        let find = |needle: &str| {
+            if joined {
+                find_top_level(&statement, needle)
+            } else {
+                statement.find(needle)
+            }
+        };
+
         let mut matched_method = None;
         for &m in &methods {
             let needle = format!("Route::{m}(");
-            if let Some(pos) = line.find(&needle) {
+            if let Some(pos) = find(&needle) {
                 matched_method = Some((m.to_uppercase(), pos + needle.len()));
                 break;
             }
+        }
+
+        // `Route::middleware('auth')->get(`: the verb is further down the chain.
+        let chained = matched_method.is_none() && trimmed.starts_with("Route::");
+        if chained {
+            matched_method = methods
+                .iter()
+                .filter_map(|m| {
+                    let needle = format!("->{m}(");
+                    let pos = find_top_level(&statement, &needle)?;
+                    Some((m.to_uppercase(), pos + needle.len()))
+                })
+                .min_by_key(|(_, after_paren)| *after_paren);
         }
 
         let Some((method, after_paren_idx)) = matched_method else {
             continue;
         };
 
-        let call_content = &line[after_paren_idx..];
+        // A name or uri prefix set before the verb is not put together here, so such a route
+        // is left out.
+        let prefixed = chained
+            && (["Route::name(", "Route::as(", "Route::prefix("]
+                .iter()
+                .any(|call| trimmed.starts_with(call))
+                || ["->name(", "->as(", "->prefix("].iter().any(|call| {
+                    find_top_level(&statement, call).is_some_and(|pos| pos < after_paren_idx)
+                }));
+        if prefixed {
+            continue;
+        }
+
+        // The name belongs to the verb's own statement: the search starts at its `(`.
+        let name_marker = "->name(";
+        let call_start = after_paren_idx - 1;
+        let name_pos =
+            find_top_level(&statement[call_start..], name_marker).map(|pos| call_start + pos);
+
+        let mut call_content = &statement[after_paren_idx..];
+        // `match` takes its list of verbs before the uri.
+        if method == "MATCH"
+            && let Some(verbs) = call_content.trim_start().strip_prefix('[')
+        {
+            let Some((_, rest)) = verbs.split_once(']') else {
+                continue;
+            };
+            let Some(rest) = rest.trim_start().strip_prefix(',') else {
+                continue;
+            };
+            call_content = rest;
+        }
         let Some((uri, remainder)) = extract_string_literal(call_content) else {
             continue;
         };
@@ -376,12 +506,13 @@ pub fn parse_route_file(file_path: &Path, content: &str) -> Vec<RouteDefinition>
             }
         }
 
-        let name_marker = "->name(";
-        if let Some(name_pos) = line.find(name_marker) {
-            let after_name = &line[name_pos + name_marker.len()..];
+        if let Some(name_pos) = name_pos {
+            let after_name = &statement[name_pos + name_marker.len()..];
             if let Some((name, _)) = extract_string_literal(after_name) {
-                let too_long = |text: &str| text.len() > MAX_ROUTE_FIELD_BYTES;
-                if too_long(&name) || too_long(&uri) || action.as_deref().is_some_and(too_long) {
+                // A newline means a quote left open ran into the next line.
+                let refused =
+                    |text: &str| text.len() > MAX_ROUTE_FIELD_BYTES || text.contains('\n');
+                if refused(&name) || refused(&uri) || action.as_deref().is_some_and(refused) {
                     continue;
                 }
                 routes.push(RouteDefinition {
@@ -602,6 +733,122 @@ Route::delete('/users/{id}', 'UserController@destroy')->name('users.destroy');
         assert_eq!(
             completions,
             vec!["users.destroy", "users.index", "users.store"]
+        );
+    }
+
+    fn names_uris_and_lines(content: &str) -> Vec<(String, String, String, usize)> {
+        parse_route_file(Path::new("routes/web.php"), content)
+            .into_iter()
+            .map(|route| (route.name, route.method, route.uri, route.line))
+            .collect()
+    }
+
+    fn expected(
+        name: &str,
+        method: &str,
+        uri: &str,
+        line: usize,
+    ) -> (String, String, String, usize) {
+        (name.into(), method.into(), uri.into(), line)
+    }
+
+    #[test]
+    fn test_a_name_on_a_later_line_is_read() {
+        let content = "<?php\nRoute::get('/a', [C::class, 'i'])\n    ->middleware('auth') // don't cache\n\n    // ->name('old')\n    ->name('a.index');\nRoute::get('/b', 'C@b');\n";
+        assert_eq!(
+            names_uris_and_lines(content),
+            vec![expected("a.index", "GET", "/a", 2)]
+        );
+    }
+
+    #[test]
+    fn test_a_verb_after_other_calls_is_read() {
+        let content = "<?php\nRoute::middleware('auth')->get('/a', 'C@a')->name('a');\nRoute::middleware(['web'])\n    ->post('/b', 'C@b')\n    ->name('b');\nRoute::name('admin.')->get('/c', 'C@c')->name('c');\n";
+        assert_eq!(
+            names_uris_and_lines(content),
+            vec![
+                expected("a", "GET", "/a", 2),
+                expected("b", "POST", "/b", 3),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_a_route_in_a_group_under_a_chain_is_read_once() {
+        let content = "<?php\nRoute::middleware('auth')\n    ->group(fn () => Route::get('/a', 'C@a')->name('a'));\n";
+        assert_eq!(
+            names_uris_and_lines(content),
+            vec![expected("a", "GET", "/a", 3)]
+        );
+    }
+
+    #[test]
+    fn test_a_match_route_is_read() {
+        let content = "<?php\nRoute::match(['get', 'post'], '/a', 'C@a')->name('a');\n";
+        assert_eq!(
+            names_uris_and_lines(content),
+            vec![expected("a", "MATCH", "/a", 2)]
+        );
+    }
+
+    #[test]
+    fn test_an_as_prefix_before_the_verb_leaves_the_route_out() {
+        let content =
+            "<?php\nRoute::middleware('auth')->as('admin.')->get('/c', 'C@c')->name('c');\n";
+        assert_eq!(names_uris_and_lines(content), vec![]);
+    }
+
+    #[test]
+    fn test_a_name_after_a_semicolon_is_not_the_earlier_routes() {
+        let content = "<?php\nRoute::get('/a', 'C@a'); Route::get('/b', 'C@b')\n    ->name('b');\nRoute::get('/c'); Route::get('/d')->name('d');\n";
+        assert_eq!(names_uris_and_lines(content), vec![]);
+    }
+
+    #[test]
+    fn test_a_quote_left_open_over_lines_gives_no_route() {
+        let content = "<?php\nRoute::get('/a\n    ->where(')\n    ->name('a');\nRoute::get('/b')\n    ->name('b\n    ->c');\n";
+        assert_eq!(names_uris_and_lines(content), vec![]);
+    }
+
+    #[test]
+    fn test_a_block_comment_is_passed_over() {
+        let content = "<?php\nRoute::get('/a') /* don't ->name('old') */\n    ->name('a');\nRoute::get('/b')\n    ->middleware('x') /* ->name('b');\n";
+        assert_eq!(
+            names_uris_and_lines(content),
+            vec![expected("a", "GET", "/a", 2)]
+        );
+    }
+
+    #[test]
+    fn test_a_uri_prefix_before_the_verb_leaves_the_route_out() {
+        let content = "<?php\nRoute::prefix('admin')->get('/a', 'C@a')->name('a');\nRoute::middleware('auth')\n    ->prefix('admin')\n    ->get('/b', 'C@b')\n    ->name('b');\n";
+        assert_eq!(names_uris_and_lines(content), vec![]);
+    }
+
+    #[test]
+    fn test_an_attribute_is_not_a_comment() {
+        let content =
+            "<?php\nRoute::get('/user', fn (#[CurrentUser] User $user) => $user)->name('user');\n";
+        assert_eq!(
+            names_uris_and_lines(content),
+            vec![expected("user", "GET", "/user", 2)]
+        );
+    }
+
+    #[test]
+    fn test_a_name_after_the_group_closes_is_not_the_inner_routes() {
+        let joined = "<?php\nRoute::middleware('auth')->group(fn () =>\nRoute::get('/a', 'C@a'))\n->name('x');\n";
+        assert_eq!(names_uris_and_lines(joined), vec![]);
+        let one_line = "<?php\nRoute::middleware('auth')->group(fn () => Route::get('/a', 'C@a'))->name('x');\n";
+        assert_eq!(names_uris_and_lines(one_line), vec![]);
+    }
+
+    #[test]
+    fn test_a_one_line_group_with_a_chain_below_keeps_its_route() {
+        let content = "<?php\nRoute::middleware('auth')->group(fn () => Route::get('/a', 'C@a')->name('a'))\n    ->middleware('x');\nRoute::middleware('auth')->group(fn () => Route::get('/b', 'C@b'))\n    ->name('x');\n";
+        assert_eq!(
+            names_uris_and_lines(content),
+            vec![expected("a", "GET", "/a", 2)]
         );
     }
 
