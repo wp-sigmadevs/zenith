@@ -1,17 +1,19 @@
-## Handoff — Zenith — 2026-12-30, morning (office, after the night at home)
+## Handoff — Zenith — 2026-12-30, afternoon (office)
 
 The only brief. The one before it, with the full history of steps 1 to 5: `git show 2781dd9125:.claude/handoff-724b80b2-cfbf-43ce-b435-a35f30841c86.md`.
 
 ### Resume With
 
-> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1` (`git fetch`, then compare with `origin/ui/boards-batch-1`). Steps 1 to 5, the npx point and the scripts and workflow of step 6 are done and reviewed. Next: a trial Intel build and a production build on GitHub, both only on the owner's yes.
+> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1` (`git fetch`, then compare with `origin/ui/boards-batch-1`). TODO and Problems part two are done, reviewed and pushed (`92b3311db4`). Next: download the DMGs of build 52725669043, look at both panels on screen, then ux-reviewer.
 
 ### Start With
 
-`git status --short`, `git log --oneline origin/ui/boards-batch-1..HEAD` (this brief and the notes are a local commit unless pushed since), `df -h ~` (39 GiB free on 2026-12-30; runs need 30).
+`git status --short`, `git log --oneline origin/ui/boards-batch-1..HEAD`, `gh run view 52725669043 -R wp-sigmadevs/zenith`. If a leg is "cancelled" with 0 steps: `gh run rerun 52725669043 --failed -R wp-sigmadevs/zenith`.
 
 ### Done
 
+- 2026-12-30 afternoon, pushed `63fb66695e..92b3311db4`: Laravel route parser `263de2bf4f`; sidebar recent list asks which window `c2fd1acdf9`; TODO part two `14a8f21bdb`; Problems engine `2bbeb99487`, screen `4ee1e98b84`, last fixes `git log 763f36da41..92b3311db4`; empty editor page kept out of the terminal panel `67938b98f0`; plans `763f36da41`. Opus reviews: SHIP on all. File > Open Recent asks which window: `264e85e372`.
+- Intel build works: run 52683201091 (`422eced97b`), both DMGs; the Intel app started on the runner. One colleague has the link.
 - 2026-12-30 morning: `02e2e4e384` Intel Mac build (plan A2, A3, script tests of A4; switch `.github/publish-intel` = `beta`), Opus round 1 SHIP with one SHOULD, fixed, round 2 SHIP. `daa9138af8` Claude started with npx, Opus SHIP. GitHub run 52678566439 on the same tree: 1,755 passed, 0 failed, clippy, app check and release script tests green.
 - Step 4, red proof of the first-round review fixes: 26 removals, 25 caught by a test. The 26th was the Laravel focus code, see "Rejected".
 - Step 5: quit, restart and closing a window or project use the check of closing a tab (`2b1ebb3383`). Docs: `349c3cb00c`.
@@ -20,25 +22,30 @@ The only brief. The one before it, with the full history of steps 1 to 5: `git s
 
 ### In Flight
 
-- Red proof of `daa9138af8`: `63f4a95f4c` on `test/batch-2026-12-29-red`. It must fail in `claude_package_counts_only_when_it_is_what_runs` and `programs_ask_by_what_they_are` only.
+- Production build 52725669043 (`92b3311db4`, profile `release`, both Macs). The Apple Silicon leg found no free Mac and must be started again after the Intel leg ends.
+- A second private item, office Mac only (`git worktree list`, `.git/zenith-private/`). Do not push, merge or describe it; ask the owner.
 - `wip/number-field-saves` (`18549e49fd`): local on the home Mac, NOT for push or merge, on hold. See "Rejected".
-- Later: Local History, Scratches, Agent review, dialog chunk C. Merge into `ui/00-design-tokens` on the owner's word. Beta.5 on hold.
+- Later: framework panels part two, Local History, Scratches, Agent review, dialog chunk C. Merge into `ui/00-design-tokens` on the owner's word. Beta.5 on hold.
 
 ### Order of work
 
 1 to 5. Done.
-6. Intel Mac, plan `project-docs/plan/ui/feedback/2026-12-29-intel-mac-and-windows-plan.md`. Left: A4 item 3, `gh workflow run build-mac-dmg.yml --ref <branch> -f arch=x86_64 -f profile=release-dmg-test`, then `arch=both` with `profile=release` (needs a yes), before any tag: with the switch on `beta` a failed Intel leg holds the release. Then README lines 24, 100 and 142 with the first release that has an Intel file. Tester: a MacBook Pro 15" mid 2015 with macOS 12; send a checklist with the file. No Intel DMG to anyone without A1 (`562b73e94e`) in it.
+6. Intel Mac, plan `project-docs/plan/ui/feedback/2026-12-29-intel-mac-and-windows-plan.md`: builds. With the switch on `beta` a failed Intel leg holds the release. Left: README lines 24, 100 and 142 with the first release that has an Intel file. Tester: a MacBook Pro 15" mid 2015 with macOS 12; send a checklist with the file. No Intel DMG to anyone without A1 (`562b73e94e`) in it.
 7. Windows: only the plan so far. Show the owner before pushing the trial compile.
-8. Ask for a production build, then look at it: side docks at 240 to 360 px, light theme, keyboard, VoiceOver, boards, and the quit question. Then ux-reviewer.
+8. Look at the production build: side docks at 240 to 360 px, light theme, keyboard, VoiceOver, boards, and the quit question. Then ux-reviewer.
 
 **Rules**
 - No Rust on the office Mac (only `rustfmt`). The home Mac runs tests locally.
 - Pushes to `test/batch-2026-12-29` and its `-red` branch are allowed without asking (they start `zenith-tests.yml`). `ui/boards-batch-1`, production builds and merges need a yes each time; the yes of 2026-12-30 is used.
+- Red proof: `-red` now goes green when every test in `.red/expected-*.txt` fails with its fix taken out (workflow in `161757cfa7`).
+- `recent_projects` or `title_bar` in the same clippy run as `workspace` fails with "Mock not covered": only the crate selection, not the code.
 - A GitHub job that finds no free Mac in 15 minutes is "cancelled" with 0 steps: `gh run rerun <id> --failed -R wp-sigmadevs/zenith`.
 - The commit hook reads the message literally: use `-F <file>`, not a shell variable in `-m`.
 
 ### Decisions Made (owner)
 
+- 2026-12-30: the older command "PHPCBF: fix the whole file" uses the safe path of Fix All; it leaves files with mixed line endings or not in UTF-8 alone. With no editor open Problems says "No file is open.". The empty editor page is for centre panes only (`pane.rs`).
+- 2026-12-30: opening a recent project asks which window from every list; "Don't ask again" is undone in Tools > Confirm Window to Open Project In.
 - 2026-12-30: remove the Laravel focus code (yes, then put back after the review); start step 5; run the review; push once it passed.
 - 2026-12-29: quit uses the tab's check (all four terminal questions yes). An idle Claude or Codex does not ask at quit; Enter stays Quit there.
 - 2026-12-29: Intel Mac build in the next update; a failed Intel build holds the release while Intel is on the page. Windows is its own project: no release without a tester, no certificate yet.
@@ -64,11 +71,12 @@ The only brief. The one before it, with the full history of steps 1 to 5: `git s
 
 ### Blockers
 
-none. The on-screen check waits for a production build.
+none.
 
 ### Worktrees
 
-none (main checkout only, `git worktree list` on 2026-12-30). Local branches without a remote: `wip/number-field-saves` (above) and `ui-07b-b4-r3` (`e7498a8635`, not looked at).
+- One private worktree on the office Mac, with uncommitted changes. Keep it.
+- Local branches without a remote: the private ones (office Mac), `wip/number-field-saves` and `ui-07b-b4-r3` (home Mac).
 
 ### Files Touched
 
@@ -76,6 +84,8 @@ none (main checkout only, `git worktree list` on 2026-12-30). Local branches wit
 
 ### Measurements
 
+- GitHub run 52722842298 (code of `92b3311db4`), passed: inspections 153, Problems 73, TODO 102; clippy and app check green. Run 52718751098: workspace 383. Run 52713110929: Laravel 74, recent_projects 53.
+- Red proof 52713842528: 70 tests of TODO, Laravel, recent projects and `pane.rs` failed as listed. Red proof 52723447154 (Problems): all but one listed test proven; `a_stopped_git_run_keeps_its_reason_after_another_run` did not fail because the wrong line was taken out (`inspect.rs:571` is the one).
 - Home Mac, code of `f0c08ba071` (only docs after it), passed/failed: terminal_view 260/0, zenith_laravel 62/0, zenith_todo 48/0; clippy on the three with `--all-targets -- -D warnings` rc=0; `cargo check -p zenith` rc=0.
 - workspace 382/0 at `2b1ebb3383`; that crate was not touched after it. Problems 41/0, WordPress 61/0, Next.js 56/0 in step 4; not touched since.
 - Red before the review fixes: terminal_view 2 failed, zenith_laravel 1, zenith_todo 1 (old condition put back), each on its own assertion.
@@ -110,7 +120,11 @@ none (main checkout only, `git worktree list` on 2026-12-30). Local branches wit
 
 ### Issues
 
-- **UNKNOWN:** whether the Intel app builds, whether the runner has Rosetta (without it the app is only warned about, not started), and whether the release job's token lists drafts ("Refuse to keep a withdrawn Intel file").
+- **UNKNOWN:** TODO and Problems part two have not been seen on screen. In the older build `422eced97b` start, trust, project tree, both panels and restore after a restart looked right; terminal use, the framework panels, Settings, the light theme and narrow docks were not reached because the office Mac was overloaded.
+- **BROKEN:** in a theme opened without WordPress, `add_action()` and the like are "not found" (PHPantom without WordPress stubs). Fix: not done.
+- **RISK:** tests `run_fix` (7 of them) still use the old in-place code, which only tests compile now. Fix: rewrite them, owner's word.
+- **RISK:** in Problems the hidden count of a git scope comes from its run, not from later saves.
+- **UNKNOWN:** whether the release job's token lists drafts ("Refuse to keep a withdrawn Intel file").
 - **RISK, minor:** `node --require x …/claude-code/cli.js` and `bun run` are not seen as Claude, so quit asks once too often.
 - **RISK:** quit says nothing about Codex or Gemini without a known tab title, also while they work, nor about terminals in the agent panel. Fix: not done.
 - **UNKNOWN:** nothing of this batch has been seen on screen; nothing ran on Linux or Windows. "Forked without exec" on Linux has never run.
@@ -120,4 +134,4 @@ none (main checkout only, `git worktree list` on 2026-12-30). Local branches wit
 - **RISK, rare:** a closed tab's last folder can be old or another tab's (`pty_info.rs`, `load`); `zenith_foreground_program` can read old arguments after `exec` (autosaved text only); with equal hook lines or problems the selection can land on the wrong twin.
 - **BROKEN (older):** a click in and out of a number field on a project page writes the value to the project file; decimal fields accept `NaN`; a number typed right after an arrow-key step can be lost. Fix: on hold.
 - **BROKEN (minor):** "1 routes" in the Laravel and Next.js panels; Welcome says "Node" for a Next.js project without `next.config.js`. Fix: next batch.
-- **Open, older:** Laravel's route parser misses multi-line `->name()`, `Route::middleware(..)->get`, `resource`, `match`; Next.js reads only `app/` and `src/app/` at the folder root; TODO: saving during a full scan can bring old rows back; toolbars do not wrap in a side dock; `mcp_servers_page.rs:91` has no file in its row id; `key_hint_text` shows only the first keystroke; a `ToolSwitch` without a label has an empty accessible name; `cargo fmt --all -- --check` fails in `agent_ui`, `go_to_line` and `ui`.
+- **Open, older:** Laravel's route parser misses `Route::resource` and group prefixes; Next.js reads only `app/` and `src/app/` at the folder root; toolbars do not wrap in a side dock; `mcp_servers_page.rs:91` has no file in its row id; `key_hint_text` shows only the first keystroke; a `ToolSwitch` without a label has an empty accessible name; `cargo fmt --all -- --check` fails in `agent_ui`, `go_to_line` and `ui`.

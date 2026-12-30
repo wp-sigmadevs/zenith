@@ -37,6 +37,8 @@ Xcode notes from the work machine:
 
 ## 2. State
 
+**Update 2026-12-30 (office, afternoon):** TODO and Problems part two (run and stop per scope, Fix All with undo, quick fixes, since-branch banner), the window question in every recent list, the Laravel route parser and the empty page behind a starting terminal are reviewed, green on GitHub and pushed (`92b3311db4`). Intel Mac builds work. A production build of this commit was started (52725669043); nothing of it has been seen on screen yet.
+
 **Update 2026-12-30 (office, morning):** the release workflow builds a DMG for Intel Macs too, behind `.github/publish-intel` (now `beta`); it has not run yet. Everything on `ui/boards-batch-1` is reviewed and green on GitHub (run 52678566439). Next, on the owner's yes: a trial Intel build, then a production build and the on-screen check.
 
 **Update 2026-12-30 (home, night):** the red TODO test and all review findings are fixed, the fixes of Problems, TODO and the three panels have their red proof, and quitting asks by the same check as closing a terminal tab (`2b1ebb3383`). Reviewed (Opus, two rounds, SHIP), fixes in `853f255532`, `8d9eb8f442`, `f0c08ba071`; pushed on the owner's word. Nothing seen on screen yet.
