@@ -494,6 +494,8 @@ pub struct ProblemsPanel {
     /// The files of the inspections seen, sorted.
     inspected: Vec<PathBuf>,
     active_file: Option<PathBuf>,
+    /// An editor is active, which may hold a new file without a path.
+    has_editor: bool,
     /// Files whose diagnostics changed while the running inspection ran.
     changed_in_run: HashSet<ProjectPath>,
     /// The PHPCS standard of the project, read off the main thread.
@@ -619,6 +621,7 @@ impl ProblemsPanel {
             older_hidden: 0,
             inspected: Vec::new(),
             active_file: None,
+            has_editor: false,
             changed_in_run: HashSet::new(),
             phpcs_label: None,
             #[cfg(test)]
@@ -723,6 +726,7 @@ impl ProblemsPanel {
             let problems = collect(&buffer.read(cx).snapshot());
             (!problems.is_empty()).then(|| FileNode::new(path, problems))
         });
+        self.has_editor = self.active_buffer(cx).is_some();
         self.active_file = self
             .active_buffer(cx)
             .and_then(|buffer| buffer.read(cx).project_path(cx))
@@ -961,6 +965,7 @@ impl ProblemsPanel {
         match self.tab {
             // Problems exist, but the switches or the filter hide them all.
             _ if !self.files().is_empty() => "No problems match the filters.",
+            Tab::File if !self.has_editor => "No file is open.",
             Tab::File => "No problems in this file.",
             tab if self.loading && self.nodes_tab != Some(tab) => "Loading…",
             _ => "No errors in the project.",
@@ -2583,7 +2588,7 @@ mod tests {
     async fn the_messages_are_exposed_as_status(cx: &mut TestAppContext) {
         let (fixture, cx) = fixture(cx).await;
         open_panel(&fixture, cx);
-        assert_eq!(status_labels(cx), ["No problems in this file."]);
+        assert_eq!(status_labels(cx), ["No file is open."]);
         open_file(&fixture, cx, "/p/a.rs").await;
         assert!(status_labels(cx).is_empty());
         set_filter(&fixture, cx, "zzz");

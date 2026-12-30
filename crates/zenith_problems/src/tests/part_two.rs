@@ -849,6 +849,20 @@ async fn alt_enter_twice_fixes_the_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_new_file_without_a_path_is_an_open_file(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(cx).await;
+    open_panel(&fixture, cx);
+    assert_eq!(status_labels(cx), ["No file is open."]);
+    fixture.workspace.update_in(cx, |workspace, window, cx| {
+        let buffer = cx.new(|cx| language::Buffer::local("", cx));
+        let editor = cx.new(|cx| Editor::for_buffer(buffer, None, window, cx));
+        workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(status_labels(cx), ["No problems in this file."]);
+}
+
+#[gpui::test]
 async fn a_closed_quick_fix_menu_leaves_nothing_to_fix(cx: &mut TestAppContext) {
     let (fixture, cx) = inspecting(cx, false).await;
     cx.executor().allow_parking();
