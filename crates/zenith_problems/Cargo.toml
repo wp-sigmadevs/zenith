@@ -41,3 +41,4 @@ serde_json.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
 workspace = { workspace = true, features = ["test-support"] }
+zenith_inspections = { workspace = true, features = ["test-support"] }

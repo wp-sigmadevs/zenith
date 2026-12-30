@@ -2,24 +2,28 @@
 //! scoped to the current file or the project, with severity switches, a filter and grouping.
 //! Not a wrapper of the diagnostics multibuffer: that view is an editor, this is a list.
 
+mod inspect;
 mod inspection_widget;
+mod quick_fix;
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
+    time::Duration,
 };
 
 use editor::Editor;
 use file_icons::FileIcons;
 use gpui::{
-    Action, AnyElement, App, AppContext as _, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, IntoElement, ParentElement, Pixels, Render, Role, ScrollStrategy,
-    SharedString, Styled, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, actions,
-    px, uniform_list,
+    Action, AnyElement, App, AppContext as _, AsyncApp, Context, Div, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, IntoElement, ParentElement, Pixels, Render, Role,
+    ScrollStrategy, SharedString, Styled, Subscription, Task, UniformListScrollHandle, WeakEntity,
+    Window, actions, px, uniform_list,
 };
 use language::BufferSnapshot;
+use project::trusted_worktrees::{TrustedWorktrees, TrustedWorktreesEvent};
 use project::{Project, ProjectItem as _, ProjectPath};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use text::Point;
 use ui::{ContextMenu, IconPosition, PopoverMenu, Tooltip, prelude::*};
 use util::ResultExt as _;
@@ -27,6 +31,7 @@ use workspace::{
     Workspace,
     dock::{DockPosition, Panel, PanelEvent, RailsActive},
 };
+use zenith_inspections::{Analyzer, InspectionRun};
 use zenith_ui::{
     Count, FocusRingExt as _, ToolSwitch,
     field::{Select, TextField},
@@ -48,11 +53,22 @@ actions!(
         ExpandAll,
         /// Collapses every file in the Problems tool window.
         CollapseAll,
+        /// Opens the quick-fix menu of the selected problem.
+        ShowQuickFixes,
+        /// Runs the analyzers on the scope the Problems tool window shows.
+        RunScope,
+        /// Fixes every file of the Problems list that PHPCBF can fix.
+        FixAll,
+        /// Fixes the file of the selected problem, from its open quick-fix menu.
+        FixFromQuickFixes,
     ]
 );
 
 /// The Project scope opens one buffer per file with errors; this bounds that memory.
 const MAX_FILES: usize = 200;
+
+/// Diagnostics that arrive within this of a refresh wait for the next one.
+const REFRESH_DELAY: Duration = Duration::from_millis(250);
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
@@ -64,6 +80,20 @@ pub fn init(cx: &mut App) {
         });
         workspace.register_action(|workspace, _: &ShowProjectErrors, window, cx| {
             show_tab(workspace, Tab::Project, window, cx);
+        });
+        workspace.register_action(|workspace, _: &RunScope, window, cx| {
+            on_panel(workspace, window, cx, ProblemsPanel::run_if_able);
+        });
+        workspace.register_action(|workspace, _: &FixAll, window, cx| {
+            let shown = workspace
+                .panel::<ProblemsPanel>(cx)
+                .is_some_and(|panel| panel.read(cx).active);
+            // Nothing is fixed that the user cannot see listed.
+            if shown {
+                on_panel(workspace, window, cx, ProblemsPanel::fix_all_if_able);
+            } else {
+                workspace.focus_panel::<ProblemsPanel>(window, cx);
+            }
         });
         let Some(window) = window else {
             return;
@@ -89,11 +119,27 @@ fn show_tab(workspace: &mut Workspace, tab: Tab, window: &mut Window, cx: &mut C
     }
 }
 
+/// Acts on the panel after the workspace update this is called in, which the act needs too.
+fn on_panel(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+    act: fn(&mut ProblemsPanel, &mut Window, &mut Context<ProblemsPanel>),
+) {
+    if let Some(panel) = workspace.panel::<ProblemsPanel>(cx) {
+        panel.update(cx, |_, cx| cx.defer_in(window, act));
+    }
+}
+
 /// The scope. Its index picks the scope's severity switches.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
     File,
     Project,
+    /// Findings of the last "since branch" run.
+    Since,
+    /// Findings of the last "changed files" run.
+    Changed,
 }
 
 impl Tab {
@@ -101,6 +147,17 @@ impl Tab {
         match self {
             Tab::File => "Current File",
             Tab::Project => "Project",
+            Tab::Since => "Since branch",
+            Tab::Changed => "Changed files (git)",
+        }
+    }
+
+    /// Which of the two git scopes this is.
+    fn git_index(self) -> Option<usize> {
+        match self {
+            Tab::File | Tab::Project => None,
+            Tab::Since => Some(0),
+            Tab::Changed => Some(1),
         }
     }
 }
@@ -169,6 +226,8 @@ struct Problem {
     source: Option<SharedString>,
     /// A greyed-out hint (unused code); the inspection widget does not count it as a warning.
     unnecessary: bool,
+    /// PHPCS said that PHPCBF can fix it.
+    fixable: bool,
     /// The message and the rule in lower case, for the filter.
     search: String,
 }
@@ -187,6 +246,41 @@ fn problems_label(count: usize) -> String {
         1 => "1 problem".to_string(),
         count => format!("{count} problems"),
     }
+}
+
+/// `text` for the screen: control, invisible and bidirectional characters are escaped.
+// ponytail: the copy of `zenith_welcome`'s open dialog, which this crate does not depend
+// on; share it when a third place needs it.
+fn visible(text: &str) -> String {
+    let mut shown = String::new();
+    let mut characters = text.chars().peekable();
+    let mut previous = '"';
+    while let Some(character) = characters.next() {
+        let hidden_joiner = matches!(character, '\u{200c}' | '\u{200d}')
+            && (previous.is_ascii() || characters.peek().is_none_or(char::is_ascii));
+        previous = character;
+        match character {
+            _ if hidden_joiner => shown.extend(character.escape_unicode()),
+            '\u{ad}'
+            | '\u{34f}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{3164}'
+            | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e0fff}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}' => shown.extend(character.escape_unicode()),
+            _ if character.is_control() => shown.extend(character.escape_unicode()),
+            _ => shown.push(character),
+        }
+    }
+    shown
 }
 
 /// The analyzer's name as the boards write it.
@@ -319,6 +413,7 @@ pub(crate) fn collect(snapshot: &BufferSnapshot) -> Vec<Problem> {
                 rule,
                 source: diagnostic.source.clone().map(Into::into),
                 unnecessary: diagnostic.is_unnecessary,
+                fixable: zenith_inspections::is_fixable(diagnostic),
                 search: search.to_lowercase(),
             }
         })
@@ -360,7 +455,7 @@ pub struct ProblemsPanel {
     tab: Tab,
     group_by: GroupBy,
     /// Which severities show, by scope and by severity.
-    shown: [[bool; 3]; 2],
+    shown: [[bool; 3]; 4],
     filter_field: Entity<TextField>,
     /// The filter text in lower case.
     filter: String,
@@ -368,6 +463,47 @@ pub struct ProblemsPanel {
     file: Option<FileNode>,
     project_files: Vec<FileNode>,
     project_truncated: bool,
+    /// The list scope the loader serves: the last one shown.
+    list_tab: Tab,
+    /// The list scope `project_files` belongs to.
+    nodes_tab: Option<Tab>,
+    /// Files whose diagnostics changed since they were last read.
+    pending: HashSet<ProjectPath>,
+    /// Changes arrived while the Current File scope was showing.
+    stale: bool,
+    loading: bool,
+    /// The project's inspection run; absent when inspections are switched off.
+    run: Option<Entity<InspectionRun>>,
+    git_runs: [inspect::GitRun; 2],
+    /// The files of the last inspection, and how many problems it has found in them.
+    run_paths: HashSet<ProjectPath>,
+    found: usize,
+    /// Whether the list has a finding that "Fix All" can fix.
+    has_fixable: bool,
+    run_focus: FocusHandle,
+    stop_focus: FocusHandle,
+    fix_focus: FocusHandle,
+    /// Around the Analyzers dropdown, which has no handle of its own.
+    analyzers_focus: FocusHandle,
+    quick_fixes: Option<quick_fix::QuickFixMenu>,
+    /// The file the last quick-fix menu can fix. It outlives the menu, which is closed
+    /// when alt-enter arrives, and the rows may have changed under it.
+    menu_fix: Option<ProjectPath>,
+    /// Findings on unchanged lines left out of the Current File or Project scope.
+    older_hidden: usize,
+    /// The files of the inspections seen, sorted.
+    inspected: Vec<PathBuf>,
+    active_file: Option<PathBuf>,
+    /// Files whose diagnostics changed while the running inspection ran.
+    changed_in_run: HashSet<ProjectPath>,
+    /// The PHPCS standard of the project, read off the main thread.
+    phpcs_label: Option<String>,
+    /// The files of each fix asked for.
+    #[cfg(test)]
+    fixed: Vec<Vec<PathBuf>>,
+    /// The buffers the loader asked for.
+    #[cfg(test)]
+    opened: Vec<ProjectPath>,
     /// Project-wide counts from the diagnostic summaries (no buffers opened).
     error_count: usize,
     warning_count: usize,
@@ -388,8 +524,8 @@ impl ProblemsPanel {
     fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let project = workspace.project().clone();
         cx.subscribe(&project, |this, _, event, cx| {
-            if matches!(event, project::Event::DiagnosticsUpdated { .. }) {
-                this.diagnostics_changed(cx);
+            if let project::Event::DiagnosticsUpdated { paths, .. } = event {
+                this.diagnostics_changed(paths, cx);
             }
         })
         .detach();
@@ -421,6 +557,29 @@ impl ProblemsPanel {
                 cx,
             )
         });
+        let run =
+            zenith_inspections::available(cx).then(|| zenith_inspections::run_state(&project, cx));
+        if let Some(run) = &run {
+            cx.observe(run, Self::run_changed).detach();
+            zenith_inspections::observe_hidden_findings(cx, |this, cx| {
+                let before = this.older_hidden;
+                this.count_hidden(cx);
+                if this.older_hidden != before {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+        if let Some(trust) = TrustedWorktrees::try_get_global(cx) {
+            cx.subscribe(&trust, |this, _, event, cx| {
+                if let TrustedWorktreesEvent::Trusted(store, _) = event
+                    && *store == this.project.read(cx).worktree_store().downgrade()
+                {
+                    this.forget_untrusted(cx);
+                }
+            })
+            .detach();
+        }
         let summary = project.read(cx).diagnostic_summary(false, cx);
         Self {
             project,
@@ -430,12 +589,42 @@ impl ProblemsPanel {
             scroll_handle: UniformListScrollHandle::new(),
             tab: Tab::File,
             group_by: GroupBy::File,
-            shown: [[true, true, true], [true, false, false]],
+            shown: [
+                [true, true, true],
+                [true, false, false],
+                [true, true, true],
+                [true, true, true],
+            ],
             filter_field,
             filter: String::new(),
             file: None,
             project_files: Vec::new(),
             project_truncated: false,
+            list_tab: Tab::Project,
+            nodes_tab: None,
+            pending: HashSet::new(),
+            stale: false,
+            loading: false,
+            run,
+            git_runs: Default::default(),
+            run_paths: HashSet::new(),
+            found: 0,
+            has_fixable: false,
+            run_focus: cx.focus_handle(),
+            stop_focus: cx.focus_handle(),
+            fix_focus: cx.focus_handle(),
+            analyzers_focus: cx.focus_handle(),
+            quick_fixes: None,
+            menu_fix: None,
+            older_hidden: 0,
+            inspected: Vec::new(),
+            active_file: None,
+            changed_in_run: HashSet::new(),
+            phpcs_label: None,
+            #[cfg(test)]
+            fixed: Vec::new(),
+            #[cfg(test)]
+            opened: Vec::new(),
             error_count: summary.error_count,
             warning_count: summary.warning_count,
             counts: [Some(0); 3],
@@ -453,13 +642,27 @@ impl ProblemsPanel {
     fn files(&self) -> &[FileNode] {
         match self.tab {
             Tab::File => self.file.as_slice(),
-            Tab::Project => &self.project_files,
+            tab if self.nodes_tab == Some(tab) => &self.project_files,
+            _ => &[],
         }
     }
 
     fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
         self.selected = None;
+        if tab != Tab::File {
+            if self.list_tab != tab {
+                self.list_tab = tab;
+                self.nodes_tab = None;
+                self.project_files.clear();
+                self.project_truncated = false;
+                self.load(true, false, cx);
+            } else if self.stale {
+                // A load it replaces may have taken changes it never showed.
+                self.load(self.loading, false, cx);
+            }
+        }
+        self.count_hidden(cx);
         self.rebuild_rows(cx);
     }
 
@@ -477,18 +680,27 @@ impl ProblemsPanel {
         self.shown[self.tab as usize][severity as usize] = shown;
         // Files with warnings only are opened while the warning switch is on.
         if self.tab == Tab::Project && severity == Severity::Warning {
-            self.refresh_project(cx);
+            self.load(self.loading, false, cx);
         }
         self.rebuild_rows(cx);
     }
 
-    fn diagnostics_changed(&mut self, cx: &mut Context<Self>) {
+    fn diagnostics_changed(&mut self, paths: &[ProjectPath], cx: &mut Context<Self>) {
         let summary = self.project.read(cx).diagnostic_summary(false, cx);
         self.error_count = summary.error_count;
         self.warning_count = summary.warning_count;
+        self.pending.extend(paths.iter().cloned());
+        if self.running(cx) {
+            self.changed_in_run.extend(paths.iter().cloned());
+        }
         self.refresh_file(cx);
-        if self.active {
-            self.refresh_project(cx);
+        if !self.active {
+            return;
+        }
+        if self.tab == Tab::File {
+            self.stale = true;
+        } else if !self.loading {
+            self.load(false, true, cx);
         }
     }
 
@@ -511,45 +723,161 @@ impl ProblemsPanel {
             let problems = collect(&buffer.read(cx).snapshot());
             (!problems.is_empty()).then(|| FileNode::new(path, problems))
         });
+        self.active_file = self
+            .active_buffer(cx)
+            .and_then(|buffer| buffer.read(cx).project_path(cx))
+            .and_then(|path| self.project.read(cx).absolute_path(&path, cx));
+        if self.tab == Tab::File {
+            self.count_hidden(cx);
+        }
         self.rebuild_rows(cx);
     }
 
-    fn refresh_project(&mut self, cx: &mut Context<Self>) {
-        let summaries = self
-            .project
-            .read(cx)
-            .diagnostic_summaries(false, cx)
-            .map(|(path, _, summary)| (path, summary.error_count, summary.warning_count));
-        let warnings = self.shown[Tab::Project as usize][Severity::Warning as usize];
-        let (paths, truncated) = project_paths(summaries, warnings, MAX_FILES);
-        let opens: Vec<_> = paths
+    /// Reloads the list scope. `all` reads every file again, not only the changed and new
+    /// ones. `timed` waits after the load, so that a burst of changes costs one more load.
+    /// Replacing the task ends the load before it; no two run at once.
+    fn load(&mut self, all: bool, timed: bool, cx: &mut Context<Self>) {
+        self.stale = false;
+        self.loading = true;
+        self.project_task = cx.spawn(async move |this, cx| {
+            let (mut all, mut timed) = (all, timed);
+            loop {
+                if Self::load_once(&this, all, cx).await.is_none() {
+                    break;
+                }
+                if timed {
+                    cx.background_executor().timer(REFRESH_DELAY).await;
+                }
+                let more = this.update(cx, |this, cx| {
+                    let more = !this.pending.is_empty() && this.tab != Tab::File;
+                    if !more {
+                        this.loading = false;
+                        this.stale = !this.pending.is_empty();
+                        this.count_hidden(cx);
+                        // A git scope waits for this before saying it found nothing.
+                        cx.notify();
+                    }
+                    more
+                });
+                if !more.unwrap_or(false) {
+                    break;
+                }
+                (all, timed) = (false, true);
+            }
+        });
+    }
+
+    /// Opens the files to read one after another. `None` when the panel is gone.
+    async fn load_once(this: &WeakEntity<Self>, all: bool, cx: &mut AsyncApp) -> Option<()> {
+        let (tab, paths, truncated, to_open) =
+            this.update(cx, |this, cx| this.plan_load(all, cx)).ok()?;
+        let mut fresh = HashMap::new();
+        for path in to_open {
+            let open = this
+                .update(cx, |this, cx| {
+                    #[cfg(test)]
+                    this.opened.push(path.clone());
+                    this.project
+                        .update(cx, |project, cx| project.open_buffer(path.clone(), cx))
+                })
+                .ok()?;
+            let Some(buffer) = open.await.log_err() else {
+                continue;
+            };
+            let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+            let tools_only = tab.git_index().is_some();
+            let problems = cx
+                .background_spawn(async move {
+                    let mut problems = collect(&snapshot);
+                    if tools_only {
+                        problems.retain(|problem| {
+                            matches!(problem.source.as_deref(), Some("phpcs" | "phpstan"))
+                        });
+                    }
+                    problems
+                })
+                .await;
+            fresh.insert(path, problems);
+        }
+        this.update(cx, |this, cx| {
+            this.apply_load(tab, paths, truncated, fresh, cx)
+        })
+        .ok()
+    }
+
+    /// The files of the list scope, and whether some were left out.
+    fn list_paths(&self, cx: &App) -> (Vec<ProjectPath>, bool) {
+        let summaries = self.project.read(cx).diagnostic_summaries(false, cx);
+        match self.list_tab.git_index() {
+            None => {
+                let summaries = summaries
+                    .map(|(path, _, summary)| (path, summary.error_count, summary.warning_count));
+                let warnings = self.shown[Tab::Project as usize][Severity::Warning as usize];
+                project_paths(summaries, warnings, MAX_FILES)
+            }
+            // Only what the analyzers found, in the files of that run.
+            Some(ix) => {
+                let inspected = &self.git_runs[ix].paths;
+                let tools = [Analyzer::Phpcs.server_id(), Analyzer::Phpstan.server_id()];
+                let summaries = summaries
+                    .filter(|(path, server, _)| tools.contains(server) && inspected.contains(path))
+                    .map(|(path, _, summary)| (path, summary.error_count, summary.warning_count));
+                project_paths(summaries, true, MAX_FILES)
+            }
+        }
+    }
+
+    /// The scope, its files, whether some were left out, and the ones to read.
+    fn plan_load(
+        &mut self,
+        all: bool,
+        cx: &mut Context<Self>,
+    ) -> (Tab, Vec<ProjectPath>, bool, Vec<ProjectPath>) {
+        let tab = self.list_tab;
+        let (paths, truncated) = self.list_paths(cx);
+        let changed = std::mem::take(&mut self.pending);
+        let loaded: HashSet<&ProjectPath> = if !all && self.nodes_tab == Some(tab) {
+            self.project_files.iter().map(|file| &file.path).collect()
+        } else {
+            HashSet::new()
+        };
+        let to_open = paths
+            .iter()
+            .filter(|path| changed.contains(*path) || !loaded.contains(*path))
+            .cloned()
+            .collect();
+        (tab, paths, truncated, to_open)
+    }
+
+    /// Puts the files just read among the ones already held.
+    fn apply_load(
+        &mut self,
+        tab: Tab,
+        paths: Vec<ProjectPath>,
+        truncated: bool,
+        mut fresh: HashMap<ProjectPath, Vec<Problem>>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut held: HashMap<ProjectPath, FileNode> = std::mem::take(&mut self.project_files)
             .into_iter()
-            .map(|path| {
-                let open = self
-                    .project
-                    .update(cx, |project, cx| project.open_buffer(path.clone(), cx));
-                (path, open)
+            .map(|file| (file.path.clone(), file))
+            .collect();
+        if self.nodes_tab != Some(tab) {
+            held.clear();
+        }
+        self.project_files = paths
+            .into_iter()
+            .filter_map(|path| match fresh.remove(&path) {
+                Some(problems) => (!problems.is_empty()).then(|| FileNode::new(path, problems)),
+                None => held.remove(&path),
             })
             .collect();
-        self.project_task = cx.spawn(async move |this, cx| {
-            let mut files = Vec::new();
-            for (path, open) in opens {
-                let Some(buffer) = open.await.log_err() else {
-                    continue;
-                };
-                let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
-                let problems = cx.background_spawn(async move { collect(&snapshot) }).await;
-                if !problems.is_empty() {
-                    files.push(FileNode::new(path, problems));
-                }
-            }
-            this.update(cx, |this, cx| {
-                this.project_files = files;
-                this.project_truncated = truncated;
-                this.rebuild_rows(cx);
-            })
-            .log_err();
-        });
+        self.nodes_tab = Some(tab);
+        self.project_truncated = truncated;
+        if let Some(ix) = tab.git_index() {
+            self.git_runs[ix].hidden = self.hidden_in(ix, cx);
+        }
+        self.rebuild_rows(cx);
     }
 
     fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
@@ -577,7 +905,13 @@ impl ProblemsPanel {
                             .as_deref()
                             .map_or("No analyzer".into(), analyzer_label),
                     ),
-                    GroupBy::Rule => (0, problem.rule.clone().unwrap_or("No rule".into())),
+                    GroupBy::Rule => (
+                        0,
+                        problem
+                            .rule
+                            .as_deref()
+                            .map_or("No rule".into(), |rule| visible(rule).into()),
+                    ),
                 };
                 let by_file = self.group_by == GroupBy::File;
                 groups
@@ -597,9 +931,13 @@ impl ProblemsPanel {
             }
         }
         self.counts = match self.tab {
-            Tab::File => counts.map(Some),
             Tab::Project => [Some(self.error_count), Some(self.warning_count), None],
+            _ => counts.map(Some),
         };
+        self.has_fixable = self
+            .files()
+            .iter()
+            .any(|file| file.problems.iter().any(|problem| problem.fixable));
         self.groups = groups.into_values().collect();
         let mut rows = Vec::new();
         for (group_ix, group) in self.groups.iter().enumerate() {
@@ -616,6 +954,17 @@ impl ProblemsPanel {
         });
         self.selected_id = self.selected.map(|ix| self.row_id(ix));
         cx.notify();
+    }
+
+    /// What a list without rows says.
+    fn empty_text(&self) -> &'static str {
+        match self.tab {
+            // Problems exist, but the switches or the filter hide them all.
+            _ if !self.files().is_empty() => "No problems match the filters.",
+            Tab::File => "No problems in this file.",
+            tab if self.loading && self.nodes_tab != Some(tab) => "Loading…",
+            _ => "No errors in the project.",
+        }
     }
 
     fn row_id(&self, ix: usize) -> RowId {
@@ -785,7 +1134,9 @@ impl ProblemsPanel {
         cx: &mut Context<Self>,
     ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
         cx.listener(move |this, action, window, cx| {
-            if this.focus_handle.is_focused(window) || this.list_focus.is_focused(window) {
+            if (this.focus_handle.is_focused(window) || this.list_focus.is_focused(window))
+                && !this.covered(cx)
+            {
                 handler(this, action, window, cx)
             } else {
                 cx.propagate()
@@ -805,14 +1156,30 @@ impl ProblemsPanel {
                 self.set_collapsed(group_ix, collapsed, cx);
             }
             Some(Row::Problem(group_ix, problem_ix)) => {
-                let (file, problem) = self.problem(group_ix, problem_ix);
-                self.open(file.path.clone(), problem.point, window, cx);
+                let (path, finding) = self.finding(group_ix, problem_ix);
+                self.open(path, finding, window, cx);
             }
             None => {}
         }
     }
 
-    fn open(&self, path: ProjectPath, point: Point, window: &mut Window, cx: &mut App) {
+    /// A row's finding, to be looked up again in the live buffer.
+    fn finding(&self, group_ix: usize, ix: usize) -> (ProjectPath, quick_fix::Finding) {
+        let (file_ix, found_ix) = self.groups[group_ix].items[ix];
+        let file = &self.files()[file_ix];
+        (
+            file.path.clone(),
+            quick_fix::Finding::of(&file.problems, found_ix),
+        )
+    }
+
+    fn open(
+        &self,
+        path: ProjectPath,
+        finding: quick_fix::Finding,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
@@ -825,6 +1192,9 @@ impl ProblemsPanel {
                 if let Some(editor) = editor {
                     cx.update(|window, cx| {
                         editor.update(cx, |editor, cx| {
+                            // Unsaved edits move findings the list still shows at their
+                            // old place.
+                            let point = finding.live_point(editor, cx);
                             editor.go_to_singleton_buffer_point(point, window, cx)
                         })
                     })?;
@@ -878,11 +1248,14 @@ impl ProblemsPanel {
                 let (file, problem) = self.problem(group_ix, ix);
                 let mut label = format!("{}: {}", problem.severity.word(), problem.message);
                 if let Some(rule) = &problem.rule {
-                    label = format!("{label}, rule {rule}");
+                    label = format!("{label}, rule {}", visible(rule));
                 }
                 label = format!("{label}, line {}", problem.point.row + 1);
                 if self.group_by != GroupBy::File {
                     label = format!("{label}, {}", file.name());
+                }
+                if problem.fixable && self.run.is_some() {
+                    label.push_str(", quick fix available");
                 }
                 label
             }
@@ -930,8 +1303,19 @@ impl ProblemsPanel {
                     .into_any_element()
             }
             Row::Problem(group_ix, problem_ix) => {
+                let item = Self::with_quick_fix_click(item, ix, cx);
                 let (file, problem) = self.problem(group_ix, problem_ix);
+                let fixable = problem.fixable && self.run.is_some();
                 let (icon, color) = problem.severity.mark();
+                // The wrench has to stand out from the fill the row has.
+                let colors = cx.theme().colors();
+                let fill = if selected {
+                    T::composite(colors.ghost_element_selected, colors.panel_background)
+                } else {
+                    colors.panel_background
+                };
+                let success = cx.theme().status().success;
+                let wrench = T::readable_on_min(success, fill, T::MIN_ICON_CONTRAST);
                 item.pl(px(38.))
                     .gap(px(8.))
                     .child(
@@ -963,14 +1347,38 @@ impl ProblemsPanel {
                                 this.child(muted(file.name().to_string()))
                             }),
                     )
+                    .when(selected && fixable, |row| {
+                        row.child(
+                            h_flex()
+                                .debug_selector(move || format!("zenith-problems-key-{ix}"))
+                                .flex_none()
+                                .h(rems(18. / 16.))
+                                .px(px(4.))
+                                .rounded(T::R_KEY)
+                                .border_1()
+                                .border_color(cx.theme().colors().border_variant)
+                                .child(
+                                    Label::new("⌥⏎")
+                                        .size(LabelSize::Custom(T::FS_CAPS))
+                                        .color(Color::Default),
+                                ),
+                        )
+                    })
                     // The board's place for the quick-fix mark.
-                    .child(div().flex_none().w(px(13.)))
+                    .child(div().flex_none().w(px(13.)).when(fixable, |slot| {
+                        slot.debug_selector(move || format!("zenith-problems-wrench-{ix}"))
+                            .child(
+                                Icon::new(IconName::ZenithWrench)
+                                    .size(IconSize::Custom(rems(13. / 16.)))
+                                    .color(Color::Custom(wrench)),
+                            )
+                    }))
                     .children(problem.rule.as_ref().map(|rule| {
                         div()
                             .w(px(400.))
                             .min_w_0()
                             .debug_selector(move || format!("zenith-problems-rule-{ix}"))
-                            .child(muted(rule.to_string()).buffer_font(cx).truncate())
+                            .child(muted(visible(rule)).buffer_font(cx).truncate())
                     }))
                     .children(problem.source.as_ref().map(|source| {
                         source_tag(source, cx)
@@ -1005,6 +1413,7 @@ impl ProblemsPanel {
     fn render_scope(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let panel = cx.weak_entity();
         let current = self.tab;
+        let inspections = self.run.is_some();
         PopoverMenu::new("zenith-problems-scope")
             .trigger(
                 Select::new("zenith-problems-scope-select", "Scope", current.label())
@@ -1016,7 +1425,12 @@ impl ProblemsPanel {
                 let panel = panel.clone();
                 Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                     menu = menu.header("Scope");
-                    for tab in [Tab::File, Tab::Project] {
+                    let git: &[Tab] = if inspections {
+                        &[Tab::Since, Tab::Changed]
+                    } else {
+                        &[]
+                    };
+                    for &tab in [Tab::File, Tab::Project].iter().chain(git) {
                         let panel = panel.clone();
                         menu = menu.toggleable_entry(
                             tab.label(),
@@ -1027,6 +1441,25 @@ impl ProblemsPanel {
                                 panel.update(cx, |this, cx| this.set_tab(tab, cx)).log_err();
                             },
                         );
+                    }
+                    if inspections {
+                        menu = menu
+                            .fixed_width(px(186.).into())
+                            .separator()
+                            .custom_row(|_, _| {
+                                div()
+                                    .w(px(170.))
+                                    .px_2()
+                                    .child(
+                                        Label::new(
+                                            "Since branch hides findings on lines unchanged since \
+                                             the merge base.",
+                                        )
+                                        .size(LabelSize::Custom(T::FS_SMALL))
+                                        .color(Color::Muted),
+                                    )
+                                    .into_any_element()
+                            });
                     }
                     menu
                 }))
@@ -1126,12 +1559,13 @@ impl ProblemsPanel {
     /// the title, the menu and the hide button.
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let standalone = !cx.has_global::<RailsActive>();
+        let inspections = self.run.is_some();
+        let run_controls = self.render_run_controls(cx);
         h_flex()
             .id("zenith-problems-toolbar")
             .role(Role::Toolbar)
             .aria_label("Problems toolbar")
             .debug_selector(|| "zenith-problems-header".into())
-            .h(rems(34. / 16.))
             .flex_none()
             .px(px(10.))
             .gap(px(6.))
@@ -1139,6 +1573,14 @@ impl ProblemsPanel {
             .border_t_1()
             .border_b_1()
             .border_color(T::separator_for(cx.theme()))
+            // Narrower than its controls: they wrap, so that the focus is never out of sight.
+            .map(|this| {
+                if inspections {
+                    this.flex_wrap().min_h(rems(34. / 16.)).py(px(3.))
+                } else {
+                    this.h(rems(34. / 16.))
+                }
+            })
             .when(standalone, |this| {
                 this.child(
                     Label::new("Problems")
@@ -1151,6 +1593,7 @@ impl ProblemsPanel {
                     .debug_selector(|| "zenith-problems-scope".into())
                     .child(self.render_scope(cx)),
             )
+            .children(run_controls)
             .child(
                 div()
                     .debug_selector(|| "zenith-problems-group".into())
@@ -1163,6 +1606,7 @@ impl ProblemsPanel {
             .child(
                 div()
                     .w(px(200.))
+                    .when(inspections, |this| this.min_w(px(120.)))
                     .debug_selector(|| "zenith-problems-filter".into())
                     .child(self.filter_field.clone()),
             )
@@ -1220,8 +1664,11 @@ fn source_tag(source: &str, cx: &App) -> Div {
 }
 
 impl Render for ProblemsPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if !self.rows.is_empty() {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_focus(window, cx);
+        let body = if let Some(running) = self.render_running(cx) {
+            Some(running)
+        } else if !self.rows.is_empty() {
             Some(
                 uniform_list(
                     "zenith-problems-rows",
@@ -1241,6 +1688,7 @@ impl Render for ProblemsPanel {
                                     .when(tinted, |row| row.bg(tint))
                                     .debug_selector(move || format!("zenith-problems-row-{ix}"))
                                     .child(this.render_row(ix, cx))
+                                    .children(this.render_quick_fixes(Some(ix)))
                             })
                             .collect::<Vec<_>>()
                     }),
@@ -1250,24 +1698,10 @@ impl Render for ProblemsPanel {
                 .pt(px(2.))
                 .into_any_element(),
             )
+        } else if let Some(empty) = self.render_git_empty(cx) {
+            Some(empty)
         } else {
-            let message = match self.tab {
-                // Problems exist, but the switches or the filter hide them all.
-                _ if !self.files().is_empty() => "No problems match the filters.",
-                Tab::File => "No problems in this file.",
-                Tab::Project => "No errors in the project.",
-            };
-            Some(
-                v_flex()
-                    .id("zenith-problems-empty")
-                    .role(Role::Status)
-                    .aria_label(message)
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .child(Label::new(message).color(Color::Muted))
-                    .into_any_element(),
-            )
+            Some(inspect::empty_message(self.empty_text()))
         };
         v_flex()
             // A node of its own, or focusing the panel reads out the whole window.
@@ -1283,6 +1717,8 @@ impl Render for ProblemsPanel {
             .on_action(Self::row_key(Self::select_parent, cx))
             .on_action(Self::row_key(Self::select_child, cx))
             .on_action(Self::row_key(Self::confirm, cx))
+            .on_action(Self::row_key(Self::show_quick_fixes, cx))
+            .on_action(cx.listener(Self::fix_selected))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::expand_all))
             .on_action(cx.listener(Self::collapse_all))
@@ -1291,19 +1727,26 @@ impl Render for ProblemsPanel {
             .on_action(cx.listener(|_, _: &FocusPreviousControl, window, cx| window.focus_prev(cx)))
             .size_full()
             .child(self.render_header(cx))
+            .children(self.render_banners(cx))
             .child(
                 v_flex()
                     .id("zenith-problems-list")
                     .role(Role::Tree)
                     .aria_label("Problems")
                     .track_focus(&self.list_focus)
+                    .when_some(self.announcement(cx), |tree, text| {
+                        tree.aria_description(text)
+                    })
                     .focus_ring_inset(cx)
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .children(body),
             )
-            .when(self.tab == Tab::Project && self.project_truncated, |this| {
+            .children(self.render_stopped(cx))
+            .children(self.render_announcement(cx))
+            .children(self.render_quick_fixes(None))
+            .when(self.tab != Tab::File && self.project_truncated, |this| {
                 let message = SharedString::from(format!("Showing the first {MAX_FILES} files."));
                 this.child(
                     div()
@@ -1375,7 +1818,8 @@ impl Panel for ProblemsPanel {
             // The dock calls this inside a workspace update, which `refresh_file` reads.
             cx.defer_in(window, |this, _, cx| {
                 this.refresh_file(cx);
-                this.refresh_project(cx);
+                this.load(true, false, cx);
+                this.read_phpcs_label(cx);
             });
         }
     }
@@ -1387,6 +1831,8 @@ impl Panel for ProblemsPanel {
 
 #[cfg(test)]
 mod tests {
+    mod part_two;
+
     use super::*;
     use gpui::{KeyBinding, TestAppContext, VisualTestContext};
     use language::DiagnosticSourceKind;

@@ -183,8 +183,16 @@
     "bindings": {
       "left": "menu::SelectParent",
       "right": "menu::SelectChild",
+      "alt-enter": "zenith_problems::ShowQuickFixes",
       "tab": "zenith_ui::FocusNextControl",
       "shift-tab": "zenith_ui::FocusPreviousControl",
+    },
+  },
+  {
+    // alt-enter again, in the open quick-fix menu, runs the fix.
+    "context": "ProblemsPanel > ProblemsQuickFixes > menu",
+    "bindings": {
+      "alt-enter": "zenith_problems::FixFromQuickFixes",
     },
   },
   {
