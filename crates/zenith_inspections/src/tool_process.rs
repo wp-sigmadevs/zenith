@@ -9,7 +9,9 @@ use std::{
     hash::{Hash as _, Hasher as _},
     path::{Path, PathBuf},
     process::Output,
+    time::Duration,
 };
+use util::ResultExt as _;
 
 /// The project's folder for these tools, in Zenith's cache. The tools can't write
 /// here, only in its [`scratch_dir`].
@@ -71,10 +73,44 @@ pub(crate) fn phpstan_config(root: &Path, config: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Removes the copy folders a crash or a quit left, a day old or more. Links are
+/// neither followed nor removed.
+fn remove_stale_copies(tools: &Path) -> std::io::Result<()> {
+    const STALE: Duration = Duration::from_secs(24 * 60 * 60);
+    for entry in std::fs::read_dir(tools)?.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with("fix-") {
+            continue;
+        }
+        // The entry's own metadata, not that of what a link points to.
+        let stale = entry.metadata().is_ok_and(|metadata| {
+            metadata.is_dir()
+                && metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.elapsed().ok())
+                    .is_some_and(|age| age > STALE)
+        });
+        if stale {
+            std::fs::remove_dir_all(entry.path()).log_err();
+        }
+    }
+    Ok(())
+}
+
+/// A new folder for the copy a fix works on. The tools can write the copy but not the
+/// folder, so they can't put a link in the place of one.
+pub(crate) fn copy_dir(root: &Path) -> std::io::Result<tempfile::TempDir> {
+    let tools = tools_dir(root);
+    std::fs::create_dir_all(&tools)?;
+    remove_stale_copies(&tools)?;
+    tempfile::Builder::new()
+        .prefix("fix-")
+        .tempdir_in(std::fs::canonicalize(&tools)?)
+}
+
 /// `file`'s real path, if it is the file its name says. A project's code could make
-/// `a.php` a symlink to any file, and PHPCBF would then rewrite that one.
-#[cfg(target_os = "macos")]
-fn unlinked(root: &Path, file: &Path) -> Result<PathBuf> {
+/// `a.php` a symlink to any file, and writing to it would then change that one.
+pub(crate) fn unlinked(root: &Path, file: &Path) -> Result<PathBuf> {
     let name = file
         .strip_prefix(root)
         .context("the file is outside the project folder")?;
@@ -87,11 +123,22 @@ fn unlinked(root: &Path, file: &Path) -> Result<PathBuf> {
 }
 
 /// Runs `program` in `root` to its end. `writable` is the one project file it may change.
-#[cfg(target_os = "macos")]
 pub(crate) async fn output(
     program: &Path,
     args: Vec<OsString>,
     root: &Path,
+    writable: Option<&Path>,
+) -> Result<Output> {
+    output_in(program, args, root, root, writable).await
+}
+
+/// [`output`], with the `writable` file under `base` instead of under `root`.
+#[cfg(target_os = "macos")]
+pub(crate) async fn output_in(
+    program: &Path,
+    args: Vec<OsString>,
+    root: &Path,
+    base: &Path,
     writable: Option<&Path>,
 ) -> Result<Output> {
     use sandbox::HostFilesystemLocation;
@@ -100,7 +147,7 @@ pub(crate) async fn output(
     // not followed, and the sandbox then denies the write.
     let mut writable_paths = vec![HostFilesystemLocation::reopen(&scratch, &scratch)?];
     if let Some(file) = writable {
-        writable_paths.push(HostFilesystemLocation::reopen(file, unlinked(root, file)?)?);
+        writable_paths.push(HostFilesystemLocation::reopen(file, unlinked(base, file)?)?);
     }
     let scratch = scratch
         .into_os_string()
@@ -113,10 +160,11 @@ pub(crate) async fn output(
 // ponytail: no sandbox off macOS, the only system Zenith ships for. A Linux build needs
 // a `bwrap` that works, or a way to tell the user that the tools can't run.
 #[cfg(not(target_os = "macos"))]
-pub(crate) async fn output(
+pub(crate) async fn output_in(
     program: &Path,
     args: Vec<OsString>,
     root: &Path,
+    _base: &Path,
     _writable: Option<&Path>,
 ) -> Result<Output> {
     let scratch = create_scratch_dir(root).context("making the tools' scratch folder")?;

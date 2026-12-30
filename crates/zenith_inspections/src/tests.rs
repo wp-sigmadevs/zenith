@@ -2501,7 +2501,7 @@ async fn test_applying_the_fix_rewrites_the_saved_file(cx: &mut TestAppContext) 
     confirm_phpcbf(&env.editor, cx);
     env.settle(true, cx);
     assert!(env.ran.exists());
-    assert_eq!(fs::read_to_string(&env.file).unwrap(), "fixed\n");
+    assert_eq!(project_text(&env, "a.php", cx).await, "fixed\n");
     assert_eq!(env.notices(), ["PHPCBF fixed the file."]);
 }
 
@@ -2674,7 +2674,7 @@ async fn test_applying_the_fix_after_another_file_became_active_runs_nothing(
     env.settle(false, cx);
     assert!(!env.ran.exists());
     assert_eq!(env.notices(), Vec::<String>::new());
-    assert_eq!(fs::read_to_string(&env.file).unwrap(), BROKEN_PHP);
+    assert_eq!(project_text(&env, "a.php", cx).await, BROKEN_PHP);
     // Control: with a.php active again the same action runs the fix.
     env.activate("a.php", cx).await;
     let applied = cx.update(|window, cx| {
@@ -2683,7 +2683,7 @@ async fn test_applying_the_fix_after_another_file_became_active_runs_nothing(
     assert!(applied.await.is_ok());
     env.settle(true, cx);
     assert!(env.ran.exists());
-    assert_eq!(fs::read_to_string(&env.file).unwrap(), "fixed\n");
+    assert_eq!(project_text(&env, "a.php", cx).await, "fixed\n");
 }
 
 #[gpui::test]
@@ -3100,4 +3100,1341 @@ async fn test_git_filters_of_a_nested_repository_do_not_run(cx: &mut TestAppCont
     changes.unwrap();
     files.unwrap();
     assert!(!marker.exists());
+}
+
+// One run per project. A phpcs that starts a child and waits, so a test can see
+// whether ending the run ends both.
+
+#[cfg(target_os = "macos")]
+fn wait_until(cx: &mut gpui::VisualTestContext, mut done: impl FnMut() -> bool) -> bool {
+    cx.executor().allow_parking();
+    (0..500).any(|_| {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        done()
+    })
+}
+
+#[cfg(target_os = "macos")]
+#[allow(clippy::disallowed_methods, reason = "blocking kill in a test helper")]
+fn group_alive(group: &str) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", "--", &format!("-{group}")])
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+/// Inspects `a.php` with the hanging phpcs and returns its process group.
+#[cfg(target_os = "macos")]
+fn start_hanging_run(env: &PhpcbfEnv, cx: &mut gpui::VisualTestContext) -> String {
+    write_stub_tool(
+        &env.root,
+        "phpcs",
+        "sleep 60 & echo $$ > \"$TMPDIR/pid\"; wait; : > \"$TMPDIR/late\"",
+        0,
+    );
+    cx.executor().allow_parking();
+    cx.dispatch_action(InspectCurrentFile);
+    let pid = tool_process::scratch_dir(&env.root).join("pid");
+    assert!(wait_until(cx, || fs::read_to_string(&pid)
+        .is_ok_and(|text| text.ends_with('\n'))));
+    let group = fs::read_to_string(&pid).unwrap().trim().to_string();
+    assert!(group_alive(&group), "the tool runs");
+    group
+}
+
+#[cfg(target_os = "macos")]
+fn assert_stopped(env: &PhpcbfEnv, group: &str, cx: &mut gpui::VisualTestContext) {
+    assert!(wait_until(cx, || !group_alive(group)), "the tool is gone");
+    let phase = cx.update(|_, cx| run_state(&env.project, cx).read(cx).phase);
+    assert_eq!(phase, Phase::Stopped);
+    assert!(!tool_process::scratch_dir(&env.root).join("late").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+async fn test_stop_ends_the_tools_of_a_run(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    let group = start_hanging_run(&env, cx);
+    cx.dispatch_action(StopInspection);
+    assert_stopped(&env, &group, cx);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+async fn test_closing_the_window_ends_the_tools_of_a_run(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    let group = start_hanging_run(&env, cx);
+    let PhpcbfEnv {
+        workspace, editor, ..
+    } = env;
+    cx.update(|window, _| window.remove_window());
+    drop(workspace);
+    drop(editor);
+    cx.cx.update(|_| {});
+    assert!(wait_until(cx, || !group_alive(&group)), "the tool is gone");
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+async fn test_taking_trust_away_ends_the_tools_of_a_run(cx: &mut TestAppContext) {
+    use project::trusted_worktrees::{PathTrust, TrustedWorktrees};
+    let (env, cx) = phpcbf_env(cx, false).await;
+    let worktree_store = env
+        .project
+        .read_with(cx, |project, _| project.worktree_store());
+    let id = env.project.read_with(cx, |project, cx| {
+        project.worktrees(cx).next().unwrap().read(cx).id()
+    });
+    let store = cx.update(|_, cx| TrustedWorktrees::try_get_global(cx).unwrap());
+    store.update(cx, |store, cx| {
+        store.trust(
+            &worktree_store,
+            [PathTrust::Worktree(id)].into_iter().collect(),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let group = start_hanging_run(&env, cx);
+    store.update(cx, |store, cx| {
+        store.restrict(
+            worktree_store.downgrade(),
+            [PathTrust::Worktree(id)].into_iter().collect(),
+            cx,
+        )
+    });
+    assert_stopped(&env, &group, cx);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+async fn test_a_second_run_is_refused_and_the_first_goes_on(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    let group = start_hanging_run(&env, cx);
+    cx.dispatch_action(InspectCurrentFile);
+    cx.run_until_parked();
+    assert_eq!(
+        env.notices().last().map(String::as_str),
+        Some("An inspection is already running. Stop it in the Problems panel first.")
+    );
+    assert!(group_alive(&group), "the first run goes on");
+    cx.dispatch_action(StopInspection);
+    assert_stopped(&env, &group, cx);
+}
+
+// The facts the Problems panel reads: which findings PHPCBF can fix, how a tool
+// failed, and how many findings "new since branch" left out.
+
+#[gpui::test]
+async fn test_only_a_fixable_finding_carries_the_flag(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings = settings::SettingsStore::test(cx);
+        cx.set_global(settings);
+    });
+    let fs = project::FakeFs::new(cx.executor());
+    fs.insert_tree("/project", serde_json::json!({ "a.php": "<?php\n$a;\n" }))
+        .await;
+    let project = Project::test(fs, [Path::new("/project")], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer("/project/a.php", cx)
+        })
+        .await
+        .unwrap();
+    let report = r#"{"files":{"/project/a.php":{"messages":[{"message":"one","source":"S.One","type":"ERROR","fixable":false,"line":1,"column":1},{"message":"two","source":"S.Two","type":"ERROR","fixable":true,"line":2,"column":1}]}}}"#;
+    let problems = parse_phpcs(report).unwrap();
+    let fixable = phpcs_fixable(report);
+    project.update(cx, |project, cx| {
+        project.lsp_store().update(cx, |lsp_store, cx| {
+            push_findings(
+                lsp_store,
+                Analyzer::Phpcs,
+                Path::new("/project/a.php"),
+                &problems,
+                &fixable,
+                cx,
+            )
+            .unwrap();
+        })
+    });
+    cx.run_until_parked();
+    let found = buffer.read_with(cx, |buffer, _| {
+        let snapshot = buffer.snapshot();
+        let mut found: Vec<_> = snapshot
+            .diagnostics_in_range::<_, text::Point>(0..snapshot.len(), false)
+            .map(|entry| {
+                (
+                    entry.range.start.row,
+                    entry.diagnostic.data.clone(),
+                    is_fixable(&entry.diagnostic),
+                )
+            })
+            .collect();
+        found.sort_by_key(|(row, _, _)| *row);
+        found
+    });
+    assert_eq!(
+        found,
+        [
+            (0, None, false),
+            (1, Some(serde_json::json!({ "zenith_phpcbf": true })), true),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn test_a_failed_tool_keeps_its_exit_code(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    write_stub_tool(
+        &env.root,
+        "phpcs",
+        "echo 'Allowed memory size of 1 bytes exhausted'",
+        255,
+    );
+    let id = env.project.read_with(cx, |project, cx| {
+        project.worktrees(cx).next().unwrap().read(cx).id()
+    });
+    cx.executor().allow_parking();
+    let report = cx
+        .update(|_, cx| inspect_path(&env.project, id, env.file.clone(), cx))
+        .await;
+    let [(Analyzer::Phpcs, failure)] = report.failures.as_slice() else {
+        panic!("{:?}", report.failures);
+    };
+    assert_eq!(failure.code, Some(255));
+    assert!(
+        failure.text.starts_with("Allowed memory size"),
+        "{}",
+        failure.text
+    );
+}
+
+#[gpui::test]
+fn test_hidden_findings_are_counted_per_file(cx: &mut TestAppContext) {
+    let paths = [PathBuf::from("/p/a.php"), PathBuf::from("/p/b.php")];
+    cx.update(|cx| {
+        new_since_branch::set_hidden(&paths[0], 3, cx);
+        new_since_branch::set_hidden(&paths[1], 2, cx);
+        assert_eq!(hidden_findings(&paths, cx), 5);
+        new_since_branch::set_hidden(&paths[0], 0, cx);
+        assert_eq!(hidden_findings(&paths, cx), 2);
+    });
+}
+
+// The panel's scopes.
+
+/// Waits for the project's run to finish.
+fn wait_for_run(project: &Entity<Project>, cx: &mut gpui::VisualTestContext) {
+    cx.executor().allow_parking();
+    for _ in 0..500 {
+        cx.run_until_parked();
+        let phase = cx.update(|_, cx| run_state(project, cx).read(cx).phase);
+        if matches!(phase, Phase::Finished(_)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the run did not finish");
+}
+
+/// The run's file names, sorted.
+fn run_files(project: &Entity<Project>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    let mut names: Vec<String> = cx.update(|_, cx| {
+        run_state(project, cx)
+            .read(cx)
+            .files
+            .iter()
+            .filter_map(|(_, path)| Some(path.file_name()?.to_string_lossy().into_owned()))
+            .collect()
+    });
+    names.sort();
+    names
+}
+
+#[gpui::test]
+async fn test_a_project_run_counts_its_files(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    write_stub_tool(&env.root, "phpcs", EMPTY_REPORT, 0);
+    fs::write(env.root.join("b.php"), "<?php\n").unwrap();
+    env.workspace.update_in(cx, |workspace, window, cx| {
+        run_scope(workspace, Scope::Project, window, cx)
+    });
+    wait_for_run(&env.project, cx);
+    let done = cx.update(|_, cx| run_state(&env.project, cx).read(cx).done);
+    assert_eq!(done, 2);
+    assert_eq!(run_files(&env.project, cx), ["a.php", "b.php"]);
+}
+
+#[gpui::test]
+async fn test_the_git_scopes_set_the_switch_and_list_their_files(cx: &mut TestAppContext) {
+    let env = branch_env(cx, true, true).await;
+    let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+        workspace::MultiWorkspace::test_new(env.project.clone(), window, cx)
+    });
+    let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        run_scope(workspace, Scope::SinceBranch, window, cx)
+    });
+    wait_for_run(&env.project, cx);
+    assert_eq!(run_files(&env.project, cx), ["a.php", "b.php"]);
+    let base = cx.update(|_, cx| run_state(&env.project, cx).read(cx).base.clone());
+    let Some(Ok(base)) = base else {
+        panic!("the run has no base");
+    };
+    assert_eq!(base.merge_base.map(|id| id.len()), Some(40));
+    assert!(!base.baseline);
+    assert!(cx.update(|_, cx| new_since_branch::is_on(&env.root, cx)));
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        run_scope(workspace, Scope::ChangedFiles, window, cx)
+    });
+    wait_for_run(&env.project, cx);
+    assert_eq!(run_files(&env.project, cx), ["a.php"]);
+    assert!(!cx.update(|_, cx| new_since_branch::is_on(&env.root, cx)));
+}
+
+#[gpui::test]
+async fn test_a_since_branch_run_never_runs_git_in_an_untrusted_project(cx: &mut TestAppContext) {
+    let env = branch_env(cx, true, false).await;
+    let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+        workspace::MultiWorkspace::test_new(env.project.clone(), window, cx)
+    });
+    let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        run_scope(workspace, Scope::SinceBranch, window, cx)
+    });
+    wait_for_run(&env.project, cx);
+    assert!(!git_ran(&env));
+    let base = cx.update(|_, cx| run_state(&env.project, cx).read(cx).base.clone());
+    assert_eq!(base, Some(Err("The project is not trusted.".to_string())));
+}
+
+// Fix All: PHPCBF works on a copy, and the difference goes through the buffer. The
+// buffers are in the fake file system and the tools on the real disk, so the real
+// `a.php` must stay as it was.
+
+fn first_worktree(project: &Entity<Project>, cx: &mut gpui::VisualTestContext) -> WorktreeId {
+    project.read_with(cx, |project, cx| {
+        project.worktrees(cx).next().unwrap().read(cx).id()
+    })
+}
+
+fn start_fix(env: &PhpcbfEnv, names: &[&str], cx: &mut gpui::VisualTestContext) {
+    let id = first_worktree(&env.project, cx);
+    let files: Vec<_> = names.iter().map(|name| (id, env.root.join(name))).collect();
+    cx.executor().allow_parking();
+    env.workspace.update_in(cx, |workspace, window, cx| {
+        fix_files(workspace, files, window, cx)
+    });
+}
+
+/// The file as the project's file system has it.
+async fn project_text(env: &PhpcbfEnv, name: &str, cx: &mut gpui::VisualTestContext) -> String {
+    let fs = env.project.read_with(cx, |project, _| project.fs().clone());
+    fs.load(&env.root.join(name)).await.unwrap()
+}
+
+fn buffer_text(env: &PhpcbfEnv, cx: &mut gpui::VisualTestContext) -> String {
+    env.buffer.read_with(cx, |buffer, _| buffer.text())
+}
+
+fn type_comment(buffer: &Entity<Buffer>, cx: &mut gpui::VisualTestContext) {
+    buffer.update(cx, |buffer, cx| {
+        let end = buffer.len();
+        buffer.edit([(end..end, "// x")], None, cx);
+    });
+}
+
+async fn save_in_project(
+    env: &PhpcbfEnv,
+    buffer: &Entity<Buffer>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    env.project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .unwrap();
+}
+
+/// A clean PHPCS for the run after a fix.
+fn clean_phpcs(env: &PhpcbfEnv) {
+    write_stub_tool(&env.root, "phpcs", EMPTY_REPORT, 0);
+}
+
+/// A phpcbf that waits for `go` in the scratch folder before it fixes.
+fn waiting_phpcbf(env: &PhpcbfEnv) {
+    clean_phpcs(env);
+    write_stub_tool(
+        &env.root,
+        "phpcbf",
+        ": > \"$TMPDIR/started\"\nwhile [ ! -e \"$TMPDIR/go\" ]; do sleep 0.02; done\n\
+         for last; do :; done\nprintf 'fixed\\n' > \"$last\"",
+        1,
+    );
+}
+
+fn wait_for_start(env: &PhpcbfEnv, cx: &mut gpui::VisualTestContext) {
+    let started = tool_process::scratch_dir(&env.root).join("started");
+    cx.executor().allow_parking();
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if started.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("phpcbf did not start");
+}
+
+fn let_it_fix(env: &PhpcbfEnv) {
+    fs::write(tool_process::scratch_dir(&env.root).join("go"), "").unwrap();
+}
+
+fn last_notice(env: &PhpcbfEnv) -> String {
+    env.notices().pop().unwrap_or_default()
+}
+
+const CHANGED_NOTICE: &str =
+    "PHPCBF fixed no files. 1 file changed while PHPCBF ran and was left alone.";
+
+#[gpui::test]
+async fn test_a_fix_goes_through_the_buffer_and_is_one_undo_step(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    clean_phpcs(&env);
+    start_fix(&env, &["a.php"], cx);
+    wait_for_run(&env.project, cx);
+    assert_eq!(project_text(&env, "a.php", cx).await, "fixed\n");
+    assert_eq!(fs::read_to_string(&env.file).unwrap(), BROKEN_PHP);
+    assert_eq!(last_notice(&env), "PHPCBF fixed 1 file.");
+
+    env.buffer.update(cx, |buffer, cx| {
+        buffer.undo(cx);
+    });
+    assert_eq!(buffer_text(&env, cx), BROKEN_PHP);
+}
+
+#[gpui::test]
+async fn test_a_fix_leaves_a_file_with_unsaved_edits_alone(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    type_comment(&env.buffer, cx);
+    start_fix(&env, &["a.php"], cx);
+    wait_for_run(&env.project, cx);
+    assert!(!env.ran.exists());
+    assert_eq!(
+        last_notice(&env),
+        "PHPCBF fixed no files. 1 file with unsaved edits was left alone."
+    );
+}
+
+#[gpui::test]
+async fn test_typing_while_phpcbf_runs_keeps_the_typing(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    waiting_phpcbf(&env);
+    start_fix(&env, &["a.php"], cx);
+    wait_for_start(&env, cx);
+    type_comment(&env.buffer, cx);
+    let_it_fix(&env);
+    wait_for_run(&env.project, cx);
+    assert_eq!(buffer_text(&env, cx), format!("{BROKEN_PHP}// x"));
+    assert_eq!(project_text(&env, "a.php", cx).await, BROKEN_PHP);
+    assert_eq!(last_notice(&env), CHANGED_NOTICE);
+}
+
+#[gpui::test]
+async fn test_saving_while_phpcbf_runs_keeps_the_saved_file(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    waiting_phpcbf(&env);
+    start_fix(&env, &["a.php"], cx);
+    wait_for_start(&env, cx);
+    type_comment(&env.buffer, cx);
+    save_in_project(&env, &env.buffer, cx).await;
+    let_it_fix(&env);
+    wait_for_run(&env.project, cx);
+    assert_eq!(
+        project_text(&env, "a.php", cx).await,
+        format!("{BROKEN_PHP}// x")
+    );
+    assert_eq!(last_notice(&env), CHANGED_NOTICE);
+}
+
+/// The text and the file are as before, so only the buffer's version tells.
+#[gpui::test]
+async fn test_an_edit_taken_back_while_phpcbf_runs_still_counts(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    waiting_phpcbf(&env);
+    start_fix(&env, &["a.php"], cx);
+    wait_for_start(&env, cx);
+    type_comment(&env.buffer, cx);
+    env.buffer.update(cx, |buffer, cx| {
+        buffer.undo(cx);
+    });
+    let_it_fix(&env);
+    wait_for_run(&env.project, cx);
+    assert_eq!(project_text(&env, "a.php", cx).await, BROKEN_PHP);
+    assert_eq!(last_notice(&env), CHANGED_NOTICE);
+}
+
+#[gpui::test]
+async fn test_stopping_a_fix_writes_nothing_and_removes_the_copy(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    waiting_phpcbf(&env);
+    start_fix(&env, &["a.php"], cx);
+    wait_for_start(&env, cx);
+    cx.dispatch_action(StopInspection);
+    let_it_fix(&env);
+    for _ in 0..100 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let scratch = tool_process::scratch_dir(&env.root);
+    let copies = fs::read_dir(scratch.parent().unwrap())
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with("fix-")
+        })
+        .count();
+    assert_eq!(copies, 0);
+    assert_eq!(project_text(&env, "a.php", cx).await, BROKEN_PHP);
+    assert_eq!(buffer_text(&env, cx), BROKEN_PHP);
+}
+
+#[gpui::test]
+async fn test_undo_last_fix_skips_a_file_changed_since(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    clean_phpcs(&env);
+    fs::write(env.root.join("b.php"), "<?php\n").unwrap();
+    fs::write(env.root.join("c.php"), "<?php\n").unwrap();
+    let project_fs = env.project.read_with(cx, |project, _| project.fs().clone());
+    project_fs
+        .as_fake()
+        .insert_file(env.root.join("c.php"), b"<?php\n".to_vec())
+        .await;
+    cx.run_until_parked();
+    start_fix(&env, &["b.php", "c.php"], cx);
+    wait_for_run(&env.project, cx);
+    assert_eq!(last_notice(&env), "PHPCBF fixed 2 files.");
+
+    let buffer = env
+        .project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(env.root.join("c.php"), cx)
+        })
+        .await
+        .unwrap();
+    // Saved, so that only the version check can catch it.
+    type_comment(&buffer, cx);
+    save_in_project(&env, &buffer, cx).await;
+    cx.run_until_parked();
+    cx.dispatch_action(UndoLastFix);
+    wait_for_run(&env.project, cx);
+    assert_eq!(project_text(&env, "b.php", cx).await, "<?php\n");
+    assert_eq!(project_text(&env, "c.php", cx).await, "fixed\n// x");
+    assert_eq!(
+        last_notice(&env),
+        "Undid the fix in 1 file. 1 file changed since the fix and was left alone."
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn test_a_fix_leaves_a_link_alone(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("target.php");
+    fs::write(&target, BROKEN_PHP).unwrap();
+    fs::remove_file(&env.file).unwrap();
+    std::os::unix::fs::symlink(&target, &env.file).unwrap();
+    start_fix(&env, &["a.php"], cx);
+    wait_for_run(&env.project, cx);
+    assert_eq!(fs::read_to_string(&target).unwrap(), BROKEN_PHP);
+    assert_eq!(project_text(&env, "a.php", cx).await, BROKEN_PHP);
+    assert_eq!(
+        last_notice(&env),
+        "PHPCBF fixed no files. 1 file is a link and was left alone."
+    );
+}
+
+#[gpui::test]
+async fn test_a_fix_save_starts_no_second_run(cx: &mut TestAppContext) {
+    use gpui::BorrowAppContext as _;
+    let (env, cx) = phpcbf_env(cx, true).await;
+    cx.update(|_, cx| {
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store
+                .set_user_settings(
+                    &serde_json::json!({ "zenith": { "inspections": { "run_on_save": true, "phpstan": false } } })
+                        .to_string(),
+                    cx,
+                )
+                .unwrap();
+        });
+    });
+    let log = tool_process::scratch_dir(&env.root).join("phpcs-log");
+    write_stub_tool(
+        &env.root,
+        "phpcs",
+        &format!("echo run >> \"$TMPDIR/phpcs-log\"\n{EMPTY_REPORT}"),
+        0,
+    );
+    start_fix(&env, &["a.php"], cx);
+    wait_for_run(&env.project, cx);
+    // Time for a second run to show up.
+    for _ in 0..50 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+}
+
+#[gpui::test]
+async fn test_a_fix_refuses_output_that_is_empty_or_not_text(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    clean_phpcs(&env);
+    for (body, reason) in [
+        (
+            "for last; do :; done\n: > \"$last\"",
+            "PHPCBF wrote no text",
+        ),
+        (
+            "for last; do :; done\nprintf '\\377' > \"$last\"",
+            "PHPCBF wrote text that is not UTF-8",
+        ),
+    ] {
+        write_stub_tool(&env.root, "phpcbf", body, 1);
+        start_fix(&env, &["a.php"], cx);
+        wait_for_run(&env.project, cx);
+        let notice = last_notice(&env);
+        let expected = format!("PHPCBF fixed no files. 1 file could not be fixed: a.php: {reason}");
+        assert!(notice.starts_with(&expected), "{notice}");
+        assert_eq!(project_text(&env, "a.php", cx).await, BROKEN_PHP);
+        assert_eq!(buffer_text(&env, cx), BROKEN_PHP);
+    }
+}
+
+#[gpui::test]
+async fn test_the_branch_switch_stays_while_a_fix_runs(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    waiting_phpcbf(&env);
+    start_fix(&env, &["a.php"], cx);
+    wait_for_start(&env, cx);
+    cx.dispatch_action(ToggleNewSinceBranch);
+    cx.run_until_parked();
+    assert_eq!(
+        last_notice(&env),
+        "An inspection is already running. Stop it in the Problems panel first."
+    );
+    assert!(!cx.update(|_, cx| new_since_branch::is_on(&env.root, cx)));
+    let_it_fix(&env);
+    wait_for_run(&env.project, cx);
+}
+
+/// A failed save takes the fix back; the buffer then has nothing to save.
+#[gpui::test]
+async fn test_a_fix_taken_back_leaves_the_buffer_clean(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings = settings::SettingsStore::test(cx);
+        cx.set_global(settings);
+    });
+    let buffer = cx.new(|cx| Buffer::local("a\n", cx));
+    let diff = cx
+        .update(|cx| buffer.read(cx).diff("b\n".to_string(), cx))
+        .await;
+    let transaction = buffer.update(cx, |buffer, cx| buffer.apply_diff(diff, cx));
+    cx.update(|cx| fix::restore(&buffer, transaction, text::LineEnding::Unix, cx));
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), "a\n");
+        assert!(!buffer.is_dirty());
+    });
+}
+
+#[test]
+fn test_no_suppress_for_a_rule_that_is_not_a_plain_name() {
+    for rule in ["X\nsystem('x');", "X ?> <?php"] {
+        assert_eq!(
+            suppression_edit(Analyzer::Phpcs, "<?php\n$a;\n", 1, 0, Some(rule)),
+            None
+        );
+    }
+}
+
+// A save that fails must not lose the text.
+
+fn fix_shared(env: &PhpcbfEnv, cx: &mut gpui::VisualTestContext) -> fix::Shared {
+    fix::Shared {
+        project: env.project.clone(),
+        state: cx.update(|_, cx| run_state(&env.project, cx)),
+        workspace: env.workspace.downgrade(),
+        window: cx.update(|window, _| window.window_handle()),
+    }
+}
+
+/// How many tabs show `buffer`, and whether `a.php` is still the active one.
+fn tabs_of(
+    env: &PhpcbfEnv,
+    buffer: &Entity<Buffer>,
+    cx: &mut gpui::VisualTestContext,
+) -> (usize, bool) {
+    env.workspace.read_with(cx, |workspace, cx| {
+        let tabs = workspace
+            .items_of_type::<editor::Editor>(cx)
+            .filter(|editor| {
+                editor.read(cx).buffer().read(cx).as_singleton().as_ref() == Some(buffer)
+            })
+            .count();
+        let active = workspace.active_item(cx).map(|item| item.item_id());
+        (tabs, active == Some(env.editor.entity_id()))
+    })
+}
+
+/// A new file, on the real disk for the tools and in the project.
+async fn add_file(env: &PhpcbfEnv, name: &str, text: &str, cx: &mut gpui::VisualTestContext) {
+    let path = env.root.join(name);
+    fs::write(&path, text).unwrap();
+    let project_fs = env.project.read_with(cx, |project, _| project.fs().clone());
+    project_fs
+        .as_fake()
+        .insert_file(&path, text.as_bytes().to_vec())
+        .await;
+    cx.run_until_parked();
+}
+
+async fn open_file(
+    env: &PhpcbfEnv,
+    name: &str,
+    cx: &mut gpui::VisualTestContext,
+) -> Entity<Buffer> {
+    env.project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(env.root.join(name), cx)
+        })
+        .await
+        .unwrap()
+}
+
+/// Puts a folder where the file was, unseen by the project: saving it then fails.
+async fn block_the_save(env: &PhpcbfEnv, name: &str, cx: &mut gpui::VisualTestContext) {
+    let path = env.root.join(name);
+    let project_fs = env.project.read_with(cx, |project, _| project.fs().clone());
+    project_fs.as_fake().pause_events();
+    project_fs
+        .remove_file(&path, Default::default())
+        .await
+        .unwrap();
+    project_fs.create_dir(&path).await.unwrap();
+}
+
+fn assert_kept_unsaved(buffer: &Entity<Buffer>, text: &str, cx: &mut gpui::VisualTestContext) {
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), text);
+        assert!(buffer.is_dirty());
+        assert!(buffer.has_conflict());
+    });
+}
+
+#[gpui::test]
+async fn test_a_fix_save_that_fails_partway_keeps_the_text_unsaved(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    add_file(&env, "c.php", BROKEN_PHP, cx).await;
+    let buffer = open_file(&env, "c.php", cx).await;
+    let shared = fix_shared(&env, cx);
+    let id = first_worktree(&env.project, cx);
+    let diff = cx
+        .update(|_, cx| buffer.read(cx).diff("fixed\n".to_string(), cx))
+        .await;
+    let unchanged = cx.update(|_, cx| fix::unchanged_since(buffer.read(cx)));
+    block_the_save(&env, "c.php", cx).await;
+    let path = env.root.join("c.php");
+    let saved = cx
+        .update(|_, cx| fix::apply_fix(&shared, id, &path, &buffer, diff, &*unchanged, true, cx))
+        .ok()
+        .unwrap();
+    let error = saved.await.unwrap().unwrap_err();
+    assert!(
+        format!("{error:#}").starts_with("the file on disk is damaged or unreadable;"),
+        "{error:#}"
+    );
+    cx.run_until_parked();
+    assert_kept_unsaved(&buffer, BROKEN_PHP, cx);
+    // In a tab, so that closing asks, behind the one that was active.
+    assert_eq!(tabs_of(&env, &buffer, cx), (1, true));
+    env.workspace.update_in(cx, |workspace, window, cx| {
+        fix::show_unsaved(workspace, &buffer, window, cx)
+    });
+    assert_eq!(tabs_of(&env, &buffer, cx), (1, true));
+    // Closed without saving, and opened again.
+    env.workspace
+        .update_in(cx, |workspace, window, cx| {
+            let tab = workspace
+                .items_of_type::<editor::Editor>(cx)
+                .find(|editor| {
+                    editor.read(cx).buffer().read(cx).as_singleton().as_ref() == Some(&buffer)
+                })
+                .unwrap()
+                .entity_id();
+            workspace.active_pane().clone().update(cx, |pane, cx| {
+                pane.close_item_by_id(tab, workspace::SaveIntent::Skip, window, cx)
+            })
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(tabs_of(&env, &buffer, cx), (0, true));
+    drop(buffer);
+    cx.run_until_parked();
+    let again = open_file(&env, "c.php", cx).await;
+    assert_kept_unsaved(&again, BROKEN_PHP, cx);
+}
+
+#[gpui::test]
+async fn test_an_undo_save_that_fails_partway_keeps_the_text_and_the_entry(
+    cx: &mut TestAppContext,
+) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    clean_phpcs(&env);
+    add_file(&env, "c.php", BROKEN_PHP, cx).await;
+    start_fix(&env, &["c.php"], cx);
+    wait_for_run(&env.project, cx);
+    let buffer = open_file(&env, "c.php", cx).await;
+    let shared = fix_shared(&env, cx);
+    let id = first_worktree(&env.project, cx);
+    block_the_save(&env, "c.php", cx).await;
+    let path = env.root.join("c.php");
+    let saved = cx
+        .update(|_, cx| fix::apply_undo(&shared, id, &path, Some("fixed\n".into()), cx))
+        .ok()
+        .unwrap();
+    assert!(saved.await.unwrap().is_err());
+    cx.run_until_parked();
+    assert_kept_unsaved(&buffer, "fixed\n", cx);
+    assert_eq!(tabs_of(&env, &buffer, cx), (1, true));
+    let entries = shared.state.read_with(cx, |run, _| run.fixed.len());
+    assert_eq!(entries, 1);
+    // Still damaged: Undo again keeps the entry and says so.
+    cx.dispatch_action(UndoLastFix);
+    wait_for_run(&env.project, cx);
+    assert_eq!(
+        last_notice(&env),
+        "Undid the fix in no files. 1 file could not be restored yet and is kept unsaved."
+    );
+    let entries = shared.state.read_with(cx, |run, _| run.fixed.len());
+    assert_eq!(entries, 1);
+    assert_kept_unsaved(&buffer, "fixed\n", cx);
+}
+
+/// `c.php` with a change applied, as a fix would, and what takes it back.
+async fn changed_file(
+    env: &PhpcbfEnv,
+    cx: &mut gpui::VisualTestContext,
+) -> (Entity<Buffer>, fix::Rollback) {
+    add_file(env, "c.php", BROKEN_PHP, cx).await;
+    let buffer = open_file(env, "c.php", cx).await;
+    let before = buffer.read_with(cx, |buffer, _| buffer.as_rope().clone());
+    let diff = cx
+        .update(|_, cx| buffer.read(cx).diff("fixed\n".to_string(), cx))
+        .await;
+    let transaction = buffer.update(cx, |buffer, cx| buffer.apply_diff(diff, cx));
+    let rollback = fix::Rollback {
+        before,
+        line_ending: text::LineEnding::Unix,
+        transaction,
+        undone: None,
+    };
+    (buffer, rollback)
+}
+
+#[gpui::test]
+async fn test_a_save_refused_before_writing_leaves_the_buffer_clean(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    let (buffer, rollback) = changed_file(&env, cx).await;
+    let shared = fix_shared(&env, cx);
+    let damaged = cx.update(|_, cx| {
+        fix::after_failed_save(&shared.state, &buffer, rollback, Some(BROKEN_PHP), cx)
+    });
+    assert!(!damaged);
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), BROKEN_PHP);
+        assert!(!buffer.is_dirty());
+    });
+    assert_eq!(shared.state.read_with(cx, |run, _| run.kept.len()), 0);
+}
+
+#[gpui::test]
+async fn test_a_cut_file_is_not_reloaded_over_the_text(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    let (buffer, rollback) = changed_file(&env, cx).await;
+    let shared = fix_shared(&env, cx);
+    let damaged = cx
+        .update(|_, cx| fix::after_failed_save(&shared.state, &buffer, rollback, Some("<?p"), cx));
+    assert!(damaged);
+    // The project now sees the cut file.
+    add_file(&env, "c.php", "<?p", cx).await;
+    assert_kept_unsaved(&buffer, BROKEN_PHP, cx);
+}
+
+#[gpui::test]
+async fn test_a_cut_file_already_reloaded_gets_its_text_back(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    add_file(&env, "c.php", BROKEN_PHP, cx).await;
+    let buffer = open_file(&env, "c.php", cx).await;
+    let before = buffer.read_with(cx, |buffer, _| buffer.as_rope().clone());
+    add_file(&env, "c.php", "<?p", cx).await;
+    assert_eq!(buffer.read_with(cx, |buffer, _| buffer.text()), "<?p");
+    let shared = fix_shared(&env, cx);
+    let rollback = fix::Rollback {
+        before,
+        line_ending: text::LineEnding::Unix,
+        transaction: None,
+        undone: None,
+    };
+    cx.update(|_, cx| fix::after_failed_save(&shared.state, &buffer, rollback, Some("<?p"), cx));
+    cx.run_until_parked();
+    assert_kept_unsaved(&buffer, BROKEN_PHP, cx);
+}
+
+// Checks of Fix All that need the disk, the folders or a run under way.
+
+#[gpui::test]
+async fn test_a_fix_keeps_a_file_changed_on_disk_only(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    waiting_phpcbf(&env);
+    start_fix(&env, &["a.php"], cx);
+    wait_for_start(&env, cx);
+    let project_fs = env.project.read_with(cx, |project, _| project.fs().clone());
+    project_fs.as_fake().pause_events();
+    project_fs
+        .as_fake()
+        .insert_file(&env.file, b"other\n".to_vec())
+        .await;
+    let_it_fix(&env);
+    wait_for_run(&env.project, cx);
+    assert_eq!(project_text(&env, "a.php", cx).await, "other\n");
+    assert_eq!(last_notice(&env), CHANGED_NOTICE);
+}
+
+#[gpui::test]
+async fn test_an_undo_keeps_a_file_changed_on_disk_only(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    clean_phpcs(&env);
+    start_fix(&env, &["a.php"], cx);
+    wait_for_run(&env.project, cx);
+    let project_fs = env.project.read_with(cx, |project, _| project.fs().clone());
+    project_fs.as_fake().pause_events();
+    project_fs
+        .as_fake()
+        .insert_file(&env.file, b"other\n".to_vec())
+        .await;
+    cx.dispatch_action(UndoLastFix);
+    wait_for_run(&env.project, cx);
+    assert_eq!(project_text(&env, "a.php", cx).await, "other\n");
+    assert_eq!(
+        last_notice(&env),
+        "Undid the fix in no files. 1 file changed since the fix and was left alone."
+    );
+}
+
+#[gpui::test]
+async fn test_a_fix_leaves_a_file_with_mixed_line_endings_alone(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    let mixed = "<?php\r\nfoo();\nbar();\n";
+    add_file(&env, "m.php", mixed, cx).await;
+    start_fix(&env, &["m.php"], cx);
+    wait_for_run(&env.project, cx);
+    assert!(!env.ran.exists());
+    assert_eq!(project_text(&env, "m.php", cx).await, mixed);
+    assert_eq!(
+        last_notice(&env),
+        "PHPCBF fixed no files. 1 file has mixed line endings and was left alone. \
+         Convert it to one line ending, then run again."
+    );
+}
+
+#[gpui::test]
+async fn test_a_fix_reaches_the_files_of_a_folder_inside_another(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    clean_phpcs(&env);
+    let inner = env.root.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    let project_fs = env.project.read_with(cx, |project, _| project.fs().clone());
+    project_fs.create_dir(&inner).await.unwrap();
+    add_file(&env, "inner/c.php", BROKEN_PHP, cx).await;
+    add_file(&env, "inner/d.php", BROKEN_PHP, cx).await;
+    write_stub_tool(&inner, "phpcs", EMPTY_REPORT, 0);
+    write_stub_tool(
+        &inner,
+        "phpcbf",
+        "for last; do :; done\nprintf 'fixed\\n' > \"$last\"",
+        1,
+    );
+    let outer_id = first_worktree(&env.project, cx);
+    let inner_id = env
+        .project
+        .update(cx, |project, cx| project.create_worktree(&inner, true, cx))
+        .await
+        .unwrap()
+        .read_with(cx, |worktree, _| worktree.id());
+    cx.run_until_parked();
+    cx.executor().allow_parking();
+    for (id, name) in [(outer_id, "inner/c.php"), (inner_id, "inner/d.php")] {
+        let files = vec![(id, env.root.join(name))];
+        env.workspace.update_in(cx, |workspace, window, cx| {
+            fix_files(workspace, files, window, cx)
+        });
+        wait_for_run(&env.project, cx);
+        assert_eq!(last_notice(&env), "PHPCBF fixed 1 file.", "{name}");
+        assert_eq!(project_text(&env, name, cx).await, "fixed\n");
+    }
+}
+
+#[gpui::test]
+async fn test_a_fix_and_its_undo_keep_the_bytes_of_a_file(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    clean_phpcs(&env);
+    let project_fs = env.project.read_with(cx, |project, _| project.fs().clone());
+    for (name, original, output, fixed) in [
+        (
+            "crlf.php",
+            "<?php\r\nfoo();\r\n",
+            r"<?php\r\nbar();\r\n",
+            "<?php\r\nbar();\r\n",
+        ),
+        (
+            "bom.php",
+            "\u{feff}<?php\nfoo();\n",
+            r"\357\273\277<?php\nbar();\n",
+            "\u{feff}<?php\nbar();\n",
+        ),
+        (
+            "open.php",
+            "<?php\nfoo();",
+            r"<?php\nbar();",
+            "<?php\nbar();",
+        ),
+    ] {
+        add_file(&env, name, original, cx).await;
+        write_stub_tool(
+            &env.root,
+            "phpcbf",
+            &format!("for last; do :; done\nprintf '{output}' > \"$last\""),
+            1,
+        );
+        let path = env.root.join(name);
+        start_fix(&env, &[name], cx);
+        wait_for_run(&env.project, cx);
+        let bytes = project_fs.as_fake().read_file_sync(&path).unwrap();
+        assert_eq!(bytes, fixed.as_bytes(), "{name}");
+        cx.dispatch_action(UndoLastFix);
+        wait_for_run(&env.project, cx);
+        let bytes = project_fs.as_fake().read_file_sync(&path).unwrap();
+        assert_eq!(bytes, original.as_bytes(), "{name}");
+    }
+}
+
+#[gpui::test]
+async fn test_a_fix_never_runs_phpcbf_in_an_untrusted_project(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, false).await;
+    start_fix(&env, &["a.php"], cx);
+    wait_for_run(&env.project, cx);
+    assert!(!env.ran.exists());
+    assert_eq!(project_text(&env, "a.php", cx).await, BROKEN_PHP);
+    assert_eq!(
+        last_notice(&env),
+        "PHPCBF fixed no files. 1 file is not trusted and was left alone."
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn test_a_file_turned_into_a_link_during_the_run_is_left_alone(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    waiting_phpcbf(&env);
+    start_fix(&env, &["a.php"], cx);
+    wait_for_start(&env, cx);
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("target.php");
+    fs::write(&target, BROKEN_PHP).unwrap();
+    fs::remove_file(&env.file).unwrap();
+    std::os::unix::fs::symlink(&target, &env.file).unwrap();
+    let_it_fix(&env);
+    wait_for_run(&env.project, cx);
+    assert_eq!(fs::read_to_string(&target).unwrap(), BROKEN_PHP);
+    assert_eq!(project_text(&env, "a.php", cx).await, BROKEN_PHP);
+    assert_eq!(
+        last_notice(&env),
+        "PHPCBF fixed no files. 1 file is a link and was left alone."
+    );
+}
+
+#[gpui::test]
+async fn test_a_file_renamed_during_the_run_is_left_alone(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    waiting_phpcbf(&env);
+    start_fix(&env, &["a.php"], cx);
+    wait_for_start(&env, cx);
+    let worktree_id = first_worktree(&env.project, cx);
+    let renamed = ProjectPath {
+        worktree_id,
+        path: util::rel_path::RelPath::new(Path::new("c2.php"), util::paths::PathStyle::local())
+            .unwrap()
+            .into_arc(),
+    };
+    env.project
+        .update(cx, |project, cx| {
+            let old = project
+                .project_path_for_absolute_path(&env.file, cx)
+                .unwrap();
+            let entry_id = project.entry_for_path(&old, cx).unwrap().id;
+            project.rename_entry(entry_id, renamed, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    // The same text back at the old path, so that only the buffer's path tells.
+    add_file(&env, "a.php", BROKEN_PHP, cx).await;
+    let_it_fix(&env);
+    wait_for_run(&env.project, cx);
+    assert_eq!(project_text(&env, "a.php", cx).await, BROKEN_PHP);
+    assert_eq!(project_text(&env, "c2.php", cx).await, BROKEN_PHP);
+    assert_eq!(last_notice(&env), CHANGED_NOTICE);
+}
+
+#[gpui::test]
+async fn test_stopping_a_fix_says_what_it_fixed_and_offers_undo(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    clean_phpcs(&env);
+    add_file(&env, "b.php", "<?php\n", cx).await;
+    write_stub_tool(
+        &env.root,
+        "phpcbf",
+        "for last; do :; done\n\
+         case \"$last\" in *b.php) : > \"$TMPDIR/started\"\n\
+         while [ ! -e \"$TMPDIR/go\" ]; do sleep 0.02; done;; esac\n\
+         printf 'fixed\\n' > \"$last\"",
+        1,
+    );
+    start_fix(&env, &["a.php", "b.php"], cx);
+    wait_for_start(&env, cx);
+    let state = cx.update(|_, cx| run_state(&env.project, cx));
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if state.read_with(cx, |run, _| run.done) == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    cx.dispatch_action(StopInspection);
+    cx.run_until_parked();
+    assert_eq!(last_notice(&env), "PHPCBF fixed 1 file.");
+    cx.dispatch_action(UndoLastFix);
+    wait_for_run(&env.project, cx);
+    assert_eq!(project_text(&env, "a.php", cx).await, BROKEN_PHP);
+}
+
+#[gpui::test]
+async fn test_restricting_a_project_drops_its_on_save_runs(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, false).await;
+    let id = first_worktree(&env.project, cx);
+    cx.update(|_, cx| {
+        let key = (env.project.entity_id(), env.file.clone());
+        let task = gpui::Task::ready(());
+        cx.default_global::<Running>().tasks.insert(key, (1, task));
+        let store =
+            project::trusted_worktrees::TrustedWorktrees::try_get_global(cx).expect("trust store");
+        let worktree_store = env.project.read(cx).worktree_store().downgrade();
+        store.update(cx, |store, cx| {
+            store.restrict(
+                worktree_store,
+                [project::trusted_worktrees::PathTrust::Worktree(id)]
+                    .into_iter()
+                    .collect(),
+                cx,
+            )
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| cx.default_global::<Running>().tasks.len()),
+        0
+    );
+}
+
+#[test]
+fn test_old_copy_folders_are_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let old = tool_process::copy_dir(root.path()).unwrap().keep();
+    let fresh = tool_process::copy_dir(root.path()).unwrap().keep();
+    let link = old.parent().unwrap().join("fix-link");
+    std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+    let two_days_ago =
+        std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
+    fs::File::open(&old)
+        .unwrap()
+        .set_modified(two_days_ago)
+        .unwrap();
+    let _next = tool_process::copy_dir(root.path()).unwrap();
+    assert!(!old.exists());
+    assert!(fresh.exists());
+    assert!(fs::symlink_metadata(&link).is_ok());
+    assert!(outside.path().exists());
+}
+
+#[test]
+fn test_the_phpcs_label_names_the_standard() {
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(phpcs_label(root.path()), "PSR-12");
+    fs::write(root.path().join("wp-config.php"), "<?php\n").unwrap();
+    assert_eq!(phpcs_label(root.path()), "WordPress");
+    fs::write(root.path().join("phpcs.xml"), "<ruleset/>").unwrap();
+    assert_eq!(phpcs_label(root.path()), "phpcs.xml");
+}
+
+// "PHPCBF: fix the whole file" goes the same way as Fix All.
+
+#[gpui::test]
+async fn test_the_fix_command_says_what_phpcbf_did(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    clean_phpcs(&env);
+    cx.executor().allow_parking();
+    for (body, code, said) in [
+        ("", 0, "PHPCBF found nothing it can fix."),
+        (
+            "for last; do :; done\nprintf 'partly\\n' > \"$last\"",
+            2,
+            "PHPCBF fixed what it could; some problems need a hand.",
+        ),
+    ] {
+        write_stub_tool(&env.root, "phpcbf", body, code);
+        cx.dispatch_action(FixFileWithPhpcbf);
+        wait_for_run(&env.project, cx);
+        assert_eq!(last_notice(&env), said);
+    }
+    assert_eq!(project_text(&env, "a.php", cx).await, "partly\n");
+    assert_eq!(fs::read_to_string(&env.file).unwrap(), BROKEN_PHP);
+}
+
+#[gpui::test]
+async fn test_the_fix_command_is_refused_while_a_run_is_active(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    waiting_phpcbf(&env);
+    start_fix(&env, &["a.php"], cx);
+    wait_for_start(&env, cx);
+    cx.dispatch_action(FixFileWithPhpcbf);
+    cx.run_until_parked();
+    assert_eq!(
+        last_notice(&env),
+        "An inspection is already running. Stop it in the Problems panel first."
+    );
+    let_it_fix(&env);
+    wait_for_run(&env.project, cx);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+async fn test_the_fix_command_gives_phpcbf_no_write_access_to_the_project(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    clean_phpcs(&env);
+    write_stub_tool(
+        &env.root,
+        "phpcbf",
+        &format!(
+            "echo x > '{}'\n: > \"$TMPDIR/tried\"\nfor last; do :; done\nprintf 'fixed\\n' > \"$last\"",
+            env.file.display()
+        ),
+        1,
+    );
+    cx.executor().allow_parking();
+    cx.dispatch_action(FixFileWithPhpcbf);
+    wait_for_run(&env.project, cx);
+    assert!(tool_process::scratch_dir(&env.root).join("tried").exists());
+    assert_eq!(fs::read_to_string(&env.file).unwrap(), BROKEN_PHP);
+    assert_eq!(project_text(&env, "a.php", cx).await, "fixed\n");
+    assert_eq!(last_notice(&env), "PHPCBF fixed the file.");
+}
+
+#[gpui::test]
+async fn test_a_failed_save_without_a_window_puts_the_old_text_back(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    let (buffer, rollback) = changed_file(&env, cx).await;
+    let shared = fix_shared(&env, cx);
+    add_file(&env, "c.php", "<?p", cx).await;
+    let path = env.root.join("c.php");
+    let mut app = cx.to_async();
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    let error = anyhow::anyhow!("disk full");
+    fix::save_failed(
+        &shared, &buffer, &path, "fixed\n", rollback, error, &mut app,
+    )
+    .await;
+    assert_eq!(project_text(&env, "c.php", cx).await, BROKEN_PHP);
+}
+
+#[gpui::test]
+async fn test_a_failed_save_never_writes_through_a_link(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    let (buffer, rollback) = changed_file(&env, cx).await;
+    let shared = fix_shared(&env, cx);
+    add_file(&env, "c.php", "<?p", cx).await;
+    let path = env.root.join("c.php");
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("target.php");
+    fs::write(&target, "outside").unwrap();
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let mut app = cx.to_async();
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    let error = anyhow::anyhow!("disk full");
+    let error = fix::save_failed(
+        &shared, &buffer, &path, "fixed\n", rollback, error, &mut app,
+    )
+    .await;
+    assert!(format!("{error:#}").starts_with("the file on disk is damaged"));
+    // The project's file system is a fake, so this shows that nothing was written.
+    assert_eq!(project_text(&env, "c.php", cx).await, "<?p");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "outside");
+}
+
+#[gpui::test]
+async fn test_a_save_that_wrote_everything_is_not_called_damaged(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    let (buffer, rollback) = changed_file(&env, cx).await;
+    let shared = fix_shared(&env, cx);
+    add_file(&env, "c.php", "fixed\n", cx).await;
+    let path = env.root.join("c.php");
+    let mut app = cx.to_async();
+    let error = anyhow::anyhow!("no metadata");
+    let error = fix::save_failed(
+        &shared, &buffer, &path, "fixed\n", rollback, error, &mut app,
+    )
+    .await;
+    cx.run_until_parked();
+    assert_eq!(
+        format!("{error:#}"),
+        "the file was written, but the save reported an error: no metadata"
+    );
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), "fixed\n");
+        assert!(!buffer.is_dirty());
+        assert!(!buffer.has_conflict());
+    });
+    assert_eq!(tabs_of(&env, &buffer, cx), (0, true));
+}
+
+#[gpui::test]
+async fn test_a_fix_that_changes_nothing_keeps_the_last_undo(cx: &mut TestAppContext) {
+    let (env, cx) = phpcbf_env(cx, true).await;
+    clean_phpcs(&env);
+    start_fix(&env, &["a.php"], cx);
+    wait_for_run(&env.project, cx);
+    cx.dispatch_action(FixFileWithPhpcbf);
+    wait_for_run(&env.project, cx);
+    assert_eq!(last_notice(&env), "PHPCBF found nothing it can fix.");
+    cx.dispatch_action(UndoLastFix);
+    wait_for_run(&env.project, cx);
+    assert_eq!(project_text(&env, "a.php", cx).await, BROKEN_PHP);
 }

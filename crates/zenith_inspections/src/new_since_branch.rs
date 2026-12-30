@@ -4,7 +4,10 @@
 //! The git work is in `since_branch`; this is the per-project switch, the base
 //! lookup and the line filter.
 
-use crate::{Analyzer, InspectionSettings, Problem, inspect_files, notify, since_branch};
+use crate::{
+    Analyzer, InspectionSettings, Job, Problem, inspect_files, notify, refuse_busy, run_state,
+    since_branch,
+};
 use db::kvp::KeyValueStore;
 use futures::FutureExt as _;
 use gpui::{App, AppContext as _, Entity, Task};
@@ -30,12 +33,12 @@ impl gpui::Global for BaseLookups {}
 
 const NAMESPACE: &str = "zenith_inspections";
 
-/// The switch per project folder, and the files it has cut findings from. The
+/// The switch per project folder, and how many findings it has cut from each file. The
 /// switch is read from the key-value store once per folder, then only from here.
 #[derive(Default)]
 pub(crate) struct NewSinceBranch {
     on: HashMap<PathBuf, bool>,
-    hidden: HashSet<PathBuf>,
+    hidden: HashMap<PathBuf, usize>,
 }
 
 impl gpui::Global for NewSinceBranch {}
@@ -72,14 +75,29 @@ pub(crate) fn set_on(root: &Path, on: bool, cx: &mut App) {
     });
 }
 
-/// Remembers whether the last run on `path` cut findings, so a toggle re-runs it.
-pub(crate) fn mark_hidden(path: &Path, hidden: bool, cx: &mut App) {
+/// Remembers how many findings the last run on `path` cut, so a toggle re-runs it.
+pub(crate) fn set_hidden(path: &Path, count: usize, cx: &mut App) {
+    // Writing the global tells its observers, so only a change is written.
+    if hidden_count(std::slice::from_ref(&path.to_path_buf()), cx) == count {
+        return;
+    }
     let files = &mut cx.default_global::<NewSinceBranch>().hidden;
-    if hidden {
-        files.insert(path.to_path_buf());
+    if count > 0 {
+        files.insert(path.to_path_buf(), count);
     } else {
         files.remove(path);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn mark_hidden(path: &Path, hidden: bool, cx: &mut App) {
+    set_hidden(path, usize::from(hidden), cx);
+}
+
+pub(crate) fn hidden_count(paths: &[PathBuf], cx: &App) -> usize {
+    cx.try_global::<NewSinceBranch>().map_or(0, |state| {
+        paths.iter().filter_map(|path| state.hidden.get(path)).sum()
+    })
 }
 
 /// Findings on new lines. `All` (untracked file, or git failed) keeps everything.
@@ -151,7 +169,7 @@ pub(crate) fn files_to_rerun(project: &Entity<Project>, cx: &App) -> Vec<(Worktr
         .filter_map(|(path, _, _)| project.absolute_path(&path, cx))
         .collect();
     if let Some(state) = cx.try_global::<NewSinceBranch>() {
-        paths.extend(state.hidden.iter().cloned());
+        paths.extend(state.hidden.keys().cloned());
     }
     let mut files: Vec<_> = paths
         .into_iter()
@@ -165,7 +183,39 @@ pub(crate) fn files_to_rerun(project: &Entity<Project>, cx: &App) -> Vec<(Worktr
     files
 }
 
+/// The folders the switch is kept for.
+fn folders(project: &Entity<Project>, cx: &App) -> Vec<(WorktreeId, PathBuf)> {
+    project
+        .read(cx)
+        .visible_worktrees(cx)
+        .filter(|worktree| !worktree.read(cx).is_single_file())
+        .map(|worktree| {
+            (
+                worktree.read(cx).id(),
+                worktree.read(cx).abs_path().to_path_buf(),
+            )
+        })
+        .collect()
+}
+
+/// Whether the switch is on: the first folder speaks for the project.
+pub(crate) fn is_on_in(project: &Entity<Project>, cx: &mut App) -> bool {
+    let first = folders(project, cx).into_iter().next();
+    first.is_some_and(|(_, root)| is_on(&root, cx))
+}
+
 pub(crate) fn toggle(
+    workspace: &mut Workspace,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Workspace>,
+) {
+    let on = !is_on_in(&workspace.project().clone(), cx);
+    set(on, workspace, window, cx);
+}
+
+/// Puts the switch at `on` in every folder and checks the files with findings again.
+pub(crate) fn set(
+    on: bool,
     workspace: &mut Workspace,
     window: &mut gpui::Window,
     cx: &mut gpui::Context<Workspace>,
@@ -179,28 +229,25 @@ pub(crate) fn toggle(
             cx,
         );
     }
-    let folders: Vec<(WorktreeId, PathBuf)> = project
-        .read(cx)
-        .visible_worktrees(cx)
-        .filter(|worktree| !worktree.read(cx).is_single_file())
-        .map(|worktree| {
-            (
-                worktree.read(cx).id(),
-                worktree.read(cx).abs_path().to_path_buf(),
-            )
-        })
-        .collect();
-    let Some((first_id, first_root)) = folders.first().cloned() else {
+    let folders = folders(&project, cx);
+    let Some(first_id) = folders.first().map(|(id, _)| *id) else {
         return notify(workspace, "Open a folder first.".into(), Color::Accent, cx);
     };
-    let on = !is_on(&first_root, cx);
+    // A fix is not replaced, and then the switch stays as it is.
+    if run_state::is_fixing(&project, cx) {
+        return refuse_busy(workspace, cx);
+    }
     for (_, root) in &folders {
         set_on(root, on, cx);
     }
     let base = base_branch(&project, first_id, cx).shared();
     let files = files_to_rerun(&project, cx);
     let max_parallel = InspectionSettings::get_global(cx).max_parallel;
-    cx.spawn_in(window, async move |workspace, cx| {
+    let Some(state) = run_state::start(&project, None, Job::Inspect, true, cx) else {
+        return refuse_busy(workspace, cx);
+    };
+    let run = state.clone();
+    let task = cx.spawn_in(window, async move |workspace, cx| {
         let mut message = match (on, base.clone().await) {
             (false, _) => "New since branch: off. Showing all findings.".to_string(),
             (true, Ok(base)) => {
@@ -214,9 +261,19 @@ pub(crate) fn toggle(
             message.push_str(&format!(" Re-inspecting {} PHP files.", files.len()));
         }
         let bases = on.then_some((first_id, base)).into_iter().collect();
-        inspect_files(project, files, message, max_parallel, bases, workspace, cx).await;
-    })
-    .detach();
+        inspect_files(
+            project,
+            files,
+            Some(message),
+            max_parallel,
+            bases,
+            run,
+            workspace,
+            cx,
+        )
+        .await;
+    });
+    run_state::set_task(&state, task, cx);
 }
 
 /// Message for a run that fell back to all findings (shown once per session).

@@ -7,11 +7,15 @@ use futures::FutureExt as _;
 use gpui::{App, AppContext as _, Entity};
 use language::{Buffer, BufferEvent, DiagnosticSourceKind};
 use lsp::{DiagnosticSeverity, LanguageServerId, NumberOrString};
-use project::{Project, ProjectPath, WorktreeId, buffer_store::BufferStoreEvent};
+use project::{
+    Project, ProjectPath, WorktreeId,
+    buffer_store::BufferStoreEvent,
+    trusted_worktrees::{PathTrust, TrustedWorktrees, TrustedWorktreesEvent},
+};
 use serde::Deserialize;
 use settings::{RegisterSetting, Settings, SettingsContent};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     ffi::OsString,
     path::{Path, PathBuf},
 };
@@ -20,12 +24,16 @@ use util::ResultExt as _;
 use workspace::Workspace;
 use zenith_php_tools::{ProjectKind, Tool};
 
+mod fix;
 mod new_since_branch;
 mod phpcbf_action;
+mod run_state;
 pub mod since_branch;
 mod suppress;
 mod tool_process;
+pub use fix::{fix_files, undo_last_fix};
 pub use phpcbf_action::PhpcbfProvider;
+pub use run_state::{Base, Failure, InspectionRun, Job, Phase, Scope, available, run_state};
 pub use suppress::{SuppressProvider, suppression_edit};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,7 +164,9 @@ pub fn fix_outcome(code: Option<i32>) -> Result<FixOutcome> {
     }
 }
 
-/// Fixes `file` in place with PHPCBF; `None` when there is no phpcbf to run.
+/// Fixes `file` in place with PHPCBF; `None` when there is no phpcbf to run. For the
+/// tests of the launch and the sandbox only: the app fixes a copy (`fix_files`).
+#[cfg(test)]
 pub async fn run_fix(
     root: &Path,
     file: &Path,
@@ -164,18 +174,56 @@ pub async fn run_fix(
     managed_bin: Option<&Path>,
     path_dirs: &[PathBuf],
 ) -> Option<Result<FixOutcome>> {
-    let kind = zenith_php_tools::detect_project(root);
-    let tool = zenith_php_tools::resolve(root, Tool::Phpcbf, managed_bin, path_dirs)?;
-    let (program, mut args) = launch(php, &tool.path);
-    args.extend(["-q".into(), "--no-colors".into()]);
-    args.push(phpcs_standard(root, kind));
-    args.push(file.into());
+    let (program, args) = phpcbf_command(root, file, php, managed_bin, path_dirs)?;
     let output = tool_process::output(&program, args, root, Some(file))
         .await
         .context("running phpcbf");
     Some(output.and_then(|output| {
         fix_outcome(output.status.code()).with_context(|| failure_text(&output))
     }))
+}
+
+/// PHPCBF and its arguments to fix `file`, run in `root`; `None` when there is none.
+fn phpcbf_command(
+    root: &Path,
+    file: &Path,
+    php: &Path,
+    managed_bin: Option<&Path>,
+    path_dirs: &[PathBuf],
+) -> Option<(PathBuf, Vec<OsString>)> {
+    let kind = zenith_php_tools::detect_project(root);
+    let tool = zenith_php_tools::resolve(root, Tool::Phpcbf, managed_bin, path_dirs)?;
+    let (program, mut args) = launch(php, &tool.path);
+    args.extend(["-q".into(), "--no-colors".into()]);
+    args.push(phpcs_standard(root, kind));
+    args.push(file.into());
+    Some((program, args))
+}
+
+/// The standard PHPCS checks `root` against, as the panel names it: the project's
+/// ruleset file, else WordPress or PSR-12. Reads the disk.
+pub fn phpcs_label(root: &Path) -> String {
+    if let Some(name) = find_phpcs_ruleset(root)
+        .as_deref()
+        .and_then(Path::file_name)
+    {
+        return name.to_string_lossy().into_owned();
+    }
+    match zenith_php_tools::detect_project(root) {
+        ProjectKind::WordPress => "WordPress".into(),
+        ProjectKind::Laravel | ProjectKind::Php => "PSR-12".into(),
+    }
+}
+
+/// Zenith's own tools for the project at `root`.
+fn profile_bin(root: &Path) -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| {
+        let kind = zenith_php_tools::detect_project(root);
+        zenith_php_tools::managed_bin(
+            Path::new(&home),
+            zenith_php_tools::Profile::for_project(kind),
+        )
+    })
 }
 
 /// What a failed tool said. PHPCS and PHPStan's `--debug` print their own errors to stdout,
@@ -250,6 +298,34 @@ struct PhpcsMessage {
     kind: String,
     line: u32,
     column: u32,
+    #[serde(default)]
+    fixable: bool,
+}
+
+/// A finding's line, rule and message, which mapping its columns leaves as they are.
+pub type FindingKey = (u32, Option<String>, String);
+
+/// The findings of a `phpcs --report=json` that PHPCBF says it can fix.
+pub fn phpcs_fixable(output: &str) -> HashSet<FindingKey> {
+    serde_json::from_str::<PhpcsReport>(json_part(output))
+        .context("phpcs output")
+        .log_err()
+        .into_iter()
+        .flat_map(|report| report.files.into_values())
+        .flat_map(|file| file.messages)
+        .filter(|message| message.fixable)
+        .map(|message| (message.line, message.source, message.message))
+        .collect()
+}
+
+/// The key of a fixable finding in a diagnostic's `data`.
+const FIXABLE: &str = "zenith_phpcbf";
+
+/// Whether PHPCS said that PHPCBF can fix the finding. It only offers the fix: a
+/// language server can set the same data, and the fix repeats every check.
+pub fn is_fixable(diagnostic: &language::Diagnostic) -> bool {
+    diagnostic.data.as_ref().and_then(|data| data.get(FIXABLE))
+        == Some(&serde_json::Value::Bool(true))
 }
 
 /// `phpcs --report=json`.
@@ -462,6 +538,16 @@ pub fn publish_params(
     path: &Path,
     problems: &[Problem],
 ) -> Option<lsp::PublishDiagnosticsParams> {
+    publish_findings(analyzer, path, problems, &HashSet::new())
+}
+
+/// [`publish_params`], marking the findings in `fixable`.
+fn publish_findings(
+    analyzer: Analyzer,
+    path: &Path,
+    problems: &[Problem],
+    fixable: &HashSet<FindingKey>,
+) -> Option<lsp::PublishDiagnosticsParams> {
     let uri = lsp::Uri::from_file_path(path).ok()?;
     let diagnostics = problems
         .iter()
@@ -483,6 +569,9 @@ pub fn publish_params(
                 code: problem.rule.clone().map(NumberOrString::String),
                 source: Some(analyzer.name().to_string()),
                 message: lsp::DiagnosticMessage::String(problem.message.clone()),
+                data: fixable
+                    .contains(&(problem.line, problem.rule.clone(), problem.message.clone()))
+                    .then(|| serde_json::json!({ FIXABLE: true })),
                 ..lsp::Diagnostic::default()
             }
         })
@@ -503,7 +592,19 @@ pub fn push_diagnostics(
     problems: &[Problem],
     cx: &mut gpui::Context<project::LspStore>,
 ) -> Result<()> {
-    let params = publish_params(analyzer, path, problems).context("diagnostic path")?;
+    push_findings(lsp_store, analyzer, path, problems, &HashSet::new(), cx)
+}
+
+/// [`push_diagnostics`], marking the findings in `fixable`.
+fn push_findings(
+    lsp_store: &mut project::LspStore,
+    analyzer: Analyzer,
+    path: &Path,
+    problems: &[Problem],
+    fixable: &HashSet<FindingKey>,
+    cx: &mut gpui::Context<project::LspStore>,
+) -> Result<()> {
+    let params = publish_findings(analyzer, path, problems, fixable).context("diagnostic path")?;
     let sources = [analyzer.name().to_string()];
     lsp_store.merge_lsp_diagnostics(
         DiagnosticSourceKind::Other,
@@ -552,6 +653,45 @@ pub async fn run(
     managed_bin: Option<&Path>,
     path_dirs: &[PathBuf],
 ) -> Option<Result<Vec<Problem>>> {
+    let found = run_findings(analyzer, root, file, php, managed_bin, path_dirs).await?;
+    Some(found.map(|(problems, _)| problems))
+}
+
+/// What a tool that ran and failed said, with its exit code.
+#[derive(Debug)]
+struct ExitFailure {
+    code: Option<i32>,
+    text: String,
+}
+
+impl std::fmt::Display for ExitFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.text)
+    }
+}
+
+fn failure_of(error: &anyhow::Error) -> Failure {
+    match error.downcast_ref::<ExitFailure>() {
+        Some(failure) => Failure {
+            code: failure.code,
+            text: failure.text.clone(),
+        },
+        None => Failure {
+            code: None,
+            text: format!("{error:#}"),
+        },
+    }
+}
+
+/// [`run`], with the findings PHPCBF can fix.
+async fn run_findings(
+    analyzer: Analyzer,
+    root: &Path,
+    file: &Path,
+    php: &Path,
+    managed_bin: Option<&Path>,
+    path_dirs: &[PathBuf],
+) -> Option<Result<(Vec<Problem>, HashSet<FindingKey>)>> {
     let kind = zenith_php_tools::detect_project(root);
     let args = analyzer.args(root, kind, file)?;
     let tool = zenith_php_tools::resolve(root, analyzer.tool(), managed_bin, path_dirs)?;
@@ -568,9 +708,11 @@ pub async fn run(
         .with_context(|| format!("running {}", analyzer.name()));
     Some(result.and_then(|output| {
         // Both tools exit non-zero when they find something; the JSON says what.
-        let mut problems = analyzer
-            .parse(&String::from_utf8_lossy(&output.stdout))
-            .with_context(|| failure_text(&output))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut problems = analyzer.parse(&stdout).with_context(|| ExitFailure {
+            code: output.status.code(),
+            text: failure_text(&output),
+        })?;
         if analyzer == Analyzer::Phpcs
             && let Some(text) = zenith_php_tools::read_regular(file, PHP_FILE_MAX + 1)
                 .filter(|bytes| bytes.len() as u64 <= PHP_FILE_MAX)
@@ -578,7 +720,11 @@ pub async fn run(
         {
             fix_tab_columns(&mut problems, &text, ruleset_tab_width(root));
         }
-        Ok(problems)
+        let fixable = match analyzer {
+            Analyzer::Phpcs => phpcs_fixable(&stdout),
+            Analyzer::Phpstan => HashSet::new(),
+        };
+        Ok((problems, fixable))
     }))
 }
 
@@ -637,7 +783,11 @@ gpui::actions!(
         InspectProject,
         /// Switches this project between all PHPCS/PHPStan findings and only those
         /// on lines changed since the default branch.
-        ToggleNewSinceBranch
+        ToggleNewSinceBranch,
+        /// Ends the running inspection or fix.
+        StopInspection,
+        /// Puts back what the last PHPCBF fix changed, in files not edited since.
+        UndoLastFix
     ]
 );
 
@@ -661,24 +811,47 @@ pub fn changed_php_files(root: &Path, status: &str) -> Vec<PathBuf> {
     files
 }
 
-/// Runs at most `limit` jobs at once, starting the next as each one finishes.
-async fn run_limited<Job, Fut, Output>(jobs: Vec<Job>, limit: usize) -> Vec<Output>
-where
-    Job: FnOnce() -> Fut,
+/// Runs at most `limit` jobs at once, starting the next as each one finishes, and
+/// hands each result to `each` as it comes.
+async fn run_limited_each<Start, Fut, Output>(
+    jobs: Vec<Start>,
+    limit: usize,
+    mut each: impl FnMut(Output),
+) where
+    Start: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Output>,
 {
     use futures::StreamExt as _;
-    futures::stream::iter(jobs.into_iter().map(|job| job()))
-        .buffer_unordered(limit.max(1))
-        .collect()
-        .await
+    let mut outputs = std::pin::pin!(
+        futures::stream::iter(jobs.into_iter().map(|job| job())).buffer_unordered(limit.max(1))
+    );
+    while let Some(output) = outputs.next().await {
+        each(output);
+    }
+}
+
+#[cfg(test)]
+async fn run_limited<Start, Fut, Output>(jobs: Vec<Start>, limit: usize) -> Vec<Output>
+where
+    Start: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Output>,
+{
+    let mut outputs = Vec::new();
+    run_limited_each(jobs, limit, |output| outputs.push(output)).await;
+    outputs
 }
 
 /// Git's toplevel and porcelain status for a folder, or a message why not.
 async fn git_changes(root: &Path) -> Result<(PathBuf, String), String> {
     let git = |args: &'static [&'static str]| {
         let root = root.to_path_buf();
-        async move { since_branch::git_command(&root).args(args).output().await }
+        async move {
+            since_branch::git_command(&root)
+                .args(args)
+                .kill_on_drop(true)
+                .output()
+                .await
+        }
     };
     let toplevel = match git(&["rev-parse", "--show-toplevel"]).await {
         Ok(output) if output.status.success() => {
@@ -700,7 +873,7 @@ async fn git_changes(root: &Path) -> Result<(PathBuf, String), String> {
             toplevel,
             String::from_utf8_lossy(&output.stdout).into_owned(),
         )),
-        Ok(output) => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+        Ok(output) => Err(since_branch::capped(&output.stderr)),
         Err(error) => Err(format!("Could not run git: {error}")),
     }
 }
@@ -763,14 +936,6 @@ fn inspect_changed_files(
         .filter(|(id, _)| zenith_php_tools::worktree_trusted(&project, *id, cx))
         .cloned()
         .collect();
-    // Trusted folders only; `base_branch` checks trust again before any git.
-    let trusted: Vec<_> = trusted
-        .into_iter()
-        .map(|(id, root)| {
-            let base = since_base_for(&project, id, cx);
-            (id, root, base)
-        })
-        .collect();
     if trusted.is_empty() {
         let (message, color) = if worktrees.is_empty() {
             ("Open a folder first.", Color::Accent)
@@ -779,8 +944,22 @@ fn inspect_changed_files(
         };
         return notify(workspace, message.into(), color, cx);
     }
+    let Some(state) =
+        run_state::start(&project, Some(Scope::ChangedFiles), Job::Inspect, false, cx)
+    else {
+        return refuse_busy(workspace, cx);
+    };
+    // Trusted folders only; `base_branch` checks trust again before any git.
+    let trusted: Vec<_> = trusted
+        .into_iter()
+        .map(|(id, root)| {
+            let base = since_base_for(&project, id, cx);
+            (id, root, base)
+        })
+        .collect();
     let max_parallel = InspectionSettings::get_global(cx).max_parallel;
-    cx.spawn_in(window, async move |workspace, cx| {
+    let run = state.clone();
+    let task = cx.spawn_in(window, async move |workspace, cx| {
         let mut files = Vec::new();
         let mut problems = Vec::new();
         let mut branch_note = None;
@@ -825,9 +1004,23 @@ fn inspect_changed_files(
         let mut seen = std::collections::HashSet::new();
         files.retain(|file| seen.insert(file.clone()));
         let message = changed_files_message(files.len(), problems.first(), branch_note);
-        inspect_files(project, files, message, max_parallel, bases, workspace, cx).await;
-    })
-    .detach();
+        inspect_files(
+            project,
+            files,
+            Some(message),
+            max_parallel,
+            bases,
+            run,
+            workspace,
+            cx,
+        )
+        .await;
+    });
+    run_state::set_task(&state, task, cx);
+}
+
+fn refuse_busy(workspace: &mut Workspace, cx: &mut gpui::Context<Workspace>) {
+    notify(workspace, run_state::BUSY.into(), Color::Warning, cx);
 }
 
 /// The notice that starts "inspect changed files". A failed branch listing is
@@ -849,22 +1042,28 @@ fn changed_files_message(
     }
 }
 
-/// Announces the run, inspects `files` at most `max_parallel` at a time, then shows
-/// any tool failures.
+/// Inspects `files` at most `max_parallel` at a time, keeping `state` up to date.
+/// With a `message`, announces the run and shows any tool failures at its end; without
+/// one, the run's state is all that tells them.
 async fn inspect_files(
     project: Entity<Project>,
     files: Vec<(WorktreeId, PathBuf)>,
-    message: String,
+    message: Option<String>,
     max_parallel: usize,
     mut bases: std::collections::HashMap<WorktreeId, new_since_branch::SharedBase>,
+    state: Entity<InspectionRun>,
     workspace: gpui::WeakEntity<Workspace>,
     cx: &mut gpui::AsyncWindowContext,
 ) {
-    workspace
-        .update(cx, |workspace, cx| {
-            notify(workspace, message, Color::Accent, cx)
-        })
-        .log_err();
+    let quiet = message.is_none();
+    if let Some(message) = message {
+        workspace
+            .update(cx, |workspace, cx| {
+                notify(workspace, message, Color::Accent, cx)
+            })
+            .log_err();
+    }
+    state.update(cx, |state, cx| state.begin(files.clone(), cx));
     // One base lookup per folder for the whole batch, not one per file.
     let folders: std::collections::HashSet<WorktreeId> = files.iter().map(|(id, _)| *id).collect();
     for worktree_id in folders {
@@ -875,29 +1074,37 @@ async fn inspect_files(
             bases.insert(worktree_id, base);
         }
     }
-    let mut report = Report::default();
-    for each in run_limited(
-        files
-            .into_iter()
-            .map(|(worktree_id, file)| {
-                let (project, mut cx) = (project.clone(), cx.clone());
-                let base = bases.get(&worktree_id).cloned();
-                move || async move {
-                    match cx
-                        .update(|_, cx| inspect_path_with(&project, worktree_id, file, base, cx))
-                    {
-                        Ok(task) => task.await,
-                        Err(_) => Report::default(),
-                    }
+    let jobs: Vec<_> = files
+        .into_iter()
+        .map(|(worktree_id, file)| {
+            let (project, mut cx) = (project.clone(), cx.clone());
+            let base = bases.get(&worktree_id).cloned();
+            move || async move {
+                match cx.update(|_, cx| inspect_path_with(&project, worktree_id, file, base, cx)) {
+                    Ok(task) => task.await,
+                    Err(_) => Report::default(),
                 }
-            })
-            .collect(),
-        max_parallel,
-    )
-    .await
-    {
+            }
+        })
+        .collect();
+    let mut report = Report::default();
+    run_limited_each(jobs, max_parallel, |each: Report| {
+        state.update(cx, |state, cx| {
+            for (analyzer, failure) in each.failures {
+                state.fail(analyzer, failure, cx);
+            }
+            state.file_done(cx);
+        });
         report.errors.extend(each.errors);
         report.notes.extend(each.notes);
+    })
+    .await;
+    state.update(cx, |state, cx| state.finish(cx));
+    if quiet {
+        for message in report.errors.iter().chain(&report.notes) {
+            log::info!("inspections: {message}");
+        }
+        return;
     }
     workspace
         .update(cx, |workspace, cx| report_run(workspace, report, cx))
@@ -956,24 +1163,276 @@ fn inspect_folder(
         1 => "Inspecting 1 PHP file.".to_string(),
         count => format!("Inspecting {count} PHP files."),
     };
+    let Some(state) = run_state::start(&project, None, Job::Inspect, false, cx) else {
+        return refuse_busy(workspace, cx);
+    };
     let max_parallel = InspectionSettings::get_global(cx).max_parallel;
-    cx.spawn_in(window, async move |workspace, cx| {
+    let run = state.clone();
+    let task = cx.spawn_in(window, async move |workspace, cx| {
         inspect_files(
             project,
             files,
-            message,
+            Some(message),
             max_parallel,
             Default::default(),
+            run,
             workspace,
             cx,
         )
         .await;
-    })
-    .detach();
+    });
+    run_state::set_task(&state, task, cx);
+}
+
+/// Runs `scope` for the Problems panel. The run's state tells how it goes, so there is
+/// no start or failure toast.
+pub fn run_scope(
+    workspace: &mut Workspace,
+    scope: Scope,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Workspace>,
+) {
+    if !workspace.project().read(cx).is_local() {
+        return notify(
+            workspace,
+            "PHP tools run on local projects only.".into(),
+            Color::Accent,
+            cx,
+        );
+    }
+    match scope {
+        Scope::CurrentFile => inspect_current_file(workspace, true, window, cx),
+        Scope::Project => inspect_project_quietly(workspace, window, cx),
+        Scope::SinceBranch | Scope::ChangedFiles => inspect_git_scope(workspace, scope, window, cx),
+    }
+}
+
+/// The whole project, listed off the main thread: a big tree takes longer than a frame.
+fn inspect_project_quietly(
+    workspace: &mut Workspace,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Workspace>,
+) {
+    let project = workspace.project().clone();
+    let worktree_ids = project
+        .read(cx)
+        .visible_worktrees(cx)
+        .map(|worktree| worktree.read(cx).id())
+        .collect::<Vec<_>>();
+    let mut snapshots = Vec::new();
+    let mut untrusted = 0;
+    for worktree_id in worktree_ids {
+        if !zenith_php_tools::worktree_trusted(&project, worktree_id, cx) {
+            untrusted += 1;
+        } else if let Some(worktree) = project.read(cx).worktree_for_id(worktree_id, cx) {
+            snapshots.push((worktree_id, worktree.read(cx).snapshot()));
+        }
+    }
+    if snapshots.is_empty() && untrusted > 0 {
+        return notify(
+            workspace,
+            "Trust this project to run its PHP tools.".into(),
+            Color::Warning,
+            cx,
+        );
+    }
+    let Some(state) = run_state::start(&project, Some(Scope::Project), Job::Inspect, false, cx)
+    else {
+        return refuse_busy(workspace, cx);
+    };
+    let max_parallel = InspectionSettings::get_global(cx).max_parallel;
+    let run = state.clone();
+    let task = cx.spawn_in(window, async move |workspace, cx| {
+        let files = cx
+            .background_spawn(async move {
+                let mut files = Vec::new();
+                for (worktree_id, snapshot) in &snapshots {
+                    let entries = snapshot.traverse_from_path(
+                        true,
+                        false,
+                        false,
+                        util::rel_path::RelPath::empty(),
+                    );
+                    files.extend(
+                        entries
+                            .filter(|entry| entry.path.extension() == Some("php"))
+                            .map(|entry| (*worktree_id, snapshot.absolutize(&entry.path))),
+                    );
+                }
+                files
+            })
+            .await;
+        inspect_files(
+            project,
+            files,
+            None,
+            max_parallel,
+            Default::default(),
+            run,
+            workspace,
+            cx,
+        )
+        .await;
+    });
+    run_state::set_task(&state, task, cx);
+}
+
+const PHPSTAN_BASELINE: &str = "phpstan-baseline.neon";
+
+/// Whether the project's PHPStan config names its baseline file, and it is there.
+fn has_baseline(root: &Path) -> bool {
+    root.join(PHPSTAN_BASELINE).is_file()
+        && find_config(root, PHPSTAN_CONFIGS)
+            .and_then(|config| zenith_php_tools::read_regular(&config, RULESET_MAX))
+            .is_some_and(|text| String::from_utf8_lossy(&text).contains(PHPSTAN_BASELINE))
+}
+
+/// Trust asked again, for git calls made after an await.
+fn trusted_now(
+    project: &Entity<Project>,
+    worktree_id: WorktreeId,
+    cx: &mut gpui::AsyncWindowContext,
+) -> bool {
+    cx.update(|_, cx| zenith_php_tools::worktree_trusted(project, worktree_id, cx))
+        .unwrap_or(false)
+}
+
+/// "Since branch" turns the switch on and inspects the branch's files and git's
+/// changes; "changed files" turns it off and inspects git's changes.
+fn inspect_git_scope(
+    workspace: &mut Workspace,
+    scope: Scope,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Workspace>,
+) {
+    let project = workspace.project().clone();
+    let folders: Vec<(WorktreeId, PathBuf)> = project
+        .read(cx)
+        .visible_worktrees(cx)
+        .filter(|worktree| !worktree.read(cx).is_single_file())
+        .map(|worktree| {
+            (
+                worktree.read(cx).id(),
+                worktree.read(cx).abs_path().to_path_buf(),
+            )
+        })
+        .collect();
+    if folders.is_empty() {
+        return notify(workspace, "Open a folder first.".into(), Color::Accent, cx);
+    }
+    // Refused before the switch is touched.
+    let Some(state) = run_state::start(&project, Some(scope), Job::Inspect, false, cx) else {
+        return refuse_busy(workspace, cx);
+    };
+    let since = scope == Scope::SinceBranch;
+    for (_, root) in &folders {
+        new_since_branch::set_on(root, since, cx);
+    }
+    // SECURITY: git runs a project's `.git/config`, so trusted folders only.
+    let mut trusted = Vec::new();
+    for (worktree_id, root) in folders {
+        if zenith_php_tools::worktree_trusted(&project, worktree_id, cx) {
+            let base = since_base_for(&project, worktree_id, cx);
+            trusted.push((worktree_id, root, base));
+        }
+    }
+    if trusted.is_empty() {
+        state.update(cx, |run, cx| {
+            let message = "The project is not trusted.".to_string();
+            if since {
+                run.base = Some(Err(message));
+            } else {
+                run.listing_error = Some(message);
+            }
+            run.begin(Vec::new(), cx);
+            run.finish(cx);
+        });
+        return;
+    }
+    let max_parallel = InspectionSettings::get_global(cx).max_parallel;
+    let run = state.clone();
+    let task = cx.spawn_in(window, async move |workspace, cx| {
+        let mut files = Vec::new();
+        let mut bases = std::collections::HashMap::new();
+        for (worktree_id, root, base) in trusted {
+            if let Some(base) = base {
+                bases.insert(worktree_id, base.clone());
+                let found = match base.await {
+                    Ok(name) if trusted_now(&project, worktree_id, cx) => {
+                        let (found, listed) = cx
+                            .background_spawn({
+                                let root = root.clone();
+                                async move {
+                                    let merge_base = since_branch::merge_base(&root, &name)
+                                        .await
+                                        .map_err(|message| log::warn!("inspections: {message}"))
+                                        .ok();
+                                    let listed = since_branch::branch_php_files(&root, &name).await;
+                                    let baseline = has_baseline(&root);
+                                    let found = Base {
+                                        name,
+                                        merge_base,
+                                        baseline,
+                                    };
+                                    (found, listed)
+                                }
+                            })
+                            .await;
+                        match listed {
+                            Ok(listed) => {
+                                files.extend(listed.into_iter().map(|file| (worktree_id, file)))
+                            }
+                            Err(message) => {
+                                run.update(cx, |run, _| run.listing_error = Some(message))
+                            }
+                        }
+                        Some(Ok(found))
+                    }
+                    Ok(_) => None,
+                    Err(message) => Some(Err(message)),
+                };
+                run.update(cx, |run, cx| {
+                    if run.base.is_none() {
+                        run.base = found;
+                        cx.notify();
+                    }
+                });
+            }
+            if !trusted_now(&project, worktree_id, cx) {
+                continue;
+            }
+            let changes = cx
+                .background_spawn(async move {
+                    git_changes(&root)
+                        .await
+                        .map(|(toplevel, status)| changed_php_files_in(&root, &toplevel, &status))
+                })
+                .await;
+            match changes {
+                Ok(changed) => files.extend(changed.into_iter().map(|file| (worktree_id, file))),
+                Err(message) => run.update(cx, |run, _| run.listing_error = Some(message)),
+            }
+        }
+        let mut seen = HashSet::new();
+        files.retain(|file| seen.insert(file.clone()));
+        inspect_files(
+            project,
+            files,
+            None,
+            max_parallel,
+            bases,
+            run,
+            workspace,
+            cx,
+        )
+        .await;
+    });
+    run_state::set_task(&state, task, cx);
 }
 
 fn inspect_current_file(
     workspace: &mut Workspace,
+    quiet: bool,
     window: &mut gpui::Window,
     cx: &mut gpui::Context<Workspace>,
 ) {
@@ -1019,20 +1478,27 @@ fn inspect_current_file(
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let files = vec![(project_path.worktree_id, abs_path)];
+    let Some(state) = run_state::start(&project, Some(Scope::CurrentFile), Job::Inspect, false, cx)
+    else {
+        return refuse_busy(workspace, cx);
+    };
     let max_parallel = InspectionSettings::get_global(cx).max_parallel;
-    cx.spawn_in(window, async move |workspace, cx| {
+    let message = (!quiet).then(|| format!("Inspecting {name}."));
+    let run = state.clone();
+    let task = cx.spawn_in(window, async move |workspace, cx| {
         inspect_files(
             project,
             files,
-            format!("Inspecting {name}."),
+            message,
             max_parallel,
             Default::default(),
+            run,
             workspace,
             cx,
         )
         .await;
-    })
-    .detach();
+    });
+    run_state::set_task(&state, task, cx);
 }
 
 /// Every PHP file in the project's trusted local folders.
@@ -1089,20 +1555,26 @@ fn inspect_project(
         1 => "Inspecting 1 PHP file.".to_string(),
         count => format!("Inspecting {count} PHP files."),
     };
+    let Some(state) = run_state::start(&project, Some(Scope::Project), Job::Inspect, false, cx)
+    else {
+        return refuse_busy(workspace, cx);
+    };
     let max_parallel = InspectionSettings::get_global(cx).max_parallel;
-    cx.spawn_in(window, async move |workspace, cx| {
+    let run = state.clone();
+    let task = cx.spawn_in(window, async move |workspace, cx| {
         inspect_files(
             project,
             files,
-            message,
+            Some(message),
             max_parallel,
             Default::default(),
+            run,
             workspace,
             cx,
         )
         .await;
-    })
-    .detach();
+    });
+    run_state::set_task(&state, task, cx);
 }
 
 /// What a run tells the user: tool failures, and notices that are not failures.
@@ -1110,6 +1582,8 @@ fn inspect_project(
 pub struct Report {
     pub errors: Vec<String>,
     pub notes: Vec<String>,
+    /// The analyzers that failed, for the run's state.
+    pub failures: Vec<(Analyzer, Failure)>,
 }
 
 /// Title and message of the failures toast.
@@ -1305,70 +1779,10 @@ fn fix_current_file(
     if let Some(message) = untrusted_message(&project, worktree_id, cx) {
         return notify(workspace, message.into(), Color::Warning, cx);
     }
-    let (Some(abs_path), Some(worktree)) = (
-        project.read(cx).absolute_path(&project_path, cx),
-        project.read(cx).worktree_for_id(worktree_id, cx),
-    ) else {
+    let Some(abs_path) = project.read(cx).absolute_path(&project_path, cx) else {
         return;
     };
-    let root = worktree_folder(&worktree, cx);
-    let environment = tool_environment(cx);
-    cx.spawn_in(window, async move |workspace, cx| {
-        let executor = cx.background_executor().clone();
-        let result = cx
-            .background_spawn({
-                let (root, abs_path) = (root.clone(), abs_path.clone());
-                async move {
-                    let path_dirs = environment.path_dirs;
-                    let Some((php, _)) =
-                        zenith_php_tools::find_php(&executor, &environment.php_candidates).await
-                    else {
-                        anyhow::bail!("PHP was not found");
-                    };
-                    let managed = std::env::var_os("HOME").map(|home| {
-                        let kind = zenith_php_tools::detect_project(&root);
-                        zenith_php_tools::managed_bin(
-                            Path::new(&home),
-                            zenith_php_tools::Profile::for_project(kind),
-                        )
-                    });
-                    run_fix(&root, &abs_path, &php, managed.as_deref(), &path_dirs)
-                        .await
-                        .unwrap_or_else(|| {
-                            anyhow::bail!("phpcbf is not installed for this project")
-                        })
-                }
-            })
-            .await;
-        let (message, color) = match &result {
-            Ok(FixOutcome::Nothing) => (
-                "PHPCBF found nothing it can fix.".to_string(),
-                Color::Accent,
-            ),
-            Ok(FixOutcome::Fixed) => ("PHPCBF fixed the file.".to_string(), Color::Success),
-            Ok(FixOutcome::FixedSome) => (
-                "PHPCBF fixed what it could; some problems need a hand.".to_string(),
-                Color::Success,
-            ),
-            Err(error) => (format!("PHPCBF failed: {error:#}"), Color::Error),
-        };
-        workspace
-            .update(cx, |workspace, cx| {
-                notify(workspace, message, color, cx);
-                if matches!(result, Ok(FixOutcome::Fixed | FixOutcome::FixedSome)) {
-                    let run = inspect_path(&project, worktree_id, abs_path, cx);
-                    cx.spawn(async move |workspace, cx| {
-                        let report = run.await;
-                        workspace
-                            .update(cx, |workspace, cx| report_run(workspace, report, cx))
-                            .ok();
-                    })
-                    .detach();
-                }
-            })
-            .log_err();
-    })
-    .detach();
+    fix::fix_the_file(workspace, (worktree_id, abs_path), window, cx)
 }
 
 pub fn init(cx: &mut App) {
@@ -1376,6 +1790,7 @@ pub fn init(cx: &mut App) {
     if !InspectionSettings::get_global(cx).enabled {
         return;
     }
+    cx.set_global(run_state::Enabled);
     cx.observe_new(|editor: &mut editor::Editor, _, cx| {
         if editor.mode().is_full() && editor.project().is_some() {
             editor.add_code_action_provider(std::rc::Rc::new(SuppressProvider));
@@ -1395,7 +1810,7 @@ pub fn init(cx: &mut App) {
             inspect_changed_files(workspace, window, cx)
         });
         workspace.register_action(|workspace, _: &InspectCurrentFile, window, cx| {
-            inspect_current_file(workspace, window, cx)
+            inspect_current_file(workspace, false, window, cx)
         });
         workspace.register_action(|workspace, _: &InspectProject, window, cx| {
             inspect_project(workspace, window, cx)
@@ -1403,6 +1818,31 @@ pub fn init(cx: &mut App) {
         workspace.register_action(|workspace, _: &ToggleNewSinceBranch, window, cx| {
             new_since_branch::toggle(workspace, window, cx)
         });
+        workspace.register_action(|workspace, _: &UndoLastFix, window, cx| {
+            fix::undo_last_fix(workspace, window, cx)
+        });
+        workspace.register_action(|workspace, _: &StopInspection, _, cx| {
+            let project = workspace.project().clone();
+            run_state(&project, cx).update(cx, |run, cx| run.stop(cx));
+        });
+        // A run's task holds the project, so it has to be ended with the window.
+        let project_id = workspace.project().entity_id();
+        cx.on_release(move |_, cx| run_state::release(project_id, cx))
+            .detach();
+        if let Some(store) = TrustedWorktrees::try_get_global(cx) {
+            cx.subscribe(&store, |workspace, _, event, cx| {
+                let project = workspace.project();
+                if let TrustedWorktreesEvent::Restricted(_, paths) = event
+                    && paths.iter().any(|path| {
+                        matches!(path, PathTrust::Worktree(id)
+                            if project.read(cx).worktree_for_id(*id, cx).is_some())
+                    })
+                {
+                    run_state::drop_on_save(project.entity_id(), cx);
+                }
+            })
+            .detach();
+        }
         workspace.register_action(
             |workspace, _: &zed_actions::zenith_inspections::InspectFolder, window, cx| {
                 inspect_folder(workspace, window, cx)
@@ -1435,9 +1875,27 @@ fn on_buffer_event(
     workspace: gpui::WeakEntity<Workspace>,
     cx: &mut App,
 ) {
-    if matches!(event, BufferEvent::Saved) && InspectionSettings::get_global(cx).run_on_save {
+    if matches!(event, BufferEvent::Saved)
+        && InspectionSettings::get_global(cx).run_on_save
+        && !saved_by_a_fix(project, buffer, cx)
+    {
         inspect(project, buffer, workspace, cx);
     }
+}
+
+/// A fix saves its files itself and then inspects each, a few at a time.
+fn saved_by_a_fix(project: &Entity<Project>, buffer: &Entity<Buffer>, cx: &App) -> bool {
+    let Some(state) = run_state::existing(project.entity_id(), cx) else {
+        return false;
+    };
+    buffer_path(project, buffer.read(cx), cx)
+        .is_some_and(|path| state.read(cx).saving.contains(&path))
+}
+
+fn buffer_path(project: &Entity<Project>, buffer: &Buffer, cx: &App) -> Option<PathBuf> {
+    let file = buffer.file()?;
+    let worktree = project.read(cx).worktree_for_id(file.worktree_id(cx), cx)?;
+    Some(worktree.read(cx).absolutize(file.path()))
 }
 
 /// The latest run per file, numbered from one counter for all files so a number is
@@ -1539,6 +1997,40 @@ fn since_base_for(
         .then(|| new_since_branch::base_branch(project, worktree_id, cx).shared())
 }
 
+/// Whether "new since branch" is on for `project`.
+pub fn is_since_branch_on(project: &Entity<Project>, cx: &mut App) -> bool {
+    new_since_branch::is_on_in(project, cx)
+}
+
+/// Puts "new since branch" at `on` and checks the files with findings again.
+pub fn set_since_branch(
+    on: bool,
+    workspace: &mut Workspace,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Workspace>,
+) {
+    new_since_branch::set(on, workspace, window, cx);
+}
+
+/// Stands in for a run that left findings out, which needs git and the tools.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_hidden_findings(path: &Path, count: usize, cx: &mut App) {
+    new_since_branch::set_hidden(path, count, cx);
+}
+
+/// Calls `changed` after a count of [`hidden_findings`] changed, or the switch did.
+pub fn observe_hidden_findings<T: 'static>(
+    cx: &mut gpui::Context<T>,
+    changed: impl FnMut(&mut T, &mut gpui::Context<T>) + 'static,
+) -> gpui::Subscription {
+    cx.observe_global::<new_since_branch::NewSinceBranch>(changed)
+}
+
+/// How many findings on old lines "new since branch" left out of `paths`.
+pub fn hidden_findings(paths: &[PathBuf], cx: &App) -> usize {
+    new_since_branch::hidden_count(paths, cx)
+}
+
 /// Runs the analyzers on one file under a worktree root, open or not.
 pub fn inspect_path(
     project: &Entity<Project>,
@@ -1575,10 +2067,10 @@ fn inspect_path_with(
                 .file_name()
                 .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             return gpui::Task::ready(Report {
-                errors: Vec::new(),
                 notes: vec![format!(
                     "{name} is outside your trusted folders. Open its folder to run its PHP tools."
                 )],
+                ..Report::default()
             });
         }
     }
@@ -1587,6 +2079,7 @@ fn inspect_path_with(
     let lsp_store = project.read(cx).lsp_store();
     let analyzers = InspectionSettings::get_global(cx).analyzers();
     let generation = next_generation(&abs_path, cx);
+    let planned = analyzers.clone();
     cx.spawn(async move |cx| {
         let executor = cx.background_executor().clone();
         let results = cx
@@ -1597,16 +2090,10 @@ fn inspect_path_with(
                 else {
                     return Err(abs_path);
                 };
-                let managed = std::env::var_os("HOME").map(|home| {
-                    let kind = zenith_php_tools::detect_project(&root);
-                    zenith_php_tools::managed_bin(
-                        Path::new(&home),
-                        zenith_php_tools::Profile::for_project(kind),
-                    )
-                });
+                let managed = profile_bin(&root);
                 let mut results = Vec::new();
                 for analyzer in analyzers {
-                    if let Some(result) = run(
+                    if let Some(result) = run_findings(
                         analyzer,
                         &root,
                         &abs_path,
@@ -1618,15 +2105,16 @@ fn inspect_path_with(
                     {
                         // Tools report real paths; a symlinked root (macOS /var) differs.
                         let real = std::fs::canonicalize(&abs_path).ok();
-                        let result = result.map(|problems| {
-                            problems
+                        let result = result.map(|(problems, fixable)| {
+                            let problems = problems
                                 .into_iter()
                                 .filter(|problem| {
                                     problem.path == abs_path
                                         || real.is_some()
                                             && std::fs::canonicalize(&problem.path).ok() == real
                                 })
-                                .collect::<Vec<_>>()
+                                .collect::<Vec<_>>();
+                            (problems, fixable)
                         });
                         results.push((analyzer, result));
                     }
@@ -1655,12 +2143,22 @@ fn inspect_path_with(
                 return Report {
                     errors: vec![PHP_NOT_FOUND.to_string()],
                     notes: Vec::new(),
+                    failures: planned
+                        .into_iter()
+                        .map(|analyzer| {
+                            let failure = Failure {
+                                code: None,
+                                text: PHP_NOT_FOUND.to_string(),
+                            };
+                            (analyzer, failure)
+                        })
+                        .collect(),
                 };
             }
         };
         let mut report = Report {
-            errors: Vec::new(),
             notes: base_note.into_iter().collect(),
+            ..Report::default()
         };
         let new_lines = match new_lines {
             Some((new_lines, message)) => {
@@ -1678,29 +2176,31 @@ fn inspect_path_with(
             }
             finish_generation(&abs_path, generation, cx);
             forget_errors(PHP_NOT_FOUND, cx);
-            let mut hidden = false;
+            let mut hidden = 0;
+            let none_fixable = HashSet::new();
             for analyzer in [Analyzer::Phpcs, Analyzer::Phpstan] {
                 // An analyzer that did not run (switched off, no tool, no config)
                 // clears its old findings; a failed run keeps them.
-                let mine = match results.iter().find(|(ran, _)| *ran == analyzer) {
-                    None => Vec::new(),
-                    Some((_, Ok(problems))) => {
+                let (mine, fixable) = match results.iter().find(|(ran, _)| *ran == analyzer) {
+                    None => (Vec::new(), &none_fixable),
+                    Some((_, Ok((problems, fixable)))) => {
                         forget_errors(analyzer.name(), cx);
                         let shown = new_since_branch::keep_new(problems.clone(), &new_lines);
-                        hidden |= shown.len() < problems.len();
-                        shown
+                        hidden += problems.len() - shown.len();
+                        (shown, fixable)
                     }
                     Some((_, Err(error))) => {
                         log::warn!("{}: {error:#}", analyzer.name());
                         report
                             .errors
                             .push(format!("{}: {error:#}", analyzer.name()));
+                        report.failures.push((analyzer, failure_of(error)));
                         continue;
                     }
                 };
-                push_diagnostics(lsp_store, analyzer, &abs_path, &mine, cx).log_err();
+                push_findings(lsp_store, analyzer, &abs_path, &mine, fixable, cx).log_err();
             }
-            new_since_branch::mark_hidden(&abs_path, hidden, cx);
+            new_since_branch::set_hidden(&abs_path, hidden, cx);
         });
         report
     })

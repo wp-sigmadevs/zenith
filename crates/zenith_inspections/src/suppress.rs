@@ -11,7 +11,9 @@ use std::ops::Range;
 use text::ToPoint as _;
 
 /// Where the comment goes and what it says: replace `range` of the buffer text
-/// with the string. `None` when the line can't take a comment safely.
+/// with the string. `None` when the line can't take a comment safely, or the rule is
+/// not a plain name: it comes from a tool's report, and a line break or `?>` in it
+/// would end the comment and become code.
 pub fn suppression_edit(
     analyzer: Analyzer,
     text: &str,
@@ -19,6 +21,12 @@ pub fn suppression_edit(
     column: u32,
     rule: Option<&str>,
 ) -> Option<(Range<usize>, String)> {
+    let plain = |character: char| {
+        character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-' | '\\')
+    };
+    if rule.is_some_and(|rule| !rule.chars().all(plain)) {
+        return None;
+    }
     let lines = line_ranges(text);
     let line_range = lines.get(row as usize)?.clone();
     let line = &text[line_range.clone()];

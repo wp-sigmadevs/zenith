@@ -84,8 +84,17 @@ async fn git(root: &Path, args: &[&str]) -> Result<std::process::Output, String>
 }
 
 fn git_error(output: &std::process::Output) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    format!("git failed: {}", stderr.trim())
+    format!("git failed: {}", capped(&output.stderr))
+}
+
+/// What a command said, short enough to show.
+pub(crate) fn capped(text: &[u8]) -> String {
+    const MAX_CHARS: usize = 1000;
+    String::from_utf8_lossy(text)
+        .trim()
+        .chars()
+        .take(MAX_CHARS)
+        .collect()
 }
 
 /// A base starting with `-` would be read as an option by older git.
@@ -94,6 +103,22 @@ fn check_base(base: &str) -> Result<(), String> {
         return Err(format!("Invalid base branch {base:?}."));
     }
     Ok(())
+}
+
+/// The commit id of the merge base of `base` and `HEAD`. The caller gates on
+/// trust, as for the other git calls here.
+pub async fn merge_base(root: &Path, base: &str) -> Result<String, String> {
+    check_base(base)?;
+    let output = git(root, &["merge-base", base, "HEAD"]).await?;
+    if !output.status.success() {
+        return Err(git_error(&output));
+    }
+    let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    // SHA-1 or SHA-256, as hex.
+    if !matches!(id.len(), 40 | 64) || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("git did not name a merge base.".into());
+    }
+    Ok(id)
 }
 
 /// New lines of `file` against the merge base with `base`, plus a message when
@@ -317,6 +342,19 @@ index de98044..a7bc997 100644
     }
 
     #[test]
+    fn test_merge_base_is_a_commit_id_and_checks_the_base() {
+        let repo = repo();
+        let root = repo.path();
+        let id = futures::executor::block_on(merge_base(root, "main")).expect("merge base");
+        assert_eq!(id.len(), 40);
+        assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(
+            futures::executor::block_on(merge_base(root, "-x")),
+            Err("Invalid base branch \"-x\".".to_string())
+        );
+    }
+
+    #[test]
     fn test_untracked_file_is_all_new() {
         let repo = repo();
         fs::write(repo.path().join("u.php"), "x\n").expect("write");
@@ -454,5 +492,18 @@ index de98044..a7bc997 100644
         assert_eq!((found, message), (NewLines::Ranges(vec![2..3]), None));
         assert!(futures::executor::block_on(branch_php_files(root, "main")).is_ok());
         assert!(!marker.exists(), "git ran the repo's fsmonitor command");
+    }
+
+    #[test]
+    fn test_what_git_said_is_cut_short() {
+        let output = std::process::Output {
+            status: Default::default(),
+            stdout: Vec::new(),
+            stderr: vec![b'x'; 2000],
+        };
+        assert_eq!(
+            git_error(&output),
+            format!("git failed: {}", "x".repeat(1000))
+        );
     }
 }
