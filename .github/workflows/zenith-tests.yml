@@ -86,3 +86,13 @@ jobs:
       - name: Check the app
         if: ${{ !cancelled() && matrix.job == 'lint' }}
         run: cargo check --locked -p zenith -p zed
+
+      # No cargo needed, but the DMG check needs macOS tools. Last, so that it hides no compile result.
+      - name: Release script tests
+        if: ${{ !cancelled() && matrix.job == 'lint' }}
+        run: |
+          set -euo pipefail
+          script/test-check-release-workflow
+          script/test-verify-zenith-dmg
+          script/test-zenith-release-notes
+          script/test-zenith-whats-new-check

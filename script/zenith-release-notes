@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Build the GitHub Release body for a Zenith tag: the release template with the per-release changelog
 # (section `## Release body` of <notes dir>/zenith-v<VERSION>.md, up to the next `## ` heading) inserted.
-# Usage: zenith-release-notes VERSION REPO [NOTES_DIR] [TEMPLATE]   Prints the body on stdout; nothing on failure.
+# Usage: zenith-release-notes VERSION REPO [NOTES_DIR] [TEMPLATE] [INTEL_SWITCH]
+# Prints the body on stdout; nothing on failure.
+# INTEL_SWITCH is a one-word file, by default .github/publish-intel next to this script's folder: `no`, `beta` or `yes`.
+# Template lines starting `@NOINTEL@ ` are kept for `no`, `@INTEL@ ` for `beta` and `yes`, `@BETA@ ` for `beta`.
 set -euo pipefail
 v=${1:-}
 repo=${2:-}
 dir=${3:-project-docs/docs/release-notes}
 tpl=${4:-.github/release-notes-template.md}
+# `-`, not `:-`: an empty 5th argument is an error, not the default.
+sw=${5-$(dirname "$0")/../.github/publish-intel}
 die() { echo "zenith-release-notes: $*" >&2; exit 1; }
 
 [[ "$v" =~ ^[0-9A-Za-z.-]+$ ]] || die "bad version"
@@ -24,7 +29,18 @@ grep -q '[^[:space:]]' <<<"$body" || die "empty release body in $f"
 if grep -q 'UNVERIFIED' <<<"$body"; then die "release body in $f still contains UNVERIFIED"; fi
 [[ $(grep -cx '@CHANGELOG@' "$tpl") -eq 1 ]] || die "template needs exactly one @CHANGELOG@ line"
 
+[[ -f "$sw" ]] || die "missing Intel switch: $sw"
+intel=$(cat "$sw") || die "cannot read Intel switch: $sw"
+case "$intel" in
+  no) keep='NOINTEL' ;;
+  beta) keep='INTEL BETA' ;;
+  yes) keep='INTEL' ;;
+  *) die "bad Intel switch in $sw: expected no, beta or yes" ;;
+esac
+# The marked lines are chosen in the template alone, before the changelog goes in.
+chosen=$(awk -v keep=" $keep " '/^@(INTEL|BETA|NOINTEL)@ /{split($0,p,"@"); if (index(keep," " p[2] " ")) {sub(/^@[A-Z]+@ /,""); print}; next} {print}' "$tpl")
+
 # v and repo are validated above (no sed metacharacters); the body only goes through awk ENVIRON, never sed or the shell.
-out=$(sed -e "s|@VERSION@|$v|g" -e "s|@REPO@|$repo|g" "$tpl" |
+out=$(sed -e "s|@VERSION@|$v|g" -e "s|@REPO@|$repo|g" <<<"$chosen" |
   CHANGELOG="$body" awk '$0=="@CHANGELOG@"{print ENVIRON["CHANGELOG"];next}{print}')
 printf '%s\n' "$out"

@@ -67,7 +67,7 @@ Status (git log 2026-12-05): chunks 13.1-13.5 built (`38b3b4f3ac`, `07960cd037`,
 | Build hash | BUILT | `AppCommitSha` (`crates/release_channel/src/lib.rs`, `.short()`/`.full()`) | none |
 | Licences | BUILT | `zed_actions::OpenLicenses` | link in About |
 | Upstream updater | LIVE HAZARD | V3, V4 | neutralise (13.3, 13.4) |
-| Release feed | BUILT (server side) | GitHub Releases of `wp-sigmadevs/zenith`, tags `zenith-v<semver>`, assets `Zenith-<v>-aarch64.dmg` + `Zenith-<v>-aarch64.dmg.sha256`, created as **draft**, published by the owner | none |
+| Release feed | BUILT (server side) | GitHub Releases of `wp-sigmadevs/zenith`, tags `zenith-v<semver>`, assets `Zenith-<v>-aarch64.dmg` + `Zenith-<v>-aarch64.dmg.sha256`, and the same pair with `x86_64` when `.github/publish-intel` is `beta` or `yes`, created as **draft**, published by the owner | none |
 | Installer | BUILT upstream, unusable as is | `download_release` (`auto_update.rs:1076`, private, follows redirects, no size cap), `install_release_macos` (`:1197`, private: `hdiutil attach -nobrowse` → `rsync -av --delete --exclude Icon?` into the running `.app` → detach; returns `Ok(None)` = relaunch same path), `InstallerDir` (`:376`, private, 0700 temp dir) | `pub` wrappers (appended block), mount dir fix (V4) |
 | Restart | BUILT | `workspace::reload(cx)` (`crates/workspace/src/workspace.rs:12444`; used by the title bar for the same purpose, `title_bar.rs:1225`) | none |
 | Persistence | BUILT | `db::kvp::KeyValueStore::global(cx)` `write_kvp`/`read_kvp` (pattern `auto_update.rs:975-995`) | 3 keys |
@@ -152,7 +152,7 @@ Fork rules: README.md starts with the `> [!IMPORTANT]` review line; never remove
   pub struct Release { pub version: semver::Version, pub dmg_size: u64 }
   impl Release {
       pub fn tag(&self) -> String;            // "zenith-v{version}"
-      pub fn dmg_name(&self) -> String;       // "Zenith-{version}-aarch64.dmg"
+      pub fn dmg_name(&self) -> String;       // "Zenith-{version}-{arch}.dmg", arch = aarch64 or x86_64 (2026-12-29)
       pub fn dmg_url(&self) -> String;        // RELEASES_PAGE + "/download/" + tag + "/" + dmg_name
       pub fn sum_url(&self) -> String;        // dmg_url + ".sha256"
       pub fn notes_url(&self) -> String;      // RELEASES_PAGE + "/tag/" + tag

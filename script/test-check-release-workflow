@@ -8,7 +8,8 @@ trap 'rm -rf "$t"' EXIT
 "$d/check-release-workflow" "$wf" >/dev/null || { echo "baseline must pass"; exit 1; }
 n=0
 neg() { # neg <name> <python expr transforming s>
-    python3 -c "import sys;s=open(sys.argv[1]).read();s=$2;open(sys.argv[3],'w').write(s)" "$wf" x "$t/$1.yml"
+    # a mutation that changes nothing would prove nothing
+    python3 -c "import sys;o=s=open(sys.argv[1]).read();s=$2;assert s!=o,'$1 changed nothing';open(sys.argv[2],'w').write(s)" "$wf" "$t/$1.yml"
     if "$d/check-release-workflow" "$t/$1.yml" >/dev/null 2>&1; then echo "FAIL: '$1' was not rejected"; exit 1; fi
     n=$((n + 1))
 }
@@ -23,7 +24,7 @@ neg runenv       "s+'      - run: |\n          echo \"\${{ env.X }}\"\n'"
 neg runinline    "s+'      - run: echo \${{ secrets.X }}\n'"
 neg gitnorev     "s.replace(' --rev b759b41da61efc31c66e823245cc0118ef5f87bb','',1)"
 neg gitshortrev  "s.replace('--rev b759b41da61efc31c66e823245cc0118ef5f87bb','--rev b759b41da6',1)"
-neg gitnolocked  "s.replace('--rev b759b41da61efc31c66e823245cc0118ef5f87bb \\\\\n            --target aarch64-apple-darwin \\\\\n            --root /tmp/phpantom-install \\\\\n            --locked','--rev b759b41da61efc31c66e823245cc0118ef5f87bb \\\\\n            --target aarch64-apple-darwin \\\\\n            --root /tmp/phpantom-install',1)"
+neg gitnolocked  "s.replace('--target \"\$ZENITH_TARGET\" \\\\\n            --root /tmp/phpantom-install \\\\\n            --locked','--target \"\$ZENITH_TARGET\" \\\\\n            --root /tmp/phpantom-install',1)"
 neg bundlenolock "s.replace('2be2669972dff3ddd4daf89a2cb29d2d06cad7c7 --locked','2be2669972dff3ddd4daf89a2cb29d2d06cad7c7',1)"
 neg installspaces "s+'      - run: |\\n          cargo  install x --git https://example.com/x.git\\n'"
 neg installplus   "s+'      - run: |\\n          cargo +stable install x --git https://example.com/x.git\\n'"
@@ -49,4 +50,39 @@ neg newortrue    "s.replace('whats-new-check \"\$VERSION\"','whats-new-check \"\
 neg newenv       "s.replace('$new','$new'.replace('steps.version.outputs.version','github.ref_name'),1)"
 neg newshell     "s.replace('$new','$new'.rstrip('\\n')+'\\n        shell: true {0}\\n\\n',1)"
 neg newshellgap  "s.replace('$new','$new'+'        shell: true {0}\\n\\n',1)"
+# one job per processor
+neg nofailfast   "s.replace('fail-fast: false','fail-fast: true',1)"
+neg nofailfast2  "s.replace('      fail-fast: false\n','',1)"
+neg archlist     "s.replace('|| \'[\"aarch64\",\"x86_64\"]\'','|| \'[\"aarch64\"]\'',1)"
+neg archlist2    "s.replace('|| \'[\"aarch64\",\"x86_64\"]\'','|| \'[\"x86_64\"]\'',1)"
+neg envarch      "s.replace('ZENITH_ARCH: \${{ matrix.arch }}','ZENITH_ARCH: aarch64',1)"
+neg envtarget    "s.replace('ZENITH_TARGET: \${{ matrix.arch }}','ZENITH_TARGET: aarch64',1)"
+neg toolchain    "s.replace('targets: \${{ env.ZENITH_TARGET }}','targets: aarch64-apple-darwin',1)"
+neg keyarch      "s.replace('key: \${{ matrix.arch }}-','key: ',1)"
+neg phptarget    "s.replace('--target \"\$ZENITH_TARGET\"','--target aarch64-apple-darwin',1)"
+neg bundletarget "s.replace('bundle-mac \"\$ZENITH_TARGET\"','bundle-mac aarch64-apple-darwin',1)"
+neg verifyarch   "s.replace(' \"\$VERSION\" \"\$ZENITH_ARCH\"\n',' \"\$VERSION\"\n',1)"
+neg artifactname "s.replace('name: Zenith-\${{ matrix.arch }}-dmg','name: Zenith-dmg',1)"
+neg uploadalways "s.replace('if: github.event_name != \'schedule\'','if: always()',1)"
+neg uploadcancel "s.replace('if: github.event_name != \'schedule\'','if: \${{ !cancelled() }}',1)"
+# the release job
+neg nopubguard   "s.replace('- name: Refuse to change a published release','- name: x',1)"
+neg pubguardif   "s.replace('- name: Refuse to change a published release\n','- name: Refuse to change a published release\n        if: false\n',1)"
+neg pubguardopen "s.replace('[[ \"\$out\" == *\"HTTP 404\"* ]] || {','true || {',1)"
+neg pubguardtail "s.replace('exit 1; }\n\n      - name: Read the Intel','exit 1; }\n\n        shell: true {0}\n\n      - name: Read the Intel',1)"
+neg pubguardnote "s.replace('exit 1; }\n\n      - name: Read the Intel','exit 1; }\n      # note\n        if: false\n\n      - name: Read the Intel',1)"
+neg switchopen   "s.replace('case \"\$intel\" in no|beta|yes)','case \"\$intel\" in *)',1)"
+neg armif        "s.replace('- name: Download the arm DMG artifact\n','- name: Download the arm DMG artifact\n        if: false\n',1)"
+neg intelalways  "s.replace('        if: steps.files.outputs.intel != \'no\'\n','',1)"
+neg intelnever   "s.replace('if: steps.files.outputs.intel != \'no\'','if: steps.files.outputs.intel == \'yes\'',1)"
+neg archsshort   "s.replace('beta|yes) archs=(aarch64 x86_64)','beta|yes) archs=(aarch64)',1)"
+neg nofilecheck  "s.replace('[[ -f \"\$dmg\" && -f \"\$dmg.sha256\" ]]','true',1)"
+neg nonamecheck  "s.replace('[[ \"\$named\" = \"\$dmg\" ]]','true',1)"
+neg nosumcheck   "s.replace('shasum -a 256 -c \"\$dmg.sha256\"','true',1)"
+neg noextracheck "s.replace('[[ \$found -eq \$((\${#archs[@]} * 2)) ]]','true',1)"
+neg noswitch     "s.replace('            .github/publish-intel\n','',1)"
+neg nowithdrawn  "s.replace('[[ \"\$names\" == *-x86_64.dmg* ]]','false',1)"
+neg withdrawnlate "s[:s.index('      - name: Refuse to keep')]+s[s.index('      - name: Download the arm'):]+'\n'+s[s.index('      - name: Refuse to keep'):s.index('      - name: Download the arm')]"
+neg noarchcheck  "s.replace('grep -qx \"Architecture: \$ZENITH_ARCH\" <<<\"\$out\"','true',1)"
+neg nodraft      "s.replace('          draft: true\n','          draft: false\n',1)"
 echo "test-check-release-workflow: OK ($n negative cases rejected)"

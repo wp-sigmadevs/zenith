@@ -40,7 +40,7 @@ awk '
 
 # 6. a tag ref always builds the full `release` profile, and only a tag PUSH can publish
 grep -Fq "ZENITH_CARGO_PROFILE: \${{ github.ref_type == 'tag' && 'release' ||" "$wf" || bad "profile not forced to release on tag refs"
-grep -Fq "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/zenith-v')" "$wf" || bad "release job not gated to tag push events"
+grep -qxF "    if: \${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/zenith-v') }}" "$wf" || bad "release job not gated to tag push events"
 
 # 7. a tag push fails early (before the Rust install) when the release notes are missing, and the release job
 #    reads the notes with the script from a sparse checkout that includes the script, the notes and the template
@@ -68,10 +68,107 @@ printf x)
 # YAML lets a step go on after a blank line, so the next line must start another step
 [[ -n "$next" && "$(sed -n "$((next + 6))p" "$wf")" == '      - '* ]] || bad "What's New notes check step goes on after its blank line"
 grep -q 'continue-on-error' "$wf" && bad "continue-on-error present" || true
-for p in .github/release-notes-template.md project-docs/docs/release-notes/ script/zenith-release-notes; do
+for p in .github/publish-intel .github/release-notes-template.md project-docs/docs/release-notes/ script/zenith-release-notes; do
   grep -qxF "            $p" "$wf" || bad "release sparse-checkout lacks $p"
 done
 grep -Fq 'sparse-checkout-cone-mode: false' "$wf" || bad "sparse-checkout-cone-mode: false missing"
+
+# 8. one build per processor, neither hiding the other, each using its own processor all the way
+line() { grep -qxF -- "$1" "$wf" || bad "$2"; }
+line '      fail-fast: false' "fail-fast is not false"
+grep -Eq 'fail-fast:[[:space:]]*true' "$wf" && bad "fail-fast: true present" || true
+# shellcheck disable=SC2016 # literal workflow text, here and below
+{
+line '        arch: ${{ fromJSON(inputs.arch == '"'"'aarch64'"'"' && '"'"'["aarch64"]'"'"' || inputs.arch == '"'"'x86_64'"'"' && '"'"'["x86_64"]'"'"' || '"'"'["aarch64","x86_64"]'"'"') }}' "build matrix is not the two processors, both by default"
+line '      ZENITH_ARCH: ${{ matrix.arch }}' "ZENITH_ARCH is not the matrix processor"
+line '      ZENITH_TARGET: ${{ matrix.arch }}-apple-darwin' "ZENITH_TARGET is not the matrix processor"
+line '          targets: ${{ env.ZENITH_TARGET }}' "toolchain target is not the matrix processor"
+line '          key: ${{ matrix.arch }}-${{ env.ZENITH_CARGO_PROFILE }}' "cargo cache key lacks the processor"
+line '            --target "$ZENITH_TARGET" \' "phpantom_lsp is not built for the matrix processor"
+line '        run: ./script/bundle-mac "$ZENITH_TARGET"' "the app is not built for the matrix processor"
+line '          ./script/verify-zenith-dmg "$dmg" "$VERSION" "$ZENITH_ARCH"' "the DMG is not verified for its processor"
+line '          name: Zenith-${{ matrix.arch }}-dmg' "artifact name lacks the processor"
+}
+# only a build that passed every step uploads; `!cancelled()` is for the release job's own `if:` alone
+grep -Eq 'always\(\)|failure\(\)' "$wf" && bad "always() or failure() present" || true
+[[ $(grep -v '^[[:space:]]*#' "$wf" | grep -c 'cancelled()') -eq 1 ]] || bad "cancelled() used outside the release job's if"
+
+# 9. the steps that hold the release back, exactly (action pins are checked by rule 1)
+step() { # step <name>, expected text on stdin: the whole step, up to the next one
+    local got want
+    want=$(cat)
+    # YAML lets a step go on after a comment or a blank line, so neither ends it; run blocks are indented further
+    got=$(awk -v h="      - name: $1" '$0==h{f=1;print;next} f&&/^ *#/{match($0,/^ */); if (RLENGTH<10) next} f&&(/^      -/||/^  [^ ]/){exit} f{print}' "$wf" |
+        sed -E 's/@[0-9a-f]{40}.*$/@SHA/')
+    [[ "$got" = "$want" ]] || bad "step '$1' is missing or changed"
+}
+step 'Refuse to change a published release' <<'STEP'
+      - name: Refuse to change a published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # This address knows published releases only; a draft answers 404.
+          if out=$(gh api "repos/$REPO/releases/tags/$TAG" 2>&1); then echo "$TAG is already published" >&2; exit 1; fi
+          [[ "$out" == *"HTTP 404"* ]] || { echo "$out" >&2; exit 1; }
+STEP
+step 'Read the Intel switch' <<'STEP'
+      - name: Read the Intel switch
+        id: files
+        run: |
+          set -euo pipefail
+          intel=$(cat .github/publish-intel)
+          case "$intel" in no|beta|yes) ;; *) echo "bad .github/publish-intel" >&2; exit 1 ;; esac
+          echo "intel=$intel" >> "$GITHUB_OUTPUT"
+STEP
+step 'Refuse to keep a withdrawn Intel file' <<'STEP'
+      - name: Refuse to keep a withdrawn Intel file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          INTEL: ${{ steps.files.outputs.intel }}
+        run: |
+          set -euo pipefail
+          case "$INTEL" in no) ;; beta|yes) exit 0 ;; *) echo "bad Intel switch: '$INTEL'" >&2; exit 1 ;; esac
+          names=$(gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[] | select(.tag_name == env.TAG) | .assets[].name')
+          if [[ "$names" == *-x86_64.dmg* ]]; then echo "delete the old draft of $TAG first" >&2; exit 1; fi
+STEP
+# it reads the switch step's answer, so it sits after it, and before anything touches the release
+at() { grep -nxF -- "$1" "$wf" | head -n 1 | cut -d: -f1 || true; }
+read_at=$(at '      - name: Read the Intel switch')
+keep_at=$(at '      - name: Refuse to keep a withdrawn Intel file')
+publish_at=$(at '      - name: Create GitHub Release')
+[[ -n "$read_at" && -n "$keep_at" && -n "$publish_at" && "$read_at" -lt "$keep_at" && "$keep_at" -lt "$publish_at" ]] || bad "withdrawn-Intel-file step is not between the switch step and the release action"
+# shellcheck disable=SC2016 # literal workflow text
+line '          grep -qx "Architecture: $ZENITH_ARCH" <<<"$out" || { echo "the app did not report $ZENITH_ARCH" >&2; exit 1; }' "the started app's processor is not compared"
+line '          draft: true' "the release is not created as a draft"
+step 'Download the arm DMG artifact' <<'STEP'
+      - name: Download the arm DMG artifact
+        uses: actions/download-artifact@SHA
+        with:
+          name: Zenith-aarch64-dmg
+          path: dist
+STEP
+step 'Download the Intel DMG artifact' <<'STEP'
+      - name: Download the Intel DMG artifact
+        if: steps.files.outputs.intel != 'no'
+        uses: actions/download-artifact@SHA
+        with:
+          name: Zenith-x86_64-dmg
+          path: dist
+STEP
+# every expected file is checked and nothing else may be on the page
+for l in '          INTEL: ${{ steps.files.outputs.intel }}' \
+    '            beta|yes) archs=(aarch64 x86_64) ;;' \
+    '            [[ -f "$dmg" && -f "$dmg.sha256" ]] || { echo "$dmg or its checksum is not in the artifacts" >&2; exit 1; }' \
+    '            [[ "$named" = "$dmg" ]] || { echo "$dmg.sha256 is for '"'"'$named'"'"'" >&2; exit 1; }' \
+    '            shasum -a 256 -c "$dmg.sha256"' \
+    '          [[ $found -eq $((${#archs[@]} * 2)) ]] || { echo "unexpected files in dist:" >&2; ls -laR >&2; exit 1; }'; do
+    line "$l" "release job file check missing: $l"
+done
 
 [[ $rc -eq 0 ]] && echo "check-release-workflow: OK ($wf)"
 exit $rc

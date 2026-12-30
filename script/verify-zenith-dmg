@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Verify a Zenith DMG: image integrity, bundle identity, ad-hoc signature, arm64, no upstream bundle id.
-# Usage: script/verify-zenith-dmg path/to/Zenith.dmg [expected-version]
+# Verify a Zenith DMG: image integrity, bundle identity, ad-hoc signature, one processor, no upstream bundle id.
+# Usage: script/verify-zenith-dmg path/to/Zenith.dmg expected-version aarch64|x86_64
+#        script/verify-zenith-dmg --arch-check path/to/Some.app <exe-name> aarch64|x86_64   (used by the test)
 #        script/verify-zenith-dmg --leak-check path/to/Some.app   (upstream-identity scan only; used by the test)
 #        script/verify-zenith-dmg --phpantom-check path/to/Some.app <exe-name>   (bundled phpantom_lsp only; used by the test)
 set -euo pipefail
@@ -27,6 +28,33 @@ phpantom_check() {
     [[ -n "$bin_archs" && "$bin_archs" = "$app_archs" ]] || fail "phpantom_lsp archs '$bin_archs', expected '$app_archs'"
 }
 
+# The DMG is for one processor, and the updater reads Contents/MacOS/zed to know which: every program in it
+# must be exactly that processor (a universal file is refused), and the main one must keep its name.
+arch_check() {
+    local app=$1 exe=$2 arch=$3 want min name bin archs
+    case "$arch" in
+        aarch64) want=arm64 ;;
+        x86_64) want=x86_64 ;;
+        *) fail "unknown processor '$arch', expected aarch64 or x86_64" ;;
+    esac
+    [[ "$exe" = "zed" ]] || fail "main executable is '$exe', expected zed"
+    min=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist" 2>/dev/null || true)
+    [[ "$min" = "12.0" ]] || fail "LSMinimumSystemVersion is '$min', expected 12.0"
+    for name in "$exe" cli git phpantom_lsp; do
+        bin="$app/Contents/MacOS/$name"
+        [[ -f "$bin" && ! -L "$bin" ]] || fail "'$name' is missing or not a regular file"
+        archs=$(lipo -archs "$bin") || fail "lipo cannot read '$name'"
+        [[ "$archs" = "$want" ]] || fail "'$name' archs '$archs', expected $want"
+    done
+}
+
+if [[ "${1:-}" = "--arch-check" ]]; then
+    usage='usage: --arch-check <app> <exe-name> <aarch64|x86_64>'
+    arch_check "${2:?$usage}" "${3:?$usage}" "${4:?$usage}"
+    echo "verify-zenith-dmg: arch check OK"
+    exit 0
+fi
+
 if [[ "${1:-}" = "--phpantom-check" ]]; then
     phpantom_check "${2:?usage: --phpantom-check <app> <exe-name>}" "${3:?usage: --phpantom-check <app> <exe-name>}"
     echo "verify-zenith-dmg: phpantom check OK"
@@ -39,8 +67,11 @@ if [[ "${1:-}" = "--leak-check" ]]; then
     exit 0
 fi
 
-dmg=${1:?usage: verify-zenith-dmg <dmg> [expected-version]}
-expected_ver=${2:-}
+usage='usage: verify-zenith-dmg <dmg> <expected-version> <aarch64|x86_64>'
+dmg=${1:?$usage}
+expected_ver=${2:?$usage}
+arch=${3:?$usage}
+[[ "$arch" = "aarch64" || "$arch" = "x86_64" ]] || fail "unknown processor '$arch', expected aarch64 or x86_64"
 
 hdiutil verify "$dmg"
 
@@ -71,7 +102,7 @@ echo "bundle id=$bundle_id version=$short_ver name=$bundle_name exe=$exe_name"
 # Upstream's identity must not leak: bundle id, file names, text resources (binaries are skipped by -I).
 case "$bundle_id" in *dev.zed.*|*industries.zed*) fail "bundle id looks like upstream: $bundle_id";; esac
 leak_check "$app"
-if [[ -n "$expected_ver" && "$short_ver" != "$expected_ver" ]]; then
+if [[ "$short_ver" != "$expected_ver" ]]; then
     fail "app version $short_ver differs from release version $expected_ver"
 fi
 
@@ -79,7 +110,6 @@ codesign --verify --deep --strict --verbose=2 "$app"
 sig=$(codesign -dv "$app" 2>&1 || true)
 [[ "$sig" == *Signature=adhoc* ]] || fail "expected an ad-hoc signature"
 
-archs=$(lipo -archs "$app/Contents/MacOS/$exe_name")
-[[ "$archs" = "arm64" ]] || fail "executable archs '$archs', expected arm64"
+arch_check "$app" "$exe_name" "$arch"
 phpantom_check "$app" "$exe_name"
 echo "verify-zenith-dmg: OK"

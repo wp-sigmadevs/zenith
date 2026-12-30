@@ -129,5 +129,60 @@ printf '## Release body\n\ndefault-dir-body\n' > "$T/root/project-docs/docs/rele
 out=$(cd "$T/root" && "$S" 9.0.0 wp-sigmadevs/zenith 2>&1); rc=$?
 ok; [[ $rc -eq 0 && "$out" == *default-dir-body* ]] || fail "15: defaults (rc $rc)"
 
+# 16. the Intel switch (5th argument) picks the marked template lines
+mkdir "$T/sw"
+notes 10.0.0 $'body\n@INTEL@ x\n@BETA@ y\n@NOINTEL@ z'
+runsw() { # runsw <switch-file>: sets rc, out, err
+  out=$("$S" 10.0.0 wp-sigmadevs/zenith "$T/notes" "$T/tpl.md" "$1" 2>"$T/err"); rc=$?; err=$(cat "$T/err")
+  # the release body is not filtered, so take it out before looking at what the template gave
+  rest=${out//$'@INTEL@ x\n@BETA@ y\n@NOINTEL@ z'/}
+}
+for w in no beta yes; do echo "$w" > "$T/sw/$w"; done
+only='**Apple Silicon (M1 and newer) only.**'
+intel='download `Zenith-10.0.0-x86_64.dmg`'
+mark='The Intel build is a beta'
+x86_lines=('gh attestation verify Zenith-10.0.0-x86_64.dmg --repo' 'shasum -a 256 -c Zenith-10.0.0-x86_64.dmg.sha256')
+
+runsw "$T/sw/no"
+ok; [[ $rc -eq 0 && "$out" == *"$only"* && "$rest" != *x86_64* && "$out" != *"$mark"* ]] || fail "S5: switch no (rc $rc)"
+ok; [[ "$out" == *'Open `Zenith-10.0.0-aarch64.dmg`'* && "$out" != *'There is no Intel build'* ]] || fail "S5: arm install lines"
+for w in beta yes; do
+  runsw "$T/sw/$w"
+  ok; [[ $rc -eq 0 && "$out" == *"$intel"* && "$out" != *"$only"* ]] || fail "S6 $w: x86_64 file not named (rc $rc)"
+  for l in "${x86_lines[@]}"; do ok; [[ "$out" == *"$l"* ]] || fail "S6 $w: missing '$l'"; done
+  ok; [[ "$rest" != *'@INTEL@'* && "$rest" != *'@BETA@'* && "$rest" != *'@NOINTEL@'* ]] || fail "S6 $w: marker left"
+done
+runsw "$T/sw/beta"; ok; [[ "$out" == *"$mark"* ]] || fail "S6: beta lacks its mark"
+runsw "$T/sw/yes"; ok; [[ "$out" != *"$mark"* ]] || fail "S6: yes has the beta mark"
+
+# S7: anything but the three words fails with no output
+echo maybe > "$T/sw/maybe"; : > "$T/sw/empty"; printf 'beta yes\n' > "$T/sw/two"; printf 'yes\r\n' > "$T/sw/crlf"
+for w in maybe empty two crlf; do runsw "$T/sw/$w"; want_fail "S7 $w" "bad Intel switch"; done
+runsw "$T/sw/nothere"; want_fail "S7 missing" "missing Intel switch"
+runsw ''; want_fail "S7 empty argument" "missing Intel switch"
+
+# S8: a changelog line that looks like a marker comes out unchanged, whatever the switch
+for w in no beta yes; do
+  runsw "$T/sw/$w"
+  ok; [[ "$out" == *$'body\n@INTEL@ x\n@BETA@ y\n@NOINTEL@ z'* ]] || fail "S8 $w: body was filtered"
+done
+
+# 17. without a 5th argument the switch is read next to the script, not from the working folder
+mkdir -p "$T/copy/script" "$T/copy/.github"
+cp "$S" "$T/copy/script/"
+for w in no yes; do
+  echo "$w" > "$T/copy/.github/publish-intel"
+  out=$(cd "$T" && "$T/copy/script/zenith-release-notes" 10.0.0 wp-sigmadevs/zenith "$T/notes" "$T/tpl.md" 2>&1); rc=$?
+  ok
+  if [[ $w = no ]]; then [[ $rc -eq 0 && "$out" == *"$only"* ]] || fail "17 no (rc $rc)"
+  else [[ $rc -eq 0 && "$out" == *"$intel"* ]] || fail "17 yes (rc $rc)"; fi
+done
+rm "$T/copy/.github/publish-intel"
+out=$("$T/copy/script/zenith-release-notes" 10.0.0 wp-sigmadevs/zenith "$T/notes" "$T/tpl.md" 2>"$T/err"); rc=$?; err=$(cat "$T/err")
+want_fail "17 missing" "missing Intel switch"
+
+# 18. the committed switch holds one of the three words
+ok; case "$(cat "$d/../.github/publish-intel")" in no|beta|yes) ;; *) fail "18: bad .github/publish-intel" ;; esac
+
 [[ $fails -eq 0 ]] && echo "test-zenith-release-notes: OK ($n checks)"
 exit $((fails > 0))

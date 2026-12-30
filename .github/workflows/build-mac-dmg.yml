@@ -1,9 +1,14 @@
-# Build the Zenith macOS DMG (Apple Silicon) and publish it as a draft release on tags `zenith-v*`.
+# Build the Zenith macOS DMGs (Apple Silicon and Intel) and publish them as a draft release on tags `zenith-v*`.
+#
+# One job per processor, both on an Apple Silicon runner; the Intel one is cross-compiled.
+# `.github/publish-intel` (`no`, `beta` or `yes`) says whether the Intel DMG goes on the release page. With `beta` or
+# `yes` no draft is made unless both builds pass; with `no` a failed Intel build does not hold the release back.
+# Either way, a failed Apple Silicon build means no release. Use "Re-run failed jobs" for a leg that failed.
 #
 # Triggers:
 #  - tag `zenith-v*`: full `release` profile build, then a draft release
 #  - manual run (workflow_dispatch): `profile` input picks `release-dmg-test` (default, faster, no LTO or debuginfo)
-#    or `release`; builds and uploads an artifact only
+#    or `release`; `arch` input picks `both` (default), `aarch64` or `x86_64`; builds and uploads artifacts only
 #  - weekly schedule (Mon 03:17 UTC): cache warm-up build of the `release` profile; no artifact, no release
 #  - only runs on `main` and `develop` write the cargo cache; other refs read it
 #
@@ -18,6 +23,8 @@
 #  - the build is ad-hoc signed, NOT notarised (no Apple Developer account)
 #  - workflow_dispatch builds and uploads an artifact only; publishing needs a tag PUSH (the release job checks the event)
 #  - the release is created as a DRAFT: the owner reviews it and clicks Publish by hand
+#  - a published release is never changed: the release job refuses the tag
+#  - the release job runs even when a build leg failed, so its downloads and file checks are what hold it back
 #  - owner setup (repo Settings, not in this file): a tag ruleset restricting who can create `zenith-v*` tags
 #    (a tag push is what triggers a release); no `release` environment is used
 name: Build macOS DMG
@@ -32,6 +39,14 @@ on:
           - release-dmg-test
           - release
         default: release-dmg-test
+      arch:
+        description: Which Mac
+        type: choice
+        options:
+          - both
+          - aarch64
+          - x86_64
+        default: both
   push:
     tags:
       - "zenith-v*"
@@ -49,9 +64,15 @@ jobs:
   build-dmg:
     runs-on: macos-15
     timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arch == 'aarch64' && '["aarch64"]' || inputs.arch == 'x86_64' && '["x86_64"]' || '["aarch64","x86_64"]') }}
     env:
       ZENITH_CARGO_PROFILE: ${{ github.ref_type == 'tag' && 'release' || inputs.profile || 'release' }}
       ZENITH_SKIP_REMOTE_SERVER: "1"
+      ZENITH_ARCH: ${{ matrix.arch }}
+      ZENITH_TARGET: ${{ matrix.arch }}-apple-darwin
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -105,14 +126,14 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned commit on the stable branch
         with:
           toolchain: ${{ steps.rust.outputs.channel }}
-          targets: aarch64-apple-darwin
+          targets: ${{ env.ZENITH_TARGET }}
 
       - name: Cache Cargo build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # pinned commit on master, no tag
         with:
           cache-bin: false
           cache-on-failure: true
-          key: ${{ env.ZENITH_CARGO_PROFILE }}
+          key: ${{ matrix.arch }}-${{ env.ZENITH_CARGO_PROFILE }}
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
 
       - name: Select Xcode with macOS SDK 26
@@ -151,7 +172,7 @@ jobs:
           cargo install phpantom_lsp \
             --git https://github.com/PHPantom-dev/phpantom_lsp.git \
             --rev b759b41da61efc31c66e823245cc0118ef5f87bb \
-            --target aarch64-apple-darwin \
+            --target "$ZENITH_TARGET" \
             --root /tmp/phpantom-install \
             --locked
           [[ -x /tmp/phpantom-install/bin/phpantom_lsp ]] || { echo "phpantom_lsp not built" >&2; exit 1; }
@@ -167,34 +188,50 @@ jobs:
           # Compiled into auto_update (option_env!): upstream never starts polling Zed's server. Second layer next to the
           # zenith_updates_blocked() guards; this value wins over .cargo/config.toml [env] (no `force` there).
           ZED_UPDATE_EXPLANATION: "Use Zenith > Check for Updates…"
-        run: ./script/bundle-mac aarch64-apple-darwin
+        run: ./script/bundle-mac "$ZENITH_TARGET"
 
       - name: Name, verify and checksum the DMG
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          src="target/aarch64-apple-darwin/${ZENITH_CARGO_PROFILE}/Zenith-aarch64.dmg"
+          src="target/${ZENITH_TARGET}/${ZENITH_CARGO_PROFILE}/Zenith-${ZENITH_ARCH}.dmg"
           [[ -f "$src" ]] || { echo "missing $src" >&2; exit 1; }
           mkdir -p dist
-          dmg="dist/Zenith-${VERSION}-aarch64.dmg"
+          dmg="dist/Zenith-${VERSION}-${ZENITH_ARCH}.dmg"
           mv "$src" "$dmg"
-          ./script/verify-zenith-dmg "$dmg" "$VERSION"
+          ./script/verify-zenith-dmg "$dmg" "$VERSION" "$ZENITH_ARCH"
           (cd dist && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
           cat "$dmg.sha256"
+
+      # `--system-specs` prints the processor and exits before any window.
+      - name: Start the app once
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          app="target/${ZENITH_TARGET}/${ZENITH_CARGO_PROFILE}/dmg/Zenith.app/Contents/MacOS/zed"
+          [[ -x "$app" ]] || { echo "missing $app" >&2; exit 1; }
+          if [[ "$ZENITH_ARCH" = "x86_64" ]] && ! arch -x86_64 /usr/bin/true; then
+            echo "::warning::No Rosetta on this runner: the Intel app was NOT started."
+            exit 0
+          fi
+          out=$("$app" --system-specs)
+          echo "$out"
+          grep -qx "Architecture: $ZENITH_ARCH" <<<"$out" || { echo "the app did not report $ZENITH_ARCH" >&2; exit 1; }
 
       - name: Upload DMG artifact
         if: github.event_name != 'schedule'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: Zenith-aarch64-dmg
+          name: Zenith-${{ matrix.arch }}-dmg
           path: dist/Zenith-*
           if-no-files-found: error
 
   release:
     # Only this job can write to the repository (contents: write).
     needs: build-dmg
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/zenith-v')
+    # `!cancelled()`: also after a failed build leg. What may be missing is decided by the steps below.
+    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/zenith-v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -206,27 +243,83 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
+            .github/publish-intel
             .github/release-notes-template.md
             project-docs/docs/release-notes/
             script/zenith-release-notes
           sparse-checkout-cone-mode: false
 
-      - name: Download DMG artifact
+      # On a re-run the release action deletes and replaces files of an existing release, a published one too.
+      - name: Refuse to change a published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # This address knows published releases only; a draft answers 404.
+          if out=$(gh api "repos/$REPO/releases/tags/$TAG" 2>&1); then echo "$TAG is already published" >&2; exit 1; fi
+          [[ "$out" == *"HTTP 404"* ]] || { echo "$out" >&2; exit 1; }
+
+      - name: Read the Intel switch
+        id: files
+        run: |
+          set -euo pipefail
+          intel=$(cat .github/publish-intel)
+          case "$intel" in no|beta|yes) ;; *) echo "bad .github/publish-intel" >&2; exit 1 ;; esac
+          echo "intel=$intel" >> "$GITHUB_OUTPUT"
+
+      # The release action reuses a draft with this tag and keeps the files it is not given. The token's
+      # `contents: write` is what lets this list show drafts.
+      - name: Refuse to keep a withdrawn Intel file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          INTEL: ${{ steps.files.outputs.intel }}
+        run: |
+          set -euo pipefail
+          case "$INTEL" in no) ;; beta|yes) exit 0 ;; *) echo "bad Intel switch: '$INTEL'" >&2; exit 1 ;; esac
+          names=$(gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[] | select(.tag_name == env.TAG) | .assets[].name')
+          if [[ "$names" == *-x86_64.dmg* ]]; then echo "delete the old draft of $TAG first" >&2; exit 1; fi
+
+      - name: Download the arm DMG artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: Zenith-aarch64-dmg
           path: dist
 
-      - name: Re-verify checksum and prepare notes
+      - name: Download the Intel DMG artifact
+        if: steps.files.outputs.intel != 'no'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Zenith-x86_64-dmg
+          path: dist
+
+      - name: Re-verify checksums and prepare notes
         id: prep
         env:
           VERSION: ${{ needs.build-dmg.outputs.version }}
           REPO: ${{ github.repository }}
+          INTEL: ${{ steps.files.outputs.intel }}
         run: |
           set -euo pipefail
+          [[ -n "$VERSION" ]] || { echo "no version from the build" >&2; exit 1; }
+          case "$INTEL" in
+            no) archs=(aarch64) ;;
+            beta|yes) archs=(aarch64 x86_64) ;;
+            *) echo "bad Intel switch: '$INTEL'" >&2; exit 1 ;;
+          esac
           cd dist
-          [[ -f "Zenith-${VERSION}-aarch64.dmg" ]] || { echo "DMG for $VERSION not in artifact" >&2; exit 1; }
-          shasum -a 256 -c "Zenith-${VERSION}-aarch64.dmg.sha256"
+          for arch in "${archs[@]}"; do
+            dmg="Zenith-${VERSION}-${arch}.dmg"
+            [[ -f "$dmg" && -f "$dmg.sha256" ]] || { echo "$dmg or its checksum is not in the artifacts" >&2; exit 1; }
+            read -r _ named < "$dmg.sha256"
+            [[ "$named" = "$dmg" ]] || { echo "$dmg.sha256 is for '$named'" >&2; exit 1; }
+            shasum -a 256 -c "$dmg.sha256"
+          done
+          found=$(find . -mindepth 1 | wc -l)
+          [[ $found -eq $((${#archs[@]} * 2)) ]] || { echo "unexpected files in dist:" >&2; ls -laR >&2; exit 1; }
           cd ..
           ./script/zenith-release-notes "$VERSION" "$REPO" > release-notes.md
 
@@ -246,5 +339,5 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            dist/Zenith-*-aarch64.dmg
-            dist/Zenith-*-aarch64.dmg.sha256
+            dist/Zenith-*.dmg
+            dist/Zenith-*.dmg.sha256

@@ -693,7 +693,7 @@ export CARGO_INCREMENTAL=0 TERM=xterm ZENITH_CARGO_PROFILE=release ZENITH_SKIP_R
 export ZENITH_VERSION="0.0.0-dev.g$(git rev-parse --short=7 HEAD)" ZED_UPDATE_EXPLANATION="Use Zenith > Check for Updates…"
 export ZENITH_PHPANTOM_BIN=/path/to/phpantom_lsp   # copy it out of an installed Zenith.app/Contents/MacOS first
 caffeinate -i ./script/bundle-mac aarch64-apple-darwin
-./script/verify-zenith-dmg target/aarch64-apple-darwin/release/Zenith-aarch64.dmg "$ZENITH_VERSION"
+./script/verify-zenith-dmg target/aarch64-apple-darwin/release/Zenith-aarch64.dmg "$ZENITH_VERSION" aarch64
 ```
 
 - **An Xcode update can remove the Metal Toolchain.** Xcode 27.3 had it "uninstalled" although two older copies were on disk; the build died after 7 min in `gpui_apple`. Check first: `xcodebuild -showComponent MetalToolchain`. Fix: `xcodebuild -downloadComponent MetalToolchain` (839 MB).
