@@ -805,6 +805,18 @@ pub struct EmptyState {
     title: SharedString,
     description: Option<SharedString>,
     actions: Vec<AnyElement>,
+    success: bool,
+}
+
+/// The success state's circle fill and the colour of the icon on it, at 3:1 or better.
+fn success_mark(theme: &theme::Theme) -> (Hsla, Hsla) {
+    let success = theme.status().success;
+    let wash = success.opacity(0.16);
+    let under = tokens::composite(wash, theme.colors().background);
+    (
+        wash,
+        tokens::readable_on_min(success, under, tokens::MIN_ICON_CONTRAST),
+    )
 }
 
 impl EmptyState {
@@ -814,7 +826,15 @@ impl EmptyState {
             title: title.into(),
             description: None,
             actions: Vec::new(),
+            success: false,
         }
+    }
+
+    /// The "nothing to report" look (board 32): a round 44 px success-green mark with a 24 px
+    /// icon, a 14 px title and a wider description.
+    pub fn success(mut self) -> Self {
+        self.success = true;
+        self
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
@@ -830,40 +850,75 @@ impl EmptyState {
 
 impl RenderOnce for EmptyState {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let success = self.success;
+        let (gap, padding) = if success { (8., 20.) } else { (10., 24.) };
+        let (mark, glyph) = if success { (44., 24.) } else { (40., 22.) };
+        let (wash, icon_color) = if success {
+            let (wash, icon) = success_mark(cx.theme());
+            (wash, Color::Custom(icon))
+        } else {
+            (tokens::bg_field(cx), Color::Muted)
+        };
+        let (title_size, description_size) = if success {
+            (tokens::FS_HEAD, tokens::FS_BASE)
+        } else {
+            (tokens::FS_BASE, tokens::FS_SMALL)
+        };
+        let (description_width, actions_top) = if success { (280., 6.) } else { (240., 2.) };
         v_flex()
             .items_center()
             .justify_center()
-            .gap(px(10.))
-            .p(px(24.))
+            .gap(px(gap))
+            .p(px(padding))
             .child(
                 h_flex()
+                    .debug_selector(|| "empty-state-mark".into())
                     .justify_center()
-                    .size(px(40.))
-                    .rounded(tokens::R_ISLAND)
-                    .bg(tokens::bg_field(cx))
+                    .size(px(mark))
+                    .map(|d| {
+                        if success {
+                            d.rounded_full()
+                        } else {
+                            d.rounded(tokens::R_ISLAND)
+                        }
+                    })
+                    .bg(wash)
                     .child(
                         Icon::new(self.icon)
-                            .size(IconSize::Custom(rems(22. / 16.)))
-                            .color(Color::Muted),
+                            .size(IconSize::Custom(rems(glyph / 16.)))
+                            .color(icon_color),
                     ),
             )
             .child(
-                Label::new(self.title)
-                    .size(LabelSize::Custom(tokens::FS_BASE))
-                    .weight(FontWeight::SEMIBOLD)
-                    .color(Color::Default),
+                div().debug_selector(|| "empty-state-title".into()).child(
+                    Label::new(self.title)
+                        .size(LabelSize::Custom(title_size))
+                        .weight(FontWeight::SEMIBOLD)
+                        .color(Color::Default),
+                ),
             )
             .when_some(self.description, |d, desc| {
                 d.child(
-                    div().max_w(px(240.)).text_center().child(
-                        Label::new(desc)
-                            .size(LabelSize::Custom(tokens::FS_SMALL))
-                            .color(Color::Muted),
-                    ),
+                    div()
+                        .debug_selector(|| "empty-state-description".into())
+                        // A wrapped text is as wide as its longest line; the board's box is 280.
+                        .when(success, |d| d.w_full())
+                        .max_w(px(description_width))
+                        .text_center()
+                        .child(
+                            Label::new(desc)
+                                .size(LabelSize::Custom(description_size))
+                                .color(Color::Muted),
+                        ),
                 )
             })
             .when(!self.actions.is_empty(), |d| {
-                d.child(h_flex().gap(px(8.)).pt(px(2.)).children(self.actions))
+                d.child(
+                    h_flex()
+                        .gap(px(8.))
+                        .pt(px(actions_top))
+                        .children(self.actions),
+                )
             })
     }
 }
@@ -1365,5 +1420,73 @@ mod tests {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
         });
         cx.update(|_, app| assert_eq!(view.read(app).btn_clicks[2].get(), 1));
+    }
+
+    struct Empty {
+        success: bool,
+    }
+
+    impl Render for Empty {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let button = div()
+                .debug_selector(|| "empty-action".into())
+                .child(ZButton::secondary("again", "Run again"));
+            let state = EmptyState::new(IconName::Check, "No problems since main")
+                .description(
+                    "38 changed files checked in 6.2 s with PHPStan and PHPCS. \
+                     23 older problems are hidden.",
+                )
+                .action(button);
+            let state = if self.success { state.success() } else { state };
+            let slot = div().w(px(600.)).debug_selector(|| "empty".into());
+            div().child(slot.child(state))
+        }
+    }
+
+    /// Circle size, top padding, circle-to-title gap, description-to-button gap, and the
+    /// description's width.
+    fn empty_sizes(success: bool, cx: &mut gpui::TestAppContext) -> ([Pixels; 4], Pixels) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| Empty { success });
+        cx.run_until_parked();
+        let mut bounds = |name: &'static str| cx.debug_bounds(name).expect(name);
+        let (host, mark) = (bounds("empty"), bounds("empty-state-mark"));
+        let description = bounds("empty-state-description");
+        let sizes = [
+            mark.size.width,
+            mark.top() - host.top(),
+            bounds("empty-state-title").top() - mark.bottom(),
+            bounds("empty-action").top() - description.bottom(),
+        ];
+        (sizes, description.size.width)
+    }
+
+    #[gpui::test]
+    fn test_success_empty_state_is_the_boards(cx: &mut gpui::TestAppContext) {
+        let (sizes, description) = empty_sizes(true, cx);
+        assert_eq!(sizes, [px(44.), px(20.), px(8.), px(14.)]);
+        assert_eq!(description, px(280.));
+    }
+
+    #[gpui::test]
+    fn test_default_empty_state_is_unchanged(cx: &mut gpui::TestAppContext) {
+        let (sizes, description) = empty_sizes(false, cx);
+        assert_eq!(sizes, [px(40.), px(24.), px(10.), px(12.)]);
+        assert!(description <= px(240.), "{description:?}");
+    }
+
+    #[gpui::test]
+    fn test_success_mark_reads_on_every_theme(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            let registry = theme::ThemeRegistry::global(cx);
+            for name in registry.list_names() {
+                let theme = registry.get(&name).unwrap();
+                let (wash, icon) = success_mark(&theme);
+                let under = tokens::composite(wash, theme.colors().background);
+                let ratio = tokens::contrast(icon, under);
+                assert!(ratio >= 2.95, "{name}: {ratio}");
+            }
+        });
     }
 }

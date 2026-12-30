@@ -114,6 +114,22 @@ impl gpui::Global for HintOpacity {}
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// What each button was drawn with, by button id (tests only).
+#[cfg(test)]
+#[derive(Default)]
+struct ButtonLooks(std::collections::HashMap<String, ButtonLook>);
+
+#[cfg(test)]
+impl gpui::Global for ButtonLooks {}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct ButtonLook {
+    bg: Hsla,
+    icon: Hsla,
+    opacity: f32,
+}
+
 #[derive(IntoElement)]
 pub struct ZButton {
     id: ElementId,
@@ -134,6 +150,8 @@ pub struct ZButton {
     focus: Option<FocusHandle>,
     on_click: Option<OnClick>,
     wash: Option<Hsla>,
+    toolbar: bool,
+    icon_color: Option<Color>,
 }
 
 impl ZButton {
@@ -160,6 +178,8 @@ impl ZButton {
             focus: None,
             on_click: None,
             wash: None,
+            toolbar: false,
+            icon_color: None,
         }
     }
 
@@ -242,6 +262,20 @@ impl ZButton {
         self
     }
 
+    /// A tool window's toolbar button (board 32): 8 px sides, a 13 px icon, no resting fill
+    /// (a primary button keeps its own) and 50 % opacity while disabled.
+    pub fn toolbar(mut self) -> Self {
+        self.toolbar = true;
+        self
+    }
+
+    /// Colour of the leading icon in place of the variant's, adjusted to stay at 3:1 on the
+    /// button's fill (the green wrench of "Fix All").
+    pub fn icon_color(mut self, color: Color) -> Self {
+        self.icon_color = Some(color);
+        self
+    }
+
     /// Leading icon.
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
@@ -320,6 +354,20 @@ impl RenderOnce for ZButton {
             fg,
             icon: icon_fg,
         } = colours(self.variant, cx.theme());
+        let is_primary = self.variant == ZButtonVariant::Primary;
+        let bg = if self.toolbar && !is_primary {
+            gpui::transparent_black()
+        } else {
+            bg
+        };
+        let icon_fg = match self.icon_color {
+            Some(color) => tokens::readable_on_min(
+                color.color(cx),
+                tokens::composite(bg, cx.theme().colors().background),
+                tokens::MIN_ICON_CONTRAST,
+            ),
+            None => icon_fg,
+        };
         let height = self.height;
         let large = height == tokens::H_BTN_LG;
         let (label_size, side) = if large {
@@ -327,13 +375,28 @@ impl RenderOnce for ZButton {
         } else {
             (tokens::FS_SMALL, px(10.))
         };
+        let side = if self.toolbar { px(8.) } else { side };
+        let icon_size = if self.toolbar {
+            IconSize::Custom(rems(13. / 16.))
+        } else {
+            IconSize::Small
+        };
+        let disabled_opacity = if self.toolbar { 0.5 } else { 0.4 };
+        #[cfg(test)]
+        cx.default_global::<ButtonLooks>().0.insert(
+            self.id.to_string(),
+            ButtonLook {
+                bg,
+                icon: icon_fg,
+                opacity: if self.disabled { disabled_opacity } else { 1. },
+            },
+        );
         let (border, hover_border) = error_borders(
             self.error,
             border,
             hover_border,
             cx.theme().status().error_border,
         );
-        let is_primary = self.variant == ZButtonVariant::Primary;
         // A link is plain accent text: no box, padding, fill or border in any state.
         let link = self.variant == ZButtonVariant::Link;
         let link_hover = link_hover(cx.theme());
@@ -368,10 +431,11 @@ impl RenderOnce for ZButton {
             h_flex()
                 .gap(px(6.))
                 .when_some(icon, |d, i| {
+                    let id = hint_id.clone();
                     d.child(
-                        Icon::new(i)
-                            .size(IconSize::Small)
-                            .color(Color::Custom(icon_fg)),
+                        div()
+                            .debug_selector(|| format!("{id}-icon"))
+                            .child(Icon::new(i).size(icon_size).color(Color::Custom(icon_fg))),
                     )
                 })
                 .when_some(icon_path.clone(), |d, path| {
@@ -379,7 +443,7 @@ impl RenderOnce for ZButton {
                     d.child(
                         div().debug_selector(|| format!("{id}-icon")).child(
                             Icon::from_path(path)
-                                .size(IconSize::Small)
+                                .size(icon_size)
                                 .color(Color::Custom(icon_fg)),
                         ),
                     )
@@ -490,7 +554,7 @@ impl RenderOnce for ZButton {
             .role(Role::Button)
             .aria_label(accessible_name)
             .when_some(description, |d, t| d.aria_description(t))
-            .when(self.disabled, |d| d.opacity(0.4))
+            .when(self.disabled, |d| d.opacity(disabled_opacity))
             .when(!self.disabled, |d| {
                 d.when_some(focus, |d, handle| {
                     // gpui applies the div's tab settings only to a handle it made itself.
@@ -861,5 +925,80 @@ mod tests {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
         });
         assert_eq!(count.get(), 1);
+    }
+
+    struct ToolbarHost;
+
+    impl Render for ToolbarHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let button = |name: &'static str, button: ZButton| {
+                div().debug_selector(move || name.into()).child(button)
+            };
+            h_flex()
+                .child(button(
+                    "plain",
+                    ZButton::secondary("p", "Run").icon(IconName::PlayFilled),
+                ))
+                .child(button(
+                    "tool",
+                    ZButton::secondary("t", "Run")
+                        .icon(IconName::PlayFilled)
+                        .toolbar(),
+                ))
+                .child(button(
+                    "plain-off",
+                    ZButton::secondary("po", "Stop").disabled(true),
+                ))
+                .child(button(
+                    "tool-off",
+                    ZButton::secondary("to", "Stop").toolbar().disabled(true),
+                ))
+                .child(button("primary", ZButton::primary("pr", "Run").toolbar()))
+                .child(button(
+                    "green",
+                    ZButton::secondary("g", "Fix All")
+                        .icon(IconName::ZenithWrench)
+                        .icon_color(Color::Success)
+                        .toolbar(),
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn test_toolbar_button_is_the_boards_and_a_default_button_is_unchanged(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| ToolbarHost);
+        cx.run_until_parked();
+        let mut bounds = |name: &'static str| cx.debug_bounds(name).expect(name);
+        // 1 px border, then the side padding.
+        let (plain, icon) = (bounds("plain"), bounds("p-icon"));
+        assert_eq!(icon.left() - plain.left(), px(11.));
+        assert_eq!(icon.size.width, px(14.));
+        assert_eq!(plain.size.height, px(24.));
+        let (tool, icon) = (bounds("tool"), bounds("t-icon"));
+        assert_eq!(icon.left() - tool.left(), px(9.));
+        assert_eq!(icon.size.width, px(13.));
+        assert_eq!(tool.size.height, px(24.));
+        assert_eq!(bounds("t-label").left() - icon.right(), px(6.));
+
+        cx.update(|_, app| {
+            let background = app.theme().colors().background;
+            let text = app.theme().colors().text;
+            let success = app.theme().status().success;
+            let looks = &app.global::<ButtonLooks>().0;
+            assert_eq!(looks["p"].bg, background);
+            assert_eq!(looks["t"].bg, gpui::transparent_black());
+            assert_eq!(looks["pr"].bg, tokens::rgb(tokens::PRIMARY));
+            assert_eq!(looks["po"].opacity, 0.4);
+            assert_eq!(looks["to"].opacity, 0.5);
+            assert_eq!(looks["p"].icon, text);
+            let under = tokens::composite(gpui::transparent_black(), background);
+            assert_eq!(
+                looks["g"].icon,
+                tokens::readable_on_min(success, under, 3.0)
+            );
+        });
     }
 }

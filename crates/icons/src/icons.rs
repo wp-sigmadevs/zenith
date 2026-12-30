@@ -323,6 +323,7 @@ pub enum IconName {
     ZenithBookCopy,
     ZenithKey,
     ZenithCloudSync,
+    ZenithWrench,
 }
 
 impl IconName {
