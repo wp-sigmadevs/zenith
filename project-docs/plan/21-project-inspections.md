@@ -91,6 +91,21 @@ Known limits:
 - A finding without a line (PHPStan) is mapped to line 1, so it is hidden unless line 1 changed.
 - Test `test_clean_filter_marker_is_created_by_plain_git` relies on git's clean-filter behaviour (run here on git 2.54.0); a different git may fail it.
 
+## As built: runs per scope, Fix All, undo, quick fixes (2026-12-30)
+
+Built, not merged; tests on GitHub. `crates/zenith_inspections` (`run_state.rs`, `fix.rs`) and `crates/zenith_problems` (`inspect.rs`, `quick_fix.rs`). Plan and deviations: [P-B plan](ui/feedback/2026-12-30-problems-part-two-plan.md).
+
+| Feature | What it does |
+|---|---|
+| Scopes | Problems panel: Current File, Project, Since branch, Changed files (git), then Run. Since branch turns the "new since branch" switch on; Changed files turns it off. |
+| Run control | One run per project, with progress and Stop. Palette inspections go through it and are refused while another runs. |
+| Fix All (this scope) | Files of the current list with a finding PHPCBF can fix. PHPCBF fixes a copy; Zenith applies the difference to the buffer and saves. Files with unsaved edits, mixed line endings, a link, or changes during the run are left alone and counted in the notice. A file that is not UTF-8 is reported as not fixed. |
+| Undo | "Undo" in the notice, `zenith inspections: undo last fix`, or undo in the editor. |
+| Quick fixes | `alt-enter` or right-click on a problem row: Fix this file with PHPCBF, Add `// phpcs:ignore` / `@phpstan-ignore` (left unsaved), Jump to source. |
+| Single-file fix | `fix file with phpcbf` and "PHPCBF: fix the whole file" use the same path as Fix All. |
+
+Not built: ESLint, tsc, Psalm, Rector, "Fix all <sniff> in project", "Preview changes…", "Add to phpstan-baseline.neon".
+
 ## Progress
 
 | Step | State | Notes |
@@ -104,7 +119,7 @@ Known limits:
 | M3b: suppress | ✅ fork `0d5c24f61c` | Code action (⌘.) on a PHPCS/PHPStan finding: "Suppress <rule> for this line" → `// phpcs:ignore <sniff>` / `// @phpstan-ignore <identifier>` (`-next-line` without one) on the line above, merged into an ignore comment already there (before a `-- reason` / `(reason)`); in templates before `?>` or at the end of a line that opens `<?php`. No action inside docblocks; heredoc lines not detected. Upstream: `Editor::add_code_action_provider` restored as an appended block in `editor/src/code_actions.rs` (dropped upstream in #56030). 30 tests. Not yet seen in the app. ESLint suppress waits for ESLint (M2). |
 | M1b-2c: file and project scope | ✅ fork `517d7c8aeb` | Actions `zenith inspections: inspect current file` (saved PHP file, ignores `run_on_save`) and `zenith inspections: inspect project` (every PHP file in the trusted visible folders, git-ignored skipped). Same run path and `max_parallel` as changed files. All four PhpStorm scopes now exist (file, folder, changed, project). Not yet seen in the app. |
 | M1c: phpcs underline covers the whole token | ✅ built, local `0b7841b115` (not pushed) | The PHPCS underline covers the whole token at the reported column, not one character. Not yet seen in the app. |
-| M3c: Alt+Enter "PHPCBF: fix the whole file" | 🟨 IN PROGRESS, not built | Code action `PHPCBF: fix the whole file` (`phpcbf_action.rs`, uncommitted in the tree); same tool lookup and standard as M3a. Not committed, not accepted. |
+| M3c: Alt+Enter "PHPCBF: fix the whole file" | ✅ built, `ab2d796e33` | Code action `PHPCBF: fix the whole file` (`phpcbf_action.rs`); same tool lookup and standard as M3a. |
 
 | B0/B1: since-branch helpers | done in fork `ca13b98370` (`feat/inspections-baseline`, local, not pushed) | Hunk-header line filter, PHPStan baseline fixtures, `GIT_HARDENING` flags for git calls. |
 | B2: new since branch | done in fork `1323a2968a` (same branch; running-app check pending) | Action `ToggleNewSinceBranch`: PHPCS/PHPStan findings on lines unchanged since the merge base with the default branch are hidden; the project run also covers files changed on the branch. Switch is per folder, persisted in the key-value store. Git runs only in trusted folders (`worktree_trusted` via `base_branch`): `GIT_HARDENING` does not stop `filter.<name>.clean`/`process`, so the trust gate is the only guard. Fallback notes show once per session. Known limits: PHPStan errors a change causes on untouched lines (renamed method's callers) are hidden; a file in a nested repo is not tracked by the folder's repo, so all findings show; the set of files with hidden findings is in memory only, not persisted. |

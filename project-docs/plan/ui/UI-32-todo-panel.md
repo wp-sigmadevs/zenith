@@ -4,13 +4,19 @@
 |---|---|
 | Boards | v3 `g5-panels/33-todo.html` + `.png` (notes: `g5-panels/NOTES.md` §33) |
 | Feature plan | project-docs/plan/27-todo-panel.md (panel, scopes, grouping, highlight, author/age filters and commit prompt built in fork `zenith_todo`) |
-| Depends on | UI-00, UI-01 chunks 1.2 (`ZButton`), 1.3 (`Pill`, `Badge`, `Progress`), 1.4 (`Segmented`), 1.5 (`TextField`, `Select`), 1.6 (`ZBanner`, `EmptyState`); UI-31 chunk 31.1 (`ZBanner::strip`). UI-03 owns the dock tab row; UI-05 owns the status item "15 TODO · 2 new in this commit"; UI-36 owns the Commit panel warning card (it calls the API from chunk 32.4). |
+| Depends on | UI-00, UI-01 chunks 1.2 (`ZButton`), 1.3 (`Badge`, `Progress`), `ToolSwitch`, 1.4 (`Segmented`), 1.5 (`TextField`, `Select`), 1.6 (`ZBanner`, `EmptyState`); UI-31 chunk 31.1 (`ZBanner::strip`). UI-03 owns the dock tab row; UI-05 owns the status item "15 TODO · 2 new in this commit"; UI-36 owns the Commit panel warning card (it calls the API from chunk 32.4). |
 | Tier | T1 (UI; reads git through existing `Repository` APIs only) |
 | Size | M, 5 chunks, about 11 builder-hours |
 | Upstream lines | 0 |
 | Crates | `zenith_ui` (one builder method), `zenith_todo` |
 
 Verified against the fork `~/GithubRepos/zed`, branch `develop` @ `e18075c028`. `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`. All file:line in `crates/zenith_todo/src/zenith_todo.rs` unless named.
+
+## Status (2026-12-30): built, not merged; tests on GitHub
+
+- Part two (scan, blame, "You", commit banner) was built from [feedback/2026-12-30-todo-part-two-plan.md](feedback/2026-12-30-todo-part-two-plan.md) (see its "As built"). It supersedes chunk 32.4.
+- §2, the chunks and the builder prompt are history: their `path:line` values are from `e18075c028` in the old checkout and no longer match.
+- The pinned gpui has no live-region API: whether VoiceOver speaks scan or banner changes is unverified.
 
 ## 1. Target (what the board shows)
 
@@ -53,28 +59,28 @@ State cards:
 
 ## 3. Decisions
 
-- **D1. Toolbar replaces header chips and the left strip's group toggle.** Scope = `Segmented` (UI-01 1.4), Group by = `Segmented` with options `File`, `Pattern`. The left strip keeps Previous, Next, Expand, Collapse and Refresh (board has no strip; removing it would drop mouse access to those actions: §10 Q1).
+- **D1. Toolbar replaces header chips and the left strip's group toggle.** Scope = `Segmented` (UI-01 1.4), Group by = `Segmented` with options `File`, `Pattern`. As built: the left strip is gone, as on the board.
 - **D2. Pattern switches and text filter are panel state** (not settings), like Problems (UI-31 D7). A pattern turned off hides its rows and its editor highlight stays.
-- **D3. Keep the summary and project rows.** Tests pin them and PhpStorm shows them. The board's removal goes to §10 Q1.
-- **D4. Age gets two older-than values.** Add `Age::OlderThan90Days` and `Age::OlderThanYear` with a `min_seconds()`; the menu lists `Any`, `Last 7 days`, `Last 30 days`, `Last year`, `Older than 90 days`, `Older than 1 year`. `Last year` stays because `Age::Year` is used in a test and would become dead code otherwise (clippy `-D warnings`).
+- **D3. Summary and project rows.** As built: removed, as on the board.
+- **D4. Age gets two older-than values.** Add `Age::OlderThan90Days` and `Age::OlderThanYear` with a `min_seconds()`; the menu lists `Any`, `Last 7 days`, `Last 30 days`, `Last year`, `Older than 90 days`, `Older than 1 year`. As built: `Last year` is not in the menu; `Age::Year` is test-only.
 - **D5. Stale = last change older than 90 days**, a constant `STALE_DAYS: i64 = 90` (board assumption, §10 Q3).
 - **D6. Scanning: indeterminate bar, streamed results, Stop.** `project.search` does not report scanned files, so no percentage; the bar is `Progress::indeterminate`. Results are applied as each `SearchResult::Buffer` arrives (the board's "Results appear as files finish"). Stop drops `scan_task`.
-- **D7. Commit banner in the panel; prompt on commit stays.** New `pub fn new_todos(repository, staged, cx) -> Task<Vec<NewTodo>>` (extracted from `hold_commit`) feeds the banner here, the UI-36 commit card and the UI-05 status item. `hold_commit` keeps its prompt until UI-36 replaces it.
-- **D8. Pattern colours.** Map by `colour_class` (`:204`, pinned by `colour_per_marker` `:1645`): 0 (FIXME, XXX) → `Tone::Error`, 1 (HACK) → `Tone::Warn`, 2 (TODO, @TODO) → `Tone::Info`, 3 (others, SHORTCUT:) → `Tone::Ok`. Board's grey XXX and teal @todo are not separate classes: XXX shows red, @todo blue (§10 Q5). Swatch colour = `tone.mark(&theme)`.
-- **D9. Pill swatch = new `Pill::swatch(Hsla)`** in `zenith_ui` (chunk 32.1). UI-01's `Pill` has an icon slot only.
+- **D7. Commit banner in the panel; prompt on commit stays.** New `pub fn new_todos(repository, staged, cx) -> Task<Vec<NewTodo>>` (extracted from `hold_commit`) feeds the banner here, the UI-36 commit card and the UI-05 status item. `hold_commit` keeps its prompt until UI-36 replaces it. As built: there is no `new_todos` function; the banner recomputes when the panel is shown, on Refresh, save, HEAD change and active-repository change, and never while hidden or untrusted.
+- **D8. Pattern colours.** Map by `colour_class` (`:204`, pinned by `colour_per_marker` `:1645`): 0 (FIXME, XXX) → `Tone::Error`, 1 (HACK) → `Tone::Warn`, 2 (TODO, @TODO) → `Tone::Info`, 3 (others, SHORTCUT:) → `Tone::Ok`. As built: XXX and @todo have their own classes (grey, teal). Swatch colour = `tone.mark(&theme)`.
+- **D9. Pattern switch = `zenith_ui::ToolSwitch::swatch`**, not a `Pill`.
 
 ## 4. Design → code mapping
 
 | Board element | GPUI building block | Theme key | Size |
 |---|---|---|---|
-| Toolbar row | `h_flex()` `render_toolbar` (new) | border top/bottom `c.border` | h `px(34.)` (board `.tool`), px 10, gap 6 |
+| Toolbar row | `h_flex()` `render_toolbar` (new) | border top/bottom `c.border` | h 34 (board `.tool`), px 10, gap 6; pattern row h 36 |
 | Scope | `Segmented::new("zenith-todo-scope", "Scope", ["Current File", "Project", "Changed Files"], ix)` | UI-01 `.seg` | item 22 |
 | Group by | `Segmented::new("zenith-todo-group", "Group by", ["File", "Pattern"], ix)` | | |
 | Author / Age | `PopoverMenu` + `Select::new(id, "Author", format!("Author: {name}"))`; `ContextMenu::build` (`crates/ui/src/components/context_menu.rs:358`), `header` `:585`, `toggleable_entry` `:699` | | `T::H_INPUT` |
 | Updated text | `Label::new(..).size(LabelSize::Small).color(Color::Muted)` | `c.text_muted` | `T::FS_SMALL` |
-| Refresh | `ZButton::ghost("zenith-todo-refresh", "Refresh").icon(IconName::RotateCw)` | | 24 |
-| Pattern switch | `Pill::new(id, format!("{label} {count}")).swatch(tone.mark(theme)).selected(on)` | swatch per D8 | `T::H_PILL` 20 |
-| Filter | `TextField::search(window, cx, "Filter text")` | | w 200, `T::H_INPUT` |
+| Refresh | `ZButton::secondary("zenith-todo-refresh", "Refresh").icon(IconName::RotateCw)` (bordered) | | 24 |
+| Pattern switch | `ToolSwitch::new(id, on).swatch(..).label(..).count(..)` | swatch per D8 | 24 |
+| Filter | `TextField::search(window, cx, "Filter text")` | | w 220 |
 | Commit banner | `ZBanner::new(Tone::Warn, msg).title(..).strip().action(ZButton::secondary(..,"Review")).action(close)` | `s.warning_background`, bar `s.warning` | |
 | File row | `ListItem` + `Label` bold name + muted dir + `Badge::new(n, Tone::Neutral)` | | `T::H_ROW` 24 |
 | Pattern tag | `Badge::new(pattern, tone)` | D8 | 18 |
@@ -98,6 +104,8 @@ cargo clippy -p <crates of the chunk> --tests -- -D warnings
 README `> [!IMPORTANT]` line: add if missing, never remove. Existing `zenith_todo` tests must pass unchanged (row texts are pinned: keep `row_text` `:984-1000` as is).
 
 ### Chunk 32.1 — `Pill::swatch` (kit)
+
+> Superseded: `ToolSwitch` has the swatch.
 
 - Goal: a coloured 8 px square before a pill's label.
 - Files: EDIT `crates/zenith_ui/src/badge.rs` (UI-01 1.3).
@@ -139,6 +147,8 @@ README `> [!IMPORTANT]` line: add if missing, never remove. Existing `zenith_tod
 
 ### Chunk 32.4 — Scanning state, filtered-empty state, commit banner
 
+> Superseded by the 2026-12-30 plan.
+
 - Files: EDIT `crates/zenith_todo/src/zenith_todo.rs`.
 - Steps:
   1. Streaming: change `search` (`:637`) to return the `SearchResults` receiver loop as a stream of batches: keep the signature's error part, but make the future take a `this: WeakEntity<TodoPanel>` and an `AsyncApp` and call `this.update(cx, |this, cx| this.add_results(found_batch, cx))` every 25 buffers and at the end (`add_results` = the part of `finish` `:767-782` that appends `todo_items(..)` and rebuilds rows). `finish` sets `scanning = false`, `updated`, `limit_reached`. Builder reads `rescan` `:676-725` fully first and keeps its scope logic.
@@ -172,17 +182,17 @@ Owner, app on Zenith Dark, a WordPress plugin with TODO comments, next to `33-to
 
 1. Toolbar 34 px: segmented `Current File | Project | Changed Files`, segmented `File | Pattern`, `Author: Anyone ▾`, `Age: Any ▾`, right `Updated hh:mm` and `Refresh`.
 2. Save a file: the text becomes `Updated hh:mm on save`.
-3. Pattern row: pills with a coloured square, name and count; `XXX 0` dimmed; clicking `FIXME` hides FIXME rows.
+3. Pattern row: switches with a coloured square, name and count; `XXX 0` dimmed; clicking `FIXME` hides FIXME rows.
 4. Typing in `Filter text` narrows rows.
 5. Item row 24 px: coloured tag, text, initials avatar + author, `2 d` or amber clock `143 d stale`, `L111` at the right.
 6. Author menu header `AUTHOR (GIT BLAME)`, `Anyone` first; Age menu has the six entries.
 7. Filters that match nothing: chips with ×, "No TODO items match", hidden count, `Clear filters`.
 8. Open a large project and the panel: spinner, indeterminate bar, rows appearing while it scans; `Stop` ends it.
-9. Add `// FIXME x` to a changed file and save: amber strip "This commit adds 1 TODO items (1 FIXME) in 1 changed files." Review switches to Changed Files.
+9. Add `// FIXME x` to a changed file and save: amber strip "This commit adds 1 TODO item (1 FIXME) in 1 changed file." Review switches to Changed Files.
 10. Editor: `TODO` bold blue on a blue tint, `FIXME` red on a red tint, `shortcut:` green on a green tint.
-11. Keyboard walk: Tab goes Scope → Group by → Author → Age → Refresh → pattern pills → filter → list; ↑↓ move; ↩ opens the line; ⌘⇧6 toggles the panel; focus ring visible on each.
+11. Keyboard walk: Tab goes Scope → Group by → Author → Age → Refresh → pattern switches → filter → list; ↑↓ move; ↩ opens the line; ⌘⇧6 toggles the panel; focus ring visible on each.
 
-Known difference: the summary and project rows stay (D3); no gutter icon (§10 Q4); "You" is shown as the git author name (§10 Q2).
+Known difference: no gutter icon (§10 Q4). Your own lines show as `You` (global git name or email).
 
 ## 8. Risks and pitfalls
 

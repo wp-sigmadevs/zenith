@@ -4,13 +4,20 @@
 |---|---|
 | Boards | v3 `g5-panels/32-problems-inspections.html` + `.png` (notes: `g5-panels/NOTES.md` §32) |
 | Feature plan | project-docs/plan/21-project-inspections.md (M1a, M1b, M3a, M3b, B0-B2 built; ESLint/tsc/Psalm/Rector, MCP tools, pre-commit not built) |
-| Depends on | UI-00 (tokens, Zenith Dark), UI-01 chunks 1.2 (`ZButton`), 1.3 (`Pill`, `Badge`, `Progress`, `Spinner`), 1.5 (`TextField`, `Select`), 1.6 (`ZBanner`, `EmptyState`). UI-03 owns the bottom-dock tab row ("Run / Problems 10 / TODO 15 / Terminal", ⋮, ×). UI-05 owns the status-bar counts. UI-09 owns the trust dialog. |
-| Tier | T1 (UI and run control). Chunk 31.4 touches process lifetime (Stop kills tool processes) ⇒ code-reviewer reads it with care; no new process spawning, no new git calls. |
+| Depends on | UI-00 (tokens, Zenith Dark), UI-01 chunks 1.2 (`ZButton`), 1.3 (`Badge`, `Progress`, `Spinner`), `ToolSwitch`, 1.5 (`TextField`, `Select`), 1.6 (`ZBanner`, `EmptyState`). UI-03 owns the bottom-dock tab row ("Run / Problems 10 / TODO 15 / Terminal", ⋮, ×). UI-05 owns the status-bar counts. UI-09 owns the trust dialog. |
+| Tier | T2 (processes, concurrency, file writes), per the 2026-12-30 plan; security review needed. Adds a `git merge-base` call. |
 | Size | L, 6 chunks, about 16 builder-hours |
 | Upstream lines | 0 |
 | Crates | `zenith_ui` (one builder method), `zenith_problems` (panel), `zenith_inspections` (run state), `zenith` umbrella (one feature line) |
 
 Verified against the fork `~/GithubRepos/zed`, branch `develop` @ `e18075c028`. Every `path:line` is in that checkout. Colours use UI-00 §4 names: `c.` = `cx.theme().colors()`, `s.` = `cx.theme().status()`, `T::` = `zenith_ui::tokens::`.
+
+## Status (2026-12-30): built, not merged; tests on GitHub
+
+- Part two was built from [feedback/2026-12-30-problems-part-two-plan.md](feedback/2026-12-30-problems-part-two-plan.md) (see its "As built"). It supersedes chunks 31.4 and 31.5 and the `fix_path` step of 31.6.
+- §2, the chunks and the builder prompt are history: their `path:line` values are from `e18075c028` in the old checkout and no longer match.
+- Not as written below: severity switches are `ToolSwitch`, not `Pill`; Stop and Fix All are bordered; the banner shows the merge base and a baseline line (§10 Q2), with no pattern count.
+- The pinned gpui has no live-region API: whether VoiceOver speaks the run status is unverified.
 
 ## 1. Target (what the board shows)
 
@@ -87,9 +94,9 @@ Decoration only: the editor area above the dock, title bar, rails, the dock tab 
 | Toolbar row | `h_flex()` in `ProblemsPanel::render_toolbar` (new) | border top/bottom `c.border` | h `px(34.)`, px `px(10.)`, gap `px(6.)` |
 | Scope / Analyzers / Group by | `ui::PopoverMenu::new(id).trigger(zenith_ui::Select::new(id, label, value)).menu(..)` (`popover_menu.rs:150,182,169`), menu `ContextMenu::build` (`context_menu.rs:358`), `header` `:585`, `toggleable_entry` `:699`, `separator` `:590`, `label` `:781` | UI-01 `.dd` | `T::H_INPUT` 26 |
 | Run | `ZButton::primary("zenith-problems-run", "Run").icon(IconName::PlayFilled)` | `T::PRIMARY` | `T::H_BTN` 24 |
-| Stop | `ZButton::ghost("zenith-problems-stop", "Stop").icon(IconName::Stop).disabled(!running)` | | 24 |
-| Fix All (this scope) | `ZButton::ghost("zenith-problems-fix-all", "Fix All (this scope)").icon(IconName::ToolHammer)` | | 24 |
-| Severity switch | `zenith_ui::Pill::new(id, count).icon(..).selected(on)` | UI-01 `.pill` | `T::H_PILL` 20 |
+| Stop | `ZButton::secondary(..).icon(IconName::Stop).toolbar().disabled(!running)` (bordered) | | 24 |
+| Fix All (this scope) | `ZButton::secondary(..).icon(IconName::ZenithWrench).toolbar()` (bordered) | | 24 |
+| Severity switch | `zenith_ui::ToolSwitch` (icon, count) | board switch | 24 |
 | Filter field | `cx.new(|cx| TextField::search(window, cx, "Filter problems"))` | UI-01 `.inp` | w `px(200.)`, h `T::H_INPUT` |
 | Banner strip | `ZBanner::new(Tone::Info, msg).title("New since branch:").strip()` (31.1) | bg `c.tab_active_background`, bar `c.icon_accent` | pad 8 12, bar 3 px |
 | Untrusted banner | `ZBanner::new(Tone::Warn, ..).title("Showing all problems.").strip()` | bg `s.warning_background`, bar `s.warning` | |
@@ -174,6 +181,8 @@ Fork rule for every chunk: README.md must start with the `> [!IMPORTANT]` review
 
 ### Chunk 31.4 — Run state in `zenith_inspections` (run, progress, stop, hidden count)
 
+> Superseded by the 2026-12-30 plan.
+
 - Goal: a per-project run that the panel can start, watch and stop.
 - Files: NEW `crates/zenith_inspections/src/run_state.rs`; EDIT `crates/zenith_inspections/src/zenith_inspections.rs`, `crates/zenith_inspections/src/new_since_branch.rs`, `crates/zenith_inspections/src/tests.rs`.
 - Steps:
@@ -237,6 +246,8 @@ Fork rule for every chunk: README.md must start with the `> [!IMPORTANT]` review
 - Reviewers: code-reviewer (dropped-task and process-kill paths), security-engineer not needed (no new process or git call; trust gates unchanged, but the reviewer confirms `run_scope` reaches git only through `base_branch`).
 
 ### Chunk 31.5 — Toolbar and panel states
+
+> Superseded by the 2026-12-30 plan.
 
 - Goal: the board toolbar, banners and state blocks, wired to 31.4.
 - Files: EDIT `crates/zenith_problems/src/zenith_problems.rs`, `crates/zenith_problems/Cargo.toml` (add `zenith_inspections.workspace = true`, `fs.workspace = true`), `crates/zenith/Cargo.toml` (line `problems = ["dep:zenith_problems"]` → `problems = ["dep:zenith_problems", "inspections"]`).
@@ -303,19 +314,19 @@ None. All edits are in fork files: `crates/zenith_ui/**`, `crates/zenith_problem
 
 Owner, in the app (Zenith Dark), WordPress plugin project with a `phpcs.xml` and `phpstan.neon`, side by side with `32-problems-inspections.png`:
 
-1. Problems toolbar is one 34 px row: Scope, Analyzers, Run (solid blue, 24 px), Stop (disabled when idle), Fix All (this scope), Group by, then on the right three severity pills with counts and a 26 px filter field.
+1. Problems toolbar is one 34 px row: Scope, Analyzers, Run (solid blue, 24 px), Stop (disabled when idle), Fix All (this scope), Group by, then on the right three severity switches with counts and a 26 px filter field.
 2. Scope menu: header SCOPE, four entries with a check on the current one, the footnote text.
 3. Analyzers menu lists PHPStan and PHPCS with checks; unticking PHPStan writes `"phpstan": false` into settings.json.
 4. Run with Scope Project: the running block shows a spinner, `n / N files` and a 4 px blue bar per analyzer; Run is disabled, Stop enabled; Stop ends it and the block goes away.
 5. Since branch on a branch with changes: info strip banner (blue-tinted fill, 3 px blue bar on the left), bold "New since branch:", counts, "Show all problems" and ×.
 6. Rows are 24 px; a PHPCS row shows rule in mono grey, a blue `PHPCS` tag, `37:15` right-aligned; PHPStan tag is amber.
-7. Severity pills toggle rows; typing in the filter narrows rows by message or rule.
+7. Severity switches toggle rows; typing in the filter narrows rows by message or rule.
 8. Group by Severity shows Errors / Warnings / Info headers.
 9. ⌥↩ on a PHPCS row: menu with QUICK FIX, Fix this file with PHPCBF, SUPPRESS, Add // phpcs:ignore …, Jump to source.
 10. Untrusted folder + Since branch: amber strip "Showing all problems. …" with Trust project…
 11. Break `phpstan.neon` (invalid key): red strip "PHPStan failed" with Show output; Show output opens a tab with the message.
 12. Empty run on a clean branch: check tile, "No problems since main", file count and time, Show all problems, Run again.
-13. Keyboard walk: Tab from the list goes Scope → Analyzers → Run → Stop → Fix All → Group by → pills → filter → list; ↑/↓ move, ↩ opens the file at the problem, ⌥↩ opens the menu; every control shows the 2 px blue ring.
+13. Keyboard walk: Tab from the list goes Scope → Analyzers → Run → Stop → Fix All → Group by → switches → filter → list; ↑/↓ move, ↩ opens the file at the problem, ⌥↩ opens the menu; every control shows the 2 px blue ring.
 
 ## 8. Risks and pitfalls
 

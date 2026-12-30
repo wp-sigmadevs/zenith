@@ -61,6 +61,8 @@ Start after the other agent's edits to `badge.rs`, `button.rs` and `field.rs` ar
 - **Check:** `cargo test -p zenith_problems`, then `cargo check -p zenith`.
 
 ### P-B: `zenith_inspections`, `zenith_problems`, `crates/zenith/Cargo.toml:27`, one `zenith.json` line. T2 (processes, concurrency, timer, file writes) + security + accessibility
+**Replaced** by [2026-12-30-problems-part-two-plan.md](2026-12-30-problems-part-two-plan.md). The text below is history.
+
 - **Run state:** a new `InspectionRun` entity per project owns the `Task`. Today the runs are detached (INSP :830, :972, :1035, :1105), so nothing can stop them. Stop = drop the task; that kills the tool's process group (`crates/zenith_php_tools/src/sandboxed.rs:68`).
 - **Toolbar:** Analyzers dropdown (PHPStan, PHPCS; writes settings), Run (primary, play 13), Stop and "Fix All (this scope)" (both **bordered**, 50 % when disabled). Run is disabled when remote, already running, or `inspections.enabled` is false.
 - **Scopes added:** Since branch, Changed files; list capped at 200 files. Menu footnote: "Since branch hides findings on lines unchanged since the merge base."
@@ -100,6 +102,8 @@ Start after the other agent's edits to `badge.rs`, `button.rs` and `field.rs` ar
 - **Check:** `cargo test -p zenith_todo`, then `cargo check -p zenith`.
 
 ### T-B: `crates/zenith_todo` only. T2 (streaming, cancellation, git processes) + performance
+**Replaced** by [2026-12-30-todo-part-two-plan.md](2026-12-30-todo-part-two-plan.md). The text below is history.
+
 - **Scan:** `search` :637 collects everything before `finish` :767. Stream it in batches with a Stop button; dropping `scan_task` ends the search. Show "Scanning 1,204 files" (`visible_file_count`) with an indeterminate bar.
 - **Blame:** `refresh_blame` :799 is unbounded and rebuilds all rows after every file. New limits: 200 files, skip buffers over 1 MB, one at a time, update only that file's items, batch the rebuilds. Drop the task on rescan, scope change and panel hide; that kills git (`crates/git/src/blame.rs:111`). Past the cap show "Author and age are known for the first 200 files."
 - **"You":** `git::repository::get_git_committer` (`repository.rs:1359`) reads global config only, so there is no trust problem. Hide the entry when it returns None.
@@ -116,7 +120,7 @@ Start after the other agent's edits to `badge.rs`, `button.rs` and `field.rs` ar
 4. Not blocking. The board's PHPStan tag is orange, which your rule keeps for agents. Rec: amber.
 5. Not blocking. Leave out menu entries that have no function yet? Rec: yes.
 6. Not blocking. File rows are 26 px on the board; the token and tests say 24. Rec: 24.
-7. Blocks only the wrench icon in P-B. Allow a mechanical `fixable: false` in 8 existing test literals? Rec: yes.
+7. Blocks only the wrench icon in P-B. Allow a mechanical `fixable: false` in 8 existing test literals? Rec: yes. **Closed:** no literals were needed (decision 4 of [the P-B plan](2026-12-30-problems-part-two-plan.md)).
 8. Not blocking. Cap blame at 200 files? Rec: yes.
 
 ## RISKS
