@@ -1,12 +1,13 @@
 //! Puts the Next.js panel into a workspace and keeps its index current.
 //!
-//! The panel exists only for a local project with a trusted, visible folder that looks like
-//! Next.js. Nothing of an untrusted folder is read until the user trusts it. Only the App Router
-//! special files (`page`, `layout`, `route`, ...) below `app/` or `src/app/` are indexed, and of
-//! those only the `route` files are read (for their HTTP methods); the rest are paths only.
+//! The panel exists only for a local project with a trusted, visible folder that holds a Next.js
+//! app, at its root or in a folder below. Nothing of an untrusted folder is read until the user
+//! trusts it. Indexed are the App Router special files (`page`, `layout`, `route`, ...), the
+//! `pages/` routes and the server actions of other scripts. `route` files are read for their HTTP
+//! methods, pages and layouts for `'use client'`; a link leading outside the project is not read.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, PoisonError, RwLock, RwLockWriteGuard},
@@ -23,17 +24,19 @@ use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore};
 use util::{paths::PathStyle, rel_path::RelPath};
 use workspace::Workspace;
 use worktree::{Snapshot, Worktree};
-use zenith_php_tools::{
-    StringCompletionSource, add_string_completions, read_regular, worktree_trusted,
-};
+use zenith_php_tools::{StringCompletionSource, add_string_completions, worktree_trusted};
 
 use crate::{
-    AppRouterKind, NextJsIndex, NextJsPanel, ToggleNextJsPanel, classify,
+    AppRouterKind, ComponentBoundary, FileRole, Indexed, NextApp, NextJsIndex, NextJsPanel,
+    PagesRoute, ToggleNextJsPanel,
+    actions::{ACTION_HEAD_BYTES, server_actions},
+    apps::{MANIFEST_MAX_BYTES, excluded, find_apps, marker_dir, read_inside},
+    classify, detect_component_boundary, file_role, is_script,
     nextjs_panel::{RescanRequested, read_index},
-    route_path_prefix,
+    pages_route_path, route_path_prefix,
 };
 
-/// Most App Router files indexed per worktree; the rest are left out.
+/// Most files indexed per worktree (routes and scripts); the rest are left out.
 /// ponytail: a large app has a few hundred. Raise it if a monorepo needs more.
 const MAX_APP_FILES: usize = 20_000;
 
@@ -41,9 +44,13 @@ const MAX_APP_FILES: usize = 20_000;
 /// ponytail: five full worktrees. Raise it if people open more at once.
 const MAX_TOTAL_ROUTES: usize = 100_000;
 
-/// A route handler larger than this is not read (and is left out of the index).
+/// A route handler or actions file larger than this is not read; a handler is then counted as
+/// unread.
 /// ponytail: handlers are a few KB. Raise it if a generated one is cut off.
 const MAX_ROUTE_FILE_BYTES: usize = 1024 * 1024;
+
+/// A `'use client'` directive is looked for in this much of a page or layout.
+const PAGE_HEAD_BYTES: u64 = 16 * 1024;
 
 /// Files the worker handles per round. The panel fills round by round, and a removed folder or a
 /// closed workspace stops the work between rounds.
@@ -106,6 +113,8 @@ struct Wiring {
     panel: Option<Entity<NextJsPanel>>,
     /// One detection-and-scan task per worktree that was trusted when seen.
     scans: HashMap<WorktreeId, Task<()>>,
+    /// Worktrees with a look for apps that has not taken its snapshot yet.
+    rediscover: HashSet<WorktreeId>,
     /// Worktrees found to be Next.js, with their root.
     nextjs: HashMap<WorktreeId, Arc<Path>>,
     /// Files waiting for the worker: `true` = (re)index, `false` = forget.
@@ -151,6 +160,7 @@ impl Wiring {
             index,
             panel: None,
             scans: HashMap::new(),
+            rediscover: HashSet::new(),
             nextjs: HashMap::new(),
             pending: HashMap::new(),
             worker: None,
@@ -182,44 +192,101 @@ impl Wiring {
                 continue;
             }
             let root = worktree.read(cx).abs_path();
-            let task = self.scan(worktree, root, cx);
-            self.scans.insert(id, task);
+            self.discover(id, worktree, root, true, cx);
         }
     }
 
-    /// Detects Next.js off the main thread; if it is one, adds the panel and queues its files.
-    fn scan(
-        &self,
+    /// Looks for Next.js apps off the main thread and, when their folders changed (or `force`),
+    /// lists the files to index.
+    fn discover(
+        &mut self,
+        id: WorktreeId,
         worktree: Entity<Worktree>,
         root: Arc<Path>,
+        force: bool,
         cx: &mut Context<Self>,
-    ) -> Task<()> {
-        cx.spawn(async move |this, cx| {
-            let detect_root = root.clone();
-            let is_nextjs = cx
-                .background_spawn(async move { NextJsIndex::is_nextjs_project(&detect_root) })
-                .await;
-            if !is_nextjs {
-                return;
+    ) {
+        // Chained, not cancelled: a listing that is under way must still be queued.
+        let previous = self.scans.remove(&id);
+        self.rediscover.insert(id);
+        let task = cx.spawn(async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
             }
-            // The snapshot is taken in the same step that starts following the worktree's
-            // changes, so no update falls in between.
+            // A change from here on asks for another look.
             let Ok(snapshot) = this.update(cx, |this, cx| {
-                let (id, snapshot) =
-                    worktree.read_with(cx, |worktree, _| (worktree.id(), worktree.snapshot()));
-                this.nextjs.insert(id, root);
-                this.ensure_panel(cx);
-                snapshot
+                this.rediscover.remove(&id);
+                worktree.read(cx).snapshot()
+            }) else {
+                return;
+            };
+            let detect_root = root.clone();
+            let apps = cx
+                .background_spawn(async move { apps_in(&snapshot, &detect_root) })
+                .await;
+            let Ok(Some(snapshot)) = this.update(cx, |this, cx| {
+                this.apply_apps(id, &worktree, &root, apps.clone(), force, cx)
             }) else {
                 return;
             };
             let files = cx
-                .background_spawn(async move { indexable_files(&snapshot, CAPS) })
+                .background_spawn(async move { indexable_files(&snapshot, &apps, CAPS) })
                 .await;
             // Changes that arrived while listing are newer than the listing.
             this.update(cx, |this, cx| this.queue(files, false, cx))
                 .ok();
-        })
+        });
+        self.scans.insert(id, task);
+    }
+
+    /// Takes over the apps found in a worktree. Returns the snapshot to list, taken in the same
+    /// step that starts following the worktree's changes, so no update falls in between.
+    fn apply_apps(
+        &mut self,
+        id: WorktreeId,
+        worktree: &Entity<Worktree>,
+        root: &Arc<Path>,
+        apps: Vec<NextApp>,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Snapshot> {
+        let known = read_index(&self.index)
+            .apps_of(root)
+            .map(<[NextApp]>::to_vec);
+        if (known.is_none() && apps.is_empty()) || (!force && known.as_ref() == Some(&apps)) {
+            return None;
+        }
+        let known = known.unwrap_or_default();
+        let gone: Vec<&NextApp> = known
+            .iter()
+            .filter(|old| !apps.iter().any(|app| app.name == old.name))
+            .collect();
+        let added = apps
+            .iter()
+            .any(|app| !known.iter().any(|old| old.name == app.name));
+        write_index(&self.index).set_apps(root, apps.clone());
+        for app in &gone {
+            self.forget_under(Arc::from(app.dir.as_path()));
+        }
+        if apps.is_empty() {
+            self.nextjs.remove(&id);
+            self.notify_panel(cx);
+            return None;
+        }
+        self.nextjs.insert(id, root.clone());
+        self.ensure_panel(cx);
+        self.notify_panel(cx);
+        // A changed version alone needs no new listing.
+        (force || added || !gone.is_empty()).then(|| worktree.read(cx).snapshot())
+    }
+
+    /// Drops the files below `folder`, waiting or indexed.
+    fn forget_under(&mut self, folder: Arc<Path>) {
+        self.pending.retain(|path, _| !path.starts_with(&folder));
+        write_index(&self.index).remove_dir(&folder);
+        if self.worker.is_some() {
+            self.stale_roots.push(folder);
+        }
     }
 
     fn ensure_panel(&mut self, cx: &mut Context<Self>) {
@@ -247,6 +314,7 @@ impl Wiring {
     /// "Re-scan": every trusted folder is detected and listed again.
     fn on_rescan(&mut self, _: Entity<NextJsPanel>, _: &RescanRequested, cx: &mut Context<Self>) {
         self.scans.clear();
+        self.rediscover.clear();
         self.refresh(cx);
     }
 
@@ -260,12 +328,10 @@ impl Wiring {
             project::Event::WorktreeAdded(_) => self.refresh(cx),
             project::Event::WorktreeRemoved(id) => {
                 self.scans.remove(id);
+                self.rediscover.remove(id);
                 if let Some(root) = self.nextjs.remove(id) {
-                    self.pending.retain(|path, _| !path.starts_with(&root));
-                    write_index(&self.index).remove_dir(&root);
-                    if self.worker.is_some() {
-                        self.stale_roots.push(root);
-                    }
+                    write_index(&self.index).forget_apps(&root);
+                    self.forget_under(root);
                     self.notify_panel(cx);
                 }
             }
@@ -282,22 +348,36 @@ impl Wiring {
         changes: &UpdatedEntriesSet,
         cx: &mut Context<Self>,
     ) {
+        let Some(worktree) = self.project.read(cx).worktree_for_id(id, cx) else {
+            return;
+        };
+        let marker_changed = changes
+            .iter()
+            .any(|(path, ..)| marker_dir(path.as_unix_str()).is_some());
+        if marker_changed
+            && self.scans.contains_key(&id)
+            && !self.rediscover.contains(&id)
+            && worktree_trusted(&self.project, id, cx)
+        {
+            let root = worktree.read(cx).abs_path();
+            self.discover(id, worktree.clone(), root, false, cx);
+        }
         // Once a folder is indexed its changes are followed whatever the setting says (the setting
         // only decides whether a folder is picked up) or the index would go stale while it is off.
         if !self.nextjs.contains_key(&id) {
             return;
         }
-        let Some(worktree) = self.project.read(cx).worktree_for_id(id, cx) else {
-            return;
-        };
         let snapshot = worktree.read(cx).snapshot();
         let changed: Vec<(PathBuf, bool)> = changes
             .iter()
-            .filter(|(path, ..)| classify(path.as_unix_str()).is_some())
+            .filter(|(path, ..)| {
+                let path = path.as_unix_str();
+                is_script(path) && !excluded(path)
+            })
             .map(|(path, ..)| {
-                let live = snapshot
-                    .entry_for_path(path)
-                    .is_some_and(|entry| entry.is_file() && !entry.is_ignored);
+                let live = snapshot.entry_for_path(path).is_some_and(|entry| {
+                    entry.is_file() && !entry.is_ignored && !entry.is_external
+                });
                 (snapshot.absolutize(path), live)
             })
             .collect();
@@ -424,15 +504,73 @@ fn indexable_paths<'a>(paths: impl Iterator<Item = &'a RelPath>, cap: usize) -> 
         .collect()
 }
 
-/// Absolute paths of a worktree's App Router files, ignored entries left out.
-fn indexable_files(snapshot: &Snapshot, caps: Caps) -> Vec<(PathBuf, bool)> {
-    indexable_paths(
-        snapshot.files(false, 0).map(|entry| entry.path.as_ref()),
-        caps.per_worktree,
+/// The apps of a worktree, from what it lists.
+fn apps_in(snapshot: &Snapshot, root: &Path) -> Vec<NextApp> {
+    find_apps(
+        root,
+        snapshot
+            .files(false, 0)
+            .filter(|entry| !entry.is_external)
+            .map(|entry| entry.path.as_unix_str()),
+        |path| read_inside(root, path, MANIFEST_MAX_BYTES),
     )
-    .into_iter()
-    .map(|path| (snapshot.absolutize(path), true))
-    .collect()
+}
+
+/// Absolute paths of the files of a worktree's apps to index, ignored entries and links leading
+/// outside the project left out.
+fn indexable_files(snapshot: &Snapshot, apps: &[NextApp], caps: Caps) -> Vec<(PathBuf, bool)> {
+    let files: Vec<&RelPath> = snapshot
+        .files(false, 0)
+        .filter(|entry| !entry.is_external)
+        .map(|entry| entry.path.as_ref())
+        .collect();
+    indexable_app_files(snapshot.abs_path(), &files, apps, caps.per_worktree)
+        .into_iter()
+        .map(|path| (path, true))
+        .collect()
+}
+
+/// At most `cap` of `files` that the index takes: App Router files first, then `pages/`, then
+/// the other scripts.
+fn indexable_app_files(
+    root: &Path,
+    files: &[&RelPath],
+    apps: &[NextApp],
+    cap: usize,
+) -> Vec<PathBuf> {
+    let mut kept = Vec::new();
+    for app in apps {
+        let Ok(folder) = RelPath::new(Path::new(&app.name), PathStyle::local()) else {
+            continue;
+        };
+        let below = files
+            .iter()
+            .filter_map(|path| path.strip_prefix(&folder).ok());
+        let room = cap - kept.len();
+        kept.extend(
+            indexable_paths(below, room)
+                .into_iter()
+                .map(|path| app.dir.join(path.as_std_path())),
+        );
+    }
+    let names: Vec<&str> = apps.iter().map(|app| app.name.as_str()).collect();
+    let pages = files.iter().filter(|path| {
+        matches!(
+            file_role(&names, path.as_unix_str()),
+            Some(FileRole::Pages { .. })
+        )
+    });
+    let scripts = files
+        .iter()
+        .filter(|path| file_role(&names, path.as_unix_str()) == Some(FileRole::Script));
+    let room = cap - kept.len();
+    kept.extend(
+        pages
+            .chain(scripts)
+            .take(room)
+            .map(|path| root.join(path.as_std_path())),
+    );
+    kept
 }
 
 /// The batch as a list, removals first, so the room they free is there for the additions of the
@@ -443,11 +581,67 @@ fn removals_first(batch: HashMap<PathBuf, bool>) -> Vec<(PathBuf, bool)> {
     batch
 }
 
-/// Indexes (`true`) or forgets (`false`) each file. A route handler is read, bounded, refusing
-/// pipes and devices (a project can plant `route.ts -> /dev/zero`); one that cannot be read or is
-/// over the size cap leaves the index. Every other file is a path only, nothing is read. A file
-/// outside `roots` or that is no App Router file is ignored, and a new file is left out once its
-/// root holds the per-worktree cap or the index the total, counted against what is really
+/// A whole file of at most `max` bytes inside `root`; `None` for a bigger or unreadable one.
+fn read_text(root: &Path, path: &Path, max: usize) -> Option<String> {
+    read_inside(root, path, max as u64 + 1)
+        .filter(|bytes| bytes.len() <= max)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn head_boundary(root: &Path, path: &Path, max: u64) -> Option<ComponentBoundary> {
+    read_inside(root, path, max)
+        .map(|head| detect_component_boundary(&String::from_utf8_lossy(&head)))
+}
+
+/// What the index keeps of a file, reading as little as its role needs.
+fn read_entry(root: &Path, path: &Path, role: FileRole) -> Option<Indexed> {
+    match role {
+        FileRole::App { app, app_dir, kind } => {
+            let (source, boundary) = match kind {
+                AppRouterKind::RouteHandler => {
+                    match read_text(root, path, MAX_ROUTE_FILE_BYTES) {
+                        Some(source) => (source, None),
+                        // One that is there but cannot be read is counted; a vanished one is gone.
+                        None => return path.symlink_metadata().is_ok().then_some(Indexed::Unread),
+                    }
+                }
+                AppRouterKind::Page | AppRouterKind::Layout => {
+                    (String::new(), head_boundary(root, path, PAGE_HEAD_BYTES))
+                }
+                _ => (String::new(), None),
+            };
+            NextJsIndex::route_for(&root.join(app).join(app_dir), path, &source)
+                .map(|route| Indexed::App(route, boundary))
+        }
+        FileRole::Pages {
+            app,
+            pages_dir,
+            rel,
+        } => {
+            let (url_path, is_dynamic, dynamic_params) = pages_route_path(rel)?;
+            Some(Indexed::Pages(PagesRoute {
+                is_api: url_path == "/api" || url_path.starts_with("/api/"),
+                url_path,
+                file_path: path.to_path_buf(),
+                pages_root: root.join(app).join(pages_dir),
+                is_dynamic,
+                dynamic_params,
+            }))
+        }
+        FileRole::Script => {
+            if head_boundary(root, path, ACTION_HEAD_BYTES)? != ComponentBoundary::ServerAction {
+                return None;
+            }
+            let actions = server_actions(path, &read_text(root, path, MAX_ROUTE_FILE_BYTES)?);
+            (!actions.is_empty()).then_some(Indexed::Actions(actions))
+        }
+    }
+}
+
+/// Indexes (`true`) or forgets (`false`) each file. What is read is bounded, refuses pipes and
+/// devices (a project can plant `route.ts -> /dev/zero`) and stays inside its root. A file
+/// outside `roots` or that is nothing to the index is ignored, and a new file is left out once
+/// its root holds the per-worktree cap or the index the total, counted against what is really
 /// indexed. The parse runs without the lock; the lock is held only to insert or remove.
 fn apply_changes(
     index: &RwLock<NextJsIndex>,
@@ -457,52 +651,53 @@ fn apply_changes(
 ) {
     // Room left per root and in total, from what is really indexed (the initial listing, branch
     // switches and later events all end up here).
-    let (mut room, mut total_room) = {
+    let (mut room, mut total_room, apps) = {
         let index = read_index(index);
         let room: Vec<usize> = roots
             .iter()
             .map(|root| {
                 caps.per_worktree
-                    .saturating_sub(index.route_count_under(root))
+                    .saturating_sub(index.file_count_under(root))
             })
             .collect();
-        (room, caps.total.saturating_sub(index.route_count()))
+        // A root with no list of apps is itself the app.
+        let apps: Vec<Vec<String>> = roots
+            .iter()
+            .map(|root| {
+                index.apps_of(root).map_or_else(
+                    || vec![String::new()],
+                    |apps| apps.iter().map(|app| app.name.clone()).collect(),
+                )
+            })
+            .collect();
+        (room, caps.total.saturating_sub(index.file_count()), apps)
     };
     for (path, live) in removals_first(batch) {
         let Some(slot) = roots.iter().position(|root| path.starts_with(root)) else {
             continue;
         };
         let root = &roots[slot];
-        let classified = path
+        let names: Vec<&str> = apps[slot].iter().map(String::as_str).collect();
+        let rel = path
             .strip_prefix(root)
             .ok()
-            .and_then(|rel| RelPath::new(rel, PathStyle::local()).ok())
-            .and_then(|rel| classify(rel.as_unix_str()));
-        let Some((app_dir, kind)) = classified else {
-            continue;
-        };
-        let known = read_index(index).contains_file(&path);
+            .and_then(|rel| RelPath::new(rel, PathStyle::local()).ok());
+        let role = rel
+            .as_ref()
+            .and_then(|rel| file_role(&names, rel.as_unix_str()));
+        let known = read_index(index).holds(&path);
         if live && !known && (room[slot] == 0 || total_room == 0) {
             continue;
         }
-        let route = live
-            .then(|| {
-                let source = if kind == AppRouterKind::RouteHandler {
-                    read_regular(&path, MAX_ROUTE_FILE_BYTES as u64 + 1)
-                        .filter(|bytes| bytes.len() <= MAX_ROUTE_FILE_BYTES)
-                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())?
-                } else {
-                    String::new()
-                };
-                NextJsIndex::route_for(&root.join(app_dir), &path, &source)
-            })
-            .flatten();
+        let entry = role
+            .filter(|_| live)
+            .and_then(|role| read_entry(root, &path, role));
         let mut index = write_index(index);
-        match route {
-            Some(route) => index.insert(route),
+        match entry {
+            Some(entry) => index.set(path.clone(), entry),
             None => index.remove_file(&path),
         }
-        match (known, index.contains_file(&path)) {
+        match (known, index.holds(&path)) {
             (false, true) => {
                 room[slot] -= 1;
                 total_room -= 1;
@@ -1312,5 +1507,268 @@ mod tests {
             assert!(wiring.stale_roots.is_empty());
             assert_eq!(read_index(&wiring.index).route_count(), 0);
         });
+    }
+
+    const MANIFEST: &str = r#"{"dependencies":{"next":"15.1.0"}}"#;
+
+    /// Writes `files`, finds the apps among them and indexes what is listed of them.
+    fn scan_tree(files: &[(&str, &str)]) -> (tempfile::TempDir, RwLock<NextJsIndex>) {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, content) in files {
+            write(dir.path(), name, content);
+        }
+        let apps = find_apps(dir.path(), files.iter().map(|(name, _)| *name), |path| {
+            read_inside(dir.path(), path, MANIFEST_MAX_BYTES)
+        });
+        let paths: Vec<_> = files.iter().map(|(name, _)| rel(name)).collect();
+        let paths: Vec<&RelPath> = paths.iter().map(|path| path.as_ref()).collect();
+        let listed = indexable_app_files(dir.path(), &paths, &apps, CAPS.per_worktree);
+        let index = RwLock::new(NextJsIndex::new());
+        write_index(&index).set_apps(dir.path(), apps);
+        apply(
+            &index,
+            &[dir.path()],
+            listed.into_iter().map(|path| (path, true)).collect(),
+            CAPS,
+        );
+        (dir, index)
+    }
+
+    fn urls(index: &RwLock<NextJsIndex>) -> Vec<String> {
+        read_index(index)
+            .routes_sorted()
+            .into_iter()
+            .map(|route| route.url_path)
+            .collect()
+    }
+
+    #[test]
+    fn test_apps_in_folders_are_indexed() {
+        let (dir, index) = scan_tree(&[
+            ("apps/web/package.json", MANIFEST),
+            ("apps/web/app/page.tsx", ""),
+            ("lib/app/page.tsx", ""),
+        ]);
+        assert_eq!(urls(&index), ["/"]);
+        {
+            let index = read_index(&index);
+            let apps: Vec<_> = index.apps().map(|app| app.name.as_str()).collect();
+            assert_eq!(apps, ["apps/web"]);
+            assert_eq!(index.next_version(), Some("15.1"));
+            assert_eq!(
+                index.find_routes_for_path("/")[0].app_root,
+                dir.path().join("apps/web/app")
+            );
+        }
+
+        let (_dir, index) = scan_tree(&[
+            ("apps/web/next.config.ts", ""),
+            ("apps/web/src/app/a/page.tsx", ""),
+        ]);
+        assert_eq!(urls(&index), ["/a"]);
+    }
+
+    #[test]
+    fn test_pages_router_files_are_listed_apart() {
+        let (dir, index) = scan_tree(&[
+            ("package.json", MANIFEST),
+            ("pages/legacy/faq.tsx", ""),
+            ("pages/index.tsx", ""),
+            ("pages/api/health.ts", "export function GET() {}\n"),
+            ("pages/_app.tsx", ""),
+            ("pages/_document.tsx", ""),
+            ("pages/_error.tsx", ""),
+        ]);
+        assert!(urls(&index).is_empty());
+        let index = read_index(&index);
+        let pages: Vec<_> = index
+            .pages_routes_sorted()
+            .into_iter()
+            .map(|route| (route.url_path, route.is_api))
+            .collect();
+        assert_eq!(
+            pages,
+            [
+                ("/".to_string(), false),
+                ("/api/health".to_string(), true),
+                ("/legacy/faq".to_string(), false),
+            ]
+        );
+        assert_eq!(
+            index.boundary(&dir.path().join("pages/legacy/faq.tsx")),
+            Some(ComponentBoundary::ClientComponent)
+        );
+        assert_eq!(
+            index.boundary(&dir.path().join("pages/api/health.ts")),
+            None
+        );
+    }
+
+    #[test]
+    fn test_pages_and_layouts_are_read_for_use_client_in_their_head_only() {
+        let late = format!("//{}\n'use client'\n", " ".repeat(PAGE_HEAD_BYTES as usize));
+        let (dir, index) = scan_tree(&[
+            ("package.json", MANIFEST),
+            ("app/page.tsx", "\"use client\"; // why\n"),
+            ("app/layout.tsx", "export default function L() {}\n"),
+            ("app/late/page.tsx", &late),
+        ]);
+        let index = read_index(&index);
+        let boundary = |name: &str| index.boundary(&dir.path().join(name));
+        assert_eq!(
+            boundary("app/page.tsx"),
+            Some(ComponentBoundary::ClientComponent)
+        );
+        assert_eq!(
+            boundary("app/layout.tsx"),
+            Some(ComponentBoundary::ServerComponent)
+        );
+        assert_eq!(
+            boundary("app/late/page.tsx"),
+            Some(ComponentBoundary::ServerComponent)
+        );
+    }
+
+    #[test]
+    fn test_server_actions_are_found_in_use_server_files() {
+        let actions = "'use server'\n\n\n\n\n\n\nexport async function addToCart(id) {}\nexport const placeOrder = async (\n  cart,\n) => {};\n";
+        // The directive past the first 512 bytes, and a file over 1 MiB.
+        let late = format!(
+            "//{}\n'use server'\nexport async function no() {{}}\n",
+            " ".repeat(ACTION_HEAD_BYTES as usize)
+        );
+        let big = format!(
+            "'use server'\nexport async function no() {{}}\n{}",
+            " ".repeat(MAX_ROUTE_FILE_BYTES)
+        );
+        let (dir, index) = scan_tree(&[
+            ("package.json", MANIFEST),
+            ("actions/cart.ts", actions),
+            ("actions/late.ts", &late),
+            ("actions/big.ts", &big),
+        ]);
+        let index = read_index(&index);
+        let found: Vec<_> = index
+            .server_actions_sorted()
+            .into_iter()
+            .map(|action| (action.name, action.file_path, action.line))
+            .collect();
+        let cart = dir.path().join("actions/cart.ts");
+        assert_eq!(
+            found,
+            [
+                ("addToCart".to_string(), cart.clone(), 8),
+                ("placeOrder".to_string(), cart, 9),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_unread_handlers_are_counted_until_they_go() {
+        let big = " ".repeat(MAX_ROUTE_FILE_BYTES + 1);
+        let (dir, index) = scan_tree(&[
+            ("package.json", MANIFEST),
+            ("app/b/route.ts", &big),
+            ("app/c/route.ts", &big),
+            ("app/d/route.ts", ""),
+        ]);
+        let first = dir.path().join("app/b/route.ts");
+        {
+            let index = read_index(&index);
+            assert_eq!(index.unread_count(), 2);
+            assert_eq!(index.first_unread(), Some(first.as_path()));
+        }
+        assert_eq!(urls(&index), ["/d"]);
+        apply(&index, &[dir.path()], HashMap::from([(first, false)]), CAPS);
+        assert_eq!(read_index(&index).unread_count(), 1);
+    }
+
+    /// A linked `route.ts` pointing out of the project is counted, not read.
+    #[cfg(unix)]
+    #[test]
+    fn test_a_handler_linked_from_outside_is_not_read() {
+        let outside = tempfile::tempdir().unwrap();
+        let target = write(outside.path(), "route.ts", HANDLER);
+        let dir = tempfile::tempdir().unwrap();
+        let route = dir.path().join("app/api/route.ts");
+        std::fs::create_dir_all(route.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, &route).unwrap();
+        let index = RwLock::new(NextJsIndex::new());
+        apply(&index, &[dir.path()], HashMap::from([(route, true)]), CAPS);
+        assert!(urls(&index).is_empty());
+        assert_eq!(read_index(&index).unread_count(), 1);
+    }
+
+    #[test]
+    fn test_listing_of_apps_stops_at_the_cap_routes_first() {
+        let names = [
+            "apps/web/lib/a.ts",
+            "apps/web/pages/p.tsx",
+            "apps/web/app/page.tsx",
+            "other/b.ts",
+        ];
+        let paths: Vec<_> = names.iter().map(|name| rel(name)).collect();
+        let paths: Vec<&RelPath> = paths.iter().map(|path| path.as_ref()).collect();
+        let root = Path::new("/p");
+        let apps = [NextApp {
+            dir: root.join("apps/web"),
+            name: "apps/web".into(),
+            version: None,
+        }];
+        assert_eq!(
+            indexable_app_files(root, &paths, &apps, 2),
+            [
+                root.join("apps/web/app/page.tsx"),
+                root.join("apps/web/pages/p.tsx")
+            ]
+        );
+        assert_eq!(indexable_app_files(root, &paths, &apps, 10).len(), 3);
+    }
+
+    #[gpui::test]
+    async fn test_an_app_in_a_folder_appears_once_its_manifest_asks_for_next(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false, false).await;
+        add_file(&env, "apps/web/package.json", "{}").await;
+        add_file(&env, "apps/web/app/page.tsx", "").await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        assert!(panel_of(&workspace, cx).is_none());
+
+        add_file(&env, "apps/web/package.json", MANIFEST).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        let index = index_of(&panel, cx);
+        assert_eq!(files(&index, env.dir.path()), ["apps/web/app/page.tsx"]);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_a_page_linked_from_outside_the_project_is_not_listed(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false, true).await;
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_tree("/outside", json!({ "page.tsx": "" }))
+            .await;
+        env.app_state
+            .fs
+            .create_dir(&env.dir.path().join("app/linked"))
+            .await
+            .unwrap();
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_symlink(
+                env.dir.path().join("app/linked/page.tsx"),
+                PathBuf::from("/outside/page.tsx"),
+            )
+            .await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        let index = index_of(&panel, cx);
+        assert_eq!(files(&index, env.dir.path()), NEXT_FILES);
     }
 }

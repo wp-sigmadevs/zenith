@@ -1,15 +1,19 @@
+mod actions;
+mod apps;
 pub mod nextjs_panel;
 mod setup;
+pub use actions::ServerAction;
+pub use apps::NextApp;
 pub use nextjs_panel::{
     NextFilter, NextJsFilter, NextJsPanel, PreviousFilter, ShowAllRoutes, ShowPages,
     ShowRouteHandlers, ToggleNextJsPanel,
 };
 pub use setup::{NextJsSettings, init};
 
+use apps::{CONFIG_FILES, MANIFEST_MAX_BYTES, excluded, find_apps, read_inside};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use zenith_php_tools::read_regular;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AppRouterKind {
@@ -93,12 +97,99 @@ const MAX_METHOD_LINE_BYTES: usize = 4 * 1024;
 
 const HTTP_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
-/// The App Router routes of the project, one per special file. The file is the key, so one file
-/// is added or forgotten in one step, and two files that give the same URL (`app/` and
+/// A route of the Pages Router: one per file below `pages/` or `src/pages/`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PagesRoute {
+    pub url_path: String,
+    pub file_path: PathBuf,
+    /// The `pages/` or `src/pages/` folder the file is below.
+    pub pages_root: PathBuf,
+    pub is_dynamic: bool,
+    pub dynamic_params: Vec<String>,
+    pub is_api: bool,
+}
+
+fn is_script(rel: &str) -> bool {
+    rel.rsplit_once('.')
+        .is_some_and(|(_, extension)| matches!(extension, "js" | "jsx" | "ts" | "tsx" | "mjs"))
+}
+
+/// The part of a worktree-relative path below the app folder `app` (empty = the root).
+fn below_app<'a>(app: &str, rel: &'a str) -> Option<&'a str> {
+    if app.is_empty() {
+        Some(rel)
+    } else {
+        rel.strip_prefix(app)?.strip_prefix('/')
+    }
+}
+
+/// [`classify`] for an app in a folder of the worktree.
+pub(crate) fn classify_in(app: &str, rel: &str) -> Option<(&'static str, AppRouterKind)> {
+    classify(below_app(app, rel)?)
+}
+
+/// What a script of an app is to the index.
+#[derive(Debug, PartialEq)]
+pub(crate) enum FileRole<'a> {
+    App {
+        app: &'a str,
+        app_dir: &'static str,
+        kind: AppRouterKind,
+    },
+    Pages {
+        app: &'a str,
+        pages_dir: &'static str,
+        /// The path below `pages_dir`.
+        rel: &'a str,
+    },
+    /// Anything else: it may hold server actions.
+    Script,
+}
+
+/// What a worktree-relative path is, given the app folders of its worktree. The deepest app that
+/// holds the file wins; a file in no app is nothing.
+pub(crate) fn file_role<'a>(apps: &[&'a str], rel: &'a str) -> Option<FileRole<'a>> {
+    if !is_script(rel) || excluded(rel) {
+        return None;
+    }
+    let (app, below) = apps
+        .iter()
+        .filter_map(|&app| Some((app, below_app(app, rel)?)))
+        .max_by_key(|(app, _)| app.len())?;
+    if let Some((app_dir, kind)) = classify_in(app, rel) {
+        return Some(FileRole::App { app, app_dir, kind });
+    }
+    let pages = ["pages", "src/pages"]
+        .into_iter()
+        .find_map(|dir| Some((dir, below.strip_prefix(dir)?.strip_prefix('/')?)));
+    if let Some((pages_dir, rel)) = pages {
+        return Some(FileRole::Pages {
+            app,
+            pages_dir,
+            rel,
+        });
+    }
+    (!below.ends_with(".d.ts")).then_some(FileRole::Script)
+}
+
+/// What one indexed file holds.
+pub(crate) enum Indexed {
+    /// The boundary is known for a page or layout that could be read.
+    App(AppRoute, Option<ComponentBoundary>),
+    Pages(PagesRoute),
+    Actions(Vec<ServerAction>),
+    /// A route handler that cannot be opened or is too large.
+    Unread,
+}
+
+/// The routes and server actions of the project, one entry per file. The file is the key, so one
+/// file is added or forgotten in one step, and two files that give the same URL (`app/` and
 /// `src/app/`, or a page and its layout) are both kept.
 #[derive(Default)]
 pub struct NextJsIndex {
-    routes: HashMap<PathBuf, AppRoute>,
+    files: HashMap<PathBuf, Indexed>,
+    /// The apps of each worktree, by its root.
+    apps: BTreeMap<PathBuf, Vec<NextApp>>,
 }
 
 impl NextJsIndex {
@@ -107,10 +198,14 @@ impl NextJsIndex {
     }
 
     pub fn is_nextjs_project(root_path: &Path) -> bool {
-        root_path.join("next.config.js").is_file()
-            || root_path.join("next.config.mjs").is_file()
-            || root_path.join("next.config.ts").is_file()
-            || manifest_contains(&root_path.join("package.json"), "\"next\"")
+        let files = CONFIG_FILES
+            .into_iter()
+            .filter(|name| root_path.join(name).is_file())
+            .chain(["package.json"]);
+        !find_apps(root_path, files, |path| {
+            read_inside(root_path, path, MANIFEST_MAX_BYTES)
+        })
+        .is_empty()
     }
 
     /// The route of `file_path` (below `app_root`), or `None` when it is not a special file.
@@ -144,44 +239,151 @@ impl NextJsIndex {
     }
 
     pub fn insert(&mut self, route: AppRoute) {
-        self.routes.insert(route.file_path.clone(), route);
+        self.set(route.file_path.clone(), Indexed::App(route, None));
+    }
+
+    pub(crate) fn set(&mut self, file_path: PathBuf, entry: Indexed) {
+        self.files.insert(file_path, entry);
     }
 
     pub fn remove_file(&mut self, file_path: &Path) {
-        self.routes.remove(file_path);
+        self.files.remove(file_path);
     }
 
     /// Forgets every file under `root`.
     pub fn remove_dir(&mut self, root: &Path) {
-        self.routes.retain(|path, _| !path.starts_with(root));
+        self.files.retain(|path, _| !path.starts_with(root));
     }
 
+    /// Whether the file is an indexed App Router route.
     pub fn contains_file(&self, file_path: &Path) -> bool {
-        self.routes.contains_key(file_path)
+        matches!(self.files.get(file_path), Some(Indexed::App(..)))
     }
 
-    pub fn route_count(&self) -> usize {
-        self.routes.len()
+    /// Whether there is any entry for the file.
+    pub(crate) fn holds(&self, file_path: &Path) -> bool {
+        self.files.contains_key(file_path)
     }
 
-    pub fn route_count_under(&self, root: &Path) -> usize {
-        self.routes
+    pub(crate) fn file_count(&self) -> usize {
+        self.files.len()
+    }
+
+    pub(crate) fn file_count_under(&self, root: &Path) -> usize {
+        self.files
             .keys()
             .filter(|path| path.starts_with(root))
             .count()
     }
 
-    /// Every route, by URL and then by file.
+    fn app_routes(&self) -> impl Iterator<Item = &AppRoute> {
+        self.files.values().filter_map(|entry| match entry {
+            Indexed::App(route, _) => Some(route),
+            _ => None,
+        })
+    }
+
+    pub fn route_count(&self) -> usize {
+        self.app_routes().count()
+    }
+
+    pub fn route_count_under(&self, root: &Path) -> usize {
+        self.app_routes()
+            .filter(|route| route.file_path.starts_with(root))
+            .count()
+    }
+
+    /// Every App Router route, by URL and then by file.
     pub fn routes_sorted(&self) -> Vec<AppRoute> {
-        let mut routes: Vec<AppRoute> = self.routes.values().cloned().collect();
+        let mut routes: Vec<AppRoute> = self.app_routes().cloned().collect();
         routes.sort_by(|a, b| (&a.url_path, &a.file_path).cmp(&(&b.url_path, &b.file_path)));
         routes
     }
 
+    /// Every Pages Router route, by URL and then by file.
+    pub fn pages_routes_sorted(&self) -> Vec<PagesRoute> {
+        let mut routes: Vec<PagesRoute> = self
+            .files
+            .values()
+            .filter_map(|entry| match entry {
+                Indexed::Pages(route) => Some(route.clone()),
+                _ => None,
+            })
+            .collect();
+        routes.sort_by(|a, b| (&a.url_path, &a.file_path).cmp(&(&b.url_path, &b.file_path)));
+        routes
+    }
+
+    /// Every server action, by file and then by line.
+    pub fn server_actions_sorted(&self) -> Vec<ServerAction> {
+        let mut actions: Vec<ServerAction> = self
+            .files
+            .values()
+            .filter_map(|entry| match entry {
+                Indexed::Actions(actions) => Some(actions),
+                _ => None,
+            })
+            .flatten()
+            .cloned()
+            .collect();
+        actions.sort_by(|a, b| (&a.file_path, a.line).cmp(&(&b.file_path, b.line)));
+        actions
+    }
+
+    /// Where a page or layout runs; `None` when that is not known or means nothing (API routes).
+    pub fn boundary(&self, file_path: &Path) -> Option<ComponentBoundary> {
+        match self.files.get(file_path)? {
+            Indexed::App(_, boundary) => *boundary,
+            Indexed::Pages(route) => (!route.is_api).then_some(ComponentBoundary::ClientComponent),
+            _ => None,
+        }
+    }
+
+    fn unread(&self) -> impl Iterator<Item = &Path> {
+        self.files
+            .iter()
+            .filter(|(_, entry)| matches!(entry, Indexed::Unread))
+            .map(|(path, _)| path.as_path())
+    }
+
+    /// Route handlers that could not be opened or are too large.
+    pub fn unread_count(&self) -> usize {
+        self.unread().count()
+    }
+
+    /// The first of them by path.
+    pub fn first_unread(&self) -> Option<&Path> {
+        self.unread().min()
+    }
+
+    pub(crate) fn apps_of(&self, root: &Path) -> Option<&[NextApp]> {
+        self.apps.get(root).map(Vec::as_slice)
+    }
+
+    pub(crate) fn set_apps(&mut self, root: &Path, apps: Vec<NextApp>) {
+        self.apps.insert(root.to_path_buf(), apps);
+    }
+
+    pub(crate) fn forget_apps(&mut self, root: &Path) {
+        self.apps.remove(root);
+    }
+
+    pub fn apps(&self) -> impl Iterator<Item = &NextApp> {
+        self.apps.values().flatten()
+    }
+
+    /// The `next` version, when every app asks for the same one.
+    pub fn next_version(&self) -> Option<&str> {
+        let mut versions = self.apps().map(|app| app.version.as_deref());
+        let first = versions.next()??;
+        versions
+            .all(|version| version == Some(first))
+            .then_some(first)
+    }
+
     pub fn find_routes_for_path(&self, url_path: &str) -> Vec<&AppRoute> {
         let mut routes: Vec<&AppRoute> = self
-            .routes
-            .values()
+            .app_routes()
             .filter(|route| route.url_path == url_path)
             .collect();
         routes.sort_by(|a, b| a.file_path.cmp(&b.file_path));
@@ -190,8 +392,7 @@ impl NextJsIndex {
 
     pub fn route_completions(&self, prefix: &str) -> Vec<String> {
         let mut matches: Vec<String> = self
-            .routes
-            .values()
+            .app_routes()
             .filter(|route| route.url_path.starts_with(prefix))
             .map(|route| route.url_path.clone())
             .collect();
@@ -203,6 +404,56 @@ impl NextJsIndex {
     pub fn check_component_safety(&self, file_path: &Path, content: &str) -> Vec<RscDiagnostic> {
         analyze_component_safety(file_path, content)
     }
+}
+
+/// The URL form of a `[id]`, `[...slug]` or `[[...slug]]` name, with its parameter.
+fn dynamic_segment(seg: &str) -> Option<(String, &str)> {
+    if let Some(param) = seg
+        .strip_prefix("[[...")
+        .and_then(|rest| rest.strip_suffix("]]"))
+    {
+        Some((format!("*{{{param}}}?"), param))
+    } else if let Some(param) = seg
+        .strip_prefix("[...")
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        Some((format!("*{{{param}}}"), param))
+    } else {
+        let param = seg.strip_prefix('[')?.strip_suffix(']')?;
+        Some((format!(":{param}"), param))
+    }
+}
+
+/// The Pages Router address of a file at `rel` below `pages/` (unix separators), or `None` for a
+/// file that is no route: `_app`, `_document`, `_error`, a declaration file or another type.
+pub fn pages_route_path(rel: &str) -> Option<(String, bool, Vec<String>)> {
+    if !is_script(rel) {
+        return None;
+    }
+    let (stem, _) = rel.rsplit_once('.')?;
+    if stem.ends_with(".d") || matches!(stem, "_app" | "_document" | "_error") {
+        return None;
+    }
+    let stem = match stem.strip_suffix("index") {
+        Some(folder) if folder.is_empty() || folder.ends_with('/') => folder,
+        _ => stem,
+    };
+    let mut url_path = String::new();
+    let mut dynamic_params = Vec::new();
+    for name in stem.split('/').filter(|name| !name.is_empty()) {
+        url_path.push('/');
+        match dynamic_segment(name) {
+            Some((segment, param)) => {
+                url_path.push_str(&segment);
+                dynamic_params.push(param.to_string());
+            }
+            None => url_path.push_str(name),
+        }
+    }
+    if url_path.is_empty() {
+        url_path.push('/');
+    }
+    Some((url_path, !dynamic_params.is_empty(), dynamic_params))
 }
 
 pub fn calculate_route_path(relative_dir: &Path) -> (String, bool, Vec<String>) {
@@ -221,20 +472,9 @@ pub fn calculate_route_path(relative_dir: &Path) -> (String, bool, Vec<String>) 
             continue;
         }
 
-        if seg.starts_with("[[...") && seg.ends_with("]]") {
-            let param = seg[5..seg.len() - 2].to_string();
-            dynamic_params.push(param.clone());
-            segments.push(format!("*{{{param}}}?"));
-            is_dynamic = true;
-        } else if seg.starts_with("[...") && seg.ends_with(']') {
-            let param = seg[4..seg.len() - 1].to_string();
-            dynamic_params.push(param.clone());
-            segments.push(format!("*{{{param}}}"));
-            is_dynamic = true;
-        } else if seg.starts_with('[') && seg.ends_with(']') {
-            let param = seg[1..seg.len() - 1].to_string();
-            dynamic_params.push(param.clone());
-            segments.push(format!(":{param}"));
+        if let Some((segment, param)) = dynamic_segment(&seg) {
+            dynamic_params.push(param.to_string());
+            segments.push(segment);
             is_dynamic = true;
         } else {
             segments.push(seg.to_string());
@@ -277,31 +517,52 @@ pub fn extract_http_methods(content: &str) -> Vec<String> {
     found.into_iter().map(String::from).collect()
 }
 
-pub fn detect_component_boundary(content: &str) -> ComponentBoundary {
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') {
-            continue;
-        }
-        if trimmed == "\"use client\";"
-            || trimmed == "'use client';"
-            || trimmed == "\"use client\""
-            || trimmed == "'use client'"
-        {
-            return ComponentBoundary::ClientComponent;
-        }
-        if trimmed == "\"use server\";"
-            || trimmed == "'use server';"
-            || trimmed == "\"use server\""
-            || trimmed == "'use server'"
-        {
-            return ComponentBoundary::ServerAction;
-        }
-        if !trimmed.is_empty() && !trimmed.starts_with("import") {
-            break;
+/// Leading white space and comments.
+fn skip_trivia(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start();
+        if let Some(comment) = text.strip_prefix("//") {
+            text = comment.split_once('\n').map_or("", |(_, rest)| rest);
+        } else if let Some(comment) = text.strip_prefix("/*") {
+            text = comment.split_once("*/").map_or("", |(_, rest)| rest);
+        } else {
+            return text;
         }
     }
+}
 
+/// The `'use client'` or `'use server'` directive of a file. Only the strings ahead of any code
+/// count: after an `import` it is no directive.
+pub fn detect_component_boundary(content: &str) -> ComponentBoundary {
+    let mut rest = content.strip_prefix('\u{feff}').unwrap_or(content);
+    loop {
+        rest = skip_trivia(rest);
+        let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+            break;
+        };
+        let Some(body) = rest.strip_prefix(quote) else {
+            break;
+        };
+        let Some((directive, after)) = body
+            .find([quote, '\n'])
+            .and_then(|end| Some((body.get(..end)?, body.get(end..)?.strip_prefix(quote)?)))
+        else {
+            break;
+        };
+        let tail = after.trim_start_matches([' ', '\t']);
+        let ends_statement = tail.is_empty()
+            || tail.starts_with([';', '\n', '\r'])
+            || tail.starts_with("//")
+            || tail.starts_with("/*");
+        if !ends_statement {
+            break;
+        }
+        match directive {
+            "use client" => return ComponentBoundary::ClientComponent,
+            "use server" => return ComponentBoundary::ServerAction,
+            _ => rest = tail.strip_prefix(';').unwrap_or(tail),
+        }
+    }
     ComponentBoundary::ServerComponent
 }
 
@@ -392,14 +653,6 @@ pub fn route_path_prefix(line: &str) -> Option<&str> {
     let (receiver, method) = call.rsplit_once('.')?;
     (matches!(method.trim(), "push" | "replace") && receiver.trim_end().ends_with("router"))
         .then_some(prefix)
-}
-
-/// A manifest is small; only this much of one is read.
-const MANIFEST_MAX_BYTES: u64 = 1024 * 1024;
-
-fn manifest_contains(path: &Path, needle: &str) -> bool {
-    read_regular(path, MANIFEST_MAX_BYTES)
-        .is_some_and(|bytes| String::from_utf8_lossy(&bytes).contains(needle))
 }
 
 #[cfg(test)]
@@ -653,6 +906,123 @@ export default function UserProfile() {
             "",
         ] {
             assert_eq!(route_path_prefix(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn test_classify_in_reads_below_the_app_folder_only() {
+        assert_eq!(
+            classify_in("apps/web", "apps/web/app/page.tsx"),
+            Some(("app", AppRouterKind::Page))
+        );
+        assert_eq!(
+            classify_in("apps/web", "apps/web/src/app/a/page.tsx"),
+            Some(("src/app", AppRouterKind::Page))
+        );
+        assert_eq!(classify_in("apps/web", "apps/website/app/page.tsx"), None);
+        assert_eq!(classify_in("apps/web", "app/page.tsx"), None);
+        assert_eq!(classify_in("", "lib/app/page.tsx"), None);
+    }
+
+    #[test]
+    fn test_the_deepest_app_takes_a_file() {
+        let apps = ["", "apps/web"];
+        assert_eq!(
+            file_role(&apps, "apps/web/pages/a.tsx"),
+            Some(FileRole::Pages {
+                app: "apps/web",
+                pages_dir: "pages",
+                rel: "a.tsx"
+            })
+        );
+        assert_eq!(
+            file_role(&apps, "src/pages/a.tsx"),
+            Some(FileRole::Pages {
+                app: "",
+                pages_dir: "src/pages",
+                rel: "a.tsx"
+            })
+        );
+        assert_eq!(file_role(&apps, "actions/cart.ts"), Some(FileRole::Script));
+        for none in ["types/a.d.ts", "a.css", "node_modules/x/a.ts"] {
+            assert_eq!(file_role(&apps, none), None, "{none}");
+        }
+        assert_eq!(file_role(&["apps/web"], "lib/app/page.tsx"), None);
+    }
+
+    #[test]
+    fn test_pages_router_addresses() {
+        for (file, url) in [
+            ("legacy/faq.tsx", "/legacy/faq"),
+            ("index.tsx", "/"),
+            ("blog/index.js", "/blog"),
+            ("blog/[slug].tsx", "/blog/:slug"),
+            ("shop/[...all].tsx", "/shop/*{all}"),
+            ("api/health.ts", "/api/health"),
+            ("reindex.tsx", "/reindex"),
+        ] {
+            let path = pages_route_path(file).map(|(url, ..)| url);
+            assert_eq!(path.as_deref(), Some(url), "{file}");
+        }
+        for file in [
+            "_app.tsx",
+            "_document.tsx",
+            "_error.tsx",
+            "types.d.ts",
+            "style.css",
+        ] {
+            assert_eq!(pages_route_path(file), None, "{file}");
+        }
+    }
+
+    #[test]
+    fn test_the_directive_counts_only_ahead_of_any_code() {
+        use ComponentBoundary::{ClientComponent, ServerAction, ServerComponent};
+        for (content, boundary) in [
+            (
+                "// note\n\"use client\"\nimport x from 'x'\n",
+                ClientComponent,
+            ),
+            ("/* note */ \"use client\";", ClientComponent),
+            ("\"use client\"; // why\n", ClientComponent),
+            (
+                "/**\n a\n*/\n'use strict';\n'use client';\n",
+                ClientComponent,
+            ),
+            ("\u{feff}'use server'\n", ServerAction),
+            ("import x from 'x'\n\"use client\"\n", ServerComponent),
+            ("\"use client\".length\n", ServerComponent),
+            ("\"use client\n", ServerComponent),
+            ("/* \"use client\"", ServerComponent),
+            (
+                "export async function a() {\n  'use server'\n}\n",
+                ServerComponent,
+            ),
+        ] {
+            assert_eq!(detect_component_boundary(content), boundary, "{content:?}");
+        }
+    }
+
+    #[test]
+    fn test_one_version_only_when_every_app_agrees() {
+        let app = |name: &str, version: Option<&str>| NextApp {
+            dir: Path::new("/p").join(name),
+            name: name.into(),
+            version: version.map(String::from),
+        };
+        for (apps, version) in [
+            (vec![app("a", Some("15.1"))], Some("15.1")),
+            (
+                vec![app("a", Some("15.1")), app("b", Some("15.1"))],
+                Some("15.1"),
+            ),
+            (vec![app("a", Some("15.1")), app("b", Some("14.2"))], None),
+            (vec![app("a", Some("15.1")), app("b", None)], None),
+            (Vec::new(), None),
+        ] {
+            let mut index = NextJsIndex::new();
+            index.set_apps(Path::new("/p"), apps);
+            assert_eq!(index.next_version(), version);
         }
     }
 }
