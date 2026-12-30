@@ -66,6 +66,18 @@ struct FileRoutes {
     named: Vec<RouteDefinition>,
 }
 
+impl FileRoutes {
+    /// Parses a file the application puts `prefix` in front of. With a prefix that cannot be
+    /// read the file is held with no route, as its addresses are not known.
+    fn read(file_path: &Path, content: &str, prefix: Option<&str>) -> Self {
+        let all = prefix
+            .map(|prefix| route_scan::scan_routes(file_path, content, prefix))
+            .unwrap_or_default();
+        let named = route_scan::named_routes(&all);
+        Self { all, named }
+    }
+}
+
 /// The index keeps what each file gave it. A name two files share lives on in the other when one
 /// goes; the lookups and listings are worked out from the files, so they can never disagree
 /// with them.
@@ -171,31 +183,22 @@ impl LaravelIndex {
     /// Replaces a file's routes with a fresh read of it. A file that would take the index past
     /// [`MAX_INDEXED_ROUTES`] is left out entirely.
     pub fn index_route_file(&mut self, file_path: PathBuf, content: &str) {
-        self.index_route_file_under(file_path, content, Some(""));
+        let routes = FileRoutes::read(&file_path, content, Some(""));
+        self.insert_route_file(file_path, routes);
     }
 
-    /// `index_route_file` for a file the application puts `prefix` in front of. With a prefix
-    /// that cannot be read the file is held with no route, as its addresses are not known.
-    pub(crate) fn index_route_file_under(
-        &mut self,
-        file_path: PathBuf,
-        content: &str,
-        prefix: Option<&str>,
-    ) {
-        let all = prefix
-            .map(|prefix| route_scan::scan_routes(&file_path, content, prefix))
-            .unwrap_or_default();
+    /// Takes in a file already parsed, so a shared index is not locked during the parse.
+    fn insert_route_file(&mut self, file_path: PathBuf, routes: FileRoutes) {
         let others: usize = self
             .routes
             .iter()
             .filter(|(path, _)| **path != file_path)
             .map(|(_, file)| file.all.len())
             .sum();
-        if others + all.len() > MAX_INDEXED_ROUTES {
+        if others + routes.all.len() > MAX_INDEXED_ROUTES {
             self.routes.remove(&file_path);
         } else {
-            let named = route_scan::named_routes(&all);
-            self.routes.insert(file_path, FileRoutes { all, named });
+            self.routes.insert(file_path, routes);
         }
     }
 

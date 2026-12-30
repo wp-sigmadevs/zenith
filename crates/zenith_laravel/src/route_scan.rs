@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::{MAX_ROUTE_FIELD_BYTES, MAX_ROUTE_LINE_BYTES, MAX_ROUTES_PER_FILE, RouteDefinition};
 
@@ -100,9 +101,21 @@ pub(crate) fn named_routes(routes: &[RouteEntry]) -> Vec<RouteDefinition> {
         .collect()
 }
 
+// Run at each scan, so a test can tell whether the index is locked then.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ON_SCAN: std::cell::RefCell<Option<Box<dyn Fn()>>> = Default::default();
+}
+
 /// Every route of one file, in the order written, at most [`MAX_ROUTES_PER_FILE`]. `api_prefix`
 /// is what the application puts in front of the whole file, empty for nothing.
 pub(crate) fn scan_routes(file_path: &Path, content: &str, api_prefix: &str) -> Vec<RouteEntry> {
+    #[cfg(test)]
+    ON_SCAN.with_borrow(|probe| {
+        if let Some(probe) = probe {
+            probe();
+        }
+    });
     let mut scanner = Scanner::new(file_path, content);
     scanner.walk(Group {
         prefix: api_prefix.to_string(),
@@ -389,8 +402,11 @@ struct Scanner<'a> {
     tokens: Vec<Token<'a>>,
     /// For each opening bracket, its closing one; the token count when it is never closed.
     matching: Vec<usize>,
+    /// Whether every bracket is closed by its own kind. If not, which routes a group covers
+    /// cannot be told, so none is listed.
+    paired: bool,
     /// Scopes waiting for the walk to reach their opening bracket. `None` cannot be read.
-    pending: HashMap<usize, Option<Group>>,
+    pending: HashMap<usize, Option<Rc<Group>>>,
     routes: Vec<RouteEntry>,
 }
 
@@ -399,20 +415,30 @@ impl<'a> Scanner<'a> {
         let tokens = lex(source);
         let mut matching = vec![tokens.len(); tokens.len()];
         let mut open = Vec::new();
+        let mut paired = true;
         for (at, token) in tokens.iter().enumerate() {
             match token.kind {
                 Kind::Open => open.push(at),
                 Kind::Close => {
-                    if let Some(start) = open.pop()
-                        && let Some(slot) = matching.get_mut(start)
-                    {
+                    let start = open.pop();
+                    paired &= start
+                        .and_then(|start| tokens.get(start))
+                        .is_some_and(|opener| {
+                            matches!(
+                                (opener.text, token.text),
+                                ("(", ")") | ("[", "]") | ("{", "}")
+                            )
+                        });
+                    if let Some(slot) = start.and_then(|start| matching.get_mut(start)) {
                         *slot = at;
                     }
                 }
                 _ => {}
             }
         }
+        paired &= open.is_empty();
         Self {
+            paired,
             source,
             file_path,
             tokens,
@@ -488,7 +514,9 @@ impl<'a> Scanner<'a> {
     }
 
     fn value(&self, range: &Range<usize>) -> Option<&'a str> {
-        self.class(range).or_else(|| self.literal(range))
+        self.class(range)
+            .or_else(|| self.literal(range))
+            .filter(|value| value.len() <= MAX_ROUTE_FIELD_BYTES)
     }
 
     /// The calls of the chain at `Route`, each with its `(`, and the token after the last one.
@@ -514,13 +542,19 @@ impl<'a> Scanner<'a> {
     }
 
     fn walk(&mut self, root: Group) {
+        if !self.paired {
+            return;
+        }
+        let root = Rc::new(root);
         // Where each open scope ends, and what it gives the routes inside.
-        let mut scopes: Vec<(usize, Option<Group>)> = Vec::new();
+        let mut scopes: Vec<(usize, Option<Rc<Group>>)> = Vec::new();
         // Routes before this token sit under more groups than are kept.
         let mut too_deep = 0usize;
         let mut depth = 0usize;
-        // The depth of a `= function` whose body has not opened yet.
+        // The depth of a kept or named `function` whose body has not opened yet.
         let mut closure_at = None;
+        // The depth of a kept `fn`, up to where its expression ends.
+        let mut arrow_at = None;
         for at in 0..self.tokens.len() {
             while scopes.last().is_some_and(|(end, _)| *end <= at) {
                 scopes.pop();
@@ -559,31 +593,45 @@ impl<'a> Scanner<'a> {
                     }
                     depth += 1;
                 }
-                Kind::Close => depth = depth.saturating_sub(1),
-                Kind::Punct if token.text == ";" && closure_at == Some(depth) => closure_at = None,
+                Kind::Close => {
+                    depth = depth.saturating_sub(1);
+                    arrow_at = arrow_at.filter(|&arrow| arrow <= depth);
+                }
+                Kind::Punct if matches!(token.text, ";" | ",") => {
+                    arrow_at = arrow_at.filter(|&arrow| arrow != depth);
+                    if token.text == ";" && closure_at == Some(depth) {
+                        closure_at = None;
+                    }
+                }
                 Kind::Word
                     if token.text.rsplit('\\').next() == Some("Route") && self.is(at + 1, "::") =>
                 {
-                    let group = if at < too_deep {
+                    let group = if at < too_deep || arrow_at.is_some() {
                         None
                     } else {
                         match scopes.last() {
                             Some((_, group)) => group.clone(),
-                            None => Some(root.clone()),
+                            None => Some(Rc::clone(&root)),
                         }
                     };
                     self.statement(at, group);
                 }
-                Kind::Word if token.text == "function" => {
+                Kind::Word if matches!(token.text, "function" | "fn") => {
                     let back = if at >= 1 && self.is(at - 1, "static") {
                         2
                     } else {
                         1
                     };
-                    if at
+                    let kept = at
                         .checked_sub(back)
-                        .is_some_and(|before| self.is(before, "="))
-                    {
+                        .is_some_and(|before| self.is(before, "=") || self.is(before, "=>"));
+                    let named = self.word(at + 1).is_some()
+                        || self.is(at + 1, "&") && self.word(at + 2).is_some();
+                    if token.text == "fn" {
+                        if kept {
+                            arrow_at.get_or_insert(depth);
+                        }
+                    } else if kept || named {
                         closure_at = Some(depth);
                     }
                 }
@@ -593,7 +641,7 @@ impl<'a> Scanner<'a> {
     }
 
     /// Reads the chain at `Route`: a route, a resource, a group, or a call that is none of them.
-    fn statement(&mut self, start: usize, group: Option<Group>) {
+    fn statement(&mut self, start: usize, group: Option<Rc<Group>>) {
         let (calls, after) = self.chain(start);
         let terminal = calls.iter().position(|(name, _)| {
             matches!(*name, "group" | "resource" | "apiResource") || VERBS.contains(name)
@@ -628,7 +676,8 @@ impl<'a> Scanner<'a> {
             };
             let inner = group
                 .zip(attributes)
-                .and_then(|(group, attributes)| group.with(attributes));
+                .and_then(|(group, attributes)| group.with(attributes))
+                .map(Rc::new);
             for &(name, open) in calls.iter().skip(terminal) {
                 if name == "group" {
                     self.pending.insert(open, inner.clone());
@@ -742,12 +791,12 @@ impl<'a> Scanner<'a> {
         }
         let start = self.tokens.get(open)?.start;
         let end = self.tokens.get(self.close(open))?.start + 1;
-        let lines: Vec<&str> = self
+        // Arrays can hold arrays, so joining one of any length costs that again at every level.
+        let array = self
             .source
-            .get(start..end)?
-            .lines()
-            .map(str::trim)
-            .collect();
+            .get(start..end)
+            .filter(|array| array.len() <= MAX_ROUTE_LINE_BYTES)?;
+        let lines: Vec<&str> = array.lines().map(str::trim).collect();
         Some(Some(lines.join(" ")))
     }
 
@@ -1197,6 +1246,97 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(scan(&source).is_empty());
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    fn test_an_over_long_controller_leaves_its_routes_out() {
+        let sources = |controller: &str| {
+            [
+                format!(
+                    "Route::controller({controller}::class)->group(function () {{ Route::get('/a', 'C@a'); }});"
+                ),
+                format!(
+                    "Route::group(['controller' => {controller}::class], function () {{ Route::get('/a', 'C@a'); }});"
+                ),
+                format!("Route::controller({controller}::class)->get('/a', 'C@a');"),
+            ]
+        };
+        for source in sources(&"A".repeat(MAX_ROUTE_FIELD_BYTES)) {
+            assert_eq!(rows(&source), ["GET /a - C@a"]);
+        }
+        for source in sources(&"A".repeat(MAX_ROUTE_FIELD_BYTES + 1)) {
+            assert_eq!(rows(&source), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn test_the_groups_of_one_chain_are_shared() {
+        let source = format!("Route::controller(C::class){};", "->group()".repeat(1_000));
+        let mut scanner = Scanner::new(Path::new(""), &source);
+        scanner.statement(0, Some(Default::default()));
+        assert_eq!(scanner.pending.len(), 1_000);
+        let kept: std::collections::HashSet<*const u8> = scanner
+            .pending
+            .values()
+            .flatten()
+            .filter_map(|group| group.controller.as_deref())
+            .map(str::as_ptr)
+            .collect();
+        assert_eq!(
+            kept.len(),
+            1,
+            "one copy of the controller for all the groups"
+        );
+    }
+
+    #[test]
+    fn test_nested_array_actions_end_quickly() {
+        let source = format!(
+            "{}{}{}",
+            format!("{}\n", "Route::get('',[".repeat(200)).repeat(8),
+            "\n".repeat(100_000),
+            format!("{}\n", "])".repeat(200)).repeat(8),
+        );
+        let started = std::time::Instant::now();
+        assert!(scan(&source).is_empty());
+        let spent = started.elapsed();
+        assert!(spent < std::time::Duration::from_secs(3), "{spent:?}");
+    }
+
+    #[test]
+    fn test_unpaired_brackets_give_no_address() {
+        for source in [
+            "Route::prefix('admin')->group(function () { Route::get('/a', [C::class, 'a'); }); Route::get('/b', 'C@b');",
+            "Route::prefix('admin')->group(function () { x()); Route::get('/a', 'C@a'); });",
+            "Route::prefix('admin')->group(function () { Route::get('/a', 'C@a');\nRoute::get('/b', 'C@b');",
+        ] {
+            assert_eq!(rows(source), [""; 0], "{source}");
+        }
+    }
+
+    #[test]
+    fn test_routes_kept_in_a_function_are_left_out() {
+        for kept in [
+            "$r = fn () => Route::get('/in', 'C@i')->name('in');",
+            "$r = static fn () => Route::get('/in', 'C@i');",
+            "$r = fn () => [1, Route::get('/in', 'C@i')];",
+            "function r() { Route::get('/in', 'C@i'); }",
+            "function &r(): void { Route::get('/in', 'C@i'); }",
+            "$r = ['k' => function () { Route::get('/in', 'C@i'); }];",
+            "$r = ['k' => fn () => Route::get('/in', 'C@i')];",
+        ] {
+            let source = format!(
+                "{kept}\nRoute::get('/out', 'C@o');\nRoute::prefix('x')->name('x.')->group($r);"
+            );
+            assert_eq!(rows(&source), ["GET /out - C@o"], "{source}");
+        }
+        // An arrow function also ends at a comma, and with the bracket it stands in.
+        for after in [
+            "x($a = fn () => 1, Route::get('/out', 'C@o'));",
+            "x($a = fn () => 1) || Route::get('/out', 'C@o');",
+        ] {
+            assert_eq!(rows(after), ["GET /out - C@o"], "{after}");
+        }
     }
 
     #[test]

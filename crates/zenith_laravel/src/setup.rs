@@ -29,7 +29,7 @@ use zenith_php_tools::{
 };
 
 use crate::{
-    LaravelIndex, LaravelPanel, ToggleLaravelPanel,
+    FileRoutes, LaravelIndex, LaravelPanel, ToggleLaravelPanel,
     laravel_panel::{Reindex, read_index},
     route_name_prefix,
     route_scan::api_prefix,
@@ -556,22 +556,22 @@ fn apply_changes(
         if live && !known && *left == 0 {
             continue;
         }
-        let route_source = (live && kind == Kind::Route)
+        let routes = (live && kind == Kind::Route)
             .then(|| read_regular(&path, MAX_ROUTE_FILE_BYTES as u64 + 1))
             .flatten()
             .filter(|bytes| bytes.len() <= MAX_ROUTE_FILE_BYTES)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-        let prefix = if route_source.is_some() && path == root.join("routes/api.php") {
-            api_route_prefix(root)
-        } else {
-            Some(String::new())
-        };
+            .map(|bytes| {
+                let prefix = if path == root.join("routes/api.php") {
+                    api_route_prefix(root)
+                } else {
+                    Some(String::new())
+                };
+                FileRoutes::read(&path, &String::from_utf8_lossy(&bytes), prefix.as_deref())
+            });
         let mut index = write_index(index);
-        match (live, kind, route_source) {
+        match (live, kind, routes) {
             (true, Kind::View, _) => index.index_view_path(&root.join("resources/views"), &path),
-            (true, Kind::Route, Some(source)) => {
-                index.index_route_file_under(path.clone(), &source, prefix.as_deref())
-            }
+            (true, Kind::Route, Some(routes)) => index.insert_route_file(path.clone(), routes),
             _ => index.remove_file(&path),
         }
         match (known, index.contains_file(&path)) {
@@ -879,6 +879,23 @@ mod tests {
         assert!(read_index(&index).contains_file(&route_e));
         assert!(read_index(&index).contains_file(&view_e));
         assert_eq!(counts(&index), (2, 2));
+    }
+
+    /// The panel and completion read the index on the main thread, so a parse must not hold it.
+    #[test]
+    fn test_a_route_file_is_parsed_without_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = write(dir.path(), "routes/web.php", &route_source("home"));
+        let index: Arc<RwLock<LaravelIndex>> = Arc::default();
+        let free = Rc::new(std::cell::Cell::new(None));
+        let (probed, seen) = (index.clone(), free.clone());
+        crate::route_scan::ON_SCAN.set(Some(Box::new(move || {
+            seen.set(Some(probed.try_read().is_ok()));
+        })));
+        apply(&index, dir.path(), HashMap::from([(web, true)]), CAPS);
+        crate::route_scan::ON_SCAN.set(None);
+        assert_eq!(free.get(), Some(true));
+        assert_eq!(route_names(&index), ["home"]);
     }
 
     #[test]
