@@ -3,6 +3,7 @@ use project::Project;
 use settings::{Settings as _, SettingsContent, SettingsStore};
 use util::path_list::PathList;
 use workspace::{AppState, MultiWorkspace};
+use zenith_welcome::open_choice::{Choice, OpenProjectDialog, ZenithOpenProjectSettings};
 
 use crate::{
     ToggleFeature,
@@ -876,7 +877,6 @@ const UNLINKED_TOOLS: &[&str] = &[
     "zenith_postfix::",
     "zenith_http::",
     "zenith_markdown::",
-    "zenith_open_project::",
     // `install_cli` is only compiled (and linked as a dev-dependency) off Windows.
     #[cfg(target_os = "windows")]
     "cli::",
@@ -3725,6 +3725,7 @@ fn recent_app(cx: &mut TestAppContext) -> std::sync::Arc<AppState> {
     cx.update(|cx| {
         let app_state = AppState::test(cx);
         workspace::init(app_state.clone(), cx);
+        zenith_welcome::open_choice::init(cx);
         crate::init(cx);
         let menus = crate::app_menus(fake_upstream, cx);
         cx.set_menus(menus);
@@ -3948,6 +3949,7 @@ async fn opening_a_recent_folder_reuses_an_empty_window(cx: &mut TestAppContext)
     });
     cx.run_until_parked();
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+    assert!(!asks_which_window(&multi_workspace, cx));
     cx.update(|_, cx| assert_eq!(open_recent_rows(cx), ["a"]));
     let opened =
         multi_workspace.read_with(cx, |multi, cx| multi.workspace().read(cx).root_paths(cx));
@@ -3985,6 +3987,7 @@ async fn opening_a_recent_folder_asks_before_dropping_unsaved_work(cx: &mut Test
         workspace.add_item_to_active_pane(Box::new(item.clone()), None, true, window, cx);
     });
     cx.update(|_, cx| {
+        remember_this_window(cx);
         crate::recents::open_recent_project(
             &OpenRecentProject {
                 paths: vec!["/root/b".into()],
@@ -4007,4 +4010,101 @@ async fn opening_a_recent_folder_asks_before_dropping_unsaved_work(cx: &mut Test
         [std::sync::Arc::from(std::path::Path::new("/root/a"))]
     );
     assert!(item.read_with(cx, |item, _| item.is_dirty));
+}
+
+fn remember_this_window(cx: &mut App) {
+    ZenithOpenProjectSettings::override_global(
+        ZenithOpenProjectSettings {
+            window: Some(Choice::ThisWindow),
+        },
+        cx,
+    );
+}
+
+fn asks_which_window(
+    multi_workspace: &gpui::Entity<MultiWorkspace>,
+    cx: &mut VisualTestContext,
+) -> bool {
+    multi_workspace.read_with(cx, |multi, cx| {
+        multi.workspaces().any(|workspace| {
+            workspace
+                .read(cx)
+                .active_modal::<OpenProjectDialog>(cx)
+                .is_some()
+        })
+    })
+}
+
+/// A window on `/root/a`, with `/root/b` as the other recent project.
+async fn window_on_a(
+    cx: &mut TestAppContext,
+) -> (gpui::Entity<MultiWorkspace>, &mut VisualTestContext) {
+    let app_state = recent_app(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/root", serde_json::json!({"a": {}, "b": {}}))
+        .await;
+    cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+    let project = Project::test(app_state.fs.clone(), ["/root/a".as_ref()], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    cx.run_until_parked();
+    (multi_workspace, cx)
+}
+
+fn click_recent(path: &str, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        crate::recents::open_recent_project(
+            &OpenRecentProject {
+                paths: vec![path.into()],
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+}
+
+fn shown_roots(
+    multi_workspace: &gpui::Entity<MultiWorkspace>,
+    cx: &mut VisualTestContext,
+) -> Vec<std::sync::Arc<std::path::Path>> {
+    multi_workspace.read_with(cx, |multi, cx| multi.workspace().read(cx).root_paths(cx))
+}
+
+#[gpui::test]
+async fn opening_another_recent_folder_asks_which_window(cx: &mut TestAppContext) {
+    let (multi_workspace, cx) = window_on_a(cx).await;
+    click_recent("/root/b", cx);
+    assert!(asks_which_window(&multi_workspace, cx));
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+    assert_eq!(
+        shown_roots(&multi_workspace, cx),
+        [std::sync::Arc::from(std::path::Path::new("/root/a"))]
+    );
+}
+
+#[gpui::test]
+async fn a_remembered_this_window_opens_without_asking(cx: &mut TestAppContext) {
+    let (multi_workspace, cx) = window_on_a(cx).await;
+    cx.update(|_, cx| remember_this_window(cx));
+    click_recent("/root/b", cx);
+    assert!(!asks_which_window(&multi_workspace, cx));
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+    assert_eq!(
+        shown_roots(&multi_workspace, cx),
+        [std::sync::Arc::from(std::path::Path::new("/root/b"))]
+    );
+}
+
+#[gpui::test]
+async fn a_recent_folder_already_in_this_window_is_not_asked_about(cx: &mut TestAppContext) {
+    let (multi_workspace, cx) = window_on_a(cx).await;
+    click_recent("/root/a", cx);
+    assert!(!asks_which_window(&multi_workspace, cx));
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+    assert_eq!(
+        shown_roots(&multi_workspace, cx),
+        [std::sync::Arc::from(std::path::Path::new("/root/a"))]
+    );
 }

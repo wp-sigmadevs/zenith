@@ -1,12 +1,15 @@
 use super::dialog::EnterTarget;
 use super::*;
 use fs::{FakeFs, Fs as _};
-use gpui::{Entity, Modifiers, TestAppContext, UpdateGlobal as _, VisualTestContext};
+use gpui::{
+    DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, Modifiers,
+    TestAppContext, UpdateGlobal as _, VisualTestContext,
+};
 use project::Project;
 use serde_json::json;
 use settings::SettingsStore;
 use std::path::Path;
-use workspace::MultiWorkspace;
+use workspace::{DismissDecision, ModalView, MultiWorkspace};
 
 #[test]
 fn decide_table() {
@@ -597,4 +600,58 @@ async fn labels_are_centred_in_buttons_without_the_hint(cx: &mut TestAppContext)
         }
         cx.simulate_keystrokes("shift-tab");
     }
+}
+
+/// A modal that cannot be closed, as the trust question is until it is answered.
+struct Stubborn {
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<DismissEvent> for Stubborn {}
+
+impl Focusable for Stubborn {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl gpui::Render for Stubborn {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        gpui::div().track_focus(&self.focus_handle)
+    }
+}
+
+impl ModalView for Stubborn {
+    fn on_before_dismiss(&mut self, _: &mut Window, _: &mut Context<Self>) -> DismissDecision {
+        DismissDecision::Dismiss(false)
+    }
+}
+
+#[gpui::test]
+async fn a_modal_that_will_not_close_sends_the_folder_to_a_new_window(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx, &["/root/a"]).await;
+    fixture.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_modal(window, cx, |_, cx| Stubborn {
+            focus_handle: cx.focus_handle(),
+        });
+    });
+    cx.run_until_parked();
+    open_paths_choice(&fixture, &["/root/b"], cx);
+    assert_eq!(window_count(cx), 2);
+    assert_eq!(active_roots(&fixture.multi, cx), ["/root/a"]);
+    let stayed = fixture.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_modal::<Stubborn>(cx).is_some()
+    });
+    assert!(stayed);
+}
+
+#[gpui::test]
+async fn a_second_pick_replaces_the_open_question(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx, &["/root/a"]).await;
+    fixture.fs.insert_tree("/root/c", json!({})).await;
+    open_paths_choice(&fixture, &["/root/b"], cx);
+    open_paths_choice(&fixture, &["/root/c"], cx);
+    assert!(modal(&fixture, cx).is_some());
+    click(cx, "zenith-open-this");
+    assert_eq!(active_roots(&fixture.multi, cx), ["/root/c"]);
 }

@@ -1,7 +1,7 @@
 //! Where a folder picked with Open goes (plan 44): this window, a new window, or attached to
-//! this window's project. One seam for File > Open, the palette, the keymap and the recent
-//! project rows. Not built: the dialog on drag and drop (a drop keeps attaching), the dialog in
-//! upstream's Open Recent modal, and a close-and-replace choice.
+//! this window's project. One seam for File > Open, the palette, the keymap, File > Open
+//! Recent, upstream's recent projects list and the recent project rows. Not built: the dialog on
+//! drag and drop (a drop keeps attaching) and a close-and-replace choice.
 
 mod dialog;
 
@@ -197,15 +197,24 @@ pub(crate) async fn route(
         Decision::Upstream => open_files(paths, is_local, workspace, cx).await,
         Decision::Do(choice) => apply(choice, paths, workspace, cx).await,
         Decision::Ask => {
-            workspace
-                .update_in(cx, |workspace, window, cx| {
-                    let weak = cx.weak_entity();
-                    let fs = app_state.fs.clone();
-                    workspace.toggle_modal(window, cx, |window, cx| {
-                        OpenProjectDialog::new(paths, weak, fs, window, cx)
-                    });
-                })
-                .log_err();
+            let asked = workspace.update_in(cx, |workspace, window, cx| {
+                // Toggling over an open question would only close it: the newer pick replaces it.
+                if workspace.active_modal::<OpenProjectDialog>(cx).is_some() {
+                    workspace.hide_modal(window, cx);
+                }
+                let weak = cx.weak_entity();
+                let fs = app_state.fs.clone();
+                let paths = paths.clone();
+                workspace.toggle_modal(window, cx, |window, cx| {
+                    OpenProjectDialog::new(paths, weak, fs, window, cx)
+                });
+                workspace.active_modal::<OpenProjectDialog>(cx).is_some()
+            });
+            // A modal that refuses to close (the trust question) keeps the dialog from showing.
+            // A new window replaces nothing.
+            if asked.log_err() == Some(false) {
+                apply(Choice::NewWindow, paths, workspace, cx).await;
+            }
         }
     }
 }

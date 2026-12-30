@@ -16,6 +16,7 @@ use workspace::{
     },
     open_paths,
 };
+use zenith_welcome::open_choice::open_with_choice;
 
 use crate::recent::{self, MAX_RECENT, OpenRecentProject};
 
@@ -222,10 +223,11 @@ fn open(paths: &[PathBuf], cx: &mut App) {
         log::warn!("zenith_menus: no app state, cannot open a recent project");
         return;
     };
-    // In the active window through `MultiWorkspace::open_project`, as Manage Projects does: it asks
-    // the old workspace to save or discard its unsaved work before replacing it, and reuses an
-    // empty window. The "new window" setting, or no window open, goes to `open_paths`, which
-    // leaves any open window alone.
+    // In the active window through `open_with_choice`, as the project switcher does: it asks which
+    // window, unless the choice is remembered, the window is empty or its project is remote; "this
+    // window" then asks the old workspace to save or discard its unsaved work before replacing it.
+    // A project this window already holds is only switched to, so nothing is asked. The "new
+    // window" setting, or no window open, goes to `open_paths`, which leaves any open window alone.
     let open_mode = mode(cx);
     let active = cx
         .active_window()
@@ -234,9 +236,17 @@ fn open(paths: &[PathBuf], cx: &mut App) {
     if let Some(window) = active {
         let paths = paths.to_vec();
         let opened = window.update(cx, |multi_workspace, window, cx| {
-            multi_workspace
-                .open_project(paths, open_mode, window, cx)
-                .detach_and_log_err(cx);
+            let held = multi_workspace.workspace_for_paths(&PathList::new(&paths), None, cx);
+            if held.is_some() {
+                multi_workspace
+                    .open_project(paths, open_mode, window, cx)
+                    .detach_and_log_err(cx);
+            } else {
+                let workspace = multi_workspace.workspace().clone();
+                workspace.update(cx, |workspace, cx| {
+                    open_with_choice(paths, workspace, window, cx)
+                });
+            }
         });
         if opened.log_err().is_some() {
             return;

@@ -48,8 +48,8 @@ use util::{
     paths::{PathExt, PathStyle},
 };
 use workspace::{
-    HistoryManager, ModalView, MultiWorkspace, OpenMode, OpenOptions, OpenVisible, RecentWorkspace,
-    SerializedWorkspaceLocation, Workspace, WorkspaceDb, WorkspaceId,
+    HistoryManager, ModalView, MultiWorkspace, OpenMode, OpenOptions, OpenVisible, PathList,
+    RecentWorkspace, SerializedWorkspaceLocation, Workspace, WorkspaceDb, WorkspaceId,
     notifications::DetachAndPromptErr, with_active_or_new_workspace,
 };
 use zed_actions::{OpenDevContainer, OpenRecent, OpenRemote};
@@ -1477,7 +1477,7 @@ impl PickerDelegate for RecentProjectsDelegate {
                 let primary_confirm_tooltip = if self.create_new_window {
                     "Open Project in New Window"
                 } else {
-                    "Open Project in This Window"
+                    "Open Project"
                 };
                 let secondary_confirm_icon = if self.create_new_window {
                     IconName::ThisWindow
@@ -2081,14 +2081,36 @@ impl RecentProjectsDelegate {
                             cx.defer(move |cx| {
                                 if let Some(task) = handle
                                     .update(cx, |multi_workspace, window, cx| {
-                                        multi_workspace.open_project(
+                                        // Zenith: a plain confirm asks which window first, unless
+                                        // this window already holds the project. Deferred, so no
+                                        // workspace is being updated when it is updated here.
+                                        if !secondary
+                                            && !default_open_in_new_window(cx)
+                                            && multi_workspace
+                                                .workspace_for_paths(
+                                                    &PathList::new(&paths),
+                                                    None,
+                                                    cx,
+                                                )
+                                                .is_none()
+                                        {
+                                            let workspace = multi_workspace.workspace().clone();
+                                            workspace.update(cx, |workspace, cx| {
+                                                zenith_welcome::open_choice::open_with_choice(
+                                                    paths, workspace, window, cx,
+                                                )
+                                            });
+                                            return None;
+                                        }
+                                        Some(multi_workspace.open_project(
                                             paths,
                                             OpenMode::Activate,
                                             window,
                                             cx,
-                                        )
+                                        ))
                                     })
                                     .log_err()
+                                    .flatten()
                                 {
                                     task.detach_and_log_err(cx);
                                 }
@@ -2450,7 +2472,7 @@ mod tests {
     use serde_json::json;
     use settings::SettingsStore;
     use util::path;
-    use workspace::{AppState, OpenPathPromptResult, PathList, open_paths};
+    use workspace::{AppState, OpenPathPromptResult, open_paths};
 
     use super::*;
 
@@ -3048,6 +3070,171 @@ mod tests {
             initial_window_count + 1,
             "open_local_project with create_new_window=true should open a new window"
         );
+    }
+
+    // Zenith: which window a recent local project opens in.
+
+    /// A window on `/a` with the recent projects list open.
+    async fn recent_list_on_a(
+        create_new_window: bool,
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::WindowHandle<MultiWorkspace>,
+        Entity<Picker<RecentProjectsDelegate>>,
+    ) {
+        let app_state = init_test(cx);
+        for root in [path!("/a"), path!("/b")] {
+            app_state.fs.as_fake().insert_tree(root, json!({})).await;
+        }
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/a"))],
+                app_state,
+                workspace::OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+
+        let multi_workspace = cx.update(|cx| cx.windows()[0].downcast::<MultiWorkspace>().unwrap());
+        multi_workspace
+            .update(cx, |multi, window, cx| {
+                multi.workspace().clone().update(cx, |workspace, cx| {
+                    let focus_handle = workspace.focus_handle(cx);
+                    RecentProjects::open(
+                        workspace,
+                        Some(create_new_window),
+                        Vec::new(),
+                        window,
+                        focus_handle,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        // Lets the database read finish, so it cannot replace the list set later.
+        cx.run_until_parked();
+        let picker = multi_workspace
+            .read_with(cx, |multi, cx| {
+                multi
+                    .workspace()
+                    .read(cx)
+                    .active_modal::<RecentProjects>(cx)
+                    .expect("recent projects list")
+                    .read(cx)
+                    .picker
+                    .clone()
+            })
+            .unwrap();
+        (multi_workspace, picker)
+    }
+
+    /// Confirms the only recent row, a local project at `path`.
+    fn confirm_recent(
+        multi_workspace: gpui::WindowHandle<MultiWorkspace>,
+        picker: &Entity<Picker<RecentProjectsDelegate>>,
+        path: &str,
+        secondary: bool,
+        cx: &mut TestAppContext,
+    ) {
+        let paths = PathList::new(&[PathBuf::from(path)]);
+        multi_workspace
+            .update(cx, |_, window, cx| {
+                picker.update(cx, |picker, cx| {
+                    picker.delegate.set_workspaces(vec![RecentWorkspace {
+                        paths: paths.clone(),
+                        identity_paths: paths,
+                        ..recent_workspace(999)
+                    }]);
+                    // The list hides this window's own folders; the held-project case needs one.
+                    picker.delegate.open_folders.clear();
+                    picker.update_matches(String::new(), window, cx);
+                    picker.delegate.selected_index = picker
+                        .delegate
+                        .filtered_entries
+                        .iter()
+                        .position(|entry| matches!(entry, ProjectPickerEntry::RecentProject(_)))
+                        .expect("recent row");
+                    picker.delegate.confirm(secondary, window, cx);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Whether the window asks which window to use, and the folders it shows.
+    fn asked_and_shown(
+        multi_workspace: gpui::WindowHandle<MultiWorkspace>,
+        cx: &mut TestAppContext,
+    ) -> (bool, Vec<Arc<std::path::Path>>) {
+        multi_workspace
+            .read_with(cx, |multi, cx| {
+                let asked = multi.workspaces().any(|workspace| {
+                    workspace
+                        .read(cx)
+                        .active_modal::<zenith_welcome::open_choice::OpenProjectDialog>(cx)
+                        .is_some()
+                });
+                (asked, multi.workspace().read(cx).root_paths(cx))
+            })
+            .unwrap()
+    }
+
+    #[gpui::test]
+    async fn confirming_a_recent_project_asks_which_window(cx: &mut TestAppContext) {
+        let (multi_workspace, picker) = recent_list_on_a(false, cx).await;
+        confirm_recent(multi_workspace, &picker, path!("/b"), false, cx);
+
+        let (asked, shown) = asked_and_shown(multi_workspace, cx);
+        assert!(asked);
+        assert_eq!(shown, [Arc::from(std::path::Path::new(path!("/a")))]);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+        let list_open = multi_workspace
+            .read_with(cx, |multi, cx| {
+                multi
+                    .workspace()
+                    .read(cx)
+                    .active_modal::<RecentProjects>(cx)
+                    .is_some()
+            })
+            .unwrap();
+        assert!(!list_open);
+    }
+
+    #[gpui::test]
+    async fn secondary_confirm_opens_a_new_window_without_asking(cx: &mut TestAppContext) {
+        let (multi_workspace, picker) = recent_list_on_a(false, cx).await;
+        confirm_recent(multi_workspace, &picker, path!("/b"), true, cx);
+
+        let (asked, shown) = asked_and_shown(multi_workspace, cx);
+        assert!(!asked);
+        assert_eq!(shown, [Arc::from(std::path::Path::new(path!("/a")))]);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+    }
+
+    #[gpui::test]
+    async fn a_project_this_window_holds_is_not_asked_about(cx: &mut TestAppContext) {
+        let (multi_workspace, picker) = recent_list_on_a(false, cx).await;
+        confirm_recent(multi_workspace, &picker, path!("/a"), false, cx);
+
+        let (asked, shown) = asked_and_shown(multi_workspace, cx);
+        assert!(!asked);
+        assert_eq!(shown, [Arc::from(std::path::Path::new(path!("/a")))]);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    }
+
+    #[gpui::test]
+    async fn an_explicit_this_window_is_not_asked_about(cx: &mut TestAppContext) {
+        // With new window as the default, the secondary confirm is "This Window".
+        let (multi_workspace, picker) = recent_list_on_a(true, cx).await;
+        confirm_recent(multi_workspace, &picker, path!("/b"), true, cx);
+
+        let (asked, shown) = asked_and_shown(multi_workspace, cx);
+        assert!(!asked);
+        assert_eq!(shown, [Arc::from(std::path::Path::new(path!("/b")))]);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
     }
 
     fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {

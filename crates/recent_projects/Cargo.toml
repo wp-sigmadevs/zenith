@@ -49,6 +49,8 @@ workspace.workspace = true
 worktree.workspace = true
 zed_actions.workspace = true
 indoc.workspace = true
+# Zenith: asks which window a recent project opens in.
+zenith_welcome.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-registry.workspace = true

@@ -15621,6 +15621,7 @@ dependencies = [
  "workspace",
  "worktree",
  "zed_actions",
+ "zenith_welcome",
 ]
 
 [[package]]
@@ -24127,6 +24128,7 @@ dependencies = [
  "util",
  "workspace",
  "zed_actions",
+ "zenith_welcome",
 ]
 
 [[package]]
