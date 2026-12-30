@@ -1944,12 +1944,13 @@ impl Dock {
 
 /// The header's ⋮ menu, in PhpStorm's order. Entries whose feature Zenith lacks (scopes, tab
 /// groups, view modes, the "Help" link) are left out rather than shown dead.
-fn zenith_panel_menu(panel: Arc<dyn PanelHandle>, dock: WeakEntity<Dock>) -> impl IntoElement {
+pub fn zenith_panel_menu(panel: Arc<dyn PanelHandle>, dock: WeakEntity<Dock>) -> impl IntoElement {
     ui::PopoverMenu::new("zenith-panel-menu")
         .trigger(
             IconButton::new("zenith-panel-menu-button", IconName::ZenithMoreVertical)
                 .icon_size(IconSize::Small)
                 .icon_color(Color::Muted)
+                .aria_label("Options")
                 .tab_index(0isize),
         )
         .menu(move |window, cx| {

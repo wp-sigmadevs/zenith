@@ -1367,4 +1367,42 @@ mod tests {
         cx.update(|_, _| ());
         assert!(!held(cx), "a closed pane leaves nothing behind");
     }
+
+    /// Every tool window's header has the options menu, and a screen reader hears its name.
+    #[gpui::test]
+    async fn test_the_panel_menu_button_is_named_options(cx: &mut TestAppContext) {
+        use gpui::private::serde_json;
+
+        // Public, so a panel that draws its own header can use the same menu.
+        let _ = workspace::dock::zenith_panel_menu;
+        let cx = &mut open_window(cx, true).await;
+        cx.update(|window, cx| {
+            let multi = window.root::<MultiWorkspace>().flatten().unwrap();
+            let ws = multi.read(cx).workspace().clone();
+            ws.update(cx, |workspace, cx| {
+                let panel = cx.new(|cx| {
+                    let mut panel =
+                        workspace::dock::test::TestPanel::new(DockPosition::Bottom, 100, cx);
+                    panel.icon = Some(IconName::FileTree);
+                    panel
+                });
+                workspace.add_panel(panel, window, cx);
+                workspace.toggle_dock(DockPosition::Bottom, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let json = cx.update(|window, _| window.debug_a11y_tree_json());
+        let json = json.expect("the tree");
+        let tree: serde_json::Value = serde_json::from_str(&json).expect("json");
+        let named = tree["nodes"]
+            .as_object()
+            .expect("nodes")
+            .values()
+            .map(|node| &node["aria"])
+            .filter(|aria| aria["role"] == "Button" && aria["label"] == "Options")
+            .count();
+        assert_eq!(named, 1, "{json}");
+    }
 }
