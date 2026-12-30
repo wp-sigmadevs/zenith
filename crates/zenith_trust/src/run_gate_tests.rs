@@ -585,6 +585,9 @@ async fn confirming_a_scenario_in_the_start_modal_is_refused(cx: &mut TestAppCon
 
 #[gpui::test]
 async fn rerun_session_with_a_build_task_is_refused(cx: &mut TestAppContext) {
+    // The build task runs in a real terminal, whose PTY thread wakes the test's executor.
+    // Without this the scheduler fails the test as non-deterministic.
+    cx.executor().allow_parking();
     let (project, window, workspace, _, cx) = debug_fixture(cx).await;
     add_global_task(&workspace, cx);
     trust_all(&project, cx);
