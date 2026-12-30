@@ -4656,7 +4656,7 @@ impl Render for Pane {
                                         }
                                     },
                                 ));
-                            if has_worktrees {
+                            if has_worktrees && self.zenith_in_center(cx) {
                                 placeholder.child(zenith_empty_editor(cx))
                             } else if !self.should_display_welcome_page {
                                 placeholder
@@ -10134,6 +10134,14 @@ pub struct TabMenuTarget {
 }
 
 impl Pane {
+    /// Zenith: whether this is an editor pane, not one of a tool window (terminal, debugger).
+    fn zenith_in_center(&self, cx: &mut Context<Self>) -> bool {
+        let pane = cx.entity();
+        self.workspace
+            .upgrade()
+            .is_some_and(|workspace| workspace.read(cx).center.panes().contains(&&pane))
+    }
+
     /// Zenith: closing with no item. An empty pane that is one of several centre panes closes
     /// itself (the empty editor pane kept beside a terminal has no tab bar and no other way
     /// out); otherwise upstream's behaviour: close the window when so configured. Deferred
@@ -10302,9 +10310,12 @@ async fn zenith_confirm_close(
 
 #[cfg(test)]
 mod zenith_tests {
-    use super::{CloseAllItems, ZenithTabCloseGuard};
+    use super::{CloseAllItems, Pane, ZenithTabCloseGuard};
     use crate::{Workspace, item::test::TestItem};
-    use gpui::{AppContext as _, Task, TestAppContext};
+    use gpui::{
+        Action as _, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+        Styled as _, Task, TestAppContext, Window, div,
+    };
     use project::{FakeFs, Project};
     use settings::SettingsStore;
 
@@ -10431,5 +10442,46 @@ mod zenith_tests {
         assert!(cx.debug_bounds("zenith-empty-hint-0").is_some());
         assert!(cx.debug_bounds("zenith-empty-hint-3").is_some());
         assert!(cx.debug_bounds("zenith-empty-hint-4").is_none());
+    }
+
+    #[gpui::test]
+    async fn test_empty_pane_outside_the_centre_shows_no_hints(cx: &mut TestAppContext) {
+        struct Host(Entity<Pane>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/root", serde_json::json!({ "a.php": "" }))
+            .await;
+        let project = Project::test(fs, ["/root".as_ref()], cx).await;
+        let workspace_window =
+            cx.add_window(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        let workspace = workspace_window.root(cx).unwrap();
+        // Like a terminal panel pane: it belongs to the workspace but not to its centre.
+        let (_host, cx) = cx.add_window_view(|window, cx| {
+            Host(cx.new(|cx| {
+                Pane::new(
+                    workspace.downgrade(),
+                    project,
+                    Default::default(),
+                    None,
+                    crate::NewFile.boxed_clone(),
+                    false,
+                    window,
+                    cx,
+                )
+            }))
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("zenith-empty-title").is_none());
+        assert!(cx.debug_bounds("zenith-empty-hint-0").is_none());
     }
 }
