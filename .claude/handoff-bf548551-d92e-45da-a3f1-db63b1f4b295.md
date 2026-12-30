@@ -1,14 +1,14 @@
-## Handoff — Zenith — 2026-12-30, afternoon (office)
+## Handoff — Zenith — 2026-12-30, evening (office)
 
 The only brief. The one before it, with the full history of steps 1 to 5: `git show 2781dd9125:.claude/handoff-724b80b2-cfbf-43ce-b435-a35f30841c86.md`.
 
 ### Resume With
 
-> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1` (`git fetch`, then compare with `origin/ui/boards-batch-1`). TODO and Problems part two are done, reviewed and pushed (`92b3311db4`). Next: download the DMGs of build 52725669043, look at both panels on screen, then ux-reviewer.
+> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1`. Framework panels part two, round 1 (data) is written but UNCOMMITTED on the office Mac (`git status`). Read the overnight GitHub run on `test/batch-2026-12-29`, fix what is red, review (T2), commit one chunk each, then round 2 (the panels).
 
 ### Start With
 
-`git status --short`, `git log --oneline origin/ui/boards-batch-1..HEAD`, `gh run view 52725669043 -R wp-sigmadevs/zenith`. If a leg is "cancelled" with 0 steps: `gh run rerun 52725669043 --failed -R wp-sigmadevs/zenith`.
+`git status --short`; `gh run list -R wp-sigmadevs/zenith --branch test/batch-2026-12-29 -L 1` (a snapshot of the same uncommitted code); `gh run view 52725669043 -R wp-sigmadevs/zenith` (production build). A leg "cancelled" with 0 steps: `gh run rerun <id> --failed -R wp-sigmadevs/zenith`.
 
 ### Done
 
@@ -22,10 +22,15 @@ The only brief. The one before it, with the full history of steps 1 to 5: `git s
 
 ### In Flight
 
-- Production build 52725669043 (`92b3311db4`, profile `release`, both Macs). The Apple Silicon leg found no free Mac and must be started again after the Intel leg ends.
-- A second private item, office Mac only (`git worktree list`, `.git/zenith-private/`). Do not push, merge or describe it; ask the owner.
+- Framework panels part two, plan `project-docs/plan/ui/feedback/2026-12-30-framework-panels-part-two-plan.md`. The owner said yes to rounds 1 and 2, questions 2, 3, 4, 6 and 10, the eight test changes and the three upstream lines of K2. Round 3 still needs a yes per chunk.
+  - Written, not compiled when this was written: P (WordPress functions), D (Welcome label), K1, K2, LA-A, NX-A, WP-A. K2's test sits in `crates/zenith_rails`.
+  - LA-B must also change `test_an_array_action_is_shown_and_found_as_controller_at_method` (expects "–" for a closure): ask the owner first.
+- Claude Code sees the active scratch (`crates/zenith_ide_server`, uncommitted). The owner limited it to scratches; other outside files stay refused until a list of private file names exists, which the owner adds or allows. The first version passed run 52739490409; the later changes need a run and a second security review.
+- Production build 52725669043 (`92b3311db4`, profile `release`): Intel done, Apple Silicon started again at 18:05. Then download, look at TODO and Problems on screen, ux-reviewer.
+- A second private item: `git worktree list`, `.git/zenith-private/`. The owner tests it on the home Mac. Do not push, merge or describe it; ask the owner.
 - `wip/number-field-saves` (`18549e49fd`): local on the home Mac, NOT for push or merge, on hold. See "Rejected".
-- Later: framework panels part two, Local History, Scratches, Agent review, dialog chunk C. Merge into `ui/00-design-tokens` on the owner's word. Beta.5 on hold.
+- The office Mac runs no Rust: the untracked file `.claude/no-cargo.local` makes `writer-gate.sh` skip cargo there (`4ad2b37ee3`). Do not create it on the home Mac.
+- Later: Local History, Scratches, Agent review, dialog chunk C. Merge into `ui/00-design-tokens` on the owner's word. Beta.5 on hold.
 
 ### Order of work
 
