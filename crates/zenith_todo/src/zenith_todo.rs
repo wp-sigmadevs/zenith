@@ -3,7 +3,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     future::Future,
     ops::Range,
-    path::Path,
+    path::{Component, Path},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -11,20 +11,25 @@ use std::{
 use editor::{Editor, EditorEvent, HighlightKey, SelectionEffects, scroll::Autoscroll};
 use file_icons::FileIcons;
 use fs::Fs;
-use git::{blame::BlameEntry, repository::DiffType};
+use git::{
+    blame::BlameEntry,
+    repository::{DiffType, get_git_committer},
+};
 use gpui::{
-    Action, Anchor as Corner, AnyElement, App, AppContext as _, Context, Entity, EntityId,
-    EventEmitter, FocusHandle, Focusable, FontWeight, Global, HighlightStyle, Hsla, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, PromptLevel, Render, Role, ScrollStrategy, Styled,
-    Subscription, Task, UniformListScrollHandle, WeakEntity, Window, actions, container_query, px,
-    relative, uniform_list,
+    Action, Anchor as Corner, AnyElement, App, AppContext as _, AsyncApp, Context, Entity,
+    EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, FutureExt as _, Global,
+    HighlightStyle, Hsla, Instant, IntoElement, KeyDownEvent, ParentElement, Pixels, PromptLevel,
+    Render, Role, ScrollStrategy, Styled, StyledText, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, Window, actions, container_query, px, relative, uniform_list,
 };
 use language::{Buffer, BufferEvent, BufferSnapshot};
 use project::{
-    Project, ProjectItem as _, ProjectPath, SearchResults,
+    Project, ProjectItem as _, ProjectPath, SearchResults, WorktreeId,
     buffer_store::BufferStoreEvent,
-    git_store::Repository,
+    git_store::{GitStoreEvent, Repository, RepositoryEvent},
+    project_settings::ProjectSettings,
     search::{SearchQuery, SearchResult},
+    trusted_worktrees::{TrustedWorktrees, TrustedWorktreesEvent},
 };
 use regex::{Regex, RegexBuilder};
 use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore, ZenithTodoScope};
@@ -38,8 +43,9 @@ use workspace::{
     dock::{DockPosition, Panel, PanelEvent, RailsActive},
 };
 use zenith_ui::{
-    Count, EmptyState, FocusNextControl, FocusPreviousControl, FocusRingExt as _, Segmented,
-    Select, TextField, Tone, ToolSwitch, ZButton, move_focus, tokens as T, tool_chevron, tool_row,
+    Count, EmptyState, FocusNextControl, FocusPreviousControl, FocusRingExt as _, Progress,
+    Segmented, Select, Spinner, TextField, Tone, ToolSwitch, ZBanner, ZButton, move_focus,
+    tokens as T, tool_chevron, tool_row,
 };
 
 actions!(
@@ -57,6 +63,8 @@ actions!(
         ExpandAll,
         /// Collapses every group in the TODO tool window.
         CollapseAll,
+        /// Stops the running TODO scan and keeps the rows it has.
+        StopScan,
     ]
 );
 
@@ -71,6 +79,19 @@ const DEFAULT_PATTERNS: [&str; 6] = [
 
 // Files larger than this are not coloured; scanning them on every edit would lag.
 const MAX_HIGHLIGHT_BYTES: usize = 1_000_000;
+
+// A scan shows its rows in batches of at most this many files or matches, at most this often.
+const BATCH_FILES: usize = 200;
+const BATCH_MATCHES: usize = 2_000;
+const SHOW_EVERY: Duration = Duration::from_millis(100);
+
+// Blame is one git process per file: only the first files of the list get authors.
+const BLAME_FILES: usize = 200;
+const MAX_BLAME_BYTES: usize = 1_000_000;
+// Matches on longer lines are left out: every row keeps its line, and the comment check is
+// quadratic in it.
+const MAX_LINE_BYTES: usize = 10_000;
+const CAP_NOTICE: &str = "Author and age are known for the first 200 files.";
 
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
 pub struct TodoSettings {
@@ -127,13 +148,15 @@ fn combined_pattern(patterns: &[String]) -> String {
 }
 
 /// Marks that `init` ran, so the commit hook stays off when the feature is compiled out of `zenith`.
-struct Installed;
+/// Keeps the projects of the open workspaces, to find whose repository a commit is in.
+#[derive(Default)]
+struct Installed(Vec<WeakEntity<Project>>);
 
 impl Global for Installed {}
 
 pub fn init(cx: &mut App) {
     TodoSettings::register(cx);
-    cx.set_global(Installed);
+    cx.set_global(Installed::default());
     cx.observe_new(|editor: &mut Editor, _, cx| {
         if editor.mode().is_full() && editor.project().is_some() {
             install_highlighter(editor, cx);
@@ -141,6 +164,10 @@ pub fn init(cx: &mut App) {
     })
     .detach();
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
+        let project = workspace.project().downgrade();
+        let installed = cx.global_mut::<Installed>();
+        installed.0.retain(|project| project.upgrade().is_some());
+        installed.0.push(project);
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             workspace.toggle_panel_focus::<TodoPanel>(window, cx);
         });
@@ -163,11 +190,32 @@ fn has_comment_marker(prefix: &str) -> bool {
     if prefix.trim_start().starts_with('*') {
         return true;
     }
-    ["//", "#", "/*", "<!--", "{#"].iter().any(|marker| {
-        prefix
-            .match_indices(marker)
-            .any(|(index, _)| !inside_string(&prefix[..index]))
-    })
+    // One walk that carries the open quote: a crafted line can be all markers.
+    let mut open: Option<char> = None;
+    let mut escaped = false;
+    for (index, character) in prefix.char_indices() {
+        let comment_opens = open.is_none()
+            && prefix.get(index..).is_some_and(|rest| {
+                ["//", "#", "/*", "<!--", "{#"]
+                    .iter()
+                    .any(|marker| rest.starts_with(marker))
+            });
+        if comment_opens {
+            return true;
+        }
+        if escaped {
+            escaped = false;
+        } else if character == '\\' {
+            escaped = true;
+        } else if let Some(quote) = open {
+            if character == quote {
+                open = None;
+            }
+        } else if character == '"' || character == '\'' {
+            open = Some(character);
+        }
+    }
+    false
 }
 
 /// Whether text ending here leaves a `"` or `'` string open; backslash escapes are skipped.
@@ -676,15 +724,89 @@ fn unix_now() -> i64 {
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
 
-/// Author and time of `row`; blame leaves uncommitted lines out, so those are new.
+/// Author and time of `row`, from entries in line order; blame leaves uncommitted lines out,
+/// so those are new.
 fn line_blame(entries: &[BlameEntry], row: u32, now: i64) -> (SharedString, i64) {
-    match entries.iter().find(|entry| entry.range.contains(&row)) {
+    let after = entries.partition_point(|entry| entry.range.start <= row);
+    let found = after
+        .checked_sub(1)
+        .and_then(|ix| entries.get(ix))
+        .filter(|entry| entry.range.contains(&row));
+    match found {
         Some(entry) => (
             entry.author.clone().unwrap_or_default().into(),
             entry.author_time.unwrap_or(now),
         ),
         None => (NOT_COMMITTED.into(), now),
     }
+}
+
+/// How your own lines name their author.
+const YOU: &str = "You";
+/// A commit author who is literally named `You`, and is not you.
+const OTHER_YOU: &str = "You (commit author)";
+
+/// The global git identity.
+#[derive(Clone, Default)]
+struct Me {
+    name: Option<String>,
+    mail: Option<String>,
+}
+
+impl Me {
+    fn is_known(&self) -> bool {
+        self.name.is_some() || self.mail.is_some()
+    }
+}
+
+/// An address without the `<…>` that blame keeps around it.
+fn bare_mail(mail: &str) -> &str {
+    mail.trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim()
+}
+
+/// Whether a blamed line is yours: the same name, or the same address in any case.
+fn is_me(entry: &BlameEntry, me: &Me) -> bool {
+    let name = me
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    let mail = me
+        .mail
+        .as_deref()
+        .map(bare_mail)
+        .filter(|mail| !mail.is_empty());
+    name.is_some_and(|name| {
+        entry
+            .author
+            .as_deref()
+            .is_some_and(|author| author.trim() == name)
+    }) || mail.is_some_and(|mail| {
+        entry
+            .author_mail
+            .as_deref()
+            .is_some_and(|other| bare_mail(other).eq_ignore_ascii_case(mail))
+    })
+}
+
+/// Names your lines `You` and puts the entries in the order `line_blame` needs.
+fn prepare_blame(mut entries: Vec<BlameEntry>, me: &Me) -> Vec<BlameEntry> {
+    for entry in &mut entries {
+        if is_me(entry, me) {
+            entry.author = Some(YOU.to_string());
+        } else if entry
+            .author
+            .as_deref()
+            .is_some_and(|name| name.trim() == YOU)
+        {
+            entry.author = Some(OTHER_YOU.to_string());
+        }
+    }
+    entries.sort_by_key(|entry| entry.range.start);
+    entries
 }
 
 /// Whether an item passes the author and age filters; an unblamed item passes only when
@@ -721,6 +843,167 @@ struct FileBlame {
     outdated: bool,
 }
 
+// The banner waits this long after its last trigger, and reads no diff longer than this.
+const BANNER_DELAY: Duration = Duration::from_millis(500);
+const MAX_BANNER_DIFF: usize = 5_000_000;
+
+/// What the banner says about the TODOs the next commit adds.
+struct Banner {
+    /// The added lines, as `new_todo_lines` gives them; × closes this set only.
+    lines: Vec<(String, String)>,
+    title: SharedString,
+    message: SharedString,
+    detail: SharedString,
+}
+
+/// The banner for `diff`; `None` when it adds no TODO or is too long to read here.
+fn banner(diff: &str, regex: &Regex) -> Option<Banner> {
+    if diff.len() > MAX_BANNER_DIFF {
+        return None;
+    }
+    let lines = new_todo_lines(diff, regex);
+    if lines.is_empty() {
+        return None;
+    }
+    // A line counts once, under its first marker in a comment.
+    let mut counts: BTreeMap<SharedString, usize> = BTreeMap::new();
+    for (_, text) in &lines {
+        let marker = regex
+            .find_iter(text)
+            .find(|found| has_comment_marker(text.get(..found.start()).unwrap_or_default()));
+        if let Some(found) = marker {
+            *counts
+                .entry(display_label(&pattern_label(found.as_str())))
+                .or_default() += 1;
+        }
+    }
+    let mut counts: Vec<_> = counts.into_iter().collect();
+    // Stable, so equal counts stay in name order.
+    counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    let markers = counts
+        .iter()
+        .map(|(label, count)| format!("{count} {label}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let files = lines
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .collect::<HashSet<_>>()
+        .len();
+    let title = format!(
+        "This commit adds {}",
+        plural(lines.len(), "TODO item", "TODO items")
+    );
+    let message = format!(
+        "({markers}) in {}.",
+        plural(files, "changed file", "changed files")
+    );
+    let them = if lines.len() == 1 { "it" } else { "them" };
+    let detail = format!("Review {them} before committing. Existing items are not counted.");
+    Some(Banner {
+        lines,
+        title: title.into(),
+        message: message.into(),
+        detail: detail.into(),
+    })
+}
+
+/// `folder` is `root` or below it, by name: a `..` or `.` step could name any place.
+fn folder_inside(folder: &Path, root: &Path) -> bool {
+    folder.starts_with(root)
+        && !folder
+            .components()
+            .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
+}
+
+/// Whether git may run for this worktree: `git blame` and `git diff` can run programs named
+/// in the repository's config. The rule of `zenith_php_tools::worktree_trust`, copied so as
+/// not to depend on it. True when the trust feature is off.
+///
+/// Upstream trusts a single-file worktree once any folder is trusted, and an invisible one
+/// always, so for those two the folder must lie inside a trusted directory worktree.
+fn worktree_trusted(project: &Entity<Project>, worktree_id: WorktreeId, cx: &mut App) -> bool {
+    let Some(store) = TrustedWorktrees::try_get_global(cx) else {
+        return true;
+    };
+    let worktree_store = project.read(cx).worktree_store();
+    let trust_all = ProjectSettings::get_global(cx).session.trust_all_worktrees;
+    store.update(cx, |store, cx| {
+        if !store.can_trust(&worktree_store, worktree_id, cx) {
+            return false;
+        }
+        let Some(worktree) = worktree_store.read(cx).worktree_for_id(worktree_id, cx) else {
+            return false;
+        };
+        let (visible, single_file, abs_path) = {
+            let worktree = worktree.read(cx);
+            (
+                worktree.is_visible(),
+                worktree.is_single_file(),
+                worktree.abs_path(),
+            )
+        };
+        if trust_all || (visible && !single_file) {
+            return true;
+        }
+        let folder = if single_file {
+            abs_path.parent().unwrap_or(&abs_path)
+        } else {
+            &abs_path
+        };
+        let folders: Vec<_> = worktree_store
+            .read(cx)
+            .visible_worktrees(cx)
+            .filter(|other| !other.read(cx).is_single_file())
+            .map(|other| (other.read(cx).id(), other.read(cx).abs_path()))
+            .filter(|(id, root)| *id != worktree_id && folder_inside(folder, root))
+            .collect();
+        folders
+            .into_iter()
+            .any(|(id, _)| store.can_trust(&worktree_store, id, cx))
+    })
+}
+
+/// Every visible worktree has to be trusted before git reads them.
+fn project_trusted(project: &Entity<Project>, cx: &mut App) -> bool {
+    let ids: Vec<_> = project
+        .read(cx)
+        .visible_worktrees(cx)
+        .map(|worktree| worktree.read(cx).id())
+        .collect();
+    ids.into_iter().all(|id| worktree_trusted(project, id, cx))
+}
+
+/// Whether a local project that is not trusted holds this repository. A remote project's git
+/// runs on its host, and a repository of no known project is checked as before.
+fn in_untrusted_project(repository: &Entity<Repository>, cx: &mut App) -> bool {
+    let project = cx
+        .global::<Installed>()
+        .0
+        .iter()
+        .filter_map(WeakEntity::upgrade)
+        .find(|project| {
+            let git_store = project.read(cx).git_store().read(cx);
+            git_store
+                .repositories()
+                .values()
+                .any(|other| other == repository)
+        });
+    project.is_some_and(|project| project.read(cx).is_local() && !project_trusted(&project, cx))
+}
+
+/// A scan in progress: rows are swapped file by file as results arrive.
+struct Scan {
+    /// Files the search has reported.
+    seen: HashSet<EntityId>,
+    /// Files saved since the scan began; their rows come from the save.
+    saved: HashSet<EntityId>,
+    /// There were no rows to keep, so the scan's state has its own block.
+    first: bool,
+    /// The files the search will go through, as the worktrees count them.
+    files: usize,
+}
+
 pub struct TodoPanel {
     project: Entity<Project>,
     workspace: WeakEntity<Workspace>,
@@ -750,7 +1033,9 @@ pub struct TodoPanel {
     selected_id: Option<RowId>,
     scroll_handle: UniformListScrollHandle,
     scanned: bool,
-    scanning: bool,
+    scan: Option<Scan>,
+    /// Stop ended the last scan before its end.
+    stopped: bool,
     limit_reached: bool,
     message: Option<SharedString>,
     scan_task: Task<()>,
@@ -761,6 +1046,27 @@ pub struct TodoPanel {
     blaming: bool,
     author_filter: Option<SharedString>,
     age_filter: Age,
+    /// The authors of the items, for the author menu.
+    authors: BTreeSet<SharedString>,
+    /// The panel is shown; blame runs only then.
+    active: bool,
+    /// The files that get authors, and whether some are left out.
+    blamed_files: HashSet<EntityId>,
+    blame_capped: bool,
+    /// `None` until it has been asked for.
+    me: Option<Me>,
+    #[cfg(test)]
+    rebuilds: usize,
+    banner: Option<Banner>,
+    /// The lines of the banner that × closed.
+    closed_banner: Vec<(String, String)>,
+    banner_task: Task<()>,
+    /// A diff is with git, and whether something changed since it was asked for.
+    banner_reading: bool,
+    banner_again: bool,
+    /// Diffs asked of git.
+    #[cfg(test)]
+    diffs: usize,
 }
 
 impl TodoPanel {
@@ -772,12 +1078,41 @@ impl TodoPanel {
                 cx.subscribe(buffer, |this: &mut Self, buffer, event, cx| {
                     if matches!(event, BufferEvent::Saved) && this.scanned {
                         this.rescan_buffer(buffer, cx);
+                        this.schedule_banner(cx);
                     }
                 })
                 .detach();
             }
         })
         .detach();
+        let git_store = project.read(cx).git_store().clone();
+        cx.subscribe(&git_store, |this, _, event, cx| {
+            // A commit, or another repository, changes what the next commit adds.
+            if matches!(
+                event,
+                GitStoreEvent::ActiveRepositoryChanged(_)
+                    | GitStoreEvent::RepositoryUpdated(_, RepositoryEvent::HeadChanged, true)
+            ) {
+                if matches!(event, GitStoreEvent::ActiveRepositoryChanged(_)) {
+                    // A git that hangs in the last repository must not hold this one back.
+                    this.banner_task = Task::ready(());
+                    this.banner_reading = false;
+                    this.banner_again = false;
+                }
+                this.schedule_banner(cx);
+            }
+        })
+        .detach();
+        if let Some(trust) = TrustedWorktrees::try_get_global(cx) {
+            // What was left out for lack of trust is read once it is granted.
+            cx.subscribe(&trust, |this, _, event, cx| {
+                if matches!(event, TrustedWorktreesEvent::Trusted(..)) {
+                    this.refresh_blame(cx);
+                    this.schedule_banner(cx);
+                }
+            })
+            .detach();
+        }
         let settings = TodoSettings::get_global(cx).clone();
         let mut last_settings = settings.clone();
         cx.observe_global::<SettingsStore>(move |this, cx| {
@@ -787,9 +1122,13 @@ impl TodoPanel {
             if settings.scope != last_settings.scope {
                 this.scope = settings.scope;
             }
+            let patterns = settings.patterns != last_settings.patterns;
             last_settings = settings;
             if rescan && this.scanned {
                 this.rescan(cx);
+            }
+            if patterns {
+                this.schedule_banner(cx);
             }
         })
         .detach();
@@ -851,7 +1190,8 @@ impl TodoPanel {
             selected_id: None,
             scroll_handle: UniformListScrollHandle::new(),
             scanned: false,
-            scanning: false,
+            scan: None,
+            stopped: false,
             limit_reached: false,
             message: None,
             scan_task: Task::ready(()),
@@ -861,6 +1201,20 @@ impl TodoPanel {
             blaming: false,
             author_filter: None,
             age_filter: Age::Any,
+            authors: BTreeSet::new(),
+            active: false,
+            blamed_files: HashSet::new(),
+            blame_capped: false,
+            me: None,
+            #[cfg(test)]
+            rebuilds: 0,
+            banner: None,
+            closed_banner: Vec::new(),
+            banner_task: Task::ready(()),
+            banner_reading: false,
+            banner_again: false,
+            #[cfg(test)]
+            diffs: 0,
         }
     }
 
@@ -901,10 +1255,7 @@ impl TodoPanel {
         &self,
         buffers: Option<Vec<Entity<Buffer>>>,
         cx: &mut Context<Self>,
-    ) -> Result<
-        impl Future<Output = (Vec<(Entity<Buffer>, Vec<Range<Anchor>>)>, bool)> + use<>,
-        SharedString,
-    > {
+    ) -> Result<SearchResults<SearchResult>, SharedString> {
         let pattern = combined_pattern(&TodoSettings::get_global(cx).patterns);
         let query = SearchQuery::regex(
             pattern,
@@ -918,30 +1269,39 @@ impl TodoPanel {
             buffers,
         )
         .map_err(|error| SharedString::from(error.to_string()))?;
-        let SearchResults { task_handle, rx } = self
+        Ok(self
             .project
-            .update(cx, |project, cx| project.search(query, cx));
-        Ok(async move {
-            let _search = task_handle;
-            let mut found = Vec::new();
-            let mut limit_reached = false;
-            while let Ok(result) = rx.recv().await {
-                match result {
-                    SearchResult::Buffer { buffer, ranges } => found.push((buffer, ranges)),
-                    SearchResult::LimitReached => limit_reached = true,
-                    SearchResult::WaitingForScan | SearchResult::Searching => {}
-                }
-            }
-            (found, limit_reached)
-        })
+            .update(cx, |project, cx| project.search(query, cx)))
     }
 
+    /// Scans the scope again. Rows stay until the search reports their file.
     fn rescan(&mut self, cx: &mut Context<Self>) {
         self.scanned = true;
         self.message = None;
+        self.scan_task = Task::ready(());
+        self.blame_task = Task::ready(());
         self.buffer_tasks.clear();
-        let buffers = match self.scope {
-            Scope::CurrentFile => match self.active_buffer(cx) {
+        self.scan = None;
+        self.stopped = false;
+        let scope = self.scope;
+        let current = match scope {
+            Scope::CurrentFile => self.active_buffer(cx),
+            Scope::Project | Scope::ChangedFiles => None,
+        };
+        let changed_paths = (scope == Scope::ChangedFiles).then(|| self.changed_paths(cx));
+        // Rows outside a new scope leave at once.
+        self.items.retain(|item| match scope {
+            Scope::Project => true,
+            Scope::CurrentFile => current.as_ref() == Some(&item.buffer),
+            Scope::ChangedFiles => item.buffer.read(cx).project_path(cx).is_some_and(|path| {
+                changed_paths
+                    .as_ref()
+                    .is_some_and(|paths| paths.contains(&path))
+            }),
+        });
+        self.rebuild_rows(cx);
+        let buffers = match scope {
+            Scope::CurrentFile => match current {
                 Some(buffer) => Some(vec![buffer]),
                 None => {
                     self.finish(Vec::new(), false, Some("No file is open.".into()), cx);
@@ -950,7 +1310,6 @@ impl TodoPanel {
             },
             Scope::Project | Scope::ChangedFiles => None,
         };
-        let changed_paths = (self.scope == Scope::ChangedFiles).then(|| self.changed_paths(cx));
         if changed_paths.as_ref().is_some_and(|paths| paths.is_empty()) {
             self.finish(Vec::new(), false, Some("No changed files.".into()), cx);
             return;
@@ -962,27 +1321,184 @@ impl TodoPanel {
                 return;
             }
         };
-        self.scanning = true;
+        self.scan = Some(Scan {
+            seen: HashSet::new(),
+            saved: HashSet::new(),
+            first: self.items.is_empty(),
+            files: self.file_total(cx),
+        });
         cx.notify();
         self.scan_task = cx.spawn(async move |this, cx| {
-            let (found, limit_reached) = search.await;
-            this.update(cx, |this, cx| {
-                let items = found
+            let SearchResults { task_handle, rx } = search;
+            // Dropping the handle ends the search.
+            let _search = task_handle;
+            let mut pending: Matches = Vec::new();
+            let mut matches = 0;
+            let mut limit_reached = false;
+            let mut shown: Option<Instant> = None;
+            loop {
+                let full = pending.len() >= BATCH_FILES || matches >= BATCH_MATCHES;
+                let next = if pending.is_empty() {
+                    Ok(rx.recv().await)
+                } else if full {
+                    Err(())
+                } else {
+                    let now = cx.background_executor().now();
+                    let wait =
+                        shown.map_or(Duration::ZERO, |at| SHOW_EVERY.saturating_sub(now - at));
+                    rx.recv()
+                        .with_timeout(wait, cx.background_executor())
+                        .await
+                        .map_err(|_| ())
+                };
+                match next {
+                    Ok(Ok(SearchResult::Buffer { buffer, ranges })) => {
+                        matches += ranges.len();
+                        pending.push((buffer, ranges));
+                    }
+                    Ok(Ok(SearchResult::LimitReached)) => limit_reached = true,
+                    Ok(Ok(SearchResult::WaitingForScan)) => {}
+                    // The worktrees are read, so their count is complete.
+                    Ok(Ok(SearchResult::Searching)) => {
+                        if this
+                            .update(cx, |this, cx| this.count_files(cx))
+                            .log_err()
+                            .is_none()
+                        {
+                            return;
+                        }
+                    }
+                    // The search is over.
+                    Ok(Err(_)) => break,
+                    Err(()) => {
+                        let found = std::mem::take(&mut pending);
+                        if Self::show_found(&this, found, changed_paths.as_ref(), cx)
+                            .await
+                            .is_none()
+                        {
+                            return;
+                        }
+                        matches = 0;
+                        shown = Some(cx.background_executor().now());
+                    }
+                }
+            }
+            if Self::show_found(&this, pending, changed_paths.as_ref(), cx)
+                .await
+                .is_none()
+            {
+                return;
+            }
+            this.update(cx, |this, cx| this.end_scan(limit_reached, cx))
+                .log_err();
+        });
+    }
+
+    fn file_total(&self, cx: &App) -> usize {
+        self.project
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|worktree| worktree.read(cx).visible_file_count())
+            .sum()
+    }
+
+    fn count_files(&mut self, cx: &mut Context<Self>) {
+        let files = self.file_total(cx);
+        if let Some(scan) = &mut self.scan {
+            scan.files = files;
+            cx.notify();
+        }
+    }
+
+    /// Builds the rows of `found` in the background and swaps them in. `None` when the panel
+    /// is gone.
+    async fn show_found(
+        this: &WeakEntity<Self>,
+        found: Matches,
+        changed_paths: Option<&HashSet<ProjectPath>>,
+        cx: &mut AsyncApp,
+    ) -> Option<()> {
+        if found.is_empty() {
+            return Some(());
+        }
+        let found = this
+            .update(cx, |_, cx| {
+                found
                     .into_iter()
                     .filter(|(buffer, _)| {
-                        changed_paths.as_ref().is_none_or(|paths| {
+                        changed_paths.is_none_or(|paths| {
                             buffer
                                 .read(cx)
                                 .project_path(cx)
                                 .is_some_and(|path| paths.contains(&path))
                         })
                     })
-                    .flat_map(|(buffer, ranges)| todo_items(buffer, ranges, cx))
-                    .collect();
-                this.finish(items, limit_reached, None, cx);
+                    .filter_map(|(buffer, ranges)| Found::read(buffer, ranges, cx))
+                    .collect::<Vec<_>>()
             })
-            .log_err();
+            .log_err()?;
+        let files = cx
+            .background_spawn(async move {
+                found
+                    .into_iter()
+                    .map(|found| (found.buffer.entity_id(), found.items()))
+                    .collect::<Vec<_>>()
+            })
+            .await;
+        this.update(cx, |this, cx| this.add_files(files, cx))
+            .log_err()
+    }
+
+    /// Swaps in the rows of the files a scan reports; a file saved since keeps its own.
+    fn add_files(&mut self, files: Vec<(EntityId, Vec<TodoItem>)>, cx: &mut Context<Self>) {
+        let Some(scan) = self.scan.as_mut() else {
+            return;
+        };
+        let mut reported = HashSet::new();
+        let mut added = Vec::new();
+        for (id, items) in files {
+            if scan.saved.contains(&id) {
+                continue;
+            }
+            scan.seen.insert(id);
+            reported.insert(id);
+            added.extend(items);
+        }
+        if reported.is_empty() {
+            return;
+        }
+        self.items
+            .retain(|item| !reported.contains(&item.buffer.entity_id()));
+        self.items.extend(added);
+        sort_items(&mut self.items);
+        self.apply_blame_to(Some(&reported), cx);
+        self.rebuild_rows(cx);
+    }
+
+    /// The files the scan never reported have no items any more.
+    fn end_scan(&mut self, limit_reached: bool, cx: &mut Context<Self>) {
+        let Some(scan) = self.scan.take() else {
+            return;
+        };
+        let mut items = std::mem::take(&mut self.items);
+        items.retain(|item| {
+            let id = item.buffer.entity_id();
+            scan.seen.contains(&id) || scan.saved.contains(&id)
         });
+        self.finish(items, limit_reached, None, cx);
+    }
+
+    /// Ends a scan early and keeps the rows it has.
+    fn stop_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scan.take().is_none() {
+            return;
+        }
+        self.scan_task = Task::ready(());
+        self.stopped = true;
+        self.refresh_blame(cx);
+        self.apply_blame(cx);
+        self.rebuild_rows(cx);
+        window.focus(&self.list_focus, cx);
     }
 
     /// An explicit Refresh: a commit changes blame but not the buffer version, so all blame is
@@ -993,11 +1509,167 @@ impl TodoPanel {
             blame.outdated = true;
         }
         self.rescan(cx);
+        self.schedule_banner(cx);
+    }
+
+    fn trusted(&self, cx: &mut Context<Self>) -> bool {
+        project_trusted(&self.project, cx)
+    }
+
+    /// The diff of what the next commit would hold, and the markers to look for. `None` when
+    /// there is none to read or it may not be read.
+    fn commit_diff(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(impl Future<Output = Option<String>> + use<>, Regex)> {
+        let settings = TodoSettings::get_global(cx);
+        if !settings.enabled {
+            return None;
+        }
+        let regex = build_regex(&combined_pattern(&settings.patterns))?;
+        // `git diff` can run a program named in the repository's config.
+        if !self.trusted(cx) {
+            return None;
+        }
+        let repository = self
+            .project
+            .read(cx)
+            .git_store()
+            .read(cx)
+            .active_repository()?;
+        let summary = repository.read(cx).status_summary();
+        let staged = summary.index.added + summary.index.modified + summary.index.deleted > 0
+            || summary.conflict > 0;
+        let diff_type = if staged {
+            DiffType::HeadToIndex
+        } else {
+            DiffType::HeadToWorktree
+        };
+        #[cfg(test)]
+        {
+            self.diffs += 1;
+        }
+        let diff = repository.update(cx, |repository, cx| repository.diff(diff_type, cx));
+        let diff = async move { diff.await.ok().and_then(|diff| diff.log_err()) };
+        Some((diff, regex))
+    }
+
+    /// Reads the banner again, after a pause so that many saves make one diff. Never while
+    /// the panel is hidden.
+    fn schedule_banner(&mut self, cx: &mut Context<Self>) {
+        // A diff cannot be cancelled: one is with git at a time, then one more for what came
+        // since.
+        if self.banner_reading {
+            self.banner_again = true;
+            return;
+        }
+        self.banner_task = Task::ready(());
+        if !self.active {
+            return;
+        }
+        self.banner_task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BANNER_DELAY).await;
+            let Ok(request) = this.update(cx, |this, cx| {
+                let request = this.commit_diff(cx);
+                this.banner_reading = request.is_some();
+                request
+            }) else {
+                return;
+            };
+            let found = match request {
+                Some((diff, regex)) => match diff.await {
+                    Some(diff) => {
+                        cx.background_spawn(async move { banner(&diff, &regex) })
+                            .await
+                    }
+                    None => None,
+                },
+                None => None,
+            };
+            this.update(cx, |this, cx| {
+                this.banner = found;
+                cx.notify();
+                this.banner_reading = false;
+                if std::mem::take(&mut this.banner_again) {
+                    this.schedule_banner(cx);
+                }
+            })
+            .log_err();
+        });
+    }
+
+    fn render_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let banner = self
+            .banner
+            .as_ref()
+            .filter(|banner| banner.lines != self.closed_banner)?;
+        let panel = cx.weak_entity();
+        let review = div()
+            .flex_none()
+            .debug_selector(|| "zenith-todo-review".into())
+            .child(
+                ZButton::secondary("zenith-todo-review", "Review")
+                    .aria_description(banner.title.clone())
+                    .on_click(move |_, window, cx| {
+                        panel
+                            .update(cx, |panel, cx| {
+                                panel.set_scope(Scope::ChangedFiles, cx);
+                                window.focus(&panel.list_focus, cx);
+                            })
+                            .log_err();
+                    }),
+            );
+        let dismiss = h_flex()
+            .id("zenith-todo-dismiss")
+            .debug_selector(|| "zenith-todo-dismiss".into())
+            .role(Role::Button)
+            .aria_label("Dismiss")
+            .aria_description(banner.title.clone())
+            .tab_index(0)
+            .focus_ring(T::R_CTL, cx)
+            .cursor_pointer()
+            .flex_none()
+            .justify_center()
+            .w(px(30.))
+            .h(T::H_BTN)
+            .rounded(T::R_CTL)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.closed_banner = this
+                    .banner
+                    .as_ref()
+                    .map(|banner| banner.lines.clone())
+                    .unwrap_or_default();
+                // The banner goes away with its button.
+                window.focus(&this.list_focus, cx);
+                cx.notify();
+            }))
+            .child(
+                Icon::new(IconName::Close)
+                    .size(IconSize::Custom(rems(12. / 16.)))
+                    .color(Color::Muted),
+            );
+        let strip = ZBanner::new(Tone::Warn, banner.message.clone())
+            .title(banner.title.clone())
+            .detail(banner.detail.clone())
+            .strip()
+            .action(review)
+            .action(dismiss);
+        Some(
+            div()
+                .flex_none()
+                .debug_selector(|| "zenith-todo-banner".into())
+                .child(strip)
+                .into_any_element(),
+        )
     }
 
     /// After a save, searches only the saved file and swaps its rows in place.
     fn rescan_buffer(&mut self, buffer: Entity<Buffer>, cx: &mut Context<Self>) {
         let buffer_id = buffer.entity_id();
+        // A running scan may hold rows from before the save.
+        if let Some(scan) = &mut self.scan {
+            scan.saved.insert(buffer_id);
+        }
         let in_scope = match self.scope {
             Scope::Project => true,
             Scope::CurrentFile => self.active_buffer(cx).as_ref() == Some(&buffer),
@@ -1008,6 +1680,8 @@ impl TodoPanel {
                 .is_some_and(|path| self.changed_paths(cx).contains(&path)),
         };
         if !in_scope {
+            // An earlier save's search would put the rows back.
+            self.buffer_tasks.remove(&buffer_id);
             self.items
                 .retain(|item| item.buffer.entity_id() != buffer_id);
             // The rows index into `items`.
@@ -1018,19 +1692,36 @@ impl TodoPanel {
             return;
         };
         let task = cx.spawn(async move |this, cx| {
-            let (found, _) = search.await;
+            let found = collect(search).await;
+            let Ok(found) = this.update(cx, |_, cx| {
+                found
+                    .into_iter()
+                    .filter_map(|(buffer, ranges)| Found::read(buffer, ranges, cx))
+                    .collect::<Vec<_>>()
+            }) else {
+                return;
+            };
+            let new = cx
+                .background_spawn(async move {
+                    found.into_iter().flat_map(Found::items).collect::<Vec<_>>()
+                })
+                .await;
             this.update(cx, |this, cx| {
                 let mut items: Vec<TodoItem> = std::mem::take(&mut this.items)
                     .into_iter()
                     .filter(|item| item.buffer.entity_id() != buffer_id)
                     .collect();
-                items.extend(
-                    found
-                        .into_iter()
-                        .flat_map(|(buffer, ranges)| todo_items(buffer, ranges, cx)),
-                );
-                let (limit_reached, message) = (this.limit_reached, this.message.clone());
-                this.finish(items, limit_reached, message, cx);
+                items.extend(new);
+                if this.scan.is_some() {
+                    // The scan goes on: only this file's rows change.
+                    sort_items(&mut items);
+                    this.items = items;
+                    this.apply_blame_to(Some(&HashSet::from([buffer_id])), cx);
+                    this.rebuild_rows(cx);
+                } else {
+                    let (limit_reached, message) = (this.limit_reached, this.message.clone());
+                    this.finish(items, limit_reached, message, cx);
+                }
                 this.buffer_tasks.remove(&buffer_id);
             })
             .log_err();
@@ -1045,25 +1736,34 @@ impl TodoPanel {
         message: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
-        items.sort_by(|a, b| a.path.cmp(&b.path).then(a.row.cmp(&b.row)));
+        sort_items(&mut items);
         self.items = items;
         self.limit_reached = limit_reached;
         self.message = message;
-        self.scanning = false;
+        self.scan = None;
         if self.message.is_none() {
             let offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
             let now = OffsetDateTime::now_utc().to_offset(offset);
             self.updated = Some(time_format::format_time(now).into());
         }
-        self.apply_blame(cx);
+        // First, so that files past the cap lose their authors.
         self.refresh_blame(cx);
+        self.apply_blame(cx);
         self.rebuild_rows(cx);
     }
 
     /// Fills each item's author and time from blame taken at the buffer's current version.
     fn apply_blame(&mut self, cx: &App) {
+        self.apply_blame_to(None, cx);
+    }
+
+    /// The same for the items of `files` only; `None` is every file.
+    fn apply_blame_to(&mut self, files: Option<&HashSet<EntityId>>, cx: &App) {
         let now = unix_now();
         for item in &mut self.items {
+            if files.is_some_and(|files| !files.contains(&item.buffer.entity_id())) {
+                continue;
+            }
             let buffer = item.buffer.read(cx);
             item.blame = self
                 .blame
@@ -1075,31 +1775,94 @@ impl TodoPanel {
         }
     }
 
-    /// Blames, one file after another in the background, the result files whose blame is
-    /// missing or older than the buffer.
-    fn refresh_blame(&mut self, cx: &mut Context<Self>) {
-        let mut seen = HashSet::new();
-        let stale: Vec<Entity<Buffer>> = self
+    /// Stores one file's blame and puts it on that file's items.
+    fn deliver_blame(&mut self, buffer: &Entity<Buffer>, blame: FileBlame, cx: &App) {
+        let buffer_id = buffer.entity_id();
+        self.blame.insert(buffer_id, blame);
+        self.apply_blame_to(Some(&HashSet::from([buffer_id])), cx);
+        let authors = self
             .items
             .iter()
-            .map(|item| &item.buffer)
-            .filter(|buffer| seen.insert(buffer.entity_id()))
-            .filter(|buffer| {
-                self.blame.get(&buffer.entity_id()).is_none_or(|blame| {
-                    blame.outdated || blame.version != buffer.read(cx).version()
-                })
-            })
-            .cloned()
+            .filter(|item| item.buffer.entity_id() == buffer_id)
+            .filter_map(|item| item.blame.as_ref().map(|(author, _)| author.clone()));
+        self.authors.extend(authors);
+    }
+
+    fn collect_authors(&mut self) {
+        self.authors = self
+            .items
+            .iter()
+            .filter_map(|item| item.blame.as_ref().map(|(author, _)| author.clone()))
             .collect();
-        self.blame.retain(|buffer_id, _| seen.contains(buffer_id));
-        self.blaming = !stale.is_empty();
-        if stale.is_empty() {
+    }
+
+    /// Whether the rows do not depend on authors and ages.
+    fn unfiltered_by_blame(&self) -> bool {
+        self.author_filter.is_none() && self.age_filter == Age::Any
+    }
+
+    /// Blames, one file after another in the background, those of the first `BLAME_FILES`
+    /// result files whose blame is missing or older than the buffer. Nothing runs while the
+    /// panel is hidden.
+    fn refresh_blame(&mut self, cx: &mut Context<Self>) {
+        self.blame_task = Task::ready(());
+        self.blamed_files.clear();
+        self.blame_capped = false;
+        let mut stale = Vec::new();
+        for item in &self.items {
+            let buffer_id = item.buffer.entity_id();
+            if self.blamed_files.contains(&buffer_id) {
+                continue;
+            }
+            if self.blamed_files.len() == BLAME_FILES {
+                self.blame_capped = true;
+                break;
+            }
+            self.blamed_files.insert(buffer_id);
+            if self.blame.get(&buffer_id).is_none_or(|blame| {
+                blame.outdated || blame.version != item.buffer.read(cx).version()
+            }) {
+                stale.push(item.buffer.clone());
+            }
+        }
+        self.blame
+            .retain(|buffer_id, _| self.blamed_files.contains(buffer_id));
+        // A running scan blames when it ends.
+        self.blaming = !stale.is_empty() && self.active && self.scan.is_none();
+        if !self.blaming {
             return;
         }
         let project = self.project.clone();
         self.blame_task = cx.spawn(async move |this, cx| {
+            // Who you are, before the first authors arrive.
+            let Ok(me) = this.update(cx, |this, _| this.me.clone()) else {
+                return;
+            };
+            let me = match me {
+                Some(me) => me,
+                None => {
+                    let committer = get_git_committer(cx).await;
+                    let me = Me {
+                        name: committer.name,
+                        mail: committer.email,
+                    };
+                    if this
+                        .update(cx, |this, _| this.me = Some(me.clone()))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    me
+                }
+            };
+            let mut rebuilt: Option<Instant> = None;
             for buffer in stale {
-                let (version, blame) = cx.update(|cx| {
+                let request = cx.update(|cx| {
+                    // Trust is asked for each file, so that taking it away ends the pass.
+                    let worktree_id = buffer.read(cx).file().map(|file| file.worktree_id(cx));
+                    if !worktree_id.is_some_and(|id| worktree_trusted(&project, id, cx)) {
+                        return None;
+                    }
                     let version = buffer.read(cx).version();
                     let in_repository = project
                         .read(cx)
@@ -1107,23 +1870,49 @@ impl TodoPanel {
                         .read(cx)
                         .repository_and_path_for_buffer_id(buffer.read(cx).remote_id(), cx)
                         .is_some();
-                    let blame = if in_repository {
+                    let blame = if in_repository && buffer.read(cx).len() <= MAX_BLAME_BYTES {
                         project.update(cx, |project, cx| project.blame_buffer(&buffer, None, cx))
                     } else {
                         Task::ready(Ok(None))
                     };
-                    (version, blame)
+                    Some((version, blame))
                 });
-                let entries = blame.await.log_err().flatten().map(|blame| blame.entries);
+                let Some((version, blame)) = request else {
+                    // Still due: the next pass asks again. No authors are awaited meanwhile.
+                    let skipped = this.update(cx, |this, _| {
+                        this.blamed_files.remove(&buffer.entity_id());
+                    });
+                    if skipped.is_err() {
+                        return;
+                    }
+                    continue;
+                };
+                let entries = match blame.await.log_err().flatten() {
+                    Some(blame) => {
+                        let me = me.clone();
+                        Some(
+                            cx.background_spawn(async move { prepare_blame(blame.entries, &me) })
+                                .await,
+                        )
+                    }
+                    None => None,
+                };
                 let updated = this.update(cx, |this, cx| {
                     let blame = FileBlame {
                         version,
                         entries,
                         outdated: false,
                     };
-                    this.blame.insert(buffer.entity_id(), blame);
-                    this.apply_blame(cx);
-                    this.rebuild_rows(cx);
+                    this.deliver_blame(&buffer, blame, cx);
+                    if this.unfiltered_by_blame() {
+                        cx.notify();
+                        return;
+                    }
+                    let now = cx.background_executor().now();
+                    if rebuilt.is_none_or(|at| now - at >= SHOW_EVERY) {
+                        rebuilt = Some(now);
+                        this.rebuild_rows(cx);
+                    }
                 });
                 if updated.is_err() {
                     return;
@@ -1131,7 +1920,12 @@ impl TodoPanel {
             }
             this.update(cx, |this, cx| {
                 this.blaming = false;
-                cx.notify();
+                if this.unfiltered_by_blame() {
+                    this.collect_authors();
+                    cx.notify();
+                } else {
+                    this.rebuild_rows(cx);
+                }
             })
             .ok();
         });
@@ -1203,19 +1997,31 @@ impl TodoPanel {
     }
 
     fn summary(&self) -> String {
+        // Counts of nothing would read as a finished scan.
+        if self.stopped && self.items.is_empty() {
+            return "Scan stopped".to_string();
+        }
         summary_text(
             self.visible.len(),
             Self::file_count(self.visible.iter().map(|&ix| &self.items[ix])),
             self.limit_reached,
-            self.scanning,
+            self.scan.is_some(),
             self.message.as_deref(),
         )
     }
 
     /// The text beside Refresh.
     fn status_text(&self) -> Option<String> {
-        if self.scanning {
-            Some("Scanning…".to_string())
+        // Current File rescans on every tab change and would flicker.
+        let scan = self
+            .scan
+            .as_ref()
+            .filter(|_| self.scope != Scope::CurrentFile);
+        if let Some(scan) = scan {
+            // While the block says it, the toolbar does not: it is announced once.
+            (!scan.first).then(|| scanning_text(scan.files))
+        } else if self.stopped {
+            Some("Scan stopped".to_string())
         } else if self.limit_reached {
             Some(self.summary())
         } else {
@@ -1226,7 +2032,12 @@ impl TodoPanel {
     }
 
     fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        {
+            self.rebuilds += 1;
+        }
         self.visible = self.filtered();
+        self.collect_authors();
         let mut counts: HashMap<&SharedString, usize> = HashMap::new();
         for item in &self.items {
             *counts.entry(&item.pattern).or_default() += 1;
@@ -1254,7 +2065,9 @@ impl TodoPanel {
         let same = self.selected_id.as_ref().and_then(|id| self.find(id, cx));
         self.selected = Some(same.unwrap_or_else(|| self.selected.map_or(0, |ix| ix.min(last))));
         // Its row may come back: to an empty list, or once the authors of its file are read.
-        if same.is_some() || !(self.rows.is_empty() || self.awaits_authors(cx)) {
+        // A first scan's early batches do not have it yet; the end of the scan or Stop pins it.
+        let first = self.scan.as_ref().is_some_and(|scan| scan.first);
+        if same.is_some() || !(self.rows.is_empty() || first || self.awaits_authors(cx)) {
             self.selected_id = self.selected.and_then(|ix| self.row_id(ix));
         }
         cx.notify();
@@ -1274,10 +2087,13 @@ impl TodoPanel {
                 RowId::Group(key) => self.group_key(item) == key,
                 RowId::Item(buffer, _) => item.buffer == *buffer,
             };
-            same && self
-                .blame
-                .get(&item.buffer.entity_id())
-                .is_none_or(|blame| blame.version != item.buffer.read(cx).version())
+            let buffer_id = item.buffer.entity_id();
+            // A file past the cap never gets authors, so nothing is awaited for it.
+            same && self.blamed_files.contains(&buffer_id)
+                && self
+                    .blame
+                    .get(&buffer_id)
+                    .is_none_or(|blame| blame.version != item.buffer.read(cx).version())
         })
     }
 
@@ -1539,49 +2355,179 @@ fn group_name(key: &str, group_by: GroupBy) -> String {
     }
 }
 
-fn todo_items(buffer: Entity<Buffer>, ranges: Vec<Range<Anchor>>, cx: &App) -> Vec<TodoItem> {
-    let snapshot = buffer.read(cx).snapshot();
-    let Some(file) = buffer.read(cx).file() else {
-        return Vec::new();
-    };
-    let path: SharedString = file.full_path(cx).to_string_lossy().into_owned().into();
-    let mut relative: SharedString = file.path().display(file.path_style(cx)).into_owned().into();
-    // A file opened on its own is the root of its worktree.
-    if relative.is_empty() {
-        relative = path.clone();
+type Matches = Vec<(Entity<Buffer>, Vec<Range<Anchor>>)>;
+
+/// Every match of `search`, for one saved file.
+async fn collect(search: SearchResults<SearchResult>) -> Matches {
+    let SearchResults { task_handle, rx } = search;
+    // Dropping the handle ends the search.
+    let _search = task_handle;
+    let mut found = Vec::new();
+    while let Ok(result) = rx.recv().await {
+        if let SearchResult::Buffer { buffer, ranges } = result {
+            found.push((buffer, ranges));
+        }
     }
-    ranges
-        .into_iter()
-        .filter_map(|range| {
-            let point = range.start.to_point(&snapshot);
-            let line: String = snapshot
-                .text_for_range(
-                    Point::new(point.row, 0)..Point::new(point.row, snapshot.line_len(point.row)),
-                )
-                .collect();
-            let prefix = line.get(..point.column as usize).unwrap_or_default();
-            if !is_comment(&snapshot, range.start.to_offset(&snapshot), prefix) {
-                return None;
-            }
-            let matched: String = snapshot.text_for_range(range.clone()).collect();
-            let end = range.end.to_point(&snapshot).column;
-            let display = display_text(&line, point.column as usize, end as usize);
-            Some(TodoItem {
-                relative: relative.clone(),
-                display: display.into(),
-                buffer: buffer.clone(),
-                path: path.clone(),
-                anchor: range.start,
-                row: point.row,
-                pattern: pattern_label(&matched),
-                text: line.trim().to_string().into(),
-                blame: None,
-            })
+    found
+}
+
+fn sort_items(items: &mut [TodoItem]) {
+    items.sort_by(|a, b| a.path.cmp(&b.path).then(a.row.cmp(&b.row)));
+}
+
+/// A file's matches and what its rows need: read on the main thread, turned into rows in the
+/// background.
+struct Found {
+    buffer: Entity<Buffer>,
+    snapshot: BufferSnapshot,
+    ranges: Vec<Range<Anchor>>,
+    path: SharedString,
+    relative: SharedString,
+}
+
+impl Found {
+    fn read(buffer: Entity<Buffer>, ranges: Vec<Range<Anchor>>, cx: &App) -> Option<Self> {
+        let snapshot = buffer.read(cx).snapshot();
+        let file = buffer.read(cx).file()?;
+        let path: SharedString = file.full_path(cx).to_string_lossy().into_owned().into();
+        let mut relative: SharedString =
+            file.path().display(file.path_style(cx)).into_owned().into();
+        // A file opened on its own is the root of its worktree.
+        if relative.is_empty() {
+            relative = path.clone();
+        }
+        Some(Self {
+            buffer,
+            snapshot,
+            ranges,
+            path,
+            relative,
         })
-        .collect()
+    }
+
+    fn items(self) -> Vec<TodoItem> {
+        let Self {
+            buffer,
+            snapshot,
+            ranges,
+            path,
+            relative,
+        } = self;
+        ranges
+            .into_iter()
+            .filter_map(|range| {
+                // The marker was deleted since the search.
+                if range.start.to_offset(&snapshot) == range.end.to_offset(&snapshot) {
+                    return None;
+                }
+                let point = range.start.to_point(&snapshot);
+                if snapshot.line_len(point.row) as usize > MAX_LINE_BYTES {
+                    return None;
+                }
+                let line: String = snapshot
+                    .text_for_range(
+                        Point::new(point.row, 0)
+                            ..Point::new(point.row, snapshot.line_len(point.row)),
+                    )
+                    .collect();
+                let prefix = line.get(..point.column as usize).unwrap_or_default();
+                if !is_comment(&snapshot, range.start.to_offset(&snapshot), prefix) {
+                    return None;
+                }
+                let matched: String = snapshot.text_for_range(range.clone()).collect();
+                let end = range.end.to_point(&snapshot).column;
+                let display = display_text(&line, point.column as usize, end as usize);
+                Some(TodoItem {
+                    relative: relative.clone(),
+                    display: display.into(),
+                    buffer: buffer.clone(),
+                    path: path.clone(),
+                    anchor: range.start,
+                    row: point.row,
+                    pattern: pattern_label(&matched),
+                    text: line.trim().to_string().into(),
+                    blame: None,
+                })
+            })
+            .collect()
+    }
 }
 
 const READING_AUTHORS: &str = "Reading authors…";
+
+const SCAN_NOTE: &str =
+    "Respects .gitignore and file_scan_exclusions. Results appear as files finish.";
+const SCAN_NOTE_CODE: &str = "file_scan_exclusions";
+
+/// "Scanning 1,204 files"; no number while the worktrees report none.
+fn scanning_text(files: usize) -> String {
+    match files {
+        0 => "Scanning…".to_string(),
+        1 => "Scanning 1 file".to_string(),
+        _ => format!(
+            "Scanning {} files",
+            ui::utils::format_number_with_commas(files as u128)
+        ),
+    }
+}
+
+fn scan_head(files: usize) -> impl IntoElement {
+    let text = scanning_text(files);
+    h_flex()
+        .id("zenith-todo-scan-head")
+        .debug_selector(|| "zenith-todo-scan-head".into())
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .flex_none()
+        .gap(px(8.))
+        .child(Spinner::new("Scanning").size(px(15.)))
+        .child(
+            Label::new(text)
+                .size(LabelSize::Custom(T::FS_BASE))
+                .weight(FontWeight::SEMIBOLD),
+        )
+}
+
+fn scan_bar(files: usize) -> impl IntoElement {
+    div()
+        .flex_none()
+        .debug_selector(|| "zenith-todo-scan-bar".into())
+        .child(Progress::indeterminate(
+            "zenith-todo-progress",
+            scanning_text(files),
+        ))
+}
+
+/// Says that the files past the cap have no author.
+fn cap_notice(cx: &App) -> impl IntoElement + use<> {
+    h_flex()
+        .id("zenith-todo-cap")
+        .debug_selector(|| "zenith-todo-cap".into())
+        .role(Role::Status)
+        .aria_label(CAP_NOTICE)
+        .flex_none()
+        .h(rems(30. / 16.))
+        .px(px(12.))
+        .items_center()
+        .border_t_1()
+        .border_color(T::separator_for(cx.theme()))
+        .child(small(CAP_NOTICE))
+}
+
+fn scan_note(cx: &App) -> impl IntoElement + use<> {
+    let font = theme::theme_settings(cx).buffer_font(cx).family.clone();
+    let code = SCAN_NOTE
+        .find(SCAN_NOTE_CODE)
+        .map(|start| (start..start + SCAN_NOTE_CODE.len(), font));
+    div()
+        .id("zenith-todo-scan-note")
+        .role(Role::Label)
+        .aria_label(SCAN_NOTE)
+        .flex_none()
+        .text_size(T::FS_SMALL)
+        .text_color(cx.theme().colors().text_muted)
+        .child(StyledText::new(SCAN_NOTE).with_font_family_overrides(code))
+}
 
 /// Board 33: the fixed columns of an item row.
 const TAG_WIDTH: f32 = 62.;
@@ -1619,7 +2565,12 @@ fn avatar(author: &str, theme: &Theme) -> Option<AnyElement> {
         T::agent_for(theme),
         theme.status().success,
     ];
-    let pick = author.bytes().map(usize::from).sum::<usize>() % fills.len();
+    // Yours is always the first fill, the board's blue.
+    let pick = if author == YOU {
+        0
+    } else {
+        author.bytes().map(usize::from).sum::<usize>() % fills.len()
+    };
     Some(
         h_flex()
             .debug_selector(|| "zenith-todo-avatar".into())
@@ -1727,6 +2678,12 @@ impl TodoPanel {
                         .child(small(text)),
                 )
             })
+            // The first scan has its Stop under the rows.
+            .when(
+                self.scan.as_ref().is_some_and(|scan| !scan.first)
+                    && self.scope != Scope::CurrentFile,
+                |this| this.child(self.render_stop(cx)),
+            )
             .child(
                 div()
                     .flex_none()
@@ -1744,18 +2701,45 @@ impl TodoPanel {
             )
     }
 
-    /// Author menu: Anyone, the authors seen in the results, then uncommitted lines.
-    fn render_author_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut authors: BTreeSet<SharedString> = self
-            .items
-            .iter()
-            .filter_map(|item| item.blame.as_ref().map(|(author, _)| author.clone()))
-            .collect();
+    fn render_stop(&self, cx: &mut Context<Self>) -> AnyElement {
+        let panel = cx.weak_entity();
+        h_flex()
+            .flex_none()
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "zenith-todo-stop".into())
+                    .child(
+                        ZButton::secondary("zenith-todo-stop", "Stop")
+                            .icon(IconName::Stop)
+                            .on_click(move |_, window, cx| {
+                                panel
+                                    .update(cx, |panel, cx| panel.stop_scan(window, cx))
+                                    .log_err();
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The author menu's entries, `None` for Anyone: then you, the other authors seen in the
+    /// results, and uncommitted lines.
+    fn author_entries(&self) -> Vec<Option<SharedString>> {
+        let mut authors = self.authors.clone();
         let uncommitted = authors.remove(NOT_COMMITTED);
-        let authors: Vec<Option<SharedString>> = std::iter::once(None)
+        let you = self.me.as_ref().is_some_and(Me::is_known);
+        if you {
+            authors.remove(YOU);
+        }
+        std::iter::once(None)
+            .chain(you.then(|| Some(SharedString::from(YOU))))
             .chain(authors.into_iter().map(Some))
             .chain(uncommitted.then(|| Some(NOT_COMMITTED.into())))
-            .collect();
+            .collect()
+    }
+
+    fn render_author_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let authors = self.author_entries();
         let selected = self.author_filter.clone();
         let value = selected.clone().unwrap_or_else(|| "Anyone".into());
         let panel = cx.weak_entity();
@@ -1878,7 +2862,9 @@ impl TodoPanel {
 
     /// The path a file row shows: inside the worktree, or with its name when there are several.
     fn file_path(&self, key: &SharedString, cx: &App) -> Option<SharedString> {
-        let item = self.items.iter().find(|item| item.path == *key)?;
+        // Items are sorted by path.
+        let ix = self.items.partition_point(|item| item.path < *key);
+        let item = self.items.get(ix).filter(|item| item.path == *key)?;
         let several = self.project.read(cx).visible_worktrees(cx).count() > 1;
         Some(if several {
             item.path.clone()
@@ -2096,7 +3082,9 @@ impl TodoPanel {
 
     /// Board 33 "filters match nothing".
     fn render_filtered_empty(&self, cx: &mut Context<Self>) -> AnyElement {
-        let reading = self.blaming && (self.author_filter.is_some() || self.age_filter != Age::Any);
+        // A running scan reads authors only at its end.
+        let reading = (self.blaming || self.scan.is_some())
+            && (self.author_filter.is_some() || self.age_filter != Age::Any);
         let hidden = hidden_text(self.items.len(), Self::file_count(self.items.iter()));
         let author = self.author_filter.clone().map(|author| {
             self.filter_chip(
@@ -2164,6 +3152,9 @@ impl TodoPanel {
     fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let content = if !self.items.is_empty() && self.visible.is_empty() {
             self.render_filtered_empty(cx)
+        } else if self.rows.is_empty() && self.scan.as_ref().is_some_and(|scan| scan.first) {
+            // The block above says what is going on.
+            div().into_any_element()
         } else if self.rows.is_empty() {
             let message = self.summary();
             h_flex()
@@ -2204,12 +3195,39 @@ impl TodoPanel {
             .id("zenith-todo-list")
             .role(Role::Tree)
             .aria_label("TODO items")
+            // An empty tree has no row to say why.
+            // A filter that hides every row has its own words.
+            .when(self.items.is_empty(), |list| {
+                list.aria_description(self.summary())
+            })
             .track_focus(&self.list_focus)
             .focus_ring_inset(cx)
             .on_key_down(cx.listener(Self::row_key))
             .flex_1()
             .min_h_0()
             .child(content)
+    }
+
+    /// The list, with the scan's state around it while the first scan has no rows to keep.
+    fn render_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let files = self
+            .scan
+            .as_ref()
+            .filter(|scan| scan.first && self.scope != Scope::CurrentFile)
+            .map(|scan| scan.files);
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .when(files.is_some(), |body| {
+                body.py(px(16.)).px(px(14.)).gap(px(10.))
+            })
+            .when_some(files, |body, files| {
+                body.child(scan_head(files))
+                    .child(scan_bar(files))
+                    .child(scan_note(cx))
+            })
+            .child(self.render_list(cx))
+            .children(files.map(|_| self.render_stop(cx)))
     }
 }
 
@@ -2237,6 +3255,7 @@ impl Render for TodoPanel {
                 move_focus(&this.focus_handle, false, window, cx)
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(cx)))
+            .on_action(cx.listener(|this, _: &StopScan, window, cx| this.stop_scan(window, cx)))
             .on_action(
                 cx.listener(|this, _: &NextTodo, window, cx| this.step_item(true, window, cx)),
             )
@@ -2248,7 +3267,13 @@ impl Render for TodoPanel {
             .size_full()
             .child(self.render_toolbar(cx))
             .child(self.render_patterns(cx))
-            .child(self.render_list(cx))
+            .children(self.render_banner(cx))
+            .child(self.render_body(cx))
+            // Without blame, as outside git, no file has a known author.
+            .when(
+                self.blame_capped && self.blame.values().any(|blame| blame.entries.is_some()),
+                |root| root.child(cap_notice(cx)),
+            )
     }
 }
 
@@ -2256,9 +3281,10 @@ impl Render for TodoPanel {
 /// A marker line that the same diff also removes was moved, not added.
 fn new_todo_lines(diff: &str, regex: &Regex) -> Vec<(String, String)> {
     let has_marker = |line: &str| {
-        regex
-            .find_iter(line)
-            .any(|found| has_comment_marker(line.get(..found.start()).unwrap_or_default()))
+        line.len() <= MAX_LINE_BYTES
+            && regex
+                .find_iter(line)
+                .any(|found| has_comment_marker(line.get(..found.start()).unwrap_or_default()))
     };
     let mut path = String::new();
     let mut in_header = false;
@@ -2312,6 +3338,10 @@ pub fn hold_commit(
     let Some(regex) = build_regex(&combined_pattern(&settings.patterns)) else {
         return false;
     };
+    // `git diff` can run programs the repository's config names; the commit goes on unchecked.
+    if in_untrusted_project(repository, cx) {
+        return false;
+    }
     let diff_type = if staged {
         DiffType::HeadToIndex
     } else {
@@ -2440,7 +3470,27 @@ impl Panel for TodoPanel {
     }
 
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if active && !self.scanned {
+        // The dock repeats itself.
+        if active == self.active {
+            return;
+        }
+        self.active = active;
+        if !active {
+            self.blame_task = Task::ready(());
+            self.blaming = false;
+            // A diff already with git is left to land, so that no second one queues behind it.
+            if !self.banner_reading {
+                self.banner_task = Task::ready(());
+            }
+            self.banner_again = false;
+            return;
+        }
+        self.schedule_banner(cx);
+        if self.scanned {
+            self.refresh_blame(cx);
+            // Hiding may have cut a blame pass short of its last rebuild.
+            self.rebuild_rows(cx);
+        } else {
             // The dock calls this inside a workspace update, which `rescan` reads.
             cx.defer_in(window, |this, _, cx| {
                 if !this.scanned {
@@ -3922,5 +4972,1149 @@ mod tests {
             .expect("panel is registered");
         cx.run_until_parked();
         assert_eq!(texts(&panel, cx), ["a.txt 1 item", "1 // TODO: one"]);
+    }
+
+    /// A scanned panel on a repository that holds `files`, each line 1 blamed on Nadia.
+    async fn repo_panel(
+        files: Vec<(String, String)>,
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<workspace::Workspace>,
+        Entity<TodoPanel>,
+        &mut gpui::VisualTestContext,
+    ) {
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            workspace::init(app_state.clone(), cx);
+            init(cx);
+            app_state
+        });
+        let fs = app_state.fs.as_fake();
+        let mut tree = serde_json::Map::new();
+        tree.insert(".git".to_string(), serde_json::json!({}));
+        for (name, text) in &files {
+            tree.insert(name.clone(), serde_json::Value::String(text.clone()));
+        }
+        fs.insert_tree("/project", serde_json::Value::Object(tree))
+            .await;
+        fs.set_blame_for_repo(
+            Path::new("/project/.git"),
+            files
+                .iter()
+                .map(|(name, _)| {
+                    let blame = git::blame::Blame {
+                        entries: vec![entry("Nadia")],
+                        ..Default::default()
+                    };
+                    (git::repository::repo_path(name), blame)
+                })
+                .collect(),
+        );
+        let project =
+            Project::test(app_state.fs.clone(), [std::path::Path::new("/project")], cx).await;
+        let (multi_workspace, cx) = cx
+            .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        let panel = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.focus_panel::<TodoPanel>(window, cx)
+            })
+            .expect("panel is registered");
+        cx.run_until_parked();
+        // The repository may be found after the first scan.
+        panel.update(cx, |panel, cx| panel.refresh(cx));
+        cx.run_until_parked();
+        (workspace, panel, cx)
+    }
+
+    /// `count` files `f000.txt`…, one TODO each.
+    fn numbered(count: usize) -> Vec<(String, String)> {
+        (0..count)
+            .map(|ix| (format!("f{ix:03}.txt"), "// TODO: x\n".to_string()))
+            .collect()
+    }
+
+    /// The rows of the markers at `ranges` in `buffer`, as a scan builds them.
+    fn found(buffer: &Entity<Buffer>, ranges: &[(usize, usize)], cx: &App) -> Vec<TodoItem> {
+        let snapshot = buffer.read(cx).snapshot();
+        let ranges = ranges
+            .iter()
+            .map(|&(start, end)| snapshot.anchor_after(start)..snapshot.anchor_before(end))
+            .collect();
+        Found::read(buffer.clone(), ranges, cx)
+            .expect("a file")
+            .items()
+    }
+
+    fn buffers(
+        panel: &Entity<TodoPanel>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (Entity<Buffer>, Entity<Buffer>) {
+        panel.read_with(cx, |panel, _| {
+            (panel.items[0].buffer.clone(), panel.items[2].buffer.clone())
+        })
+    }
+
+    /// Starts a scan that never reports; the test stands in for the search.
+    fn hold_scan(panel: &Entity<TodoPanel>, cx: &mut gpui::VisualTestContext) {
+        panel.update(cx, |panel, cx| {
+            panel.rescan(cx);
+            panel.scan_task = Task::ready(());
+        });
+    }
+
+    #[gpui::test]
+    async fn a_scan_shows_rows_before_it_ends(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = repo_panel(numbered(300), cx).await;
+        panel.update(cx, |panel, cx| {
+            panel.items.clear();
+            panel.rebuild_rows(cx);
+            panel.rescan(cx);
+        });
+        let executor = cx.executor();
+        let mut early = false;
+        while executor.tick() {
+            early |= panel.read_with(cx, |panel, _| {
+                panel.scan.is_some() && !panel.items.is_empty()
+            });
+        }
+        cx.run_until_parked();
+        assert!(early, "rows only came at the end");
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.items.len(), 300);
+            assert!(panel.scan.is_none());
+        });
+    }
+
+    #[gpui::test]
+    async fn a_save_during_a_scan_keeps_its_rows(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        let (a, b) = buffers(&panel, cx);
+        let stale = panel.update(cx, |_, cx| found(&a, &[(3, 7)], cx));
+        hold_scan(&panel, cx);
+        a.update(cx, |buffer, cx| {
+            let len = buffer.len();
+            buffer.edit([(0..len, "// TODO: new\n")], None, cx)
+        });
+        panel.update(cx, |panel, cx| panel.rescan_buffer(a.clone(), cx));
+        cx.run_until_parked();
+        // The save does not end the scan.
+        panel.read_with(cx, |panel, _| assert!(panel.scan.is_some()));
+        panel.update(cx, |panel, cx| {
+            panel.add_files(vec![(a.entity_id(), stale)], cx);
+            let fresh = found(&b, &[(3, 7)], cx);
+            panel.add_files(vec![(b.entity_id(), fresh)], cx);
+            panel.end_scan(false, cx);
+        });
+        assert_eq!(
+            texts(&panel, cx),
+            [
+                "a.txt 1 item",
+                "1 // TODO: new",
+                "b.txt 1 item",
+                "1 // TODO: three",
+            ]
+        );
+    }
+
+    #[gpui::test]
+    async fn a_file_the_scan_does_not_report_leaves(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        let (a, _) = buffers(&panel, cx);
+        hold_scan(&panel, cx);
+        panel.update(cx, |panel, cx| {
+            let items = found(&a, &[(3, 7), (16, 21)], cx);
+            panel.add_files(vec![(a.entity_id(), items)], cx);
+            panel.end_scan(false, cx);
+        });
+        assert_eq!(
+            texts(&panel, cx),
+            ["a.txt 2 items", "1 // TODO: one", "2 // FIXME: two"]
+        );
+    }
+
+    #[gpui::test]
+    async fn the_selection_stays_on_its_row_while_files_stream_in(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        let (a, _) = buffers(&panel, cx);
+        hold_scan(&panel, cx);
+        panel.update(cx, |panel, cx| {
+            panel.select(4, cx);
+            let items = found(&a, &[(3, 7)], cx);
+            panel.add_files(vec![(a.entity_id(), items)], cx);
+        });
+        assert_eq!(selected_text(&panel, cx), "1 // TODO: three");
+        assert_eq!(texts(&panel, cx).len(), 4);
+        // Rows added above the selected one move it down.
+        panel.update(cx, |panel, cx| {
+            panel.select(2, cx);
+            let items = found(&a, &[(3, 7), (16, 21)], cx);
+            panel.add_files(vec![(a.entity_id(), items)], cx);
+        });
+        assert_eq!(selected_text(&panel, cx), "b.txt 1 item");
+    }
+
+    #[gpui::test]
+    async fn stop_keeps_the_rows_and_says_so(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        panel.update_in(cx, |panel, window, cx| {
+            panel.rescan(cx);
+            panel.stop_scan(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(texts(&panel, cx).len(), 5);
+        panel.read_with(cx, |panel, _| {
+            assert!(panel.scan.is_none());
+            assert_eq!(panel.status_text().as_deref(), Some("Scan stopped"));
+        });
+    }
+
+    #[gpui::test]
+    async fn an_old_scan_does_not_report_into_a_new_scope(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        panel.update(cx, |panel, cx| {
+            panel.rescan(cx);
+            panel.set_scope(Scope::CurrentFile, cx);
+        });
+        cx.run_until_parked();
+        assert!(texts(&panel, cx).is_empty());
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.summary(), "No file is open.");
+        });
+    }
+
+    #[gpui::test]
+    async fn rows_outside_a_new_scope_leave_at_once(cx: &mut gpui::TestAppContext) {
+        let (workspace, panel, cx) = panel_fixture(cx).await;
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    "/project/a.txt".into(),
+                    workspace::OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("file opens");
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| panel.set_scope(Scope::CurrentFile, cx));
+        assert_eq!(
+            texts(&panel, cx),
+            ["a.txt 2 items", "1 // TODO: one", "2 // FIXME: two"]
+        );
+        panel.read_with(cx, |panel, _| {
+            let status = panel.status_text().expect("a status");
+            assert!(status.starts_with("Updated "), "{status}");
+        });
+    }
+
+    #[test]
+    fn scanning_wording() {
+        assert_eq!(scanning_text(0), "Scanning…");
+        assert_eq!(scanning_text(1), "Scanning 1 file");
+        assert_eq!(scanning_text(1204), "Scanning 1,204 files");
+    }
+
+    #[gpui::test]
+    async fn the_first_scan_shows_its_state_and_keeps_the_focus(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.theme.ui_font_size = Some(16.0.into())
+                });
+            });
+        });
+        panel.update(cx, |panel, cx| {
+            panel.items.clear();
+            panel.rebuild_rows(cx);
+        });
+        hold_scan(&panel, cx);
+        cx.run_until_parked();
+        assert!(a11y_tree(cx).contains("\"Scanning 2 files\""));
+        let bar = cx.debug_bounds("zenith-todo-scan-bar").expect("the bar");
+        assert_eq!(bar.size.height, px(4.));
+        let stop = cx.debug_bounds("zenith-todo-stop").expect("Stop");
+        assert_eq!(stop.size.height, px(24.));
+        panel.update_in(cx, |panel, window, _| {
+            assert!(panel.list_focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    async fn a_scan_with_rows_has_stop_beside_refresh(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        load_keymaps(cx);
+        hold_scan(&panel, cx);
+        tab_to(cx, "Filter by age");
+        press(cx, "tab");
+        assert_eq!(focused_label(cx), "Stop");
+        press(cx, "tab");
+        assert_eq!(focused_label(cx), "Refresh");
+        assert!(cx.debug_bounds("zenith-todo-scan-head").is_none());
+    }
+
+    #[gpui::test]
+    async fn stop_hands_the_focus_to_the_list(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        load_keymaps(cx);
+        hold_scan(&panel, cx);
+        tab_to(cx, "Stop");
+        press(cx, "enter");
+        assert_eq!(focused_label(cx), "a.txt, 2 items");
+        assert!(a11y_tree(cx).contains("\"Scan stopped\""));
+    }
+
+    #[gpui::test]
+    async fn the_list_has_the_focus_when_a_scan_ends_under_stop(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        load_keymaps(cx);
+        let (a, b) = buffers(&panel, cx);
+        hold_scan(&panel, cx);
+        tab_to(cx, "Stop");
+        panel.update(cx, |panel, cx| {
+            let items = found(&a, &[(3, 7), (16, 21)], cx);
+            panel.add_files(vec![(a.entity_id(), items)], cx);
+            let items = found(&b, &[(3, 7)], cx);
+            panel.add_files(vec![(b.entity_id(), items)], cx);
+            panel.end_scan(false, cx);
+        });
+        draw_a11y(cx);
+        cx.run_until_parked();
+        assert_eq!(focused_label(cx), "a.txt, 2 items");
+    }
+
+    fn outdate(panel: &Entity<TodoPanel>, cx: &mut gpui::VisualTestContext) {
+        panel.update(cx, |panel, _| {
+            for blame in panel.blame.values_mut() {
+                blame.outdated = true;
+            }
+        });
+    }
+
+    /// How many cached blames are out of date, of how many.
+    fn outdated(panel: &Entity<TodoPanel>, cx: &mut gpui::VisualTestContext) -> (usize, usize) {
+        panel.read_with(cx, |panel, _| {
+            let old = panel.blame.values().filter(|blame| blame.outdated).count();
+            (old, panel.blame.len())
+        })
+    }
+
+    #[gpui::test]
+    async fn blame_stops_at_200_files_and_says_so(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = repo_panel(numbered(201), cx).await;
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.blame.len(), 200);
+            assert!(panel.items[199].blame.is_some());
+            assert!(panel.items[200].blame.is_none());
+        });
+        assert!(a11y_tree(cx).contains("\"Author and age are known for the first 200 files.\""));
+    }
+
+    #[gpui::test]
+    async fn blame_of_200_files_has_no_notice(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = repo_panel(numbered(200), cx).await;
+        panel.read_with(cx, |panel, _| assert_eq!(panel.blame.len(), 200));
+        assert!(!a11y_tree(cx).contains("Author and age are known"));
+    }
+
+    #[gpui::test]
+    async fn a_large_file_is_not_blamed(cx: &mut gpui::TestAppContext) {
+        let big = format!("// TODO: x\n{}", "x".repeat(1_000_000));
+        let files = vec![
+            ("big.txt".to_string(), big),
+            ("s.txt".to_string(), "// TODO: x\n".to_string()),
+        ];
+        let (_, panel, cx) = repo_panel(files, cx).await;
+        panel.read_with(cx, |panel, _| {
+            let big = &panel.blame[&panel.items[0].buffer.entity_id()];
+            assert!(big.entries.is_none());
+            assert!(panel.items[0].blame.is_none());
+            let author = panel.items[1].blame.as_ref().map(|(name, _)| name.clone());
+            assert_eq!(author, Some("Nadia".into()));
+        });
+    }
+
+    #[gpui::test]
+    async fn a_blamed_file_updates_its_own_items(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        panel.update(cx, |panel, cx| {
+            panel.items[2].blame = Some(("Sentinel".into(), 0));
+            let buffer = panel.items[0].buffer.clone();
+            let blame = FileBlame {
+                version: buffer.read(cx).version(),
+                entries: Some(vec![entry("Nadia")]),
+                outdated: false,
+            };
+            panel.deliver_blame(&buffer, blame, cx);
+            assert_eq!(panel.items[0].blame, Some(("Nadia".into(), 500)));
+            assert_eq!(panel.items[2].blame, Some(("Sentinel".into(), 0)));
+        });
+    }
+
+    #[gpui::test]
+    async fn hiding_the_panel_stops_blame_and_showing_resumes_it(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = repo_panel(numbered(3), cx).await;
+        outdate(&panel, cx);
+        panel.update_in(cx, |panel, window, cx| {
+            panel.refresh_blame(cx);
+            panel.set_active(false, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(outdated(&panel, cx), (3, 3));
+        panel.update_in(cx, |panel, window, cx| panel.set_active(true, window, cx));
+        cx.run_until_parked();
+        assert_eq!(outdated(&panel, cx), (0, 3));
+    }
+
+    #[gpui::test]
+    async fn a_new_scan_stops_blame(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = repo_panel(numbered(3), cx).await;
+        outdate(&panel, cx);
+        panel.update(cx, |panel, cx| panel.refresh_blame(cx));
+        hold_scan(&panel, cx);
+        cx.run_until_parked();
+        assert_eq!(outdated(&panel, cx), (3, 3));
+    }
+
+    #[gpui::test]
+    async fn a_filtered_list_is_not_rebuilt_for_every_blamed_file(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = repo_panel(numbered(200), cx).await;
+        panel.update(cx, |panel, cx| {
+            panel.set_author_filter(Some("Nadia".into()), cx)
+        });
+        outdate(&panel, cx);
+        panel.update(cx, |panel, cx| {
+            panel.rebuilds = 0;
+            panel.refresh_blame(cx);
+        });
+        cx.run_until_parked();
+        // The first file, and the end.
+        panel.read_with(cx, |panel, _| assert_eq!(panel.rebuilds, 2));
+    }
+
+    #[gpui::test]
+    async fn the_selection_does_not_wait_for_a_file_past_the_cap(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = repo_panel(numbered(201), cx).await;
+        panel.update(cx, |panel, cx| {
+            // The item of the last file.
+            panel.select(401, cx);
+            panel.set_author_filter(Some("Nadia".into()), cx);
+            assert!(!panel.awaits_authors(cx));
+        });
+    }
+
+    #[test]
+    fn the_blame_of_a_line_is_found_among_several() {
+        let mut first = entry("First");
+        first.range = 1..2;
+        let mut second = entry("Second");
+        second.range = 2..3;
+        let entries = prepare_blame(vec![second, first], &Me::default());
+        let authors: Vec<_> = (0..4).map(|row| line_blame(&entries, row, 900).0).collect();
+        assert_eq!(
+            authors,
+            [NOT_COMMITTED, "First", "Second", NOT_COMMITTED].map(SharedString::from)
+        );
+    }
+
+    #[test]
+    fn your_lines_match_by_name_or_address() {
+        let me = Me {
+            name: Some("Nadia Karim".into()),
+            mail: Some("nadia@x.test".into()),
+        };
+        let line = |name: &str, mail: &str| {
+            let mut line = entry(name);
+            line.author_mail = Some(mail.into());
+            line
+        };
+        assert!(is_me(&line("Nadia Karim", "<other@x.test>"), &me));
+        assert!(is_me(&line("N. K.", "<NADIA@x.test>"), &me));
+        assert!(!is_me(&line("N. K.", "<other@x.test>"), &me));
+        assert!(!is_me(
+            &line("Nadia Karim", "<nadia@x.test>"),
+            &Me::default()
+        ));
+        let entries = prepare_blame(vec![line("N. K.", "<nadia@x.test>")], &me);
+        assert_eq!(line_blame(&entries, 0, 900), (YOU.into(), 500));
+    }
+
+    #[gpui::test]
+    async fn the_author_menu_lists_you_first(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        load_keymaps(cx);
+        panel.update(cx, |panel, _| {
+            panel.me = Some(Me {
+                name: Some("Sam".into()),
+                mail: None,
+            });
+        });
+        set_blame(&panel, cx);
+        let entries = |cx: &mut gpui::VisualTestContext| {
+            panel.read_with(cx, |panel, _| panel.author_entries())
+        };
+        assert_eq!(
+            entries(cx),
+            [
+                None,
+                Some("You".into()),
+                Some("Nadia Karim".into()),
+                Some(NOT_COMMITTED.into()),
+            ]
+        );
+        tab_to(cx, "Filter by author");
+        press(cx, "enter");
+        assert!(a11y_tree(cx).contains("\"You\""));
+        panel.update(cx, |panel, _| panel.me = Some(Me::default()));
+        assert_eq!(
+            entries(cx),
+            [None, Some("Nadia Karim".into()), Some(NOT_COMMITTED.into()),]
+        );
+    }
+
+    /// A diff that adds `lines` to one file.
+    fn adds(path: &str, lines: &[&str]) -> String {
+        let mut diff = format!("diff --git a/{path} b/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n");
+        for line in lines {
+            diff.push('+');
+            diff.push_str(line);
+            diff.push('\n');
+        }
+        diff
+    }
+
+    fn banner_of(diff: &str) -> Option<Banner> {
+        let regex = build_regex(&combined_pattern(&[])).expect("valid pattern");
+        banner(diff, &regex)
+    }
+
+    #[test]
+    fn the_banner_counts_markers_and_files() {
+        let diff = format!(
+            "{}{}",
+            adds("src/a.rs", &["// TODO: new one", "++ y // HACK"]),
+            adds("new.php", &["<?php # @todo x"])
+        );
+        let found = banner_of(&diff).expect("a banner");
+        assert_eq!(found.title, "This commit adds 3 TODO items");
+        assert_eq!(
+            found.message,
+            "(1 @todo, 1 HACK, 1 TODO) in 2 changed files."
+        );
+    }
+
+    #[test]
+    fn the_banner_wording_and_order() {
+        let one = banner_of(&adds("a.rs", &["// TODO: a"])).expect("a banner");
+        assert_eq!(one.title, "This commit adds 1 TODO item");
+        assert_eq!(one.message, "(1 TODO) in 1 changed file.");
+        assert_eq!(
+            one.detail,
+            "Review it before committing. Existing items are not counted."
+        );
+        let lines = ["// HACK: h", "// TODO: a", "// TODO: b", "// TODO: c"];
+        let many = banner_of(&adds("a.rs", &lines)).expect("a banner");
+        assert_eq!(many.message, "(3 TODO, 1 HACK) in 1 changed file.");
+        assert_eq!(
+            many.detail,
+            "Review them before committing. Existing items are not counted."
+        );
+        let two = banner_of(&adds("a.rs", &["// TODO: a", "// FIXME: b"])).expect("a banner");
+        assert_eq!(two.message, "(1 FIXME, 1 TODO) in 1 changed file.");
+        assert!(banner_of(&adds("a.rs", &["let a = 1;"])).is_none());
+    }
+
+    #[test]
+    fn a_very_long_diff_has_no_banner() {
+        let mut diff = adds("a.rs", &["// TODO: a"]);
+        diff.push_str(&" ".repeat(5_000_001 - diff.len()));
+        assert_eq!(diff.len(), 5_000_001);
+        assert!(banner_of(&diff).is_none());
+    }
+
+    fn show_banner(panel: &Entity<TodoPanel>, path: &str, cx: &mut gpui::VisualTestContext) {
+        panel.update(cx, |panel, cx| {
+            panel.banner = banner_of(&adds(path, &["// TODO: a"]));
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn drawn(cx: &mut gpui::VisualTestContext, selector: &'static str) -> bool {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.debug_bounds(selector).is_some()
+    }
+
+    #[gpui::test]
+    async fn a_closed_banner_returns_only_for_other_lines(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        show_banner(&panel, "a.rs", cx);
+        click(cx, "zenith-todo-dismiss");
+        assert!(!drawn(cx, "zenith-todo-banner"));
+        panel.update_in(cx, |panel, window, _| {
+            assert!(panel.list_focus.is_focused(window));
+        });
+        show_banner(&panel, "a.rs", cx);
+        assert!(!drawn(cx, "zenith-todo-banner"));
+        show_banner(&panel, "b.rs", cx);
+        assert!(drawn(cx, "zenith-todo-banner"));
+    }
+
+    #[gpui::test]
+    async fn review_shows_the_changed_files(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        show_banner(&panel, "a.rs", cx);
+        click(cx, "zenith-todo-review");
+        panel.update_in(cx, |panel, window, _| {
+            assert_eq!(panel.scope, Scope::ChangedFiles);
+            assert!(panel.list_focus.is_focused(window));
+        });
+    }
+
+    /// Edits and saves the first listed file.
+    async fn save_first(panel: &Entity<TodoPanel>, cx: &mut gpui::VisualTestContext) {
+        let (project, buffer) = panel.read_with(cx, |panel, _| {
+            (panel.project.clone(), panel.items[0].buffer.clone())
+        });
+        type_at_the_end(&buffer, cx);
+        project
+            .update(cx, |project, cx| project.save_buffer(buffer, cx))
+            .await
+            .expect("the file saves");
+        cx.run_until_parked();
+    }
+
+    fn pass_the_banner_delay(cx: &mut gpui::VisualTestContext) {
+        cx.executor().advance_clock(BANNER_DELAY);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn many_saves_make_one_diff_and_a_hidden_panel_none(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = repo_panel(numbered(1), cx).await;
+        panel.update(cx, |panel, _| panel.diffs = 0);
+        for _ in 0..3 {
+            save_first(&panel, cx).await;
+        }
+        pass_the_banner_delay(cx);
+        panel.read_with(cx, |panel, _| assert_eq!(panel.diffs, 1));
+        panel.update_in(cx, |panel, window, cx| {
+            panel.diffs = 0;
+            panel.set_active(false, window, cx);
+        });
+        save_first(&panel, cx).await;
+        pass_the_banner_delay(cx);
+        panel.read_with(cx, |panel, _| assert_eq!(panel.diffs, 0));
+    }
+
+    #[gpui::test]
+    async fn an_untrusted_project_is_never_diffed(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| project::trusted_worktrees::init(Default::default(), cx));
+        let (_, panel, cx) = repo_panel(numbered(1), cx).await;
+        save_first(&panel, cx).await;
+        pass_the_banner_delay(cx);
+        panel.read_with(cx, |panel, cx| {
+            let git_store = panel.project.read(cx).git_store().read(cx);
+            assert!(git_store.active_repository().is_some());
+            assert_eq!(panel.diffs, 0);
+        });
+    }
+
+    /// Turns the trust feature on; call it before the panel is made.
+    fn require_trust(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| project::trusted_worktrees::init(Default::default(), cx));
+    }
+
+    /// The trust store, the panel's worktree store and its first worktree.
+    fn trust_parts(
+        panel: &Entity<TodoPanel>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> (
+        Entity<project::trusted_worktrees::TrustedWorktreesStore>,
+        Entity<project::worktree_store::WorktreeStore>,
+        WorktreeId,
+    ) {
+        let store = cx
+            .update(|_, cx| TrustedWorktrees::try_get_global(cx))
+            .expect("the trust feature is on");
+        let (worktree_store, id) = panel.read_with(cx, |panel, cx| {
+            let project = panel.project.read(cx);
+            let worktree = project.visible_worktrees(cx).next().expect("a worktree");
+            (project.worktree_store(), worktree.read(cx).id())
+        });
+        (store, worktree_store, id)
+    }
+
+    fn trust_the_worktree(panel: &Entity<TodoPanel>, cx: &mut gpui::VisualTestContext) {
+        let (store, worktree_store, id) = trust_parts(panel, cx);
+        store.update(cx, |store, cx| {
+            let paths = [project::trusted_worktrees::PathTrust::Worktree(id)];
+            store.trust(&worktree_store, paths.into_iter().collect(), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn a_lone_file_is_not_diffed_for_trust_given_elsewhere(cx: &mut gpui::TestAppContext) {
+        require_trust(cx);
+        let app_state = cx.update(|cx| {
+            let app_state = workspace::AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            workspace::init(app_state.clone(), cx);
+            init(cx);
+            app_state
+        });
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                "/project",
+                serde_json::json!({ ".git": {}, "a.txt": "// TODO: one\n" }),
+            )
+            .await;
+        let project = Project::test(
+            app_state.fs.clone(),
+            [std::path::Path::new("/project/a.txt")],
+            cx,
+        )
+        .await;
+        let (multi_workspace, cx) = cx
+            .add_window_view(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        let panel = workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.focus_panel::<TodoPanel>(window, cx)
+            })
+            .expect("panel is registered");
+        cx.run_until_parked();
+        let (store, worktree_store, _) = trust_parts(&panel, cx);
+        store.update(cx, |store, cx| {
+            let elsewhere = project::trusted_worktrees::PathTrust::AbsPath("/elsewhere".into());
+            store.trust(&worktree_store, [elsewhere].into_iter().collect(), cx);
+        });
+        save_first(&panel, cx).await;
+        pass_the_banner_delay(cx);
+        panel.read_with(cx, |panel, cx| {
+            let git_store = panel.project.read(cx).git_store().read(cx);
+            assert!(git_store.active_repository().is_some());
+            assert_eq!(panel.diffs, 0);
+            assert!(panel.blame.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    async fn blame_waits_for_trust(cx: &mut gpui::TestAppContext) {
+        require_trust(cx);
+        let (_, panel, cx) = repo_panel(numbered(2), cx).await;
+        panel.read_with(cx, |panel, _| {
+            assert!(panel.blame.is_empty());
+            assert!(panel.items.iter().all(|item| item.blame.is_none()));
+            assert!(!panel.blaming);
+        });
+        trust_the_worktree(&panel, cx);
+        panel.read_with(cx, |panel, _| {
+            let authors: Vec<_> = panel
+                .items
+                .iter()
+                .filter_map(|item| item.blame.as_ref().map(|(name, _)| name.clone()))
+                .collect();
+            assert_eq!(authors, ["Nadia", "Nadia"].map(SharedString::from));
+        });
+    }
+
+    #[gpui::test]
+    async fn trust_taken_away_ends_the_blame_pass(cx: &mut gpui::TestAppContext) {
+        require_trust(cx);
+        let (_, panel, cx) = repo_panel(numbered(3), cx).await;
+        trust_the_worktree(&panel, cx);
+        outdate(&panel, cx);
+        panel.update(cx, |panel, cx| panel.refresh_blame(cx));
+        let executor = cx.executor();
+        while outdated(&panel, cx).0 == 3 {
+            assert!(executor.tick(), "no file was blamed");
+        }
+        // The second file is under way; the third has not been asked for.
+        let (store, worktree_store, id) = trust_parts(&panel, cx);
+        store.update(cx, |store, cx| {
+            let paths = [project::trusted_worktrees::PathTrust::Worktree(id)];
+            store.restrict(worktree_store.downgrade(), paths.into_iter().collect(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(outdated(&panel, cx), (1, 3));
+    }
+
+    #[gpui::test]
+    async fn an_early_batch_does_not_take_the_kept_selection(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        let (a, b) = buffers(&panel, cx);
+        panel.update(cx, |panel, cx| {
+            panel.select(4, cx);
+            // No repository, so no changed files: the list empties.
+            panel.set_scope(Scope::ChangedFiles, cx);
+            panel.scope = Scope::Project;
+        });
+        hold_scan(&panel, cx);
+        panel.update(cx, |panel, cx| {
+            let items = found(&a, &[(3, 7), (16, 21)], cx);
+            panel.add_files(vec![(a.entity_id(), items)], cx);
+            let items = found(&b, &[(3, 7)], cx);
+            panel.add_files(vec![(b.entity_id(), items)], cx);
+        });
+        assert_eq!(selected_text(&panel, cx), "1 // TODO: three");
+    }
+
+    #[gpui::test]
+    async fn a_new_list_selects_its_top_row_whatever_arrives_first(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        let (a, b) = buffers(&panel, cx);
+        panel.update(cx, |panel, cx| {
+            panel.items.clear();
+            panel.selected = Some(0);
+            panel.selected_id = None;
+            panel.rebuild_rows(cx);
+        });
+        hold_scan(&panel, cx);
+        panel.update(cx, |panel, cx| {
+            let items = found(&b, &[(3, 7)], cx);
+            panel.add_files(vec![(b.entity_id(), items)], cx);
+            let items = found(&a, &[(3, 7), (16, 21)], cx);
+            panel.add_files(vec![(a.entity_id(), items)], cx);
+        });
+        assert_eq!(selected_text(&panel, cx), "a.txt 2 items");
+    }
+
+    #[gpui::test]
+    async fn a_match_on_a_very_long_line_is_left_out(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        let (a, _) = buffers(&panel, cx);
+        a.update(cx, |buffer, cx| {
+            let len = buffer.len();
+            let text = format!("// TODO: {}\n// TODO: y\n", "x".repeat(10_000));
+            buffer.edit([(0..len, text)], None, cx)
+        });
+        let texts: Vec<_> = panel.update(cx, |_, cx| {
+            found(&a, &[(3, 7), (10_013, 10_017)], cx)
+                .into_iter()
+                .map(|item| item.text)
+                .collect()
+        });
+        assert_eq!(texts, ["// TODO: y"].map(SharedString::from));
+    }
+
+    #[test]
+    fn a_very_long_added_line_is_not_checked() {
+        let long = format!("// TODO: {}", "x".repeat(10_000));
+        let regex = build_regex(&combined_pattern(&[])).expect("valid pattern");
+        let found = new_todo_lines(&adds("a.rs", &[long.as_str(), "// TODO: y"]), &regex);
+        assert_eq!(found, [("a.rs".to_string(), "// TODO: y".to_string())]);
+    }
+
+    /// Puts a scan task that never ends in place; the result dies with that task.
+    fn watch_scan_task(
+        panel: &Entity<TodoPanel>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> std::rc::Weak<()> {
+        let held = std::rc::Rc::new(());
+        let watch = std::rc::Rc::downgrade(&held);
+        panel.update(cx, |panel, cx| {
+            panel.rescan(cx);
+            panel.scan_task = cx.spawn(async move |_, _| {
+                let _held = held;
+                std::future::pending::<()>().await;
+            });
+        });
+        cx.run_until_parked();
+        assert!(watch.upgrade().is_some());
+        watch
+    }
+
+    #[gpui::test]
+    async fn stop_and_a_new_scope_drop_the_scan_task(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        let watch = watch_scan_task(&panel, cx);
+        panel.update_in(cx, |panel, window, cx| panel.stop_scan(window, cx));
+        cx.run_until_parked();
+        assert!(watch.upgrade().is_none(), "Stop");
+        let watch = watch_scan_task(&panel, cx);
+        // No file is open.
+        panel.update(cx, |panel, cx| panel.set_scope(Scope::CurrentFile, cx));
+        cx.run_until_parked();
+        assert!(watch.upgrade().is_none(), "a new scope");
+    }
+
+    #[gpui::test]
+    async fn a_hidden_panel_blames_nothing(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = repo_panel(numbered(3), cx).await;
+        outdate(&panel, cx);
+        panel.update_in(cx, |panel, window, cx| {
+            panel.set_active(false, window, cx);
+            panel.refresh_blame(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(outdated(&panel, cx), (3, 3));
+    }
+
+    #[gpui::test]
+    async fn a_running_scan_blames_nothing(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = repo_panel(numbered(3), cx).await;
+        outdate(&panel, cx);
+        hold_scan(&panel, cx);
+        panel.update(cx, |panel, cx| panel.refresh_blame(cx));
+        cx.run_until_parked();
+        assert_eq!(outdated(&panel, cx), (3, 3));
+    }
+
+    #[gpui::test]
+    async fn new_patterns_read_the_banner_again(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = repo_panel(numbered(1), cx).await;
+        pass_the_banner_delay(cx);
+        panel.update(cx, |panel, _| panel.diffs = 0);
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content
+                        .zenith
+                        .get_or_insert_default()
+                        .todo
+                        .get_or_insert_default()
+                        .patterns = Some(vec!["NOTE".into()]);
+                });
+            });
+        });
+        cx.run_until_parked();
+        pass_the_banner_delay(cx);
+        panel.read_with(cx, |panel, _| assert_eq!(panel.diffs, 1));
+    }
+
+    #[gpui::test]
+    async fn one_diff_is_with_git_at_a_time(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = repo_panel(numbered(1), cx).await;
+        pass_the_banner_delay(cx);
+        let repository = panel.update(cx, |panel, cx| {
+            panel.diffs = 0;
+            let git_store = panel.project.read(cx).git_store().read(cx);
+            git_store.active_repository().expect("a repository")
+        });
+        // A slow job ahead in git's queue keeps the diff waiting.
+        let _slow = repository.update(cx, |repository, _| {
+            repository.send_job("slow", None, |_, cx| async move {
+                cx.background_executor()
+                    .timer(Duration::from_secs(10))
+                    .await
+            })
+        });
+        panel.update(cx, |panel, cx| panel.schedule_banner(cx));
+        pass_the_banner_delay(cx);
+        panel.read_with(cx, |panel, _| assert_eq!(panel.diffs, 1));
+        for _ in 0..3 {
+            panel.update(cx, |panel, cx| panel.schedule_banner(cx));
+            pass_the_banner_delay(cx);
+        }
+        panel.read_with(cx, |panel, _| assert_eq!(panel.diffs, 1));
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        pass_the_banner_delay(cx);
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.diffs, 2);
+            assert!(!panel.banner_reading);
+        });
+    }
+
+    #[gpui::test]
+    async fn a_save_outside_the_scope_ends_the_earlier_search(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        panel.update(cx, |panel, cx| {
+            let buffer = panel.items[0].buffer.clone();
+            let id = buffer.entity_id();
+            panel.buffer_tasks.insert(id, Task::ready(()));
+            panel.scope = Scope::CurrentFile;
+            panel.rescan_buffer(buffer, cx);
+            assert!(!panel.buffer_tasks.contains_key(&id));
+        });
+    }
+
+    #[test]
+    fn an_author_named_you_is_not_you() {
+        let authors = |me: &Me| {
+            prepare_blame(vec![entry("You")], me)
+                .into_iter()
+                .filter_map(|entry| entry.author)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(authors(&Me::default()), ["You (commit author)"]);
+        let me = Me {
+            name: Some("You".into()),
+            mail: None,
+        };
+        assert_eq!(authors(&me), ["You"]);
+    }
+
+    #[gpui::test]
+    async fn an_empty_list_says_why(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        assert!(!a11y_tree(cx).contains("\"No file is open.\""));
+        panel.update(cx, |panel, cx| panel.set_scope(Scope::CurrentFile, cx));
+        cx.run_until_parked();
+        draw_a11y(cx);
+        let described = cx.update(|window, _| {
+            let update = window.last_a11y_tree_update().expect("a tree");
+            update
+                .nodes
+                .iter()
+                .any(|(_, node)| node.description() == Some("No file is open."))
+        });
+        assert!(described);
+    }
+
+    #[gpui::test]
+    async fn the_banner_buttons_work_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        load_keymaps(cx);
+        show_banner(&panel, "a.rs", cx);
+        tab_to(cx, "Dismiss");
+        press(cx, "enter");
+        assert!(!drawn(cx, "zenith-todo-banner"));
+        assert_eq!(focused_label(cx), "a.txt, 2 items");
+        show_banner(&panel, "b.rs", cx);
+        tab_to(cx, "Review");
+        press(cx, "enter");
+        panel.update_in(cx, |panel, window, _| {
+            assert_eq!(panel.scope, Scope::ChangedFiles);
+            assert!(panel.list_focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    async fn the_list_has_the_focus_when_the_banner_leaves(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        load_keymaps(cx);
+        show_banner(&panel, "a.rs", cx);
+        tab_to(cx, "Review");
+        panel.update(cx, |panel, cx| {
+            panel.banner = None;
+            cx.notify();
+        });
+        draw_a11y(cx);
+        cx.run_until_parked();
+        assert_eq!(focused_label(cx), "a.txt, 2 items");
+    }
+
+    #[gpui::test]
+    async fn a_scan_stopped_before_any_result_says_only_that(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        panel.update(cx, |panel, cx| {
+            panel.items.clear();
+            panel.rebuild_rows(cx);
+        });
+        hold_scan(&panel, cx);
+        panel.update_in(cx, |panel, window, cx| panel.stop_scan(window, cx));
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| assert_eq!(panel.summary(), "Scan stopped"));
+        assert!(!a11y_tree(cx).contains("Found 0"));
+    }
+
+    #[gpui::test]
+    async fn the_stop_scan_action_stops_a_running_scan_only(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        cx.dispatch_action(StopScan);
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| assert!(!panel.stopped));
+        hold_scan(&panel, cx);
+        cx.run_until_parked();
+        cx.dispatch_action(StopScan);
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert!(panel.scan.is_none());
+            assert!(panel.stopped);
+        });
+    }
+
+    #[gpui::test]
+    async fn no_cap_notice_without_blame(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        let fs = panel.read_with(cx, |panel, _| panel.fs.clone()).as_fake();
+        let more = numbered(200)
+            .into_iter()
+            .map(|(name, text)| (name, serde_json::Value::String(text)))
+            .collect();
+        fs.insert_tree("/project/more", serde_json::Value::Object(more))
+            .await;
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| panel.refresh(cx));
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| assert!(panel.blame_capped));
+        assert!(!a11y_tree(cx).contains("Author and age are known"));
+    }
+
+    #[gpui::test]
+    async fn a_click_on_the_banner_keeps_the_list_keys(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = panel_fixture(cx).await;
+        show_banner(&panel, "a.rs", cx);
+        assert!(drawn(cx, "zenith-todo-banner"));
+        let bounds = cx.debug_bounds("zenith-todo-banner").expect("the banner");
+        let left = gpui::point(bounds.origin.x + px(4.), bounds.center().y);
+        cx.simulate_click(left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        draw_a11y(cx);
+        cx.run_until_parked();
+        panel.update_in(cx, |panel, window, _| {
+            assert!(panel.list_focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    async fn another_repository_does_not_wait_for_a_hung_diff(cx: &mut gpui::TestAppContext) {
+        let (_, panel, cx) = repo_panel(numbered(1), cx).await;
+        pass_the_banner_delay(cx);
+        let (git_store, repository) = panel.update(cx, |panel, cx| {
+            panel.diffs = 0;
+            let git_store = panel.project.read(cx).git_store().clone();
+            let repository = git_store.read(cx).active_repository();
+            (git_store, repository.expect("a repository"))
+        });
+        // A job that never ends keeps the diff waiting.
+        let _hung = repository.update(cx, |repository, _| {
+            repository.send_job("hung", None, |_, _| std::future::pending::<()>())
+        });
+        panel.update(cx, |panel, cx| panel.schedule_banner(cx));
+        pass_the_banner_delay(cx);
+        panel.read_with(cx, |panel, _| assert_eq!(panel.diffs, 1));
+        git_store.update(cx, |_, cx| {
+            cx.emit(GitStoreEvent::ActiveRepositoryChanged(None))
+        });
+        cx.run_until_parked();
+        pass_the_banner_delay(cx);
+        panel.read_with(cx, |panel, _| assert_eq!(panel.diffs, 2));
+    }
+
+    #[test]
+    fn markers_inside_strings_of_a_crafted_line_are_not_comments() {
+        let crafted = "'//' \"#\" '{#' \"<!--\" ".repeat(400);
+        assert!(!has_comment_marker(&crafted));
+        assert!(has_comment_marker(&format!("{crafted}/* ")));
+    }
+
+    #[gpui::test]
+    async fn a_commit_in_an_untrusted_project_is_not_checked(cx: &mut gpui::TestAppContext) {
+        require_trust(cx);
+        let (_, panel, cx) = repo_panel(numbered(1), cx).await;
+        let repository = panel.read_with(cx, |panel, cx| {
+            let git_store = panel.project.read(cx).git_store().read(cx);
+            git_store.active_repository().expect("a repository")
+        });
+        let held = cx.update(|window, cx| hold_commit(&repository, false, window, cx, |_, _| {}));
+        assert!(!held);
+        trust_the_worktree(&panel, cx);
+        let held = cx.update(|window, cx| hold_commit(&repository, false, window, cx, |_, _| {}));
+        assert!(held);
+        cx.run_until_parked();
     }
 }
