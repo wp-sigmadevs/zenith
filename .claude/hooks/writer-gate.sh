@@ -39,6 +39,9 @@ check_repo() {
         "$root/project-docs/zed-kit/bin/test-zed-php-fmt.sh" >"$log" 2>&1 || fail+=$'\n## project-docs/zed-kit/bin/test-zed-php-fmt.sh failed\n'"$(grep -E 'FAIL|expected|got' "$log" | head -20)"
     fi
 
+    # A machine that must not run Rust has this untracked file; GitHub runs these checks for it.
+    [ -e "$root/.claude/no-cargo.local" ] && { echo "writer-gate: cargo checks skipped on this machine" >&2; return 0; }
+
     if [ -d "$root/crates/zed" ]; then
         # The fork: check and test only the zenith crates that changed.
         local crates args=""
