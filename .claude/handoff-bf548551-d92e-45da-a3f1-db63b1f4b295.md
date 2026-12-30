@@ -1,10 +1,10 @@
-## Handoff — Zenith — 2026-12-30, night (home)
+## Handoff — Zenith — 2026-12-30, morning (office, after the night at home)
 
 The only brief. The one before it, with the full history of steps 1 to 5: `git show 2781dd9125:.claude/handoff-724b80b2-cfbf-43ce-b435-a35f30841c86.md`.
 
 ### Resume With
 
-> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1` (`git fetch`, then compare with `origin/ui/boards-batch-1`). Steps 1 to 5 of "Order of work" are done, reviewed and pushed. Ask the owner: first the two small `AgentKind::detect` points, or straight to step 6 (Intel Mac)?
+> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1` (`git fetch`, then compare with `origin/ui/boards-batch-1`). Steps 1 to 5, the npx point and the scripts and workflow of step 6 are done and reviewed. Next: a trial Intel build and a production build on GitHub, both only on the owner's yes.
 
 ### Start With
 
@@ -12,6 +12,7 @@ The only brief. The one before it, with the full history of steps 1 to 5: `git s
 
 ### Done
 
+- 2026-12-30 morning: `02e2e4e384` Intel Mac build (plan A2, A3, script tests of A4; switch `.github/publish-intel` = `beta`), Opus round 1 SHIP with one SHOULD, fixed, round 2 SHIP. `daa9138af8` Claude started with npx, Opus SHIP. GitHub run 52678566439 on the same tree: 1,755 passed, 0 failed, clippy, app check and release script tests green.
 - Step 4, red proof of the first-round review fixes: 26 removals, 25 caught by a test. The 26th was the Laravel focus code, see "Rejected".
 - Step 5: quit, restart and closing a window or project use the check of closing a tab (`2b1ebb3383`). Docs: `349c3cb00c`.
 - Opus review, two rounds, over `e46fd80480`, `5a8fc12897`, `596e937e8a`, `2b1ebb3383`: round 1 gave 2 MUST and 2 SHOULD, all reproduced and fixed in `853f255532`, `8d9eb8f442`, `f0c08ba071`. Round 2 over the fixes: SHIP.
@@ -19,17 +20,14 @@ The only brief. The one before it, with the full history of steps 1 to 5: `git s
 
 ### In Flight
 
-- Nothing running: no builds, tests, agents or GitHub runs started by this session.
+- Red proof of `daa9138af8`: `63f4a95f4c` on `test/batch-2026-12-29-red`. It must fail in `claude_package_counts_only_when_it_is_what_runs` and `programs_ask_by_what_they_are` only.
 - `wip/number-field-saves` (`18549e49fd`): local on the home Mac, NOT for push or merge, on hold. See "Rejected".
 - Later: Local History, Scratches, Agent review, dialog chunk C. Merge into `ui/00-design-tokens` on the owner's word. Beta.5 on hold.
 
 ### Order of work
 
 1 to 5. Done.
-- **Small, before step 6 if the owner says yes** (both from round 2, found by reading, not reproduced), `AgentKind::detect` in `crates/terminal_view/src/zenith_agent_tab.rs`:
-  - Claude started with `npx @anthropic-ai/claude-code` shows as "npm", so quit asks about it even when idle. Fix: also accept an argument that starts with `npm exec @anthropic-ai/claude-code`, with an optional `@version`; `npm install …` must stay npm. Test `detect` directly: `TestForeground` takes the text after the last `/` as the name and would pass without the fix.
-  - A program opened on a file inside that npm package counts as Claude, so quit does not ask. Fix: use the path rule only when the program is node or bun. The `cli.js` row of `programs_ask_by_what_they_are` then needs another form.
-6. Intel Mac: A2 to A5 of `project-docs/plan/ui/feedback/2026-12-29-intel-mac-and-windows-plan.md`. Switch starts at `beta`. Tester: a MacBook Pro 15" mid 2015 with macOS 12; send a checklist with the file. No Intel DMG to anyone without A1 (`562b73e94e`) in it. `script/verify-zenith-dmg:64` must require the program name `zed` before the next release.
+6. Intel Mac, plan `project-docs/plan/ui/feedback/2026-12-29-intel-mac-and-windows-plan.md`. Left: A4 item 3, `gh workflow run build-mac-dmg.yml --ref <branch> -f arch=x86_64 -f profile=release-dmg-test`, then `arch=both` with `profile=release` (needs a yes), before any tag: with the switch on `beta` a failed Intel leg holds the release. Then README lines 24, 100 and 142 with the first release that has an Intel file. Tester: a MacBook Pro 15" mid 2015 with macOS 12; send a checklist with the file. No Intel DMG to anyone without A1 (`562b73e94e`) in it.
 7. Windows: only the plan so far. Show the owner before pushing the trial compile.
 8. Ask for a production build, then look at it: side docks at 240 to 360 px, light theme, keyboard, VoiceOver, boards, and the quit question. Then ux-reviewer.
 
@@ -82,7 +80,7 @@ none (main checkout only, `git worktree list` on 2026-12-30). Local branches wit
 - workspace 382/0 at `2b1ebb3383`; that crate was not touched after it. Problems 41/0, WordPress 61/0, Next.js 56/0 in step 4; not touched since.
 - Red before the review fixes: terminal_view 2 failed, zenith_laravel 1, zenith_todo 1 (old condition put back), each on its own assertion.
 - Red proof of step 5, `zenith_agent_tab` tests: 4, 3 and 2 failed in three rounds, 86 passed after restoring.
-- No GitHub run on any code after `f8214608d4`. The last one, 52583726112: 1,749 passed, 0 failed.
+- GitHub run 52678566439 (`791946f9e0`, same tree as `daa9138af8`), passed: settings_ui 144, terminal 180, Problems 41, title bar 148, TODO 48, terminal_view 261, workspace 382, about 245, Laravel 62, Next.js 56, zenith_ui 127, WordPress 61; 0 failed.
 
 ### Rejected — do not rebuild
 
@@ -112,7 +110,8 @@ none (main checkout only, `git worktree list` on 2026-12-30). Local branches wit
 
 ### Issues
 
-- **BROKEN (minor):** quit asks about an idle Claude started with npx. Fix: not done, see "Order of work".
+- **UNKNOWN:** whether the Intel app builds, whether the runner has Rosetta (without it the app is only warned about, not started), and whether the release job's token lists drafts ("Refuse to keep a withdrawn Intel file").
+- **RISK, minor:** `node --require x …/claude-code/cli.js` and `bun run` are not seen as Claude, so quit asks once too often.
 - **RISK:** quit says nothing about Codex or Gemini without a known tab title, also while they work, nor about terminals in the agent panel. Fix: not done.
 - **UNKNOWN:** nothing of this batch has been seen on screen; nothing ran on Linux or Windows. "Forked without exec" on Linux has never run.
 - **NOT DONE:** tests for the focus rings, the Next.js sort, the age column in a narrow TODO panel and `this.#n`.
