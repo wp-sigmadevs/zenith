@@ -3,8 +3,8 @@
 //! The panel exists only for a local project with a trusted, visible folder that looks like
 //! Laravel. Nothing of an untrusted folder is read until the user trusts it. Only what the panel
 //! shows is indexed: the route files under `routes/` (read) and the view paths under
-//! `resources/views/` (paths only). `.env` and `config/` are left alone: nothing consumes them,
-//! and `.env` holds secrets.
+//! `resources/views/` (paths only), and `bootstrap/app.php` is read for the prefix of the API
+//! routes. `.env` and `config/` are left alone: nothing consumes them, and `.env` holds secrets.
 
 use std::{
     collections::HashMap,
@@ -32,6 +32,7 @@ use crate::{
     LaravelIndex, LaravelPanel, ToggleLaravelPanel,
     laravel_panel::{Reindex, read_index},
     route_name_prefix,
+    route_scan::api_prefix,
 };
 
 /// Most view files indexed per worktree; the rest are left out.
@@ -295,12 +296,16 @@ impl Wiring {
         let snapshot = worktree.read(cx).snapshot();
         let changed: Vec<(PathBuf, bool)> = changes
             .iter()
-            .filter(|(path, ..)| classify(path.as_unix_str()).is_some())
-            .map(|(path, ..)| {
+            .filter_map(|(path, ..)| {
+                let path = RelPath::new(
+                    Path::new(reread_for(path.as_unix_str())?),
+                    PathStyle::local(),
+                )
+                .ok()?;
                 let live = snapshot
-                    .entry_for_path(path)
+                    .entry_for_path(&path)
                     .is_some_and(|entry| entry.is_file() && !entry.is_ignored);
-                (snapshot.absolutize(path), live)
+                Some((snapshot.absolutize(&path), live))
             })
             .collect();
         self.queue(changed, true, cx);
@@ -441,6 +446,31 @@ fn classify(rel: &str) -> Option<Kind> {
     }
 }
 
+/// The path to read again when `rel` changes. The prefix of `routes/api.php` is written in
+/// `bootstrap/app.php`.
+fn reread_for(rel: &str) -> Option<&str> {
+    if rel == "bootstrap/app.php" {
+        Some("routes/api.php")
+    } else {
+        classify(rel).map(|_| rel)
+    }
+}
+
+/// What the application under `root` puts in front of `routes/api.php`: empty for nothing (also
+/// when there is no `bootstrap/app.php`), `None` when it cannot be read.
+fn api_route_prefix(root: &Path) -> Option<String> {
+    let Some(bytes) = read_regular(
+        &root.join("bootstrap/app.php"),
+        MAX_ROUTE_FILE_BYTES as u64 + 1,
+    ) else {
+        return Some(String::new());
+    };
+    if bytes.len() > MAX_ROUTE_FILE_BYTES {
+        return None;
+    }
+    api_prefix(&String::from_utf8_lossy(&bytes))
+}
+
 /// The first `caps` paths of each kind that the index takes.
 fn indexable_paths<'a>(paths: impl Iterator<Item = &'a RelPath>, caps: Caps) -> Vec<&'a RelPath> {
     let (mut views, mut routes) = (0, 0);
@@ -531,10 +561,17 @@ fn apply_changes(
             .flatten()
             .filter(|bytes| bytes.len() <= MAX_ROUTE_FILE_BYTES)
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        let prefix = if route_source.is_some() && path == root.join("routes/api.php") {
+            api_route_prefix(root)
+        } else {
+            Some(String::new())
+        };
         let mut index = write_index(index);
         match (live, kind, route_source) {
             (true, Kind::View, _) => index.index_view_path(&root.join("resources/views"), &path),
-            (true, Kind::Route, Some(source)) => index.index_route_file(path.clone(), &source),
+            (true, Kind::Route, Some(source)) => {
+                index.index_route_file_under(path.clone(), &source, prefix.as_deref())
+            }
             _ => index.remove_file(&path),
         }
         match (known, index.contains_file(&path)) {
@@ -1182,6 +1219,31 @@ mod tests {
             .as_fake()
             .insert_file(path.to_str().unwrap(), content.as_bytes().to_vec())
             .await;
+    }
+
+    #[gpui::test]
+    async fn test_a_change_to_bootstrap_app_reads_the_api_routes_again(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false, true).await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        cx.run_until_parked();
+        let index = index_of(&panel, cx);
+        let login = |index: &RwLock<LaravelIndex>| {
+            read_index(index)
+                .find_route("api.login")
+                .map(|route| route.uri.clone())
+        };
+        assert_eq!(login(&index), Some("/login".into()));
+
+        add_file(
+            &env,
+            "bootstrap/app.php",
+            "<?php\nreturn A::configure()->withRouting(api: __DIR__.'/../routes/api.php')->create();\n",
+        )
+        .await;
+        cx.run_until_parked();
+        assert_eq!(login(&index), Some("/api/login".into()));
     }
 
     #[gpui::test]
