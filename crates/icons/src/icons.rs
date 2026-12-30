@@ -325,6 +325,8 @@ pub enum IconName {
     ZenithCloudSync,
     ZenithWrench,
     ZenithRoute,
+    ZenithCircleCheck,
+    ZenithWindow,
 }
 
 impl IconName {
