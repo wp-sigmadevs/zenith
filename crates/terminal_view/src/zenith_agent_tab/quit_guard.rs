@@ -512,7 +512,7 @@ pub(in crate::zenith_agent_tab) mod tests {
             ("claude", None),
             // A folder of that name is not the agent; its npm package is.
             ("/work/claude-code/bin/server", Some("server")),
-            ("/lib/node_modules/@anthropic-ai/claude-code/cli.js", None),
+            ("npm exec @anthropic-ai/claude-code@latest", None),
         ] {
             cx.update(|cx| cx.set_global(TestForeground(Some(command.into()))));
             let task = close(&env, CloseIntent::Quit, cx);

@@ -238,8 +238,8 @@ const SHELLS: &[&str] = &[
 
 impl AgentKind {
     /// `name` is the foreground process name, `argv` its arguments (argv[0] may be included).
-    /// An npm install runs as `node .../claude-code/cli.js`, which shows up as `cli`, so a
-    /// `claude-code` path segment in the first few arguments also means Claude.
+    /// An npm install runs as `node .../claude-code/cli.js`, which shows up as `cli`, and `npx`
+    /// runs it behind `npm exec`: the npm package in either place also means Claude.
     pub fn detect(name: &str, argv: &[String]) -> AgentKind {
         for (names, kind) in [
             (&["claude", "claude-code"][..], AgentKind::Claude),
@@ -251,18 +251,49 @@ impl AgentKind {
                 return kind;
             }
         }
-        let in_claude_package = argv.iter().take(8).any(|arg| {
-            // The npm package, not any folder called claude-code.
-            let mut segments = cap_input(arg).split(['/', '\\']);
-            segments.any(|segment| segment == "@anthropic-ai")
-                && segments.next() == Some("claude-code")
-        });
-        if in_claude_package {
+        if node_runs_claude_package(name, argv) || npm_execs_claude_package(argv) {
             AgentKind::Claude
         } else {
             AgentKind::Unknown
         }
     }
+}
+
+/// Whether the script `node` or `bun` runs is a file of Claude's npm package. Any other program
+/// given such a file, as an editor is, is not Claude.
+fn node_runs_claude_package(name: &str, argv: &[String]) -> bool {
+    let is_node = |program: &str| command_is(program, &["node", "bun"]);
+    let arguments = match argv.split_first() {
+        Some((program, arguments)) if is_node(program) => arguments,
+        _ if is_node(name) => argv,
+        _ => return false,
+    };
+    // The script is the first argument that is no option; later ones are only its input.
+    let script = arguments
+        .iter()
+        .take(8)
+        .find(|argument| !argument.starts_with('-'));
+    script.is_some_and(|script| {
+        // The npm package, not any folder called claude-code.
+        let mut segments = cap_input(script).split(['/', '\\']);
+        segments.any(|segment| segment == "@anthropic-ai") && segments.next() == Some("claude-code")
+    })
+}
+
+/// `npm exec @anthropic-ai/claude-code`, which is what `npx` shows: npm names itself so in one
+/// argument, so the words are read, however they are split.
+fn npm_execs_claude_package(argv: &[String]) -> bool {
+    let mut words = argv
+        .iter()
+        .take(8)
+        .flat_map(|argument| cap_input(argument).split_whitespace());
+    words.next().is_some_and(|word| command_is(word, &["npm"]))
+        && words.next() == Some("exec")
+        && words.next().is_some_and(|package| {
+            package
+                .strip_prefix("@anthropic-ai/claude-code")
+                .is_some_and(|version| version.is_empty() || version.starts_with('@'))
+        })
 }
 
 /// True for an interactive shell (`-zsh` login shells included).
@@ -980,6 +1011,54 @@ mod tests {
         ];
         assert_eq!(AgentKind::detect("cli", &other), AgentKind::Unknown);
         assert_eq!(AgentKind::detect("cli", &[]), AgentKind::Unknown);
+    }
+
+    #[test]
+    fn claude_package_counts_only_when_it_is_what_runs() {
+        const SCRIPT: &str = "/lib/node_modules/@anthropic-ai/claude-code/cli.js";
+        let claude = AgentKind::Claude;
+        let unknown = AgentKind::Unknown;
+        let rows: &[(&str, &[&str], AgentKind)] = &[
+            ("npm", &["npm exec @anthropic-ai/claude-code"], claude),
+            (
+                "npm",
+                &["npm exec @anthropic-ai/claude-code@2.1.0 --resume"],
+                claude,
+            ),
+            (
+                "npm",
+                &["npm", "exec", "@anthropic-ai/claude-code@latest"],
+                claude,
+            ),
+            ("npm", &["npm install @anthropic-ai/claude-code"], unknown),
+            (
+                "npm",
+                &["npm", "install", "@anthropic-ai/claude-code"],
+                unknown,
+            ),
+            (
+                "npm",
+                &["npm exec @anthropic-ai/claude-code-other"],
+                unknown,
+            ),
+            ("npm", &["npm exec other"], unknown),
+            ("vim", &["vim", SCRIPT], unknown),
+            ("vim", &[SCRIPT], unknown),
+            ("cli", &["/opt/homebrew/bin/node", SCRIPT], claude),
+            ("cli", &["bun", SCRIPT], claude),
+            (
+                "cli",
+                &["node", "--max-old-space-size=8192", SCRIPT],
+                claude,
+            ),
+            ("node", &[SCRIPT], claude),
+            ("bun", &[SCRIPT], claude),
+            ("other", &["node", "/work/other.js", SCRIPT], unknown),
+        ];
+        for (name, argv, expected) in rows {
+            let argv: Vec<String> = argv.iter().map(|part| part.to_string()).collect();
+            assert_eq!(AgentKind::detect(name, &argv), *expected, "{name} {argv:?}");
+        }
     }
 
     #[test]
