@@ -107,11 +107,14 @@ struct Wiring {
     panel: Option<Entity<WpHooksPanel>>,
     /// One detection-and-scan task per worktree that was trusted when seen.
     scans: HashMap<WorktreeId, Task<()>>,
-    /// Worktrees whose first scan is still running; while there is one, the panel says nothing
-    /// about what the folders hold.
+    /// Worktrees whose scan is still running, from its start (before it is known whether the
+    /// folder is WordPress) to its end; while there is one, the panel says nothing about what
+    /// the folders hold.
     scanning: HashSet<WorktreeId>,
     /// Worktrees found to be WordPress, with their root.
     wordpress: HashMap<WorktreeId, Arc<Path>>,
+    /// What each of those was found to be, once scanned to the end.
+    kinds: BTreeMap<WorktreeId, FolderKind>,
     /// Files waiting for the worker: `true` = (re)index, `false` = forget. Sorted, so that the
     /// files of a folder are read together.
     pending: BTreeMap<PathBuf, bool>,
@@ -158,6 +161,7 @@ impl Wiring {
             scans: HashMap::new(),
             scanning: HashSet::new(),
             wordpress: HashMap::new(),
+            kinds: BTreeMap::new(),
             pending: BTreeMap::new(),
             progress: IndexProgress::default(),
             max_files: MAX_INDEXED_FILES,
@@ -195,37 +199,55 @@ impl Wiring {
             let task = self.scan(worktree, root, cx);
             self.scans.insert(id, task);
         }
+        // From here until its scan ends, nothing is known of a folder.
+        self.hand_scanning(cx);
     }
 
     /// Detects WordPress off the main thread; if it is one, adds the panel and queues its files.
     fn scan(
-        &self,
+        &mut self,
         worktree: Entity<Worktree>,
         root: Arc<Path>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
+        let id = worktree.read(cx).id();
+        self.scanning.insert(id);
         cx.spawn(async move |this, cx| {
             let detect_root = root.clone();
-            let folder = cx
+            // `Err` says whether the folder could be listed: one that cannot be says nothing
+            // about itself.
+            let found = cx
                 .background_spawn(async move {
-                    (detect_project(&detect_root) == ProjectKind::WordPress)
-                        .then(|| folder_kind(&detect_root))
+                    if detect_project(&detect_root) == ProjectKind::WordPress {
+                        Ok(folder_kind(&detect_root))
+                    } else {
+                        Err(std::fs::read_dir(&detect_root).is_ok())
+                    }
                 })
                 .await;
-            let Some(folder) = folder else {
-                return;
+            let folder = match found {
+                Ok(folder) => folder,
+                Err(listed) => {
+                    this.update(cx, |this, cx| {
+                        if listed {
+                            this.left_wordpress(id, cx);
+                        }
+                        this.scanning.remove(&id);
+                        this.hand_scanning(cx);
+                    })
+                    .ok();
+                    return;
+                }
             };
             // The snapshot is taken in the same step that starts following the worktree's
             // changes, so no update falls in between.
-            let Ok((id, snapshot, max_files)) = this.update(cx, |this, cx| {
-                let (id, snapshot) =
-                    worktree.read_with(cx, |worktree, _| (worktree.id(), worktree.snapshot()));
+            let Ok((snapshot, max_files)) = this.update(cx, |this, cx| {
+                let snapshot = worktree.read_with(cx, |worktree, _| worktree.snapshot());
                 write_index(&this.index).add_root(&root);
-                this.scanning.insert(id);
                 this.wordpress.insert(id, root);
                 this.ensure_panel(cx);
                 this.hand_scanning(cx);
-                (id, snapshot, this.max_files)
+                (snapshot, this.max_files)
             }) else {
                 return;
             };
@@ -273,6 +295,7 @@ impl Wiring {
                 this.hand_progress(cx);
                 this.scanning.remove(&id);
                 this.hand_scanning(cx);
+                this.kinds.insert(id, folder);
                 if let Some(panel) = &this.panel {
                     panel.update(cx, |panel, cx| panel.set_folder(folder, cx));
                 }
@@ -309,9 +332,63 @@ impl Wiring {
         self.scans.clear();
         self.scanning.clear();
         self.refresh(cx);
-        // With nothing started anew, nothing else would tell the panel.
-        if self.scans.is_empty() {
-            self.hand_scanning(cx);
+        // `refresh` does nothing while the setting is off, and the panel still has to be told.
+        self.hand_scanning(cx);
+    }
+
+    /// Drops what was read of the folder `id`, if it was a WordPress one.
+    fn forget_folder(&mut self, id: WorktreeId, cx: &mut Context<Self>) {
+        self.kinds.remove(&id);
+        let Some(root) = self.wordpress.remove(&id) else {
+            return;
+        };
+        let waiting = self.pending.len();
+        self.pending.retain(|path, _| !path.starts_with(&root));
+        self.progress.queued = self
+            .progress
+            .queued
+            .saturating_sub(waiting - self.pending.len());
+        {
+            let mut index = write_index(&self.index);
+            index.remove_dir(&root);
+            index.remove_root(&root);
+        }
+        if self.worker.is_some() {
+            self.stale_roots.push(root);
+        }
+        self.notify_panel(cx);
+    }
+
+    /// A folder read again that is no WordPress one any more: it is no longer spoken of.
+    fn left_wordpress(&mut self, id: WorktreeId, cx: &mut Context<Self>) {
+        if !self.wordpress.contains_key(&id) {
+            return;
+        }
+        self.kinds.remove(&id);
+        // Nested folders share files, which forgetting one would take from another. All that are
+        // nested with this one, directly or through another, go together, and only once none of
+        // them is WordPress or may yet turn out to be.
+        let mut nested = vec![id];
+        let mut next = 0;
+        while let Some(root) = nested.get(next).and_then(|id| self.wordpress.get(id)) {
+            for (other, path) in &self.wordpress {
+                if !nested.contains(other) && (path.starts_with(root) || root.starts_with(path)) {
+                    nested.push(*other);
+                }
+            }
+            next += 1;
+        }
+        let in_use = nested.iter().any(|other| {
+            *other != id && (self.kinds.contains_key(other) || self.scanning.contains(other))
+        });
+        if !in_use {
+            for folder in nested {
+                self.forget_folder(folder, cx);
+            }
+        }
+        if let Some(panel) = &self.panel {
+            let kind = self.kinds.values().next_back().copied();
+            panel.update(cx, |panel, cx| panel.set_folder(kind, cx));
         }
     }
 
@@ -327,23 +404,7 @@ impl Wiring {
                 self.scans.remove(id);
                 self.scanning.remove(id);
                 self.hand_scanning(cx);
-                if let Some(root) = self.wordpress.remove(id) {
-                    let waiting = self.pending.len();
-                    self.pending.retain(|path, _| !path.starts_with(&root));
-                    self.progress.queued = self
-                        .progress
-                        .queued
-                        .saturating_sub(waiting - self.pending.len());
-                    {
-                        let mut index = write_index(&self.index);
-                        index.remove_dir(&root);
-                        index.remove_root(&root);
-                    }
-                    if self.worker.is_some() {
-                        self.stale_roots.push(root);
-                    }
-                    self.notify_panel(cx);
-                }
+                self.forget_folder(*id, cx);
             }
             project::Event::WorktreeUpdatedEntries(id, changes) => {
                 self.on_entries_changed(*id, changes, cx)
@@ -1821,5 +1882,319 @@ mod tests {
         wiring.update(cx, |wiring, cx| wiring.reindex(cx));
         cx.run_until_parked();
         assert_eq!(says(cx), SAYS);
+    }
+
+    /// Adds the env folder with enough in it that its first scan outlasts the listing.
+    async fn slow_folder(env: &Env) {
+        let tree: serde_json::Map<String, serde_json::Value> = (0..300)
+            .map(|n| (format!("d{n}"), json!({ "x.txt": "" })))
+            .collect();
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_tree(env.dir.path().join("deep"), serde_json::Value::Object(tree))
+            .await;
+    }
+
+    const THEME_SAYS: &str = "This folder has a theme header but the index is empty.";
+
+    /// A workspace with one theme folder, its `functions.php` a hook, scanned to its end.
+    async fn theme_scanned<'a>(
+        env: &Env,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Project>,
+        Entity<Workspace>,
+        Entity<WpHooksPanel>,
+        tempfile::TempDir,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let theme = tempfile::tempdir().unwrap();
+        let style = "/*\nTheme Name: Gone\n*/";
+        let functions = "<?php\ndo_action('theme_hook');\n";
+        std::fs::write(theme.path().join("style.css"), style).unwrap();
+        std::fs::write(theme.path().join("functions.php"), functions).unwrap();
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                theme.path(),
+                json!({ "style.css": style, "functions.php": functions }),
+            )
+            .await;
+        let project =
+            Project::test(env.app_state.fs.clone(), std::iter::empty::<&Path>(), cx).await;
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        project
+            .update(cx, |project, cx| {
+                project.find_or_create_worktree(theme.path(), true, cx)
+            })
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        assert_eq!(says(&panel, cx), Some(THEME_SAYS), "the theme is scanned");
+        (project, workspace, panel, theme, cx)
+    }
+
+    fn says(
+        panel: &Entity<WpHooksPanel>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<&'static str> {
+        panel.read_with(cx, |panel, _| panel.empty_description())
+    }
+
+    fn reindex(panel: &Entity<WpHooksPanel>, cx: &mut gpui::VisualTestContext) {
+        panel.update(cx, |_, cx| cx.emit(ReindexRequested));
+    }
+
+    #[gpui::test]
+    async fn test_a_rescan_says_nothing_before_it_has_looked(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let (_, _, panel, _theme, cx) = theme_scanned(&env, cx).await;
+        reindex(&panel, cx);
+        assert_eq!(says(&panel, cx), None);
+        cx.run_until_parked();
+        assert_eq!(says(&panel, cx), Some(THEME_SAYS));
+    }
+
+    #[gpui::test]
+    async fn test_nothing_is_said_before_an_added_folder_is_looked_at(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let (project, _, panel, _theme, cx) = theme_scanned(&env, cx).await;
+        let _added = project.update(cx, |project, cx| {
+            project.find_or_create_worktree(env.dir.path(), true, cx)
+        });
+        while project.read_with(cx, |project, cx| project.worktrees(cx).count()) < 2
+            && cx.executor().tick()
+        {}
+        assert_eq!(says(&panel, cx), None);
+    }
+
+    #[gpui::test]
+    async fn test_a_folder_that_left_wordpress_is_forgotten(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let (_, _, panel, theme, cx) = theme_scanned(&env, cx).await;
+        assert_eq!(hook_names(&panel, cx), ["theme_hook"]);
+        std::fs::remove_file(theme.path().join("style.css")).unwrap();
+        reindex(&panel, cx);
+        cx.run_until_parked();
+        assert_eq!(says(&panel, cx), None);
+        assert_eq!(hook_names(&panel, cx), Vec::<String>::new());
+        let index = panel.read_with(cx, |panel, _| panel.index.clone());
+        assert_eq!(read_index(&index).roots, Vec::<PathBuf>::new());
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_the_other_folder_is_spoken_of_when_one_leaves_wordpress(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let env = setup(cx, json!({}), false).await;
+        let (project, _, panel, theme, cx) = theme_scanned(&env, cx).await;
+        // The second folder cannot be listed during the re-index, so its own scan says nothing:
+        // only what was kept of it can name it once the theme has left.
+        let (first, _theme_worktree) = {
+            let added = project.update(cx, |project, cx| {
+                project.find_or_create_worktree(env.dir.path(), true, cx)
+            });
+            added.await.unwrap()
+        };
+        cx.run_until_parked();
+        let first = first.read_with(cx, |worktree, _| worktree.abs_path());
+        std::fs::remove_file(theme.path().join("style.css")).unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(env.dir.path(), std::fs::Permissions::from_mode(mode))
+                .unwrap();
+        };
+        mode(0o000);
+        reindex(&panel, cx);
+        cx.run_until_parked();
+        mode(0o700);
+        assert_eq!(says(&panel, cx), Some("No PHP files were found."));
+        assert_eq!(hook_names(&panel, cx), ["plugin_loaded_hook"]);
+        let index = panel.read_with(cx, |panel, _| panel.index.clone());
+        assert_eq!(read_index(&index).roots, [first.to_path_buf()]);
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn test_a_folder_that_cannot_be_listed_keeps_what_was_read(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let env = setup(cx, json!({}), false).await;
+        let (_, _, panel, theme, cx) = theme_scanned(&env, cx).await;
+        let mode = |mode| {
+            std::fs::set_permissions(theme.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        reindex(&panel, cx);
+        cx.run_until_parked();
+        mode(0o700);
+        assert_eq!(says(&panel, cx), Some(THEME_SAYS));
+        assert_eq!(hook_names(&panel, cx), ["theme_hook"]);
+    }
+
+    #[gpui::test(iterations = 20)]
+    async fn test_a_nested_folder_that_leaves_wordpress_takes_no_file_of_the_outer_one(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false).await;
+        let inner = env.dir.path().join("a/b");
+        let style = "/*\nTheme Name: Inner\n*/";
+        let functions = "<?php\ndo_action('inner_hook');\n";
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("style.css"), style).unwrap();
+        std::fs::write(inner.join("functions.php"), functions).unwrap();
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                &inner,
+                json!({ "style.css": style, "functions.php": functions }),
+            )
+            .await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        project
+            .update(cx, |project, cx| project.create_worktree(&inner, true, cx))
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        std::fs::remove_file(inner.join("style.css")).unwrap();
+        reindex(&panel, cx);
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["inner_hook", "plugin_loaded_hook"]);
+        assert_eq!(says(&panel, cx), Some("No PHP files were found."));
+    }
+
+    /// The env folder (a site) with a theme in `a/b`, both open and scanned.
+    async fn site_with_a_theme_inside<'a>(
+        env: &Env,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<WpHooksPanel>,
+        PathBuf,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let inner = env.dir.path().join("a/b");
+        let style = "/*\nTheme Name: Inner\n*/";
+        let functions = "<?php\ndo_action('inner_hook');\n";
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("style.css"), style).unwrap();
+        std::fs::write(inner.join("functions.php"), functions).unwrap();
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                &inner,
+                json!({ "style.css": style, "functions.php": functions }),
+            )
+            .await;
+        let (project, workspace, cx) = open_workspace(env, cx).await;
+        cx.run_until_parked();
+        project
+            .update(cx, |project, cx| project.create_worktree(&inner, true, cx))
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        assert_eq!(hook_names(&panel, cx), ["inner_hook", "plugin_loaded_hook"]);
+        (panel, inner, cx)
+    }
+
+    #[gpui::test(iterations = 20)]
+    async fn test_nested_folders_that_both_leave_wordpress_are_forgotten(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let (panel, inner, cx) = site_with_a_theme_inside(&env, cx).await;
+        std::fs::remove_file(env.dir.path().join("wp-config.php")).unwrap();
+        std::fs::remove_file(inner.join("style.css")).unwrap();
+        reindex(&panel, cx);
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), Vec::<String>::new());
+        let index = panel.read_with(cx, |panel, _| panel.index.clone());
+        assert_eq!(read_index(&index).roots, Vec::<PathBuf>::new());
+    }
+
+    #[gpui::test(iterations = 20)]
+    async fn test_an_outer_folder_that_leaves_wordpress_takes_no_file_of_the_inner_one(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false).await;
+        let (panel, _, cx) = site_with_a_theme_inside(&env, cx).await;
+        std::fs::remove_file(env.dir.path().join("wp-config.php")).unwrap();
+        reindex(&panel, cx);
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["inner_hook", "plugin_loaded_hook"]);
+    }
+
+    /// A theme folder scanned to its end, then the slow env folder still in its first scan, then
+    /// the theme's header gone (with `both`, the env folder's WordPress files too) and a re-index.
+    async fn reindex_after_the_header_left<'a>(
+        env: &Env,
+        both: bool,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Project>,
+        WorktreeId,
+        Entity<WpHooksPanel>,
+        // Kept by the caller: a folder that is gone is another thing than one without a header.
+        tempfile::TempDir,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        slow_folder(env).await;
+        let (project, _, panel, theme, cx) = theme_scanned(env, cx).await;
+        let added = project.update(cx, |project, cx| {
+            project.find_or_create_worktree(env.dir.path(), true, cx)
+        });
+        let (slow, _) = added.await.unwrap();
+        let slow = slow.read_with(cx, |worktree, _| worktree.id());
+        let index = panel.read_with(cx, |panel, _| panel.index.clone());
+        while read_index(&index).roots.len() < 2 && cx.executor().tick() {}
+        assert_eq!(read_index(&index).roots.len(), 2, "the second is detected");
+        assert_eq!(says(&panel, cx), None, "the second scan is running");
+        assert!(
+            still_scanning(&project, slow, cx),
+            "the scan is over already"
+        );
+
+        std::fs::remove_file(theme.path().join("style.css")).unwrap();
+        if both {
+            std::fs::remove_file(env.dir.path().join("wp-config.php")).unwrap();
+        }
+        reindex(&panel, cx);
+        (project, slow, panel, theme, cx)
+    }
+
+    #[gpui::test]
+    async fn test_a_rescan_that_finds_no_wordpress_still_ends(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let (_, _, panel, _theme, cx) = reindex_after_the_header_left(&env, true, cx).await;
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert!(!panel.scanning, "the panel still says a scan is running");
+            // Neither folder is a WordPress one now, so there is nothing to say of one.
+            assert_eq!(panel.empty_description(), None);
+        });
+        assert_eq!(hook_names(&panel, cx), Vec::<String>::new());
+    }
+
+    #[gpui::test(iterations = 20)]
+    async fn test_a_rescan_that_ends_early_does_not_speak_for_one_still_running(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false).await;
+        let (project, slow, panel, _theme, cx) =
+            reindex_after_the_header_left(&env, false, cx).await;
+        while still_scanning(&project, slow, cx) {
+            panel.read_with(cx, |panel, _| assert_eq!(panel.empty_description(), None));
+            if !cx.executor().tick() {
+                break;
+            }
+        }
+        cx.run_until_parked();
+        assert_eq!(says(&panel, cx), Some("No PHP files were found."));
     }
 }

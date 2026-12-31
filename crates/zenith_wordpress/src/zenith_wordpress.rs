@@ -289,8 +289,10 @@ pub struct WordPressIndex {
     unread: BTreeSet<PathBuf>,
     /// Those of `unread` that no editor could open either: broken links, pipes and devices.
     unopenable: BTreeSet<PathBuf>,
-    /// PHP files past the cap on files per project folder, so left out.
+    /// PHP files past the cap on files per project folder, or on hooks held, so left out.
     capped: BTreeSet<PathBuf>,
+    /// Those of `capped` left out by the cap on hooks.
+    over_hook_cap: BTreeSet<PathBuf>,
 }
 
 impl Default for WordPressIndex {
@@ -334,6 +336,7 @@ impl WordPressIndex {
             unread: BTreeSet::new(),
             unopenable: BTreeSet::new(),
             capped: BTreeSet::new(),
+            over_hook_cap: BTreeSet::new(),
         }
     }
 
@@ -394,6 +397,8 @@ impl WordPressIndex {
         // eviction (oldest file first) only matters if real trees reach it.
         let added = definitions.len() + listeners.len();
         if self.hook_count + added > self.hook_cap {
+            self.capped.insert(file_path.clone());
+            self.over_hook_cap.insert(file_path);
             return false;
         }
         self.hook_count += added;
@@ -448,6 +453,7 @@ impl WordPressIndex {
         self.unread.remove(file_path);
         self.unopenable.remove(file_path);
         self.capped.remove(file_path);
+        self.over_hook_cap.remove(file_path);
         for name in self.indexed_files.remove(file_path).unwrap_or_default() {
             if let Some(defs) = self.definitions_by_name.get_mut(&name) {
                 let before = defs.len();
@@ -479,6 +485,7 @@ impl WordPressIndex {
         self.unread.retain(|file| !gone(file));
         self.unopenable.retain(|file| !gone(file));
         self.capped.retain(|file| !gone(file));
+        self.over_hook_cap.retain(|file| !gone(file));
         let mut removed = 0;
         for defs in self.definitions_by_name.values_mut() {
             let before = defs.len();
@@ -2193,6 +2200,34 @@ add_action('wp_footer', function() { echo 'footer'; });
         );
         assert_eq!(index.find_listeners("{$hook}").len(), 0);
         assert_eq!(index.find_listeners("acf/{$x}/render").len(), 1);
+    }
+
+    /// Each name fails one of the two rules only, so that neither covers for the other: one is
+    /// long enough and ends otherwise, one ends right and has nothing in between.
+    #[test]
+    fn test_a_pattern_needs_its_end_and_something_before_it() {
+        for (name, covered) in [
+            ("acf/a/render", 1),
+            ("acf/a/validate_value", 0),
+            ("acf//render", 0),
+        ] {
+            let mut index = WordPressIndex::new();
+            index.index_source(
+                PathBuf::from("a.php"),
+                &format!("<?php\ndo_action(\"acf/{{$x}}/render\");\nadd_action('{name}', 'f');\n"),
+            );
+            assert_eq!(
+                index.find_listeners("acf/{$x}/render").len(),
+                covered,
+                "{name}"
+            );
+            let summaries = index.hook_summaries();
+            let hook = summaries
+                .iter()
+                .find(|hook| hook.name == "acf/{$x}/render")
+                .expect("the pattern");
+            assert_eq!(hook.listeners, covered, "{name}");
+        }
     }
 
     #[test]

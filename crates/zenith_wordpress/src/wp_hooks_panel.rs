@@ -13,14 +13,14 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use text::Point;
 use ui::prelude::*;
 use ui::{Tooltip, utils::format_number_with_commas};
-use util::ResultExt as _;
+use util::{ResultExt as _, truncate_and_trailoff};
 use workspace::dock::{DockPosition, Panel, PanelEvent, RailsActive, zenith_panel_menu};
 use workspace::{OpenOptions, Workspace};
 use zenith_ui::{
     Badge, EmptyState, FocusFilter, FocusNextControl, FocusPreviousControl, FocusRingExt as _,
     KeyCap, Pill, Progress, Spinner, TextField, Tone, ToolFooter, ToolWindowHeader, ZBanner,
     ZButton, ZButtonVariant, ZTooltip, tokens as T, tool_chevron, tool_columns, tool_row,
-    tool_skeleton,
+    tool_row_muted, tool_skeleton, visible_text,
 };
 
 use super::{
@@ -49,6 +49,8 @@ const MAX_PATTERN_LINES: usize = 200;
 const PATTERN_HINT: &str = "Dynamic hook name, matched as a pattern";
 const LOADING_FOOTER: &str = "Panel stays usable: results stream in";
 const CAP_NOTICE: &str = "More than 20,000 PHP files: the rest are not indexed.";
+/// Said instead where the cap on hooks left files out: it is true of either cap.
+const HOOK_CAP_NOTICE: &str = "Too many PHP files or hooks: the rest are not indexed.";
 /// The board's grey rows: how wide each name is.
 const SKELETON_WIDTHS: [Pixels; 9] = [
     px(170.),
@@ -173,11 +175,12 @@ pub struct WpHooksPanel {
     had_files: bool,
     /// Files were left out by the cap.
     capped: bool,
+    over_hook_cap: bool,
     /// How far the indexer is.
     pub(crate) progress: IndexProgress,
     pub(crate) folder: Option<FolderKind>,
     /// A folder is still in its first scan.
-    scanning: bool,
+    pub(crate) scanning: bool,
     /// Around the empty card and the error card, to see that one of them has the keyboard when
     /// it goes away.
     empty_focus: FocusHandle,
@@ -189,6 +192,9 @@ pub struct WpHooksPanel {
     /// How often `rows` was rebuilt, for tests of how often the indexer disturbs the panel.
     #[cfg(test)]
     pub(crate) rebuilds: usize,
+    /// The colour each row's muted text was last drawn in.
+    #[cfg(test)]
+    quiet_colors: std::cell::RefCell<std::collections::HashMap<usize, Color>>,
 }
 
 impl WpHooksPanel {
@@ -219,6 +225,7 @@ impl WpHooksPanel {
             had_open_button: false,
             had_files: false,
             capped: false,
+            over_hook_cap: false,
             progress: IndexProgress::default(),
             folder: None,
             scanning: false,
@@ -229,6 +236,8 @@ impl WpHooksPanel {
             scroll_handle: UniformListScrollHandle::new(),
             #[cfg(test)]
             rebuilds: 0,
+            #[cfg(test)]
+            quiet_colors: Default::default(),
         };
         panel.reload_hooks();
         panel
@@ -255,8 +264,12 @@ impl WpHooksPanel {
         }
     }
 
-    pub(crate) fn set_folder(&mut self, folder: FolderKind, cx: &mut Context<Self>) {
-        self.folder = Some(folder);
+    pub(crate) fn set_folder(
+        &mut self,
+        folder: impl Into<Option<FolderKind>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.folder = folder.into();
         cx.notify();
     }
 
@@ -392,6 +405,7 @@ impl WpHooksPanel {
             .first_unread()
             .is_some_and(|first| !index.unopenable.contains(first));
         self.capped = !index.capped.is_empty();
+        self.over_hook_cap = !index.over_hook_cap.is_empty();
         self.rows.clear();
         self.shown_hooks = 0;
         self.action_hooks = 0;
@@ -690,10 +704,19 @@ impl WpHooksPanel {
         } else {
             format!("{} of {hooks} · {files}", number(self.shown_hooks))
         };
-        match &self.core_version {
-            Some(version) => format!("{counts} · core {version}"),
-            None => counts,
+        let mut parts = Vec::new();
+        // What is missing comes first, so that a narrow panel does not cut it away.
+        if self.capped {
+            parts.push("Limit reached".to_string());
         }
+        if let Some((count, _)) = &self.unread {
+            parts.push(format!("{} unread", plural(*count, "file")));
+        }
+        parts.push(counts);
+        if let Some(version) = &self.core_version {
+            parts.push(format!("core {version}"));
+        }
+        parts.join(" · ")
     }
 
     /// One of the All / Actions / Filters chips; `count` is a total, not what the query leaves.
@@ -863,8 +886,9 @@ impl WpHooksPanel {
         if let Some(description) = description {
             state = state.description(description);
         }
-        div()
+        let card = div()
             .id("wp-hooks-empty")
+            .debug_selector(|| "zenith-wp-empty".into())
             .w_full()
             .track_focus(&self.empty_focus)
             .role(Role::Status)
@@ -874,7 +898,13 @@ impl WpHooksPanel {
                     ZButton::secondary("wp-empty-reindex", "Index project only")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ReindexRequested))),
                 ),
-            )
+            );
+        // In the middle of the panel; it scrolls where the panel is too low for it.
+        div()
+            .id("wp-hooks-empty-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .child(v_flex().min_h_full().justify_center().child(card))
             .into_any_element()
     }
 
@@ -988,20 +1018,34 @@ impl WpHooksPanel {
         format!("{}:{line}", self.shown_path(path))
     }
 
-    /// The tooltip of a definition or listener line: where Enter goes.
+    /// The tooltip of a definition or listener line: where Enter goes, after a listener's
+    /// callback.
     fn jump_tooltip(
         &self,
         path: &Path,
         line: usize,
+        callback: Option<&str>,
     ) -> impl Fn(&mut Window, &mut App) -> AnyView + use<> {
-        let place = SharedString::from(self.jump_title(path, line));
+        let place = SharedString::from(visible_text(&self.jump_title(path, line)));
+        let callback = callback.map(|callback| SharedString::from(tooltip_part(callback)));
         Tooltip::element(move |_, cx| {
-            h_flex()
-                .debug_selector(|| "zenith-wp-jump".into())
-                .gap(px(6.))
-                .child(Label::new("Jump to"))
-                .child(Label::new(place.clone()).buffer_font(cx))
-                .child(KeyCap::new("⏎"))
+            v_flex()
+                .when_some(callback.clone(), |tooltip, callback| {
+                    tooltip.child(
+                        div()
+                            .max_w_72()
+                            .debug_selector(|| "zenith-wp-jump-callback".into())
+                            .child(Label::new(callback).buffer_font(cx)),
+                    )
+                })
+                .child(
+                    h_flex()
+                        .debug_selector(|| "zenith-wp-jump".into())
+                        .gap(px(6.))
+                        .child(Label::new("Jump to"))
+                        .child(Label::new(place.clone()).buffer_font(cx))
+                        .child(KeyCap::new("⏎")),
+                )
                 .into_any_element()
         })
     }
@@ -1088,17 +1132,23 @@ impl WpHooksPanel {
                 .when(selected, |row| row.aria_active_descendant())
                 .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
         };
+        let muted = || {
+            let color = tool_row_muted(selected, cx);
+            #[cfg(test)]
+            self.quiet_colors.borrow_mut().insert(ix, color);
+            color
+        };
         let small = |text: String| {
             Label::new(text)
                 .size(LabelSize::Custom(T::FS_PILL))
-                .color(Color::Muted)
+                .color(muted())
         };
         // In a narrow row the file name is truncated and `:line` stays whole.
         let place = |path: &Path, line: usize| {
             let part = |text: String| {
                 Label::new(text)
                     .size(LabelSize::Custom(T::FS_SMALL))
-                    .color(Color::Muted)
+                    .color(muted())
                     .buffer_font(cx)
             };
             h_flex()
@@ -1143,49 +1193,51 @@ impl WpHooksPanel {
                             .child(Badge::new(letter, tone)),
                     )
                     .child(
-                        div().min_w_0().child(
-                            Label::new(hook.name.clone())
-                                .size(LabelSize::Custom(T::FS_BASE))
-                                .buffer_font(cx)
-                                .truncate(),
-                        ),
+                        div()
+                            .id(("wp-hook-name", ix))
+                            .min_w_0()
+                            .debug_selector(move || format!("zenith-wp-name-{ix}"))
+                            .tooltip(ZTooltip::text(name_tooltip(hook)))
+                            .child(
+                                Label::new(hook.name.clone())
+                                    .size(LabelSize::Custom(T::FS_BASE))
+                                    .buffer_font(cx)
+                                    .truncate(),
+                            ),
                     )
                     .map(|row| {
                         let source = small(source.unwrap_or("–").to_string()).truncate();
-                        if !hook.pattern {
-                            return row
-                                .child(div().flex_1())
-                                .child(div().min_w_0().max_w(px(140.)).child(source));
-                        }
                         // The badge and the source are each whole or absent: what does not fit
                         // wraps to a second line, which the one-badge height hides. The source
-                        // goes first. The empty first item lets even the badge wrap.
+                        // goes first. The empty first item lets even the first of them wrap.
                         let height = rems(18. / 16.);
                         row.child(
                             h_flex()
                                 .flex_wrap()
                                 .content_start()
                                 .h(height)
-                                .flex_grow(1.)
-                                // In a narrow row it gives way before the name does.
-                                .flex_shrink(1000.)
+                                // Takes the free room only: asking for its own width first
+                                // would take a fraction of the name with it.
+                                .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
                                 // Takes back the row's gap: each item brings its own.
                                 .ml(px(-6.))
                                 .debug_selector(move || format!("zenith-wp-extras-{ix}"))
                                 .child(div().w_0().h(height))
-                                .child(
-                                    div().flex_none().pl(px(6.)).child(
-                                        div()
-                                            .id(("wp-hook-pattern", ix))
-                                            .debug_selector(move || {
-                                                format!("zenith-wp-pattern-{ix}")
-                                            })
-                                            .tooltip(ZTooltip::text(PATTERN_HINT))
-                                            .child(Badge::new("pattern", Tone::Neutral)),
-                                    ),
-                                )
+                                .when(hook.pattern, |extras| {
+                                    extras.child(
+                                        div().flex_none().pl(px(6.)).child(
+                                            div()
+                                                .id(("wp-hook-pattern", ix))
+                                                .debug_selector(move || {
+                                                    format!("zenith-wp-pattern-{ix}")
+                                                })
+                                                .tooltip(ZTooltip::text(PATTERN_HINT))
+                                                .child(Badge::new("pattern", Tone::Neutral)),
+                                        ),
+                                    )
+                                })
                                 .child(
                                     div().flex_none().ml_auto().pl(px(12.)).child(
                                         div()
@@ -1213,13 +1265,13 @@ impl WpHooksPanel {
                 item(format!("def-{name}-{}-{line}-{ordinal}", path.display()).into())
                     .pl(px(44.))
                     .aria_label(self.row_label(ix))
-                    .tooltip(self.jump_tooltip(path, line))
+                    .tooltip(self.jump_tooltip(path, line, None))
                     .child(icon(IconName::ArrowUpRight, Color::Muted))
                     .child(
                         div().flex_none().child(
                             Label::new(call)
                                 .size(LabelSize::Custom(T::FS_SMALL))
-                                .color(Color::Muted),
+                                .color(muted()),
                         ),
                     )
                     .child(div().flex_1())
@@ -1258,7 +1310,7 @@ impl WpHooksPanel {
                 item(format!("listener-{name}-{}-{line}-{ordinal}", path.display()).into())
                     .pl(px(44.))
                     .aria_label(self.row_label(ix))
-                    .tooltip(self.jump_tooltip(path, line))
+                    .tooltip(self.jump_tooltip(path, line, Some(callback)))
                     .child(if *closure {
                         icon(IconName::Code, Color::Muted)
                     } else {
@@ -1318,6 +1370,20 @@ fn contains_ignoring_case(haystack: &str, needle: &str) -> bool {
             .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
+/// A project's text as a tooltip says it: bounded, with nothing hidden in it.
+fn tooltip_part(text: &str) -> String {
+    truncate_and_trailoff(&visible_text(text), 200)
+}
+
+/// A hook row's whole name, and its source, which a narrow row may hide.
+fn name_tooltip(hook: &HookSummary) -> String {
+    let name = tooltip_part(&hook.name);
+    match &hook.source {
+        Some(source) => format!("{name} \u{b7} {}", tooltip_part(source)),
+        None => name,
+    }
+}
+
 fn number(count: usize) -> String {
     format_number_with_commas(count as u128)
 }
@@ -1364,12 +1430,12 @@ fn loading_footer(cx: &App) -> impl IntoElement + use<> {
         )
 }
 
-/// Says that the cap on files left some out.
-fn cap_line(cx: &App) -> impl IntoElement + use<> {
+/// Says that a cap left files out.
+fn cap_line(notice: &'static str, cx: &App) -> impl IntoElement + use<> {
     h_flex()
         .id("wp-hooks-cap")
         .role(Role::Status)
-        .aria_label(CAP_NOTICE)
+        .aria_label(notice)
         .debug_selector(|| "zenith-wp-cap".into())
         .flex_none()
         .min_h(rems(30. / 16.))
@@ -1379,7 +1445,7 @@ fn cap_line(cx: &App) -> impl IntoElement + use<> {
         .border_color(T::separator_for(cx.theme()))
         .child(
             div().min_w_0().child(
-                Label::new(CAP_NOTICE)
+                Label::new(notice)
                     .size(LabelSize::Custom(T::FS_SMALL))
                     .color(Color::Muted),
             ),
@@ -1604,6 +1670,7 @@ impl Render for WpHooksPanel {
             .child(
                 v_flex()
                     .id("wp-hooks-list")
+                    .debug_selector(|| "zenith-wp-list".into())
                     .role(Role::Tree)
                     .aria_label("Hooks")
                     .track_focus(&self.list_focus)
@@ -1612,15 +1679,24 @@ impl Render for WpHooksPanel {
                     .min_h_0()
                     .child(self.render_list(cx)),
             )
-            .when(self.capped, |panel| panel.child(cap_line(cx)))
+            .when(self.capped, |panel| {
+                let notice = if self.over_hook_cap {
+                    HOOK_CAP_NOTICE
+                } else {
+                    CAP_NOTICE
+                };
+                panel.child(cap_line(notice, cx))
+            })
             .map(|panel| {
                 if loading {
                     panel.child(loading_footer(cx))
                 } else if indexed {
                     panel.child(
-                        div()
-                            .debug_selector(|| "zenith-wp-footer".into())
-                            .child(ToolFooter::new(self.footer_text()).hint(["↑↓", "⏎"], "jump")),
+                        div().debug_selector(|| "zenith-wp-footer".into()).child(
+                            ToolFooter::new(self.footer_text())
+                                .warning(self.capped || self.unread.is_some())
+                                .hint(["↑↓", "⏎"], "jump"),
+                        ),
                     )
                 } else {
                     panel
@@ -2850,6 +2926,58 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_pattern_name_is_not_cut_while_there_is_room_beside_it(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        fixture.panel.update(cx, |panel, cx| {
+            {
+                let mut index = panel.index.write().unwrap();
+                index.add_root(Path::new("/p"));
+                // Long, so that losing a fraction of itself is losing whole pixels.
+                index.index_source(
+                    PathBuf::from("/p/wp-content/plugins/acme-toolkit/a.php"),
+                    &format!(
+                        "<?php\ndo_action('zz_a_long{}_' . $x);\n",
+                        "_name".repeat(24)
+                    ),
+                );
+            }
+            panel.index_changed(cx);
+            panel.set_search_query("zz_a_long".into(), cx);
+        });
+        open_panel(&fixture, cx);
+        let mut name_at = |width: f32| {
+            fixture.workspace.update_in(cx, |workspace, window, cx| {
+                let size = workspace::dock::PanelSizeState {
+                    size: Some(px(width)),
+                    flex: None,
+                };
+                assert!(workspace.set_panel_size_state::<WpHooksPanel>(size, window, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let row = cx.debug_bounds("zenith-wp-row-0").expect("row").size.width;
+            assert!(
+                row > px(width - 20.) && row <= px(width),
+                "{row:?} at {width}"
+            );
+            cx.debug_bounds("zenith-wp-name-0")
+                .expect("name")
+                .size
+                .width
+        };
+        let whole = name_at(1800.);
+        // Wide enough for the name and the count, with room to spare.
+        for width in (0..=30).map(|step| whole.as_f32() + 140. + step as f32 * 10.) {
+            let name = name_at(width);
+            assert_eq!(name, whole, "the name is cut in a {width} px panel");
+        }
+    }
+
+    #[gpui::test]
     async fn a_pattern_row_is_marked_and_a_short_one_is_not_counted(cx: &mut TestAppContext) {
         let (fixture, cx) = fixture(cx).await;
         fixture.panel.update(cx, |panel, cx| {
@@ -3139,6 +3267,214 @@ mod tests {
         let cap = cx.debug_bounds("zenith-wp-cap").expect("the line");
         let footer = cx.debug_bounds("zenith-wp-footer").expect("the footer");
         assert!(cap.bottom() <= footer.top());
+    }
+
+    fn draw_at(fixture: &Fixture, width: f32, cx: &mut VisualTestContext) {
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            let size = workspace::dock::PanelSizeState {
+                size: Some(px(width)),
+                flex: None,
+            };
+            assert!(workspace.set_panel_size_state::<WpHooksPanel>(size, window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn hover(selector: &'static str, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(selector).expect(selector).center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    async fn an_ordinary_source_is_whole_or_absent(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        fixture.panel.update(cx, |panel, cx| {
+            {
+                let mut index = panel.index.write().unwrap();
+                index.add_root(Path::new("/p"));
+                index.index_source(
+                    PathBuf::from("/p/wp-content/plugins/acme-toolkit/a.php"),
+                    "<?php\ndo_action('zz_a_long_ordinary_hook_name');\n",
+                );
+            }
+            panel.index_changed(cx);
+            panel.set_search_query("zz_a_long".into(), cx);
+        });
+        open_panel(&fixture, cx);
+        draw_at(&fixture, 800., cx);
+        let whole = cx.debug_bounds("zenith-wp-source-0").expect("source").size;
+        for width in [240., 268., 320., 360., 420., 480., 600.] {
+            draw_at(&fixture, width, cx);
+            let row = cx.debug_bounds("zenith-wp-row-0").expect("row");
+            let source = cx.debug_bounds("zenith-wp-source-0").expect("source");
+            let shown = source.top() < row.top() + px(12.);
+            if shown {
+                assert_eq!(source.size, whole, "the source is cut at {width}");
+                assert!(source.right() <= row.right(), "at {width}");
+            }
+            if width == 268. {
+                assert!(!shown, "the name comes first");
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn a_hook_name_and_a_callback_are_said_on_hover(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        open_panel(&fixture, cx);
+        draw_at(&fixture, 460., cx);
+        hover("zenith-wp-name-0", cx);
+        assert!(cx.debug_bounds("zenith-tooltip-zz_alpha").is_some());
+
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.toggle_expand("zz_alpha", cx));
+        draw_at(&fixture, 460., cx);
+        hover("zenith-wp-callback-2", cx);
+        assert!(cx.debug_bounds("zenith-wp-jump").is_some());
+        assert!(cx.debug_bounds("zenith-wp-jump-callback").is_some());
+    }
+
+    #[test]
+    fn a_tooltip_shows_what_would_hide_or_reorder_text() {
+        let text = tooltip_part("a\u{202e}b\u{2066}c\u{200b}d\u{2029}e");
+        for hidden in ['\u{202e}', '\u{2066}', '\u{200b}', '\u{2029}'] {
+            assert!(!text.contains(hidden), "{text:?}");
+        }
+        assert!(text.contains("\\u{202e}"), "{text}");
+    }
+
+    #[gpui::test]
+    async fn a_hook_name_says_its_source_too_on_hover(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        fixture.panel.update(cx, |panel, cx| {
+            {
+                let mut index = panel.index.write().unwrap();
+                index.add_root(Path::new("/p"));
+                index.index_source(
+                    PathBuf::from("/p/wp-content/plugins/acme-toolkit/a.php"),
+                    "<?php\ndo_action('zz_from_a_plugin');\n",
+                );
+            }
+            panel.index_changed(cx);
+            panel.set_search_query("zz_from".into(), cx);
+        });
+        open_panel(&fixture, cx);
+        draw_at(&fixture, 460., cx);
+        hover("zenith-wp-name-0", cx);
+        assert!(
+            cx.debug_bounds("zenith-tooltip-zz_from_a_plugin \u{b7} acme-toolkit")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_tooltip_of_a_long_name_is_bounded_and_one_line() {
+        let text = tooltip_part(&format!("a\n{}", "b".repeat(10_000)));
+        assert!(text.chars().count() <= 201, "{}", text.len());
+        assert!(!text.contains('\n'));
+    }
+
+    #[gpui::test]
+    async fn incomplete_results_mark_the_footer_with_a_warning(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        open_panel(&fixture, cx);
+        a11y_tree(cx);
+        assert!(cx.debug_bounds("zenith-footer-warning").is_none());
+        change_index(&fixture.panel, cx, |index| {
+            index.mark_unread(PathBuf::from("/p/big.php"))
+        });
+        let tree = a11y_tree(cx);
+        assert!(cx.debug_bounds("zenith-footer-warning").is_some());
+        assert!(
+            tree.contains("\"1 file unread \u{b7} 2 of 20 hooks \u{b7} 1 file\""),
+            "{tree}"
+        );
+        assert!(
+            tree.contains("Warning: the results are incomplete"),
+            "{tree}"
+        );
+
+        change_index(&fixture.panel, cx, |index| {
+            index.remove_file(Path::new("/p/big.php"));
+            index.capped.insert(PathBuf::from("/p/last.php"));
+        });
+        a11y_tree(cx);
+        assert!(cx.debug_bounds("zenith-footer-warning").is_some());
+        assert_eq!(
+            fixture.panel.read_with(cx, |panel, _| panel.footer_text()),
+            "Limit reached \u{b7} 2 of 20 hooks \u{b7} 1 file"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_hook_limit_is_said_and_cleared(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        open_panel(&fixture, cx);
+        let extra = PathBuf::from("/p/q.php");
+        fixture.panel.update(cx, |panel, cx| {
+            {
+                let mut index = panel.index.write().unwrap();
+                *index = WordPressIndex::with_hook_cap(1);
+                index.index_source(PathBuf::from("/p/p.php"), "<?php\ndo_action('zz_one');\n");
+                index.index_source(extra.clone(), "<?php\ndo_action('zz_two');\n");
+                assert_eq!(index.capped.len(), 1, "the file over the limit is recorded");
+            }
+            panel.index_changed(cx);
+        });
+        assert!(a11y_tree(cx).contains("Too many PHP files or hooks: the rest are not indexed."));
+
+        // A later re-index that fits takes the notice away.
+        change_index(&fixture.panel, cx, |index| {
+            index.remove_file(Path::new("/p/p.php"));
+            index.index_source(extra.clone(), "<?php\ndo_action('zz_two');\n");
+            assert_eq!(index.capped.len(), 0);
+        });
+        a11y_tree(cx);
+        assert!(cx.debug_bounds("zenith-wp-cap").is_none());
+
+        change_index(&fixture.panel, cx, |index| {
+            index.index_source(PathBuf::from("/p/p.php"), "<?php\ndo_action('zz_one');\n");
+            assert_eq!(index.over_hook_cap.len(), 1);
+            index.remove_dir(Path::new("/p"));
+            assert_eq!(index.over_hook_cap.len(), 0);
+        });
+    }
+
+    #[gpui::test]
+    async fn the_empty_card_is_in_the_middle(cx: &mut TestAppContext) {
+        let (panel, cx) = bare(WordPressIndex::new(), DockPosition::Right, cx);
+        a11y_tree(cx);
+        let card = cx.debug_bounds("zenith-wp-empty").expect("card");
+        let list = cx.debug_bounds("zenith-wp-list").expect("list");
+        assert!(
+            (card.center().y - list.center().y).abs() < px(2.),
+            "{card:?} in {list:?}"
+        );
+        drop(panel);
+    }
+
+    #[gpui::test]
+    async fn muted_text_on_the_selected_row_is_made_readable(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        open_panel(&fixture, cx);
+        a11y_tree(cx);
+        fixture.panel.read_with(cx, |panel, _| {
+            let colors = panel.quiet_colors.borrow();
+            assert!(
+                matches!(colors.get(&0), Some(Color::Custom(_))),
+                "{colors:?}"
+            );
+        });
     }
 
     #[gpui::test]
