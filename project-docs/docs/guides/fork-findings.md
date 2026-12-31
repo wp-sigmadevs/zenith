@@ -805,3 +805,13 @@ caffeinate -i ./script/bundle-mac aarch64-apple-darwin
 - **Icon files need a name in `IconName`,** also when they are used by path: `test_no_dangling_icons` in `crates/icons` fails otherwise, and only that crate's tests show it.
 - **Computer use in the background:** the window draws only at the next input, so a screenshot is one step behind. Click an empty part of the editor first. In-app menus did not open this way; set the test profile's `settings.json` instead.
 - **Problems docks only at the bottom** (`set_position` does nothing); TODO also docks at the side, where its toolbar rows scroll out of sight.
+
+## Panels on screen, focus in one frame, red proofs (2026-12-31, office)
+
+- **Focus that the workspace rescues comes a frame late.** When a focused element disappears, the lost-focus handler (`crates/workspace/src/workspace.rs:2040`) moves the focus inside a draw and schedules no new frame. A panel that drops a focused button must move the focus itself in the same frame.
+- **App notices are process-wide.** Tests that count them must take turns, or they fail only when they run in parallel.
+- **`focus_ring` reaches 3 px past its element** (`crates/zenith_ui/src/focus.rs:58`), so a test click "beside" a chip can still hit it.
+- **cargo prints test binaries as `target/debug/build/<crate>/…` now.** The red-proof workflow lost the crate names until its parsing followed.
+- **A "clips when narrow" badge row reads as a bug on screen.** "PATT" and a missing PAGE passed every test, because the tests measured only the name's share. Assert that each badge is whole or absent.
+- **Starting the app twice with one `--user-data-dir` does nothing:** the second start does not hand its folder to the first. Quit, then start with the next project; the earlier windows come back too.
+- **A background window takes its first click only as activation.** Click twice, and grab a dock's edge on the panel's own first pixel.
