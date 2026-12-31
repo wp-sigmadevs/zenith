@@ -10,6 +10,13 @@
 | Upstream lines | 0 |
 | Crates | `zenith_laravel` (existing), `zenith_php_tools` (existing: completion detail, chunk 27.6) |
 
+> **Status (2026-12-31):** Framework panels part two (rounds 1 and 2 of [the plan](feedback/2026-12-30-framework-panels-part-two-plan.md)): built, on-screen check against the boards still open. Sections 2 and 5 describe the code before the build.
+>
+> - Implemented in `crates/zenith_laravel`; settings `zenith.laravel.enabled`, `zenith.laravel.dock` (default `right`).
+> - Built: header with options menu, filter, re-index, All / Web / API chips, Routes and Views tabs, columns, all routes including groups and resources, loading and empty states, footer, route icon, default width 620.
+> - Deviations: routes are read from the route files, not `route:list`. Enter opens the route line, footer "open route".
+> - Not built: chunks 27.2 to 27.6 (controller action, `route:list`, Artisan, Keys, completion detail).
+
 Verified against `/Users/radiustheme/GithubRepos/zed`, branch `develop` @ `e18075c028`. Names: UI-00-01-NAMES.md. Errata patterns (ERRATA-UI-00-01.md) apply: `FontWeight` via `gpui::FontWeight`; key tests on buttons add a `KeyUpEvent`; settings test init `let store = SettingsStore::test(cx); cx.set_global(store);`.
 
 ## 1. Target (what the board shows)

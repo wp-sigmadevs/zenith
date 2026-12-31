@@ -7,10 +7,11 @@
 //! routes. `.env` and `config/` are left alone: nothing consumes them, and `.env` holds secrets.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, PoisonError, RwLock, RwLockWriteGuard},
+    time::Duration,
 };
 
 use gpui::{
@@ -22,7 +23,7 @@ use project::{
 };
 use settings::{RegisterSetting, Settings, SettingsContent, SettingsStore};
 use util::{paths::PathStyle, rel_path::RelPath};
-use workspace::Workspace;
+use workspace::{Workspace, dock::DockPosition};
 use worktree::{Snapshot, Worktree};
 use zenith_php_tools::{
     StringCompletionSource, add_string_completions, read_regular, worktree_trusted,
@@ -30,7 +31,7 @@ use zenith_php_tools::{
 
 use crate::{
     FileRoutes, LaravelIndex, LaravelPanel, ToggleLaravelPanel,
-    laravel_panel::{Reindex, read_index},
+    laravel_panel::{Lists, Reindex, read_index},
     route_name_prefix,
     route_scan::api_prefix,
 };
@@ -51,6 +52,9 @@ const MAX_ROUTE_FILE_BYTES: usize = 1024 * 1024;
 /// closed workspace stops the work between rounds.
 const FILES_PER_BATCH: usize = 500;
 
+/// The panel gets a new list at the end of the work and at most this often before that.
+const PANEL_REFRESH: Duration = Duration::from_millis(500);
+
 /// The most files of each kind indexed per worktree.
 #[derive(Clone, Copy)]
 struct Caps {
@@ -66,17 +70,23 @@ const CAPS: Caps = Caps {
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
 pub struct LaravelSettings {
     pub enabled: bool,
+    /// Where the tool window docks.
+    pub dock: DockPosition,
 }
 
 impl Settings for LaravelSettings {
     fn from_settings(content: &SettingsContent) -> Self {
+        let laravel = content
+            .zenith
+            .as_ref()
+            .and_then(|zenith| zenith.laravel.as_ref());
         Self {
-            enabled: content
-                .zenith
-                .as_ref()
-                .and_then(|zenith| zenith.laravel.as_ref())
-                .and_then(|laravel| laravel.enabled)
-                .unwrap_or(true),
+            enabled: laravel.and_then(|laravel| laravel.enabled).unwrap_or(true),
+            dock: match laravel.and_then(|laravel| laravel.dock) {
+                Some(settings::DockPosition::Left) => DockPosition::Left,
+                Some(settings::DockPosition::Bottom) => DockPosition::Bottom,
+                Some(settings::DockPosition::Right) | None => DockPosition::Right,
+            },
         }
     }
 }
@@ -111,9 +121,13 @@ struct Wiring {
     scans: HashMap<WorktreeId, Task<()>>,
     /// Worktrees found to be Laravel, with their root.
     laravel: HashMap<WorktreeId, Arc<Path>>,
+    /// Those of them whose files are not all listed yet.
+    unlisted: HashSet<WorktreeId>,
     /// Files waiting for the worker: `true` = (re)index, `false` = forget.
     pending: HashMap<PathBuf, bool>,
     worker: Option<Task<()>>,
+    /// [`PANEL_REFRESH`]; a test shortens it, as its clock does not move during a job.
+    publish_every: Duration,
     /// Roots removed while the worker was busy: its running batch may have put their files back,
     /// so they are forgotten again once it is done.
     stale_roots: Vec<Arc<Path>>,
@@ -155,8 +169,10 @@ impl Wiring {
             panel: None,
             scans: HashMap::new(),
             laravel: HashMap::new(),
+            unlisted: HashSet::new(),
             pending: HashMap::new(),
             worker: None,
+            publish_every: PANEL_REFRESH,
             stale_roots: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -207,12 +223,13 @@ impl Wiring {
             }
             // The snapshot is taken in the same step that starts following the worktree's
             // changes, so no update falls in between.
-            let Ok(snapshot) = this.update(cx, |this, cx| {
+            let Ok((id, snapshot)) = this.update(cx, |this, cx| {
                 let (id, snapshot) =
                     worktree.read_with(cx, |worktree, _| (worktree.id(), worktree.snapshot()));
                 this.laravel.insert(id, root);
+                this.unlisted.insert(id);
                 this.ensure_panel(cx);
-                snapshot
+                (id, snapshot)
             }) else {
                 return;
             };
@@ -220,8 +237,24 @@ impl Wiring {
                 .background_spawn(async move { indexable_files(&snapshot, CAPS) })
                 .await;
             // Changes that arrived while listing are newer than the listing.
-            this.update(cx, |this, cx| this.queue(files, false, cx))
-                .ok();
+            if this
+                .update(cx, |this, cx| this.queue(files, false, cx))
+                .is_err()
+            {
+                return;
+            }
+            // A folder still being scanned has more to come, as changes.
+            let scan = worktree.read_with(cx, |worktree, _| {
+                worktree.as_local().map(|local| local.scan_complete())
+            });
+            if let Some(scan) = scan {
+                scan.await;
+            }
+            this.update(cx, |this, cx| {
+                this.unlisted.remove(&id);
+                this.end_loading(cx);
+            })
+            .ok();
         })
     }
 
@@ -232,7 +265,11 @@ impl Wiring {
         let workspace = self.workspace.clone();
         let index = self.index.clone();
         let panel = self.window.update(cx, |_, window, cx| {
-            let panel = cx.new(|cx| LaravelPanel::new(workspace.clone(), index, cx));
+            let panel = cx.new(|cx| {
+                let mut panel = LaravelPanel::new(workspace.clone(), index, cx);
+                panel.loading = true;
+                panel
+            });
             workspace
                 .update(cx, |workspace, cx| {
                     workspace.add_panel(panel.clone(), window, cx)
@@ -250,7 +287,13 @@ impl Wiring {
     /// Reads every trusted folder again. What is indexed stays listed meanwhile.
     fn reindex(&mut self, cx: &mut Context<Self>) {
         self.scans.clear();
+        // A dropped scan never takes its folder off this list.
+        self.unlisted.clear();
         self.refresh(cx);
+        // With nothing started again there is nothing left to wait for.
+        if self.scans.is_empty() {
+            self.end_loading(cx);
+        }
     }
 
     fn on_project_event(
@@ -263,13 +306,13 @@ impl Wiring {
             project::Event::WorktreeAdded(_) => self.refresh(cx),
             project::Event::WorktreeRemoved(id) => {
                 self.scans.remove(id);
+                self.unlisted.remove(id);
                 if let Some(root) = self.laravel.remove(id) {
                     self.pending.retain(|path, _| !path.starts_with(&root));
                     write_index(&self.index).remove_dir(&root);
-                    if self.worker.is_some() {
-                        self.stale_roots.push(root);
-                    }
-                    self.notify_panel(cx);
+                    // The worker forgets it once more, after a running batch, and lists anew.
+                    self.stale_roots.push(root);
+                    self.start_worker(cx);
                 }
             }
             project::Event::WorktreeUpdatedEntries(id, changes) => {
@@ -326,31 +369,64 @@ impl Wiring {
                 self.pending.entry(path).or_insert(live);
             }
         }
-        if self.pending.is_empty() || self.worker.is_some() {
+        if !self.pending.is_empty() {
+            self.start_worker(cx);
+        }
+    }
+
+    /// The one worker: indexes what waits, round by round, and hands the panel its list, both
+    /// read in the background.
+    fn start_worker(&mut self, cx: &mut Context<Self>) {
+        if self.worker.is_some() {
             return;
         }
         let index = self.index.clone();
+        let publish_every = self.publish_every;
         self.worker = Some(cx.spawn(async move |this, cx| {
+            let mut published = cx.background_executor().now();
+            // The index holds something the panel has not been given.
+            let mut unpublished = false;
             loop {
-                let Ok(job) = this.update(cx, |this, cx| this.next_batch(cx)) else {
+                let Ok(job) = this.update(cx, |this, cx| this.next_batch(unpublished, cx)) else {
                     return;
                 };
-                let Some((batch, roots)) = job else {
+                let Some((batch, roots, last)) = job else {
                     return;
                 };
+                let now = cx.background_executor().now();
+                let publish = last || now.duration_since(published) >= publish_every;
                 let index = index.clone();
-                cx.background_spawn(async move { apply_changes(&index, batch, &roots, CAPS) })
+                let lists = cx
+                    .background_spawn(async move {
+                        apply_changes(&index, batch, &roots, CAPS);
+                        publish.then(|| Lists::read(&index))
+                    })
                     .await;
+                unpublished = lists.is_none();
+                if let Some(lists) = lists {
+                    // After the round: a long one must not make the next one publish again.
+                    published = cx.background_executor().now();
+                    let handed = this.update(cx, |this, cx| {
+                        if let Some(panel) = &this.panel {
+                            panel.update(cx, |panel, cx| panel.set_lists(lists, cx));
+                        }
+                    });
+                    if handed.is_err() {
+                        return;
+                    }
+                }
             }
         }));
     }
 
     /// The worker's next round: up to [`FILES_PER_BATCH`] waiting files that lie under a folder
-    /// still in the project, with those folders. `None` ends the worker.
+    /// still in the project, those folders, and whether nothing waits after it. `None` ends the
+    /// worker; while the panel is behind, an empty round comes first.
     fn next_batch(
         &mut self,
+        unpublished: bool,
         cx: &mut Context<Self>,
-    ) -> Option<(HashMap<PathBuf, bool>, Vec<Arc<Path>>)> {
+    ) -> Option<(HashMap<PathBuf, bool>, Vec<Arc<Path>>, bool)> {
         // Forget before taking more, so a re-added folder's files are queued after it.
         let stale = std::mem::take(&mut self.stale_roots);
         if !stale.is_empty() {
@@ -359,8 +435,6 @@ impl Wiring {
                 index.remove_dir(root);
             }
         }
-        // The previous round's results are in the index now.
-        self.notify_panel(cx);
         let roots: Vec<Arc<Path>> = self.laravel.values().cloned().collect();
         let paths: Vec<PathBuf> = self.pending.keys().take(FILES_PER_BATCH).cloned().collect();
         let mut batch = HashMap::new();
@@ -370,19 +444,25 @@ impl Wiring {
                 batch.insert(path, live);
             }
         }
-        if batch.is_empty() && self.pending.is_empty() {
+        if batch.is_empty() && self.pending.is_empty() && stale.is_empty() && !unpublished {
             // Detached on purpose: this task is the worker, and it ends right here.
             if let Some(worker) = self.worker.take() {
                 worker.detach();
             }
+            self.end_loading(cx);
             return None;
         }
-        Some((batch, roots))
+        let last = self.pending.is_empty();
+        Some((batch, roots, last))
     }
 
-    fn notify_panel(&self, cx: &mut Context<Self>) {
-        if let Some(panel) = &self.panel {
-            panel.update(cx, |panel, cx| panel.index_changed(cx));
+    /// Once nothing is being listed or indexed, an empty list in the panel is really empty.
+    fn end_loading(&self, cx: &mut Context<Self>) {
+        if self.unlisted.is_empty()
+            && self.worker.is_none()
+            && let Some(panel) = &self.panel
+        {
+            panel.update(cx, |panel, cx| panel.loaded(cx));
         }
     }
 }
@@ -603,6 +683,7 @@ mod tests {
         content.zenith = Some(settings::settings_content::ZenithSettingsContent {
             laravel: Some(settings::settings_content::ZenithLaravelSettingsContent {
                 enabled: Some(false),
+                dock: None,
             }),
             ..Default::default()
         });
@@ -940,6 +1021,35 @@ mod tests {
         assert_eq!(route_names(&index), ["a"]);
     }
 
+    /// A half-typed read has nothing good to keep, so the next one takes its place.
+    #[test]
+    fn test_a_second_half_typed_save_replaces_a_half_typed_first_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = RwLock::new(LaravelIndex::new());
+        save(&index, dir.path(), "routes/web.php", HALF_TYPED);
+        save(
+            &index,
+            dir.path(),
+            "routes/web.php",
+            "<?php\nRoute::get('/a', 'C@a')->name('a');\nRoute::get('/b', 'C@b')->name('b');\nRoute::get('/x', [C::class, 'x');\n",
+        );
+        assert_eq!(route_names(&index), ["a", "b"]);
+    }
+
+    #[test]
+    fn test_api_route_names_are_completed_when_the_prefix_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = RwLock::new(LaravelIndex::new());
+        write(
+            dir.path(),
+            "bootstrap/app.php",
+            "<?php\nreturn A::configure()->withRouting(api: __DIR__.'/../routes/api.php', apiPrefix: env('P'))->create();\n",
+        );
+        save(&index, dir.path(), "routes/api.php", &route_source("a"));
+        assert_eq!(read_index(&index).route_completions(""), ["a"]);
+        assert!(read_index(&index).all_routes().is_empty());
+    }
+
     /// The kept list has its addresses from the prefix of the time, so it is not kept past it.
     #[test]
     fn test_a_half_typed_file_is_not_kept_under_a_prefix_that_changed() {
@@ -1017,6 +1127,19 @@ mod tests {
         trust_store: bool,
         laravel: bool,
     ) -> Env {
+        let mut tree = laravel_tree();
+        if !laravel {
+            tree.as_object_mut().unwrap().remove("artisan");
+        }
+        setup_with(cx, settings, trust_store, tree).await
+    }
+
+    async fn setup_with(
+        cx: &mut TestAppContext,
+        settings: serde_json::Value,
+        trust_store: bool,
+        tree: Value,
+    ) -> Env {
         let app_state = cx.update(|cx| {
             let app_state = workspace::AppState::test(cx);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
@@ -1034,10 +1157,6 @@ mod tests {
             app_state
         });
         let dir = tempfile::tempdir().unwrap();
-        let mut tree = laravel_tree();
-        if !laravel {
-            tree.as_object_mut().unwrap().remove("artisan");
-        }
         write_tree(dir.path(), &tree);
         app_state
             .fs
@@ -1488,6 +1607,149 @@ mod tests {
             assert!(
                 !read_index(&wiring.index).contains_file(&env.dir.path().join("routes/web.php"))
             );
+        });
+    }
+
+    /// Two rounds of files: one list, built once both are in.
+    #[gpui::test]
+    async fn test_the_list_is_built_once_for_a_round_of_changes(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "laravel": { "enabled": false } }), false, true).await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let (id, root) = project.read_with(cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().unwrap().read(cx);
+            (worktree.id(), worktree.abs_path())
+        });
+        // A view is a path only, so these need not exist.
+        let files: Vec<(PathBuf, bool)> = (0..600)
+            .map(|n| (root.join(format!("resources/views/v{n}.blade.php")), true))
+            .collect();
+        let panel = wiring.update(cx, |wiring, cx| {
+            wiring.laravel.insert(id, root);
+            wiring.ensure_panel(cx);
+            wiring.panel.clone().expect("panel")
+        });
+        panel.read_with(cx, |panel, _| {
+            assert_eq!((panel.published, panel.loading), (0, true));
+        });
+        wiring.update(cx, |wiring, cx| wiring.queue(files, false, cx));
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| {
+            panel.set_tab(crate::LaravelPanelTab::Views, cx);
+            assert_eq!((panel.published, panel.loading), (1, false));
+            assert_eq!(panel.rows.len(), 600);
+        });
+    }
+
+    /// The list is not read where the folder is removed, on the main thread, but by the worker.
+    #[gpui::test]
+    async fn test_a_removed_worktree_is_listed_anew_in_the_background(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false, true).await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        cx.run_until_parked();
+        let id = project.read_with(cx, |project, cx| {
+            project.worktrees(cx).next().unwrap().read(cx).id()
+        });
+
+        project.update(cx, |project, cx| project.remove_worktree(id, cx));
+        panel.read_with(cx, |panel, _| assert_eq!(panel.rows.len(), 2));
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| assert!(panel.rows.is_empty()));
+    }
+
+    #[gpui::test]
+    async fn test_loading_lasts_while_a_folder_is_being_listed(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "laravel": { "enabled": false } }), false, true).await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let (panel, id) = wiring.update(cx, |wiring, cx| {
+            wiring.ensure_panel(cx);
+            let id = wiring.project.read(cx).worktrees(cx).next().unwrap();
+            let id = id.read(cx).id();
+            wiring.unlisted.insert(id);
+            (wiring.panel.clone().expect("panel"), id)
+        });
+        // Another folder's files are indexed and listed meanwhile.
+        queue_web(&wiring, &project, &env, cx);
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!((panel.published, panel.loading), (1, true));
+        });
+
+        wiring.update(cx, |wiring, cx| {
+            wiring.unlisted.remove(&id);
+            wiring.end_loading(cx);
+        });
+        panel.read_with(cx, |panel, _| assert!(!panel.loading));
+    }
+
+    #[gpui::test]
+    async fn test_reindex_with_the_setting_off_ends_loading(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "laravel": { "enabled": false } }), false, true).await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let panel = wiring.update(cx, |wiring, cx| {
+            wiring.ensure_panel(cx);
+            let worktree = wiring.project.read(cx).worktrees(cx).next().unwrap();
+            let id = worktree.read(cx).id();
+            // A scan that has not listed its files yet.
+            wiring.scans.insert(id, Task::ready(()));
+            wiring.unlisted.insert(id);
+            wiring.panel.clone().expect("panel")
+        });
+        panel.read_with(cx, |panel, _| assert!(panel.loading));
+        wiring.update(cx, |wiring, cx| wiring.reindex(cx));
+        panel.read_with(cx, |panel, _| assert!(!panel.loading));
+        wiring.read_with(cx, |wiring, _| assert!(wiring.unlisted.is_empty()));
+    }
+
+    /// A job longer than the refresh time hands the panel what it has before it ends.
+    #[gpui::test]
+    async fn test_a_long_job_publishes_before_it_ends(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "laravel": { "enabled": false } }), false, true).await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let (id, root) = project.read_with(cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().unwrap().read(cx);
+            (worktree.id(), worktree.abs_path())
+        });
+        // A view is a path only, so these need not exist.
+        let files: Vec<(PathBuf, bool)> = (0..600)
+            .map(|n| (root.join(format!("resources/views/v{n}.blade.php")), true))
+            .collect();
+        let panel = wiring.update(cx, |wiring, cx| {
+            wiring.publish_every = Duration::ZERO;
+            wiring.laravel.insert(id, root);
+            wiring.ensure_panel(cx);
+            wiring.panel.clone().expect("panel")
+        });
+        panel.update(cx, |panel, cx| {
+            panel.set_tab(crate::LaravelPanelTab::Views, cx)
+        });
+        wiring.update(cx, |wiring, cx| wiring.queue(files, false, cx));
+        cx.run_until_parked();
+        // One list after the first 500 files, one at the end.
+        panel.read_with(cx, |panel, _| {
+            assert_eq!((panel.published, panel.rows.len()), (2, 600));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_loading_ends_when_there_is_nothing_to_index(cx: &mut TestAppContext) {
+        let tree = json!({ "artisan": "#!/usr/bin/env php\n" });
+        let env = setup_with(cx, json!({}), false, tree).await;
+        let (_, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!((panel.published, panel.loading), (0, false));
         });
     }
 }

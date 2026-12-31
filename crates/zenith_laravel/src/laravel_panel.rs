@@ -5,38 +5,43 @@ use gpui::{
     ParentElement, Pixels, Render, Role, ScrollStrategy, SharedString, Styled, Subscription,
     UniformListScrollHandle, WeakEntity, Window, px, uniform_list,
 };
+use settings::Settings as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use text::Point;
 use ui::prelude::*;
+use ui::utils::format_number_with_commas;
 use ui::{Color, IconName, Label, LabelCommon};
 use util::ResultExt as _;
-use workspace::dock::{DockPosition, Panel, PanelEvent};
+use workspace::dock::{DockPosition, Panel, PanelEvent, RailsActive, zenith_panel_menu};
 use workspace::{OpenOptions, Workspace};
 use zenith_ui::{
     EmptyState, FocusFilter, FocusNextControl, FocusPreviousControl, FocusRingExt as _, Pill,
-    TextField, Tone, ToolFooter, ToolWindowHeader, ZButton, ZButtonVariant, ZTab, ZTooltip,
-    tokens as T, tool_columns, tool_row,
+    Spinner, TextField, Tone, ToolFooter, ToolWindowHeader, ZButton, ZButtonVariant, ZTab,
+    ZTooltip, tokens as T, tool_columns, tool_row, tool_row_muted, tool_skeleton,
 };
 
-use super::{LaravelIndex, RouteDefinition, ViewDefinition};
+use super::{LaravelIndex, LaravelSettings, Listing, RouteEntry, ViewDefinition, sort_views};
+
+/// The name widths of the grey rows shown while nothing has been read yet (board 28).
+const SKELETON_WIDTHS: [f32; 9] = [110., 90., 130., 100., 120., 80., 140., 110., 95.];
 
 gpui::actions!(
     zenith_laravel,
     [
         /// Toggles focus on the Laravel panel.
         ToggleLaravelPanel,
-        /// Shows the named routes in the Laravel panel.
+        /// Shows the routes in the Laravel panel.
         ShowRoutes,
         /// Shows the views in the Laravel panel.
         ShowViews
     ]
 );
 
-/// Who a row is: a route's (name, file, line), a view's (dot name, file, 0). Two files can give
-/// the same name, so the name alone does not tell rows apart.
-type RowKey = (String, PathBuf, usize);
+/// Who a row is: a route's (name or empty, file, line, method, address), a view's (dot name,
+/// file, 0, empty, empty). Two files can give the same name, and unnamed routes have none.
+type RowKey = (String, PathBuf, usize, String, String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaravelPanelTab {
@@ -68,7 +73,78 @@ impl RouteChip {
 /// What a route shows and is searched by, worked out when the index changes.
 struct RouteText {
     uri: SharedString,
+    /// A dash for a route without a name.
+    name: SharedString,
     action: SharedString,
+}
+
+/// What the panel lists, read from the index. Made off the main thread when the index changes.
+pub(crate) struct Lists {
+    routes: Vec<RouteEntry>,
+    route_text: Vec<RouteText>,
+    views: Vec<ViewDefinition>,
+    web_routes: Option<PathBuf>,
+    web_count: usize,
+    api_count: usize,
+    /// Per chip, the routes whose address cannot be read.
+    unread: [usize; 3],
+}
+
+impl Lists {
+    pub(crate) fn read(index: &RwLock<LaravelIndex>) -> Self {
+        Self::sorted(Self::copy(index))
+    }
+
+    /// The index is locked for this long only.
+    fn copy(index: &RwLock<LaravelIndex>) -> Listing {
+        read_index(index).listing()
+    }
+
+    /// Files by path, each file's routes as written; views by name.
+    fn sorted(listing: Listing) -> Self {
+        let Listing {
+            mut route_files,
+            mut views,
+            web_routes,
+        } = listing;
+        route_files.sort_by(|a, b| a.0.cmp(&b.0));
+        sort_views(&mut views);
+        let unread = [RouteChip::All, RouteChip::Web, RouteChip::Api].map(|chip| {
+            route_files
+                .iter()
+                .filter(|(path, ..)| chip.holds(path))
+                .map(|(.., unplaced)| unplaced)
+                .sum::<usize>()
+        });
+        let routes: Vec<RouteEntry> = route_files
+            .into_iter()
+            .flat_map(|(_, routes, _)| routes)
+            .collect();
+        let count = |chip: RouteChip| {
+            routes
+                .iter()
+                .filter(|route| chip.holds(&route.file_path))
+                .count()
+        };
+        let (web_count, api_count) = (count(RouteChip::Web), count(RouteChip::Api));
+        let route_text = routes
+            .iter()
+            .map(|route| RouteText {
+                uri: uri_text(&route.uri).into(),
+                name: route.name.clone().unwrap_or_else(|| "–".into()).into(),
+                action: action_text(route.action.as_deref()).into(),
+            })
+            .collect();
+        Self {
+            routes,
+            route_text,
+            views,
+            web_routes,
+            web_count,
+            api_count,
+            unread,
+        }
+    }
 }
 
 /// The filter field of one tab; its placeholder and spoken name differ by tab.
@@ -90,9 +166,9 @@ pub struct LaravelPanel {
     search_query: String,
     active_tab: LaravelPanelTab,
     workspace: WeakEntity<Workspace>,
-    /// Every route and view of the index, sorted by name. Rebuilt when the index changes, not
-    /// per frame.
-    routes: Vec<RouteDefinition>,
+    /// Every route of the index, the files by path and each in the order written, and every view
+    /// by name. Replaced when the index changes, not rebuilt per frame.
+    routes: Vec<RouteEntry>,
     views: Vec<ViewDefinition>,
     /// Parallel to `routes`.
     route_text: Vec<RouteText>,
@@ -100,6 +176,8 @@ pub struct LaravelPanel {
     /// How many of `routes` are in routes/web.php and in routes/api.php.
     web_count: usize,
     api_count: usize,
+    /// As [`Lists::unread`], indexed by [`RouteChip`].
+    unread: [usize; 3],
     /// `routes/web.php`, when it was read.
     web_routes: Option<PathBuf>,
     /// Made on the first render, which has the window `new` lacks.
@@ -112,6 +190,20 @@ pub struct LaravelPanel {
     scroll_handle: UniformListScrollHandle,
     /// The chip row's, only to tell that the keyboard is on a chip; not a tab stop.
     chips_focus: FocusHandle,
+    /// The same for the buttons of the empty card.
+    empty_focus: FocusHandle,
+    /// The same for the filter row and the chips together.
+    controls_focus: FocusHandle,
+    /// The last frame had the empty card's "Open routes/web.php" button.
+    had_open_web: bool,
+    /// The first list has not arrived yet. Set by whoever indexes; never set again.
+    pub(crate) loading: bool,
+    /// How many lists the indexer has handed over.
+    #[cfg(test)]
+    pub(crate) published: usize,
+    /// The colour of each row's muted cell: a painted glyph's colour cannot be read back.
+    #[cfg(test)]
+    quiet_colors: std::cell::RefCell<std::collections::HashMap<usize, Color>>,
 }
 
 impl LaravelPanel {
@@ -125,6 +217,14 @@ impl LaravelPanel {
             list_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             forward_focus: None,
             chips_focus: cx.focus_handle(),
+            empty_focus: cx.focus_handle(),
+            controls_focus: cx.focus_handle(),
+            had_open_web: false,
+            #[cfg(test)]
+            quiet_colors: Default::default(),
+            loading: false,
+            #[cfg(test)]
+            published: 0,
             index,
             search_query: String::new(),
             active_tab: LaravelPanelTab::Routes,
@@ -135,6 +235,7 @@ impl LaravelPanel {
             chip: RouteChip::All,
             web_count: 0,
             api_count: 0,
+            unread: [0; 3],
             web_routes: None,
             filter: None,
             rows: Vec::new(),
@@ -145,35 +246,44 @@ impl LaravelPanel {
         panel
     }
 
-    /// The index changed (the indexer finished a round): take its routes and views again.
+    /// Reads the index on the spot; the indexer reads it in the background and calls
+    /// `set_lists`.
+    #[cfg(test)]
     pub(crate) fn index_changed(&mut self, cx: &mut Context<Self>) {
         self.reload();
         cx.notify();
     }
 
     fn reload(&mut self) {
-        let selected = self.selected_key();
+        self.replace_lists(Lists::read(&self.index));
+    }
+
+    /// The indexer has a new list.
+    pub(crate) fn set_lists(&mut self, lists: Lists, cx: &mut Context<Self>) {
+        #[cfg(test)]
         {
-            let index = read_index(&self.index);
-            self.routes = index.routes_sorted();
-            self.views = index.views_sorted();
-            self.web_routes = index.web_routes_file().map(Path::to_path_buf);
+            self.published += 1;
         }
-        let count = |chip: RouteChip| {
-            self.routes
-                .iter()
-                .filter(|route| chip.holds(&route.file_path))
-                .count()
-        };
-        (self.web_count, self.api_count) = (count(RouteChip::Web), count(RouteChip::Api));
-        self.route_text = self
-            .routes
-            .iter()
-            .map(|route| RouteText {
-                uri: uri_text(&route.uri).into(),
-                action: action_text(route.action.as_deref()).into(),
-            })
-            .collect();
+        self.replace_lists(lists);
+        cx.notify();
+    }
+
+    /// Nothing is being listed or indexed any more: an empty list is now really empty.
+    pub(crate) fn loaded(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            self.loading = false;
+            cx.notify();
+        }
+    }
+
+    fn replace_lists(&mut self, lists: Lists) {
+        let selected = self.selected_key();
+        self.routes = lists.routes;
+        self.route_text = lists.route_text;
+        self.views = lists.views;
+        self.web_routes = lists.web_routes;
+        (self.web_count, self.api_count) = (lists.web_count, lists.api_count);
+        self.unread = lists.unread;
         self.build_rows(selected);
     }
 
@@ -187,10 +297,13 @@ impl LaravelPanel {
         cx.notify();
     }
 
-    /// `set_tab` from the keyboard. The chips go with the Routes tab, so focus on one of them
-    /// moves to the list instead of being left on nothing.
+    /// `set_tab` from the keyboard. The chips and the empty card's buttons belong to their tab,
+    /// so focus on one of them moves to the list instead of being left on nothing.
     fn switch_tab(&mut self, tab: LaravelPanelTab, window: &mut Window, cx: &mut Context<Self>) {
-        if tab == LaravelPanelTab::Views && self.chips_focus.contains_focused(window, cx) {
+        if tab != self.active_tab
+            && (self.chips_focus.contains_focused(window, cx)
+                || self.empty_focus.contains_focused(window, cx))
+        {
             window.focus(&self.list_focus, cx);
         }
         self.set_tab(tab, cx);
@@ -221,11 +334,23 @@ impl LaravelPanel {
         Some(match self.active_tab {
             LaravelPanelTab::Routes => {
                 let route = &self.routes[ix];
-                (route.name.clone(), route.file_path.clone(), route.line)
+                (
+                    route.name.clone().unwrap_or_default(),
+                    route.file_path.clone(),
+                    route.line,
+                    route.method.clone(),
+                    route.uri.clone(),
+                )
             }
             LaravelPanelTab::Views => {
                 let view = &self.views[ix];
-                (view.dot_name.clone(), view.file_path.clone(), 0)
+                (
+                    view.dot_name.clone(),
+                    view.file_path.clone(),
+                    0,
+                    String::new(),
+                    String::new(),
+                )
             }
         })
     }
@@ -234,7 +359,13 @@ impl LaravelPanel {
         match self.active_tab {
             LaravelPanelTab::Routes => {
                 let route = &self.routes[ix];
-                (&route.name, &route.file_path, route.line) == (&key.0, &key.1, key.2)
+                (
+                    route.name.as_deref().unwrap_or(""),
+                    &route.file_path,
+                    route.line,
+                    &route.method,
+                    &route.uri,
+                ) == (key.0.as_str(), &key.1, key.2, &key.3, &key.4)
             }
             LaravelPanelTab::Views => {
                 let view = &self.views[ix];
@@ -258,7 +389,7 @@ impl LaravelPanel {
                 .enumerate()
                 .filter(|(_, (route, text))| {
                     chip.holds(&route.file_path)
-                        && (contains(&route.name)
+                        && (contains(route.name.as_deref().unwrap_or(""))
                             || contains(&text.uri)
                             || contains(route.action.as_deref().unwrap_or(""))
                             || contains(&text.action))
@@ -325,6 +456,18 @@ impl LaravelPanel {
     }
 
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        // A button that holds the keyboard, as Options or Hide, takes Enter for itself.
+        // A click on the padding around the filter or the chips leaves the keyboard on their
+        // wrapper, which is no button.
+        if !(self.focus_handle.is_focused(window)
+            || self.list_focus.is_focused(window)
+            || self.controls_focus.is_focused(window)
+            || self.chips_focus.is_focused(window)
+            || self.filter_focused(window, cx))
+        {
+            cx.propagate();
+            return;
+        }
         if let Some(ix) = self.selected {
             self.activate(ix, window, cx);
         }
@@ -435,17 +578,20 @@ impl LaravelPanel {
         }
     }
 
-    /// A row's element id: the file (and line) keep it unique when two files share a name.
+    /// A row's element id: file, line, column, method and address tell routes apart, the file
+    /// tells views apart.
     fn row_id(&self, ix: usize) -> SharedString {
         let row = self.rows[ix];
         match self.active_tab {
             LaravelPanelTab::Routes => {
                 let route = &self.routes[row];
                 format!(
-                    "route-{}-{}-{}",
-                    route.name,
+                    "route-{}-{}-{}-{}-{}",
                     route.file_path.display(),
-                    route.line
+                    route.line,
+                    route.column,
+                    route.method,
+                    route.uri
                 )
             }
             LaravelPanelTab::Views => {
@@ -463,11 +609,14 @@ impl LaravelPanel {
         let text = match self.active_tab {
             LaravelPanelTab::Routes => {
                 let route = &self.routes[row];
+                let name = route
+                    .name
+                    .as_ref()
+                    .map_or_else(|| "no name".to_string(), |name| format!("name {name}"));
                 format!(
-                    "Route {} {}, name {}, at {}:{}",
-                    route.method,
-                    route.uri,
-                    route.name,
+                    "Route {} {}, {name}, at {}:{}",
+                    method_words(route),
+                    self.route_text[row].uri,
                     file_name(&route.file_path),
                     route.line
                 )
@@ -516,16 +665,23 @@ impl LaravelPanel {
                 .buffer_font(cx)
                 .truncate()
         };
+        // A route's name and a view's file.
+        let quiet = |text: SharedString| {
+            let color = tool_row_muted(selected, cx);
+            #[cfg(test)]
+            self.quiet_colors.borrow_mut().insert(ix, color);
+            small(text, color)
+        };
         match self.active_tab {
             LaravelPanelTab::Routes => {
                 let route = &self.routes[row];
                 let text = &self.route_text[row];
-                let place = format!("{}:{}", file_name(&route.file_path), route.line);
+                let tooltip = tooltip_text(route);
                 let (background, foreground) = method_tone(&route.method).colors(cx.theme());
                 item(self.row_id(ix))
                     // The label already says the file and line.
                     .aria_description(format!("Action {}", text.action))
-                    .tooltip(ZTooltip::text(place))
+                    .tooltip(ZTooltip::text(tooltip))
                     .child(
                         // The method is spelled out; the colour only adds to it. The kit
                         // `Badge` takes no width, and the board's badges are all 56 px.
@@ -552,7 +708,7 @@ impl LaravelPanel {
                     .child(
                         name_cell()
                             .debug_selector(move || format!("zenith-laravel-name-{ix}"))
-                            .child(small(route.name.clone().into(), Color::Muted)),
+                            .child(quiet(text.name.clone())),
                     )
                     .child(action_cell().child(small(text.action.clone(), action_color)))
                     .into_any_element()
@@ -561,9 +717,7 @@ impl LaravelPanel {
                 let view = &self.views[row];
                 item(self.row_id(ix))
                     .child(uri_cell().child(base(view.dot_name.clone().into())))
-                    .child(
-                        action_cell().child(small(file_name(&view.file_path).into(), Color::Muted)),
-                    )
+                    .child(action_cell().child(quiet(file_name(&view.file_path).into())))
                     .into_any_element()
             }
         }
@@ -572,9 +726,14 @@ impl LaravelPanel {
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let line = cx.theme().colors().border_variant;
         let tab = |id: &'static str, label: &'static str, count: usize, tab: LaravelPanelTab| {
-            ZTab::new(id, label, self.active_tab == tab)
-                .count(count)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
+            let button = ZTab::new(id, label, self.active_tab == tab)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)));
+            // While nothing has been read there is no number to show.
+            if self.loading && count == 0 {
+                button
+            } else {
+                button.count(count)
+            }
         };
         h_flex()
             .id("zenith-laravel-tabs")
@@ -611,18 +770,21 @@ impl LaravelPanel {
     fn render_chips(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let chip = |id: &'static str, name: &str, count: usize, chip: RouteChip| {
             let active = self.chip == chip;
-            let pill = Pill::new(id, format!("{name} {count}"))
+            let label = format!("{name} {}", format_number_with_commas(count as u128));
+            let pill = Pill::new(id, label)
                 .selected(active)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_chip(chip, cx)));
-            if active {
+            let pill = if active {
                 pill.icon(IconName::Check)
             } else {
                 pill
-            }
+            };
+            div().debug_selector(move || id.into()).child(pill)
         };
         h_flex()
             .track_focus(&self.chips_focus)
             .flex_none()
+            .flex_wrap()
             .w_full()
             .pt(px(2.))
             .px(px(10.))
@@ -678,22 +840,74 @@ impl LaravelPanel {
         }
     }
 
+    /// Own header, with the tool window menu. In the bottom dock the dock's tabs carry both.
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut header = ToolWindowHeader::new("laravel-header", "Laravel")
+            .on_hide(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close)));
+        if let Some(workspace) = self.workspace.upgrade() {
+            let dock = workspace
+                .read(cx)
+                .dock_at_position(LaravelSettings::get_global(cx).dock)
+                .downgrade();
+            header = header.menu(zenith_panel_menu(Arc::new(cx.entity()), dock));
+        }
+        div()
+            .debug_selector(|| "zenith-laravel-header".into())
+            .child(header)
+    }
+
+    /// Nothing has been read yet: what is being read, and grey rows in place of the list.
+    fn render_loading(&self) -> AnyElement {
+        let text = match self.active_tab {
+            LaravelPanelTab::Routes => "Reading routes/*.php",
+            LaravelPanelTab::Views => "Reading resources/views",
+        };
+        v_flex()
+            .child(
+                h_flex()
+                    .id("zenith-laravel-loading")
+                    .role(Role::Status)
+                    .aria_label(text)
+                    .p(px(12.))
+                    .gap(px(8.))
+                    .child(Spinner::new("Loading").size(px(15.)))
+                    .child(Label::new(text).size(LabelSize::Custom(T::FS_BASE))),
+            )
+            .child(tool_skeleton(
+                "zenith-laravel-skeleton",
+                &SKELETON_WIDTHS.map(px),
+            ))
+            .into_any_element()
+    }
+
     /// The tab has nothing to list: what was looked for, and what to do about it.
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let (title, description) = match self.active_tab {
-            LaravelPanelTab::Routes => (
-                "No named routes found",
-                "Only routes with ->name() are listed.",
+            LaravelPanelTab::Routes => match self.unread[RouteChip::All as usize] {
+                0 => (
+                    "No routes found".to_string(),
+                    Some("Add routes to routes/web.php or routes/api.php."),
+                ),
+                count => (unread_text(count), None),
+            },
+            LaravelPanelTab::Views => (
+                "No views found".to_string(),
+                Some("Views are read from resources/views."),
             ),
-            LaravelPanelTab::Views => ("No views found", "Views are read from resources/views."),
         };
-        let mut empty = EmptyState::new(IconName::Server, title).description(description);
+        // One handle over the buttons: they go when a list arrives, and focus must not go too.
+        let mut actions = h_flex()
+            .track_focus(&self.empty_focus)
+            .w_full()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(8.));
         if let Some(path) = self
             .web_routes
             .clone()
             .filter(|_| self.active_tab == LaravelPanelTab::Routes)
         {
-            empty = empty.action(
+            actions = actions.child(
                 ZButton::primary("zenith-laravel-open-web", "Open routes/web.php").on_click(
                     cx.listener(move |this, _, window, cx| {
                         open(&this.workspace, path.clone(), None, window, cx)
@@ -702,13 +916,24 @@ impl LaravelPanel {
             );
         }
         let refresh = ZButton::secondary("zenith-laravel-refresh", "Refresh")
+            .icon(IconName::RotateCw)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Reindex)));
+        let spoken = match description {
+            Some(description) => format!("{title}. {description}"),
+            None => title.clone(),
+        };
+        let mut empty = EmptyState::new(IconName::ZenithRoute, title).tool();
+        if let Some(description) = description {
+            empty = empty.description(description);
+        }
+        let empty = empty.action(actions.child(refresh));
         div()
             .id("zenith-laravel-empty")
             .role(Role::Status)
-            .aria_label(format!("{title}. {description}"))
+            .aria_label(spoken)
             .size_full()
-            .child(empty.action(refresh))
+            .overflow_y_scroll()
+            .child(v_flex().min_h_full().justify_center().child(empty))
             .into_any_element()
     }
 
@@ -719,10 +944,25 @@ impl LaravelPanel {
             LaravelPanelTab::Views => self.views.len(),
         };
         if total == 0 {
-            return self.render_empty(cx);
+            return if self.loading {
+                self.render_loading()
+            } else {
+                self.render_empty(cx)
+            };
         }
         if self.rows.is_empty() {
-            let message = no_match_text(self.active_tab, self.chip, &self.search_query);
+            let listed = match self.chip {
+                RouteChip::All => self.routes.len(),
+                RouteChip::Web => self.web_count,
+                RouteChip::Api => self.api_count,
+            };
+            let unread = self.unread[self.chip as usize];
+            let message = if self.active_tab == LaravelPanelTab::Routes && listed == 0 && unread > 0
+            {
+                unread_text(unread)
+            } else {
+                no_match_text(self.active_tab, self.chip, &self.search_query)
+            };
             return div()
                 .id("zenith-laravel-no-match")
                 .role(Role::Status)
@@ -792,6 +1032,25 @@ fn action_cell() -> gpui::Div {
         .overflow_hidden()
 }
 
+/// A route's method in words: a resource's update route also answers PATCH.
+fn method_words(route: &RouteEntry) -> &str {
+    if route.also_patch {
+        "PUT or PATCH"
+    } else {
+        &route.method
+    }
+}
+
+/// Where the route is written, after what its method badge does not say.
+fn tooltip_text(route: &RouteEntry) -> String {
+    let place = format!("{}:{}", file_name(&route.file_path), route.line);
+    if route.also_patch {
+        format!("{} · {place}", method_words(route))
+    } else {
+        place
+    }
+}
+
 /// A URI as shown: with its leading slash. No prefix is made up.
 fn uri_text(uri: &str) -> String {
     if uri.starts_with('/') {
@@ -801,8 +1060,8 @@ fn uri_text(uri: &str) -> String {
     }
 }
 
-/// `[OrderController::class, 'index']` as `OrderController@index`; a dash where the index holds no
-/// action (a closure or an invokable controller). Anything else is shown as written.
+/// `[OrderController::class, 'index']` as `OrderController@index`; a dash where the route has no
+/// action. Anything else is shown as written.
 fn action_text(action: Option<&str>) -> String {
     let Some(action) = action else {
         return "–".to_string();
@@ -850,17 +1109,29 @@ fn no_match_text(tab: LaravelPanelTab, chip: RouteChip, query: &str) -> String {
     }
 }
 
+/// Said instead of "No routes" where there are routes but none has an address to list.
+fn unread_text(count: usize) -> String {
+    match count {
+        1 => "1 route has an address that cannot be read".to_string(),
+        _ => format!(
+            "{} routes have an address that cannot be read",
+            format_number_with_commas(count as u128)
+        ),
+    }
+}
+
 /// The footer's count: the tab's total, with how many of it the filter shows while filtering.
 fn footer_text(tab: LaravelPanelTab, shown: usize, total: usize, filtering: bool) -> String {
     let (noun, place) = match tab {
-        LaravelPanelTab::Routes => ("named route", "routes/*.php"),
+        LaravelPanelTab::Routes => ("route", "routes/*.php"),
         LaravelPanelTab::Views => ("view", "resources/views"),
     };
     let plural = if total == 1 { "" } else { "s" };
+    let number = |count: usize| format_number_with_commas(count as u128);
     let count = if filtering {
-        format!("{shown} of {total}")
+        format!("{} of {}", number(shown), number(total))
     } else {
-        total.to_string()
+        number(total)
     };
     format!("{count} {noun}{plural} · {place}")
 }
@@ -925,8 +1196,8 @@ impl Panel for LaravelPanel {
         "laravel_panel"
     }
 
-    fn position(&self, _window: &Window, _cx: &App) -> DockPosition {
-        DockPosition::Right
+    fn position(&self, _window: &Window, cx: &App) -> DockPosition {
+        LaravelSettings::get_global(cx).dock
     }
 
     fn position_is_valid(&self, position: DockPosition) -> bool {
@@ -938,10 +1209,32 @@ impl Panel for LaravelPanel {
 
     fn set_position(
         &mut self,
-        _position: DockPosition,
+        position: DockPosition,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
+        let workspace = self.workspace.clone();
+        // Deferred: the caller can be in the middle of updating the workspace, which holds the
+        // file system.
+        cx.defer(move |cx| {
+            let Some(workspace) = workspace.upgrade() else {
+                return;
+            };
+            let fs = workspace.read(cx).app_state().fs.clone();
+            settings::update_settings_file(fs, cx, move |settings, _| {
+                let dock = match position {
+                    DockPosition::Left => settings::DockPosition::Left,
+                    DockPosition::Bottom => settings::DockPosition::Bottom,
+                    DockPosition::Right => settings::DockPosition::Right,
+                };
+                settings
+                    .zenith
+                    .get_or_insert_default()
+                    .laravel
+                    .get_or_insert_default()
+                    .dock = Some(dock);
+            });
+        });
     }
 
     fn default_size(&self, _window: &Window, _cx: &App) -> Pixels {
@@ -949,7 +1242,7 @@ impl Panel for LaravelPanel {
     }
 
     fn icon(&self, _window: &Window, _cx: &App) -> Option<IconName> {
-        Some(IconName::Server)
+        Some(IconName::ZenithRoute)
     }
 
     fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
@@ -976,9 +1269,20 @@ impl Render for LaravelPanel {
             LaravelPanelTab::Routes => (self.routes.len(), "Routes", "open route"),
             LaravelPanelTab::Views => (self.views.len(), "Views", "open view"),
         };
-        // With nothing to filter there is no field, so focus must not stay on it.
+        // The empty card's buttons go when a list arrives, and "Open routes/web.php" also when
+        // the file is deleted.
+        let open_web = total == 0
+            && !self.loading
+            && self.active_tab == LaravelPanelTab::Routes
+            && self.web_routes.is_some();
+        let open_web_gone = self.had_open_web && !open_web;
+        self.had_open_web = open_web;
+        if (total > 0 || open_web_gone) && self.empty_focus.contains_focused(window, cx) {
+            window.focus(&self.list_focus, cx);
+        }
+        // With nothing to filter the filter row and the chips go, so focus must not stay there.
         let filter = if total == 0 {
-            if self.filter_focused(window, cx) {
+            if self.controls_focus.contains_focused(window, cx) {
                 window.focus(&self.list_focus, cx);
             }
             self.filter = None;
@@ -1005,6 +1309,9 @@ impl Render for LaravelPanel {
             ))
             .hint(["⏎"], hint)
         });
+        let in_bottom_tabs = LaravelSettings::get_global(cx).dock == DockPosition::Bottom
+            && cx.has_global::<RailsActive>();
+        let header = (!in_bottom_tabs).then(|| self.render_header(cx));
         v_flex()
             .id("laravel-panel")
             .key_context("LaravelPanel")
@@ -1028,38 +1335,37 @@ impl Render for LaravelPanel {
             .size_full()
             .bg(cx.theme().colors().panel_background)
             .overflow_hidden()
-            .child(
-                div()
-                    .debug_selector(|| "zenith-laravel-header".into())
-                    .child(
-                        ToolWindowHeader::new("laravel-header", "Laravel")
-                            .on_hide(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
-                    ),
-            )
+            .children(header)
             .child(self.render_tabs(cx))
             .when_some(filter, |this, filter| {
+                let filter_row = h_flex()
+                    .debug_selector(|| "zenith-laravel-filter-row".into())
+                    .flex_none()
+                    .w_full()
+                    .pt(px(8.))
+                    .px(px(10.))
+                    .pb(px(6.))
+                    .gap(px(6.))
+                    .child(div().flex_1().min_w_0().child(filter))
+                    .child(
+                        ZButton::icon_only(
+                            "zenith-laravel-reindex",
+                            IconName::RotateCw,
+                            "Re-index",
+                            ZButtonVariant::Ghost,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Reindex))),
+                    );
                 this.child(
-                    h_flex()
+                    v_flex()
+                        .track_focus(&self.controls_focus)
                         .flex_none()
                         .w_full()
-                        .pt(px(8.))
-                        .px(px(10.))
-                        .pb(px(6.))
-                        .gap(px(6.))
-                        .child(div().flex_1().min_w_0().child(filter))
-                        .child(
-                            ZButton::icon_only(
-                                "zenith-laravel-reindex",
-                                IconName::RotateCw,
-                                "Re-index",
-                                ZButtonVariant::Ghost,
-                            )
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Reindex))),
-                        ),
+                        .child(filter_row)
+                        .when(self.active_tab == LaravelPanelTab::Routes, |this| {
+                            this.child(self.render_chips(cx))
+                        }),
                 )
-                .when(self.active_tab == LaravelPanelTab::Routes, |this| {
-                    this.child(self.render_chips(cx))
-                })
                 .child(self.render_columns(cx))
             })
             .child(
@@ -1274,7 +1580,7 @@ mod tests {
             assert_eq!(ids.len(), 6);
             // Select the second copy of b.two; a copy arriving above it must not take the
             // selection over.
-            panel.selected = Some(1);
+            panel.selected = Some(2);
             assert_eq!(
                 panel.selected_key().unwrap().1,
                 Path::new("/p/routes/web2.php")
@@ -1287,7 +1593,7 @@ mod tests {
         panel.update(cx, |panel, cx| panel.index_changed(cx));
         panel.update(cx, |panel, _| {
             assert_eq!(panel.rows.len(), 8);
-            assert_eq!(panel.selected, Some(2));
+            assert_eq!(panel.selected, Some(4));
             assert_eq!(
                 panel.selected_key().unwrap().1,
                 Path::new("/p/routes/web2.php")
@@ -1744,14 +2050,14 @@ mod tests {
         let tree = a11y_tree(cx);
         assert!(tree.contains("\"Routes, 2\""), "{tree}");
         assert!(tree.contains("\"Views, 1\""), "{tree}");
-        assert!(tree.contains("2 named routes · routes/*.php"), "{tree}");
+        assert!(tree.contains("2 routes · routes/*.php"), "{tree}");
         // The row's label says the file and line; the description adds only the action.
         assert!(tree.contains("\"Action C@m\""), "{tree}");
 
         fixture
             .panel
             .update(cx, |panel, cx| panel.set_search_query("b.two".into(), cx));
-        assert!(a11y_tree(cx).contains("1 of 2 named routes · routes/*.php"));
+        assert!(a11y_tree(cx).contains("1 of 2 routes · routes/*.php"));
 
         fixture.panel.update(cx, |panel, cx| {
             panel.set_search_query(String::new(), cx);
@@ -1768,7 +2074,7 @@ mod tests {
         load_keymaps(cx);
         focus_panel(&fixture, cx);
         let tree = a11y_tree(cx);
-        assert!(tree.contains("No named routes found"), "{tree}");
+        assert!(tree.contains("No routes found"), "{tree}");
         assert!(tree.contains("\"Refresh\""), "{tree}");
 
         cx.simulate_keystrokes("tab");
@@ -1813,7 +2119,7 @@ mod tests {
 
     #[gpui::test]
     fn test_chips_narrow_the_routes_by_their_file(cx: &mut App) {
-        // Sorted: a.api, b.two, c.admin, d.four.
+        // Files by path: c.admin, a.api, b.two, d.four.
         let index = index_with(&[
             ("/p/routes/web.php", WEB),
             (
@@ -1829,18 +2135,18 @@ mod tests {
         panel.update(cx, |panel, cx| {
             assert_eq!((panel.web_count, panel.api_count), (2, 1));
             panel.set_chip(RouteChip::Api, cx);
-            assert_eq!(panel.rows, [0]);
+            assert_eq!(panel.rows, [1]);
 
             // A selection the chip keeps stays on its route.
             panel.set_chip(RouteChip::All, cx);
             panel.selected = Some(3);
             panel.set_chip(RouteChip::Web, cx);
-            assert_eq!(panel.rows, [1, 3]);
+            assert_eq!(panel.rows, [2, 3]);
             assert_eq!(panel.selected, Some(1));
 
-            // One it hides (c.admin) moves to the first row, not to the same position.
+            // One it hides (a.api) moves to the first row, not to the same position.
             panel.set_chip(RouteChip::All, cx);
-            panel.selected = Some(2);
+            panel.selected = Some(1);
             panel.set_chip(RouteChip::Web, cx);
             assert_eq!(panel.selected, Some(0));
 
@@ -1869,10 +2175,7 @@ mod tests {
         assert_eq!(selected(&fixture, cx), (None, 0));
         let tree = a11y_tree(cx);
         assert!(tree.contains("\"No API routes\""), "{tree}");
-        assert!(
-            tree.contains("0 of 2 named routes · routes/*.php"),
-            "{tree}"
-        );
+        assert!(tree.contains("0 of 2 routes · routes/*.php"), "{tree}");
 
         fixture
             .panel
@@ -1942,7 +2245,7 @@ mod tests {
         panel.update(cx, |panel, cx| {
             assert_eq!(panel.route_text[0].uri.as_ref(), "/orders");
             assert_eq!(panel.route_text[0].action.as_ref(), "OrderController@index");
-            assert_eq!(panel.route_text[1].action.as_ref(), "–");
+            assert_eq!(panel.route_text[1].action.as_ref(), "Closure");
             panel.set_search_query("ordercontroller@index".into(), cx);
             assert_eq!(panel.rows, [0]);
             panel.set_search_query("/orders".into(), cx);
@@ -1982,13 +2285,10 @@ mod tests {
     #[test]
     fn test_footer_text_counts_one_in_the_singular() {
         use LaravelPanelTab::{Routes, Views};
-        assert_eq!(
-            footer_text(Routes, 1, 1, false),
-            "1 named route · routes/*.php"
-        );
+        assert_eq!(footer_text(Routes, 1, 1, false), "1 route · routes/*.php");
         assert_eq!(
             footer_text(Routes, 42, 42, false),
-            "42 named routes · routes/*.php"
+            "42 routes · routes/*.php"
         );
         assert_eq!(
             footer_text(Views, 0, 1, true),
@@ -2099,5 +2399,648 @@ mod tests {
             "not on Views"
         );
         assert_eq!(focus_is(&fixture, cx), (true, false));
+    }
+
+    #[gpui::test]
+    fn test_routes_without_a_name_are_listed_with_their_action(cx: &mut App) {
+        let index = index_with(&[(
+            "/p/routes/web.php",
+            "<?php\nRoute::get('/up', fn () => 'ok');\nRoute::get('/dashboard', DashboardController::class)->name('dashboard');\nRoute::post('/hook', [HookController::class, 'store']);\n",
+        )]);
+        let panel = cx.new(|cx| LaravelPanel::new(WeakEntity::new_invalid(), index, cx));
+        panel.update(cx, |panel, cx| {
+            let shown: Vec<(&str, &str, &str)> = panel
+                .route_text
+                .iter()
+                .map(|text| (&*text.uri, &*text.name, &*text.action))
+                .collect();
+            assert_eq!(
+                shown,
+                [
+                    ("/up", "–", "Closure"),
+                    ("/dashboard", "dashboard", "DashboardController"),
+                    ("/hook", "–", "HookController@store"),
+                ]
+            );
+            assert_eq!(
+                panel.row_label(0),
+                "Route GET /up, no name, at web.php:2, selected"
+            );
+            panel.set_search_query("closure".into(), cx);
+            assert_eq!(panel.rows, [0]);
+        });
+    }
+
+    #[gpui::test]
+    fn test_a_resource_update_says_put_or_patch(cx: &mut App) {
+        let index = index_with(&[(
+            "/p/routes/web.php",
+            "<?php\nRoute::resource('orders', C::class)->only(['show', 'update']);\n",
+        )]);
+        let panel = cx.new(|cx| LaravelPanel::new(WeakEntity::new_invalid(), index, cx));
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(
+                panel.row_label(1),
+                "Route PUT or PATCH /orders/{order}, name orders.update, at web.php:2"
+            );
+            assert_eq!(tooltip_text(&panel.routes[1]), "PUT or PATCH · web.php:2");
+            assert_eq!(tooltip_text(&panel.routes[0]), "web.php:2");
+            // Both stand on one line and column.
+            assert_ne!(panel.row_id(0), panel.row_id(1));
+        });
+    }
+
+    #[gpui::test]
+    fn test_routes_are_listed_in_the_order_of_their_files(cx: &mut App) {
+        let index = index_with(&[
+            (
+                "/p/routes/web.php",
+                "<?php\nRoute::get('/z', 'C@m')->name('z');\nRoute::get('/a', 'C@m')->name('a');\n",
+            ),
+            (
+                "/p/routes/api.php",
+                "<?php\nRoute::get('/m', 'C@m')->name('m');\n",
+            ),
+        ]);
+        let panel = cx.new(|cx| LaravelPanel::new(WeakEntity::new_invalid(), index, cx));
+        panel.read_with(cx, |panel, _| {
+            let names: Vec<&str> = panel.route_text.iter().map(|text| &*text.name).collect();
+            assert_eq!(names, ["m", "z", "a"]);
+        });
+    }
+
+    #[test]
+    fn test_counts_of_thousands_have_commas() {
+        use LaravelPanelTab::Routes;
+        assert_eq!(
+            footer_text(Routes, 1_204, 10_000, true),
+            "1,204 of 10,000 routes · routes/*.php"
+        );
+    }
+
+    #[gpui::test]
+    async fn loading_says_what_is_read_until_the_first_list(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture_with(cx, "<?php\n").await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            panel.loading = true;
+            cx.notify();
+        });
+        let tree = a11y_tree(cx);
+        assert!(tree.contains("Reading routes/*.php"), "{tree}");
+        assert!(!tree.contains("No routes found"), "{tree}");
+        // No count is claimed while nothing has been read.
+        assert!(!tree.contains("\"Routes, 0\""), "{tree}");
+        assert!(cx.debug_bounds("zenith-skeleton-row").is_some());
+
+        fixture.panel.update(cx, |panel, cx| panel.loaded(cx));
+        let tree = a11y_tree(cx);
+        assert!(!tree.contains("Reading routes/*.php"), "{tree}");
+        assert!(tree.contains("No routes found"), "{tree}");
+        assert!(tree.contains("\"Routes, 0\""), "{tree}");
+    }
+
+    #[gpui::test]
+    async fn a_list_arriving_takes_the_focus_from_the_empty_card(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture_with(cx, "<?php\n").await;
+        load_keymaps(cx);
+        focus_panel(&fixture, cx);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused_label(cx), "Open routes/web.php");
+
+        fixture.panel.update(cx, |panel, cx| {
+            panel
+                .index
+                .write()
+                .unwrap()
+                .index_route_file(PathBuf::from("/p/routes/web.php"), WEB);
+            panel.index_changed(cx);
+        });
+        cx.run_until_parked();
+        draw_a11y(cx);
+        assert_eq!(focus_is(&fixture, cx), (true, false));
+    }
+
+    #[gpui::test]
+    async fn the_header_has_options_and_gives_way_to_the_bottom_tabs(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        let tree = a11y_tree(cx);
+        assert!(tree.contains("\"Options\""), "{tree}");
+        assert!(cx.debug_bounds("zenith-laravel-header").is_some());
+        let icon = fixture
+            .panel
+            .update_in(cx, |panel, window, cx| panel.icon(window, cx));
+        assert_eq!(icon, Some(IconName::ZenithRoute));
+
+        cx.update(|_, cx| {
+            cx.set_global(RailsActive);
+            set_dock(DockPosition::Bottom, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(docked(&fixture, cx).0, [DockPosition::Bottom]);
+        assert!(cx.debug_bounds("zenith-laravel-header").is_none());
+    }
+
+    #[gpui::test]
+    async fn chips_with_long_counts_wrap_inside_a_narrow_panel(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            let source = "Route::get('/a', 'C@m');\n".repeat(5_000);
+            for file in ["/p/routes/web.php", "/p/routes/api.php"] {
+                panel
+                    .index
+                    .write()
+                    .unwrap()
+                    .index_route_file(PathBuf::from(file), &source);
+            }
+            panel.index_changed(cx);
+        });
+        for width in [300., 240.] {
+            fixture.workspace.update_in(cx, |workspace, window, cx| {
+                workspace.right_dock().update(cx, |dock, cx| {
+                    dock.resize_panel_sizes(Some(px(width)), None, window, cx)
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let row = cx.debug_bounds("zenith-laravel-row-0").expect("row");
+            for chip in [
+                "zenith-laravel-chip-all",
+                "zenith-laravel-chip-web",
+                "zenith-laravel-chip-api",
+            ] {
+                let chip_bounds = cx.debug_bounds(chip).expect(chip);
+                assert!(chip_bounds.right() <= row.right(), "{chip} at {width}");
+            }
+        }
+        // At 240 the three do not fit on one line.
+        let all = cx.debug_bounds("zenith-laravel-chip-all").expect("all");
+        let api = cx.debug_bounds("zenith-laravel-chip-api").expect("api");
+        assert!(api.top() >= all.bottom(), "{all:?} {api:?}");
+    }
+
+    /// Writes `zenith.laravel.dock` into the user settings, as an edited settings file would.
+    fn set_dock(dock: DockPosition, cx: &mut App) {
+        let dock = match dock {
+            DockPosition::Left => settings::DockPosition::Left,
+            DockPosition::Bottom => settings::DockPosition::Bottom,
+            DockPosition::Right => settings::DockPosition::Right,
+        };
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content
+                    .zenith
+                    .get_or_insert_default()
+                    .laravel
+                    .get_or_insert_default()
+                    .dock = Some(dock);
+            });
+        });
+    }
+
+    /// The dock that holds the panel, and the panel's own word for it.
+    fn docked(fixture: &Fixture, cx: &mut VisualTestContext) -> (Vec<DockPosition>, DockPosition) {
+        let holding = fixture.workspace.read_with(cx, |workspace, cx| {
+            [
+                DockPosition::Left,
+                DockPosition::Bottom,
+                DockPosition::Right,
+            ]
+            .into_iter()
+            .filter(|position| {
+                let dock = workspace.dock_at_position(*position);
+                dock.read(cx).panel::<LaravelPanel>().is_some()
+            })
+            .collect()
+        });
+        let said = fixture
+            .panel
+            .update_in(cx, |panel, window, cx| Panel::position(&*panel, window, cx));
+        (holding, said)
+    }
+
+    /// The middle of the node with this accessible name.
+    fn node_center(cx: &mut VisualTestContext, label: &str) -> gpui::Point<Pixels> {
+        a11y_tree(cx);
+        cx.update(|window, _| {
+            let scale = f64::from(window.scale_factor());
+            let update = window.last_a11y_tree_update().expect("a tree");
+            let bounds = update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .expect("a node with that name");
+            gpui::point(
+                px(((bounds.x0 + bounds.x1) / 2. / scale) as f32),
+                px(((bounds.y0 + bounds.y1) / 2. / scale) as f32),
+            )
+        })
+    }
+
+    #[test]
+    fn the_dock_setting_is_read_and_defaults_to_the_right() {
+        let mut content = settings::SettingsContent::default();
+        assert_eq!(
+            LaravelSettings::from_settings(&content).dock,
+            DockPosition::Right
+        );
+        content
+            .zenith
+            .get_or_insert_default()
+            .laravel
+            .get_or_insert_default()
+            .dock = Some(settings::DockPosition::Left);
+        assert_eq!(
+            LaravelSettings::from_settings(&content).dock,
+            DockPosition::Left
+        );
+    }
+
+    #[gpui::test]
+    async fn the_panel_follows_a_changed_dock_setting(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        assert_eq!(
+            docked(&fixture, cx),
+            (vec![DockPosition::Right], DockPosition::Right)
+        );
+        cx.update(|_, cx| set_dock(DockPosition::Left, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            docked(&fixture, cx),
+            (vec![DockPosition::Left], DockPosition::Left)
+        );
+    }
+
+    #[gpui::test]
+    async fn choosing_the_bottom_dock_saves_it_and_moves_the_panel(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            panel.set_position(DockPosition::Bottom, window, cx);
+        });
+        cx.run_until_parked();
+        let fs = fixture
+            .workspace
+            .read_with(cx, |workspace, _| workspace.app_state().fs.clone());
+        let file = fs
+            .as_fake()
+            .files()
+            .into_iter()
+            .find(|path| path.ends_with("settings.json"))
+            .expect("a settings file");
+        let saved = fs.load(&file).await.unwrap();
+        assert!(saved.contains("\"laravel\""), "{saved}");
+        assert!(saved.contains("\"dock\": \"bottom\""), "{saved}");
+        assert_eq!(
+            docked(&fixture, cx),
+            (vec![DockPosition::Bottom], DockPosition::Bottom)
+        );
+    }
+
+    /// Leaves the Views tab with nothing to list.
+    fn remove_views(fixture: &Fixture, cx: &mut VisualTestContext) {
+        fixture.panel.update(cx, |panel, cx| {
+            panel
+                .index
+                .write()
+                .unwrap()
+                .remove_file(Path::new("/p/resources/views/home.blade.php"));
+            panel.index_changed(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn index_web(fixture: &Fixture, source: &str, cx: &mut VisualTestContext) {
+        fixture.panel.update(cx, |panel, cx| {
+            panel
+                .index
+                .write()
+                .unwrap()
+                .index_route_file(PathBuf::from("/p/routes/web.php"), source);
+            panel.index_changed(cx);
+        });
+        cx.run_until_parked();
+        draw_a11y(cx);
+    }
+
+    #[gpui::test]
+    async fn focus_leaves_an_empty_card_button_for_an_empty_tab(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture_with(cx, "<?php\n").await;
+        load_keymaps(cx);
+        remove_views(&fixture, cx);
+        focus_panel(&fixture, cx);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused_label(cx), "Open routes/web.php");
+        cx.simulate_keystrokes("right");
+        draw_a11y(cx);
+        assert_eq!(focus_is(&fixture, cx), (true, false));
+    }
+
+    #[gpui::test]
+    async fn focus_leaves_the_filter_row_when_it_goes(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        load_keymaps(cx);
+        remove_views(&fixture, cx);
+        focus_panel(&fixture, cx);
+        let find = if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        };
+
+        // Re-index, then a tab with nothing in it.
+        cx.simulate_keystrokes(find);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused_label(cx), "Re-index");
+        cx.simulate_keystrokes("right");
+        draw_a11y(cx);
+        assert_eq!(focus_is(&fixture, cx), (true, false));
+        cx.simulate_keystrokes("left");
+        draw_a11y(cx);
+
+        // Re-index, then the last route goes.
+        cx.simulate_keystrokes(find);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused_label(cx), "Re-index");
+        index_web(&fixture, "<?php\n", cx);
+        assert_eq!(focus_is(&fixture, cx), (true, false));
+
+        // A chip, then the last route goes.
+        index_web(&fixture, WEB, cx);
+        cx.simulate_keystrokes(find);
+        cx.simulate_keystrokes("tab tab");
+        assert_eq!(focused_label(cx), "All 2");
+        index_web(&fixture, "<?php\n", cx);
+        assert_eq!(focus_is(&fixture, cx), (true, false));
+    }
+
+    #[gpui::test]
+    async fn the_filter_keeps_focus_between_tabs_with_rows(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        load_keymaps(cx);
+        focus_panel(&fixture, cx);
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        });
+        cx.dispatch_action(ShowViews);
+        draw_a11y(cx);
+        assert_eq!(focus_is(&fixture, cx), (false, true));
+        cx.dispatch_action(ShowRoutes);
+        draw_a11y(cx);
+        assert_eq!(focus_is(&fixture, cx), (false, true));
+    }
+
+    #[gpui::test]
+    async fn enter_on_a_header_button_presses_that_button(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        load_keymaps(cx);
+        focus_panel(&fixture, cx);
+        cx.simulate_keystrokes("down");
+        for _ in 0..12 {
+            if focused_label(cx) == "Options" {
+                break;
+            }
+            cx.simulate_keystrokes("shift-tab");
+        }
+        assert_eq!(focused_label(cx), "Options");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        a11y_tree(cx);
+        cx.run_until_parked();
+        let tree = a11y_tree(cx);
+        assert!(tree.contains("\"Move to\""), "{tree}");
+        assert_eq!(selected(&fixture, cx), (Some(1), 2));
+        fixture.workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_item(cx).is_none(), "no route was opened");
+        });
+    }
+
+    #[gpui::test]
+    async fn enter_in_the_filter_opens_the_selected_route(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        load_keymaps(cx);
+        focus_panel(&fixture, cx);
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-f"
+        } else {
+            "ctrl-f"
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        fixture.workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_item_as::<Editor>(cx).is_some());
+        });
+    }
+
+    #[gpui::test]
+    async fn the_muted_cell_of_the_selected_row_has_its_own_colour(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        for tab in [LaravelPanelTab::Routes, LaravelPanelTab::Views] {
+            fixture.panel.update(cx, |panel, cx| {
+                panel.quiet_colors.borrow_mut().clear();
+                panel.set_tab(tab, cx);
+                panel.select(0, cx);
+            });
+            cx.run_until_parked();
+            draw_a11y(cx);
+            fixture.panel.read_with(cx, |panel, _| {
+                let colors = panel.quiet_colors.borrow();
+                assert!(
+                    matches!(colors.get(&0), Some(Color::Custom(_))),
+                    "{colors:?}"
+                );
+                if tab == LaravelPanelTab::Routes {
+                    assert_eq!(colors.get(&1), Some(&Color::Muted));
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
+    async fn routes_without_a_readable_address_are_counted_not_denied(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture_with(
+            cx,
+            "<?php\nRoute::get('/a'.$x, 'C@m')->name('a');\nRoute::get('/b'.$x, 'C@m')->name('b');\n",
+        )
+        .await;
+        focus_panel(&fixture, cx);
+        let tree = a11y_tree(cx);
+        assert!(
+            tree.contains("\"2 routes have an address that cannot be read\""),
+            "{tree}"
+        );
+        assert!(!tree.contains("No routes found"), "{tree}");
+
+        // Web has routes; api.php has one name and no address.
+        index_web(&fixture, WEB, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            panel.index.write().unwrap().index_route_file(
+                PathBuf::from("/p/routes/api.php"),
+                "<?php\nRoute::get('/c'.$x, 'C@m')->name('c');\n",
+            );
+            panel.index_changed(cx);
+            panel.set_chip(RouteChip::Api, cx);
+        });
+        let tree = a11y_tree(cx);
+        assert!(
+            tree.contains("\"1 route has an address that cannot be read\""),
+            "{tree}"
+        );
+        assert!(!tree.contains("No API routes"), "{tree}");
+    }
+
+    #[gpui::test]
+    async fn enter_works_after_a_click_beside_the_filter_or_a_chip(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        set_ui_font_16(cx);
+        draw_a11y(cx);
+
+        // The padding of the filter row.
+        let row = cx
+            .debug_bounds("zenith-laravel-filter-row")
+            .expect("filter row");
+        cx.simulate_click(
+            // Clear of the dock's resize handle on the left edge.
+            row.origin + gpui::point(px(8.), px(3.)),
+            gpui::Modifiers::none(),
+        );
+        fixture.panel.update_in(cx, |panel, window, _| {
+            assert!(panel.controls_focus.is_focused(window));
+        });
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(
+            cursor(&fixture, cx),
+            ("routes/web.php".to_string(), Point::new(2, 0))
+        );
+
+        // The empty end of the chip row. Not the gap between two chips: their focus rings reach
+        // 3 px into it from each side, so a click there takes a chip.
+        draw_a11y(cx);
+        let api = cx.debug_bounds("zenith-laravel-chip-api").expect("api");
+        cx.simulate_click(
+            gpui::point(api.right() + px(20.), api.center().y),
+            gpui::Modifiers::none(),
+        );
+        fixture.panel.update_in(cx, |panel, window, cx| {
+            assert!(
+                panel.chips_focus.is_focused(window),
+                "filter row {}, list {}, a chip {}",
+                panel.controls_focus.is_focused(window),
+                panel.list_focus.is_focused(window),
+                panel.chips_focus.contains_focused(window, cx)
+            );
+        });
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
+        assert_eq!(
+            cursor(&fixture, cx),
+            ("routes/web.php".to_string(), Point::new(1, 0))
+        );
+    }
+
+    #[gpui::test]
+    async fn focus_leaves_the_open_button_when_its_file_goes(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture_with(cx, "<?php\n").await;
+        load_keymaps(cx);
+        focus_panel(&fixture, cx);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused_label(cx), "Open routes/web.php");
+        fixture.panel.update(cx, |panel, cx| {
+            panel
+                .index
+                .write()
+                .unwrap()
+                .remove_file(Path::new("/p/routes/web.php"));
+            panel.index_changed(cx);
+        });
+        cx.run_until_parked();
+        draw_a11y(cx);
+        assert_eq!(focus_is(&fixture, cx), (true, false));
+    }
+
+    #[gpui::test]
+    async fn an_unnamed_route_without_a_readable_address_is_counted(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture_with(cx, "<?php\nRoute::get('/a'.$x, 'C@m');\n").await;
+        focus_panel(&fixture, cx);
+        let tree = a11y_tree(cx);
+        assert!(
+            tree.contains("\"1 route has an address that cannot be read\""),
+            "{tree}"
+        );
+
+        index_web(
+            &fixture,
+            "<?php\nRoute::get('/a'.$x, 'C@m');\nRoute::get('/b'.$x, 'C@m')->name('b');\n",
+            cx,
+        );
+        let tree = a11y_tree(cx);
+        assert!(
+            tree.contains("\"2 routes have an address that cannot be read\""),
+            "{tree}"
+        );
+    }
+
+    #[test]
+    fn the_list_is_put_in_order_once_the_index_is_free() {
+        let index = index_with(&[
+            (
+                "/p/routes/web.php",
+                "<?php\nRoute::get('/w', 'C@m')->name('w');\n",
+            ),
+            (
+                "/p/routes/api.php",
+                "<?php\nRoute::get('/a', 'C@m')->name('a');\n",
+            ),
+        ]);
+        let listing = Lists::copy(&index);
+        assert!(index.try_write().is_ok(), "the copy lets the index go");
+        let lists = Lists::sorted(listing);
+        let names: Vec<Option<&str>> = lists
+            .routes
+            .iter()
+            .map(|route| route.name.as_deref())
+            .collect();
+        assert_eq!(names, [Some("a"), Some("w")]);
+    }
+
+    #[gpui::test]
+    async fn move_to_offers_the_three_docks(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        let options = node_center(cx, "Options");
+        cx.simulate_click(options, gpui::Modifiers::none());
+        cx.run_until_parked();
+        a11y_tree(cx);
+        cx.run_until_parked();
+        // Its submenu opens under the pointer.
+        let move_to = node_center(cx, "Move to");
+        cx.simulate_mouse_move(move_to, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        a11y_tree(cx);
+        cx.run_until_parked();
+        let tree = a11y_tree(cx);
+        for dock in ["Left Top", "Left Bottom", "Right Top"] {
+            assert!(tree.contains(dock), "{dock}: {tree}");
+        }
     }
 }

@@ -64,6 +64,10 @@ pub const MAX_INDEXED_ROUTES: usize = 100_000;
 struct FileRoutes {
     all: Vec<RouteEntry>,
     named: Vec<RouteDefinition>,
+    /// Names whose address cannot be worked out: completed, never listed.
+    unplaced_names: Vec<String>,
+    /// How many routes those are, named or not.
+    unplaced: usize,
     /// What the application put in front of the file, `None` if that cannot be read.
     prefix: Option<String>,
     /// The file's brackets did not pair, as while it is being typed.
@@ -72,19 +76,37 @@ struct FileRoutes {
 
 impl FileRoutes {
     /// Parses a file the application puts `prefix` in front of. With a prefix that cannot be
-    /// read the file is held with no route, as its addresses are not known.
+    /// read the file is held with no route, only its names, as its addresses are not known.
     fn read(file_path: &Path, content: &str, prefix: Option<&str>) -> Self {
-        let (all, unpaired) = prefix
-            .map(|prefix| route_scan::scan_file(file_path, content, prefix))
-            .unwrap_or_default();
-        let named = route_scan::named_routes(&all);
+        let scan = route_scan::scan_file(file_path, content, prefix);
+        let named = route_scan::named_routes(&scan.routes);
         Self {
-            all,
+            all: scan.routes,
             named,
+            unplaced_names: scan.unplaced_names,
+            unplaced: scan.unplaced,
             prefix: prefix.map(str::to_string),
-            unpaired,
+            unpaired: scan.unpaired,
         }
     }
+
+    /// How much of [`MAX_INDEXED_ROUTES`] the file uses.
+    fn held(&self) -> usize {
+        self.all.len() + self.unplaced
+    }
+}
+
+/// What the panel lists, copied out of the index under its lock and put in order after it.
+pub(crate) struct Listing {
+    /// Each route file: its routes, and how many more have no address to list.
+    pub(crate) route_files: Vec<(PathBuf, Vec<RouteEntry>, usize)>,
+    pub(crate) views: Vec<ViewDefinition>,
+    pub(crate) web_routes: Option<PathBuf>,
+}
+
+/// By dot name, then file.
+pub(crate) fn sort_views(views: &mut [ViewDefinition]) {
+    views.sort_by(|a, b| (&a.dot_name, &a.file_path).cmp(&(&b.dot_name, &b.file_path)));
 }
 
 /// The index keeps what each file gave it. A name two files share lives on in the other when one
@@ -189,8 +211,8 @@ impl LaravelIndex {
         )
     }
 
-    /// Replaces a file's routes with a fresh read of it, unless its brackets do not pair and it is
-    /// held already under the same prefix. A file that would take the index past
+    /// Replaces a file's routes with a fresh read of it, unless its brackets do not pair and a
+    /// read where they did is held under the same prefix. A file that would take the index past
     /// [`MAX_INDEXED_ROUTES`] is left out entirely.
     pub fn index_route_file(&mut self, file_path: PathBuf, content: &str) {
         let routes = FileRoutes::read(&file_path, content, Some(""));
@@ -199,12 +221,12 @@ impl LaravelIndex {
 
     /// Takes in a file already parsed, so a shared index is not locked during the parse.
     fn insert_route_file(&mut self, file_path: PathBuf, routes: FileRoutes) {
-        // A half-typed save keeps the list of the last one.
+        // A half-typed save keeps the list of the last good one.
         if routes.unpaired
             && self
                 .routes
                 .get(&file_path)
-                .is_some_and(|held| held.prefix == routes.prefix)
+                .is_some_and(|held| !held.unpaired && held.prefix == routes.prefix)
         {
             return;
         }
@@ -212,9 +234,9 @@ impl LaravelIndex {
             .routes
             .iter()
             .filter(|(path, _)| **path != file_path)
-            .map(|(_, file)| file.all.len())
+            .map(|(_, file)| file.held())
             .sum();
-        if others + routes.all.len() > MAX_INDEXED_ROUTES {
+        if others + routes.held() > MAX_INDEXED_ROUTES {
             self.routes.remove(&file_path);
         } else {
             self.routes.insert(file_path, routes);
@@ -246,8 +268,21 @@ impl LaravelIndex {
     /// Every view, duplicates included, by dot name then file.
     pub fn views_sorted(&self) -> Vec<ViewDefinition> {
         let mut views: Vec<_> = self.views.values().cloned().collect();
-        views.sort_by(|a, b| (&a.dot_name, &a.file_path).cmp(&(&b.dot_name, &b.file_path)));
+        sort_views(&mut views);
         views
+    }
+
+    /// A copy for the panel, in no order: sorting it would keep the lock longer.
+    pub(crate) fn listing(&self) -> Listing {
+        Listing {
+            route_files: self
+                .routes
+                .iter()
+                .map(|(path, file)| (path.clone(), file.all.clone(), file.unplaced))
+                .collect(),
+            views: self.views.values().cloned().collect(),
+            web_routes: self.web_routes_file().map(Path::to_path_buf),
+        }
     }
 
     pub fn contains_file(&self, file_path: &Path) -> bool {
@@ -300,12 +335,17 @@ impl LaravelIndex {
             .min_by(|a, b| route_order(a).1.cmp(&route_order(b).1))
     }
 
+    /// Route names, also those of routes whose address cannot be worked out.
     pub fn route_completions(&self, prefix: &str) -> Vec<String> {
         sorted_unique(
             self.routes
                 .values()
-                .flat_map(|file| &file.named)
-                .map(|route| &route.name)
+                .flat_map(|file| {
+                    file.named
+                        .iter()
+                        .map(|route| &route.name)
+                        .chain(&file.unplaced_names)
+                })
                 .filter(|name| name.starts_with(prefix))
                 .cloned(),
         )
@@ -799,6 +839,23 @@ DB_HOST=127.0.0.1
         assert_eq!(index.view_count_under(Path::new("/app")), 0);
     }
 
+    /// The name is what completion offers; an address that cannot be worked out is never listed.
+    #[test]
+    fn test_a_name_is_completed_when_its_address_cannot_be_worked_out() {
+        let mut index = LaravelIndex::new();
+        index.index_route_file(
+            PathBuf::from("/a/routes/web.php"),
+            "<?php\nRoute::prefix($x)->name('admin.')->group(function () {\n    Route::get('/a', 'C@a')->name('a');\n    Route::resource('b', C::class)->only('index');\n});\nRoute::get('/c/'.$y, 'C@c')->name('c');\nRoute::get('/d', 'C@d')->prefix($z)->name('d');\nRoute::group(['prefix' => $p, 'as' => 'g.'], fn () => Route::get('/e', 'C@e')->name('e'));\nRoute::resource('f', C::class)->parameters(['f' => 'x'])->only('show');\n",
+        );
+        assert_eq!(
+            index.route_completions(""),
+            ["admin.a", "admin.b.index", "c", "d", "f.show", "g.e"]
+        );
+        assert!(index.all_routes().is_empty());
+        assert!(index.routes_sorted().is_empty());
+        assert!(index.find_route("c").is_none());
+    }
+
     #[test]
     fn test_routes_and_views_come_back_sorted() {
         let mut index = LaravelIndex::new();
@@ -920,6 +977,26 @@ DB_HOST=127.0.0.1
             .map(|r| r.name)
             .collect();
         assert_eq!(names, [fits, "ok".to_string()]);
+    }
+
+    #[test]
+    fn test_routes_without_an_address_count_toward_the_caps() {
+        let line = "Route::get('/a'.$x, 'C@m');\n";
+        let scan = route_scan::scan_file(
+            Path::new("/a/routes/web.php"),
+            &line.repeat(5_005),
+            Some(""),
+        );
+        assert_eq!((scan.unplaced, scan.routes.len()), (5_000, 0));
+
+        let mut index = LaravelIndex::new();
+        let full = line.repeat(5_000);
+        for n in 0..20 {
+            index.index_route_file(PathBuf::from(format!("/a/routes/f{n}.php")), &full);
+        }
+        let over = PathBuf::from("/a/routes/over.php");
+        index.index_route_file(over.clone(), "Route::get('/x')->name('x');\n");
+        assert!(!index.contains_file(&over));
     }
 
     #[test]

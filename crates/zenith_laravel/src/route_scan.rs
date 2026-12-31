@@ -1,5 +1,6 @@
 //! Reads route files. Their text is untrusted: one pass over the tokens with a stack of open
-//! groups. What cannot be read is left out, never shown with a wrong address or name.
+//! groups. What cannot be read is left out, never shown with a wrong address or name. A name that
+//! can be read while its address cannot is handed back apart, for completion only.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -110,16 +111,24 @@ thread_local! {
 /// Every route of one file, in the order written, at most [`MAX_ROUTES_PER_FILE`]. `api_prefix`
 /// is what the application puts in front of the whole file, empty for nothing.
 pub(crate) fn scan_routes(file_path: &Path, content: &str, api_prefix: &str) -> Vec<RouteEntry> {
-    scan_file(file_path, content, api_prefix).0
+    scan_file(file_path, content, Some(api_prefix)).routes
 }
 
-/// [`scan_routes`], and whether the file's brackets do not pair, as while it is being typed.
-/// Only what stands before the break is read then.
-pub(crate) fn scan_file(
-    file_path: &Path,
-    content: &str,
-    api_prefix: &str,
-) -> (Vec<RouteEntry>, bool) {
+/// What one route file holds.
+pub(crate) struct Scan {
+    pub(crate) routes: Vec<RouteEntry>,
+    /// Names of routes whose address cannot be worked out. Never listed as routes.
+    pub(crate) unplaced_names: Vec<String>,
+    /// How many routes have such an address, named or not.
+    pub(crate) unplaced: usize,
+    /// The file's brackets do not pair, as while it is being typed. Only what stands before the
+    /// break is read then.
+    pub(crate) unpaired: bool,
+}
+
+/// Reads a file the application puts `api_prefix` in front of: empty for nothing, `None` when it
+/// cannot be read, so that no route of the file has a known address.
+pub(crate) fn scan_file(file_path: &Path, content: &str, api_prefix: Option<&str>) -> Scan {
     #[cfg(test)]
     ON_SCAN.with_borrow(|probe| {
         if let Some(probe) = probe {
@@ -131,10 +140,16 @@ pub(crate) fn scan_file(
         scanner.tokens.truncate(cut);
     }
     scanner.walk(Group {
-        prefix: api_prefix.to_string(),
+        prefix: api_prefix.unwrap_or_default().to_string(),
+        unplaced: api_prefix.is_none(),
         ..Group::default()
     });
-    (scanner.routes, scanner.unpaired.is_some())
+    Scan {
+        routes: scanner.routes,
+        unplaced_names: scanner.unplaced_names,
+        unplaced: scanner.unplaced,
+        unpaired: scanner.unpaired.is_some(),
+    }
 }
 
 /// What `bootstrap/app.php` puts in front of `routes/api.php`: empty for nothing, `None` when it
@@ -372,6 +387,8 @@ struct Group {
     prefix: String,
     name: String,
     controller: Option<String>,
+    /// A prefix cannot be read, so the address of a route under it is not known.
+    unplaced: bool,
 }
 
 /// What one group, or the calls before a verb, set.
@@ -380,11 +397,14 @@ struct Attributes {
     prefix: Option<String>,
     name: Option<String>,
     controller: Option<String>,
+    /// A prefix is set that cannot be read.
+    unplaced: bool,
 }
 
 impl Group {
     fn with(&self, attributes: Attributes) -> Option<Group> {
         let mut group = self.clone();
+        group.unplaced |= attributes.unplaced;
         if let Some(prefix) = attributes.prefix {
             group.prefix = join(&[&group.prefix, &prefix]);
         }
@@ -446,6 +466,8 @@ struct Scanner<'a> {
     /// Scopes waiting for the walk to reach their opening bracket. `None` cannot be read.
     pending: HashMap<usize, Option<Rc<Group>>>,
     routes: Vec<RouteEntry>,
+    unplaced_names: Vec<String>,
+    unplaced: usize,
 }
 
 impl<'a> Scanner<'a> {
@@ -487,7 +509,14 @@ impl<'a> Scanner<'a> {
             matching,
             pending: HashMap::new(),
             routes: Vec::new(),
+            unplaced_names: Vec::new(),
+            unplaced: 0,
         }
+    }
+
+    /// How much of the per-file ceiling is used.
+    fn kept(&self) -> usize {
+        self.routes.len() + self.unplaced
     }
 
     fn is(&self, at: usize, text: &str) -> bool {
@@ -623,7 +652,7 @@ impl<'a> Scanner<'a> {
             while scopes.last().is_some_and(|(end, _)| *end <= at) {
                 scopes.pop();
             }
-            if self.routes.len() >= MAX_ROUTES_PER_FILE {
+            if self.kept() >= MAX_ROUTES_PER_FILE {
                 break;
             }
             let Some(token) = self.tokens.get(at).copied() else {
@@ -766,6 +795,7 @@ impl<'a> Scanner<'a> {
         if VERBS.contains(&name) {
             self.verb(start, &calls, terminal, &group, attributes);
         } else if attributes.prefix.is_none()
+            && !attributes.unplaced
             && attributes.name.is_none()
             && attributes.controller.is_none()
         {
@@ -778,7 +808,10 @@ impl<'a> Scanner<'a> {
     fn attribute(&self, attributes: &mut Attributes, name: &str, open: usize) -> Option<()> {
         let arguments = self.arguments(open);
         match name {
-            "prefix" => attributes.prefix = Some(self.literal(arguments.first()?)?.to_string()),
+            "prefix" => match self.literal(arguments.first()?) {
+                Some(prefix) => attributes.prefix = Some(prefix.to_string()),
+                None => attributes.unplaced = true,
+            },
             "name" | "as" => attributes.name = Some(self.literal(arguments.first()?)?.to_string()),
             "controller" => {
                 attributes.controller = Some(self.value(arguments.first()?)?.to_string())
@@ -808,7 +841,10 @@ impl<'a> Scanner<'a> {
             }
             let value = entry.start + 2..entry.end;
             match key {
-                "prefix" => attributes.prefix = Some(self.literal(&value)?.to_string()),
+                "prefix" => match self.literal(&value) {
+                    Some(prefix) => attributes.prefix = Some(prefix.to_string()),
+                    None => attributes.unplaced = true,
+                },
                 "as" => attributes.name = Some(self.literal(&value)?.to_string()),
                 "controller" => attributes.controller = Some(self.value(&value)?.to_string()),
                 _ => {}
@@ -876,7 +912,8 @@ impl<'a> Scanner<'a> {
         let arguments = self.arguments(open);
         // `match` takes its list of verbs before the address.
         let uri_at = usize::from(verb == "match");
-        let uri = self.literal(arguments.get(uri_at)?)?;
+        let uri = self.literal(arguments.get(uri_at)?);
+        let mut unplaced = group.unplaced || attributes.unplaced;
         let action = match arguments.get(uri_at + 1) {
             Some(argument) => self.action(argument, group.controller.as_deref())?,
             None => None,
@@ -886,8 +923,12 @@ impl<'a> Scanner<'a> {
         for &(call, open) in calls.iter().skip(terminal + 1) {
             match call {
                 "name" => names.push_str(self.literal(self.arguments(open).first()?)?),
-                "prefix" => prefixes.push(self.literal(self.arguments(open).first()?)?),
-                "uses" | "setUri" => return None,
+                "prefix" => match self.literal(self.arguments(open).first()?) {
+                    Some(prefix) => prefixes.push(prefix),
+                    None => unplaced = true,
+                },
+                "setUri" => unplaced = true,
+                "uses" => return None,
                 _ => {}
             }
         }
@@ -906,11 +947,13 @@ impl<'a> Scanner<'a> {
         prefixes.extend(attributes.prefix.as_deref());
         prefixes.push(&group.prefix);
         let prefix = join(&prefixes);
-        let uri = if prefix.is_empty() {
-            uri.to_string()
-        } else {
-            format!("/{}", join(&[&prefix, uri]))
-        };
+        let uri = uri.filter(|_| !unplaced).map(|uri| {
+            if prefix.is_empty() {
+                uri.to_string()
+            } else {
+                format!("/{}", join(&[&prefix, uri]))
+            }
+        });
         self.push(start, name, verb.to_uppercase(), uri, action, false);
         Some(())
     }
@@ -950,11 +993,14 @@ impl<'a> Scanner<'a> {
             (kind == "apiResource").then(|| vec!["index", "store", "show", "update", "destroy"]);
         let mut except = Vec::new();
         let mut base = None;
+        let mut unplaced = group.unplaced;
         for &(call, open) in calls.iter().skip(terminal + 1) {
             match call {
                 "only" => only = Some(self.strings(open)?),
                 "except" => except = self.strings(open)?,
                 "names" => base = Some(self.literal(self.arguments(open).first()?)?),
+                // They rename what the address takes, not the routes.
+                "parameters" | "parameter" => unplaced = true,
                 call if RESOURCE_NEUTRAL.contains(&call) => {}
                 _ => return None,
             }
@@ -980,7 +1026,7 @@ impl<'a> Scanner<'a> {
                 continue;
             }
             let parameter = if member { parameter.as_str() } else { "" };
-            let uri = format!("/{}", join(&[&path, parameter, suffix]));
+            let uri = (!unplaced).then(|| format!("/{}", join(&[&path, parameter, suffix])));
             let own = format!("{base}.{action}");
             let name = format!("{}{}", group.name, own.trim_matches('.'));
             self.push(
@@ -1000,23 +1046,31 @@ impl<'a> Scanner<'a> {
         start: usize,
         name: Option<String>,
         method: String,
-        uri: String,
+        uri: Option<String>,
         action: Option<String>,
         also_patch: bool,
     ) {
         let refused = |text: &str| text.len() > MAX_ROUTE_FIELD_BYTES || text.contains('\n');
-        if self.routes.len() >= MAX_ROUTES_PER_FILE
-            || refused(&uri)
+        if self.kept() >= MAX_ROUTES_PER_FILE
             || name.as_deref().is_some_and(refused)
             || action.as_deref().is_some_and(refused)
         {
+            return;
+        }
+        let name = name.filter(|name| !name.is_empty());
+        let Some(uri) = uri else {
+            self.unplaced += 1;
+            self.unplaced_names.extend(name);
+            return;
+        };
+        if refused(&uri) {
             return;
         }
         let Some(token) = self.tokens.get(start) else {
             return;
         };
         self.routes.push(RouteEntry {
-            name: name.filter(|name| !name.is_empty()),
+            name,
             method,
             uri,
             action,
