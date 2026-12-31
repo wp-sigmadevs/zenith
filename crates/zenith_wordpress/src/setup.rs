@@ -46,12 +46,15 @@ const PANEL_REFRESH: std::time::Duration = std::time::Duration::from_millis(500)
 struct Round {
     batch: HashMap<PathBuf, bool>,
     roots: Vec<Arc<Path>>,
-    stale: Vec<Arc<Path>>,
+    stale: Vec<Stale>,
     /// Nothing else is waiting.
     last: bool,
     /// Waiting files this round took.
     taken: usize,
 }
+
+/// A removed folder, and the files below it that another open folder covers and so stay.
+type Stale = (Arc<Path>, Arc<HashSet<PathBuf>>);
 
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
 pub struct WordPressSettings {
@@ -130,7 +133,7 @@ struct Wiring {
     worker: Option<Task<()>>,
     /// Roots removed while the worker was busy: its running batch may have put their files back,
     /// so they are forgotten again once it is done.
-    stale_roots: Vec<Arc<Path>>,
+    stale_roots: Vec<Stale>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -342,28 +345,77 @@ impl Wiring {
         self.hand_scanning(cx);
     }
 
-    /// Drops what was read of the folder `id`, if it was a WordPress one.
+    /// Drops what was read of the folder `id`, if it was a WordPress one. A file that another
+    /// open folder nested with it covers stays.
     fn forget_folder(&mut self, id: WorktreeId, cx: &mut Context<Self>) {
         self.kinds.remove(&id);
         self.left.remove(&id);
         let Some(root) = self.wordpress.remove(&id) else {
             return;
         };
+        let kept = Arc::new(self.covered_elsewhere(&root, cx));
+        let gone = |path: &Path| path.starts_with(&root) && !kept.contains(path);
         let waiting = self.pending.len();
-        self.pending.retain(|path, _| !path.starts_with(&root));
+        self.pending.retain(|path, live| {
+            // A file that stays is there, whatever the removed folder last saw of it.
+            *live |= kept.contains(path);
+            !gone(path)
+        });
         self.progress.queued = self
             .progress
             .queued
             .saturating_sub(waiting - self.pending.len());
-        {
+        // Covered but not indexed (left out by a cap, unread, not reached yet): to be read.
+        let missing: Vec<(PathBuf, bool)> = {
             let mut index = write_index(&self.index);
-            index.remove_dir(&root);
+            index.forget(gone);
             index.remove_root(&root);
-        }
+            kept.iter()
+                .filter(|path| !index.contains_file(path))
+                .map(|path| (path.clone(), true))
+                .collect()
+        };
         if self.worker.is_some() {
-            self.stale_roots.push(root);
+            self.stale_roots.push((root, kept));
         }
+        if !missing.is_empty() {
+            self.queue(missing, false, cx);
+        }
+        self.hand_kind(cx);
         self.notify_panel(cx);
+    }
+
+    /// The PHP files below `removed` that the WordPress folders still open list, by their own
+    /// ignore and exclusion rules. One that left WordPress covers nothing.
+    /// ponytail: listed on the main thread, and only for folders nested with the removed one.
+    fn covered_elsewhere(&self, removed: &Path, cx: &App) -> HashSet<PathBuf> {
+        let project = self.project.read(cx);
+        let mut covered = HashSet::new();
+        for (id, root) in &self.wordpress {
+            if self.left.contains(id) || !(root.starts_with(removed) || removed.starts_with(root)) {
+                continue;
+            }
+            let Some(worktree) = project.worktree_for_id(*id, cx) else {
+                continue;
+            };
+            let snapshot = worktree.read(cx).snapshot();
+            // A folder around the removed one is walked below it only; one inside it has the
+            // empty path, which is all of it.
+            let below = removed
+                .strip_prefix(root)
+                .ok()
+                .and_then(|below| RelPath::new(below, snapshot.path_style()).ok());
+            let below = below.as_deref().unwrap_or(RelPath::empty());
+            covered.extend(
+                snapshot
+                    .traverse_from_path(true, false, false, below)
+                    .map(|entry| entry.path.as_ref())
+                    .take_while(|path| path.starts_with(below))
+                    .filter(|path| is_indexable(path))
+                    .map(|path| snapshot.absolutize(path)),
+            );
+        }
+        covered
     }
 
     /// A folder read again that is no WordPress one any more: it is no longer spoken of.
@@ -373,16 +425,13 @@ impl Wiring {
         }
         self.kinds.remove(&id);
         self.left.insert(id);
-        if let Some(panel) = &self.panel {
-            let kind = self.kinds.values().next_back().copied();
-            panel.update(cx, |panel, cx| panel.set_folder(kind, cx));
-        }
+        self.hand_kind(cx);
     }
 
-    /// Forgets the folders that left WordPress. Nested folders share files, which forgetting one
-    /// would take from another, so all that are nested with each other, directly or through
-    /// another, go together, and only once all of them have left and none is being looked at
-    /// again. One that could not be listed, or whose first scan has not ended, has not left.
+    /// Forgets the folders that left WordPress. Nested folders share files, so all that are
+    /// nested with each other, directly or through another, go together, and only once all of
+    /// them have left and none is being looked at again. One that could not be listed, or whose
+    /// first scan has not ended, has not left.
     fn forget_left(&mut self, cx: &mut Context<Self>) {
         for id in self.left.iter().copied().collect::<Vec<_>>() {
             let mut nested = vec![id];
@@ -520,8 +569,9 @@ impl Wiring {
                 let index = index.clone();
                 let hooks = cx
                     .background_spawn(async move {
-                        for root in &stale {
-                            write_index(&index).remove_dir(root);
+                        for (root, kept) in &stale {
+                            write_index(&index)
+                                .forget(|path| path.starts_with(root) && !kept.contains(path));
                         }
                         apply_changes(&index, batch, &roots, max_files);
                         publish.then(|| read_index(&index).hook_summaries())
@@ -566,6 +616,7 @@ impl Wiring {
         // Forgotten in the same background step, before the batch, so a re-added folder's files
         // (queued after it left) are read after it is forgotten.
         let stale = std::mem::take(&mut self.stale_roots);
+        self.queue_dropped(&stale);
         let roots: Vec<Arc<Path>> = self.wordpress.values().cloned().collect();
         let paths: Vec<PathBuf> = self.pending.keys().take(FILES_PER_BATCH).cloned().collect();
         let taken = paths.len();
@@ -597,6 +648,25 @@ impl Wiring {
         })
     }
 
+    /// The batch that was running when a folder was removed may have forgotten a file that
+    /// stays: it waits again, unless something newer of it already does.
+    fn queue_dropped(&mut self, stale: &[Stale]) {
+        let index = read_index(&self.index);
+        for path in stale.iter().flat_map(|(_, kept)| kept.iter()) {
+            // Kept when one folder was removed, but not when a later one was.
+            let gone = stale
+                .iter()
+                .any(|(root, kept)| path.starts_with(root) && !kept.contains(path));
+            if !gone
+                && !index.contains_file(path)
+                && let btree_map::Entry::Vacant(entry) = self.pending.entry(path.clone())
+            {
+                entry.insert(true);
+                self.progress.queued += 1;
+            }
+        }
+    }
+
     fn hand_progress(&self, cx: &mut Context<Self>) {
         if let Some(panel) = &self.panel {
             let progress = self.progress.clone();
@@ -608,6 +678,14 @@ impl Wiring {
         if let Some(panel) = &self.panel {
             let scanning = !self.scanning.is_empty();
             panel.update(cx, |panel, cx| panel.set_scanning(scanning, cx));
+        }
+    }
+
+    /// Names the panel a folder that is still open and scanned, or none.
+    fn hand_kind(&self, cx: &mut Context<Self>) {
+        if let Some(panel) = &self.panel {
+            let kind = self.kinds.values().next_back().copied();
+            panel.update(cx, |panel, cx| panel.set_folder(kind, cx));
         }
     }
 
@@ -2370,5 +2448,566 @@ mod tests {
         cx.run_until_parked();
         mode(0o700);
         assert_eq!(hook_names(&panel, cx), Vec::<String>::new());
+    }
+
+    /// Puts a theme with the one hook `hook` in `dir`, on the disk and in the fake one.
+    async fn theme_in(env: &Env, dir: &Path, hook: &str) {
+        let style = "/*\nTheme Name: T\n*/";
+        let functions = format!("<?php\ndo_action('{hook}');\n");
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("style.css"), style).unwrap();
+        std::fs::write(dir.join("functions.php"), &functions).unwrap();
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                dir,
+                json!({ "style.css": style, "functions.php": functions }),
+            )
+            .await;
+    }
+
+    async fn open(project: &Entity<Project>, dir: &Path, cx: &mut gpui::VisualTestContext) {
+        project
+            .update(cx, |project, cx| project.create_worktree(dir, true, cx))
+            .await
+            .unwrap();
+    }
+
+    fn assert_panel_is_current(panel: &Entity<WpHooksPanel>, cx: &mut gpui::VisualTestContext) {
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.hooks, read_index(&panel.index).hook_summaries());
+        });
+    }
+
+    fn close(project: &Entity<Project>, dir: &Path, cx: &mut gpui::VisualTestContext) {
+        project.update(cx, |project, cx| {
+            let id = project
+                .worktrees(cx)
+                .find(|worktree| worktree.read(cx).abs_path().as_ref() == dir)
+                .map(|worktree| worktree.read(cx).id())
+                .expect("the folder is open");
+            project.remove_worktree(id, cx);
+        });
+    }
+
+    /// A workspace with no folder yet.
+    async fn empty_workspace<'a>(
+        env: &Env,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Project>,
+        Entity<Workspace>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let project =
+            Project::test(env.app_state.fs.clone(), std::iter::empty::<&Path>(), cx).await;
+        let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+        (project, workspace, cx)
+    }
+
+    /// The env folder (a site), a theme in `a` and another in `a/b`, none of them open.
+    async fn three_nested(env: &Env) -> [PathBuf; 3] {
+        let site = env.dir.path().to_path_buf();
+        let (outer, inner) = (site.join("a"), site.join("a/b"));
+        theme_in(env, &outer, "outer_hook").await;
+        theme_in(env, &inner, "inner_hook").await;
+        [site, outer, inner]
+    }
+
+    /// The hooks of [`three_nested`] that the open folders cover.
+    fn covered(open: &[bool; 3]) -> Vec<&'static str> {
+        match open {
+            [true, ..] => vec!["inner_hook", "outer_hook", "plugin_loaded_hook"],
+            [_, true, _] => vec!["inner_hook", "outer_hook"],
+            [_, _, true] => vec!["inner_hook"],
+            _ => Vec::new(),
+        }
+    }
+
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+
+    #[gpui::test(iterations = 3)]
+    async fn test_closing_nested_folders_keeps_what_the_others_cover_in_any_order(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false).await;
+        let folders = three_nested(&env).await;
+        let (project, workspace, cx) = empty_workspace(&env, cx).await;
+        for added in ORDERS {
+            for closed in ORDERS {
+                for ix in added {
+                    open(&project, &folders[ix], cx).await;
+                    cx.run_until_parked();
+                }
+                let panel = panel_of(&workspace, cx).expect("panel added");
+                let mut still_open = [true; 3];
+                assert_eq!(hook_names(&panel, cx), covered(&still_open), "{added:?}");
+                for ix in closed {
+                    close(&project, &folders[ix], cx);
+                    still_open[ix] = false;
+                    let said = format!("opened {added:?}, closing {closed:?} at {ix}");
+                    // At once, so the panel is never drawn empty in between.
+                    assert_eq!(hook_names(&panel, cx), covered(&still_open), "{said}");
+                    assert_panel_is_current(&panel, cx);
+                    cx.run_until_parked();
+                    assert_eq!(hook_names(&panel, cx), covered(&still_open), "{said}");
+                    assert_panel_is_current(&panel, cx);
+                }
+                let index = panel.read_with(cx, |panel, _| panel.index.clone());
+                assert_eq!(read_index(&index).file_count(), 0);
+            }
+        }
+    }
+
+    #[gpui::test(iterations = 10)]
+    async fn test_closing_a_nested_folder_during_the_scans(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let folders = three_nested(&env).await;
+        let (project, workspace, cx) = empty_workspace(&env, cx).await;
+        for (round, added) in ORDERS.into_iter().enumerate() {
+            for closed in 0..3 {
+                for ix in added {
+                    open(&project, &folders[ix], cx).await;
+                }
+                for _ in 0..round * round * 3 {
+                    cx.executor().tick();
+                }
+                close(&project, &folders[closed], cx);
+                cx.run_until_parked();
+                let panel = panel_of(&workspace, cx).expect("panel added");
+                assert_panel_is_current(&panel, cx);
+                let mut still_open = [true; 3];
+                still_open[closed] = false;
+                assert_eq!(
+                    hook_names(&panel, cx),
+                    covered(&still_open),
+                    "opened {added:?}, closed {closed}"
+                );
+                for (ix, open) in still_open.into_iter().enumerate() {
+                    if open {
+                        close(&project, &folders[ix], cx);
+                    }
+                }
+                cx.run_until_parked();
+                assert_eq!(hook_names(&panel, cx), Vec::<String>::new());
+            }
+        }
+    }
+
+    /// The theme is a repository of its own that the site's git rules come to ignore once both
+    /// are loaded, so only the theme's folder covers its files.
+    #[gpui::test(iterations = 5)]
+    async fn test_a_file_only_the_closed_folder_covers_goes(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let site = env.dir.path().to_path_buf();
+        let theme = site.join("a");
+        theme_in(&env, &theme, "theme_hook").await;
+        let fs = env.app_state.fs.as_fake();
+        fs.insert_tree(theme.join(".git"), json!({})).await;
+        let (project, workspace, cx) = empty_workspace(&env, cx).await;
+        open(&project, &site, cx).await;
+        open(&project, &theme, cx).await;
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        assert_eq!(hook_names(&panel, cx), ["plugin_loaded_hook", "theme_hook"]);
+        fs.insert_file(site.join(".gitignore"), b"a\n".to_vec())
+            .await;
+        cx.run_until_parked();
+
+        close(&project, &theme, cx);
+        assert_panel_is_current(&panel, cx);
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["plugin_loaded_hook"]);
+
+        open(&project, &theme, cx).await;
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["plugin_loaded_hook", "theme_hook"]);
+        close(&project, &site, cx);
+        assert_panel_is_current(&panel, cx);
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["theme_hook"]);
+        assert_panel_is_current(&panel, cx);
+    }
+
+    #[gpui::test]
+    async fn test_closing_a_folder_takes_nothing_of_one_whose_name_starts_like_it(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false).await;
+        let (first, second) = (env.dir.path().join("s"), env.dir.path().join("s2"));
+        theme_in(&env, &first, "first_hook").await;
+        theme_in(&env, &second, "second_hook").await;
+        let (project, workspace, cx) = empty_workspace(&env, cx).await;
+        for (closed, rest) in [(&first, "second_hook"), (&second, "first_hook")] {
+            open(&project, &first, cx).await;
+            open(&project, &second, cx).await;
+            cx.run_until_parked();
+            let panel = panel_of(&workspace, cx).expect("panel added");
+            close(&project, closed, cx);
+            assert_panel_is_current(&panel, cx);
+            cx.run_until_parked();
+            assert_eq!(hook_names(&panel, cx), [rest]);
+            let other = if closed == &first { &second } else { &first };
+            close(&project, other, cx);
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    async fn test_a_closed_folder_is_no_longer_spoken_of(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let (project, _, panel, theme, cx) = theme_scanned(&env, cx).await;
+        open(&project, env.dir.path(), cx).await;
+        cx.run_until_parked();
+        assert_eq!(says(&panel, cx), Some("No PHP files were found."));
+        close(&project, env.dir.path(), cx);
+        cx.run_until_parked();
+        assert_eq!(says(&panel, cx), Some(THEME_SAYS));
+        close(&project, theme.path(), cx);
+        cx.run_until_parked();
+        assert_eq!(says(&panel, cx), None);
+    }
+
+    #[gpui::test(iterations = 20)]
+    async fn test_a_nested_folder_that_left_is_covered_by_the_one_around_it(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false).await;
+        let (project, panel, inner, cx) = site_and_theme(&env, cx).await;
+        std::fs::remove_file(inner.join("style.css")).unwrap();
+        reindex(&panel, cx);
+        cx.run_until_parked();
+        close(&project, &inner, cx);
+        assert_panel_is_current(&panel, cx);
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["inner_hook", "plugin_loaded_hook"]);
+    }
+
+    /// The names of the test hooks in the index of a wiring that has no panel.
+    fn wired_hooks(wiring: &Entity<Wiring>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+        let index = wiring.read_with(cx, |wiring, _| wiring.index.clone());
+        let mut names: Vec<String> = read_index(&index)
+            .hook_summaries()
+            .into_iter()
+            .map(|hook| hook.name)
+            .filter(|name| name.ends_with("_hook"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The site and a theme in `a`, both open and known to a wiring that reads only what the
+    /// test queues.
+    async fn wired_pair<'a>(
+        env: &Env,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Project>,
+        Entity<Wiring>,
+        [PathBuf; 2],
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let folders = [env.dir.path().to_path_buf(), env.dir.path().join("a")];
+        theme_in(env, &folders[1], "theme_hook").await;
+        let (project, workspace, cx) = empty_workspace(env, cx).await;
+        for folder in &folders {
+            open(&project, folder, cx).await;
+        }
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        wiring.update(cx, |wiring, cx| {
+            for worktree in wiring.project.read(cx).worktrees(cx) {
+                let worktree = worktree.read(cx);
+                wiring.wordpress.insert(worktree.id(), worktree.abs_path());
+            }
+        });
+        (project, wiring, folders, cx)
+    }
+
+    #[gpui::test(iterations = 20)]
+    async fn test_closing_a_nested_folder_during_a_batch_keeps_what_is_covered(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let (project, wiring, folders, cx) = wired_pair(&env, cx).await;
+        for (closed, rest) in [
+            (0, vec!["theme_hook"]),
+            (1, vec!["plugin_loaded_hook", "theme_hook"]),
+        ] {
+            wiring.update(cx, |wiring, cx| {
+                let files = [
+                    (folders[0].join("plugin.php"), true),
+                    (folders[1].join("functions.php"), true),
+                ];
+                wiring.queue(files, true, cx);
+            });
+            // Step the executor until the worker has taken the batch but not yet applied it.
+            for _ in 0..200 {
+                if wiring.read_with(cx, |wiring, _| wiring.pending.is_empty()) {
+                    break;
+                }
+                cx.executor().tick();
+            }
+            assert!(wiring.read_with(cx, |wiring, _| {
+                wiring.pending.is_empty() && wiring.worker.is_some()
+            }));
+            close(&project, &folders[closed], cx);
+            cx.run_until_parked();
+            assert_eq!(wired_hooks(&wiring, cx), rest, "closed {closed}");
+            wiring.read_with(cx, |wiring, _| {
+                assert!(wiring.stale_roots.is_empty());
+                assert_eq!(wiring.progress.done, wiring.progress.queued);
+            });
+
+            open(&project, &folders[closed], cx).await;
+            wiring.update(cx, |wiring, cx| {
+                for worktree in wiring.project.read(cx).worktrees(cx) {
+                    let worktree = worktree.read(cx);
+                    wiring.wordpress.insert(worktree.id(), worktree.abs_path());
+                }
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    /// Left out while the folder around used up its cap: read once that folder is closed.
+    #[gpui::test]
+    async fn test_a_covered_file_left_out_by_a_cap_is_read_when_the_folder_closes(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let (project, wiring, folders, cx) = wired_pair(&env, cx).await;
+        let functions = folders[1].join("functions.php");
+        let outer_only = folders[0].join("plugin.php");
+        let index = wiring.read_with(cx, |wiring, _| wiring.index.clone());
+        for path in [&functions, &outer_only] {
+            write_index(&index).capped.insert(path.clone());
+            write_index(&index).over_hook_cap.insert(path.clone());
+        }
+        close(&project, &folders[0], cx);
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), ["theme_hook"]);
+        assert!(read_index(&index).capped.is_empty());
+        assert!(read_index(&index).over_hook_cap.is_empty());
+    }
+
+    /// The site and a theme that is a repository of its own, both open; then the site's git rules
+    /// come to ignore the theme, so that a "forget" of its file waits. The site is closed while it
+    /// waits, or, with `taken`, while the worker's batch holds it.
+    async fn close_the_site_with_a_forget_waiting(
+        indexed: bool,
+        taken: bool,
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let site = env.dir.path().to_path_buf();
+        let theme = site.join("a");
+        let functions = theme.join("functions.php");
+        theme_in(&env, &theme, "theme_hook").await;
+        let fs = env.app_state.fs.as_fake();
+        fs.insert_tree(theme.join(".git"), json!({})).await;
+        let (project, workspace, cx) = empty_workspace(&env, cx).await;
+        open(&project, &site, cx).await;
+        open(&project, &theme, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        know_open_folders(&wiring, cx);
+        if indexed {
+            wiring.update(cx, |wiring, cx| {
+                wiring.queue([(functions.clone(), true)], true, cx)
+            });
+            cx.run_until_parked();
+        }
+
+        fs.insert_file(site.join(".gitignore"), b"a\n".to_vec())
+            .await;
+        for _ in 0..10_000 {
+            if wiring.read_with(cx, |wiring, _| wiring.pending.contains_key(&functions))
+                || !cx.executor().tick()
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            wiring.read_with(cx, |wiring, _| wiring.pending.get(&functions).copied()),
+            Some(false),
+            "the site's forget waits"
+        );
+        if taken {
+            tick_until_taken(&wiring, cx);
+        }
+        assert_eq!(wired_hooks(&wiring, cx).len(), usize::from(indexed));
+
+        close(&project, &site, cx);
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), ["theme_hook"]);
+        wiring.read_with(cx, |wiring, _| {
+            assert!(wiring.stale_roots.is_empty());
+            assert_eq!(wiring.progress.done, wiring.progress.queued);
+        });
+    }
+
+    /// Tells a manual wiring that every open folder is a WordPress one.
+    fn know_open_folders(wiring: &Entity<Wiring>, cx: &mut gpui::VisualTestContext) {
+        wiring.update(cx, |wiring, cx| {
+            for worktree in wiring.project.read(cx).worktrees(cx) {
+                let worktree = worktree.read(cx);
+                wiring.wordpress.insert(worktree.id(), worktree.abs_path());
+            }
+        });
+    }
+
+    /// Steps the executor until the worker has taken every waiting file but not applied it.
+    fn tick_until_taken(wiring: &Entity<Wiring>, cx: &mut gpui::VisualTestContext) {
+        for _ in 0..200 {
+            if wiring.read_with(cx, |wiring, _| wiring.pending.is_empty()) {
+                break;
+            }
+            cx.executor().tick();
+        }
+        assert!(wiring.read_with(cx, |wiring, _| {
+            wiring.pending.is_empty() && wiring.worker.is_some()
+        }));
+    }
+
+    #[gpui::test(iterations = 20)]
+    async fn test_a_waiting_forget_takes_no_indexed_file_that_stays(cx: &mut TestAppContext) {
+        close_the_site_with_a_forget_waiting(true, false, cx).await;
+    }
+
+    #[gpui::test(iterations = 20)]
+    async fn test_a_waiting_forget_does_not_stop_a_covered_file_being_read(
+        cx: &mut TestAppContext,
+    ) {
+        close_the_site_with_a_forget_waiting(false, false, cx).await;
+    }
+
+    #[gpui::test(iterations = 20)]
+    async fn test_a_covered_file_a_running_batch_forgets_is_read_again(cx: &mut TestAppContext) {
+        close_the_site_with_a_forget_waiting(true, true, cx).await;
+    }
+
+    #[gpui::test(iterations = 20)]
+    async fn test_a_waiting_forget_of_a_deleted_file_still_goes_through(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let (project, wiring, folders, cx) = wired_pair(&env, cx).await;
+        let functions = folders[1].join("functions.php");
+        wiring.update(cx, |wiring, cx| {
+            wiring.queue([(functions.clone(), true)], true, cx)
+        });
+        cx.run_until_parked();
+        std::fs::remove_file(&functions).unwrap();
+        env.app_state
+            .fs
+            .remove_file(&functions, Default::default())
+            .await
+            .unwrap();
+        for _ in 0..10_000 {
+            if wiring.read_with(cx, |wiring, _| wiring.pending.contains_key(&functions))
+                || !cx.executor().tick()
+            {
+                break;
+            }
+        }
+        close(&project, &folders[0], cx);
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), Vec::<String>::new());
+    }
+
+    /// The site ignores `a`, so the theme there and the one inside it are each other's only
+    /// cover. Both close while one batch runs.
+    #[gpui::test(iterations = 20)]
+    async fn test_a_file_whose_covers_both_close_during_a_batch_is_not_read_again(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let site = env.dir.path().to_path_buf();
+        let (theme, deep) = (site.join("a"), site.join("a/c"));
+        theme_in(&env, &theme, "theme_hook").await;
+        theme_in(&env, &deep, "deep_hook").await;
+        let fs = env.app_state.fs.as_fake();
+        fs.insert_tree(theme.join(".git"), json!({})).await;
+        fs.insert_file(site.join(".gitignore"), b"a\n".to_vec())
+            .await;
+        let (project, workspace, cx) = empty_workspace(&env, cx).await;
+        for folder in [&site, &theme, &deep] {
+            open(&project, folder, cx).await;
+        }
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        know_open_folders(&wiring, cx);
+        wiring.update(cx, |wiring, cx| {
+            let files = [
+                (theme.join("functions.php"), true),
+                (deep.join("functions.php"), true),
+            ];
+            wiring.queue(files, true, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), ["deep_hook", "theme_hook"]);
+
+        wiring.update(cx, |wiring, cx| {
+            wiring.queue([(site.join("plugin.php"), true)], true, cx)
+        });
+        tick_until_taken(&wiring, cx);
+        close(&project, &deep, cx);
+        close(&project, &theme, cx);
+        cx.run_until_parked();
+        assert_eq!(wired_hooks(&wiring, cx), ["plugin_loaded_hook"]);
+    }
+
+    /// `/work` is WordPress only through the themes in it, until it gets a `package.json`.
+    #[gpui::test(iterations = 20)]
+    async fn test_a_folder_that_left_wordpress_covers_nothing(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({}), false).await;
+        let work = env.dir.path().join("work");
+        let (first, second) = (work.join("a"), work.join("b"));
+        theme_in(&env, &first, "a_hook").await;
+        theme_in(&env, &second, "b_hook").await;
+        let (project, workspace, cx) = empty_workspace(&env, cx).await;
+        for folder in [&work, &first, &second] {
+            open(&project, folder, cx).await;
+        }
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        std::fs::write(work.join("package.json"), "{}").unwrap();
+        reindex(&panel, cx);
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["a_hook", "b_hook"]);
+
+        close(&project, &first, cx);
+        assert_panel_is_current(&panel, cx);
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["b_hook"]);
+    }
+
+    /// The folder around the removed one is walked only below it, not past it into neighbours
+    /// whose names start the same.
+    #[gpui::test]
+    async fn test_only_what_lies_below_the_closed_folder_is_covered(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let site = env.dir.path().to_path_buf();
+        let fs = env.app_state.fs.as_fake();
+        fs.insert_file(site.join("a.php"), b"<?php\n".to_vec())
+            .await;
+        fs.insert_tree(site.join("a2"), json!({ "x.php": "<?php\n" }))
+            .await;
+        let (_, wiring, folders, cx) = wired_pair(&env, cx).await;
+        let covered = wiring.update(cx, |wiring, cx| {
+            wiring.wordpress.retain(|_, root| **root != *folders[1]);
+            wiring.covered_elsewhere(&folders[1], cx)
+        });
+        assert_eq!(covered, HashSet::from([folders[1].join("functions.php")]));
     }
 }
