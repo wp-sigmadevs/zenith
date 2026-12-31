@@ -58,6 +58,8 @@ Counted from code and git log, not plan status lines. Partial work counts as 0; 
 
 Per plan (2026-12-14): UI-07b 4/7 (B5 R1-R5 built after the count: Run, Window, app menu, Help; R6 and B6-B7 left); UI-09 4/5; UI-11 1/5 (11.3 only); UI-10 0/6; UI-12 0/3; UI-13 5/5; UI-14 3/4 (14.4 not built); UI-15 4/4; UI-16 3/3; UI-17..27 0/62; UI-55 7/7; UI-56 4/7. UI-54 backend (plan 06) is in the tree but not mapped to a UI-54 chunk (unconfirmed).
 
+Since then (2026-12-31, framework panels only; other plans were not recounted): 26.1, 26.2, 26.3, 27.1, 28.1 and 28.2 built and seen on screen, so at least **77 / 281 (27.4 %)**. UI-17..27 is 4/62, UI-28..54 is 2/128.
+
 | Plans | Built / chunks | Notes |
 |---|---|---|
 | UI-00 tokens | 3/3 | 0.3 built 2026-12-07: default theme Zenith Dark; reversed 2026-12-09: Driftwood is the default again, Zenith Dark selectable; 0.3b board `function` blue + popup surface `#2b2d30` |

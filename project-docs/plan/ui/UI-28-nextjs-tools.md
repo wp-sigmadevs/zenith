@@ -10,7 +10,7 @@
 | Upstream lines | 0 |
 | Crates | `zenith_nextjs` (existing) |
 
-> **Status (2026-12-31):** Framework panels part two (rounds 1 and 2 of [the plan](feedback/2026-12-30-framework-panels-part-two-plan.md)): built, on-screen check against the boards still open. Sections 2 and 5 describe the code before the build.
+> **Status (2026-12-31):** Framework panels part two (rounds 1 and 2 of [the plan](feedback/2026-12-30-framework-panels-part-two-plan.md)): built, checked on screen against the boards on 2026-12-31 (build `93553af`). Sections 2 and 5 describe the code before the build.
 >
 > - Implemented in `crates/zenith_nextjs`; settings `zenith.nextjs.enabled`, `zenith.nextjs.dock` (default `right`).
 > - Built: header with options menu, filter, re-scan, chips, route tree, badges, Pages Router, server actions, layouts and boundaries, apps in subfolders, version footer, loading, empty and unread-files states, default width 480.

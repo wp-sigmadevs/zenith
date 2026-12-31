@@ -37,6 +37,7 @@ WebStorm-grade code intelligence, routing navigation, and architecture safety fo
 |---|---|---|
 | M1 Next.js App Router Indexer & RSC Safety | ✅ Next.js project detector; App Router path calculator supporting route groups `(group)`, dynamic segments `[slug]`, catch-all `[...slug]`, optional catch-all `[[...slug]]`; page/layout/loading/error/route file categorization; API route HTTP method extraction (`GET`, `POST`, `PUT`, `DELETE`); route autocomplete (`route_completions`, not connected to completion at the 2026-11-22 audit; route paths complete since, `crates/zenith_nextjs/src/setup.rs:683`); React Server Component vs Client Component analyzer (`"use client"`, `"use server"`); client hook safety linter (`useState`, `useEffect`, etc.; `analyze_component_safety` is not yet shown in the app); clippy clean; sabotage tested. | `3954a0782a` |
 | M2 Next.js App Router Panel UI | ✅ Dock panel (`NextJsPanel`) implementing `Panel`, `Focusable`, `EventEmitter`; All / Pages / APIs filter tabs; search filter; route badges (`PAGE`, `API`, `LAYOUT`, `ERROR`); URL paths with HTTP methods; file location jumping via `workspace.open_abs_path`; action `ToggleNextJsPanel`; tested with `gpui::test`. | `2acb39adf6` |
+| Panel as on board 29 (UI-28 chunks 28.1 and 28.2) | ✅ Built and reviewed; seen on screen 2026-12-31 in build `93553af`, dark at 268 to 475 px, light in the bottom dock, empty and error states. Client-hook warnings, the quick fix and "Create app/page.tsx" are not built. | `9f23410422`, `1bd3443d9d`, `cbaa9236af` |
 
 ## Implemented in
 

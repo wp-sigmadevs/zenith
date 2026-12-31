@@ -41,3 +41,4 @@
 - [Terminal program and tab close facts](terminal-program-and-tab-close-facts.md) — running_program, forked subshells, close hook, reopen list limits, local shell in a remote project (2026-12-29)
 - [Overlapping worktree test trap](overlapping-worktree-test-trap.md) — find_or_create_worktree returns the outer one; use create_worktree
 - [Framework index facts](framework-index-facts.md) — kept-bytes bound, half-typed saves, stable cuts, skipped files (wordpress, laravel, nextjs)
+- [GPUI icon and focus tests](gpui-icon-and-focus-test-facts.md) — icon drawn via recording AssetSource; lost focus: read the frame a11y tree

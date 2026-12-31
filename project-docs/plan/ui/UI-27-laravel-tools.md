@@ -10,7 +10,7 @@
 | Upstream lines | 0 |
 | Crates | `zenith_laravel` (existing), `zenith_php_tools` (existing: completion detail, chunk 27.6) |
 
-> **Status (2026-12-31):** Framework panels part two (rounds 1 and 2 of [the plan](feedback/2026-12-30-framework-panels-part-two-plan.md)): built, on-screen check against the boards still open. Sections 2 and 5 describe the code before the build.
+> **Status (2026-12-31):** Framework panels part two (rounds 1 and 2 of [the plan](feedback/2026-12-30-framework-panels-part-two-plan.md)): built, checked on screen against the boards on 2026-12-31 (build `93553af`). Sections 2 and 5 describe the code before the build.
 >
 > - Implemented in `crates/zenith_laravel`; settings `zenith.laravel.enabled`, `zenith.laravel.dock` (default `right`).
 > - Built: header with options menu, filter, re-index, All / Web / API chips, Routes and Views tabs, columns, all routes including groups and resources, loading and empty states, footer, route icon, default width 620.

@@ -63,3 +63,4 @@
 - [Custom row facts](gpui-custom-row-facts.md) — mouse-down focus, aria state, footer Tab context, name plus location widths, separator colour (board batch)
 - [List panel a11y facts](gpui-list-panel-a11y-facts.md) — active descendant, status role, Escape without `menu`, container width, reading labels in tests (2026-12-29)
 - [Side dock and chip facts](gpui-side-dock-and-chip-facts.md) — wrap not scroll, Segmented width at 240 px, light chip mark contrast, badges whole or absent, column shrink order (2026-12-31)
+- [Name vs badges flex facts](gpui-name-badge-flex-facts.md) — name-first flex rule, row tooltip test recipe (2026-12-31)

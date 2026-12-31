@@ -46,6 +46,7 @@ WordPress plugin/theme tooling that goes beyond PhpStorm's WP support.
 |---|---|---|
 | M1 Hook Indexer & Core Specs | ✅ Streaming PHP parser, `do_action`/`apply_filters` definitions with docblocks & `@since`/`@param`, `add_action`/`add_filter` listeners with string, array (`$this`, `::class`), and closure callbacks, priority, accepted args; built-in WordPress core hooks registry; prefix completion & hover docs; incremental file removal/indexing; clippy clean; sabotage tested. | `d2529b4dfc` |
 | M2 Hooks Panel UI | ✅ Dock panel (`WpHooksPanel`) implementing `Panel`, `Focusable`, `EventEmitter`; All / Actions / Filters tabs; search filter; expandable hook rows with chevrons and listener counts; callback descriptions, priority badges, and definition lines; click-to-jump to file and line via `workspace.open_abs_path`; action `ToggleWpHooksPanel`; tested with `gpui::test`. | `f7cf0730e6` |
+| Panel as on board 27, Hooks tab (UI-26 chunks 26.1 to 26.3) | ✅ Built and reviewed; seen on screen 2026-12-31 in build `93553af`, dark and light, 268 to 620 px, bottom dock, loading. REST, Blocks and Enqueue tabs, core path, gutter marks and hover card are not built. | `a2ad6dc426`, `1bd3443d9d` |
 | M3 Template Hierarchy | ⬜ | — |
 
 ## Implemented in

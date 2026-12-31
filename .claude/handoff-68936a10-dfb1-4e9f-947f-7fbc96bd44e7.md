@@ -1,30 +1,45 @@
-## Handoff — Zenith — 2026-12-31, evening (office)
+## Handoff — Zenith — 2026-12-31, late evening (home)
 
 The only brief. The one before it, with the measurements and history of the office sessions: `git show cc2ad3823b:.claude/handoff-bf548551-d92e-45da-a3f1-db63b1f4b295.md`. The state before today: `git show e56670054d:.claude/handoff-68936a10-dfb1-4e9f-947f-7fbc96bd44e7.md`.
 
 ### Resume With
 
-> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1` (pull first). Rounds 1 and 2 of the framework panels are finished. Download the production build of run 52945146344 and check the eight fixes on screen, then go on with the weekend task list.
+> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1`. Friday's list is done except item 6. The fixes of 2026-12-31 (evening, home) are committed locally, not pushed, and not seen in a running app. Ask for the push, then a production build, then look at the list under "To see in the next build".
 
 ### Start With
 
-`git pull --ff-only`, then `gh run view 52945146344 -R wp-sigmadevs/zenith` (the production build). Lint run 52943200699 is green. On the office Mac no Rust runs (`.claude/no-cargo.local`). At home builds stop under 30 GiB free.
+`git status`, `git log --oneline origin/ui/boards-batch-1..`, `df -g ~`. On the office Mac no Rust runs (`.claude/no-cargo.local`). At home builds stop under 30 GiB free.
 
-### Task List: weekend at home, Friday 2027-01-01 and Saturday 2027-01-02
+### Done at home, 2026-12-31 evening
 
-**Friday: see it, fix it, tidy up**
+- Build 93553af (run 52945146344) is in `/Applications`; the app before it is in `target/app-backup-2026-12-24/`. `target/debug` was deleted once. The GitHub branch `test/batch-2026-12-29` is deleted.
+- Screen check of the three panels, dark and light, about 268 to 620 px, bottom dock, empty, error and WordPress loading. Samples, profile and `start.sh <sample>`: `target/panels-home/` (untracked), pictures in `shots/`. The `crop/` folder is wrong for 15 of 17 pictures: do not use it.
+- Item 7 and the ux-reviewer's findings are built (Sonnet) and reviewed (Opus, three rounds, the last without MUST or SHOULD). Local gates, rc=0: Laravel 152, Next.js 131, zenith_ui 144, WordPress 146 tests; clippy; `cargo check -p zenith`; fmt.
+- Correction: "Every new test fails without its fix" (below) was wrong. `a_list_arriving_takes_the_focus_from_the_empty_card` cannot fail, because the workspace rescues the focus; `the_frame_that_drops_the_empty_card_has_the_focus_on_the_list` guards it now.
 
-1. [ ] `git pull --ff-only`, `df -g ~` (30 GiB or more before any build or test).
-2. [ ] Read the result of production build 52945146344 (Apple Silicon, code of `cbaa9236af`). Install it on the owner's yes.
-3. [ ] Delete `test/batch-2026-12-29` on GitHub once that build has finished. The owner approved this on 2026-12-31. The `-red` branch is already gone.
-4. [ ] Screen check of the eight fixes: WordPress, Laravel and Next.js, dark and light, about 268, 320, 490 and 620 px. The sample projects are only on the office Mac: make small new ones and a separate profile.
-5. [ ] Screen check of what nobody has seen: the three panels in the bottom dock, "Move to", and the empty, loading and error states. Then ux-reviewer (Opus) on the screenshots.
+### To see in the next build
+
+Next.js at 268 px (methods all or none, `/pricing` whole, API always there); WordPress at 268 px (source whole or absent); tooltips of all rows; the warning footer with an unreadable file; centred empty cards; `wp-big` (9,001 files: does the footer now say that the limit is reached?).
+
+### Questions for the owner
+
+1. Laravel ACTION at about 320 px: cut the start ("…index") instead of the end ("Order…")? Recommended: yes; differs from board 28 for long names.
+2. Bottom tabs "WordPress", "Laravel", "Next.js" as on the boards? Recommended: yes; three lines in upstream's `crates/workspace/src/dock.rs`.
+3. SERVER and ERROR badges on a selected row have a contrast of 3.7 and 3.6 (needs 4.5, computed). Change the shared badge colours? Recommended: yes, separately.
+4. Laravel's footer names unreadable routes last, so a narrow panel cuts it. Moving it first changes existing tests.
+5. Push this batch, then one production build?
+
+### Left open by this batch
+
+- Next.js at 268 px: `/pricing (marketing)` can hide ERROR while the group label stays; the tooltip names it.
+- WordPress, rare: a nested folder that cannot be listed and never finished a scan can lose its hooks when the outer one stops being WordPress (`setup.rs`, `left_wordpress`). Fix: remember which folders have left. Removing a folder from the project leaves its kind in the panel's text (older).
+- Laravel: route files over 1 MiB or past 2,000 files are left out silently (older). `Route::resource('a.a')` keeps a shared parameter that Laravel drops (older).
+- Next.js: files past 20,000 per folder are not in the unread count (older).
+- Tooltips cut long text after escaping, so an escape can be cut in the middle (looks only).
+
+### Task List: the rest of the weekend
+
 6. [ ] With the owner, about 10 minutes: scratches with the real Claude Code (`claude`, `/ide`, select two lines, leave the scratch). Does it forget them?
-7. [ ] One batch of small fixes (Sonnet, a failing test first, then an Opus review): what 4 to 6 find, plus
-   - WordPress: a pattern name may lose its last letter beside free room (`wp_hooks_panel.rs:1169`, `.flex_1()`); `scanning` can stay set after a re-index that finds no WordPress folder.
-   - Next.js: two folders with the same name give identical row labels; the empty-state icon has no test.
-   - Laravel: `Route::view`, `Route::redirect` and `Route::singleton` are not listed.
-8. [ ] Docs: chunk counts in `project-docs/plan/ui/README.md` and the "Progress" tables of plans 19, 25 and 40.
 
 **Saturday: round 3, first chunk (each chunk needs the owner's yes)**
 
@@ -50,11 +65,6 @@ Needs the owner's word: every push of a work branch, production builds, merges, 
 - Tests: runs 52935349048 and 52943200699. Every new test fails without its fix: 52913121551, 52926735913, 52928369976, 52936357244, 52943200674. Only `test_groups_left_open_end_quickly` cannot be proven.
 - Samples and a separate profile for screen checks: `target/panels-1231/` on the office Mac (untracked). Start: `open -g -n -a /Applications/Zenith.app --args --user-data-dir <profile> <project>`; quit before opening the next one.
 
-### Known and left open
-
-- A hidden badge or NAME column leaves a small blank gap. A WordPress pattern name may lose its last letter beside free room (`.flex_1()` instead of grow and shrink, `wp_hooks_panel.rs:1169`).
-- The Next.js empty-state icon has no test. The N icon resembles the Next.js logo: check the trademark question before a release.
-
 ### Decided on 2026-12-31
 
 - A Markdown preview of a scratch counts as the scratch.
@@ -63,7 +73,7 @@ Needs the owner's word: every push of a work branch, production builds, merges, 
 
 ### In Flight
 
-- Production build 52945146344 on GitHub (started 16:17 on 2026-12-31). Nothing else runs; nothing is uncommitted.
+- Nothing runs.
 - `ui/00-design-tokens` was fast-forwarded to `6a70b450c4` and pushed on the owner's word; only docs commits came after it on `ui/boards-batch-1`.
 - Held: `wip/number-field-saves` (`18549e49fd`, home Mac), not for push or merge.
 
@@ -213,7 +223,7 @@ Needs the owner's word: every push of a work branch, production builds, merges, 
 - **UNKNOWN:** in TODO and Problems: menus, focus rings, keyboard, VoiceOver, warning rows, empty and failed states; TODO at 300 px, dark at 360, light at 240. The new WordPress rows and counts were not seen on screen.
 - **NOT DONE:** accessibility review of the shared parts.
 - **RISK:** WordPress functions fix works only where Zenith's WordPress tools are installed; a `wordpress/` folder below the project root is not noticed.
-- **RISK:** Laravel's singular rule is wrong for words such as movies, sizes, statuses, people. `Route::view`, `redirect` and `singleton` are not listed.
+- **RISK:** Laravel's singular rule is wrong for words such as movies, sizes, statuses, people.
 - **RISK:** WordPress pattern counting can run on the main thread; cost not measured. A `class` after other code on its line is not seen.
 - **RISK:** a scratches folder set to a broad path (home, `/`) shares what lies under it.
 - **RISK:** tests `run_fix` (7 of them) still use the old in-place code, which only tests compile now. Fix: rewrite them, owner's word.

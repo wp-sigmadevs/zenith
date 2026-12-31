@@ -819,3 +819,12 @@ caffeinate -i ./script/bundle-mac aarch64-apple-darwin
 - **Which column gives way first** is a ratio of `flex_shrink` values (1 : 1,000 : 1,000,000 in the Laravel routes table).
 - **`debug_bounds` also reports clipped children.** Compare with the container's bounds instead of testing for `None`.
 - **A production build can run from a test branch** (`gh workflow run build-mac-dmg.yml --ref <branch>`) when its app code equals the reviewed commit. The branch must stay until the run ends.
+
+## Narrow rows, tooltips and proofs (2026-12-31, home)
+
+- **`flex_shrink` ranks siblings only.** A label inside a name box cannot give way before a badge box beside that name box.
+- **Badges that form one fact are one unit.** Hidden one by one, GET, PATCH and DELETE became DELETE alone, which reads as a different route.
+- **A tooltip built from project text needs `zenith_ui::visible_text` and a length limit.** `char::is_control` misses bidirectional and zero-width characters.
+- **Do not claim an absence the index did not look for.** "No error boundary" was false whenever a parent folder had `error.tsx`.
+- **A focus test must read the frame that drops the element** (`window.last_a11y_tree_update()`): one frame later the workspace rescue hides the fault, and the test cannot fail.
+- **A sample inside `target/` is git-ignored, so the panels find nothing.** Run `git init` in the sample.
