@@ -23,7 +23,7 @@ Seen in build `f83fefd` on 2027-01-01, dark only, all right: Next.js narrow and 
 
 Not seen yet: tab names in the bottom dock, badges on selected rows, Laravel's ACTION cut at its start, Laravel files over 1 MiB, tooltips, the light theme, "Move to" in Laravel and Next.js (menus do not open in background control), the centred WordPress empty card (`wp-empty` lists 18 core hooks now), VoiceOver.
 
-### Second batch, 2026-12-31 night (owner's yes; local commits, not pushed)
+### Second batch, 2026-12-31 night (owner's yes)
 
 - Laravel and Next.js warn about files left out by a limit; WordPress keeps the hooks of a nested folder that cannot be read; badge text has 4.5:1 on selected, hovered and plain rows; Laravel's ACTION is cut at its start and its footer names the problem before the place (five strings of `the_footer_counts_the_routes_it_cannot_list` changed with the owner's yes).
 - Opus review: two rounds, no MUST. Gates rc=0: Laravel 160, Next.js 140, zenith_ui 145, WordPress 150 tests; clippy; `cargo check -p zenith`; fmt.
