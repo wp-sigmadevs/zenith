@@ -31,9 +31,15 @@ enum State {
     Template,
 }
 
+#[cfg(test)]
 pub(crate) fn server_actions(path: &Path, content: &str) -> Vec<ServerAction> {
+    server_actions_cut(path, content).0
+}
+
+/// The server actions of a file, and whether it has more than are listed.
+pub(crate) fn server_actions_cut(path: &Path, content: &str) -> (Vec<ServerAction>, bool) {
     if detect_component_boundary(content) != ComponentBoundary::ServerAction {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let mut actions = Vec::new();
     let mut state = State::Code;
@@ -42,18 +48,18 @@ pub(crate) fn server_actions(path: &Path, content: &str) -> Vec<ServerAction> {
             && line.len() <= MAX_LINE_BYTES
             && let Some(name) = exported_async(line)
         {
+            if actions.len() == MAX_ACTIONS_PER_FILE {
+                return (actions, true);
+            }
             actions.push(ServerAction {
                 name: name.to_string(),
                 file_path: path.to_path_buf(),
                 line: index + 1,
             });
-            if actions.len() == MAX_ACTIONS_PER_FILE {
-                break;
-            }
         }
         state = state_after(state, line);
     }
-    actions
+    (actions, false)
 }
 
 /// The name in `export async function name` or `export const name = async`.

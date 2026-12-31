@@ -14,6 +14,7 @@ use apps::{CONFIG_FILES, MANIFEST_MAX_BYTES, excluded, find_apps, read_inside};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AppRouterKind {
@@ -172,6 +173,17 @@ pub(crate) fn file_role<'a>(apps: &[&'a str], rel: &'a str) -> Option<FileRole<'
     (!below.ends_with(".d.ts")).then_some(FileRole::Script)
 }
 
+/// Most files remembered as left out; a flag per folder stands for the rest.
+pub(crate) const MAX_LEFT_OUT: usize = 1_000;
+
+/// What a limit keeps out of the lists. The greater one is what is said when both do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Missing {
+    /// The file was read; not all of its server actions are listed.
+    Actions,
+    Files,
+}
+
 /// What one indexed file holds.
 #[derive(PartialEq)]
 pub(crate) enum Indexed {
@@ -192,6 +204,12 @@ pub struct NextJsIndex {
     files: HashMap<PathBuf, Indexed>,
     /// The apps of each worktree, by its root.
     apps: BTreeMap<PathBuf, Vec<NextApp>>,
+    /// Files left out, wholly or in part, for a cap, at most [`MAX_LEFT_OUT`] of them.
+    left_out: HashMap<PathBuf, Missing>,
+    /// The roots that have had more of those than are remembered.
+    left_out_over: HashMap<PathBuf, Missing>,
+    /// [`MAX_LEFT_OUT`], unless a test sets a small one.
+    max_left_out: Option<usize>,
 }
 
 impl NextJsIndex {
@@ -255,6 +273,73 @@ impl NextJsIndex {
     /// Forgets every file under `root`.
     pub fn remove_dir(&mut self, root: &Path) {
         self.files.retain(|path, _| !path.starts_with(root));
+        self.left_out.retain(|path, _| !path.starts_with(root));
+        self.left_out_over
+            .retain(|other, _| !other.starts_with(root));
+    }
+
+    /// What is known to be missing for a cap.
+    pub(crate) fn missing(&self) -> Option<Missing> {
+        self.left_out
+            .values()
+            .chain(self.left_out_over.values())
+            .copied()
+            .max()
+    }
+
+    /// Remembers that `file_path`, below `root`, was left out, wholly or in part, for a cap.
+    pub(crate) fn note_left_out(&mut self, root: &Path, file_path: PathBuf, missing: Missing) {
+        let max = self.max_left_out.unwrap_or(MAX_LEFT_OUT);
+        if self.left_out.len() < max || self.left_out.contains_key(&file_path) {
+            self.left_out.insert(file_path, missing);
+        } else {
+            let over = self
+                .left_out_over
+                .entry(root.to_path_buf())
+                .or_insert(missing);
+            *over = (*over).max(missing);
+        }
+    }
+
+    /// The file was read whole, or is gone.
+    pub(crate) fn forget_left_out(&mut self, file_path: &Path) {
+        self.left_out.remove(file_path);
+    }
+
+    /// The worktree at `root` has no app left, so what it left out is missing from nothing. The
+    /// folders of `others` inside it keep theirs.
+    pub(crate) fn forget_left_out_of(&mut self, root: &Path, others: &[Arc<Path>]) {
+        self.left_out.retain(|path, _| {
+            !path.starts_with(root)
+                || others
+                    .iter()
+                    .any(|other| other.starts_with(root) && path.starts_with(other))
+        });
+        self.left_out_over.remove(root);
+    }
+
+    /// The folders whose files left out are to be listed again: none is remembered any more, yet
+    /// there were more.
+    pub(crate) fn roots_to_relist(&self) -> Vec<PathBuf> {
+        if self.left_out.is_empty() {
+            self.left_out_over.keys().cloned().collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Replaces what was left out below `root` with what a full listing of it leaves out; a file
+    /// already indexed is not. Returns whether that changes [`Self::missing`].
+    pub(crate) fn set_left_out(&mut self, root: &Path, files: Vec<PathBuf>) -> bool {
+        let before = self.missing();
+        self.left_out.retain(|path, _| !path.starts_with(root));
+        self.left_out_over.remove(root);
+        for file in files {
+            if !self.holds(&file) {
+                self.note_left_out(root, file, Missing::Files);
+            }
+        }
+        before != self.missing()
     }
 
     /// Whether the file is an indexed App Router route.
@@ -1057,5 +1142,22 @@ export default function UserProfile() {
             index.set_apps(Path::new("/p"), apps);
             assert_eq!(index.next_version(), version);
         }
+    }
+
+    #[test]
+    fn test_files_left_out_are_remembered_up_to_a_bound() {
+        let mut index = NextJsIndex::new();
+        let files: Vec<PathBuf> = (0..MAX_LEFT_OUT + 5)
+            .map(|n| format!("/p/x{n}.ts").into())
+            .collect();
+        assert!(index.set_left_out(Path::new("/p"), files.clone()));
+        assert_eq!(index.left_out.len(), MAX_LEFT_OUT);
+        // With the remembered ones gone, the ones past them are still missing.
+        for file in &files {
+            index.forget_left_out(file);
+        }
+        assert!(index.missing().is_some());
+        assert!(index.set_left_out(Path::new("/p"), Vec::new()));
+        assert!(index.missing().is_none());
     }
 }

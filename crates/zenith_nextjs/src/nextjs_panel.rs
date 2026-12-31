@@ -24,7 +24,9 @@ use zenith_ui::{
     visible_text,
 };
 
-use super::{AppRoute, AppRouterKind, ComponentBoundary, NextApp, NextJsIndex, NextJsSettings};
+use super::{
+    AppRoute, AppRouterKind, ComponentBoundary, Missing, NextApp, NextJsIndex, NextJsSettings,
+};
 use crate::apps::CONFIG_FILES;
 
 gpui::actions!(
@@ -268,6 +270,8 @@ struct Notes {
     /// Route files that could not be read, and the first of them.
     unread: usize,
     first_unread: Option<(PathBuf, String)>,
+    /// Whether anything is missing for a cap on the number of files or routes.
+    left_out: Option<Missing>,
     /// Looked for only when there is nothing to list.
     has_route_folder: bool,
     config: Option<(PathBuf, &'static str)>,
@@ -323,6 +327,7 @@ impl Listing {
         let version = index.next_version().map(str::to_string);
         let unread = index.unread_count();
         let first_unread = index.first_unread().map(Path::to_path_buf);
+        let left_out = index.missing();
         drop(index);
 
         apps.sort_by(|a, b| (&a.name, &a.dir).cmp(&(&b.name, &b.dir)));
@@ -406,6 +411,7 @@ impl Listing {
                 versioned,
                 unread,
                 first_unread,
+                left_out,
                 has_route_folder: false,
                 config: None,
             },
@@ -505,6 +511,12 @@ fn url_segments(url_path: &str) -> Vec<&str> {
         .filter(|part| !part.is_empty())
         .collect()
 }
+
+const LEFT_OUT_WHY: &str =
+    "A limit was reached: 20,000 files per folder, or 100,000 routes and actions in all.";
+
+const ACTIONS_LEFT_OUT_WHY: &str =
+    "Some server actions are past a limit and are not listed.";
 
 pub struct NextJsPanel {
     /// The root's, so the panel counts as focused from every control in it.
@@ -691,7 +703,11 @@ impl NextJsPanel {
         let nothing = self.routes.is_empty() && self.actions.is_empty() && self.notes.unread == 0;
         if nothing && self.loading {
             Shown::Loading
-        } else if nothing && !self.notes.apps.is_empty() && !self.notes.has_route_folder {
+        } else if nothing
+            && self.notes.left_out.is_none()
+            && !self.notes.apps.is_empty()
+            && !self.notes.has_route_folder
+        {
             // With no app left there is nothing to say about its folders.
             Shown::EmptyCard
         } else {
@@ -1459,12 +1475,12 @@ impl NextJsPanel {
             div()
                 .flex_none()
                 .debug_selector(move || format!("zenith-nextjs-runs-on-{ix}"))
-                .child(Badge::new(label, tone).icon(icon))
+                .child(Badge::new(label, tone).icon(icon).on_row(selected))
         });
         let badge_height = rems(18. / 16.);
         let badge_element = move |(label, tone, icon): (SharedString, Tone, Option<IconName>)| {
             let selector = format!("zenith-nextjs-badge-{ix}-{label}");
-            let badge = Badge::new(label, tone);
+            let badge = Badge::new(label, tone).on_row(selected);
             div().debug_selector(move || selector).child(match icon {
                 Some(icon) => badge.icon(icon),
                 None => badge,
@@ -2084,14 +2100,32 @@ impl Render for NextJsPanel {
                 None => count,
             };
             // First, so that a narrow panel does not cut it away.
+            let left_out = self.notes.left_out;
+            let text = match left_out {
+                Some(Missing::Files) => format!("not all files read · {text}"),
+                Some(Missing::Actions) => format!("not all actions listed · {text}"),
+                None => text,
+            };
             let text = match self.notes.unread {
                 0 => text,
                 1 => format!("1 file unread · {text}"),
                 unread => format!("{} files unread · {text}", format_number(unread)),
             };
-            ToolFooter::new(text)
-                .warning(self.notes.unread > 0)
-                .hint(["⏎"], "open file")
+            div()
+                .id("nextjs-footer")
+                .flex_none()
+                .w_full()
+                .when_some(left_out, |footer, missing| {
+                    footer.tooltip(ZTooltip::text(match missing {
+                        Missing::Files => LEFT_OUT_WHY,
+                        Missing::Actions => ACTIONS_LEFT_OUT_WHY,
+                    }))
+                })
+                .child(
+                    ToolFooter::new(text)
+                        .warning(self.notes.unread > 0 || left_out.is_some())
+                        .hint(["⏎"], "open file"),
+                )
         });
         v_flex()
             .id("nextjs-panel")
@@ -4283,6 +4317,81 @@ mod tests {
         let tree = a11y_tree(cx);
         for dock in ["Left Top", "Left Bottom", "Right Top"] {
             assert!(tree.contains(dock), "{dock}: {tree}");
+        }
+    }
+
+    #[gpui::test]
+    async fn files_left_out_before_anything_is_read_keep_the_loading_state(
+        cx: &mut TestAppContext,
+    ) {
+        let (fixture, cx) = fixture_with(Vec::new(), cx).await;
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            panel.start_loading();
+            // As a listing over the cap says it, before the worker has read a file.
+            panel
+                .index
+                .write()
+                .unwrap()
+                .set_left_out(std::path::Path::new("/p"), vec!["/p/x.ts".into()]);
+            panel.rebuild_in_background(cx);
+        });
+        cx.run_until_parked();
+        fixture.panel.read_with(cx, |panel, _| {
+            assert!(panel.is_loading());
+            assert!(panel.shown() == Shown::Loading);
+        });
+
+        // With the scan over and nothing to list, the footer says why.
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.scan_finished(cx));
+        cx.run_until_parked();
+        let tree = a11y_tree(cx);
+        fixture.panel.read_with(cx, |panel, _| {
+            assert!(!panel.is_loading());
+            assert!(panel.shown() == Shown::List);
+        });
+        assert!(tree.contains("not all files read"), "{tree}");
+    }
+
+    #[gpui::test]
+    async fn badges_on_the_selected_row_are_drawn_readable_on_it(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            panel.index.write().unwrap().set(
+                PathBuf::from("/p/app/about/page.tsx"),
+                crate::Indexed::App(
+                    route("/about", AppRouterKind::Page, "/p/app/about/page.tsx", &[]),
+                    Some(ComponentBoundary::ServerComponent),
+                ),
+            );
+            panel.index_changed(cx);
+        });
+        cx.update(|_, cx| {
+            // A selection the badges' own colours do not read on.
+            let mut theme = (**cx.theme()).clone();
+            theme.styles.colors.ghost_element_selected = gpui::hsla(0., 0., 0.45, 1.);
+            theme.styles.status.success_background = gpui::transparent_black();
+            theme::GlobalTheme::update_theme(cx, Arc::new(theme));
+        });
+        // The page's "runs on" badge, and a handler's method.
+        for (row, label) in [(1, "SERVER"), (2, "GET")] {
+            fixture.panel.update(cx, |panel, cx| {
+                panel.selected = Some(row);
+                cx.notify();
+            });
+            draw_a11y(cx);
+            let (ink, plain) = cx.update(|_, cx| {
+                (
+                    Tone::Ok.colors_on_row(cx.theme(), true).1,
+                    Tone::Ok.colors(cx.theme()).1,
+                )
+            });
+            assert_ne!(ink, plain);
+            let selector = Box::leak(zenith_ui::badge_ink(label, ink).into_boxed_str());
+            assert!(cx.debug_bounds(selector).is_some(), "{label}");
         }
     }
 }

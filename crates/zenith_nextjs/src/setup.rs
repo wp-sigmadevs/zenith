@@ -29,9 +29,9 @@ use worktree::{Snapshot, Worktree};
 use zenith_php_tools::{StringCompletionSource, add_string_completions, worktree_trusted};
 
 use crate::{
-    AppRouterKind, ComponentBoundary, FileRole, Indexed, NextApp, NextJsIndex, NextJsPanel,
-    PagesRoute, ToggleNextJsPanel,
-    actions::{ACTION_HEAD_BYTES, server_actions},
+    AppRouterKind, ComponentBoundary, FileRole, Indexed, MAX_LEFT_OUT, Missing, NextApp,
+    NextJsIndex, NextJsPanel, PagesRoute, ToggleNextJsPanel,
+    actions::{ACTION_HEAD_BYTES, server_actions_cut},
     apps::{MANIFEST_MAX_BYTES, excluded, find_apps_keeping, marker_dir, read_inside},
     classify, detect_component_boundary, file_role, is_script,
     nextjs_panel::{RescanRequested, read_index},
@@ -299,12 +299,17 @@ impl Wiring {
                     })
                     .ok()??;
                 let caps = this.read_with(cx, |this, _| this.caps).ok()?;
-                let files = cx
+                let (files, left_out) = cx
                     .background_spawn(async move { indexable_files(&snapshot, &apps, caps) })
                     .await;
                 // Changes that arrived while listing are newer than the listing.
-                this.update(cx, |this, cx| this.queue(files, false, cx))
-                    .ok()
+                this.update(cx, |this, cx| {
+                    if write_index(&this.index).set_left_out(&root, left_out) {
+                        this.notify_panel(cx);
+                    }
+                    this.queue(files, false, cx)
+                })
+                .ok()
             };
             listed.await;
             this.update(cx, |this, cx| {
@@ -349,6 +354,8 @@ impl Wiring {
         }
         if apps.is_empty() {
             self.nextjs.remove(&id);
+            let others: Vec<Arc<Path>> = self.nextjs.values().cloned().collect();
+            write_index(&self.index).forget_left_out_of(root, &others);
             self.notify_panel(cx);
             return None;
         }
@@ -623,8 +630,15 @@ impl Wiring {
             if let Some(worker) = self.worker.take() {
                 worker.detach();
             }
-            let skipped = std::mem::take(&mut self.skipped);
-            self.list_again(skipped, cx);
+            let mut again = std::mem::take(&mut self.skipped);
+            let roots = read_index(&self.index).roots_to_relist();
+            again.extend(
+                self.nextjs
+                    .iter()
+                    .filter(|(_, root)| roots.iter().any(|other| **other == ***root))
+                    .map(|(id, _)| *id),
+            );
+            self.list_again(again, cx);
             return (changed, None);
         }
         (changed, Some((batch, roots)))
@@ -707,17 +721,31 @@ fn apps_in(snapshot: &Snapshot, root: &Path, known: &[NextApp]) -> Vec<NextApp> 
 }
 
 /// Absolute paths of the files of a worktree's apps to index, ignored entries and links leading
-/// outside the project left out.
-fn indexable_files(snapshot: &Snapshot, apps: &[NextApp], caps: Caps) -> Vec<(PathBuf, bool)> {
+/// outside the project left out. The second list is what the cap on their number leaves out, no
+/// longer than the index has a use for.
+fn indexable_files(
+    snapshot: &Snapshot,
+    apps: &[NextApp],
+    caps: Caps,
+) -> (Vec<(PathBuf, bool)>, Vec<PathBuf>) {
     let files: Vec<&RelPath> = snapshot
         .files(false, 0)
         .filter(|entry| !entry.is_external)
         .map(|entry| entry.path.as_ref())
         .collect();
-    indexable_app_files(snapshot.abs_path(), &files, apps, caps.per_worktree)
-        .into_iter()
-        .map(|path| (path, true))
-        .collect()
+    let cap = caps.per_worktree;
+    // As many again may be indexed already, from changes; one more says there are more.
+    let mut kept = indexable_app_files(
+        snapshot.abs_path(),
+        &files,
+        apps,
+        cap.saturating_add(cap).saturating_add(MAX_LEFT_OUT + 1),
+    );
+    let left_out = kept.split_off(cap.min(kept.len()));
+    (
+        kept.into_iter().map(|path| (path, true)).collect(),
+        left_out,
+    )
 }
 
 /// At most `cap` of `files` that the index takes: App Router files first, then `pages/`, then
@@ -784,7 +812,8 @@ fn head_boundary(root: &Path, path: &Path, max: u64) -> Option<ComponentBoundary
 }
 
 /// What the index keeps of a file, reading as little as its role needs.
-fn read_entry(root: &Path, path: &Path, role: FileRole) -> Option<Indexed> {
+/// `cut` is set when a file has more server actions than are listed.
+fn read_entry(root: &Path, path: &Path, role: FileRole, cut: &mut bool) -> Option<Indexed> {
     match role {
         FileRole::App { app, app_dir, kind } => {
             let (source, boundary) = match kind {
@@ -822,11 +851,13 @@ fn read_entry(root: &Path, path: &Path, role: FileRole) -> Option<Indexed> {
             if head_boundary(root, path, ACTION_HEAD_BYTES)? != ComponentBoundary::ServerAction {
                 return None;
             }
-            let actions: Vec<(String, usize)> =
-                server_actions(path, &read_text(root, path, MAX_ROUTE_FILE_BYTES)?)
-                    .into_iter()
-                    .map(|action| (action.name, action.line))
-                    .collect();
+            let (actions, over) =
+                server_actions_cut(path, &read_text(root, path, MAX_ROUTE_FILE_BYTES)?);
+            *cut = over;
+            let actions: Vec<(String, usize)> = actions
+                .into_iter()
+                .map(|action| (action.name, action.line))
+                .collect();
             (!actions.is_empty()).then_some(Indexed::Actions(actions))
         }
     }
@@ -880,6 +911,7 @@ fn apply_changes(
             apps,
         )
     };
+    let missing = read_index(index).missing();
     let mut changed = false;
     for (path, live) in removals_first(batch) {
         let Some(slot) = roots.iter().position(|root| path.starts_with(root)) else {
@@ -896,16 +928,22 @@ fn apply_changes(
             .and_then(|rel| file_role(&names, rel.as_unix_str()));
         let known = read_index(index).holds(&path);
         if live && !known && (room[slot] == 0 || total_room == 0) {
+            if role.is_some() {
+                write_index(index).note_left_out(root, path, Missing::Files);
+            }
             continue;
         }
+        let mut cut = false;
         let entry = role
             .filter(|_| live)
-            .and_then(|role| read_entry(root, &path, role));
+            .and_then(|role| read_entry(root, &path, role, &mut cut));
         let mut index = write_index(index);
         let held_actions = index.action_count_of(&path);
         let entry = entry.and_then(|entry| match entry {
             Indexed::Actions(mut actions) => {
-                actions.truncate(held_actions + action_room[slot].min(total_action_room));
+                let room = held_actions + action_room[slot].min(total_action_room);
+                cut |= actions.len() > room;
+                actions.truncate(room);
                 (!actions.is_empty()).then_some(Indexed::Actions(actions))
             }
             entry => Some(entry),
@@ -916,6 +954,11 @@ fn apply_changes(
                 Some(entry) => index.set(path.clone(), entry),
                 None => index.remove_file(&path),
             }
+        }
+        if cut {
+            index.note_left_out(root, path.clone(), Missing::Actions);
+        } else {
+            index.forget_left_out(&path);
         }
         let actions = index.action_count_of(&path);
         action_room[slot] = action_room[slot] + held_actions - actions;
@@ -932,7 +975,7 @@ fn apply_changes(
             _ => {}
         }
     }
-    changed
+    changed || missing != read_index(index).missing()
 }
 
 fn write_index(index: &RwLock<NextJsIndex>) -> RwLockWriteGuard<'_, NextJsIndex> {
@@ -2419,5 +2462,193 @@ mod tests {
         cx.simulate_click(button.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         assert!(files(&index, env.dir.path()).is_empty());
+    }
+
+    /// The panel of a wiring that holds `per_worktree` files of the folder and `total` in all,
+    /// after it has listed the folder.
+    async fn capped(
+        per_worktree: usize,
+        total: usize,
+        cx: &mut TestAppContext,
+    ) -> (
+        Env,
+        Entity<Wiring>,
+        WorktreeId,
+        &mut gpui::VisualTestContext,
+    ) {
+        let env = setup(cx, json!({ "nextjs": { "enabled": false } }), false, true).await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let (id, root) = project.read_with(cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().unwrap().read(cx);
+            (worktree.id(), worktree.abs_path())
+        });
+        wiring.update(cx, |wiring, cx| {
+            wiring.caps = Caps {
+                per_worktree,
+                total,
+            };
+            wiring.nextjs.insert(id, root);
+            wiring.list_again([id], cx);
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleNextJsPanel);
+        (env, wiring, id, cx)
+    }
+
+    /// The panel as a screen reader has it.
+    fn said(cx: &mut gpui::VisualTestContext) -> String {
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, _| window.debug_a11y_tree_json())
+            .expect("a tree")
+    }
+
+    async fn delete(env: &Env, name: &str) {
+        let path = env.dir.path().join(name);
+        std::fs::remove_file(&path).unwrap();
+        env.app_state
+            .fs
+            .remove_file(&path, Default::default())
+            .await
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_files_past_the_folder_cap_are_said(cx: &mut TestAppContext) {
+        // Seven files are listed; five of them are App Router files.
+        let (env, wiring, id, cx) = capped(5, 100, cx).await;
+        let tree = said(cx);
+        assert!(tree.contains("not all files read \u{b7} "), "{tree}");
+        assert!(cx.debug_bounds("zenith-footer-warning").is_some());
+
+        // The two that were left out are deleted: nothing is missing.
+        delete(&env, "pages/index.tsx").await;
+        cx.run_until_parked();
+        assert!(
+            said(cx).contains("not all files read"),
+            "one is still left out"
+        );
+        delete(&env, "app/components/Button.tsx").await;
+        let tree = said(cx);
+        assert!(!tree.contains("not all files read"), "{tree}");
+        assert!(cx.debug_bounds("zenith-footer-warning").is_none());
+
+        // Left out again, then read with room for it.
+        add_file(&env, "app/extra.ts", "export default 1;\n").await;
+        assert!(said(cx).contains("not all files read"));
+        wiring.update(cx, |wiring, cx| {
+            wiring.caps.per_worktree = 100;
+            wiring.list_again([id], cx);
+        });
+        let tree = said(cx);
+        assert!(!tree.contains("not all files read"), "{tree}");
+    }
+
+    #[gpui::test]
+    async fn test_files_past_the_total_cap_are_said(cx: &mut TestAppContext) {
+        let (_env, _wiring, _, cx) = capped(100, 3, cx).await;
+        let tree = said(cx);
+        assert!(tree.contains("not all files read \u{b7} "), "{tree}");
+    }
+
+    #[gpui::test]
+    async fn test_server_actions_past_the_cap_are_said(cx: &mut TestAppContext) {
+        let (env, _wiring, _, cx) = capped(10, 100, cx).await;
+        assert!(!said(cx).contains("not all files read"));
+        let actions: String = (0..12)
+            .map(|n| format!("export async function a{n}() {{}}\n"))
+            .collect();
+        add_file(&env, "app/actions.ts", &format!("'use server';\n{actions}")).await;
+        let tree = said(cx);
+        assert!(tree.contains("not all actions listed \u{b7} "), "{tree}");
+        assert!(!tree.contains("not all files read"), "{tree}");
+        assert!(cx.debug_bounds("zenith-footer-warning").is_some());
+    }
+
+    #[gpui::test]
+    async fn test_a_file_of_more_actions_than_are_listed_is_said(cx: &mut TestAppContext) {
+        let (env, _wiring, _, cx) = capped(1_000, 1_000, cx).await;
+        let file = |count: usize| {
+            let actions: String = (0..count)
+                .map(|n| format!("export async function a{n}() {{}}\n"))
+                .collect();
+            format!("'use server';\n{actions}")
+        };
+        add_file(&env, "app/actions.ts", &file(501)).await;
+        let tree = said(cx);
+        assert!(tree.contains("not all actions listed \u{b7} "), "{tree}");
+        add_file(&env, "app/actions.ts", &file(500)).await;
+        let tree = said(cx);
+        assert!(!tree.contains("not all"), "{tree}");
+    }
+
+    #[gpui::test]
+    async fn test_nothing_is_said_to_be_left_out_once_no_app_is_left(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "nextjs": { "enabled": false } }), false, false).await;
+        let manifest = "{\"dependencies\": {\"next\": \"14\"}}";
+        add_file(&env, "apps/web/package.json", manifest).await;
+        for name in ["app/page.tsx", "a.ts", "b.ts", "c.ts"] {
+            add_file(&env, &format!("apps/web/{name}"), "export default 1;\n").await;
+        }
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let (id, root) = project.read_with(cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().unwrap().read(cx);
+            (worktree.id(), worktree.abs_path())
+        });
+        // Room for one file, and only one of the others is remembered.
+        wiring.update(cx, |wiring, cx| {
+            write_index(&wiring.index).max_left_out = Some(1);
+            wiring.caps = Caps {
+                per_worktree: 1,
+                total: 100,
+            };
+            wiring.nextjs.insert(id, root);
+            wiring.list_again([id], cx);
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleNextJsPanel);
+        assert!(said(cx).contains("not all files read"));
+
+        add_file(&env, "apps/web/package.json", "{}").await;
+        let tree = said(cx);
+        assert!(!tree.contains("not all files read"), "{tree}");
+        let index = wiring.read_with(cx, |wiring, _| wiring.index.clone());
+        assert!(read_index(&index).missing().is_none());
+    }
+
+    #[gpui::test]
+    async fn test_files_past_what_is_remembered_are_looked_for_again(cx: &mut TestAppContext) {
+        let (env, wiring, id, cx) = capped(100, 100, cx).await;
+        // One file is read and two of the six left out are remembered.
+        wiring.update(cx, |wiring, cx| {
+            write_index(&wiring.index).max_left_out = Some(2);
+            write_index(&wiring.index).remove_dir(env.dir.path());
+            wiring.caps.per_worktree = 1;
+            wiring.list_again([id], cx);
+        });
+        assert!(said(cx).contains("not all files read"));
+        for name in [
+            "app/api/hook/route.ts",
+            "app/layout.tsx",
+            "app/page.tsx",
+            "src/app/blog/[slug]/page.tsx",
+            "pages/index.tsx",
+            "app/components/Button.tsx",
+        ] {
+            delete(&env, name).await;
+            cx.run_until_parked();
+        }
+        // Bounded steps: a folder listing itself for ever would never run out of work.
+        assert!((0..10_000).any(|_| !cx.executor().tick()));
+        let tree = said(cx);
+        assert!(!tree.contains("not all files read"), "{tree}");
     }
 }
