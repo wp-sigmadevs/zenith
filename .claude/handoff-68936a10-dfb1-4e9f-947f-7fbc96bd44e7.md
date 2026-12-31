@@ -17,6 +17,11 @@ The only brief. The one before it, with the measurements and history of the offi
 - Item 7 and the ux-reviewer's findings are built (Sonnet) and reviewed (Opus, three rounds, the last without MUST or SHOULD). Local gates, rc=0: Laravel 152, Next.js 131, zenith_ui 144, WordPress 146 tests; clippy; `cargo check -p zenith`; fmt.
 - Correction: "Every new test fails without its fix" (below) was wrong. `a_list_arriving_takes_the_focus_from_the_empty_card` cannot fail, because the workspace rescues the focus; `the_frame_that_drops_the_empty_card_has_the_focus_on_the_list` guards it now.
 
+### In flight at shutdown, 2027-01-01 night
+
+- Production build 53034796812 on GitHub (`b3a4fc6319`, Apple Silicon, `release`): goes on without the Mac. Download it, check hash and signature, install on the owner's yes (not running, old app to `target/app-backup-<date>/`).
+- PAGE badge fix, stopped half way, tree back at HEAD. Patches on the home Mac in `target/zc-logs/page/`: `page-badge-2.patch` (first fix plus the approved test change, 142 tests green, held back by the review) and `page-badge-3-unfinished.patch` (second attempt, untested). To do: badges' `flex_shrink` 1e9 (a sliver taken from the name gives `/shop` an ellipsis); name, group and badges side by side in the box with the 35 % floor, the group only on left-over room; new tests, no other existing test changed; then an Opus review.
+
 ### To see in the next build
 
 Seen in build `f83fefd` on 2027-01-01, dark only, all right: Next.js narrow and wide, unread file with the warning footer, empty card; WordPress narrow and wide, `wp-big` says "Limit reached"; Laravel at about 268 px with `/about` from `Route::view`.
