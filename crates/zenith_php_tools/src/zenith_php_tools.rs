@@ -56,7 +56,7 @@ pub fn detect_project(root: &Path) -> ProjectKind {
     if is_wordpress_root(root) {
         return ProjectKind::WordPress;
     }
-    if root.join("artisan").is_file() && composer_requires(root, "laravel/framework") {
+    if is_laravel_root(root) {
         return ProjectKind::Laravel;
     }
     // A parent folder only: a project root with a plugin folder inside is not WordPress.
@@ -71,6 +71,10 @@ pub fn detect_project(root: &Path) -> ProjectKind {
         return ProjectKind::WordPress;
     }
     ProjectKind::Php
+}
+
+fn is_laravel_root(dir: &Path) -> bool {
+    dir.join("artisan").is_file() && composer_requires(dir, "laravel/framework")
 }
 
 fn is_wordpress_root(dir: &Path) -> bool {

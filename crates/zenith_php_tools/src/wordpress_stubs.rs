@@ -4,9 +4,13 @@
 //! `{"stubs":{"path":…}}`, and nothing is written into the project.
 //!
 //! What a stub folder declares wins over the project's own code, so nothing is sent when the
-//! project or one of the user's libraries brings WordPress or its stubs.
+//! project or one of the user's libraries brings WordPress or its stubs, nor when a folder
+//! directly in the project does or is a Laravel app.
 
-use crate::{Profile, ProjectKind, detect_project, managed_root};
+use crate::{
+    MAX_CHILD_PROJECTS, Profile, ProjectKind, detect_project, is_laravel_root, managed_root,
+    project_child_dirs,
+};
 use gpui::{App, AppContext as _, Entity};
 use language::LanguageServerName;
 use lsp::LanguageServerId;
@@ -18,12 +22,20 @@ use util::ResultExt as _;
 const STUBS_PACKAGE: &str = "vendor/php-stubs/wordpress-stubs";
 
 /// The stub folder for the project at `root`: `None` unless it is a WordPress theme, plugin or
-/// site without WordPress or its stubs, no library folder holds WordPress, and Zenith's copy is
+/// site without WordPress or its stubs, or a folder of those with no Laravel app, WordPress or
+/// stubs among its direct folders, no library folder holds WordPress, and Zenith's copy is
 /// installed. Reads the disk.
 fn stubs_for(root: &Path, libraries: &[String], home: &Path) -> Option<PathBuf> {
+    let children = project_child_dirs(root);
     if detect_project(root) != ProjectKind::WordPress
-        || root.join("wp-includes").exists()
-        || root.join(STUBS_PACKAGE).exists()
+        // WordPress wins the detection over Laravel, and the stubs would still hide the app.
+        || is_laravel_root(root)
+        || brings_wordpress(root)
+        // The list stops here, so a folder past it may be any of these.
+        || children.len() >= MAX_CHILD_PROJECTS
+        || children
+            .iter()
+            .any(|child| brings_wordpress(child) || is_laravel_root(child))
         || libraries
             .iter()
             .any(|library| holds_wordpress(Path::new(library)))
@@ -31,6 +43,11 @@ fn stubs_for(root: &Path, libraries: &[String], home: &Path) -> Option<PathBuf> 
         return None;
     }
     installed_stubs(home)
+}
+
+/// Whether `dir` has WordPress itself or its stubs package.
+fn brings_wordpress(dir: &Path) -> bool {
+    dir.join("wp-includes").exists() || dir.join(STUBS_PACKAGE).exists()
 }
 
 fn holds_wordpress(library: &Path) -> bool {
@@ -213,6 +230,71 @@ mod tests {
             r#"{"require": {"laravel/framework": "^11.0"}}"#,
         );
         assert_eq!(stubs_for(laravel.path(), &[], home.path()), None);
+    }
+
+    /// A folder holding a plugin and, next to it, whatever `file` makes of `other`.
+    fn plugin_and(file: &str, text: &str) -> tempfile::TempDir {
+        let work = tempfile::tempdir().unwrap();
+        write(
+            work.path(),
+            "plugin/plugin.php",
+            "<?php\n/* Plugin Name: Mine */",
+        );
+        write(work.path(), file, text);
+        work
+    }
+
+    #[test]
+    fn test_a_parent_of_a_plugin_and_a_laravel_app_gets_no_stubs() {
+        let (_, home, _) = theme_and_home();
+        let work = plugin_and(
+            "app/composer.json",
+            r#"{"require": {"laravel/framework": "^11.0"}}"#,
+        );
+        write(work.path(), "app/artisan", "#!/usr/bin/env php");
+        assert_eq!(stubs_for(work.path(), &[], home.path()), None);
+    }
+
+    #[test]
+    fn test_a_parent_of_a_folder_with_its_own_stubs_or_wordpress_gets_no_stubs() {
+        let (_, home, _) = theme_and_home();
+        for file in [
+            "other/vendor/php-stubs/wordpress-stubs/wordpress-stubs.php",
+            "site/wp-includes/version.php",
+        ] {
+            let work = plugin_and(file, "<?php\n");
+            assert_eq!(stubs_for(work.path(), &[], home.path()), None, "{file}");
+        }
+    }
+
+    #[test]
+    fn test_a_parent_with_more_folders_than_are_looked_at_gets_no_stubs() {
+        let (_, home, _) = theme_and_home();
+        let work = tempfile::tempdir().unwrap();
+        for index in 0..65 {
+            let file = format!("p{index}/plugin.php");
+            write(work.path(), &file, "<?php\n/* Plugin Name: Mine */");
+        }
+        assert_eq!(stubs_for(work.path(), &[], home.path()), None);
+    }
+
+    #[test]
+    fn test_a_root_that_is_laravel_and_wordpress_gets_no_stubs() {
+        let (theme, home, _) = theme_and_home();
+        write(theme.path(), "artisan", "#!/usr/bin/env php");
+        write(
+            theme.path(),
+            "composer.json",
+            r#"{"require": {"laravel/framework": "^11.0"}}"#,
+        );
+        assert_eq!(stubs_for(theme.path(), &[], home.path()), None);
+    }
+
+    #[test]
+    fn test_a_parent_of_plugins_and_themes_gets_the_stubs() {
+        let (_, home, stubs) = theme_and_home();
+        let work = plugin_and("theme/style.css", THEME);
+        assert_eq!(stubs_for(work.path(), &[], home.path()), Some(stubs));
     }
 
     #[test]
