@@ -65,12 +65,14 @@ pub fn tool_columns(cx: &App) -> Div {
         .border_color(colors.border_variant)
 }
 
-/// Board 27-29 footer, 30 px: an ok mark and a summary, then key caps and what they do.
+/// Board 27-29 footer, 30 px: an ok mark (or a warning) and a summary, then key caps and what
+/// they do.
 #[derive(IntoElement)]
 pub struct ToolFooter {
     text: SharedString,
     keys: Vec<SharedString>,
     action: SharedString,
+    warning: bool,
 }
 
 impl ToolFooter {
@@ -79,7 +81,15 @@ impl ToolFooter {
             text: text.into(),
             keys: Vec::new(),
             action: SharedString::default(),
+            warning: false,
         }
+    }
+
+    /// The summary is of incomplete results: a warning mark stands for the check, and it is
+    /// said too. The text should name the problem early, so that it survives cutting.
+    pub fn warning(mut self, warning: bool) -> Self {
+        self.warning = warning;
+        self
     }
 
     /// One cap per entry of `keys`, then `action`: `hint(["↑↓", "⏎"], "jump")`.
@@ -102,11 +112,35 @@ impl RenderOnce for ToolFooter {
                 .size(LabelSize::Custom(T::FS_SMALL))
                 .color(Color::Muted)
         };
+        let mark_size = IconSize::Custom(rems(13. / 16.));
+        let mark = if self.warning {
+            let color = T::readable_on_min(
+                cx.theme().status().warning,
+                cx.theme().colors().panel_background,
+                T::MIN_ICON_CONTRAST,
+            );
+            div()
+                .debug_selector(|| "zenith-footer-warning".into())
+                .child(
+                    Icon::new(IconName::Warning)
+                        .size(mark_size)
+                        .color(Color::Custom(color)),
+                )
+        } else {
+            div().child(
+                Icon::from_path("icons/zenith_circle_check.svg")
+                    .size(mark_size)
+                    .color(Color::Success),
+            )
+        };
         h_flex()
             .id("zenith-tool-footer")
             // A `Label` is not in the accessibility tree.
             .role(Role::Status)
             .aria_label(self.text.clone())
+            .when(self.warning, |footer| {
+                footer.aria_description("Warning: the results are incomplete")
+            })
             .flex_none()
             .w_full()
             .h(rems(30. / 16.))
@@ -123,11 +157,7 @@ impl RenderOnce for ToolFooter {
                         div()
                             .flex_none()
                             .debug_selector(|| "zenith-footer-mark".into())
-                            .child(
-                                Icon::from_path("icons/zenith_circle_check.svg")
-                                    .size(IconSize::Custom(rems(13. / 16.)))
-                                    .color(Color::Success),
-                            ),
+                            .child(mark),
                     )
                     .child(div().min_w_0().child(small(self.text).truncate())),
             )

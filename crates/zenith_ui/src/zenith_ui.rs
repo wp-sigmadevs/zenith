@@ -47,7 +47,7 @@ pub use surface::{
 };
 pub use tool_list::{ToolFooter, tool_chevron, tool_columns, tool_row, tool_row_muted};
 pub use tool_window::{ToolWindowHeader, ToolWindowTab, ToolWindowTabs};
-pub use tooltip::ZTooltip;
+pub use tooltip::{ZTooltip, visible_text};
 
 /// Called from `zenith::init`. `zed.rs` unwraps `zenith.json`, which binds this
 /// crate's actions; these global fallbacks keep the crate linked so the actions exist.
