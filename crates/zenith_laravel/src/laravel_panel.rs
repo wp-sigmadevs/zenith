@@ -19,7 +19,8 @@ use workspace::{OpenOptions, Workspace};
 use zenith_ui::{
     EmptyState, FocusFilter, FocusNextControl, FocusPreviousControl, FocusRingExt as _, Pill,
     Spinner, TextField, Tone, ToolFooter, ToolWindowHeader, ZButton, ZButtonVariant, ZTab,
-    ZTooltip, tokens as T, tool_columns, tool_row, tool_row_muted, tool_skeleton, visible_text,
+    ZTooltip, badge_ink, tokens as T, tool_columns, tool_row, tool_row_muted, tool_skeleton,
+    visible_text,
 };
 
 use super::{LaravelIndex, LaravelSettings, Listing, RouteEntry, ViewDefinition, sort_views};
@@ -88,6 +89,8 @@ pub(crate) struct Lists {
     api_count: usize,
     /// Per chip, the routes whose address cannot be read.
     unread: [usize; 3],
+    /// Route files that were not read, and whether there are more than counted.
+    unread_files: (usize, bool),
 }
 
 impl Lists {
@@ -106,6 +109,8 @@ impl Lists {
             mut route_files,
             mut views,
             web_routes,
+            unread_files,
+            more_unread_files,
         } = listing;
         route_files.sort_by(|a, b| a.0.cmp(&b.0));
         sort_views(&mut views);
@@ -143,6 +148,7 @@ impl Lists {
             web_count,
             api_count,
             unread,
+            unread_files: (unread_files, more_unread_files),
         }
     }
 }
@@ -178,6 +184,8 @@ pub struct LaravelPanel {
     api_count: usize,
     /// As [`Lists::unread`], indexed by [`RouteChip`].
     unread: [usize; 3],
+    /// As [`Lists::unread_files`].
+    unread_files: (usize, bool),
     /// `routes/web.php`, when it was read.
     web_routes: Option<PathBuf>,
     /// Made on the first render, which has the window `new` lacks.
@@ -236,6 +244,7 @@ impl LaravelPanel {
             web_count: 0,
             api_count: 0,
             unread: [0; 3],
+            unread_files: (0, false),
             web_routes: None,
             filter: None,
             rows: Vec::new(),
@@ -284,6 +293,7 @@ impl LaravelPanel {
         self.web_routes = lists.web_routes;
         (self.web_count, self.api_count) = (lists.web_count, lists.api_count);
         self.unread = lists.unread;
+        self.unread_files = lists.unread_files;
         self.build_rows(selected);
     }
 
@@ -658,13 +668,13 @@ impl LaravelPanel {
                 .buffer_font(cx)
                 .truncate()
         };
-        let small = |text: SharedString, color: Color| {
+        let plain = |text: SharedString, color: Color| {
             Label::new(text)
                 .size(LabelSize::Custom(T::FS_SMALL))
                 .color(color)
                 .buffer_font(cx)
-                .truncate()
         };
+        let small = |text: SharedString, color: Color| plain(text, color).truncate();
         // A route's name and a view's file.
         let quiet = |text: SharedString| {
             let color = tool_row_muted(selected, cx);
@@ -677,7 +687,9 @@ impl LaravelPanel {
                 let route = &self.routes[row];
                 let text = &self.route_text[row];
                 let tooltip = row_tooltip(route);
-                let (background, foreground) = method_tone(&route.method).colors(cx.theme());
+                let (background, foreground) =
+                    method_tone(&route.method).colors_on_row(cx.theme(), selected);
+                let method = route.method.clone();
                 item(self.row_id(ix))
                     // The label already says the file and line.
                     .aria_description(format!("Action {}", text.action))
@@ -687,6 +699,7 @@ impl LaravelPanel {
                         // `Badge` takes no width, and the board's badges are all 56 px.
                         method_cell().child(
                             h_flex()
+                                .debug_selector(move || badge_ink(&method, foreground))
                                 .w_full()
                                 .h(rems(18. / 16.))
                                 .justify_center()
@@ -713,7 +726,11 @@ impl LaravelPanel {
                                 quiet(text.name.clone()),
                             )),
                     )
-                    .child(action_cell().child(small(text.action.clone(), action_color)))
+                    // Cut at its start: the method is what tells the actions apart.
+                    .child(
+                        action_cell()
+                            .child(plain(text.action.clone(), action_color).truncate_start()),
+                    )
                     .into_any_element()
             }
             LaravelPanelTab::Views => {
@@ -890,10 +907,13 @@ impl LaravelPanel {
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let (title, description) = match self.active_tab {
             LaravelPanelTab::Routes => match self.unread[RouteChip::All as usize] {
-                0 => (
-                    "No routes found".to_string(),
-                    Some("Add routes to routes/web.php or routes/api.php."),
-                ),
+                0 => match unread_files_text(self.unread_files) {
+                    Some(files) => (files, Some(UNREAD_FILES_WHY)),
+                    None => (
+                        "No routes found".to_string(),
+                        Some("Add routes to routes/web.php or routes/api.php."),
+                    ),
+                },
                 count => (unread_text(count), None),
             },
             LaravelPanelTab::Views => (
@@ -1190,6 +1210,31 @@ fn more_unread_text(count: usize) -> Option<String> {
     }
 }
 
+const UNREAD_FILES_WHY: &str =
+    "A route file over 1 MiB, or past the limit of 2,000 files, is not read.";
+
+/// What to say of the route files that were not read, if any: their number, and whether there
+/// are more than that.
+fn unread_files_text((count, more): (usize, bool)) -> Option<String> {
+    let number = format_number_with_commas(count as u128);
+    match (count, more) {
+        (0, false) => None,
+        (0, true) => Some("some files not read".to_string()),
+        (_, true) => Some(format!("{number} or more files not read")),
+        (1, false) => Some("1 file not read".to_string()),
+        (_, false) => Some(format!("{number} files not read")),
+    }
+}
+
+/// Puts `problem` after the footer's count and before its place, so that a narrow panel cuts the
+/// place and not the problem.
+fn with_problem(footer: &str, problem: &str) -> String {
+    match footer.rsplit_once(" · ") {
+        Some((before, place)) => format!("{before} · {problem} · {place}"),
+        None => format!("{footer} · {problem}"),
+    }
+}
+
 /// The footer's count: the tab's total, with how many of it the filter shows while filtering.
 fn footer_text(tab: LaravelPanelTab, shown: usize, total: usize, filtering: bool) -> String {
     let (noun, place) = match tab {
@@ -1371,7 +1416,9 @@ impl Render for LaravelPanel {
                 .map(|ix| self.row_label(ix).into());
             filter.update(cx, |field, cx| field.set_aria_description(spoken, cx));
         }
-        let footer = (total > 0).then(|| {
+        let unread_files = unread_files_text(self.unread_files)
+            .filter(|_| self.active_tab == LaravelPanelTab::Routes);
+        let footer = (total > 0 || unread_files.is_some()).then(|| {
             let mut text = footer_text(
                 self.active_tab,
                 self.rows.len(),
@@ -1379,27 +1426,38 @@ impl Render for LaravelPanel {
                 !self.search_query.is_empty()
                     || (self.active_tab == LaravelPanelTab::Routes && self.chip != RouteChip::All),
             );
+            let mut full = text.clone();
             // With no route under the chip the list's place says it instead. A search does not
             // change the count: it is about the files.
-            if self.active_tab == LaravelPanelTab::Routes
-                && self.listed(self.chip) > 0
-                && let Some(more) = more_unread_text(self.unread[self.chip as usize])
-            {
-                text = format!("{text} · {more}");
+            let unreadable =
+                if self.active_tab == LaravelPanelTab::Routes && self.listed(self.chip) > 0 {
+                    self.unread[self.chip as usize]
+                } else {
+                    0
+                };
+            if let Some(more) = more_unread_text(unreadable) {
+                full = format!("{full} · {more}");
+                let number = format_number_with_commas(unreadable as u128);
+                text = with_problem(&text, &format!("{number} not readable"));
+            }
+            if let Some(files) = &unread_files {
+                full = format!("{full} · {files}. {UNREAD_FILES_WHY}");
+                text = with_problem(&text, files);
             }
             // A narrow panel cuts the text short: the tooltip has all of it.
             div()
                 .id("laravel-footer")
                 .flex_none()
                 .w_full()
-                .tooltip(ZTooltip::text(text.clone()))
+                .tooltip(ZTooltip::text(full))
                 .child(
                     ToolFooter::new(text)
                         .warning(
-                            self.active_tab == LaravelPanelTab::Routes
-                                && self.unread[self.chip as usize] > 0,
+                            unread_files.is_some()
+                                || (self.active_tab == LaravelPanelTab::Routes
+                                    && self.unread[self.chip as usize] > 0),
                         )
-                        .hint(["⏎"], hint),
+                        .when(total > 0, |footer| footer.hint(["⏎"], hint)),
                 )
         });
         let in_bottom_tabs = LaravelSettings::get_global(cx).dock == DockPosition::Bottom
@@ -2287,6 +2345,131 @@ mod tests {
         assert!(
             cx.debug_bounds("zenith-tooltip-2 routes · routes/*.php")
                 .is_some()
+        );
+    }
+
+    #[gpui::test]
+    async fn the_short_footer_is_explained_on_hover(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        index_web(&fixture, &format!("{WEB}Route::get('/x'.$x, 'C@m');\n"), cx);
+        a11y_tree(cx);
+        let at = cx
+            .debug_bounds("zenith-footer-mark")
+            .expect("footer")
+            .center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds(
+                "zenith-tooltip-2 routes · routes/*.php · 1 more has an address that cannot be read"
+            )
+            .is_some()
+        );
+    }
+
+    /// The test text system, keeping every line it is asked to lay out: what is painted.
+    struct Painted {
+        inner: gpui::NoopTextSystem,
+        lines: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl gpui::PlatformTextSystem for Painted {
+        fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> anyhow::Result<()> {
+            self.inner.add_fonts(fonts)
+        }
+        fn all_font_names(&self) -> Vec<String> {
+            self.inner.all_font_names()
+        }
+        fn font_id(&self, font: &gpui::Font) -> anyhow::Result<gpui::FontId> {
+            self.inner.font_id(font)
+        }
+        fn font_metrics(&self, font: gpui::FontId) -> gpui::FontMetrics {
+            self.inner.font_metrics(font)
+        }
+        fn typographic_bounds(
+            &self,
+            font: gpui::FontId,
+            glyph: gpui::GlyphId,
+        ) -> anyhow::Result<gpui::Bounds<f32>> {
+            self.inner.typographic_bounds(font, glyph)
+        }
+        fn advance(
+            &self,
+            font: gpui::FontId,
+            glyph: gpui::GlyphId,
+        ) -> anyhow::Result<gpui::Size<f32>> {
+            self.inner.advance(font, glyph)
+        }
+        fn glyph_for_char(&self, font: gpui::FontId, ch: char) -> Option<gpui::GlyphId> {
+            self.inner.glyph_for_char(font, ch)
+        }
+        fn glyph_raster_bounds(
+            &self,
+            params: &gpui::RenderGlyphParams,
+        ) -> anyhow::Result<gpui::Bounds<gpui::DevicePixels>> {
+            self.inner.glyph_raster_bounds(params)
+        }
+        fn rasterize_glyph(
+            &self,
+            params: &gpui::RenderGlyphParams,
+            bounds: gpui::Bounds<gpui::DevicePixels>,
+        ) -> anyhow::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
+            self.inner.rasterize_glyph(params, bounds)
+        }
+        fn layout_line(
+            &self,
+            text: &str,
+            font_size: Pixels,
+            runs: &[gpui::FontRun],
+        ) -> gpui::LineLayout {
+            self.lines.lock().unwrap().push(text.to_string());
+            self.inner.layout_line(text, font_size, runs)
+        }
+        fn recommended_rendering_mode(
+            &self,
+            font: gpui::FontId,
+            font_size: Pixels,
+        ) -> gpui::TextRenderingMode {
+            self.inner.recommended_rendering_mode(font, font_size)
+        }
+    }
+
+    #[test]
+    fn a_narrow_action_is_cut_at_its_start() {
+        let painted = Arc::new(Painted {
+            inner: gpui::NoopTextSystem::new(),
+            lines: Default::default(),
+        });
+        let mut cx = gpui::HeadlessAppContext::new(painted.clone());
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let index = index_with(&[(
+            "/p/routes/web.php",
+            "<?php\nRoute::get('/i', 'App\\Http\\Controllers\\Billing\\InvoiceController@index');\n",
+        )]);
+        let window = cx
+            .open_window(gpui::size(px(360.), px(600.)), |_, cx| {
+                cx.new(|cx| LaravelPanel::new(WeakEntity::new_invalid(), index, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        let lines = painted.lines.lock().unwrap();
+        let cut: Vec<&String> = lines.iter().filter(|line| line.contains('…')).collect();
+        assert!(
+            cut.iter()
+                .any(|line| line.starts_with('…') && line.ends_with("@index")),
+            "{cut:?}"
         );
     }
 
@@ -3352,7 +3535,7 @@ mod tests {
         footer_is(RouteChip::Api, "0 of 2 routes · routes/*.php", cx);
         footer_is(
             RouteChip::All,
-            "2 routes · routes/*.php · 1 more has an address that cannot be read",
+            "2 routes · 1 not readable · routes/*.php",
             cx,
         );
 
@@ -3363,17 +3546,17 @@ mod tests {
         );
         footer_is(
             RouteChip::All,
-            "3 routes · routes/*.php · 3 more have an address that cannot be read",
+            "3 routes · 3 not readable · routes/*.php",
             cx,
         );
         footer_is(
             RouteChip::Web,
-            "2 of 3 routes · routes/*.php · 1 more has an address that cannot be read",
+            "2 of 3 routes · 1 not readable · routes/*.php",
             cx,
         );
         footer_is(
             RouteChip::Api,
-            "1 of 3 routes · routes/*.php · 2 more have an address that cannot be read",
+            "1 of 3 routes · 2 not readable · routes/*.php",
             cx,
         );
 
@@ -3383,7 +3566,7 @@ mod tests {
             .update(cx, |panel, cx| panel.set_search_query("zz".into(), cx));
         footer_is(
             RouteChip::All,
-            "0 of 3 routes · routes/*.php · 3 more have an address that cannot be read",
+            "0 of 3 routes · 3 not readable · routes/*.php",
             cx,
         );
 
@@ -3460,5 +3643,32 @@ mod tests {
         for dock in ["Left Top", "Left Bottom", "Right Top"] {
             assert!(tree.contains(dock), "{dock}: {tree}");
         }
+    }
+
+    #[gpui::test]
+    async fn the_method_badge_of_the_selected_row_is_drawn_readable_on_it(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        cx.update(|_, cx| {
+            // A selection the badge's own colour does not read on.
+            let mut theme = (**cx.theme()).clone();
+            theme.styles.colors.ghost_element_selected = gpui::hsla(0., 0., 0.45, 1.);
+            theme.styles.status.success_background = gpui::transparent_black();
+            theme::GlobalTheme::update_theme(cx, Arc::new(theme));
+        });
+        fixture.panel.update(cx, |panel, cx| {
+            panel.selected = Some(0);
+            cx.notify();
+        });
+        draw_a11y(cx);
+        let (ink, plain) = cx.update(|_, cx| {
+            (
+                Tone::Ok.colors_on_row(cx.theme(), true).1,
+                Tone::Ok.colors(cx.theme()).1,
+            )
+        });
+        assert_ne!(ink, plain);
+        let selector = Box::leak(badge_ink("GET", ink).into_boxed_str());
+        assert!(cx.debug_bounds(selector).is_some());
     }
 }

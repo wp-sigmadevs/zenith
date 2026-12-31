@@ -6,7 +6,7 @@ pub use route_scan::RouteEntry;
 pub use setup::{LaravelSettings, init};
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +60,9 @@ const MAX_ROUTES_PER_FILE: usize = 5_000;
 /// evict the oldest file instead only if real trees reach it.
 pub const MAX_INDEXED_ROUTES: usize = 100_000;
 
+/// Most route files remembered as not read; past it the footer says "or more".
+pub(crate) const MAX_UNREAD_FILES: usize = 1_000;
+
 /// What one route file gave: every route, and of those the named ones.
 struct FileRoutes {
     all: Vec<RouteEntry>,
@@ -102,6 +105,9 @@ pub(crate) struct Listing {
     pub(crate) route_files: Vec<(PathBuf, Vec<RouteEntry>, usize)>,
     pub(crate) views: Vec<ViewDefinition>,
     pub(crate) web_routes: Option<PathBuf>,
+    /// Route files known not to have been read, and whether there are more than those.
+    pub(crate) unread_files: usize,
+    pub(crate) more_unread_files: bool,
 }
 
 /// By dot name, then file.
@@ -121,6 +127,13 @@ pub struct LaravelIndex {
     routes: HashMap<PathBuf, FileRoutes>,
     configs: HashMap<String, ConfigDefinition>,
     env_vars: HashMap<String, EnvDefinition>,
+    /// Route files left out for their size or for the cap on their number, at most
+    /// [`MAX_UNREAD_FILES`] of them.
+    unread: HashSet<PathBuf>,
+    /// The roots that have had more of those than are remembered.
+    unread_over: HashSet<PathBuf>,
+    /// [`MAX_UNREAD_FILES`], unless a test sets a small one.
+    max_unread: Option<usize>,
 }
 
 /// The tag a component view answers to: `components.forms.input` is `x-forms-input`.
@@ -221,6 +234,7 @@ impl LaravelIndex {
 
     /// Takes in a file already parsed, so a shared index is not locked during the parse.
     fn insert_route_file(&mut self, file_path: PathBuf, routes: FileRoutes) {
+        self.unread.remove(&file_path);
         // A half-typed save keeps the list of the last good one.
         if routes.unpaired
             && self
@@ -282,6 +296,8 @@ impl LaravelIndex {
                 .collect(),
             views: self.views.values().cloned().collect(),
             web_routes: self.web_routes_file().map(Path::to_path_buf),
+            unread_files: self.unread.len(),
+            more_unread_files: !self.unread_over.is_empty(),
         }
     }
 
@@ -318,12 +334,49 @@ impl LaravelIndex {
     pub fn remove_file(&mut self, file_path: &Path) {
         self.views.remove(file_path);
         self.routes.remove(file_path);
+        self.unread.remove(file_path);
+    }
+
+    /// Remembers that the route file at `file_path`, below `root`, was not read.
+    pub(crate) fn note_unread(&mut self, root: &Path, file_path: PathBuf) {
+        if self.unread.len() < self.max_unread.unwrap_or(MAX_UNREAD_FILES)
+            || self.unread.contains(&file_path)
+        {
+            self.unread.insert(file_path);
+        } else {
+            self.unread_over.insert(root.to_path_buf());
+        }
+    }
+
+    /// Takes in the route files a full listing of `root` left out; one already indexed is not.
+    /// Returns whether that changes what is said of the files not read.
+    pub(crate) fn note_left_out(&mut self, root: &Path, files: Vec<PathBuf>) -> bool {
+        let before = (self.unread.len(), self.unread_over.is_empty());
+        self.unread_over.remove(root);
+        for file in files {
+            if !self.contains_file(&file) {
+                self.note_unread(root, file);
+            }
+        }
+        before != (self.unread.len(), self.unread_over.is_empty())
+    }
+
+    /// The roots whose route files not read are to be looked for again: none is remembered any
+    /// more, yet there were more.
+    pub(crate) fn roots_to_relist(&self) -> Vec<PathBuf> {
+        if self.unread.is_empty() {
+            self.unread_over.iter().cloned().collect()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Forgets every file under `root` (a worktree that left the project).
     pub fn remove_dir(&mut self, root: &Path) {
         self.views.retain(|file, _| !file.starts_with(root));
         self.routes.retain(|file, _| !file.starts_with(root));
+        self.unread.retain(|file| !file.starts_with(root));
+        self.unread_over.retain(|other| !other.starts_with(root));
     }
 
     /// The route of that name; of several files, the first by path then line.
@@ -1073,5 +1126,20 @@ DB_HOST=127.0.0.1
         ] {
             assert_eq!(route_name_prefix(line), None, "{line}");
         }
+    }
+
+    #[test]
+    fn test_route_files_not_read_are_remembered_up_to_a_bound() {
+        let mut index = LaravelIndex::new();
+        for n in 0..MAX_UNREAD_FILES + 5 {
+            index.note_unread(Path::new("/p"), format!("/p/routes/{n}.php").into());
+        }
+        let listing = index.listing();
+        assert_eq!(listing.unread_files, MAX_UNREAD_FILES);
+        assert!(listing.more_unread_files);
+        index.remove_dir(Path::new("/p"));
+        let listing = index.listing();
+        assert_eq!(listing.unread_files, 0);
+        assert!(!listing.more_unread_files);
     }
 }

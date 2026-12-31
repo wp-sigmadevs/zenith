@@ -30,7 +30,7 @@ use zenith_php_tools::{
 };
 
 use crate::{
-    FileRoutes, LaravelIndex, LaravelPanel, ToggleLaravelPanel,
+    FileRoutes, LaravelIndex, LaravelPanel, MAX_UNREAD_FILES, ToggleLaravelPanel,
     laravel_panel::{Lists, Reindex, read_index},
     route_name_prefix,
     route_scan::api_prefix,
@@ -126,6 +126,11 @@ struct Wiring {
     /// Files waiting for the worker: `true` = (re)index, `false` = forget.
     pending: HashMap<PathBuf, bool>,
     worker: Option<Task<()>>,
+    /// A listing changed what is said of the files not read, which the panel is told of even when
+    /// it left nothing to read.
+    publish_due: bool,
+    /// [`CAPS`]; a test sets small ones.
+    caps: Caps,
     /// [`PANEL_REFRESH`]; a test shortens it, as its clock does not move during a job.
     publish_every: Duration,
     /// Roots removed while the worker was busy: its running batch may have put their files back,
@@ -172,6 +177,8 @@ impl Wiring {
             unlisted: HashSet::new(),
             pending: HashMap::new(),
             worker: None,
+            publish_due: false,
+            caps: CAPS,
             publish_every: PANEL_REFRESH,
             stale_roots: Vec::new(),
             _subscriptions: subscriptions,
@@ -233,12 +240,28 @@ impl Wiring {
             }) else {
                 return;
             };
-            let files = cx
-                .background_spawn(async move { indexable_files(&snapshot, CAPS) })
+            let Ok(caps) = this.read_with(cx, |this, _| this.caps) else {
+                return;
+            };
+            let listed_root = snapshot.abs_path().clone();
+            let (files, left_out) = cx
+                .background_spawn(async move {
+                    (
+                        indexable_files(&snapshot, caps),
+                        route_files_past_cap(&snapshot, caps),
+                    )
+                })
                 .await;
             // Changes that arrived while listing are newer than the listing.
             if this
-                .update(cx, |this, cx| this.queue(files, false, cx))
+                .update(cx, |this, cx| {
+                    let said = write_index(&this.index).note_left_out(&listed_root, left_out);
+                    this.queue(files, false, cx);
+                    if said {
+                        this.publish_due = true;
+                        this.start_worker(cx);
+                    }
+                })
                 .is_err()
             {
                 return;
@@ -253,9 +276,36 @@ impl Wiring {
             this.update(cx, |this, cx| {
                 this.unlisted.remove(&id);
                 this.end_loading(cx);
+                this.list_missing(cx);
             })
             .ok();
         })
+    }
+
+    /// Lists again a folder that had more route files not read than are remembered, once none of
+    /// those remembered is left: without this it would be said for good.
+    fn list_missing(&mut self, cx: &mut Context<Self>) {
+        let roots = read_index(&self.index).roots_to_relist();
+        if roots.is_empty() {
+            return;
+        }
+        let again: Vec<(WorktreeId, Arc<Path>)> = self
+            .laravel
+            .iter()
+            // One still being listed comes here again when that ends.
+            .filter(|(id, root)| {
+                !self.unlisted.contains(id) && roots.iter().any(|other| **other == ***root)
+            })
+            .map(|(id, root)| (*id, root.clone()))
+            .collect();
+        for (id, root) in again {
+            if let Some(worktree) = self.project.read(cx).worktree_for_id(id, cx)
+                && worktree_trusted(&self.project, id, cx)
+            {
+                let task = self.scan(worktree, root, cx);
+                self.scans.insert(id, task);
+            }
+        }
     }
 
     fn ensure_panel(&mut self, cx: &mut Context<Self>) {
@@ -382,6 +432,7 @@ impl Wiring {
         }
         let index = self.index.clone();
         let publish_every = self.publish_every;
+        let caps = self.caps;
         self.worker = Some(cx.spawn(async move |this, cx| {
             let mut published = cx.background_executor().now();
             // The index holds something the panel has not been given.
@@ -398,7 +449,7 @@ impl Wiring {
                 let index = index.clone();
                 let lists = cx
                     .background_spawn(async move {
-                        apply_changes(&index, batch, &roots, CAPS);
+                        apply_changes(&index, batch, &roots, caps);
                         publish.then(|| Lists::read(&index))
                     })
                     .await;
@@ -427,6 +478,7 @@ impl Wiring {
         unpublished: bool,
         cx: &mut Context<Self>,
     ) -> Option<(HashMap<PathBuf, bool>, Vec<Arc<Path>>, bool)> {
+        let unpublished = std::mem::take(&mut self.publish_due) || unpublished;
         // Forget before taking more, so a re-added folder's files are queued after it.
         let stale = std::mem::take(&mut self.stale_roots);
         if !stale.is_empty() {
@@ -450,6 +502,7 @@ impl Wiring {
                 worker.detach();
             }
             self.end_loading(cx);
+            self.list_missing(cx);
             return None;
         }
         let last = self.pending.is_empty();
@@ -580,6 +633,20 @@ fn indexable_files(snapshot: &Snapshot, caps: Caps) -> Vec<(PathBuf, bool)> {
     .collect()
 }
 
+/// The route files of a worktree that the listing leaves out for the cap on their number; no
+/// more than the index has a use for.
+fn route_files_past_cap(snapshot: &Snapshot, caps: Caps) -> Vec<PathBuf> {
+    snapshot
+        .files(false, 0)
+        .map(|entry| entry.path.as_ref())
+        .filter(|path| classify(path.as_unix_str()) == Some(Kind::Route))
+        .skip(caps.route_files)
+        // As many again may be indexed already, from changes; one more says there are more.
+        .take(caps.route_files.saturating_add(MAX_UNREAD_FILES + 1))
+        .map(|path| snapshot.absolutize(path))
+        .collect()
+}
+
 /// The batch as a list, removals first, so the room they free is there for the additions of the
 /// same batch.
 fn removals_first(batch: HashMap<PathBuf, bool>) -> Vec<(PathBuf, bool)> {
@@ -634,25 +701,35 @@ fn apply_changes(
             Kind::Route => &mut room[slot].1,
         };
         if live && !known && *left == 0 {
+            if kind == Kind::Route {
+                write_index(index).note_unread(root, path);
+            }
             continue;
         }
-        let routes = (live && kind == Kind::Route)
+        let bytes = (live && kind == Kind::Route)
             .then(|| read_regular(&path, MAX_ROUTE_FILE_BYTES as u64 + 1))
-            .flatten()
-            .filter(|bytes| bytes.len() <= MAX_ROUTE_FILE_BYTES)
-            .map(|bytes| {
-                let prefix = if path == root.join("routes/api.php") {
-                    api_route_prefix(root)
-                } else {
-                    Some(String::new())
-                };
-                FileRoutes::read(&path, &String::from_utf8_lossy(&bytes), prefix.as_deref())
-            });
+            .flatten();
+        let too_large = bytes
+            .as_ref()
+            .is_some_and(|bytes| bytes.len() > MAX_ROUTE_FILE_BYTES);
+        let routes = bytes.filter(|_| !too_large).map(|bytes| {
+            let prefix = if path == root.join("routes/api.php") {
+                api_route_prefix(root)
+            } else {
+                Some(String::new())
+            };
+            FileRoutes::read(&path, &String::from_utf8_lossy(&bytes), prefix.as_deref())
+        });
         let mut index = write_index(index);
         match (live, kind, routes) {
             (true, Kind::View, _) => index.index_view_path(&root.join("resources/views"), &path),
             (true, Kind::Route, Some(routes)) => index.insert_route_file(path.clone(), routes),
-            _ => index.remove_file(&path),
+            _ => {
+                index.remove_file(&path);
+                if too_large {
+                    index.note_unread(root, path.clone());
+                }
+            }
         }
         match (known, index.contains_file(&path)) {
             (false, true) => *left -= 1,
@@ -1751,5 +1828,233 @@ mod tests {
         panel.read_with(cx, |panel, _| {
             assert_eq!((panel.published, panel.loading), (0, false));
         });
+    }
+
+    /// The panel as a screen reader has it.
+    fn said(cx: &mut gpui::VisualTestContext) -> String {
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, _| window.debug_a11y_tree_json())
+            .expect("a tree")
+    }
+
+    /// Deletes a file or folder of the app, on disk and through the project.
+    async fn delete(
+        env: &Env,
+        project: &Entity<Project>,
+        name: &str,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        let path = env.dir.path().join(name);
+        if path.is_dir() {
+            std::fs::remove_dir_all(&path).unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+        }
+        let deleted = project.update(cx, |project, cx| {
+            let worktree_id = project.worktrees(cx).next().unwrap().read(cx).id();
+            project.delete_file(
+                project::ProjectPath {
+                    worktree_id,
+                    path: util::rel_path::rel_path(name).into(),
+                },
+                cx,
+            )
+        });
+        deleted.expect("it is in the project").await.unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_a_route_file_too_large_to_read_is_said_until_it_fits_or_goes(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false, true).await;
+        let (project, _, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleLaravelPanel);
+        let big = format!(
+            "{}{}",
+            route_source("big"),
+            " ".repeat(MAX_ROUTE_FILE_BYTES)
+        );
+        let footer = |text: &str| format!("\"{text}\"");
+
+        for gone in ["routes/admin/big.php", "routes/admin"] {
+            add_file(&env, "routes/admin/big.php", &big).await;
+            let tree = said(cx);
+            assert!(
+                tree.contains(&footer("2 routes · 1 file not read · routes/*.php")),
+                "{tree}"
+            );
+            assert!(cx.debug_bounds("zenith-footer-warning").is_some());
+
+            add_file(&env, "routes/admin/big.php", &route_source("big")).await;
+            let tree = said(cx);
+            assert!(tree.contains(&footer("3 routes · routes/*.php")), "{tree}");
+
+            add_file(&env, "routes/admin/big.php", &big).await;
+            let tree = said(cx);
+            assert!(tree.contains("1 file not read"), "{tree}");
+            delete(&env, &project, gone, cx).await;
+            let tree = said(cx);
+            assert!(
+                tree.contains(&footer("2 routes · routes/*.php")),
+                "{gone}: {tree}"
+            );
+        }
+
+        // With nothing else to list, the card says it and not that there are no routes.
+        add_file(&env, "routes/web.php", &big).await;
+        add_file(&env, "routes/api.php", &big).await;
+        let tree = said(cx);
+        assert!(!tree.contains("No routes found"), "{tree}");
+        assert!(
+            tree.contains(&footer("0 routes · 2 files not read · routes/*.php")),
+            "{tree}"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_route_files_past_the_cap_are_said(cx: &mut TestAppContext) {
+        let env = setup(cx, json!({ "laravel": { "enabled": false } }), false, true).await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let worktree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
+        wiring.update(cx, |wiring, cx| {
+            wiring.caps = Caps {
+                route_files: 1,
+                ..CAPS
+            };
+            let (id, root) =
+                worktree.read_with(cx, |worktree, _| (worktree.id(), worktree.abs_path()));
+            let task = wiring.scan(worktree.clone(), root, cx);
+            wiring.scans.insert(id, task);
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleLaravelPanel);
+        let tree = said(cx);
+        assert!(
+            tree.contains("1 route · 1 file not read · routes/*.php"),
+            "{tree}"
+        );
+        assert!(cx.debug_bounds("zenith-footer-warning").is_some());
+
+        // One that comes later is left out and said too; deleted, it is not.
+        add_file(&env, "routes/zz.php", &route_source("zz")).await;
+        let tree = said(cx);
+        assert!(
+            tree.contains("1 route · 2 files not read · routes/*.php"),
+            "{tree}"
+        );
+        delete(&env, &project, "routes/zz.php", cx).await;
+        let tree = said(cx);
+        assert!(
+            tree.contains("1 route · 1 file not read · routes/*.php"),
+            "{tree}"
+        );
+
+        // With room for it, a re-index reads it.
+        wiring.update(cx, |wiring, cx| {
+            wiring.caps = CAPS;
+            wiring.scans.clear();
+            let (id, root) =
+                worktree.read_with(cx, |worktree, _| (worktree.id(), worktree.abs_path()));
+            let task = wiring.scan(worktree.clone(), root, cx);
+            wiring.scans.insert(id, task);
+        });
+        let tree = said(cx);
+        assert!(tree.contains("\"2 routes · routes/*.php\""), "{tree}");
+    }
+
+    /// A manual wiring over `tree` that reads `route_files` route files and remembers
+    /// `max_unread` of the others.
+    async fn capped(
+        tree: Value,
+        route_files: usize,
+        max_unread: usize,
+        cx: &mut TestAppContext,
+    ) -> (Env, Entity<Project>, &mut gpui::VisualTestContext) {
+        let env = setup_with(cx, json!({ "laravel": { "enabled": false } }), false, tree).await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let worktree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
+        wiring.update(cx, |wiring, cx| {
+            wiring.caps = Caps {
+                route_files,
+                ..CAPS
+            };
+            write_index(&wiring.index).max_unread = Some(max_unread);
+            let (id, root) =
+                worktree.read_with(cx, |worktree, _| (worktree.id(), worktree.abs_path()));
+            let task = wiring.scan(worktree.clone(), root, cx);
+            wiring.scans.insert(id, task);
+        });
+        // The workspace owns it, as it does the one it makes.
+        workspace.update(cx, |_, cx| {
+            cx.on_release(move |_, _| drop(wiring)).detach();
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleLaravelPanel);
+        (env, project, cx)
+    }
+
+    #[gpui::test]
+    async fn test_route_files_past_what_is_remembered_are_looked_for_again(
+        cx: &mut TestAppContext,
+    ) {
+        let routes: serde_json::Map<String, Value> = ["a", "b1", "b2", "b3", "b4", "web"]
+            .iter()
+            .map(|name| (format!("{name}.php"), Value::String(route_source(name))))
+            .collect();
+        let tree = json!({ "artisan": "", "routes": routes });
+        let (env, project, cx) = capped(tree, 1, 2, cx).await;
+        assert!(said(cx).contains("2 or more files not read"));
+
+        for name in ["b1", "b2"] {
+            delete(&env, &project, &format!("routes/{name}.php"), cx).await;
+        }
+        let tree = said(cx);
+        assert!(tree.contains("2 or more files not read"), "{tree}");
+        for name in ["b3", "b4", "web"] {
+            delete(&env, &project, &format!("routes/{name}.php"), cx).await;
+        }
+        // Bounded steps: a folder listing itself for ever would never run out of work.
+        assert!((0..10_000).any(|_| !cx.executor().tick()));
+        let tree = said(cx);
+        assert!(tree.contains("\"1 route \u{b7} routes/*.php\""), "{tree}");
+    }
+
+    /// Nothing is left to read, and the panel is told all the same.
+    #[gpui::test]
+    async fn test_a_listing_that_finds_nothing_is_handed_to_the_panel(cx: &mut TestAppContext) {
+        let big = " ".repeat(MAX_ROUTE_FILE_BYTES + 1);
+        let tree = json!({ "artisan": "", "routes": { "a.php": big, "b.php": big } });
+        let (env, project, cx) = capped(tree, 10, 1, cx).await;
+        assert!(said(cx).contains("1 or more files not read"));
+
+        // Both in one round, so that no file is left for the next listing.
+        for name in ["routes/a.php", "routes/b.php"] {
+            std::fs::remove_file(env.dir.path().join(name)).unwrap();
+        }
+        let deleted = project.update(cx, |project, cx| {
+            let worktree_id = project.worktrees(cx).next().unwrap().read(cx).id();
+            project.delete_file(
+                project::ProjectPath {
+                    worktree_id,
+                    path: util::rel_path::rel_path("routes").into(),
+                },
+                cx,
+            )
+        });
+        deleted.expect("it is in the project").await.unwrap();
+        let tree = said(cx);
+        assert!(!tree.contains("not read"), "{tree}");
+        assert!(tree.contains("No routes found"), "{tree}");
     }
 }
