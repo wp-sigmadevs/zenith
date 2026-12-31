@@ -29,7 +29,7 @@ mod test_support;
 #[cfg(test)]
 mod theme_tests;
 
-pub use badge::{Badge, Count, Pill, StatusDot, Tone};
+pub use badge::{Badge, Count, Pill, StatusDot, Tone, badge_ink};
 pub use button::{ZButton, ZButtonVariant};
 pub use choice::{Segmented, ToolSwitch, ZCheckbox, ZRadio, ZTab};
 pub use empty_editor::{EmptyEditor, HintRow};

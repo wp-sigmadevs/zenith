@@ -205,6 +205,22 @@ pub fn muted_on(theme: &Theme, fill: Hsla) -> Hsla {
     readable_on(theme.colors().text_muted, under)
 }
 
+/// Text `fg` of a badge washed `wash` on a tool-window row: it reads on the row's own fill as
+/// drawn under the wash, when selected, or when plain and hovered. A colour that already does is
+/// kept.
+pub fn readable_on_row(theme: &Theme, fg: Hsla, wash: Hsla, selected: bool) -> Hsla {
+    let colors = theme.colors();
+    let fills = if selected {
+        [colors.ghost_element_selected; 2]
+    } else {
+        [gpui::transparent_black(), colors.ghost_element_hover]
+    };
+    fills.into_iter().fold(fg, |fg, fill| {
+        let row = composite(fill, colors.panel_background);
+        readable_on(fg, composite(wash, row))
+    })
+}
+
 /// Tone text `fg` drawn on `wash` (a translucent tint) over the theme's page background.
 pub fn readable_on_wash(theme: &Theme, fg: Hsla, wash: Hsla) -> Hsla {
     readable_on(fg, composite(wash, theme.colors().background))

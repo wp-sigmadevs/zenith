@@ -33,6 +33,12 @@ impl Tone {
         (bg, tokens::readable_on_wash(theme, fg, bg))
     }
 
+    /// [`Self::colors`] for a badge on a tool-window row, whose fill lies under its wash.
+    pub fn colors_on_row(self, theme: &Theme, selected: bool) -> (Hsla, Hsla) {
+        let (bg, fg) = self.colors(theme);
+        (bg, tokens::readable_on_row(theme, fg, bg, selected))
+    }
+
     /// Solid mark colour (dot, toast bar, progress fill).
     pub fn mark(self, theme: &Theme) -> Hsla {
         let c = theme.colors();
@@ -152,11 +158,19 @@ impl RenderOnce for Pill {
     }
 }
 
+/// The debug selector of a badge: its text and the colour that is drawn in, so that a test can
+/// read the colour back. Only test builds evaluate it.
+pub fn badge_ink(label: &str, ink: Hsla) -> String {
+    format!("zenith-badge-ink-{label}-{ink:?}")
+}
+
 #[derive(IntoElement)]
 pub struct Badge {
     label: SharedString,
     tone: Tone,
     icon: Option<IconName>,
+    /// Whether the tool-window row it is on is selected; `None` off such a row.
+    row: Option<bool>,
 }
 
 impl Badge {
@@ -165,7 +179,14 @@ impl Badge {
             label: label.into(),
             tone,
             icon: None,
+            row: None,
         }
+    }
+
+    /// The badge sits on a `tool_row`: its text reads over the row's fill too.
+    pub fn on_row(mut self, selected: bool) -> Self {
+        self.row = Some(selected);
+        self
     }
 
     /// Leading 12 px icon in the badge's text colour.
@@ -177,8 +198,13 @@ impl Badge {
 
 impl RenderOnce for Badge {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (bg, fg) = self.tone.colors(cx.theme());
+        let (bg, fg) = match self.row {
+            Some(selected) => self.tone.colors_on_row(cx.theme(), selected),
+            None => self.tone.colors(cx.theme()),
+        };
+        let label = self.label.clone();
         h_flex()
+            .debug_selector(move || badge_ink(&label, fg))
             .h(rems(18. / 16.))
             .px(px(6.))
             .rounded(tokens::R_BADGE)
@@ -393,6 +419,57 @@ mod tests {
             let (bg, fg) = neutral_count_colours(&theme);
             assert_eq!(bg, tokens::rgb(0x31343a));
             assert_eq!(fg, tokens::rgb(0xdfe1e5));
+        });
+    }
+
+    /// The wash of a badge is translucent, so the row's own fill shows through it.
+    #[gpui::test]
+    fn test_badge_text_reads_on_selected_hovered_and_plain_rows(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            let mut low = Vec::new();
+            for name in ["Zenith Dark", "Zenith Dark High Contrast", "One Light"] {
+                let theme = ThemeRegistry::global(cx).get(name).expect(name);
+                let colors = theme.colors();
+                for tone in [
+                    Tone::Neutral,
+                    Tone::Info,
+                    Tone::Ok,
+                    Tone::Warn,
+                    Tone::Error,
+                    Tone::Agent,
+                ] {
+                    let fills = [
+                        ("plain", false, gpui::transparent_black()),
+                        ("hovered", false, colors.ghost_element_hover),
+                        ("selected", true, colors.ghost_element_selected),
+                    ];
+                    for (state, selected, fill) in fills {
+                        let (bg, fg) = tone.colors_on_row(&theme, selected);
+                        let row = tokens::composite(fill, colors.panel_background);
+                        let ratio = contrast(fg, tokens::composite(bg, row));
+                        if ratio < 4.5 {
+                            low.push(format!("{name} {tone:?} {state} {ratio:.2}"));
+                        }
+                    }
+                    // An unselected badge that passed keeps its colours.
+                    let (bg, fg) = tone.colors(&theme);
+                    let passed = [gpui::transparent_black(), colors.ghost_element_hover]
+                        .into_iter()
+                        .all(|fill| {
+                            let row = tokens::composite(fill, colors.panel_background);
+                            contrast(fg, tokens::composite(bg, row)) >= 4.5
+                        });
+                    if passed {
+                        assert_eq!(
+                            tone.colors_on_row(&theme, false),
+                            (bg, fg),
+                            "{name} {tone:?}"
+                        );
+                    }
+                }
+            }
+            assert!(low.is_empty(), "{low:#?}");
         });
     }
 
