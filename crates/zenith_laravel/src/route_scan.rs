@@ -40,8 +40,9 @@ const NEUTRAL: [&str; 19] = [
     "metadata",
 ];
 
-/// Calls after `resource` that change neither address nor name. Any other call but `only`,
-/// `except` and a one-string `names` leaves the resource out.
+/// Calls after `resource` or `singleton` that change neither address nor name. Any other call
+/// but `only`, `except`, a one-string `names` and a singleton's `creatable` and `destroyable`
+/// leaves it out.
 const RESOURCE_NEUTRAL: [&str; 14] = [
     "middleware",
     "middlewareFor",
@@ -69,6 +70,23 @@ const RESOURCE: [(&str, &str, bool, &str); 7] = [
     ("update", "PUT", true, ""),
     ("destroy", "DELETE", true, ""),
 ];
+
+/// The same for a singleton, in the order Laravel adds them: one thing, so no parameter.
+const SINGLETON: [(&str, &str, bool, &str); 6] = [
+    ("show", "GET", false, ""),
+    ("edit", "GET", false, "edit"),
+    ("update", "PUT", false, ""),
+    ("create", "GET", false, "create"),
+    ("store", "POST", false, ""),
+    ("destroy", "DELETE", false, ""),
+];
+
+/// The controllers Laravel gives `Route::view` and the redirects.
+const VIEW_CONTROLLER: &str = r"Illuminate\Routing\ViewController";
+const REDIRECT_CONTROLLER: &str = r"Illuminate\Routing\RedirectController";
+
+/// Calls of `Route` that Laravel's attribute chain does not have.
+const UNCHAINED: [&str; 3] = ["view", "redirect", "permanentRedirect"];
 
 /// One route of a route file, named or not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -737,7 +755,11 @@ impl<'a> Scanner<'a> {
     fn statement(&mut self, start: usize, group: Option<Rc<Group>>) {
         let (calls, after) = self.chain(start);
         let terminal = calls.iter().position(|(name, _)| {
-            matches!(*name, "group" | "resource" | "apiResource") || VERBS.contains(name)
+            matches!(
+                *name,
+                "group" | "resource" | "apiResource" | "singleton" | "apiSingleton"
+            ) || VERBS.contains(name)
+                || UNCHAINED.contains(name)
         });
         let mut attributes = Some(Attributes::default());
         for &(name, open) in calls.iter().take(terminal.unwrap_or(calls.len())) {
@@ -794,6 +816,11 @@ impl<'a> Scanner<'a> {
         }
         if VERBS.contains(&name) {
             self.verb(start, &calls, terminal, &group, attributes);
+        } else if UNCHAINED.contains(&name) {
+            // Chained, the line throws in Laravel, so it gives no route.
+            if terminal == 0 {
+                self.verb(start, &calls, terminal, &group, attributes);
+            }
         } else if attributes.prefix.is_none()
             && !attributes.unplaced
             && attributes.name.is_none()
@@ -910,13 +937,28 @@ impl<'a> Scanner<'a> {
     ) -> Option<()> {
         let &(verb, open) = calls.get(terminal)?;
         let arguments = self.arguments(open);
+        // The view or the destination is required.
+        if UNCHAINED.contains(&verb) && arguments.len() < 2 {
+            return None;
+        }
         // `match` takes its list of verbs before the address.
         let uri_at = usize::from(verb == "match");
         let uri = self.literal(arguments.get(uri_at)?);
         let mut unplaced = group.unplaced || attributes.unplaced;
-        let action = match arguments.get(uri_at + 1) {
-            Some(argument) => self.action(argument, group.controller.as_deref())?,
-            None => None,
+        // A view's or a redirect's second argument is no action, and Laravel adds GET with
+        // HEAD for the one and every method for the other.
+        let (method, action) = match verb {
+            "view" => ("GET".to_string(), Some(VIEW_CONTROLLER.to_string())),
+            "redirect" | "permanentRedirect" => {
+                ("ANY".to_string(), Some(REDIRECT_CONTROLLER.to_string()))
+            }
+            _ => {
+                let action = match arguments.get(uri_at + 1) {
+                    Some(argument) => self.action(argument, group.controller.as_deref())?,
+                    None => None,
+                };
+                (verb.to_uppercase(), action)
+            }
         };
         let mut names = String::new();
         let mut prefixes: Vec<&str> = Vec::new();
@@ -954,7 +996,7 @@ impl<'a> Scanner<'a> {
                 format!("/{}", join(&[&prefix, uri]))
             }
         });
-        self.push(start, name, verb.to_uppercase(), uri, action, false);
+        self.push(start, name, method, uri, action, false);
         Some(())
     }
 
@@ -989,9 +1031,14 @@ impl<'a> Scanner<'a> {
         };
         let name = self.literal(name)?;
         let controller = self.value(controller)?;
-        let mut only =
-            (kind == "apiResource").then(|| vec!["index", "store", "show", "update", "destroy"]);
+        let singleton = matches!(kind, "singleton" | "apiSingleton");
+        let mut only = match kind {
+            "apiResource" => Some(vec!["index", "store", "show", "update", "destroy"]),
+            "apiSingleton" => Some(vec!["store", "show", "update", "destroy"]),
+            _ => None,
+        };
         let mut except = Vec::new();
+        let (mut creatable, mut destroyable) = (false, false);
         let mut base = None;
         let mut unplaced = group.unplaced;
         for &(call, open) in calls.iter().skip(terminal + 1) {
@@ -1001,6 +1048,12 @@ impl<'a> Scanner<'a> {
                 "names" => base = Some(self.literal(self.arguments(open).first()?)?),
                 // They rename what the address takes, not the routes.
                 "parameters" | "parameter" => unplaced = true,
+                "creatable" if singleton => creatable = true,
+                "destroyable" if singleton => destroyable = true,
+                // A resource's only: a singleton has no such method.
+                "scoped" | "withTrashed" | "missing" | "can" | "metadata" if singleton => {
+                    return None;
+                }
                 call if RESOURCE_NEUTRAL.contains(&call) => {}
                 _ => return None,
             }
@@ -1012,15 +1065,34 @@ impl<'a> Scanner<'a> {
             return None;
         }
         let (last, parents) = segments.split_last()?;
+        let own = wildcard(last);
         let mut path: Vec<String> = parents
             .iter()
-            .map(|parent| format!("{parent}/{{{}}}", wildcard(parent)))
+            .map(|parent| {
+                // Laravel cuts a singleton's own parameter out of its address, from a parent
+                // of the same one too.
+                let outer = wildcard(parent);
+                if singleton && outer == own {
+                    parent.to_string()
+                } else {
+                    format!("{parent}/{{{outer}}}")
+                }
+            })
             .collect();
         path.push(last.to_string());
         let path = join(&[&group.prefix, slash, &path.join("/")]);
-        let parameter = format!("{{{}}}", wildcard(last));
+        let parameter = format!("{{{own}}}");
         let base = base.unwrap_or(resource);
-        for (action, method, member, suffix) in RESOURCE {
+        let actions: &[_] = if singleton { &SINGLETON } else { &RESOURCE };
+        for &(action, method, member, suffix) in actions {
+            let added = match action {
+                "create" | "store" => creatable,
+                "destroy" => creatable || destroyable,
+                _ => true,
+            };
+            if singleton && !added {
+                continue;
+            }
             if only.as_ref().is_some_and(|only| !only.contains(&action)) || except.contains(&action)
             {
                 continue;
@@ -1600,5 +1672,177 @@ mod tests {
         );
         let uris: Vec<&str> = under.iter().map(|route| route.uri.as_str()).collect();
         assert_eq!(uris, ["/api/v1/users"]);
+    }
+
+    #[test]
+    fn test_view_and_redirect_routes_are_listed() {
+        const VIEW: &str = r"Illuminate\Routing\ViewController";
+        const TO: &str = r"Illuminate\Routing\RedirectController";
+        for (source, row) in [
+            (
+                "Route::view('/welcome', 'welcome')->name('welcome');",
+                format!("GET /welcome welcome {VIEW}"),
+            ),
+            (
+                "Route::redirect('/here', '/there');",
+                format!("ANY /here - {TO}"),
+            ),
+            (
+                "Route::redirect('/here', $to, 301)->name('here');",
+                format!("ANY /here here {TO}"),
+            ),
+            (
+                "Route::permanentRedirect('/old', '/new')->name('old');",
+                format!("ANY /old old {TO}"),
+            ),
+            (
+                "Route::prefix('admin')->name('admin.')->controller(C::class)->group(fn () => Route::view('help', $view)->name('help'));",
+                format!("GET /admin/help admin.help {VIEW}"),
+            ),
+            (
+                "Route::view('/p', 'v')->middleware('x')->whatever()->name('p');",
+                format!("GET /p p {VIEW}"),
+            ),
+        ] {
+            assert_eq!(rows(source), [row], "{source}");
+        }
+        // Laravel's attribute chain has none of these methods: the line fails when it runs.
+        for source in [
+            "Route::middleware('web')->view('/m', 'v');",
+            "Route::prefix('x')->redirect('/a', '/b');",
+            "Route::name('x.')->permanentRedirect('/a', '/b');",
+            // The second argument is required.
+            "Route::view('/x');",
+            "Route::redirect('/x');",
+            "Route::permanentRedirect('/x')->name('x');",
+            "Route::view($uri);",
+        ] {
+            let scan = scan_file(Path::new("web.php"), source, Some(""));
+            assert_eq!((scan.routes.len(), scan.unplaced), (0, 0), "{source}");
+        }
+        let scan = scan_file(
+            Path::new("web.php"),
+            "Route::view($uri, 'x')->name('dyn');",
+            Some(""),
+        );
+        assert_eq!((scan.routes.len(), scan.unplaced), (0, 1));
+        assert_eq!(scan.unplaced_names, ["dyn"]);
+    }
+
+    #[test]
+    fn test_a_singleton_has_the_routes_laravel_gives_it() {
+        let show = "GET /profile profile.show P@show";
+        let edit = "GET /profile/edit profile.edit P@edit";
+        let update = "PUT /profile profile.update P@update";
+        let create = "GET /profile/create profile.create P@create";
+        let store = "POST /profile profile.store P@store";
+        let destroy = "DELETE /profile profile.destroy P@destroy";
+        for (kind, chain, expected) in [
+            ("singleton", "", vec![show, edit, update]),
+            (
+                "singleton",
+                "->creatable()",
+                vec![show, edit, update, create, store, destroy],
+            ),
+            (
+                "singleton",
+                "->destroyable()",
+                vec![show, edit, update, destroy],
+            ),
+            ("apiSingleton", "", vec![show, update]),
+            (
+                "apiSingleton",
+                "->creatable()",
+                vec![show, update, store, destroy],
+            ),
+            (
+                "apiSingleton",
+                "->destroyable()",
+                vec![show, update, destroy],
+            ),
+            (
+                "singleton",
+                "->only(['show', 'update'])",
+                vec![show, update],
+            ),
+            (
+                "singleton",
+                "->creatable()->except('edit', 'update')",
+                vec![show, create, store, destroy],
+            ),
+            ("apiSingleton", "->only('edit')", vec![edit]),
+            (
+                "singleton",
+                "->middleware('auth')->only('show')",
+                vec![show],
+            ),
+        ] {
+            let source = format!("Route::{kind}('profile', P::class){chain};");
+            assert_eq!(rows(&source), expected, "{source}");
+        }
+        let patched: Vec<bool> = scan("Route::singleton('profile', P::class);")
+            .iter()
+            .map(|route| route.also_patch)
+            .collect();
+        assert_eq!(patched, [false, false, true]);
+        assert_eq!(
+            rows("Route::middleware('auth')->singleton('profile', P::class)->only('show');"),
+            [show]
+        );
+        for (source, row) in [
+            (
+                "Route::singleton('photos.thumbnail', T::class)->only('show');",
+                "GET /photos/{photo}/thumbnail photos.thumbnail.show T@show",
+            ),
+            (
+                "Route::group(['prefix' => 'me', 'as' => 'me.', 'controller' => X::class], fn () => Route::singleton('admin/profile', P::class)->only('show'));",
+                "GET /me/admin/profile me.profile.show P@show",
+            ),
+            (
+                "Route::singleton('profile', 'P')->only('show')->names('account');",
+                "GET /profile account.show P@show",
+            ),
+            // Laravel cuts the singleton's own parameter out wherever it stands.
+            (
+                "Route::singleton('photos.photo', P::class)->only('show');",
+                "GET /photos/photo photos.photo.show P@show",
+            ),
+            (
+                "Route::singleton('blog-posts.cover', C::class)->only('show');",
+                "GET /blog-posts/{blog_post}/cover blog-posts.cover.show C@show",
+            ),
+        ] {
+            assert_eq!(rows(source), [row], "{source}");
+        }
+        for source in [
+            "Route::singleton($name, P::class);",
+            "Route::singleton('profile', $controller);",
+            "Route::singleton('profile', P::class, ['creatable' => true]);",
+            "Route::singleton('profile', P::class)->only($these);",
+            "Route::singleton('profile', P::class)->shallow();",
+            "Route::singleton('profile', P::class)->name('show', 'x');",
+            "Route::prefix('x')->singleton('profile', P::class);",
+            "Route::name('x.')->apiSingleton('profile', P::class);",
+            "Route::resource('profile', P::class)->creatable();",
+            // Of a resource only: a singleton has no such method.
+            "Route::singleton('profile', P::class)->scoped([]);",
+            "Route::singleton('profile', P::class)->withTrashed();",
+            "Route::singleton('profile', P::class)->missing(fn () => 1);",
+            "Route::singleton('profile', P::class)->can('see');",
+            "Route::apiSingleton('profile', P::class)->metadata([]);",
+        ] {
+            let scan = scan_file(Path::new("web.php"), source, Some(""));
+            assert_eq!((scan.routes.len(), scan.unplaced), (0, 0), "{source}");
+        }
+        let scan = scan_file(
+            Path::new("web.php"),
+            "Route::prefix($p)->group(fn () => Route::singleton('profile', P::class));",
+            Some(""),
+        );
+        assert_eq!((scan.routes.len(), scan.unplaced), (0, 3));
+        assert_eq!(
+            scan.unplaced_names,
+            ["profile.show", "profile.edit", "profile.update"]
+        );
     }
 }

@@ -13,13 +13,13 @@ use text::Point;
 use ui::prelude::*;
 use ui::utils::format_number_with_commas;
 use ui::{Color, IconName, Label, LabelCommon};
-use util::ResultExt as _;
+use util::{ResultExt as _, truncate_and_remove_front, truncate_and_trailoff};
 use workspace::dock::{DockPosition, Panel, PanelEvent, RailsActive, zenith_panel_menu};
 use workspace::{OpenOptions, Workspace};
 use zenith_ui::{
     EmptyState, FocusFilter, FocusNextControl, FocusPreviousControl, FocusRingExt as _, Pill,
     Spinner, TextField, Tone, ToolFooter, ToolWindowHeader, ZButton, ZButtonVariant, ZTab,
-    ZTooltip, tokens as T, tool_columns, tool_row, tool_row_muted, tool_skeleton,
+    ZTooltip, tokens as T, tool_columns, tool_row, tool_row_muted, tool_skeleton, visible_text,
 };
 
 use super::{LaravelIndex, LaravelSettings, Listing, RouteEntry, ViewDefinition, sort_views};
@@ -676,7 +676,7 @@ impl LaravelPanel {
             LaravelPanelTab::Routes => {
                 let route = &self.routes[row];
                 let text = &self.route_text[row];
-                let tooltip = tooltip_text(route);
+                let tooltip = row_tooltip(route);
                 let (background, foreground) = method_tone(&route.method).colors(cx.theme());
                 item(self.row_id(ix))
                     // The label already says the file and line.
@@ -1083,6 +1083,32 @@ fn tooltip_text(route: &RouteEntry) -> String {
     }
 }
 
+/// What a route's row says on hover: all that a narrow panel may cut.
+fn row_tooltip(route: &RouteEntry) -> String {
+    // A project's text: bounded, with nothing hidden in it.
+    let part = |text: &str| truncate_and_trailoff(&visible_text(text), 200);
+    let uri = part(&uri_text(&route.uri));
+    // A resource's update route says its two methods with the place.
+    let mut parts = vec![if route.also_patch {
+        uri
+    } else {
+        format!("{} {uri}", part(&route.method))
+    }];
+    parts.extend(route.name.as_deref().map(part));
+    parts.extend(
+        route
+            .action
+            .as_deref()
+            .map(|action| part(&action_text(Some(action)))),
+    );
+    // The file's name is the project's too; its end has the line.
+    parts.push(truncate_and_remove_front(
+        &visible_text(&tooltip_text(route)),
+        200,
+    ));
+    parts.join(" \u{b7} ")
+}
+
 /// A URI as shown: with its leading slash. No prefix is made up.
 fn uri_text(uri: &str) -> String {
     if uri.starts_with('/') {
@@ -1367,7 +1393,14 @@ impl Render for LaravelPanel {
                 .flex_none()
                 .w_full()
                 .tooltip(ZTooltip::text(text.clone()))
-                .child(ToolFooter::new(text).hint(["⏎"], hint))
+                .child(
+                    ToolFooter::new(text)
+                        .warning(
+                            self.active_tab == LaravelPanelTab::Routes
+                                && self.unread[self.chip as usize] > 0,
+                        )
+                        .hint(["⏎"], hint),
+                )
         });
         let in_bottom_tabs = LaravelSettings::get_global(cx).dock == DockPosition::Bottom
             && cx.has_global::<RailsActive>();
@@ -2258,6 +2291,76 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_route_row_says_all_of_it_on_hover(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        draw_a11y(cx);
+        let at = cx
+            .debug_bounds("zenith-laravel-row-0")
+            .expect("row")
+            .center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("zenith-tooltip-GET /b \u{b7} b.two \u{b7} C@m \u{b7} web.php:2")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_tooltip_of_long_project_text_is_bounded() {
+        let long = "a\n".repeat(5_000);
+        let tooltip = row_tooltip(&RouteEntry {
+            name: Some(long.clone()),
+            method: "GET".to_string(),
+            uri: long.clone(),
+            action: Some(long),
+            file_path: PathBuf::from("/p/routes/web.php"),
+            line: 2,
+            column: 0,
+            also_patch: false,
+        });
+        assert!(tooltip.chars().count() < 700, "{}", tooltip.len());
+        assert!(!tooltip.contains('\n'), "one line");
+    }
+
+    #[test]
+    fn a_tooltip_shows_what_would_hide_or_reorder_text() {
+        let tooltip = row_tooltip(&RouteEntry {
+            name: Some("a\u{202e}b".to_string()),
+            method: "GET".to_string(),
+            uri: "/a\u{2066}b".to_string(),
+            action: Some("C\u{200b}@m".to_string()),
+            file_path: PathBuf::from("/p/routes/a\u{202e}php.web.php"),
+            line: 2,
+            column: 0,
+            also_patch: false,
+        });
+        for hidden in ['\u{202e}', '\u{2066}', '\u{200b}'] {
+            assert!(!tooltip.contains(hidden), "{tooltip:?}");
+        }
+        assert!(tooltip.ends_with("a\\u{202e}php.web.php:2"), "{tooltip}");
+    }
+
+    #[gpui::test]
+    async fn unlisted_routes_mark_the_footer_with_a_warning(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        a11y_tree(cx);
+        assert!(cx.debug_bounds("zenith-footer-warning").is_none());
+        index_web(&fixture, &format!("{WEB}Route::get('/x'.$x, 'C@m');\n"), cx);
+        let tree = a11y_tree(cx);
+        assert!(cx.debug_bounds("zenith-footer-warning").is_some());
+        assert!(
+            tree.contains("Warning: the results are incomplete"),
+            "{tree}"
+        );
+    }
+
+    #[gpui::test]
     fn test_chips_narrow_the_routes_by_their_file(cx: &mut App) {
         // Files by path: c.admin, a.api, b.two, d.four.
         let index = index_with(&[
@@ -2693,6 +2796,41 @@ mod tests {
                 .to_string()
         });
         // The list holds the keyboard, so its selected row is what is announced.
+        assert_eq!(spoken, "Route GET /b, name b.two, at web.php:2, selected");
+    }
+
+    /// The same from the card's own button. One frame only, read from what that frame spoke: by
+    /// its end the workspace has brought a lost focus to the list by itself.
+    #[gpui::test]
+    async fn the_frame_that_drops_the_empty_card_has_the_focus_on_the_list(
+        cx: &mut TestAppContext,
+    ) {
+        let (fixture, cx) = fixture_with(cx, "<?php\n").await;
+        load_keymaps(cx);
+        focus_panel(&fixture, cx);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused_label(cx), "Open routes/web.php");
+
+        let spoken = cx.update(|window, cx| {
+            fixture.panel.update(cx, |panel, cx| {
+                panel
+                    .index
+                    .write()
+                    .unwrap()
+                    .index_route_file(PathBuf::from("/p/routes/web.php"), WEB);
+                panel.index_changed(cx);
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let update = window.last_a11y_tree_update().expect("a tree");
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .and_then(|(_, node)| node.label())
+                .unwrap_or_default()
+                .to_string()
+        });
         assert_eq!(spoken, "Route GET /b, name b.two, at web.php:2, selected");
     }
 
