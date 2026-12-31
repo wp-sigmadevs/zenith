@@ -815,3 +815,7 @@ caffeinate -i ./script/bundle-mac aarch64-apple-darwin
 - **A "clips when narrow" badge row reads as a bug on screen.** "PATT" and a missing PAGE passed every test, because the tests measured only the name's share. Assert that each badge is whole or absent.
 - **Starting the app twice with one `--user-data-dir` does nothing:** the second start does not hand its folder to the first. Quit, then start with the next project; the earlier windows come back too.
 - **A background window takes its first click only as activation.** Click twice, and grab a dock's edge on the panel's own first pixel.
+- **Whole or absent, without measuring:** a wrapping flex row with the height of one badge, `overflow_hidden`, `content_start` and an empty zero-width first item. What does not fit wraps to a hidden second line. With `flex_row_reverse` and reversed children the rightmost items stay longest. Both items must be in one container: two shrinking siblings are cut together. gpui clips hover too, so a hidden badge shows no tooltip.
+- **Which column gives way first** is a ratio of `flex_shrink` values (1 : 1,000 : 1,000,000 in the Laravel routes table).
+- **`debug_bounds` also reports clipped children.** Compare with the container's bounds instead of testing for `None`.
+- **A production build can run from a test branch** (`gh workflow run build-mac-dmg.yml --ref <branch>`) when its app code equals the reviewed commit. The branch must stay until the run ends.

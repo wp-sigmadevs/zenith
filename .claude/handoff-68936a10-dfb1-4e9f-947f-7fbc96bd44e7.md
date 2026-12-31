@@ -8,7 +8,7 @@ The only brief. The one before it, with the measurements and history of the offi
 
 ### Start With
 
-`git pull --ff-only`, then `gh run view 52945146344 -R wp-sigmadevs/zenith` (the production build) and `gh run view 52943200699 -R wp-sigmadevs/zenith` (lint). On the office Mac no Rust runs (`.claude/no-cargo.local`). At home builds stop under 30 GiB free.
+`git pull --ff-only`, then `gh run view 52945146344 -R wp-sigmadevs/zenith` (the production build). Lint run 52943200699 is green. On the office Mac no Rust runs (`.claude/no-cargo.local`). At home builds stop under 30 GiB free.
 
 ### Task List: weekend at home, Friday 2027-01-01 and Saturday 2027-01-02
 
@@ -61,34 +61,52 @@ Needs the owner's word: every push of a work branch, production builds, merges, 
 - The saved position of the three panels: `zenith.<name>.dock`.
 - Laravel NAME hides when narrow; Rust on the office Mac stays forbidden, the one agreed exception is over.
 
-# Older text (2026-12-30), history where it differs
-
-
-### Done
-
-- Pushed on the owner's word: `86c33451bc..cc2ad3823b` and the docs commit with this brief.
-- The only red test of run 52747781253 was `test_no_dangling_icons`: two icon files were never listed (`cb4203396c`, two lines in upstream's `icons.rs`).
-- Reviews of round 1 (Opus). SHIP: shared UI, icons, Welcome, scratch sharing, Next.js (after 3 rounds), Laravel (after 3 rounds). WordPress: round 2 had no MUST, its fixes are in `0fa7df7a2a`.
-- `1858eb981c`: settings sync asks before a new scratches folder is applied.
-- Production build `92b3311db4` seen on screen: TODO and Problems, dark and light. ux-reviewer: NEEDS CHANGES, see question 1.
-
 ### In Flight
 
-- Nothing is running and nothing is uncommitted.
-- Framework panels part two, plan `project-docs/plan/ui/feedback/2026-12-30-framework-panels-part-two-plan.md`. The owner approved rounds 1 and 2; round 3 needs a yes per chunk. For round 2: Laravel `all_routes()` (`also_patch` = "PUT or PATCH"); Next.js `pages_routes_sorted`, `server_actions_sorted`, `boundary`, `unread_count`, `first_unread`, `apps`, `next_version`; WordPress `HookSummary.pattern` and `.uncounted`, `core_version()`, `unread_count()`, `first_unread()`, and `Wiring.progress`, which still has to be handed to the panel. Do not call `tool_skeleton` with an empty list; wrap `EmptyState` in a named `Role::Status`; two `ZBanner`s with the same text share an id.
-- A second private item: local branch on the office Mac. It is tested on the office Mac, not at home. Do not push, merge or describe it; ask the owner.
-- `wip/number-field-saves` (`18549e49fd`): local on the home Mac, NOT for push or merge, on hold. See "Rejected".
-- Later: Local History, Scratches, Agent review, dialog chunk C. Merge into `ui/00-design-tokens` on the owner's word. Beta.5 on hold.
+- Production build 52945146344 on GitHub (started 16:17 on 2026-12-31). Nothing else runs; nothing is uncommitted.
+- `ui/00-design-tokens` was fast-forwarded to `6a70b450c4` and pushed on the owner's word; only docs commits came after it on `ui/boards-batch-1`.
+- Held: `wip/number-field-saves` (`18549e49fd`, home Mac), not for push or merge.
 
-### Questions for the owner (new, all recommended yes)
+### What Failed today
 
-1. The seven UX fixes, with the test changes for a and e? (a) TODO's toolbar rows wrap in a side dock, also `Segmented` (`choice.rs:355`); (b) the Problems badge counts the current scope; (c) contrast of chip marks in the light theme; (d) muted text on grey; (e) sources read "PHPantom" and "TypeScript"; (f) tooltips for the severity buttons; (g) tooltips for cut TODO texts.
-2. Change `test_an_array_action_is_shown_and_found_as_controller_at_method` to expect "Closure"? LA-B needs it.
-3. Keep Laravel route names in completion when the address is unknown?
-4. Refuse a scratches folder at `/`, home, or a parent of Zenith's data folder?
-5. Stop sharing an old scratch selection once the user leaves the scratch?
-6. WordPress patterns with a start under four letters: "not counted" instead of "0 listeners"? One test pins the 0.
-7. Delete `target/debug` at home when no cargo is running? The next build is then cold.
+- The first red-proof workflow found no test names: cargo prints `target/debug/build/<crate>/...` now. Its parsing is fixed in the workflow of the `-red` snapshots.
+- Four scratches tests failed only in parallel, because app notices are process-wide. They take turns now.
+- I called the Laravel `total > 0` focus rescue redundant. It is needed after "Refresh"; the review found it.
+- A second `open -n` with the same profile showed nothing: the project does not reach the running app.
+
+### Blockers
+
+- None. Disk at home was at 30 GiB on 2026-12-30: check it first.
+
+### Worktrees
+
+- None besides the main checkout. Deleted today: three merged local branches and the `-red` test branch. Local only: the private branches (office Mac), `wip/number-field-saves` and `ui-07b-b4-r3` (home Mac).
+
+### Measurements (2026-12-31)
+
+- Run 52935349048 (`b6a80d296d`): Laravel 143, Next.js 116, WordPress 125 tests passed; lint and app check green.
+- Run 52943200699 (`93553afea8`, same code as `cbaa9236af`): test and lint jobs green. In its proof run 52943200674: expected 3, failed 3, nothing else failed. Proof run 52936357244: expected 6, failed 6.
+- Production build 52912199692: Apple Silicon 2h19m30s, Intel 1h21m30s.
+- At a panel of about 268 px Laravel's NAME column was about one letter wide; NAME needs about 520 px to show 64 px (arithmetic from the fixed widths, not measured).
+
+### Rejected on 2026-12-31
+
+- **Two separate shrinking wrappers for the WordPress badge and source.** Both would be cut, and so both hidden, on a small shortfall. One wrapping container drops the source first.
+- **SERVER on an `error.tsx` without `'use client'`.** Next.js refuses such a file, so the badge would be false. It shows nothing.
+- **Changing the shared `ToolFooter` for the tooltip.** Only Laravel's text gets long; the tooltip is on a wrapper there.
+
+### Dead Ends (2026-12-31)
+
+- Dragging a dock edge in the background a pixel outside the panel does nothing, without an error. Start on the panel's own first pixel.
+- The first click on a background window only activates it.
+
+### Reproduce (2026-12-31)
+
+- Test snapshot: a commit with the working tree and a changed `CRATES:` line in `.github/workflows/zenith-tests.yml`, pushed to a `test/<name>` branch. Red proof: the same plus `.red/A/crates/...` and `.red/expected-A.txt`, pushed to `<name>-red` (example `d063fe31df`, may be gone from GitHub). The two old branches are deleted or about to be: ask before making new ones.
+- At home: `CARGO_INCREMENTAL=0 cargo test --locked -p zenith_laravel -p zenith_nextjs -p zenith_wordpress -p icons`.
+
+# Still valid from 2026-12-30 (decisions, rejected ideas, open questions, issues)
+
 
 ### Questions for the owner (older)
 
@@ -139,14 +157,6 @@ Needs the owner's word: every push of a work branch, production builds, merges, 
 - Patching the number field four times: every Opus round found a new blocker in the previous fix, with green tests and clippy.
 - Running `Contents/MacOS/*` of a downloaded app: it opened the owner's REAL profile. Four junk tabs (`--help`, `phpantom_lsp`, `git`, `zed`) may come back in the `zenith` window.
 
-### Blockers
-
-- Disk at home: 30 GiB free, exactly the stop line (question 7).
-
-### Worktrees
-
-- None besides the main checkout. Local branches without a remote: the private ones (office Mac), `wip/number-field-saves` and `ui-07b-b4-r3` (home Mac).
-
 ### Files Touched
 
 `git log --stat 86c33451bc..`. Notes: last section of `project-docs/docs/guides/fork-findings.md`; `.claude/agent-memory/` (`framework-index-facts.md`, `overlapping-worktree-test-trap.md`, `phpantom-config-facts.md`, `gpui-side-dock-and-chip-facts.md`). Untracked and not ours: `.claude/settings.local.json.bak`.
@@ -196,11 +206,6 @@ Needs the owner's word: every push of a work branch, production builds, merges, 
 
 ### Issues
 
-- **BROKEN:** PHPantom's WordPress functions also reach a Laravel project when both sit in one parent folder. Fix: task 3.
-- **BROKEN:** TODO's toolbar is cut off in a side dock; the Problems badge counts the project while the list shows one file. Fix: question 1.
-- **RISK:** WordPress `0fa7df7a2a` has no review. Fix: task 1.
-- **RISK:** a Laravel file that is broken at its first read keeps its partial list until a good save. Fix: task 2.
-- **RISK:** past 200 rows a WordPress pattern hides its own listeners first. Fix: task 2.
 - **RISK:** Laravel shows wrong API addresses while `bootstrap/app.php` has an unpaired bracket (`route_scan.rs:142-167`, older); `Route::controller(X)->get()` shows `show`; files loaded inside a group with a prefix show a wrong address; an unclosed comment or string drops the routes after it until a good save.
 - **RISK, rare:** a Next.js page deleted during a listing can stay (`setup.rs:260`, needs a change to an existing test); revoking trust while more than 20,000 files wait can lose a page; an app known only from `next.config` stays while its `package.json` is broken.
 - **RISK, rare:** WordPress: a `/*` in a multi-line string hides class names up to the next `*/`; `new class {` right after a closing `*/` is missed; a normal hook with thousands of listeners has no row limit.
