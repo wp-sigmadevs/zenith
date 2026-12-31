@@ -37,7 +37,7 @@ Xcode notes from the work machine:
 
 ## 2. State
 
-**Update 2026-12-31 (office):** framework panels part two, rounds 1 and 2, are reviewed, tested and red-proven on GitHub and pushed on `ui/boards-batch-1` (up to `e56670054d`). The WordPress, Laravel and Next.js panels were compared with boards 27, 28 and 29 in a production build (`917f338bef`), dark and light, wide and narrow: they match apart from a short list of findings, which is being fixed. Not seen: bottom dock, empty, loading and error states. The brief is the one `.claude/handoff-*.md`.
+**Update 2026-12-31 (office):** framework panels part two, rounds 1 and 2, are reviewed, tested and red-proven on GitHub and pushed on `ui/boards-batch-1` (up to `e56670054d`). The WordPress, Laravel and Next.js panels were compared with boards 27, 28 and 29 in a production build (`917f338bef`), dark and light, wide and narrow: the eight differences found are fixed in `1bd3443d9d` and `cbaa9236af`. A production build with them was started (52945146344) and is not seen yet. Not seen: bottom dock, empty, loading and error states. The brief is the one `.claude/handoff-*.md`.
 
 **Update 2026-12-30 (home, night):** round 1 of the framework panels and scratch sharing with Claude Code are tested at home and reviewed (Opus), with the fixes on `ui/boards-batch-1`. Open: the last WordPress review, one PHPantom fix (parent folder with WordPress and Laravel side by side) and the red proof. TODO and Problems were seen in a production build; seven UX fixes wait for the owner. Then round 2, the panels. The brief is the one `.claude/handoff-*.md`.
 

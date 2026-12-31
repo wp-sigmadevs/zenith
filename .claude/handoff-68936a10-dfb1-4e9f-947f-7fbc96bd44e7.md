@@ -1,61 +1,46 @@
-## Handoff — Zenith — 2026-12-30, night (home, paused by the owner)
+## Handoff — Zenith — 2026-12-31, evening (office)
 
-## Update — 2026-12-31, office (read this first; the older text below is history where it differs)
-
-### Done today (all on `ui/boards-batch-1`, pushed up to `e56670054d`)
-- Rounds 1 and 2 of the framework panels: built, reviewed (three rounds), tested on GitHub, one commit per part: `cd12f42da5` UI/TODO/Problems, `becd5e06bb` PHPantom, `8dc9ef48fc` scratches with Claude Code, `9f23410422` Next.js and the `dock` settings, `a2ad6dc426` WordPress, `917f338bef` Laravel, `79f475ba19` Laravel footer and focus, `e56670054d` Next.js test.
-- Proof that the new tests fail without their fixes: runs 52913121551, 52926735913, 52928369976. One speed test (`test_groups_left_open_end_quickly`) is a guard and cannot be proven.
-- Production build 52912199692 (`917f338bef`, both Macs) succeeded; the Apple Silicon one is installed on the office Mac. It lacks `79f475ba19`.
-- Task 1 to 4 of the list below are finished.
-
-### In flight: screen check of the new build
-- Samples and a separate profile: `target/panels-1231/` (untracked). Start: `open -g -n -a /Applications/Zenith.app --args --user-data-dir <profile> <project>`; a second start does not hand over, quit first.
-- WordPress seen in dark, light and narrow; Laravel routes seen in dark. Both match the boards except the findings below.
-- All three panels were seen in dark, light, wide and narrow (2026-12-31). Not seen: bottom dock, "Move to", empty, loading and error states. A scratch with the real Claude Code is still to be tried (`claude`, `/ide`, select two lines, leave the scratch: does it forget them?).
-
-### Findings to fix in one batch
-1. WordPress: a callback written `'Acme\\Admin'` is shown with two backslashes; PHP reads one.
-2. WordPress, narrow: the "pattern" badge is cut to "patt" and the source to "."; hide the badge instead.
-3. Laravel: the filter field has a funnel icon; the board and the WordPress panel have a magnifier.
-4. Laravel footer is cut at 240 px: tooltip with the full text (recommended, waits for the owner's yes).
-
-5. Next.js: a `/` row with four badges is cut at the default width and PAGE disappears; whole badges only, PAGE last to go.
-6. Next.js: `error.tsx` lacks the CLIENT badge of the board.
-7. Laravel, narrow: NAME and ACTION shrink to "a…" and "Pro…"; hide NAME (waits for the owner's yes, the board is silent).
-8. Next.js rail icon is `</>`, the board shows the Next.js mark; needs a new icon file and lines in upstream's `icons.rs` (owner's yes).
-
-1, 2, 3, 5 and 6 are fixed in `1bd3443d9d` (run 52935349048 green, reviewed; proof run 52936357244). Not yet seen on screen: needs a new production build. Two review notes left open: a hidden badge leaves its room blank, and a WordPress pattern name may lose its last letter beside free room (`.flex_1()` instead of grow and shrink, `wp_hooks_panel.rs:1169`).
-
-### Decided today
-- A Markdown preview of a scratch counts as the scratch.
-- The saved position of the three panels: `zenith.<name>.dock`.
-- Rust on the office Mac stays forbidden; the one agreed exception was used and is over.
-
-
-The only brief. The one before it, with the measurements and history of the office sessions: `git show cc2ad3823b:.claude/handoff-bf548551-d92e-45da-a3f1-db63b1f4b295.md`.
+The only brief. The one before it, with the measurements and history of the office sessions: `git show cc2ad3823b:.claude/handoff-bf548551-d92e-45da-a3f1-db63b1f4b295.md`. The state before today: `git show e56670054d:.claude/handoff-68936a10-dfb1-4e9f-947f-7fbc96bd44e7.md`.
 
 ### Resume With
 
-> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1` (pull first). Round 1 of the framework panels is reviewed except WordPress round 3 and one PHPantom fix. Ask me the open questions first, then go on with the task list in order.
+> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1` (pull first). Rounds 1 and 2 of the framework panels are finished. Download the production build of run 52945146344 and check the eight fixes on screen, then go on with the task list.
 
 ### Start With
 
-`git pull --ff-only`, then `df -g ~`: builds stop under 30 GiB and the home Mac is exactly there. At home ask first whether `target/debug` (32 GiB) may be deleted. On the office Mac no Rust runs (`.claude/no-cargo.local`): only the reviews, the plan and the docs can go on there.
+`git pull --ff-only`, then `gh run view 52945146344 -R wp-sigmadevs/zenith` (the production build) and `gh run view 52943200699 -R wp-sigmadevs/zenith` (lint). On the office Mac no Rust runs (`.claude/no-cargo.local`). At home builds stop under 30 GiB free.
 
 ### Task List
 
-In this order, on the owner's "go". Way of working: one Sonnet builder at a time (failing test first), the main session retests and commits, Opus reviews the fix diff, at most 3 rounds.
+1. [ ] Production build 52945146344 (Apple Silicon, code of `cbaa9236af`, built from `test/batch-2026-12-29`): install it and look at the eight fixes below.
+2. [ ] Not yet seen on screen: the three panels in the bottom dock, "Move to", and their empty, loading and error states. Then ux-reviewer on the screenshots.
+3. [ ] Scratches with the real Claude Code, together with the owner: `claude`, `/ide`, select two lines, leave the scratch. Does it forget them?
+4. [ ] Delete the two test branches on GitHub once both runs are finished (ask the owner).
+5. [ ] Docs: chunk counts in `project-docs/plan/ui/README.md` and the "Progress" tables of plans 19, 25 and 40 are outdated.
+6. [ ] Then, each on the owner's yes: round 3 of the panels plan, Local History, Scratches, Agent review, dialog chunk C.
 
-1. [ ] WordPress round 3, the last (Opus, only the diff of `0fa7df7a2a`).
-2. [ ] Small fixes, each with a test that fails first: Laravel `zenith_laravel.rs:203-210` must also check `!held.unpaired` (test: two broken saves in a row); WordPress `wp_hooks_panel.rs:302-318` must put the pattern's own name first in the sort key.
-3. [ ] PHPantom, `wordpress_stubs.rs:23`: a parent folder with a WordPress plugin next to a Laravel project, or next to a child with its own `vendor/php-stubs/wordpress-stubs`, must send nothing. Test: `stubs_for(work, &[], home)` is `None`. Then an Opus review.
-4. [ ] Red proof of the original round 1 tests, `1858eb981c` and `495976942a`.
-5. [ ] The seven UX fixes (question 1), one batch, then ux-reviewer again on a new build.
-6. [ ] Round 2 panels, one commit each: WP-B, LA-B (needs question 2), NX-B. Plan section 5; what they can use is listed under In Flight.
-7. [ ] Boards check, accessibility and ux-reviewer on the three panels: needs a production build, ask the owner.
-8. [ ] Docs of the plan's last step: plans 19, 25, 40, 41, 42, UI-26, UI-27, UI-28.
+Needs the owner's word: every push of a work branch, production builds, merges, round 3, changes to existing tests or upstream lines.
 
-Needs the owner's word: every push, production builds, merges, round 3 of the plan, changes to existing tests beyond the eight approved, deleting `target/debug`.
+### Done on 2026-12-31
+
+- Rounds 1 and 2 of the framework panels: built, reviewed, tested on GitHub, one commit per part: `cd12f42da5` UI, TODO, Problems; `becd5e06bb` PHPantom; `8dc9ef48fc` scratches with Claude Code; `9f23410422` Next.js and the `dock` settings; `a2ad6dc426` WordPress; `917f338bef` and `79f475ba19` Laravel; `e56670054d` Next.js test.
+- The panels were compared with boards 27, 28 and 29 in build `917f338bef`, dark and light, wide and narrow. Eight differences, all fixed: `1bd3443d9d` (whole badges in narrow WordPress and Next.js rows, one backslash in callbacks, Laravel's magnifier, CLIENT on `error.tsx`) and `cbaa9236af` (Laravel NAME hides before ACTION is cut, footer tooltip, Next.js icon with one line in upstream's `icons.rs`).
+- Tests: runs 52935349048 and 52943200699. Every new test fails without its fix: 52913121551, 52926735913, 52928369976, 52936357244, 52943200674. Only `test_groups_left_open_end_quickly` cannot be proven.
+- Samples and a separate profile for screen checks: `target/panels-1231/` on the office Mac (untracked). Start: `open -g -n -a /Applications/Zenith.app --args --user-data-dir <profile> <project>`; quit before opening the next one.
+
+### Known and left open
+
+- A hidden badge or NAME column leaves a small blank gap. A WordPress pattern name may lose its last letter beside free room (`.flex_1()` instead of grow and shrink, `wp_hooks_panel.rs:1169`).
+- The Next.js empty-state icon has no test. The N icon resembles the Next.js logo: check the trademark question before a release.
+
+### Decided on 2026-12-31
+
+- A Markdown preview of a scratch counts as the scratch.
+- The saved position of the three panels: `zenith.<name>.dock`.
+- Laravel NAME hides when narrow; Rust on the office Mac stays forbidden, the one agreed exception is over.
+
+# Older text (2026-12-30), history where it differs
+
 
 ### Done
 
