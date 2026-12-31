@@ -1150,27 +1150,54 @@ impl WpHooksPanel {
                                 .truncate(),
                         ),
                     )
-                    .when(hook.pattern, |row| {
+                    .map(|row| {
+                        let source = small(source.unwrap_or("–").to_string()).truncate();
+                        if !hook.pattern {
+                            return row
+                                .child(div().flex_1())
+                                .child(div().min_w_0().max_w(px(140.)).child(source));
+                        }
+                        // The badge and the source are each whole or absent: what does not fit
+                        // wraps to a second line, which the one-badge height hides. The source
+                        // goes first. The empty first item lets even the badge wrap.
+                        let height = rems(18. / 16.);
                         row.child(
-                            div()
-                                .id(("wp-hook-pattern", ix))
+                            h_flex()
+                                .flex_wrap()
+                                .content_start()
+                                .h(height)
+                                .flex_grow(1.)
                                 // In a narrow row it gives way before the name does.
                                 .flex_shrink(1000.)
                                 .min_w_0()
                                 .overflow_hidden()
-                                .debug_selector(move || format!("zenith-wp-pattern-{ix}"))
-                                .tooltip(ZTooltip::text(PATTERN_HINT))
-                                .child(Badge::new("pattern", Tone::Neutral)),
+                                // Takes back the row's gap: each item brings its own.
+                                .ml(px(-6.))
+                                .debug_selector(move || format!("zenith-wp-extras-{ix}"))
+                                .child(div().w_0().h(height))
+                                .child(
+                                    div().flex_none().pl(px(6.)).child(
+                                        div()
+                                            .id(("wp-hook-pattern", ix))
+                                            .debug_selector(move || {
+                                                format!("zenith-wp-pattern-{ix}")
+                                            })
+                                            .tooltip(ZTooltip::text(PATTERN_HINT))
+                                            .child(Badge::new("pattern", Tone::Neutral)),
+                                    ),
+                                )
+                                .child(
+                                    div().flex_none().ml_auto().pl(px(12.)).child(
+                                        div()
+                                            .max_w(px(140.))
+                                            .debug_selector(move || {
+                                                format!("zenith-wp-source-{ix}")
+                                            })
+                                            .child(source),
+                                    ),
+                                ),
                         )
                     })
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .min_w_0()
-                            .max_w(px(140.))
-                            .when(hook.pattern, |source| source.flex_shrink(1000.))
-                            .child(small(source.unwrap_or("–").to_string()).truncate()),
-                    )
                     .child(uses_pill(uses_text(hook), cx))
                     .into_any_element()
             }
@@ -1390,8 +1417,10 @@ fn uses_pill(count: String, cx: &App) -> impl IntoElement {
 
 /// How a listener's callback reads in the list.
 fn callback_text(callback: &CallbackTarget) -> String {
+    // A name is kept as the PHP string literal has it, where `\\` is one backslash.
+    let read = |name: &str| name.replace(r"\\", r"\");
     match callback {
-        CallbackTarget::Function(function) => function.clone(),
+        CallbackTarget::Function(function) => read(function),
         CallbackTarget::Method {
             class_name,
             method_name,
@@ -1400,7 +1429,7 @@ fn callback_text(callback: &CallbackTarget) -> String {
             let separator = if *is_static { "::" } else { "->" };
             format!(
                 "{}{separator}{method_name}",
-                class_name.as_deref().unwrap_or("$this")
+                read(class_name.as_deref().unwrap_or("$this"))
             )
         }
         CallbackTarget::Closure => "{closure}".to_string(),
@@ -2740,6 +2769,84 @@ mod tests {
                 ]
             );
         });
+    }
+
+    #[test]
+    fn a_callback_shows_one_backslash_where_php_reads_one() {
+        let method = CallbackTarget::Method {
+            class_name: Some(r"Acme\\Admin".into()),
+            method_name: "boot".into(),
+            is_static: true,
+        };
+        assert_eq!(callback_text(&method), r"Acme\Admin::boot");
+        let function = CallbackTarget::Function(r"Acme\\boot".into());
+        assert_eq!(callback_text(&function), r"Acme\boot");
+        // Source that was not understood stays as written.
+        let raw = CallbackTarget::Unknown(r"$f . 'Acme\\boot'".into());
+        assert_eq!(callback_text(&raw), r"$f . 'Acme\\boot'");
+    }
+
+    #[gpui::test]
+    async fn a_pattern_badge_and_its_source_are_whole_or_absent(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        fixture.panel.update(cx, |panel, cx| {
+            {
+                let mut index = panel.index.write().unwrap();
+                index.add_root(Path::new("/p"));
+                index.index_source(
+                    PathBuf::from("/p/wp-content/plugins/acme-toolkit/a.php"),
+                    "<?php\ndo_action('zz_a_long_pattern_hook_name_' . $x);\n",
+                );
+            }
+            panel.index_changed(cx);
+            panel.set_search_query("zz_a_long".into(), cx);
+        });
+        open_panel(&fixture, cx);
+        for width in [240., 300., 360., 420., 480., 540., 600., 800.] {
+            fixture.workspace.update_in(cx, |workspace, window, cx| {
+                let size = workspace::dock::PanelSizeState {
+                    size: Some(px(width)),
+                    flex: None,
+                };
+                assert!(workspace.set_panel_size_state::<WpHooksPanel>(size, window, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let row = cx.debug_bounds("zenith-wp-row-0").expect("row").size.width;
+            assert!(
+                row > px(width - 20.) && row <= px(width),
+                "{row:?} at {width}"
+            );
+            let outer = cx.debug_bounds("zenith-wp-extras-0").expect("extras");
+            let mut shown = |selector: &'static str| {
+                cx.debug_bounds(selector).is_some_and(|inner| {
+                    let slack = px(0.5);
+                    let inside = inner.left() >= outer.left() - slack
+                        && inner.right() <= outer.right() + slack
+                        && inner.top() >= outer.top() - slack
+                        && inner.bottom() <= outer.bottom() + slack;
+                    let below = inner.top() >= outer.bottom() - slack;
+                    assert!(
+                        inside || below,
+                        "{selector} cut at {width}: {inner:?} {outer:?}"
+                    );
+                    inside
+                })
+            };
+            let badge = shown("zenith-wp-pattern-0");
+            let source = shown("zenith-wp-source-0");
+            assert!(badge || !source, "the source outlasts the badge at {width}");
+            if width == 240. {
+                assert!(!badge && !source, "the name comes first");
+            }
+            if width == 800. {
+                assert!(badge && source, "a wide row shows both");
+            }
+        }
     }
 
     #[gpui::test]

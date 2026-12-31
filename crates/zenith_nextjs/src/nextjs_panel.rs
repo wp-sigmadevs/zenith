@@ -106,7 +106,7 @@ struct RouteText {
     shown_url: String,
     /// The app's place in [`Notes::apps`]; one past the end for a file of no known app.
     app: usize,
-    /// Where a page or layout runs.
+    /// Where a page or layout runs, or an error boundary that declares it.
     runs_on: Option<ComponentBoundary>,
 }
 
@@ -163,7 +163,12 @@ impl RouteText {
             search,
             shown_url,
             app,
-            runs_on: boundary.filter(|_| route.kind != AppRouterKind::RouteHandler),
+            runs_on: boundary.filter(|boundary| match route.kind {
+                AppRouterKind::RouteHandler => false,
+                // One without the directive cannot be a Server Component: Next.js refuses it.
+                AppRouterKind::Error => *boundary == ComponentBoundary::ClientComponent,
+                _ => true,
+            }),
         }
     }
 }
@@ -1195,7 +1200,7 @@ impl NextJsPanel {
         )
     }
 
-    /// The "Runs on" badge of a page or layout: its text, tone and icon, and what is spoken.
+    /// The "Runs on" badge of a page, layout or error boundary: its text, tone and icon, and what is spoken.
     fn runs_on(&self, ix: usize) -> Option<(&'static str, Tone, IconName, &'static str)> {
         let row = &self.rows[ix];
         if row.part == Part::Actions {
@@ -1360,6 +1365,7 @@ impl NextJsPanel {
                 .debug_selector(move || format!("zenith-nextjs-runs-on-{ix}"))
                 .child(Badge::new(label, tone).icon(icon))
         });
+        let badge_height = rems(18. / 16.);
         tool_row(self.row_id(ix), selected, cx)
             .pl(px(8. + 16. * row.depth as f32))
             .pr(px(10.))
@@ -1403,16 +1409,36 @@ impl NextJsPanel {
                     }),
             )
             .child(
-                // Shrinks and clips; the row's label still says every badge.
-                h_flex().min_w_0().overflow_hidden().gap(px(6.)).children(
-                    self.badges(ix).into_iter().map(|(label, tone, icon)| {
-                        let badge = Badge::new(label, tone);
-                        div().flex_none().child(match icon {
-                            Some(icon) => badge.icon(icon),
-                            None => badge,
-                        })
-                    }),
-                ),
+                // A badge is whole or absent: what does not fit wraps to a second line, which
+                // the one-badge height hides. Laid out from the right, so the last ones stay
+                // longest; the row's label still says every badge.
+                h_flex()
+                    .flex_row_reverse()
+                    .flex_wrap()
+                    .content_start()
+                    .h(badge_height)
+                    .min_w_0()
+                    .overflow_hidden()
+                    // Takes back the row's gap: each badge brings its own.
+                    .ml(px(-6.))
+                    .debug_selector(move || format!("zenith-nextjs-badges-{ix}"))
+                    // The empty first item lets even the first badge wrap.
+                    .child(div().w_0().h(badge_height))
+                    .children(
+                        self.badges(ix)
+                            .into_iter()
+                            .rev()
+                            .map(|(label, tone, icon)| {
+                                let selector = format!("zenith-nextjs-badge-{ix}-{label}");
+                                let badge = Badge::new(label, tone);
+                                div().flex_none().pl(px(6.)).child(
+                                    div().debug_selector(move || selector).child(match icon {
+                                        Some(icon) => badge.icon(icon),
+                                        None => badge,
+                                    }),
+                                )
+                            }),
+                    ),
             )
             .children(runs_on)
             .into_any_element()
@@ -2885,6 +2911,105 @@ mod tests {
                 assert!(name >= row * 0.25, "{name:?} of {row:?} at {width}");
             }
         }
+    }
+
+    #[gpui::test]
+    async fn a_badge_is_whole_or_absent_and_the_last_ones_stay(cx: &mut TestAppContext) {
+        let beside = |kind: AppRouterKind, file: &str| route("/", kind, file, &[]);
+        let routes = vec![
+            page("/", "/p/app/page.tsx"),
+            beside(AppRouterKind::Loading, "/p/app/loading.tsx"),
+            beside(AppRouterKind::Error, "/p/app/error.tsx"),
+            beside(AppRouterKind::Layout, "/p/app/layout.tsx"),
+        ];
+        let (fixture, cx) = fixture_with(routes, cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        fixture.panel.update(cx, |panel, cx| {
+            set_entry(
+                panel,
+                "/p/app/page.tsx",
+                crate::Indexed::App(
+                    page("/", "/p/app/page.tsx"),
+                    Some(ComponentBoundary::ServerComponent),
+                ),
+            );
+            panel.index_changed(cx);
+        });
+        for width in [240., 320., 390., 460., 700.] {
+            fixture.workspace.update_in(cx, |workspace, window, cx| {
+                workspace.right_dock().update(cx, |dock, cx| {
+                    dock.resize_panel_sizes(Some(px(width)), None, window, cx)
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let outer = cx.debug_bounds("zenith-nextjs-badges-0").expect("badges");
+            assert!(
+                cx.debug_bounds("zenith-nextjs-runs-on-0").is_some(),
+                "RUNS ON at {width}"
+            );
+            let [loading, error, layout, page] = [
+                "zenith-nextjs-badge-0-LOADING",
+                "zenith-nextjs-badge-0-ERROR",
+                "zenith-nextjs-badge-0-LAYOUT",
+                "zenith-nextjs-badge-0-PAGE",
+            ]
+            .map(|selector| {
+                cx.debug_bounds(selector).is_some_and(|inner| {
+                    let slack = px(0.5);
+                    let inside = inner.left() >= outer.left() - slack
+                        && inner.right() <= outer.right() + slack
+                        && inner.top() >= outer.top() - slack
+                        && inner.bottom() <= outer.bottom() + slack;
+                    let below = inner.top() >= outer.bottom() - slack;
+                    assert!(
+                        inside || below,
+                        "{selector} cut at {width}: {inner:?} {outer:?}"
+                    );
+                    inside
+                })
+            });
+            assert!(
+                page >= layout && layout >= error && error >= loading,
+                "at {width}: {loading} {error} {layout} {page}"
+            );
+            if width == 320. || width == 390. {
+                assert!(page && !loading, "at {width}: {loading} {page}");
+            }
+            if width == 700. {
+                assert!(loading && error && layout && page, "a wide row shows all");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn test_an_error_boundary_says_where_it_runs_if_it_declares_it(cx: &mut App) {
+        let panel = panel_for(Vec::new(), cx);
+        panel.update(cx, |panel, cx| {
+            for (url, file, boundary) in [
+                ("/", "/p/app/error.tsx", ComponentBoundary::ClientComponent),
+                (
+                    "/shop",
+                    "/p/app/shop/error.tsx",
+                    ComponentBoundary::ServerComponent,
+                ),
+            ] {
+                let route = route(url, AppRouterKind::Error, file, &[]);
+                set_entry(panel, file, crate::Indexed::App(route, Some(boundary)));
+            }
+            panel.index_changed(cx);
+            assert_eq!(
+                panel.row_label(0),
+                "Error /, error.tsx, Client Component, selected"
+            );
+            assert_eq!(panel.runs_on(0).map(|badge| badge.0), Some("CLIENT"));
+            assert_eq!(panel.row_label(1), "Error /shop, error.tsx");
+            assert!(panel.runs_on(1).is_none());
+        });
     }
 
     #[gpui::test]

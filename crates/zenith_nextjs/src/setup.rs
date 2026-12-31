@@ -4,7 +4,8 @@
 //! app, at its root or in a folder below. Nothing of an untrusted folder is read until the user
 //! trusts it. Indexed are the App Router special files (`page`, `layout`, `route`, ...), the
 //! `pages/` routes and the server actions of other scripts. `route` files are read for their HTTP
-//! methods, pages and layouts for `'use client'`; a link leading outside the project is not read.
+//! methods, pages, layouts and error boundaries for `'use client'`; a link leading outside the
+//! project is not read.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -53,7 +54,7 @@ const MAX_TOTAL_ROUTES: usize = 100_000;
 /// ponytail: handlers are a few KB. Raise it if a generated one is cut off.
 const MAX_ROUTE_FILE_BYTES: usize = 1024 * 1024;
 
-/// A `'use client'` directive is looked for in this much of a page or layout.
+/// A `'use client'` directive is looked for in this much of a page, layout or error boundary.
 const PAGE_HEAD_BYTES: u64 = 16 * 1024;
 
 /// Files the worker handles per round. The panel fills round by round, and a removed folder or a
@@ -794,7 +795,7 @@ fn read_entry(root: &Path, path: &Path, role: FileRole) -> Option<Indexed> {
                         None => return path.symlink_metadata().is_ok().then_some(Indexed::Unread),
                     }
                 }
-                AppRouterKind::Page | AppRouterKind::Layout => {
+                AppRouterKind::Page | AppRouterKind::Layout | AppRouterKind::Error => {
                     (String::new(), head_boundary(root, path, PAGE_HEAD_BYTES))
                 }
                 _ => (String::new(), None),
@@ -1850,6 +1851,19 @@ mod tests {
         assert_eq!(
             boundary("app/late/page.tsx"),
             Some(ComponentBoundary::ServerComponent)
+        );
+    }
+
+    #[test]
+    fn test_error_boundaries_are_read_for_use_client() {
+        let (dir, index) = scan_tree(&[
+            ("package.json", MANIFEST),
+            ("app/error.tsx", "'use client'\n"),
+        ]);
+        let index = read_index(&index);
+        assert_eq!(
+            index.boundary(&dir.path().join("app/error.tsx")),
+            Some(ComponentBoundary::ClientComponent)
         );
     }
 

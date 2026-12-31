@@ -524,7 +524,7 @@ impl LaravelPanel {
         };
         let query = self.search_query.clone();
         let field = cx.new(|cx| {
-            let field = TextField::filter(window, cx, placeholder)
+            let field = TextField::search(window, cx, placeholder)
                 .aria_label(placeholder)
                 .key_hint(&FocusFilter)
                 .tab_index(0);
@@ -2969,6 +2969,16 @@ mod tests {
             "{tree}"
         );
         assert!(!tree.contains("No API routes"), "{tree}");
+    }
+
+    #[gpui::test]
+    async fn the_filter_shows_the_magnifier(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        // The magnifier is drawn at 14 px, the funnel at 13.
+        let icon = cx.debug_bounds("zenith-field-icon").expect("the icon");
+        assert_eq!(icon.size.width, px(14.));
     }
 
     #[gpui::test]

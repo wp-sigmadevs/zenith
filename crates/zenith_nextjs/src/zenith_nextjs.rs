@@ -175,7 +175,7 @@ pub(crate) fn file_role<'a>(apps: &[&'a str], rel: &'a str) -> Option<FileRole<'
 /// What one indexed file holds.
 #[derive(PartialEq)]
 pub(crate) enum Indexed {
-    /// The boundary is known for a page or layout that could be read.
+    /// The boundary is known for a page, layout or error boundary that could be read.
     App(AppRoute, Option<ComponentBoundary>),
     Pages(PagesRoute),
     /// Each action's name and line. The file is the entry's key, so no path is kept per action.
