@@ -4,7 +4,7 @@ The only brief. The one before it, with the measurements and history of the offi
 
 ### Resume With
 
-> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1`. Friday's list is done except item 6. The first batch of fixes is pushed and in production build 52993261843; the second is committed locally only. Look at the list under "To see in the next build".
+> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1`. Everything of 2026-12-31 and the night after it is committed and pushed. Install the newest production build of this branch on the owner's yes, look at the list under "To see in the next build", then go on with the task list.
 
 ### Start With
 
@@ -19,7 +19,9 @@ The only brief. The one before it, with the measurements and history of the offi
 
 ### To see in the next build
 
-Next.js at 268 px (methods all or none, `/pricing` whole, API always there); WordPress at 268 px (source whole or absent); tooltips of all rows; the warning footer with an unreadable file; centred empty cards; `wp-big` (9,001 files: does the footer now say that the limit is reached?).
+Seen in build `f83fefd` on 2027-01-01, dark only, all right: Next.js narrow and wide, unread file with the warning footer, empty card; WordPress narrow and wide, `wp-big` says "Limit reached"; Laravel at about 268 px with `/about` from `Route::view`.
+
+Not seen yet: tab names in the bottom dock, badges on selected rows, Laravel's ACTION cut at its start, Laravel files over 1 MiB, tooltips, the light theme, "Move to" in Laravel and Next.js (menus do not open in background control), the centred WordPress empty card (`wp-empty` lists 18 core hooks now), VoiceOver.
 
 ### Second batch, 2026-12-31 night (owner's yes; local commits, not pushed)
 
@@ -27,14 +29,17 @@ Next.js at 268 px (methods all or none, `/pricing` whole, API always there); Wor
 - Opus review: two rounds, no MUST. Gates rc=0: Laravel 160, Next.js 140, zenith_ui 145, WordPress 150 tests; clippy; `cargo check -p zenith`; fmt.
 - The first batch is pushed (`f83fefdadb`). Production build of it: run 52993261843 (Apple Silicon, profile `release`; pass `-f profile=release -f arch=aarch64`, the default profile is the test one). It does not hold the second batch.
 
-### Question for the owner
+### Third batch, 2027-01-01 night (owner's yes)
 
-- Bottom tab names "WordPress", "Laravel", "Next.js": the three approved lines in `zenith_panel_title` (`crates/workspace/src/dock.rs`) alone give two headers in a side dock. One more filter at about line 1880 is needed: `.filter(|_| !matches!(panel.persistent_name(), "WpHooksPanel" | "LaravelPanel" | "NextJsPanel"))`. Recommended: yes. Nothing is in the tree yet.
+- Bottom tabs say "WordPress", "Laravel", "Next.js" (`dock.rs`: three names and one filter). With rail labels on, the WordPress icon says "WordPress" instead of "Hooks"; accepted, cut from UI font size 17.
+- WordPress: closing one of two nested folders keeps the hooks of files the other lists. Opus: two rounds, the last without MUST or SHOULD.
+- Gates rc=0: Laravel 160, Next.js 140, zenith_ui 145, WordPress 165, workspace 385 tests; clippy; `cargo check -p zenith`.
+- **Not in: the PAGE badge fix.** In a narrow Next.js panel `/about`, `/blog`, `/shop/*` hide PAGE beside free room, because the name box reserves 35 % of the row (`nextjs_panel.rs` ~1526). A first fix was held back by the Opus review: short names could get an ellipsis, and rows with a group label still hid PAGE. The owner agreed that `a_badge_is_whole_or_absent_and_the_last_ones_stay` no longer has to hide LOADING at 390 px.
 - WP-C on Saturday: yes (owner, 2026-12-31). Opus plan and test table first.
 
 ### Left open
 
-- WordPress (older): closing one of two nested folders drops the other's hooks below it until a re-index (`forget_folder` on `WorktreeRemoved`, `setup.rs`). Recommended next. A closed folder can also leave its kind in the panel's text.
+- WordPress (older): with both nested folders open, adding the inner one to the outer `.gitignore` drops its hooks until a re-index (`on_entries_changed` asks no other folder); after a parent folder left WordPress, saving a file of a closed theme below it brings its hooks back.
 - Next.js, large projects only: "not all files read" can stay while a file with cut actions is remembered (`roots_to_relist`); a re-scan shows the ok mark until the cut file is read again (`set_left_out`), and past 20,000 files in a folder the actions note can go for good; saves during a relist queue extra listings (`setup.rs` ~633, use Laravel's `unlisted` filter); a batch that ends after the last app or the folder went can leave an old warning (`next_batch`).
 - Laravel (older): routes past 5,000 per file or 100,000 in all, views past 20,000 and files that cannot be opened are not said; "No API routes" also when `api.php` was not read; `Route::resource('a.a')` keeps a parameter that Laravel drops.
 - Next.js at 268 px: `/pricing (marketing)` can hide ERROR while the group label stays; the tooltip names it.
