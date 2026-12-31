@@ -1616,7 +1616,7 @@ impl NextJsPanel {
             Some(description) => format!("{title}. {description}"),
             None => title.to_string(),
         };
-        let mut card = EmptyState::new(IconName::Code, title).tool();
+        let mut card = EmptyState::new(IconName::ZenithNext, title).tool();
         if let Some(description) = description {
             card = card.description(description);
         }
@@ -1845,7 +1845,7 @@ impl Panel for NextJsPanel {
     }
 
     fn icon(&self, _window: &Window, _cx: &App) -> Option<IconName> {
-        Some(IconName::Code)
+        Some(IconName::ZenithNext)
     }
 
     fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
@@ -2287,6 +2287,15 @@ mod tests {
             workspace.focus_panel::<NextJsPanel>(window, cx);
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn the_rail_shows_the_next_js_mark(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        let icon = fixture
+            .panel
+            .update_in(cx, |panel, window, cx| panel.icon(window, cx));
+        assert_eq!(icon, Some(IconName::ZenithNext));
     }
 
     #[gpui::test]

@@ -708,7 +708,10 @@ impl LaravelPanel {
                     .child(
                         name_cell()
                             .debug_selector(move || format!("zenith-laravel-name-{ix}"))
-                            .child(quiet(text.name.clone())),
+                            .child(name_content(
+                                format!("zenith-laravel-name-text-{ix}"),
+                                quiet(text.name.clone()),
+                            )),
                     )
                     .child(action_cell().child(small(text.action.clone(), action_color)))
                     .into_any_element()
@@ -826,7 +829,10 @@ impl LaravelPanel {
                     name_cell()
                         .truncate()
                         .debug_selector(|| "zenith-laravel-col-name".into())
-                        .child("NAME"),
+                        .child(name_content(
+                            "zenith-laravel-col-name-text".into(),
+                            div().truncate().child("NAME"),
+                        )),
                 )
                 .child(
                     action_cell()
@@ -1025,8 +1031,28 @@ fn name_cell() -> gpui::Div {
     div()
         .w(px(128.))
         .min_w_0()
-        .flex_shrink(1000.)
+        // 1000000 against Action's 1000: the name gives way first.
+        .flex_shrink(1_000_000.)
         .overflow_hidden()
+}
+
+/// The Name column's heading or text, whole column or nothing: in a cell under 64 px it wraps to
+/// a second line, which the one-line height hides.
+fn name_content(selector: String, content: impl IntoElement) -> impl IntoElement {
+    h_flex()
+        .flex_wrap()
+        .content_start()
+        .h(T::H_ROW)
+        // The empty first item lets the content wrap.
+        .child(div().w_0().h(T::H_ROW))
+        .child(
+            div()
+                .flex_basis(px(64.))
+                .flex_grow(1.)
+                .min_w(px(64.))
+                .debug_selector(move || selector)
+                .child(content),
+        )
 }
 
 /// Also the Views tab's File column.
@@ -1335,7 +1361,13 @@ impl Render for LaravelPanel {
             {
                 text = format!("{text} · {more}");
             }
-            ToolFooter::new(text).hint(["⏎"], hint)
+            // A narrow panel cuts the text short: the tooltip has all of it.
+            div()
+                .id("laravel-footer")
+                .flex_none()
+                .w_full()
+                .tooltip(ZTooltip::text(text.clone()))
+                .child(ToolFooter::new(text).hint(["⏎"], hint))
         });
         let in_bottom_tabs = LaravelSettings::get_global(cx).dock == DockPosition::Bottom
             && cx.has_global::<RailsActive>();
@@ -2143,6 +2175,86 @@ mod tests {
         }
         assert!(name_columns[0] < px(128.), "{name_columns:?}");
         assert_eq!(name_columns[1], px(128.));
+    }
+
+    #[gpui::test]
+    async fn a_narrow_panel_drops_the_name_column_before_it_cuts_action(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        // No room for the name, a cell too thin for it, and the full column.
+        for width in [320., 490., 620.] {
+            fixture.workspace.update_in(cx, |workspace, window, cx| {
+                workspace.right_dock().update(cx, |dock, cx| {
+                    dock.resize_panel_sizes(Some(px(width)), None, window, cx)
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let bounds = |cx: &mut VisualTestContext, selector: &'static str| {
+                cx.debug_bounds(selector).expect(selector)
+            };
+            let cell = bounds(cx, "zenith-laravel-name-0");
+            let action = bounds(cx, "zenith-laravel-col-action");
+            for (cell, text) in [
+                ("zenith-laravel-name-0", "zenith-laravel-name-text-0"),
+                ("zenith-laravel-col-name", "zenith-laravel-col-name-text"),
+            ] {
+                let cell = bounds(cx, cell);
+                let text = bounds(cx, text);
+                if width == 620. {
+                    assert_eq!(cell.size.width, px(128.));
+                    assert_eq!(text.size.width, px(128.));
+                    assert!(text.top() >= cell.top() && text.bottom() <= cell.bottom());
+                } else {
+                    assert!(text.top() >= cell.bottom(), "{text:?} {cell:?} at {width}");
+                }
+            }
+            if width == 320. {
+                assert!(cell.size.width < px(1.), "{cell:?}");
+                assert!(action.size.width > px(24.), "{action:?}");
+            }
+            if width == 490. {
+                assert!(
+                    cell.size.width > px(1.) && cell.size.width < px(64.),
+                    "{cell:?}"
+                );
+                assert!(action.size.width > px(189.), "{action:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn a_cut_footer_says_all_of_it_on_hover(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        focus_panel(&fixture, cx);
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.right_dock().update(cx, |dock, cx| {
+                dock.resize_panel_sizes(Some(px(240.)), None, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let at = cx
+            .debug_bounds("zenith-footer-mark")
+            .expect("footer")
+            .center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("zenith-tooltip-2 routes · routes/*.php")
+                .is_some()
+        );
     }
 
     #[gpui::test]
