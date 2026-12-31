@@ -4,20 +4,42 @@ The only brief. The one before it, with the measurements and history of the offi
 
 ### Resume With
 
-> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1` (pull first). Rounds 1 and 2 of the framework panels are finished. Download the production build of run 52945146344 and check the eight fixes on screen, then go on with the task list.
+> Continue Zenith from the one `.claude/handoff-*.md`, branch `ui/boards-batch-1` (pull first). Rounds 1 and 2 of the framework panels are finished. Download the production build of run 52945146344 and check the eight fixes on screen, then go on with the weekend task list.
 
 ### Start With
 
 `git pull --ff-only`, then `gh run view 52945146344 -R wp-sigmadevs/zenith` (the production build) and `gh run view 52943200699 -R wp-sigmadevs/zenith` (lint). On the office Mac no Rust runs (`.claude/no-cargo.local`). At home builds stop under 30 GiB free.
 
-### Task List
+### Task List: weekend at home, Friday 2027-01-01 and Saturday 2027-01-02
 
-1. [ ] Production build 52945146344 (Apple Silicon, code of `cbaa9236af`, built from `test/batch-2026-12-29`): install it and look at the eight fixes below.
-2. [ ] Not yet seen on screen: the three panels in the bottom dock, "Move to", and their empty, loading and error states. Then ux-reviewer on the screenshots.
-3. [ ] Scratches with the real Claude Code, together with the owner: `claude`, `/ide`, select two lines, leave the scratch. Does it forget them?
-4. [ ] Delete the two test branches on GitHub once both runs are finished (ask the owner).
-5. [ ] Docs: chunk counts in `project-docs/plan/ui/README.md` and the "Progress" tables of plans 19, 25 and 40 are outdated.
-6. [ ] Then, each on the owner's yes: round 3 of the panels plan, Local History, Scratches, Agent review, dialog chunk C.
+**Friday: see it, fix it, tidy up**
+
+1. [ ] `git pull --ff-only`, `df -g ~` (30 GiB or more before any build or test).
+2. [ ] Read the result of production build 52945146344 (Apple Silicon, code of `cbaa9236af`). Install it on the owner's yes.
+3. [ ] Delete `test/batch-2026-12-29` on GitHub once that build has finished. The owner approved this on 2026-12-31. The `-red` branch is already gone.
+4. [ ] Screen check of the eight fixes: WordPress, Laravel and Next.js, dark and light, about 268, 320, 490 and 620 px. The sample projects are only on the office Mac: make small new ones and a separate profile.
+5. [ ] Screen check of what nobody has seen: the three panels in the bottom dock, "Move to", and the empty, loading and error states. Then ux-reviewer (Opus) on the screenshots.
+6. [ ] With the owner, about 10 minutes: scratches with the real Claude Code (`claude`, `/ide`, select two lines, leave the scratch). Does it forget them?
+7. [ ] One batch of small fixes (Sonnet, a failing test first, then an Opus review): what 4 to 6 find, plus
+   - WordPress: a pattern name may lose its last letter beside free room (`wp_hooks_panel.rs:1169`, `.flex_1()`); `scanning` can stay set after a re-index that finds no WordPress folder.
+   - Next.js: two folders with the same name give identical row labels; the empty-state icon has no test.
+   - Laravel: `Route::view`, `Route::redirect` and `Route::singleton` are not listed.
+8. [ ] Docs: chunk counts in `project-docs/plan/ui/README.md` and the "Progress" tables of plans 19, 25 and 40.
+
+**Saturday: round 3, first chunk (each chunk needs the owner's yes)**
+
+9. [ ] WP-C, the WordPress tabs REST, Blocks and Enqueue. T2: Opus plan with a test table first, then Sonnet builds, gates, Opus review (at most 3 rounds). Data and expected results: `project-docs/plan/ui/feedback/2026-12-30-framework-panels-part-two-plan.md`, section 5.
+10. [ ] Only if time is left: the Opus plan for LA-C (`php artisan route:list --json`). It runs a project's code, so plan and security review come before any building.
+11. [ ] End of the day: one production build on the owner's yes, handoff, push on the owner's word.
+
+**Questions for the owner, Friday morning**
+
+- Start WP-C on Saturday? Recommended: yes, it is the largest gap to board 27.
+- Trademark: keep the N icon, which resembles the Next.js logo? Recommended: keep it for now, decide before a release.
+
+**Not at home:** the private items, unless the owner brings them. Do not push, merge or describe them. Beta.5 stays on hold.
+
+**Later:** the rest of round 3 (WP-D, LA-D, LA-E, LA-F, NX-C, NX-D, P2), Local History, Scratches, Agent review, dialog chunk C.
 
 Needs the owner's word: every push of a work branch, production builds, merges, round 3, changes to existing tests or upstream lines.
 
