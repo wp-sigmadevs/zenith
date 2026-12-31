@@ -3156,12 +3156,20 @@ mod tests {
             window.focus(&panel.open_unread_focus, cx);
         });
         draw_a11y(cx);
-        fixture.panel.update(cx, |panel, cx| {
-            let mut index = panel.index.write().unwrap();
-            index.remove_file(Path::new("/p/app/later/route.ts"));
-            index.remove_file(Path::new("/p/app/broken/route.ts"));
-            drop(index);
-            panel.index_changed(cx);
+        // In the very frame that drops the card. Left to the workspace, the keyboard is on no
+        // element in that frame and reaches the list only two frames later, which a screen
+        // reader hears as the focus jumping away and back.
+        cx.update(|window, cx| {
+            fixture.panel.update(cx, |panel, cx| {
+                let mut index = panel.index.write().unwrap();
+                index.remove_file(Path::new("/p/app/later/route.ts"));
+                index.remove_file(Path::new("/p/app/broken/route.ts"));
+                drop(index);
+                panel.index_changed(cx);
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert!(fixture.panel.read(cx).list_focus.is_focused(window));
         });
         draw_a11y(cx);
         assert!(cx.debug_bounds("zenith-nextjs-unread").is_none());
