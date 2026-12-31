@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::{ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, Role, SharedString, Toggled};
 use ui::{ToggleState, prelude::*};
 
-use crate::{FocusRingExt as _, tokens};
+use crate::{FocusRingExt as _, ZTooltip, tokens};
 
 type OnToggle = Rc<dyn Fn(&ToggleState, &mut Window, &mut App)>;
 
@@ -289,6 +289,7 @@ pub struct Segmented {
     selected: usize,
     label: SharedString,
     check: bool,
+    wrap: bool,
     on_select: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
 }
 
@@ -305,6 +306,7 @@ impl Segmented {
             selected,
             label: label.into(),
             check: false,
+            wrap: false,
             on_select: None,
         }
     }
@@ -312,6 +314,12 @@ impl Segmented {
     /// A 12 px accent tick on the selected segment (board 33).
     pub fn check(mut self) -> Self {
         self.check = true;
+        self
+    }
+
+    /// Where the host is narrower than the segments, they go onto further lines.
+    pub fn wrap(mut self) -> Self {
+        self.wrap = true;
         self
     }
 
@@ -325,6 +333,7 @@ impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let on_select = self.on_select;
         let check = self.check;
+        let wrap = self.wrap;
         let count = self.options.len();
         // One focus handle per segment, so arrow keys can move focus and only the selected
         // segment is a tab stop (a radio group is one stop, arrows move inside it).
@@ -346,9 +355,11 @@ impl RenderOnce for Segmented {
         } else {
             0
         };
+        let unselected = Color::Custom(tokens::muted_on(cx.theme(), cx.theme().colors().border));
         let c = cx.theme().colors();
         h_flex()
             .id(self.id.clone())
+            .when(wrap, |d| d.flex_wrap().max_w_full())
             .role(Role::RadioGroup)
             .aria_label(self.label)
             .p(px(2.))
@@ -366,8 +377,11 @@ impl RenderOnce for Segmented {
                     .tab_stop(idx == tab_stop_at);
                 let neighbours = handles.clone();
                 let on_arrow = on_select.clone();
+                let selector = opt.clone();
                 h_flex()
                     .id((self.id.clone(), idx.to_string()))
+                    .debug_selector(move || format!("zenith-segmented-{selector}"))
+                    .when(wrap, |d| d.whitespace_nowrap())
                     .role(Role::RadioButton)
                     .aria_label(opt.clone())
                     .aria_toggled(if is_selected {
@@ -420,7 +434,7 @@ impl RenderOnce for Segmented {
                             .color(if is_selected {
                                 Color::Default
                             } else {
-                                Color::Muted
+                                unselected
                             }),
                     )
             }))
@@ -548,6 +562,12 @@ fn switch_opacity(on: bool, count: Option<usize>) -> f32 {
     if !on && count == Some(0) { 0.65 } else { 1. }
 }
 
+/// A switch's mark on `fill`. A colour that has the 3:1 graphics need there keeps the board's;
+/// a paler one is darkened on a light fill and lightened on a dark one.
+fn mark_on(mark: Hsla, fill: Hsla) -> Hsla {
+    tokens::readable_on_min(mark, fill, tokens::MIN_ICON_CONTRAST)
+}
+
 /// A panel toolbar switch (boards 32, 33): 24 px, a 14 px icon or an 8 px swatch, a name and a
 /// count.
 #[derive(IntoElement)]
@@ -559,6 +579,7 @@ pub struct ToolSwitch {
     label: Option<SharedString>,
     count: Option<usize>,
     aria_label: Option<SharedString>,
+    tooltip: Option<SharedString>,
     tab_index: isize,
     on_toggle: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
 }
@@ -573,6 +594,7 @@ impl ToolSwitch {
             label: None,
             count: None,
             aria_label: None,
+            tooltip: None,
             tab_index: 0,
             on_toggle: None,
         }
@@ -605,6 +627,12 @@ impl ToolSwitch {
         self
     }
 
+    /// What the pointer reads on a switch that shows no name.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
     pub fn tab_index(mut self, index: isize) -> Self {
         self.tab_index = index;
         self
@@ -630,13 +658,20 @@ impl ToolSwitch {
 
 impl RenderOnce for ToolSwitch {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (bg, border) = switch_colors(self.on, cx.theme());
-        let next = !self.on;
-        let name = self.accessible_name();
+        let theme = cx.theme();
+        let (bg, border) = switch_colors(self.on, theme);
+        let fill = tokens::composite(bg, theme.colors().panel_background);
+        let swatch = self.swatch.map(|color| mark_on(color, fill));
+        let icon = self.icon.map(|(icon, color)| {
+            let color = mark_on(color.color(cx), fill);
+            (icon, Color::Custom(color))
+        });
         let count_color = match self.label {
-            Some(_) => Color::Muted,
+            Some(_) => Color::Custom(tokens::muted_on(theme, bg)),
             None => Color::Default,
         };
+        let next = !self.on;
+        let name = self.accessible_name();
         let text = |text: SharedString, color: Color| {
             Label::new(text)
                 .size(LabelSize::Custom(tokens::FS_SMALL))
@@ -652,10 +687,10 @@ impl RenderOnce for ToolSwitch {
             .border_1()
             .bg(bg)
             .border_color(border)
-            .when_some(self.icon, |d, (icon, color)| {
+            .when_some(icon, |d, (icon, color)| {
                 d.child(Icon::new(icon).size(IconSize::Small).color(color))
             })
-            .when_some(self.swatch, |d, color| {
+            .when_some(swatch, |d, color| {
                 let swatch = div().flex_none().size(px(8.)).rounded(tokens::R_HAIR);
                 d.child(
                     swatch
@@ -683,6 +718,7 @@ impl RenderOnce for ToolSwitch {
             .tab_index(self.tab_index)
             .focus_ring(tokens::R_CTL, cx)
             .cursor_pointer()
+            .when_some(self.tooltip, |d, text| d.tooltip(ZTooltip::text(text)))
             .when_some(on_toggle.clone(), |d, f| {
                 d.on_click(move |_, w, cx| f(next, w, cx))
             })
@@ -991,6 +1027,99 @@ mod tests {
         assert!(cx.debug_bounds("zenith-tab-count").is_some());
         let tree = a11y_tree(cx);
         assert!(tree.contains("\"Routes, 42\""), "{tree}");
+    }
+
+    struct NarrowSegmented;
+
+    impl Render for NarrowSegmented {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let options = ["Current File", "Project", "Changed Files"];
+            div()
+                .w(px(150.))
+                .debug_selector(|| "host".into())
+                .child(Segmented::new("scope", "Scope", options, 0).wrap())
+        }
+    }
+
+    #[gpui::test]
+    fn test_a_wrapping_segmented_stays_in_a_narrow_host(cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        let (_, cx) = cx.add_window_view(|_, _| NarrowSegmented);
+        cx.run_until_parked();
+        let host = cx.debug_bounds("host").expect("the host");
+        for selector in [
+            "zenith-segmented-Current File",
+            "zenith-segmented-Project",
+            "zenith-segmented-Changed Files",
+        ] {
+            let segment = cx.debug_bounds(selector).expect(selector);
+            assert!(segment.right() <= host.right(), "{selector}: {segment:?}");
+        }
+        let first = cx.debug_bounds("zenith-segmented-Current File");
+        let last = cx.debug_bounds("zenith-segmented-Changed Files");
+        assert!(last.expect("the last").top() > first.expect("the first").top());
+    }
+
+    struct PaleSwitch;
+
+    impl Render for PaleSwitch {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mark = cx.theme().status().error_border;
+            v_flex()
+                .items_start()
+                .child(ToolSwitch::new("fixme", true).swatch(mark).label("FIXME"))
+        }
+    }
+
+    #[gpui::test]
+    fn test_a_pale_swatch_is_darkened_on_a_pressed_light_switch(cx: &mut gpui::TestAppContext) {
+        assert_a_pale_swatch_reads("One Light", cx);
+    }
+
+    #[gpui::test]
+    fn test_a_faint_swatch_is_lightened_on_a_pressed_dark_switch(cx: &mut gpui::TestAppContext) {
+        assert_a_pale_swatch_reads("One Dark", cx);
+        cx.update(|cx| {
+            let colors = cx.theme().colors();
+            let fill = tokens::composite(colors.element_selected, colors.panel_background);
+            // The error icon is about 2.7:1 there; the warning already reads and is kept.
+            let (error, warning) = (cx.theme().status().error, cx.theme().status().warning);
+            assert!(tokens::contrast(mark_on(error, fill), fill) >= 3.0);
+            assert_eq!(mark_on(warning, fill), warning);
+        });
+    }
+
+    /// Paints [`PaleSwitch`] in `theme` and checks its swatch against the pressed fill.
+    fn assert_a_pale_swatch_reads(theme: &str, cx: &mut gpui::TestAppContext) {
+        crate::test_support::init(cx);
+        cx.update(|cx| {
+            let registry = theme::ThemeRegistry::global(cx);
+            let theme = registry.get(theme).expect("a bundled theme");
+            theme::GlobalTheme::update_theme(cx, theme);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| PaleSwitch);
+        cx.run_until_parked();
+        let swatch = cx.debug_bounds("zenith-switch-swatch").expect("the swatch");
+        cx.update(|window, cx| {
+            let scale = window.scale_factor();
+            let painted = window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| {
+                    (quad.bounds.origin.x.0 / scale - f32::from(swatch.origin.x)).abs() < 0.5
+                        && (quad.bounds.origin.y.0 / scale - f32::from(swatch.origin.y)).abs() < 0.5
+                        && (quad.bounds.size.width.0 / scale - 8.).abs() < 0.5
+                })
+                .expect("the swatch is painted")
+                .background
+                .as_solid()
+                .expect("a solid colour");
+            let colors = cx.theme().colors();
+            let fill = tokens::composite(colors.element_selected, colors.panel_background);
+            assert!(tokens::contrast(painted, fill) >= 3.0, "{painted:?}");
+            // The theme's own colour is about 1.07:1 (light) and 1.4:1 (dark) there.
+            assert!(tokens::contrast(cx.theme().status().error_border, fill) < 1.5);
+        });
     }
 
     #[test]

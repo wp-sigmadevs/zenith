@@ -39,8 +39,11 @@ impl Render for ZTooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font = theme::theme_settings(cx).ui_font(cx).clone();
         // The outer padding keeps the chip off the pointer, as upstream's does.
+        let title = self.title.clone();
         div().pl_2().pt_2p5().child(
             chip(v_flex(), cx)
+                // Lets a test see which tooltip is up.
+                .debug_selector(move || format!("zenith-tooltip-{title}"))
                 .font(ui_font)
                 .text_size(tokens::FS_BASE)
                 .text_color(cx.theme().colors().text)

@@ -508,6 +508,31 @@ async fn one_git_scopes_run_empties_the_other(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_closed_panels_git_scope_badge_follows_the_diagnostics(cx: &mut TestAppContext) {
+    let (fixture, cx) = inspecting(cx, false).await;
+    publish_at(&fixture, cx, "/p/a.php", &[1, 2, 3], false);
+    // Not among the run's files, so never counted.
+    publish_at(&fixture, cx, "/p/b.php", &[1], false);
+    open_panel(&fixture, cx);
+    finished_run(&fixture, cx, Scope::ChangedFiles, false);
+    set_tab(&fixture, cx, Tab::Changed);
+    assert_eq!(badge(&fixture, cx), Some("3".into()));
+    fixture.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.close_panel::<ProblemsPanel>(window, cx)
+    });
+    cx.run_until_parked();
+    fixture.panel.update(cx, |panel, _| panel.opened.clear());
+    publish_at(&fixture, cx, "/p/a.php", &[], false);
+    assert_eq!(badge(&fixture, cx), None);
+    publish_at(&fixture, cx, "/p/a.php", &[1, 2], false);
+    assert_eq!(badge(&fixture, cx), Some("2".into()));
+    fixture.panel.read_with(cx, |panel, _| {
+        assert!(!panel.active);
+        assert!(panel.opened.is_empty());
+    });
+}
+
+#[gpui::test]
 async fn show_all_leaves_the_switch_off(cx: &mut TestAppContext) {
     let (fixture, cx) = inspecting(cx, false).await;
     cx.executor().allow_parking();

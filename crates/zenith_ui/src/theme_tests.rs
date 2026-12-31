@@ -109,6 +109,37 @@ fn activate(cx: &mut gpui::App, name: &str) {
 }
 
 #[gpui::test]
+fn test_muted_text_reads_on_greys_in_light_and_dark_themes(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        for name in ["One Light", "Zenith Dark", "Zenith Dark High Contrast"] {
+            activate(cx, name);
+            let colors = cx.theme().colors();
+            for fill in [
+                colors.element_selected,
+                colors.ghost_element_selected,
+                colors.border,
+            ] {
+                let under = crate::tokens::composite(fill, colors.panel_background);
+                let text = crate::tokens::muted_on(cx.theme(), fill);
+                assert!(contrast(text, under) >= 4.5, "{name}: {fill:?}");
+            }
+        }
+        activate(cx, "One Light");
+        let colors = cx.theme().colors();
+        assert!(contrast(colors.text_muted, colors.element_selected) < 4.5);
+        let ui::Color::Custom(selected) = crate::tool_row_muted(true, cx) else {
+            panic!("a selected row has its own muted colour");
+        };
+        assert!(contrast(selected, colors.ghost_element_selected) >= 4.5);
+        assert_eq!(crate::tool_row_muted(false, cx), ui::Color::Muted);
+        activate(cx, "Zenith Dark");
+        let dark = ui::Color::Custom(cx.theme().colors().text_muted);
+        assert_eq!(crate::tool_row_muted(true, cx), dark);
+    });
+}
+
+#[gpui::test]
 fn test_light_theme_fields_are_light_and_readable(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {

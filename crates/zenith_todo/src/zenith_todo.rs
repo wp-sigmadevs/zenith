@@ -16,11 +16,12 @@ use git::{
     repository::{DiffType, get_git_committer},
 };
 use gpui::{
-    Action, Anchor as Corner, AnyElement, App, AppContext as _, AsyncApp, Context, Entity,
+    Action, Anchor as Corner, AnyElement, AnyView, App, AppContext as _, AsyncApp, Context, Entity,
     EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, FutureExt as _, Global,
     HighlightStyle, Hsla, Instant, IntoElement, KeyDownEvent, ParentElement, Pixels, PromptLevel,
-    Render, Role, ScrollStrategy, Styled, StyledText, Subscription, Task, UniformListScrollHandle,
-    WeakEntity, Window, actions, container_query, px, relative, uniform_list,
+    Render, Role, ScrollStrategy, Styled, StyledText, Subscription, Task, TextLayout,
+    UniformListScrollHandle, WeakEntity, Window, actions, container_query, px, relative,
+    uniform_list,
 };
 use language::{Buffer, BufferEvent, BufferSnapshot};
 use project::{
@@ -44,8 +45,8 @@ use workspace::{
 };
 use zenith_ui::{
     Count, EmptyState, FocusNextControl, FocusPreviousControl, FocusRingExt as _, Progress,
-    Segmented, Select, Spinner, TextField, Tone, ToolSwitch, ZBanner, ZButton, move_focus,
-    tokens as T, tool_chevron, tool_row,
+    Segmented, Select, Spinner, TextField, Tone, ToolSwitch, ZBanner, ZButton, ZTooltip,
+    move_focus, tokens as T, tool_chevron, tool_row, tool_row_muted,
 };
 
 actions!(
@@ -2548,6 +2549,35 @@ const SCOPES: [(Scope, &str); 3] = [
 ];
 const GROUPS: [(GroupBy, &str); 2] = [(GroupBy::File, "File"), (GroupBy::Pattern, "Pattern")];
 
+/// A cut item's tooltip holds up to this many characters of it.
+const TOOLTIP_CHARS: usize = 400;
+
+/// The tooltip of an item's text: the whole of it where the row cut it, else nothing.
+fn cut_text_tooltip(
+    layout: TextLayout,
+    text: SharedString,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |window, cx| {
+        if layout.text().as_str() == &*text {
+            return cx.new(|_| gpui::Empty).into();
+        }
+        let shown: SharedString = match text.char_indices().nth(TOOLTIP_CHARS) {
+            Some((end, _)) => format!("{}…", text.get(..end).unwrap_or_default()).into(),
+            None => text.clone(),
+        };
+        ZTooltip::text(shown)(window, cx)
+    }
+}
+
+/// The text and clock colours of a stale age, against the fill the row is drawn on.
+fn stale_colors(warning: Hsla, panel: Hsla, selected_fill: Option<Hsla>) -> (Hsla, Hsla) {
+    let under = selected_fill.map_or(panel, |fill| T::composite(fill, panel));
+    (
+        T::readable_on(warning, under),
+        T::readable_on_min(warning, under, T::MIN_ICON_CONTRAST),
+    )
+}
+
 fn small(text: impl Into<SharedString>) -> Label {
     Label::new(text)
         .size(LabelSize::Custom(T::FS_SMALL))
@@ -2603,6 +2633,7 @@ impl TodoPanel {
                 .unwrap_or_default(),
         )
         .check()
+        .wrap()
         .on_select({
             let panel = panel.clone();
             move |index, _, cx| {
@@ -2628,6 +2659,7 @@ impl TodoPanel {
                 .unwrap_or_default(),
         )
         .check()
+        .wrap()
         .on_select(move |index, _, cx| {
             let Some(&(group_by, _)) = GROUPS.get(index) else {
                 return;
@@ -2645,16 +2677,17 @@ impl TodoPanel {
             .debug_selector(|| "zenith-todo-header".into())
             .role(Role::Toolbar)
             .aria_label("TODO toolbar")
-            .h(rems(34. / 16.))
+            .min_h(rems(34. / 16.))
             .flex_none()
             .px(px(10.))
+            .py(px(2.))
             .gap(px(6.))
             .items_center()
             .border_t_1()
             .border_b_1()
             .border_color(T::separator_for(cx.theme()))
-            // A side dock is narrower than the controls.
-            .overflow_x_scroll()
+            // A side dock is narrower than the controls: they wrap, so that all are in sight.
+            .flex_wrap()
             // With the rails on, the dock's tab row carries the title.
             .when(!cx.has_global::<RailsActive>(), |this| {
                 this.child(
@@ -2667,36 +2700,45 @@ impl TodoPanel {
             .child(group_by)
             .child(self.render_author_filter(cx))
             .child(self.render_age_filter(cx))
-            .child(div().flex_1())
-            .when_some(self.status_text(), |this, text| {
-                this.child(
-                    div()
-                        .id("zenith-todo-status")
-                        .role(Role::Status)
-                        .aria_label(text.clone())
-                        .flex_none()
-                        .child(small(text)),
-                )
-            })
-            // The first scan has its Stop under the rows.
-            .when(
-                self.scan.as_ref().is_some_and(|scan| !scan.first)
-                    && self.scope != Scope::CurrentFile,
-                |this| this.child(self.render_stop(cx)),
-            )
             .child(
-                div()
-                    .flex_none()
-                    .debug_selector(|| "zenith-todo-refresh".into())
+                h_flex()
+                    .ml_auto()
+                    .min_w_0()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(6.))
+                    .when_some(self.status_text(), |this, text| {
+                        this.child(
+                            div()
+                                .id("zenith-todo-status")
+                                .role(Role::Status)
+                                .aria_label(text.clone())
+                                .min_w_0()
+                                .child(small(text)),
+                        )
+                    })
+                    // The first scan has its Stop under the rows.
+                    .when(
+                        self.scan.as_ref().is_some_and(|scan| !scan.first)
+                            && self.scope != Scope::CurrentFile,
+                        |this| this.child(self.render_stop(cx)),
+                    )
                     .child(
-                        ZButton::secondary("zenith-todo-refresh", "Refresh")
-                            .icon(IconName::RotateCw)
-                            .on_click({
-                                let panel = cx.weak_entity();
-                                move |_, _, cx| {
-                                    panel.update(cx, |panel, cx| panel.refresh(cx)).log_err();
-                                }
-                            }),
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "zenith-todo-refresh".into())
+                            .child(
+                                ZButton::secondary("zenith-todo-refresh", "Refresh")
+                                    .icon(IconName::RotateCw)
+                                    .on_click({
+                                        let panel = cx.weak_entity();
+                                        move |_, _, cx| {
+                                            panel
+                                                .update(cx, |panel, cx| panel.refresh(cx))
+                                                .log_err();
+                                        }
+                                    }),
+                            ),
                     ),
             )
     }
@@ -2842,19 +2884,21 @@ impl TodoPanel {
             .debug_selector(|| "zenith-todo-patterns".into())
             .role(Role::Group)
             .aria_label("Pattern filter")
-            .h(rems(36. / 16.))
+            .min_h(rems(36. / 16.))
             .flex_none()
             .px(px(10.))
+            .py(px(4.))
             .gap(px(6.))
             .border_b_1()
             .border_color(T::separator_for(cx.theme()))
-            .overflow_x_scroll()
+            .flex_wrap()
             .children(switches)
-            .child(div().flex_1())
             .child(
                 div()
                     .flex_none()
+                    .ml_auto()
                     .w(px(220.))
+                    .max_w_full()
                     .debug_selector(|| "zenith-todo-filter".into())
                     .child(self.filter.clone()),
             )
@@ -2882,6 +2926,7 @@ impl TodoPanel {
             .aria_label(self.row_label(&row, cx))
             .when(selected, |row| row.aria_active_descendant())
             .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)));
+        let muted = tool_row_muted(selected, cx);
         match row {
             Row::Group(key, count) => {
                 let file = self.group_by == GroupBy::File;
@@ -2914,7 +2959,9 @@ impl TodoPanel {
                             .size(LabelSize::Custom(T::FS_BASE))
                             .weight(FontWeight::SEMIBOLD),
                     )
-                    .when_some(path, |row, path| row.child(small(path).truncate()))
+                    .when_some(path, |row, path| {
+                        row.child(small(path).color(muted).truncate())
+                    })
                     .child(Count::new(count).neutral());
                 div()
                     .size_full()
@@ -2953,7 +3000,7 @@ impl TodoPanel {
                         todo.blame.as_ref(),
                         |cell, (author, _)| {
                             cell.children(avatar(author, theme))
-                                .child(small(author.clone()).truncate())
+                                .child(small(author.clone()).color(muted).truncate())
                         },
                     )
                 });
@@ -2962,11 +3009,15 @@ impl TodoPanel {
                     |cell, (_, time)| {
                         let (days, stale) = age_days(*time, unix_now());
                         if !stale {
-                            return cell.child(small(format!("{days} d")));
+                            return cell.child(small(format!("{days} d")).color(muted));
                         }
                         // Stale is said by the clock and the word, not by the colour alone.
-                        let warning = theme.status().warning;
-                        let text = T::readable_on(warning, theme.colors().panel_background);
+                        let colors = theme.colors();
+                        let (text, clock) = stale_colors(
+                            theme.status().warning,
+                            colors.panel_background,
+                            selected.then_some(colors.ghost_element_selected),
+                        );
                         cell.child(
                             div()
                                 .flex_none()
@@ -2974,7 +3025,7 @@ impl TodoPanel {
                                 .child(
                                     Icon::new(IconName::Clock)
                                         .size(IconSize::XSmall)
-                                        .color(Color::Custom(warning)),
+                                        .color(Color::Custom(clock)),
                                 ),
                         )
                         .child(
@@ -2994,14 +3045,19 @@ impl TodoPanel {
                         .max_w(relative(0.35))
                         .justify_end()
                         .child(
-                            div()
-                                .min_w_0()
-                                .child(small(todo.path.clone()).buffer_font(cx).truncate()),
+                            div().min_w_0().child(
+                                small(todo.path.clone())
+                                    .color(muted)
+                                    .buffer_font(cx)
+                                    .truncate(),
+                            ),
                         )
                         .child(
-                            div()
-                                .flex_none()
-                                .child(small(format!(":{}", todo.row + 1)).buffer_font(cx)),
+                            div().flex_none().child(
+                                small(format!(":{}", todo.row + 1))
+                                    .color(muted)
+                                    .buffer_font(cx),
+                            ),
                         )
                 } else {
                     let line = if show_age {
@@ -3011,9 +3067,15 @@ impl TodoPanel {
                             .debug_selector(move || format!("zenith-todo-line-{ix}"))
                             .flex_none()
                     };
-                    line.justify_end()
-                        .child(small(format!("L{}", todo.row + 1)).buffer_font(cx))
+                    line.justify_end().child(
+                        small(format!("L{}", todo.row + 1))
+                            .color(muted)
+                            .buffer_font(cx),
+                    )
                 };
+                let shown = StyledText::new(todo.display.clone());
+                let tooltip = cut_text_tooltip(shown.layout().clone(), todo.display.clone());
+                let weight = theme::theme_settings(cx).ui_font(cx).weight;
                 let element = element
                     .pl(px(38.))
                     .pr(px(4.))
@@ -3021,14 +3083,16 @@ impl TodoPanel {
                     .child(tag)
                     .child(
                         div()
+                            .id(("zenith-todo-text", ix))
                             .flex_1()
                             .min_w(px(TEXT_MIN_WIDTH))
                             .debug_selector(move || format!("zenith-todo-text-{ix}"))
-                            .child(
-                                Label::new(todo.display.clone())
-                                    .size(LabelSize::Custom(T::FS_BASE))
-                                    .truncate(),
-                            ),
+                            .truncate()
+                            .text_size(T::FS_BASE)
+                            .font_weight(weight)
+                            .text_color(theme.colors().text)
+                            .tooltip(tooltip)
+                            .child(shown),
                     )
                     .children(author)
                     .children(age)
@@ -4550,6 +4614,121 @@ mod tests {
             assert!(cx.debug_bounds("zenith-todo-author-1").is_none());
             assert!(cx.debug_bounds("zenith-todo-age-1").is_none());
         }
+    }
+
+    /// Puts the panel in the right dock, `width` px wide, and draws it.
+    fn side_dock(
+        workspace: &Entity<workspace::Workspace>,
+        width: f32,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content
+                        .zenith
+                        .get_or_insert_default()
+                        .todo
+                        .get_or_insert_default()
+                        .dock = Some(settings::DockPosition::Right);
+                });
+            });
+        });
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_panel::<TodoPanel>(window, cx);
+            let size = workspace::dock::PanelSizeState {
+                size: Some(px(width)),
+                flex: None,
+            };
+            assert!(workspace.set_panel_size_state::<TodoPanel>(size, window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    #[gpui::test]
+    async fn a_side_dock_wraps_the_toolbar_rows(cx: &mut gpui::TestAppContext) {
+        let (workspace, _, cx) = panel_fixture(cx).await;
+        for width in [240., 300., 360.] {
+            side_dock(&workspace, width, cx);
+            let header = cx.debug_bounds("zenith-todo-header").expect("toolbar");
+            assert!(
+                header.size.width > px(width - 3.) && header.size.width <= px(width + 1.),
+                "not a {width} px panel: {header:?}"
+            );
+            for selector in [
+                "zenith-segmented-Current File",
+                "zenith-segmented-Project",
+                "zenith-segmented-Changed Files",
+                "zenith-segmented-File",
+                "zenith-segmented-Pattern",
+                "zenith-select-chevron",
+                "zenith-todo-refresh",
+                "zenith-todo-pattern-TODO",
+                "zenith-todo-pattern-FIXME",
+                "zenith-todo-pattern-XXX",
+                "zenith-todo-pattern-@TODO",
+                "zenith-todo-filter",
+            ] {
+                let control = cx.debug_bounds(selector).expect(selector);
+                assert!(
+                    control.left() >= header.left() && control.right() <= header.right(),
+                    "{selector} is cut off at {width} px: {control:?} in {header:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stale_age_reads_on_the_fill_of_its_row() {
+        // One Light's warning, panel and selection.
+        let colour = |hex| Hsla::from(gpui::rgb(hex));
+        let (warning, panel, selection) = (colour(0xa48819), colour(0xebebec), colour(0xcacaca));
+        let (text, clock) = stale_colors(warning, panel, Some(selection));
+        assert!(T::contrast(text, selection) >= 4.5, "{text:?}");
+        assert!(T::contrast(clock, selection) >= 3.0, "{clock:?}");
+        let (text, clock) = stale_colors(warning, panel, None);
+        assert!(T::contrast(text, panel) >= 4.5, "{text:?}");
+        assert!(T::contrast(clock, panel) >= 3.0, "{clock:?}");
+        // One Dark's colours read as they are, selected or not.
+        let (warning, panel, selection) = (colour(0xdec184), colour(0x2f343e), colour(0x454a56));
+        assert_eq!(
+            stale_colors(warning, panel, Some(selection)),
+            (warning, warning)
+        );
+    }
+
+    #[gpui::test]
+    async fn only_a_cut_item_text_has_a_tooltip(cx: &mut gpui::TestAppContext) {
+        let (workspace, panel, cx) = panel_fixture(cx).await;
+        side_dock(&workspace, 240., cx);
+        panel.update(cx, |panel, cx| {
+            panel.items[0].display = "this text is far too long for a narrow panel".into();
+            panel.rebuild_rows(cx);
+        });
+        cx.run_until_parked();
+        let hover = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let at = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        hover("zenith-todo-text-1", cx);
+        assert!(
+            cx.debug_bounds("zenith-tooltip-this text is far too long for a narrow panel")
+                .is_some()
+        );
+        hover("zenith-todo-text-2", cx);
+        assert!(cx.debug_bounds("zenith-tooltip-two").is_none());
     }
 
     #[gpui::test]

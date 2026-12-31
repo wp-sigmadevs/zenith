@@ -135,6 +135,7 @@ impl RenderOnce for ToolWindowTabs {
         let c = cx.theme().colors();
         let selected_bg = c.element_selected;
         let hover_bg = c.element_hover;
+        let selected_count = Color::Custom(T::muted_on(cx.theme(), selected_bg));
 
         let tab_list = h_flex()
             .id((self.id.clone(), "list"))
@@ -144,6 +145,11 @@ impl RenderOnce for ToolWindowTabs {
             .children(self.tabs.into_iter().enumerate().map(|(ix, tab)| {
                 let text_color = if tab.selected {
                     Color::Default
+                } else {
+                    Color::Muted
+                };
+                let count_color = if tab.selected {
+                    selected_count
                 } else {
                     Color::Muted
                 };
@@ -178,7 +184,7 @@ impl RenderOnce for ToolWindowTabs {
                         t.child(
                             Label::new(count)
                                 .size(LabelSize::Custom(T::FS_BASE))
-                                .color(Color::Muted),
+                                .color(count_color),
                         )
                     })
             }));

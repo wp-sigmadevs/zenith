@@ -37,7 +37,7 @@ use zenith_ui::{
     field::{Select, TextField},
     focus::{FocusNextControl, FocusPreviousControl},
     tokens as T,
-    tool_list::{tool_chevron, tool_row},
+    tool_list::{tool_chevron, tool_row, tool_row_muted},
 };
 
 actions!(
@@ -289,6 +289,9 @@ fn analyzer_label(source: &str) -> SharedString {
         "phpcs" => "PHPCS".into(),
         "phpstan" => "PHPStan".into(),
         "eslint" => "ESLint".into(),
+        // What PHPantom and the TypeScript servers call themselves.
+        "phpantom" => "PHPantom".into(),
+        "ts" | "typescript" => "TypeScript".into(),
         _ => source.to_string().into(),
     }
 }
@@ -811,24 +814,46 @@ impl ProblemsPanel {
 
     /// The files of the list scope, and whether some were left out.
     fn list_paths(&self, cx: &App) -> (Vec<ProjectPath>, bool) {
-        let summaries = self.project.read(cx).diagnostic_summaries(false, cx);
         match self.list_tab.git_index() {
             None => {
+                let summaries = self.project.read(cx).diagnostic_summaries(false, cx);
                 let summaries = summaries
                     .map(|(path, _, summary)| (path, summary.error_count, summary.warning_count));
                 let warnings = self.shown[Tab::Project as usize][Severity::Warning as usize];
                 project_paths(summaries, warnings, MAX_FILES)
             }
-            // Only what the analyzers found, in the files of that run.
-            Some(ix) => {
-                let inspected = &self.git_runs[ix].paths;
-                let tools = [Analyzer::Phpcs.server_id(), Analyzer::Phpstan.server_id()];
-                let summaries = summaries
-                    .filter(|(path, server, _)| tools.contains(server) && inspected.contains(path))
-                    .map(|(path, _, summary)| (path, summary.error_count, summary.warning_count));
-                project_paths(summaries, true, MAX_FILES)
-            }
+            Some(ix) => project_paths(self.git_summaries(ix, cx), true, MAX_FILES),
         }
+    }
+
+    /// The errors and warnings the analyzers found, in the files of a git scope's run.
+    fn git_summaries<'a>(
+        &'a self,
+        ix: usize,
+        cx: &'a App,
+    ) -> impl Iterator<Item = (ProjectPath, usize, usize)> + 'a {
+        let inspected = &self.git_runs[ix].paths;
+        let tools = [Analyzer::Phpcs.server_id(), Analyzer::Phpstan.server_id()];
+        self.project
+            .read(cx)
+            .diagnostic_summaries(false, cx)
+            .filter(move |(path, server, _)| tools.contains(server) && inspected.contains(path))
+            .map(|(path, _, summary)| (path, summary.error_count, summary.warning_count))
+    }
+
+    /// What a git scope would list, counted from the summaries, which a closed panel reads
+    /// without opening a buffer. The analyzers publish errors and warnings only.
+    fn summary_counts(&self, ix: usize, cx: &App) -> [Option<usize>; 3] {
+        let (listed, _) = project_paths(self.git_summaries(ix, cx), true, MAX_FILES);
+        let mut counts = [0; 3];
+        for (_, errors, warnings) in self
+            .git_summaries(ix, cx)
+            .filter(|(path, ..)| listed.binary_search(path).is_ok())
+        {
+            counts[Severity::Error as usize] += errors;
+            counts[Severity::Warning as usize] += warnings;
+        }
+        counts.map(Some)
     }
 
     /// The scope, its files, whether some were left out, and the ones to read.
@@ -936,7 +961,10 @@ impl ProblemsPanel {
         }
         self.counts = match self.tab {
             Tab::Project => [Some(self.error_count), Some(self.warning_count), None],
-            _ => counts.map(Some),
+            tab => match tab.git_index() {
+                Some(ix) if !self.active => self.summary_counts(ix, cx),
+                _ => counts.map(Some),
+            },
         };
         self.has_fixable = self
             .files()
@@ -958,6 +986,35 @@ impl ProblemsPanel {
         });
         self.selected_id = self.selected.map(|ix| self.row_id(ix));
         cx.notify();
+    }
+
+    /// The number on the panel's button: the problems of the scope the list shows, of the
+    /// severities whose switch is on. The text filter does not change it.
+    fn scope_count(&self, cx: &App) -> usize {
+        let counted: usize = [Severity::Error, Severity::Warning, Severity::Info]
+            .into_iter()
+            .filter(|severity| self.shows(*severity))
+            .filter_map(|severity| self.counts[severity as usize])
+            .sum();
+        // The summaries do not count hints, so the project's come from the files the list
+        // holds, leaving out those with no error or warning any more.
+        let hints = match self.tab {
+            Tab::Project if self.shows(Severity::Info) => {
+                let project = self.project.read(cx);
+                self.files()
+                    .iter()
+                    .filter(|file| {
+                        !project
+                            .diagnostic_summary_for_path(&file.path, cx)
+                            .is_empty()
+                    })
+                    .flat_map(|file| &file.problems)
+                    .filter(|problem| problem.severity == Severity::Info)
+                    .count()
+            }
+            _ => 0,
+        };
+        counted + hints
     }
 
     /// What a list without rows says.
@@ -1276,10 +1333,11 @@ impl ProblemsPanel {
             .aria_label(self.row_label(row))
             .when(selected, |row| row.aria_active_descendant())
             .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)));
+        let muted_color = tool_row_muted(selected, cx);
         let muted = |text: String| {
             Label::new(text)
                 .size(LabelSize::Custom(T::FS_SMALL))
-                .color(Color::Muted)
+                .color(muted_color)
         };
         match row {
             Row::Group(group_ix) => {
@@ -1386,7 +1444,7 @@ impl ProblemsPanel {
                             .child(muted(visible(rule)).buffer_font(cx).truncate())
                     }))
                     .children(problem.source.as_ref().map(|source| {
-                        source_tag(source, cx)
+                        source_tag(source, selected, cx)
                             .debug_selector(move || format!("zenith-problems-tag-{ix}"))
                     }))
                     .child(
@@ -1524,6 +1582,7 @@ impl ProblemsPanel {
         )
         .icon(icon, color)
         .aria_label(self.switch_label(severity))
+        .tooltip(severity.names().0)
         .on_toggle(move |shown, _, cx| {
             panel
                 .update(cx, |this, cx| this.set_shown(severity, shown, cx))
@@ -1636,9 +1695,9 @@ impl ProblemsPanel {
     }
 }
 
-/// Board `.tag`: 62 by 18 px with a 14 % wash of its colour.
+/// Board `.tag`: 62 by 18 px with a 14 % wash of its colour. It grows for a longer name.
 // ponytail: local until a second panel needs the same tag.
-fn source_tag(source: &str, cx: &App) -> Div {
+fn source_tag(source: &str, selected: bool, cx: &App) -> Div {
     let colors = cx.theme().colors();
     // PHPStan is amber, not the board's orange: orange marks agents.
     let color = match source.to_lowercase().as_str() {
@@ -1648,11 +1707,18 @@ fn source_tag(source: &str, cx: &App) -> Div {
         _ => colors.text_muted,
     };
     let wash = color.opacity(0.14);
-    let text = T::readable_on(color, T::composite(wash, colors.panel_background));
+    // A grey tag has to read on the grey of a selected row too.
+    let under = if selected && color == colors.text_muted {
+        T::composite(colors.ghost_element_selected, colors.panel_background)
+    } else {
+        colors.panel_background
+    };
+    let text = T::readable_on(color, T::composite(wash, under));
     h_flex()
         .flex_none()
         .justify_center()
-        .w(px(62.))
+        .min_w(px(62.))
+        .max_w(px(88.))
         .h(rems(18. / 16.))
         .px(px(6.))
         .rounded(T::R_BADGE)
@@ -1809,8 +1875,9 @@ impl Panel for ProblemsPanel {
         Some("Problems")
     }
 
-    fn icon_label(&self, _: &Window, _: &App) -> Option<String> {
-        (self.error_count > 0).then(|| self.error_count.to_string())
+    fn icon_label(&self, _: &Window, cx: &App) -> Option<String> {
+        let count = self.scope_count(cx);
+        (count > 0).then(|| count.to_string())
     }
 
     fn toggle_action(&self) -> Box<dyn Action> {
@@ -2001,6 +2068,74 @@ mod tests {
             .panel
             .update_in(cx, |panel, window, cx| panel.icon_label(window, cx));
         assert_eq!(label, Some("2".into()));
+    }
+
+    fn badge(fixture: &Fixture, cx: &mut VisualTestContext) -> Option<String> {
+        fixture
+            .panel
+            .update_in(cx, |panel, window, cx| panel.icon_label(window, cx))
+    }
+
+    #[gpui::test]
+    async fn the_badge_counts_the_scope_the_list_shows(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        open_panel(&fixture, cx);
+        assert_eq!(badge(&fixture, cx), None);
+        // a.rs has an error, a warning and a hint; the project has two errors.
+        open_file(&fixture, cx, "/p/a.rs").await;
+        assert_eq!(badge(&fixture, cx), Some("3".into()));
+        set_shown(&fixture, cx, Severity::Warning, false);
+        assert_eq!(badge(&fixture, cx), Some("2".into()));
+        set_filter(&fixture, cx, "hint");
+        assert_eq!(badge(&fixture, cx), Some("2".into()));
+        set_filter(&fixture, cx, "");
+        open_file(&fixture, cx, "/p/b.rs").await;
+        assert_eq!(badge(&fixture, cx), Some("1".into()));
+        set_tab(&fixture, cx, Tab::Project);
+        assert_eq!(badge(&fixture, cx), Some("2".into()));
+    }
+
+    #[gpui::test]
+    async fn the_project_badge_counts_the_listed_weak_warnings(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        open_panel(&fixture, cx);
+        set_tab(&fixture, cx, Tab::Project);
+        set_shown(&fixture, cx, Severity::Warning, true);
+        set_shown(&fixture, cx, Severity::Info, true);
+        // a.rs has an error, a warning and a hint; b.rs an error.
+        assert_eq!(badge(&fixture, cx), Some("4".into()));
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.close_panel::<ProblemsPanel>(window, cx)
+        });
+        cx.run_until_parked();
+        // A closed panel does not reload, so the fixed file's hint must not stay counted.
+        publish(&fixture, cx, "/p/a.rs", Vec::new());
+        assert_eq!(badge(&fixture, cx), Some("1".into()));
+    }
+
+    #[gpui::test]
+    async fn a_severity_switch_has_a_tooltip(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        open_panel(&fixture, cx);
+        for (switch, tooltip) in [
+            ("zenith-problems-switch-error", "zenith-tooltip-Errors"),
+            ("zenith-problems-switch-warning", "zenith-tooltip-Warnings"),
+            (
+                "zenith-problems-switch-info",
+                "zenith-tooltip-Weak warnings",
+            ),
+        ] {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let at = cx.debug_bounds(switch).expect(switch).center();
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(cx.debug_bounds(tooltip).is_some(), "{tooltip}");
+        }
     }
 
     #[gpui::test]
@@ -2542,6 +2677,13 @@ mod tests {
         });
     }
 
+    #[test]
+    fn the_language_servers_are_named_as_they_are_written() {
+        assert_eq!(analyzer_label("phpantom"), "PHPantom");
+        assert_eq!(analyzer_label("ts"), "TypeScript");
+        assert_eq!(analyzer_label("typescript"), "TypeScript");
+    }
+
     /// The accessible name of the node that is reported as focused.
     fn focused_label(cx: &mut VisualTestContext) -> String {
         draw_a11y(cx);
@@ -2708,6 +2850,25 @@ mod tests {
         assert_eq!(analyzer_label("phpstan"), "PHPStan");
         assert_eq!(analyzer_label("eslint"), "ESLint");
         assert_eq!(analyzer_label("rustc"), "rustc");
+    }
+
+    #[gpui::test]
+    async fn a_long_analyzer_name_widens_its_tag(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        set_ui_font_16(cx);
+        cx.update(|_, cx| cx.set_global(workspace::dock::RailsActive));
+        let mut found = diagnostic(0, 3, lsp::DiagnosticSeverity::ERROR, "bad");
+        found.source = Some("typescript".into());
+        publish(&fixture, cx, "/p/b.rs", vec![found]);
+        open_panel(&fixture, cx);
+        open_file(&fixture, cx, "/p/b.rs").await;
+        // "TypeScript" at 11 px in the test font and 6 px padding, past the 62 px of a short one.
+        let width = cx
+            .debug_bounds("zenith-problems-tag-1")
+            .expect("the tag")
+            .size
+            .width;
+        assert!(width >= px(77.) && width <= px(80.), "{width:?}");
     }
 
     #[gpui::test]

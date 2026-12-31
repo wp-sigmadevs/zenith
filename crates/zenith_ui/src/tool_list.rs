@@ -23,6 +23,17 @@ pub fn tool_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<
         .when(!selected, |row| row.hover(move |style| style.bg(hover)))
 }
 
+/// The colour of a `tool_row`'s muted text: the selection fill is a grey that a light theme's
+/// muted text does not read on.
+pub fn tool_row_muted(selected: bool, cx: &App) -> Color {
+    if selected {
+        let fill = cx.theme().colors().ghost_element_selected;
+        Color::Custom(T::muted_on(cx.theme(), fill))
+    } else {
+        Color::Muted
+    }
+}
+
 /// Board tree chevron, 12 px.
 pub fn tool_chevron(expanded: bool) -> Icon {
     Icon::new(if expanded {

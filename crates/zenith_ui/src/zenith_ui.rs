@@ -45,7 +45,7 @@ pub use surface::{
     AlertColors, AlertDialog, DialogFrame, EmptyState, ToastCard, ZBanner, alert_colors,
     alert_icon, dialog_surface,
 };
-pub use tool_list::{ToolFooter, tool_chevron, tool_columns, tool_row};
+pub use tool_list::{ToolFooter, tool_chevron, tool_columns, tool_row, tool_row_muted};
 pub use tool_window::{ToolWindowHeader, ToolWindowTab, ToolWindowTabs};
 pub use tooltip::ZTooltip;
 

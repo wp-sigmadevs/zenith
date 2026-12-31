@@ -197,6 +197,14 @@ pub fn readable_on_min(fg: Hsla, wash: Hsla, min: f32) -> Hsla {
     out
 }
 
+/// Muted text on a grey `fill` over the panel: the theme's muted text where it reads at 4.5:1,
+/// else the same hue darkened (on a light fill) or lightened (on a dark one, as on One Dark's
+/// selection) until it does.
+pub fn muted_on(theme: &Theme, fill: Hsla) -> Hsla {
+    let under = composite(fill, theme.colors().panel_background);
+    readable_on(theme.colors().text_muted, under)
+}
+
 /// Tone text `fg` drawn on `wash` (a translucent tint) over the theme's page background.
 pub fn readable_on_wash(theme: &Theme, fg: Hsla, wash: Hsla) -> Hsla {
     readable_on(fg, composite(wash, theme.colors().background))
