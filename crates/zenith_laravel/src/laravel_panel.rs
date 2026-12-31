@@ -194,8 +194,8 @@ pub struct LaravelPanel {
     empty_focus: FocusHandle,
     /// The same for the filter row and the chips together.
     controls_focus: FocusHandle,
-    /// The last frame had the empty card's "Open routes/web.php" button.
-    had_open_web: bool,
+    /// The empty card's "Open routes/web.php" button, which can go while the card stays.
+    open_web_focus: FocusHandle,
     /// The first list has not arrived yet. Set by whoever indexes; never set again.
     pub(crate) loading: bool,
     /// How many lists the indexer has handed over.
@@ -219,7 +219,7 @@ impl LaravelPanel {
             chips_focus: cx.focus_handle(),
             empty_focus: cx.focus_handle(),
             controls_focus: cx.focus_handle(),
-            had_open_web: false,
+            open_web_focus: cx.focus_handle(),
             #[cfg(test)]
             quiet_colors: Default::default(),
             loading: false,
@@ -908,11 +908,11 @@ impl LaravelPanel {
             .filter(|_| self.active_tab == LaravelPanelTab::Routes)
         {
             actions = actions.child(
-                ZButton::primary("zenith-laravel-open-web", "Open routes/web.php").on_click(
-                    cx.listener(move |this, _, window, cx| {
+                ZButton::primary("zenith-laravel-open-web", "Open routes/web.php")
+                    .track_focus(&self.open_web_focus)
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         open(&this.workspace, path.clone(), None, window, cx)
-                    }),
-                ),
+                    })),
             );
         }
         let refresh = ZButton::secondary("zenith-laravel-refresh", "Refresh")
@@ -937,6 +937,15 @@ impl LaravelPanel {
             .into_any_element()
     }
 
+    /// How many routes `chip` covers.
+    fn listed(&self, chip: RouteChip) -> usize {
+        match chip {
+            RouteChip::All => self.routes.len(),
+            RouteChip::Web => self.web_count,
+            RouteChip::Api => self.api_count,
+        }
+    }
+
     /// The rows, or what stands in for them.
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let total = match self.active_tab {
@@ -951,13 +960,10 @@ impl LaravelPanel {
             };
         }
         if self.rows.is_empty() {
-            let listed = match self.chip {
-                RouteChip::All => self.routes.len(),
-                RouteChip::Web => self.web_count,
-                RouteChip::Api => self.api_count,
-            };
             let unread = self.unread[self.chip as usize];
-            let message = if self.active_tab == LaravelPanelTab::Routes && listed == 0 && unread > 0
+            let message = if self.active_tab == LaravelPanelTab::Routes
+                && self.listed(self.chip) == 0
+                && unread > 0
             {
                 unread_text(unread)
             } else {
@@ -1120,6 +1126,18 @@ fn unread_text(count: usize) -> String {
     }
 }
 
+/// Added to the footer: the routes that are not among the listed ones, if any.
+fn more_unread_text(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("1 more has an address that cannot be read".to_string()),
+        _ => Some(format!(
+            "{} more have an address that cannot be read",
+            format_number_with_commas(count as u128)
+        )),
+    }
+}
+
 /// The footer's count: the tab's total, with how many of it the filter shows while filtering.
 fn footer_text(tab: LaravelPanelTab, shown: usize, total: usize, filtering: bool) -> String {
     let (noun, place) = match tab {
@@ -1269,15 +1287,17 @@ impl Render for LaravelPanel {
             LaravelPanelTab::Routes => (self.routes.len(), "Routes", "open route"),
             LaravelPanelTab::Views => (self.views.len(), "Views", "open view"),
         };
-        // The empty card's buttons go when a list arrives, and "Open routes/web.php" also when
-        // the file is deleted.
+        // "Open routes/web.php" goes when its file does, and the whole card when a list arrives;
+        // a button with the keyboard hands it to the list here, in the frame that drops it. The
+        // workspace's handling of lost focus is too late: it runs at the end of a draw, where no
+        // further frame is asked for, and with the card still there it picks the card's wrapper.
         let open_web = total == 0
             && !self.loading
             && self.active_tab == LaravelPanelTab::Routes
             && self.web_routes.is_some();
-        let open_web_gone = self.had_open_web && !open_web;
-        self.had_open_web = open_web;
-        if (total > 0 || open_web_gone) && self.empty_focus.contains_focused(window, cx) {
+        if (!open_web && self.open_web_focus.is_focused(window))
+            || (total > 0 && self.empty_focus.contains_focused(window, cx))
+        {
             window.focus(&self.list_focus, cx);
         }
         // With nothing to filter the filter row and the chips go, so focus must not stay there.
@@ -1300,14 +1320,22 @@ impl Render for LaravelPanel {
             filter.update(cx, |field, cx| field.set_aria_description(spoken, cx));
         }
         let footer = (total > 0).then(|| {
-            ToolFooter::new(footer_text(
+            let mut text = footer_text(
                 self.active_tab,
                 self.rows.len(),
                 total,
                 !self.search_query.is_empty()
                     || (self.active_tab == LaravelPanelTab::Routes && self.chip != RouteChip::All),
-            ))
-            .hint(["⏎"], hint)
+            );
+            // With no route under the chip the list's place says it instead. A search does not
+            // change the count: it is about the files.
+            if self.active_tab == LaravelPanelTab::Routes
+                && self.listed(self.chip) > 0
+                && let Some(more) = more_unread_text(self.unread[self.chip as usize])
+            {
+                text = format!("{text} · {more}");
+            }
+            ToolFooter::new(text).hint(["⏎"], hint)
         });
         let in_bottom_tabs = LaravelSettings::get_global(cx).dock == DockPosition::Bottom
             && cx.has_global::<RailsActive>();
@@ -2523,6 +2551,40 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn the_frame_that_drops_refresh_has_the_focus_on_the_list(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture_with(cx, "<?php\n").await;
+        load_keymaps(cx);
+        focus_panel(&fixture, cx);
+        cx.simulate_keystrokes("tab tab");
+        assert_eq!(focused_label(cx), "Refresh");
+
+        // Exactly one frame: by the next one, or once effects run, the focus has been moved
+        // for us.
+        let spoken = cx.update(|window, cx| {
+            fixture.panel.update(cx, |panel, cx| {
+                panel
+                    .index
+                    .write()
+                    .unwrap()
+                    .index_route_file(PathBuf::from("/p/routes/web.php"), WEB);
+                panel.index_changed(cx);
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let update = window.last_a11y_tree_update().expect("a tree");
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .and_then(|(_, node)| node.label())
+                .unwrap_or_default()
+                .to_string()
+        });
+        // The list holds the keyboard, so its selected row is what is announced.
+        assert_eq!(spoken, "Route GET /b, name b.two, at web.php:2, selected");
+    }
+
+    #[gpui::test]
     async fn the_header_has_options_and_gives_way_to_the_bottom_tabs(cx: &mut TestAppContext) {
         let (fixture, cx) = fixture(cx).await;
         focus_panel(&fixture, cx);
@@ -2731,8 +2793,8 @@ mod tests {
                 .index_route_file(PathBuf::from("/p/routes/web.php"), source);
             panel.index_changed(cx);
         });
+        // One frame is drawn here, by gpui. Forcing another would hide a late focus move.
         cx.run_until_parked();
-        draw_a11y(cx);
     }
 
     #[gpui::test]
@@ -2760,12 +2822,14 @@ mod tests {
             "ctrl-f"
         };
 
+        // No redraw is forced before these checks: left to gpui, the focus goes to the panel's
+        // own handle and reaches the list only when something else draws another frame.
+
         // Re-index, then a tab with nothing in it.
         cx.simulate_keystrokes(find);
         cx.simulate_keystrokes("tab");
         assert_eq!(focused_label(cx), "Re-index");
         cx.simulate_keystrokes("right");
-        draw_a11y(cx);
         assert_eq!(focus_is(&fixture, cx), (true, false));
         cx.simulate_keystrokes("left");
         draw_a11y(cx);
@@ -2976,6 +3040,100 @@ mod tests {
         cx.run_until_parked();
         draw_a11y(cx);
         assert_eq!(focus_is(&fixture, cx), (true, false));
+    }
+
+    #[gpui::test]
+    async fn focus_stays_on_refresh_when_the_open_button_goes(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture_with(cx, "<?php\n").await;
+        load_keymaps(cx);
+        focus_panel(&fixture, cx);
+        cx.simulate_keystrokes("tab tab");
+        assert_eq!(focused_label(cx), "Refresh");
+        fixture.panel.update(cx, |panel, cx| {
+            panel
+                .index
+                .write()
+                .unwrap()
+                .remove_file(Path::new("/p/routes/web.php"));
+            panel.index_changed(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(focused_label(cx), "Refresh");
+    }
+
+    #[gpui::test]
+    async fn the_footer_counts_the_routes_it_cannot_list(cx: &mut TestAppContext) {
+        let (fixture, cx) = fixture(cx).await;
+        focus_panel(&fixture, cx);
+        let index_api = |source: &str, cx: &mut VisualTestContext| {
+            fixture.panel.update(cx, |panel, cx| {
+                panel
+                    .index
+                    .write()
+                    .unwrap()
+                    .index_route_file(PathBuf::from("/p/routes/api.php"), source);
+                panel.index_changed(cx);
+            });
+        };
+        let footer_is = |chip: RouteChip, footer: &str, cx: &mut VisualTestContext| {
+            fixture
+                .panel
+                .update(cx, |panel, cx| panel.set_chip(chip, cx));
+            let tree = a11y_tree(cx);
+            assert!(tree.contains(&format!("\"{footer}\"")), "{footer}: {tree}");
+        };
+
+        // Every route is read: nothing is added.
+        footer_is(RouteChip::All, "2 routes · routes/*.php", cx);
+
+        // api.php has nothing to list, so the list's place speaks for that chip.
+        index_api("<?php\nRoute::get('/c'.$x, 'C@m');\n", cx);
+        footer_is(RouteChip::Web, "2 of 2 routes · routes/*.php", cx);
+        footer_is(RouteChip::Api, "0 of 2 routes · routes/*.php", cx);
+        footer_is(
+            RouteChip::All,
+            "2 routes · routes/*.php · 1 more has an address that cannot be read",
+            cx,
+        );
+
+        index_web(&fixture, &format!("{WEB}Route::get('/x'.$x, 'C@m');\n"), cx);
+        index_api(
+            "<?php\nRoute::get('/a', 'C@m');\nRoute::get('/b'.$x, 'C@m');\nRoute::get('/c'.$x, 'C@m');\n",
+            cx,
+        );
+        footer_is(
+            RouteChip::All,
+            "3 routes · routes/*.php · 3 more have an address that cannot be read",
+            cx,
+        );
+        footer_is(
+            RouteChip::Web,
+            "2 of 3 routes · routes/*.php · 1 more has an address that cannot be read",
+            cx,
+        );
+        footer_is(
+            RouteChip::Api,
+            "1 of 3 routes · routes/*.php · 2 more have an address that cannot be read",
+            cx,
+        );
+
+        // A search changes what is shown, not what the files hold.
+        fixture
+            .panel
+            .update(cx, |panel, cx| panel.set_search_query("zz".into(), cx));
+        footer_is(
+            RouteChip::All,
+            "0 of 3 routes · routes/*.php · 3 more have an address that cannot be read",
+            cx,
+        );
+
+        // Not the Views tab's business.
+        fixture.panel.update(cx, |panel, cx| {
+            panel.set_search_query(String::new(), cx);
+            panel.set_tab(LaravelPanelTab::Views, cx);
+        });
+        let tree = a11y_tree(cx);
+        assert!(tree.contains("\"1 view · resources/views\""), "{tree}");
     }
 
     #[gpui::test]
