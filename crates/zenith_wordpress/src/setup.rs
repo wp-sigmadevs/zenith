@@ -115,6 +115,9 @@ struct Wiring {
     wordpress: HashMap<WorktreeId, Arc<Path>>,
     /// What each of those was found to be, once scanned to the end.
     kinds: BTreeMap<WorktreeId, FolderKind>,
+    /// Those of `wordpress` whose latest look found them to be no WordPress folder any more,
+    /// kept while a folder nested with them has not left too.
+    left: HashSet<WorktreeId>,
     /// Files waiting for the worker: `true` = (re)index, `false` = forget. Sorted, so that the
     /// files of a folder are read together.
     pending: BTreeMap<PathBuf, bool>,
@@ -162,6 +165,7 @@ impl Wiring {
             scanning: HashSet::new(),
             wordpress: HashMap::new(),
             kinds: BTreeMap::new(),
+            left: HashSet::new(),
             pending: BTreeMap::new(),
             progress: IndexProgress::default(),
             max_files: MAX_INDEXED_FILES,
@@ -233,6 +237,7 @@ impl Wiring {
                             this.left_wordpress(id, cx);
                         }
                         this.scanning.remove(&id);
+                        this.forget_left(cx);
                         this.hand_scanning(cx);
                     })
                     .ok();
@@ -245,6 +250,7 @@ impl Wiring {
                 let snapshot = worktree.read_with(cx, |worktree, _| worktree.snapshot());
                 write_index(&this.index).add_root(&root);
                 this.wordpress.insert(id, root);
+                this.left.remove(&id);
                 this.ensure_panel(cx);
                 this.hand_scanning(cx);
                 (snapshot, this.max_files)
@@ -339,6 +345,7 @@ impl Wiring {
     /// Drops what was read of the folder `id`, if it was a WordPress one.
     fn forget_folder(&mut self, id: WorktreeId, cx: &mut Context<Self>) {
         self.kinds.remove(&id);
+        self.left.remove(&id);
         let Some(root) = self.wordpress.remove(&id) else {
             return;
         };
@@ -365,30 +372,39 @@ impl Wiring {
             return;
         }
         self.kinds.remove(&id);
-        // Nested folders share files, which forgetting one would take from another. All that are
-        // nested with this one, directly or through another, go together, and only once none of
-        // them is WordPress or may yet turn out to be.
-        let mut nested = vec![id];
-        let mut next = 0;
-        while let Some(root) = nested.get(next).and_then(|id| self.wordpress.get(id)) {
-            for (other, path) in &self.wordpress {
-                if !nested.contains(other) && (path.starts_with(root) || root.starts_with(path)) {
-                    nested.push(*other);
-                }
-            }
-            next += 1;
-        }
-        let in_use = nested.iter().any(|other| {
-            *other != id && (self.kinds.contains_key(other) || self.scanning.contains(other))
-        });
-        if !in_use {
-            for folder in nested {
-                self.forget_folder(folder, cx);
-            }
-        }
+        self.left.insert(id);
         if let Some(panel) = &self.panel {
             let kind = self.kinds.values().next_back().copied();
             panel.update(cx, |panel, cx| panel.set_folder(kind, cx));
+        }
+    }
+
+    /// Forgets the folders that left WordPress. Nested folders share files, which forgetting one
+    /// would take from another, so all that are nested with each other, directly or through
+    /// another, go together, and only once all of them have left and none is being looked at
+    /// again. One that could not be listed, or whose first scan has not ended, has not left.
+    fn forget_left(&mut self, cx: &mut Context<Self>) {
+        for id in self.left.iter().copied().collect::<Vec<_>>() {
+            let mut nested = vec![id];
+            let mut next = 0;
+            while let Some(root) = nested.get(next).and_then(|id| self.wordpress.get(id)) {
+                for (other, path) in &self.wordpress {
+                    if !nested.contains(other) && (path.starts_with(root) || root.starts_with(path))
+                    {
+                        nested.push(*other);
+                    }
+                }
+                next += 1;
+            }
+            // One forgotten with an earlier group is no longer in `left`.
+            if nested
+                .iter()
+                .all(|other| self.left.contains(other) && !self.scanning.contains(other))
+            {
+                for folder in nested {
+                    self.forget_folder(folder, cx);
+                }
+            }
         }
     }
 
@@ -405,6 +421,7 @@ impl Wiring {
                 self.scanning.remove(id);
                 self.hand_scanning(cx);
                 self.forget_folder(*id, cx);
+                self.forget_left(cx);
             }
             project::Event::WorktreeUpdatedEntries(id, changes) => {
                 self.on_entries_changed(*id, changes, cx)
@@ -2196,5 +2213,162 @@ mod tests {
         }
         cx.run_until_parked();
         assert_eq!(says(&panel, cx), Some("No PHP files were found."));
+    }
+
+    /// The theme cannot be listed and its first scan never ended, so nothing says it left.
+    #[cfg(unix)]
+    #[gpui::test(iterations = 20)]
+    async fn test_a_nested_folder_never_scanned_to_its_end_keeps_its_hooks(
+        cx: &mut TestAppContext,
+    ) {
+        use std::os::unix::fs::PermissionsExt as _;
+        // Off, so that only the scans started here run.
+        let env = setup(cx, json!({ "wordpress": { "enabled": false } }), false).await;
+        let inner = env.dir.path().join("a/b");
+        let style = "/*\nTheme Name: Inner\n*/";
+        let functions = "<?php\ndo_action('inner_hook');\n";
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("style.css"), style).unwrap();
+        std::fs::write(inner.join("functions.php"), functions).unwrap();
+        // Many folders, so that the theme's first scan takes long.
+        let mut tree: serde_json::Map<String, serde_json::Value> = (0..300)
+            .map(|n| (format!("d{n}"), json!({ "x.txt": "" })))
+            .collect();
+        tree.insert("style.css".into(), style.into());
+        tree.insert("functions.php".into(), functions.into());
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_tree(&inner, serde_json::Value::Object(tree))
+            .await;
+        let (project, workspace, cx) = open_workspace(&env, cx).await;
+        cx.run_until_parked();
+        let wiring = manual_wiring(&workspace, &project, cx);
+        let start = |worktree: &Entity<Worktree>, cx: &mut gpui::VisualTestContext| {
+            wiring.update(cx, |wiring, cx| {
+                let (id, root) =
+                    worktree.read_with(cx, |worktree, _| (worktree.id(), worktree.abs_path()));
+                let task = wiring.scan(worktree.clone(), root, cx);
+                wiring.scans.insert(id, task);
+                id
+            })
+        };
+        let site = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
+        start(&site, cx);
+        cx.run_until_parked();
+
+        let added = project.update(cx, |project, cx| project.create_worktree(&inner, true, cx));
+        let theme = added.await.unwrap();
+        let theme_id = start(&theme, cx);
+        // Until the theme's one file has been listed and read.
+        while wiring.read_with(cx, |wiring, _| {
+            !(wiring.wordpress.contains_key(&theme_id)
+                && wiring.worker.is_none()
+                && wiring.progress.done == 1
+                && wiring.progress.queued == 1)
+        }) && cx.executor().tick()
+        {}
+        assert!(
+            still_scanning(&project, theme_id, cx),
+            "its scan is over already"
+        );
+
+        let mode = |mode| {
+            std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        std::fs::remove_file(env.dir.path().join("wp-config.php")).unwrap();
+        // As a re-index does it.
+        wiring.update(cx, |wiring, _| {
+            wiring.scans.clear();
+            wiring.scanning.clear();
+        });
+        start(&site, cx);
+        start(&theme, cx);
+        cx.run_until_parked();
+        mode(0o700);
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        assert_eq!(hook_names(&panel, cx), ["inner_hook", "plugin_loaded_hook"]);
+    }
+
+    /// A site with a theme in `a/b`, both scanned, with the project that holds them.
+    async fn site_and_theme<'a>(
+        env: &Env,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Project>,
+        Entity<WpHooksPanel>,
+        PathBuf,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let inner = env.dir.path().join("a/b");
+        let style = "/*\nTheme Name: Inner\n*/";
+        let functions = "<?php\ndo_action('inner_hook');\n";
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("style.css"), style).unwrap();
+        std::fs::write(inner.join("functions.php"), functions).unwrap();
+        env.app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                &inner,
+                json!({ "style.css": style, "functions.php": functions }),
+            )
+            .await;
+        let (project, workspace, cx) = open_workspace(env, cx).await;
+        cx.run_until_parked();
+        project
+            .update(cx, |project, cx| project.create_worktree(&inner, true, cx))
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        let panel = panel_of(&workspace, cx).expect("panel added");
+        assert_eq!(hook_names(&panel, cx), ["inner_hook", "plugin_loaded_hook"]);
+        (project, panel, inner, cx)
+    }
+
+    #[gpui::test(iterations = 20)]
+    async fn test_a_folder_that_left_is_forgotten_once_its_nested_one_is_closed(
+        cx: &mut TestAppContext,
+    ) {
+        let env = setup(cx, json!({}), false).await;
+        let (project, panel, _, cx) = site_and_theme(&env, cx).await;
+        std::fs::remove_file(env.dir.path().join("wp-config.php")).unwrap();
+        reindex(&panel, cx);
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["inner_hook", "plugin_loaded_hook"]);
+
+        let theme = project.read_with(cx, |project, cx| {
+            project.worktrees(cx).nth(1).unwrap().read(cx).id()
+        });
+        project.update(cx, |project, cx| project.remove_worktree(theme, cx));
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), Vec::<String>::new());
+    }
+
+    /// The theme left first; when the site leaves, the theme cannot be listed, which says nothing
+    /// new of it, so both go whichever scan ends first.
+    #[cfg(unix)]
+    #[gpui::test(iterations = 20)]
+    async fn test_a_folder_that_left_earlier_goes_with_the_next_in_any_order(
+        cx: &mut TestAppContext,
+    ) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let env = setup(cx, json!({}), false).await;
+        let (_, panel, inner, cx) = site_and_theme(&env, cx).await;
+        std::fs::remove_file(inner.join("style.css")).unwrap();
+        reindex(&panel, cx);
+        cx.run_until_parked();
+        assert_eq!(hook_names(&panel, cx), ["inner_hook", "plugin_loaded_hook"]);
+
+        let mode = |mode| {
+            std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        std::fs::remove_file(env.dir.path().join("wp-config.php")).unwrap();
+        reindex(&panel, cx);
+        cx.run_until_parked();
+        mode(0o700);
+        assert_eq!(hook_names(&panel, cx), Vec::<String>::new());
     }
 }

@@ -19,8 +19,8 @@ use workspace::{OpenOptions, Workspace};
 use zenith_ui::{
     Badge, EmptyState, FocusFilter, FocusNextControl, FocusPreviousControl, FocusRingExt as _,
     KeyCap, Pill, Progress, Spinner, TextField, Tone, ToolFooter, ToolWindowHeader, ZBanner,
-    ZButton, ZButtonVariant, ZTooltip, tokens as T, tool_chevron, tool_columns, tool_row,
-    tool_row_muted, tool_skeleton, visible_text,
+    ZButton, ZButtonVariant, ZTooltip, badge_ink, tokens as T, tool_chevron, tool_columns,
+    tool_row, tool_row_muted, tool_skeleton, visible_text,
 };
 
 use super::{
@@ -1190,7 +1190,7 @@ impl WpHooksPanel {
                             .id(("wp-hook-kind", ix))
                             .flex_none()
                             .tooltip(ZTooltip::text(kind))
-                            .child(Badge::new(letter, tone)),
+                            .child(Badge::new(letter, tone).on_row(selected)),
                     )
                     .child(
                         div()
@@ -1234,7 +1234,10 @@ impl WpHooksPanel {
                                                     format!("zenith-wp-pattern-{ix}")
                                                 })
                                                 .tooltip(ZTooltip::text(PATTERN_HINT))
-                                                .child(Badge::new("pattern", Tone::Neutral)),
+                                                .child(
+                                                    Badge::new("pattern", Tone::Neutral)
+                                                        .on_row(selected),
+                                                ),
                                         ),
                                     )
                                 })
@@ -1250,7 +1253,7 @@ impl WpHooksPanel {
                                 ),
                         )
                     })
-                    .child(uses_pill(uses_text(hook), cx))
+                    .child(uses_pill(uses_text(hook), selected, cx))
                     .into_any_element()
             }
             Row::Definition {
@@ -1338,9 +1341,10 @@ impl WpHooksPanel {
                                     ),
                             )
                             .child(
-                                div()
-                                    .flex_none()
-                                    .child(Badge::new(priority_text(*priority), Tone::Neutral)),
+                                div().flex_none().child(
+                                    Badge::new(priority_text(*priority), Tone::Neutral)
+                                        .on_row(selected),
+                                ),
                             )
                             .when_some(args, |group, args| {
                                 // Gives its room up long before the callback does.
@@ -1465,19 +1469,24 @@ fn priority_text(priority: i32) -> String {
 }
 
 /// Board `.pill`: how many listeners a hook has. `Count` is the error counter.
-fn uses_pill(count: String, cx: &App) -> impl IntoElement {
+fn uses_pill(count: String, selected: bool, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let wash = theme.status().hint_background;
+    let text = T::readable_on_row(theme, theme.colors().text_muted, wash, selected);
+    let selector = count.clone();
     h_flex()
+        .debug_selector(move || badge_ink(&selector, text))
         .flex_none()
         .justify_center()
         .h(rems(18. / 16.))
         .min_w(rems(18. / 16.))
         .px(px(6.))
         .rounded(T::R_PILL)
-        .bg(cx.theme().status().hint_background)
+        .bg(wash)
         .child(
             Label::new(count)
                 .size(LabelSize::Custom(T::FS_PILL))
-                .color(Color::Muted),
+                .color(Color::Custom(text)),
         )
 }
 
@@ -3785,5 +3794,80 @@ mod tests {
         cx.run_until_parked();
         assert!(pressed.get());
         assert_eq!(selected(&fixture, cx), (Some(1), 3));
+    }
+
+    #[gpui::test]
+    fn the_badges_of_the_selected_row_are_drawn_readable_on_it(cx: &mut TestAppContext) {
+        let index = index_of(&[(
+            "/p/p.php",
+            "<?php\nadd_action('zz', 'f', 20);\ndo_action('zz');\ndo_action(\"save_{$type}\");\n",
+        )]);
+        let (panel, cx) = bare(index, DockPosition::Right, cx);
+        cx.update(|_, cx| {
+            // A selection the badges' own colours do not read on.
+            let mut theme = (**cx.theme()).clone();
+            theme.styles.colors.ghost_element_selected = gpui::hsla(0., 0., 0.45, 1.);
+            theme.styles.status.success_background = gpui::transparent_black();
+            theme.styles.status.hint_background = gpui::transparent_black();
+            theme::GlobalTheme::update_theme(cx, Arc::new(theme));
+        });
+        panel.update(cx, |panel, cx| {
+            panel.expanded_hooks.insert("zz".to_string());
+            panel.build_rows(None);
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Each badge with the row that has it: a hook's kind and count, a pattern's mark, a
+        // listener's priority.
+        let drawn = panel.read_with(cx, |panel, _| {
+            let mut drawn = Vec::new();
+            for (ix, row) in panel.rows.iter().enumerate() {
+                match row {
+                    Row::Hook(hook) => {
+                        let hook = &panel.hooks[*hook];
+                        let tone = match hook.kind {
+                            HookKind::Action => Tone::Ok,
+                            HookKind::Filter => Tone::Info,
+                        };
+                        if hook.name == "zz" {
+                            drawn.push((ix, "A".to_string(), Some(tone)));
+                            drawn.push((ix, uses_text(hook), None));
+                        } else if hook.pattern {
+                            drawn.push((ix, "pattern".to_string(), Some(Tone::Neutral)));
+                        }
+                    }
+                    Row::Listener { more: 0, .. } => {
+                        drawn.push((ix, "p20".to_string(), Some(Tone::Neutral)));
+                    }
+                    _ => {}
+                }
+            }
+            drawn
+        });
+        assert_eq!(drawn.len(), 4, "{drawn:?}");
+        for (ix, label, tone) in drawn {
+            panel.update(cx, |panel, cx| {
+                panel.selected = Some(ix);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let ink = cx.update(|_, cx| match tone {
+                Some(tone) => tone.colors_on_row(cx.theme(), true).1,
+                // The count's own two colours.
+                None => {
+                    let theme = cx.theme();
+                    let wash = theme.status().hint_background;
+                    T::readable_on_row(theme, theme.colors().text_muted, wash, true)
+                }
+            });
+            let plain = cx.update(|_, cx| match tone {
+                Some(tone) => tone.colors(cx.theme()).1,
+                None => cx.theme().colors().text_muted,
+            });
+            assert_ne!(ink, plain, "{label}");
+            let selector = Box::leak(zenith_ui::badge_ink(&label, ink).into_boxed_str());
+            assert!(cx.debug_bounds(selector).is_some(), "{label}");
+        }
     }
 }
