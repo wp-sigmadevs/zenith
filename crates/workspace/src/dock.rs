@@ -1878,7 +1878,13 @@ impl Dock {
         let title = cx
             .has_global::<RailsActive>()
             .then(|| zenith_panel_title(panel.persistent_name()))
-            .flatten();
+            .flatten()
+            .filter(|_| {
+                !matches!(
+                    panel.persistent_name(),
+                    "WpHooksPanel" | "LaravelPanel" | "NextJsPanel"
+                )
+            });
         let Some(title) = title else {
             return body.into_any_element();
         };
@@ -2220,6 +2226,9 @@ pub fn zenith_panel_title(persistent_name: &str) -> Option<&'static str> {
         "DebugPanel" => Some("Debug"),
         "Problems Panel" => Some("Problems"),
         "TODO Panel" => Some("TODO"),
+        "WpHooksPanel" => Some("WordPress"),
+        "LaravelPanel" => Some("Laravel"),
+        "NextJsPanel" => Some("Next.js"),
         _ => None,
     }
 }
@@ -2528,6 +2537,88 @@ mod zenith_tests {
                 Some(1)
             );
         });
+    }
+
+    test_tab_panel!(WpHooksPanel, "WordPress Hooks", 110);
+    test_tab_panel!(LaravelPanel, "Laravel Routes & Views", 111);
+    test_tab_panel!(NextJsPanel, "Next.js App Router", 112);
+    test_tab_panel!(DebugPanel, "Debug Panel", 113);
+
+    /// The dock at `position` holding the three framework panels and one titled panel.
+    async fn framework_dock(
+        position: super::DockPosition,
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<super::Dock>, &mut gpui::VisualTestContext) {
+        let fs = fs::FakeFs::new(cx.executor());
+        cx.update(|cx| {
+            let app_state = crate::AppState::test(cx);
+            crate::init(app_state, cx);
+            cx.set_global(super::RailsActive);
+        });
+        let project = project::Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| crate::Workspace::test_new(project, window, cx));
+        let dock = workspace.update_in(cx, |workspace, window, cx| {
+            let dock = workspace.dock_at_position(position).clone();
+            let weak = cx.weak_entity();
+            let wordpress = cx.new(|cx| WpHooksPanel(cx.focus_handle()));
+            let laravel = cx.new(|cx| LaravelPanel(cx.focus_handle()));
+            let nextjs = cx.new(|cx| NextJsPanel(cx.focus_handle()));
+            let debug = cx.new(|cx| DebugPanel(cx.focus_handle()));
+            dock.update(cx, |dock, cx| {
+                dock.add_panel(wordpress, weak.clone(), window, cx);
+                dock.add_panel(laravel, weak.clone(), window, cx);
+                dock.add_panel(nextjs, weak.clone(), window, cx);
+                dock.add_panel(debug, weak, window, cx);
+                dock.activate_panel(0, window, cx);
+                dock.set_open(true, window, cx);
+            });
+            dock
+        });
+        cx.run_until_parked();
+        (dock, cx)
+    }
+
+    #[gpui::test]
+    async fn test_framework_bottom_tabs_have_short_names(cx: &mut gpui::TestAppContext) {
+        let (_dock, cx) = framework_dock(super::DockPosition::Bottom, cx).await;
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("a tree");
+        for (short, long) in [
+            ("WordPress", "WordPress Hooks"),
+            ("Laravel", "Laravel Routes & Views"),
+            ("Next.js", "Next.js App Router"),
+        ] {
+            assert!(tree.contains(&format!("\"{short}\"")), "no {short} tab");
+            assert!(!tree.contains(&format!("\"{long}\"")), "a tab says {long}");
+        }
+    }
+
+    /// The framework panels draw their own header in a side dock; the others get the dock's.
+    #[gpui::test]
+    async fn test_side_dock_adds_no_header_to_framework_panels(cx: &mut gpui::TestAppContext) {
+        let (dock, cx) = framework_dock(super::DockPosition::Right, cx).await;
+        for (ix, name, header) in [
+            (0, "WpHooksPanel", false),
+            (1, "LaravelPanel", false),
+            (2, "NextJsPanel", false),
+            (3, "DebugPanel", true),
+        ] {
+            dock.update_in(cx, |dock, window, cx| dock.activate_panel(ix, window, cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(
+                cx.debug_bounds("zenith-panel-header").is_some(),
+                header,
+                "{name}"
+            );
+        }
     }
 
     #[test]
